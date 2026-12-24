@@ -33,6 +33,10 @@
       "signature": "gXoP4Fu5CnKGyx81VgbTHsKesua7I9H1K6Xg51QA6LACXymC7qgmzj/hzBwLduqLAETzJdkDt5bIHvSsy0rMZw=="
     },
     {
+      "body": "eyJieSI6IjFlYTc0NjM2Njg0MDIxYzJkNzhjZmJkOTlkMmYwMTFiIiwiZXZpZGVuY2UiOnsiMWVhNzQ2MzY2ODQwMjFjMmQ3OGNmYmQ5OWQyZjAxMWIiOiJncXdMQ2JZVW5GR3FDaTZYWFZackx4RlgrdUYwYWJQN2hDMTEzc2xyNUFkUEZGQkpjL1ErSjJIZTFDU3NRd1hqSGNQZy8zR1NiL1JuYjBkbXo5TjJmdz09In0sImlzc3VlZCI6IjIwMjYtMTEtMTFUMDg6MDI6MDBaIiwia2V5cyI6W10sImtpbmQiOiJsYXciLCJvcGVyYXRpb24iOiJlbmQiLCJwcmV2aW91cyI6IjhmNmQ0YTljMDlkNjMxNTM0NTM5MzE4ZDJhZWI4MGQ5Y2QxNzBiOGFiMWZlYTRkYzhlMGYyYzYxZDg0NjU1ZmMiLCJwcm90b2NvbCI6ImNvbG9waG9uL2F1dGhvcml0eS82IiwicmVtb3ZlZCI6W3siaGVhZHMiOltdLCJrZXB0IjpbXSwibWVtYmVyIjoiYzI3NGRiNjZlN2E5MmJlYjVlY2Y3NzA4ZjA3N2YxM2UifV0sInJldmlzaW9uIjoyLCJzZXEiOjQsInN0YXRlbWVudCI6eyJhbWVuZCI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJkb21haW4iOiJjb2xvcGhvbi1sYXcvdjEiLCJzZWVuIjpbeyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsInJldmlzaW9uIjoyfV0sInRhcmdldCI6IjJkNDY4NDcyMTIxMmIyOWJhMGZlNDk4ZGNjNTlmNTFhYTliOTFlMjBhNzczZDg5ZTgxM2JhYTlmODgwNjJjZWUifX0=",
+      "signature": "otW/unBXBYv2aq7ytoe3/ekB4JP9KmvkeM3ztHc6l+/VGABtuTSNQvgrluuaR4TOGiNwZ8Vd+Q0XXM3IfX0PYw=="
+    },
+    {
       "body": "eyJieSI6IjFlYTc0NjM2Njg0MDIxYzJkNzhjZmJkOTlkMmYwMTFiIiwiZXZpZGVuY2UiOnsiMWVhNzQ2MzY2ODQwMjFjMmQ3OGNmYmQ5OWQyZjAxMWIiOiJzcC9jdU9VQkF2dWNEcVR6MUw3S3RSenN6WUhpdzh1cHh1WE11NGxFRENDbDkvSHZxeERzczhEbEk4ODhJalgzRnk4WUNTaDY2Y2Nwdk9NT2FNZFNYZz09In0sImlzc3VlZCI6IjIwMjYtMTEtMTFUMDg6MDI6MDBaIiwia2V5cyI6W10sImtpbmQiOiJsYXciLCJvcGVyYXRpb24iOiJhZG1pdCIsInByZXZpb3VzIjoiOGY2ZDRhOWMwOWQ2MzE1MzQ1MzkzMThkMmFlYjgwZDljZDE3MGI4YWIxZmVhNGRjOGUwZjJjNjFkODQ2NTVmYyIsInByb3RvY29sIjoiY29sb3Bob24vYXV0aG9yaXR5LzYiLCJyZW1vdmVkIjpbeyJoZWFkcyI6W10sImtlcHQiOltdLCJtZW1iZXIiOiJjMjc0ZGI2NmU3YTkyYmViNWVjZjc3MDhmMDc3ZjEzZSJ9XSwicmV2aXNpb24iOjIsInNlcSI6NCwic3RhdGVtZW50Ijp7ImFjdCI6Im1lbWJlci5yZW1vdmUiLCJkb21haW4iOiJjb2xvcGhvbi1sYXcvdjEiLCJzZWVuIjpbeyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsInJldmlzaW9uIjoyfV0sInRhcmdldCI6IjJkNDY4NDcyMTIxMmIyOWJhMGZlNDk4ZGNjNTlmNTFhYTliOTFlMjBhNzczZDg5ZTgxM2JhYTlmODgwNjJjZWUifX0=",
       "signature": "mnXHmJdwfismRxpnoaRpFV+7MqbNGbFCYBMyg2lFsMQRRShaJpth63gMrvDLJIGR2J1h9fB4+L/7nDghAYDEaA=="
     },
@@ -302,6 +306,7 @@
       "b9479aa9281a44bcec6dc5cf76904f09e8155570a56b170a24655695b9776a34": "malformed",
       "ca5ed3bdff194c1ae7b8d5c219fd786d4c2c8430aa89e2ec33abeffb5870a57e": "malformed",
       "cf8d8a282de7c1b03b1000b3c42a019c43fb4f97556ecc67b49f562cfbfab5bb": "malformed",
+      "d0fe6fa92021d792f33056b742b3a42a5214db4eb9056b0f2edb54b2bad0689d": "malformed",
       "d4d571cd190f520bd6673057cf8f862f319f1a96b4778a2452cd0756c6d7cc1a": "malformed",
       "d85ebe0fe90010c67158db71197f2c95215a459ef179bed1819c0077c4a72110": "malformed",
       "e1284a51d1a7b8995189747003d8b4c21598d789782f030fdfdef643958e150f": "malformed",
@@ -311,6 +316,6 @@
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",
-  "rule": "Whoever the law permits member.remove ends members with the operation end, alone and at once, even where a change of law needs more owners or a wait. A law that does not list the act keeps it for the amend level. Each member's own grant ends, and every other grant of the library's law, or of an account it owns, that nobody else holds; a grant it holds with others stays, until the last of them who is still a member, or whom the law's own rules name, is out. A change signed before gives it nothing when it takes effect, under any grant only it holds, or holds with others who are not in. removed names exactly everyone who ends. The law, its revision and whatever waits stay.",
+  "rule": "Whoever the law permits member.remove ends members with the operation end, alone and at once, even where a change of law needs more owners or a wait. A law that does not list the act keeps it for the amend level. Each member's own grant ends, and every other grant of the library's law, or of an account it owns, that nobody else holds; a grant it holds with others stays, until the last of them is out. A key that the law's own rules name is not out: it keeps what it holds beside its membership until a change of law. A change signed before gives it nothing when it takes effect, under any grant only it holds, or holds with others who are not in. removed names exactly everyone who ends. The law, its revision and whatever waits stay.",
   "title": "One owner ends a member alone"
 }

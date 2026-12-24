@@ -311,7 +311,8 @@ impl State {
 
     /// This library once these grants, each named by its account, id and `since`, have ended,
     /// and whom that puts out: those in by one, or let in under one. Whoever goes out takes
-    /// along every grant that only they hold, or hold with members already out.
+    /// along every grant that only they hold, or hold with members already out. A key that the
+    /// law's own rules name is never out: it keeps its other grants until a change of law.
     fn without(
         &self,
         grants: impl IntoIterator<Item = (String, String, u64)>,
@@ -331,7 +332,9 @@ impl State {
                         || (carries_member(self.law_in_force(), &id) && !carries_member(&law, &id)))
             });
             let Some(index) = out else {
-                let gone = |id: &String| ended.contains(id) || self.is_out(id);
+                let gone = |id: &String| {
+                    (ended.contains(id) && !ruled_by(self.law_in_force(), id)) || self.is_out(id)
+                };
                 let more = next.held_only_by(gone, |id| ended.contains(id), seq);
                 if more.is_empty() {
                     break;

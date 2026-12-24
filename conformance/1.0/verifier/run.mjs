@@ -4,7 +4,7 @@ import { EPOCH, openEpoch } from "./epochs.mjs";
 import { KIND } from "./kinds.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { answer, HEADER, memberGranted, OPERATIONS, readWritten, RULE, sha, verify } from "./history.mjs";
+import { answer, HEADER, KINDS, memberGranted, OPERATIONS, readWritten, RULE, sha, verify } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -114,6 +114,7 @@ expectSame("the operations listed", Object.keys(OPERATIONS).sort(), Object.keys(
 expectSame("what is said of rules", RULE, json("../format.json").rule);
 expectSame("the fields of a kind listed", KIND, json("../format.json").kind);
 expectSame("the fields of an epoch listed", EPOCH, json("../format.json").epoch);
+expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);
 

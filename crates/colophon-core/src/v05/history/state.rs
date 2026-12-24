@@ -14,6 +14,7 @@ use crate::v05::signature::{
 };
 use crate::v05::terms::{valid_namespace, Access, RecordsEntry, Terms};
 use crate::v05::{bad_signature, malformed, Failure, Result};
+use colophon_law::rules::Answer;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -983,6 +984,12 @@ impl State {
         self.primary_home()
     }
     pub(super) fn primary_home(&self) -> Option<String> {
+        if self.is_v1() {
+            let current = self.current_homes();
+            return colophon_law::modules::places::ordering(self.law_in_force())
+                .find(|id| current.iter().any(|m| m.request.member_id() == *id))
+                .map(str::to_owned);
+        }
         // The home the law gives the ordering of changes (`home.main`), while it is current.
         if let Some(main) = colophon_law::modules::places::main_home(self.law_in_force()) {
             if self
@@ -2787,6 +2794,35 @@ fn recorded_issued(prev: i64, at: i64) -> i64 {
     prev.max(at)
 }
 
+/// Every kind of entry this version reads.
+const KINDS: [&str; 18] = [
+    "genesis", "law", "grant", "renew", "widen", "revoke", "endSessions", "rekey", "namespace.add",
+    "namespace.add.v2", "kind.update", "member.link", "keyring", "vault", "activate", "vetoed", "final", "suspend",
+];
+
+/// Whether a later version may read an entry this one cannot: it is of a kind this version does
+/// not have, and by signers the law may let make it, or whether they may turns on a rule this
+/// version cannot run. In a 1.0 library nothing else asks for a newer one: the marker says which
+/// fields the known kinds have.
+pub(super) fn needs_a_newer_reader(s: &State, e: &Entry) -> bool {
+    let signed = |sig: &SigItem| {
+        s.signer_directory().get(&sig.signer).is_some_and(|c| {
+            let rule = s.immediate_signature_rule(&e.kind);
+            let assertion = sig.assertion_bytes();
+            verify_authority_signature_with(c, &e.env.body, &sig.signature, assertion, rule, Some(&s.prepared))
+                .is_ok_and(|checked| checked == Checked::Verified)
+        })
+    };
+    let known = KINDS.contains(&e.kind.as_str());
+    // More shares for a member are sent by whoever may do either.
+    let acts: &[&str] = if e.kind == "renew" { &["renew", "rekey"] } else { &[&e.kind] };
+    let answers = || acts.iter().map(|act| s.answer_at(&e.env.signer_ids(), act, e.issued));
+    e.kind != CombinedLibrary::KIND
+        && e.env.primary.is_some()
+        && e.env.primary.iter().chain(&e.env.cosignatures).all(signed)
+        && answers().any(|answer| answer == Answer::Unknown || (!known && answer == Answer::Yes))
+}
+
 /// Whether a rejected body has an authenticated current signer. Used only to
 /// distinguish diagnostics from write barriers after the ordinary entry checks fail.
 pub(super) fn authenticated_body(s: &State, e: &Entry) -> bool {
@@ -3565,6 +3601,7 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
 
 fn vault_entry(s: &State, e: &Entry) -> Step<State> {
     let v = &e.env.value;
+    crate::v05::require(!s.is_v1() || e.env.cosignatures.is_empty(), "vault: one signer")?;
     let by = s
         .signer_directory()
         .get(&e.by)
@@ -4011,7 +4048,13 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     "renew: an owner alone seals only what both may read",
                 )?;
             }
-            let via = s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[], None)?;
+            // Shares change neither what the member may do nor until when, so nobody needs to have
+            // let it in to send them.
+            let via = if s.is_v1() && r.expires_ms.is_none() {
+                m.via.clone()
+            } else {
+                s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[], None)?
+            };
             (ImmediateChange::Renew(r, via), check_rate(s, e, true)?)
         }
         "widen" => {

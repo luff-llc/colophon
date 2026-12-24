@@ -211,6 +211,24 @@ fn the_reader_knows_exactly_the_entry_kinds_listed() {
     );
 }
 
+/// The marker says which fields the known kinds have, so more of them stops nobody.
+#[test]
+fn a_known_kind_with_a_field_nobody_has_is_set_aside() {
+    let mut chain = Chain::new();
+    let controllers = vec![ctrl(&*A, &["approve", "control"], None, json!({}))];
+    let mut ring = keyring(controllers, Kr::default());
+    cases::found(&mut chain, &ring, &A);
+    ring["note"] = json!("more");
+    let fields = json!({"protocol": "colophon/authority/6", "keyring": ring});
+    chain.add("keyring", &*A, &ts(60), &*A, Opt::default(), fields);
+    let entries = chain.envs.iter().map(env_bytes).collect();
+    let objects = Objects { entries, ..Objects::default() };
+    let verdict = verify_history(&objects, &Persisted::default(), parse_date(&ts(120)).unwrap());
+    assert!(verdict.stop.is_none(), "{:?}", verdict.stop);
+    let why: Vec<_> = verdict.set_aside.values().map(Failure::code).collect();
+    assert_eq!(why, ["newerFormat"]);
+}
+
 #[test]
 fn the_bounds_listed_are_the_bounds_read() {
     let b = &format()["bounds"];

@@ -39,6 +39,15 @@ pub fn main_home(law: &Law) -> Option<String> {
         .and_then(|g| g.id.strip_prefix("home:").map(str::to_owned))
 }
 
+/// The homes a law gives both carrying and ordering, in its order: the first one that is in orders.
+pub fn ordering(law: &Law) -> impl Iterator<Item = &str> {
+    let has = |g: &Grant, act: &str| g.acts.iter().any(|a| a == act);
+    law.grants
+        .iter()
+        .filter(move |g| has(g, CARRY) && has(g, ORDER))
+        .filter_map(|g| g.id.strip_prefix("home:"))
+}
+
 fn home_grant(home: &str, order: bool) -> Grant {
     let mut acts = vec![CARRY.to_owned()];
     if order {
