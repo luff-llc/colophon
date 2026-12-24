@@ -71,6 +71,34 @@ class ApprovalPairingTest {
         } finally { first.close(); second.close(); attacker.close() }
     }
 
+    /**
+     * A request someone else carried is let in only after the person compared its check with the joining device's own. One
+     * put in its place shows another check, whatever name it gives itself, and turning it down approves nothing.
+     */
+    @Test fun aCarriedRequestNeedsItsCheckCompared() = runBlocking<Unit> {
+        val (first, second) = world()
+        val other = Device(medium = first.medium)
+        try {
+            other.session.restore()
+            val shown = com.luff.colophon.accountRequestCheck(second.session.exportRequest())
+            assertTrue(Regex("[2-9A-HJ-NP-Z]{4}( [2-9A-HJ-NP-Z]{4}){2}").matches(shown), shown)
+            val swapped = first.session.relayedRequest(other.session.exportRequest())
+            assertNotEquals(shown, swapped.check)
+            assertFails { first.session.approve(swapped.request, swapped.pairing) }
+            first.session.rejectPairing(swapped.pairing)
+            assertFails { first.session.approve(swapped.request, swapped.pairing) }
+            assertFalse(isMember(other, first))
+
+            val carried = first.session.relayedRequest(second.session.exportRequest())
+            assertEquals(shown, carried.check)
+            assertFails { first.session.approve(carried.request, carried.pairing) }
+            assertFalse(isMember(second, first))
+            first.session.confirmPairing(carried.pairing)
+            first.session.approve(carried.request, carried.pairing)
+            assertTrue(isMember(second, first))
+        } finally { first.close(); second.close(); other.close() }
+    }
+
     @Test fun onePairingApprovesOnce() = runBlocking<Unit> {
         val (first, second) = world()
         try {
@@ -142,6 +170,29 @@ class ApprovalPairingTest {
             assertEquals("pairing:busy", e.code)
             first.session.abandonApproval(live.pairing)
             first.session.beginApproval(commitment(second.session))
+        } finally { first.close(); second.close() }
+    }
+
+    /** A confirmed pairing holds up nobody, also when the app closed before the approval: the ledger is kept at once. */
+    @Test fun aConfirmedPairingFreesTheNextAlsoAfterTheAppCloses() = runBlocking<Unit> {
+        val (first, second) = world()
+        val again = Device(medium = first.medium, member = first.member, owner = first.owner, secrets = first.secrets, dir = first.dir)
+        try {
+            val raw = second.session.exportRequest()
+            val left = first.session.relayedRequest(raw)
+            again.session.restore()
+            assertEquals("pairing:busy", assertFailsWith<AccountException.Refused> { again.session.relayedRequest(raw) }.code)
+            first.session.confirmPairing(left.pairing)
+            again.session.rejectPairing(again.session.relayedRequest(raw).pairing)
+        } finally { again.session.shutdown(); first.close(); second.close() }
+    }
+
+    /** Bytes that are no request start no ceremony, so the next one isn't held up. */
+    @Test fun aRequestThatCannotBeReadHoldsUpNoOther() = runBlocking<Unit> {
+        val (first, second) = world()
+        try {
+            repeat(6) { assertFails { first.session.relayedRequest("{}".toByteArray()) } }
+            first.session.rejectPairing(first.session.relayedRequest(second.session.exportRequest()).pairing)
         } finally { first.close(); second.close() }
     }
 

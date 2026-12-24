@@ -643,6 +643,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
         }
     }
+    /**
+     * The person says both screens show the same: [approve] takes [pairing] now, and the ledger is kept at once, so an
+     * approval that fails or never comes doesn't hold up the next request, also after the app closes.
+     */
+    suspend fun confirmPairing(pairing: AccountPairing) = gated {
+        val account = accountId ?: throw SessionError.NotReady()
+        withLedger(account) { pairing.confirm() }
+    }
     /** Ends a ceremony this device started, in any stage before it is confirmed. It stays counted. */
     suspend fun abandonApproval(pairing: AccountPairing) = gated {
         val at = nowMs
@@ -653,9 +661,19 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     suspend fun scanRequest(data: ByteArray): ScannedRequest = gated {
         if (engine == null) reconcile()
         val account = accountId ?: throw SessionError.NotReady()
+        val request = accessRequest(accountRequestInfo(data)) // before the ceremony: one that can't be read holds up no other
         val at = nowMs
         val pairing = withLedger(account) { AccountPairing.scanRequest(account, data, it, at) }
-        ScannedRequest(accessRequest(accountRequestInfo(data)), pairing)
+        ScannedRequest(request, pairing)
+    }
+    /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
+    suspend fun relayedRequest(data: ByteArray): RelayedRequest = gated {
+        if (engine == null) reconcile()
+        val account = accountId ?: throw SessionError.NotReady()
+        val request = accessRequest(accountRequestInfo(data)) // before the ceremony: one that can't be read holds up no other
+        val at = nowMs
+        val pairing = withLedger(account) { AccountPairing.relayedRequest(account, data, it, at) }
+        RelayedRequest(request, pairing, pairing.digits())
     }
 
     // Owner operations
@@ -696,9 +714,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         return chosen.ifEmpty { listOf(ownerId) }
     }
 
-    /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused; it is spent whatever the answer. */
+    /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused. Signing the approval spends it. */
     suspend fun approve(request: AccessRequest, pairing: AccountPairing, terms: String?): SessionSnapshot = gated {
         if (engine == null) reconcile()
+        // The confirmed pairing gave its reservation back; keep the ledger whatever comes of the approval (a lost write
+        // only leaves it counted).
+        accountId?.let { keepLedgerChange(it) }
         // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it. Only
         // that one is dropped from the grant (it comes later with the catalog and a widen); any other undeclared
         // namespace is still refused by the core, by name.
@@ -708,8 +729,6 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val t = if (declared == null) asked else DeviceRecordsTerms.droppingUndeclaredDeviceRecords(asked, declared)
             approveByLaw(owner, custody, ownerId, request.record, t, pairing)
         }
-        // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
-        accountId?.let { keepLedgerChange(it) }
         reconcile()
     }
     /** What a key gives a change it agrees to, or proves it is held with: its signature over [statement], a passkey's as an assertion. */
@@ -1711,7 +1730,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         /**
          * The request's terms narrowed by `grant` (`ServiceGrant`): each granted service names an audience the request asks
          * for with purposes it asks; `expires` is no later than a requested one; conditions are added to any the request
-         * carries. Everything else is kept. A grant wider than the request, or one that leaves no `records`, `services` or
+         * carries. Without services it may not start sessions either (`depth`). Everything else is kept. A grant wider than the request, or one that leaves no `records`, `services` or
          * `serves`, is `InvalidCommand`.
          */
         fun narrowed(requestTerms: String, grant: ServiceGrant = ServiceGrant(services = emptyList())): String {
@@ -1722,7 +1741,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     val a = asked.firstOrNull { it.audience == g.audience }
                     if (a == null || !purposesCover(a.purposes, g.purposes)) throw SessionError.InvalidCommand()
                 }
-                if (granted.isEmpty()) terms.remove("services") else terms["services"] = servicesValue(granted)
+                if (granted.isEmpty()) { terms.remove("services"); terms.remove("depth") } else terms["services"] = servicesValue(granted)
             }
             grant.expires?.let { expires ->
                 val held = terms["expires"] as? String

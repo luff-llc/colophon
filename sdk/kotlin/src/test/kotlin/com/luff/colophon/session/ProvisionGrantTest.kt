@@ -72,6 +72,8 @@ class ProvisionGrantTest {
         val services = listOf(ServiceTerms(audience, listOf(purpose)))
         val mixed = SessionWorker.terms(listOf("notes"), setOf(AccessKind.READ), null, null, services)
         assertEquals("""{"records":[{"access":"read","namespace":"notes"}]}""", SessionWorker.narrowed(mixed))
+        assertEquals("""{"records":[{"access":"read","namespace":"notes"}]}""", SessionWorker.narrowed(mixed.replaceFirst("{", "{\"depth\":1,")),
+            "without services it may not start sessions either")
         val onlyServices = SessionWorker.terms(listOf(), setOf(AccessKind.READ), null, null, services)
         assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(onlyServices) }
     }

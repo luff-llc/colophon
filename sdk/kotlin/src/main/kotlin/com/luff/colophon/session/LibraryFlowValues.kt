@@ -36,6 +36,10 @@ sealed class LibraryFlowNotice {
     data class LetInNotSent(val name: String) : LibraryFlowNotice()
     /** Only a device that can change the library's keys lets another device in. */
     data object CannotLetIn : LibraryFlowNotice()
+    /** The checks on the two devices haven't been compared yet ([DeviceLibraryFlow.confirmCheck]). */
+    data class CompareCheckFirst(val name: String) : LibraryFlowNotice()
+    /** The person said the two checks differ: the request was turned down. */
+    data class ChecksDiffered(val name: String, val kind: DeviceAsking.Kind) : LibraryFlowNotice()
     /** A security key needs the library to have a home first (add a passkey, which gives it one). */
     data object NeedsHomeFirst : LibraryFlowNotice()
     /** This device can't make that kind of key (no security key support here). */
@@ -112,10 +116,35 @@ data class LibraryHome(
     val unreachable: Boolean = false,
 )
 
+/**
+ * Text that whoever signed a request chose, before it stands on a screen beside the check. The same rule as the command
+ * line's (`crates/colophon-cli/src/words.rs`).
+ */
+internal object AskersWords {
+    private fun draws(c: Char) = c.isISOControl() || c == '\u061c' || c == '\u200e' || c == '\u200f' ||
+        c in '\u2028'..'\u202e' || c in '\u2066'..'\u2069'
+
+    /** Whether every text in [value], names of fields included, is one plain line. */
+    fun isPlain(value: Any?): Boolean = when (value) {
+        is String -> value.none(::draws)
+        is Map<*, *> -> value.all { (name, v) -> isPlain(name) && isPlain(v) }
+        is Iterable<*> -> value.all(::isPlain)
+        else -> true
+    }
+
+    /** A name as shown between quotes: one line, at most 60 characters, and no curly quote that would end it early. */
+    fun name(label: String): String {
+        val line = label.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+            .map { if (draws(it)) '\ufffd' else if (it == '“' || it == '”') '"' else it }.joinToString("")
+        if (line.codePointCount(0, line.length) <= 60) return line
+        return line.substring(0, line.offsetByCodePoints(0, 59)) + "…"
+    }
+}
+
 /** A request another device showed, read and checked, for the person to allow or refuse. */
 data class DeviceAsking(
     val id: String,
-    /** What the asking device, app or agent calls itself: its own claim. */
+    /** What the asking device, app or agent calls itself: its own claim, on one line and at most 60 characters. */
     val name: String,
     val kind: Kind,
     val reads: List<String>,
@@ -125,8 +154,28 @@ data class DeviceAsking(
     val endsMs: Long?,
     /** The end the request itself asked for. */
     val askedEndMs: Long? = endsMs,
+    /** Twelve characters made from the request's key: the asking device shows the same. */
+    val check: String? = null,
+    /**
+     * The request didn't come from this device's camera: the person compares [check] with the asking device's screen
+     * ([DeviceLibraryFlow.confirmCheck], [DeviceLibraryFlow.checksDiffer]) before [DeviceLibraryFlow.allow].
+     */
+    val comparesCheck: Boolean = false,
+    /** The digest of the signed request on the screen: an answer counts for this one, not another from the same key. */
+    val request: String? = null,
 ) {
     enum class Kind { DEVICE, APP, AGENT }
+}
+
+/** How a request reached this device ([DeviceLibraryFlow.read]). */
+enum class RequestSource {
+    /**
+     * This app's own live camera just read it from the asking device's own screen. A saved picture, a screenshot, a file
+     * or a link that another camera app opened is [RELAYED], as is a scanner that can't say where its code came from.
+     */
+    CAMERA,
+    /** Any other way: a pasted line, a picture, a link, a message, a home's list, a short code, [LibraryDeviceRequest.code]. */
+    RELAYED,
 }
 
 /** Why a code read in Let a Device In is not a request this device can allow. */
@@ -134,13 +183,23 @@ sealed class LetInProblem {
     data object NotARequest : LetInProblem()
     data object OtherLibrary : LetInProblem()
     data object ThisDevice : LetInProblem()
+    /** Another request's check is still being compared; one is at most ten minutes. */
+    data object AnotherBeingChecked : LetInProblem()
+    /** Five requests were read within an hour and not confirmed. */
+    data object TooManyRequests : LetInProblem()
+    /** It asks for no records, only to sign for services, which a computer with the library's key gives. */
+    data object OnlyServices : LetInProblem()
+    /** Its name or terms hold characters that break lines, hide text or turn it round, so it could draw a false check. */
+    data object HiddenCharacters : LetInProblem()
+    /** It holds a term this version doesn't know, which may be a limit. */
+    data object UnknownTerms : LetInProblem()
     /** A request to become a key, which the computer that made the library takes. */
     data object KeyRequest : LetInProblem()
     /** The request ended unanswered at [atMs]; the other device asks again. */
     data class Ended(val atMs: Long) : LetInProblem()
 }
 
-/** A device asking to open this library right now; its [code] goes to `read(code)`. */
+/** A device asking to open this library right now; its [code] goes to `read(code, RequestSource.RELAYED)`. */
 data class LibraryDeviceRequest(val id: String, val name: String, val code: String)
 
 /** How well the library survives the loss of this device. */

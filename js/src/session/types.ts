@@ -163,12 +163,14 @@ export interface SessionConfiguration {
 
 /**
  * A member's request for access, as an approver sees it. It carries no code: approving it spends a confirmed pairing for
- * exactly its key (spec §9.1), from the six-digit code (`beginApproval`, `approvalCode`) or from scanning the request on the
- * joining device's screen (`scanRequest`).
+ * exactly its key (spec §9.1), from the six-digit code (`beginApproval`, `approvalCode`), from scanning the request on the
+ * joining device's screen (`scanRequest`), or from comparing the check of a request that came any other way (`relayedRequest`).
  */
 export interface AccessRequest {
   /** The member's key ID. */
-  id: string; label: string; kind: glue.AccountMemberKind; termsJson: string;
+  id: string;
+  /** The member's own text, whoever signed it: it can hold line breaks and characters that hide or turn text, so clean and cut it before showing it, and never put it before a check. */
+  label: string; kind: glue.AccountMemberKind; termsJson: string;
   /** The request exactly as signed (the canonical envelope); the joining device shows it as a QR code (`exportRequest()`). */
   record: Uint8Array;
   namespaces: string[];
@@ -180,6 +182,12 @@ export interface AccessRequest {
 export interface ApprovalStart { pairing: glue.AccountPairing; nonce: Uint8Array }
 /** A request scanned from the joining device's screen, with the confirmed pairing that scan made (§7.3, §9.1). Nothing is stored for it. */
 export interface ScannedRequest { request: AccessRequest; pairing: glue.AccountPairing }
+/**
+ * A request that someone else carried (a home, a message, a link, a pasted line), with its `check`: twelve characters in
+ * three groups that the joining device shows too (`requestCheck`). `approve` refuses `pairing` until `confirmPairing(pairing)`,
+ * called only when the person says both screens show the same; otherwise `rejectPairing(pairing)`.
+ */
+export interface RelayedRequest extends ScannedRequest { check: string }
 
 /** A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect (`cancelChanges`). */
 export interface WaitingChange {

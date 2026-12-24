@@ -332,7 +332,8 @@ class HomeRefusalTest {
             assertEquals(SessionPhase.WaitingForApproval, joining.session.phase)
             first.session.syncNow()
             assertTrue(first.session.homeIssues.any { it.problem == HomeProblem.RemoteCallRefused("refused:revoked") }, first.describe())
-            assertEquals(SessionPhase.Ready, first.session.phase)
+            // Watching may start another pass at any moment: usable, not denied, is what counts.
+            assertTrue(first.session.phase in setOf(SessionPhase.Ready, SessionPhase.Refreshing), first.describe())
             // A delayed 401 cannot turn a pending join into a denied signed call, even on the cached attempt.
             w.answer = { r -> if (r.url.endsWith("/head")) null else
                 HttpAnswer(401u, listOf(Header("Retry-After", "60")), refusalBody("refused:revoked")) }
