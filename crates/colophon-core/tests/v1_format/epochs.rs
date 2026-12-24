@@ -32,20 +32,20 @@ fn share(c: &Case, epoch: u64, other: bool) -> Value {
     json!({"namespace": NS, "epoch": epoch, "seals": {AGENT_K.id.clone(): seal}})
 }
 /// The epoch as the entry that makes it has it: sealed to the vault, and to nobody else.
-fn epoch(c: &Case, number: u64) -> Value {
+pub(super) fn epoch(c: &Case, number: u64) -> Value {
     let vault = &KEY_MATERIAL["vault"];
     let id = key_id(&unb64(vault["signing"].as_str().unwrap()));
     let seal = sealed(c, number, &id, &unb64(vault["agreement"].as_str().unwrap()), epoch_key(number, false));
     json!({"namespace": NS, "epoch": number, "seals": {id: seal}, "check": check(c, number)})
 }
 /// An entry of another kind than `law`: its signers sign the whole of it, and nothing else.
-fn plain(c: &Case, kind: &str, fields: Value, signers: &[&dyn Signer], at: i64) -> Value {
+pub(super) fn plain(c: &Case, kind: &str, fields: Value, signers: &[&dyn Signer], at: i64) -> Value {
     let mut body = with(&c.header(&signers[0].id(), at), fields);
     body["kind"] = json!(kind);
     body.as_object_mut().unwrap().remove("revision");
     c.seal(&body, signers, PLAIN)
 }
-fn adds(epoch: Value) -> Value {
+pub(super) fn adds(epoch: Value) -> Value {
     json!({"namespaces": [{"namespace": NS, "kinds": []}], "epochs": [epoch]})
 }
 fn reads(c: &mut Case, epoch: u64, opens: bool) {

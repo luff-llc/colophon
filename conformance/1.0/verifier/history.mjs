@@ -7,7 +7,7 @@
 // guessed at.
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
-  LEVELS, Refused, accountsOf, byCodePoint, canonical, closed, install, keysOf, levelOf, need, permits, readLaw,
+  LEVELS, Refused, accountsOf, byCodePoint, canonical, closed, install, keysOf, levelOf, need, own, permits, readLaw,
   readStatement, same, seenHolds, speaks, visible, RULES,
 } from "./law.mjs";
 import { isNamespace, readEpoch } from "./epochs.mjs";
@@ -132,7 +132,7 @@ function readEnvelope(env) {
   need(primary || (!env.assertion && !env.cosignatures && !env.additions), "an unsigned envelope is its body");
   const votes = [...(primary ? [primary] : []), ...items(env.cosignatures)];
   need(new Set(votes.map((v) => v.signer)).size === votes.length, "a signer signs once");
-  return { raw, body, digest: sha(raw), id: sha(canonical(env)), votes, additions: items(env.additions) };
+  return { raw, body, digest: sha(raw), text: canonical(env), id: sha(canonical(env)), votes, additions: items(env.additions) };
 }
 
 const HEADER = ["protocol", "seq", "previous", "issued", "by", "kind"];
@@ -166,7 +166,14 @@ function foundingLaw(ring, controllers) {
     controllers.filter((c) => roles.some((r) => c.value.roles.includes(r))).map((c) => ({ key: c.id }));
   const levels = { read: "use", member: "use" };
   for (const act of ["rekey", "renew", "endSessions", "member.add", "member.access"]) levels[act] = "sensitive";
+  // The keys that may recover change the law too, after the wait the library was founded with.
+  const recover = having("recover");
+  need(recover.length === 0 ? ring.recoverThreshold === 0
+    : ring.recoverThreshold >= 1 && ring.recoverThreshold <= recover.length, "recoverThreshold");
+  const recovery = recover.length === 0 ? {} :
+    { recovery: { atLeast: ring.recoverThreshold, of: recover }, recoveryDelay: ring.policy.recoveryDelay };
   return readLaw({
+    ...recovery,
     use: any(controllers.map((c) => ({ key: c.id }))),
     sensitive: any(having("approve")),
     amend: { atLeast: ring.threshold, of: having("control") },
@@ -208,8 +215,8 @@ const isEnded = (s, account) => (g) =>
 const standing = (s, account, law) => ({ ...law, grants: law.grants.filter((g) => !isEnded(s, account)(g)) });
 const lawOf = (s) => standing(s, s.library, s.law);
 const worldOf = (s, libraries) => {
-  const own = { ...s.owned, [s.library]: s.law };
-  return { ...libraries, ...Object.fromEntries(Object.entries(own).map(([id, law]) => [id, standing(s, id, law)])) };
+  const mine = { ...s.owned, [s.library]: s.law };
+  return { ...libraries, ...Object.fromEntries(Object.entries(mine).map(([id, law]) => [id, standing(s, id, law)])) };
 };
 const place = (law, id, act) => law.grants.some((g) => g.id === `home:${id}` && g.acts.includes(act));
 const carries = (law, id) => place(law, id, "home.carry");
@@ -396,7 +403,7 @@ function readShares(s, shares, member, reads) {
     const seals = readEpoch(share, false, readSeal);
     need(seals.length === 1 && seals[0].to === member, "a share is sealed to its member alone");
     need(reads.some((r) => r.namespace === share.namespace), "a share of what it may not read");
-    need(share.epoch <= (s.epochs[share.namespace]?.length ?? 0), "a share of an epoch nobody made");
+    need(share.epoch <= (own(s.epochs, share.namespace)?.length ?? 0), "a share of an epoch nobody made");
     return seals[0];
   });
 }
@@ -444,7 +451,7 @@ function makeEpochs(s, e, world) {
     const seals = readEpoch(made, true, readSeal);
     need(!adds || (seals.length === 1 && seals[0].to === s.vault), "a first epoch is sealed to the vault");
     need(adds || Object.hasOwn(epochs, made.namespace), "a namespace that was not added");
-    const before = epochs[made.namespace] ?? [];
+    const before = own(epochs, made.namespace) ?? [];
     need(made.epoch === before.length + 1, "epochs follow each other");
     epochs[made.namespace] = [...before, made.check];
     sent.push(...seals);
@@ -704,24 +711,24 @@ function applyTogether(s, e, statement, world, evidence, now) {
   if (leave) {
     need(b.revision === s.law.revision, "revision");
     // A member's own key is enough: the law's directory need not have it.
-    const own = [...s.members.values()].map((m) =>
+    const theirs = [...s.members.values()].map((m) =>
       [m.id, { key: { form: "raw", signing: m.point.toString("base64") } }]);
-    const signers = votes(e, new Map([...own, ...s.keys]));
+    const signers = votes(e, new Map([...theirs, ...s.keys]));
     allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, true), "domain or seen");
-    const g = seen[target]?.grants.find((g) => g.id === leave.grant && g.since === leave.since);
+    const g = own(seen, target)?.grants.find((g) => g.id === leave.grant && g.since === leave.since);
     allowed(g && speaks(seen, signers, g.holder), "not its holder");
     return endGrants(s, [{ account: target, grant: g.id, since: g.since }], removed, e.body.seq);
   }
   const signers = votes(e, s.keys);
   need(parts.every((p) => p.act !== "cancel"), "a cancellation");
-  const everyday = parts.every((p) => levelOf(world[p.target], p.act) === "use");
+  const everyday = parts.every((p) => levelOf(own(world, p.target), p.act) === "use");
   need(everyday || b.revision === s.law.revision, "revision");
   const at = recordedAt(s, homeOf(s), e, [...s.branch, e.digest], evidence);
   if (at > now) throw new Held("recorded later than this clock");
   allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, everyday), "domain or seen");
   allowed(parts.length > 0 && parts.every((p, i) => i === 0 || byCodePoint(parts[i - 1].target, p.target) < 0),
     "each account once, in rising order");
-  allowed(parts.every((p) => seen[p.target] && levelOf(seen[p.target], p.act) !== "amend" &&
+  allowed(parts.every((p) => own(seen, p.target) && levelOf(own(seen, p.target), p.act) !== "amend" &&
     permits(seen, signers, p.target, p.act, seconds(at))), "a part is not permitted");
   return s;
 }
@@ -770,7 +777,7 @@ const memberGrant = ({ id, item }) => ({
 /** Put a law in force, with the accounts and members it brings and ends. */
 function change(s, law, { keys, brought, points, owned, admitted, removed, links, signed, entry }) {
   const next = { ...s, adopted: true, law: install(s.law, law), keys, points, proposals: new Map(), owned: { ...s.owned } };
-  for (const [id, l] of Object.entries(owned)) next.owned[id] = s.owned[id] ? install(s.owned[id], l) : l;
+  for (const [id, l] of Object.entries(owned)) next.owned[id] = own(s.owned, id) ? install(own(s.owned, id), l) : l;
   const rules = [...RULES.map((r) => next.law[r]), ...next.law.grants.map((g) => g.holder)];
   const named = new Set(rules.flatMap(accountsOf));
   const ended = new Set();
@@ -785,7 +792,7 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
   next.ended = [...s.ended];
   next.endedAt = [...(s.endedAt ?? [])];
   s.ended.forEach((was, i) => {
-    const written = (state) => (was.account === s.library ? state.law : state.owned[was.account])
+    const written = (state) => (was.account === s.library ? state.law : own(state.owned, was.account))
       ?.grants.find((g) => g.id === was.grant);
     const old = written(s);
     const g = written(next);
@@ -808,9 +815,9 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
       next.endedAt.push(entry.body.seq);
     }
   next.putOut = new Map();
-  const own = [next.law.use, next.law.sensitive, next.law.amend].flatMap(keysOf);
+  const ruled = [next.law.use, next.law.sensitive, next.law.amend].flatMap(keysOf);
   next.added = new Map(s.added);
-  for (const c of brought) if (own.includes(c.id)) next.added.set(c.id, entry.body.seq);
+  for (const c of brought) if (ruled.includes(c.id)) next.added.set(c.id, entry.body.seq);
 
   const granted = (l, id) => l.grants.some((g) => g.id === id && g.acts.includes("member"));
   next.members = new Map(s.members);
@@ -878,29 +885,34 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, now
       setAside[sha(canonical(env))] = error.code;
     }
   }
-  const at = (seq) => waiting.filter((e) => e.body.seq === seq);
+  // The envelopes over one body are one entry, by the first that verifies, in the order of their
+  // own text. An entry given twice is that entry.
+  waiting.sort((a, b) => byCodePoint(a.text, b.text));
+  const at = (seq) => [...Map.groupBy(waiting.filter((e) => e.body.seq === seq), (e) => e.digest).values()];
   const [first, ...others] = at(1);
   if (!first || others.length > 0) throw new NotRead("no single genesis");
-  let state = genesis(first);
+  let state = genesis(first[0]);
   let result = "ok";
   for (let moved = true; moved; ) {
     moved = false;
     const before = state;
     let stops;
-    for (const e of at(before.branch.length + 1).filter((c) => c.body.previous === before.branch.at(-1))) {
-      try {
-        const next = apply(before, e, evidence, clock);
-        if (moved) throw new NotRead("a fork");
-        state = next;
-        moved = true;
-      } catch (error) {
-        if (error instanceof Held) result = "held";
-        else if (error instanceof Refused && e.body.kind === "law") setAside[e.id] = error.code;
-        // The history stops at an entry of another kind that is refused.
-        else if (error instanceof Refused) stops = error.code;
-        else throw error;
+    for (const entry of at(before.branch.length + 1).filter(([c]) => c.body.previous === before.branch.at(-1)))
+      for (const e of entry) {
+        try {
+          const next = apply(before, e, evidence, clock);
+          if (moved) throw new NotRead("a fork");
+          state = next;
+          moved = true;
+          break;
+        } catch (error) {
+          if (error instanceof Held) result = "held";
+          else if (error instanceof Refused && e.body.kind === "law") setAside[e.id] = error.code;
+          // The history stops at an entry of another kind that is refused.
+          else if (error instanceof Refused) stops = error.code;
+          else throw error;
+        }
       }
-    }
     if (!moved && stops) result = stops;
   }
   return { result, setAside, state, world: worldOf(state, laws) };

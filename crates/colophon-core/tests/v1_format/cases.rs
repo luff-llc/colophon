@@ -4,6 +4,7 @@
 //! is computed by [`install`] below, from the rule alone.
 mod ending;
 mod epochs;
+mod founding;
 
 use crate::kit::*;
 use serde_json::{json, Map, Value};
@@ -193,16 +194,11 @@ struct Case {
 
 impl Case {
     fn new(title: &'static str, rule: &'static str, owner: &Key) -> Case {
+        Self::founded(title, rule, owner, &["approve", "control"], Kr::default())
+    }
+    fn founded(title: &'static str, rule: &'static str, owner: &Key, roles: &[&str], ring: Kr) -> Case {
         let mut chain = Chain::new();
-        let mut ring = keyring(
-            vec![ctrl(
-                owner,
-                &["approve", "control"],
-                Some("Owner"),
-                json!({}),
-            )],
-            Kr::default(),
-        );
+        let mut ring = keyring(vec![ctrl(owner, roles, Some("Owner"), json!({}))], ring);
         ring["slots"][0]["controllers"] = json!([owner.id]);
         found(&mut chain, &ring, owner);
         Case {
@@ -530,6 +526,7 @@ pub fn build(format: &Value) -> Out {
     departures_while_waiting(&mut out);
     ending::cases(&mut out);
     epochs::cases(&mut out);
+    founding::cases(&mut out);
     members(&mut out);
     approvers(&mut out);
     links(&mut out);
