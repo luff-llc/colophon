@@ -236,6 +236,9 @@ fn comparable(projection: &mut Value) {
     if let Some(state) = projection.pointer_mut("/Module/state").and_then(Value::as_object_mut) {
         state.remove("prefix");
         state.remove("revision");
+        if let Some(order) = state.get_mut("shelf").and_then(|shelf| shelf.get_mut("item_order")) {
+            *order = spelled_out(order);
+        }
         for receipt in state.get_mut("receipts").and_then(Value::as_object_mut).into_iter()
             .flat_map(|receipts| receipts.values_mut())
         {
@@ -245,6 +248,23 @@ fn comparable(projection: &mut Value) {
     if let Some(kinds) = projection.get_mut("Kinds") {
         without_places(kinds);
     }
+}
+
+/// The saved shelf's `[keys, sets, buckets]`, with each bucket holding its keys instead of their
+/// numbers: the numbers follow the sort of keys that contain operation IDs.
+fn spelled_out(order: &Value) -> Value {
+    let row = |rows: &Value, at: &Value| {
+        at.as_u64().and_then(|at| rows.get(usize::try_from(at).ok()?).cloned()).unwrap_or(Value::Null)
+    };
+    let buckets = order[2].as_object().into_iter().flatten().map(|(bucket, sorts)| {
+        let sorts = sorts.as_object().into_iter().flatten().map(|(sort, set)| {
+            let set = row(&order[1], set);
+            let keys = set.as_array().into_iter().flatten().map(|key| row(&order[0], key)).collect();
+            (sort.clone(), Value::Array(keys))
+        });
+        (bucket.clone(), Value::Object(sorts.collect()))
+    });
+    Value::Object(buckets.collect())
 }
 
 /// Equality of two folds of the same operations under new IDs and clocks.
@@ -369,5 +389,32 @@ impl Same {
             (a, b) if a == b => {}
             _ => differs(out, path, "changed"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Items one publication added share a clock, so operation IDs order and number them.
+    #[test]
+    fn a_shelf_numbered_in_another_order_is_the_same_until_an_item_moves() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let shelf = |first: &str, second: &str, tagged: &str| {
+            let mut keys = [json!([format!("7\0me\0{first}"), "one"]), json!([format!("7\0me\0{second}"), "two"])];
+            keys.sort_by_key(Value::to_string);
+            let at = |item: &str| keys.iter().position(|k| k[1] == item).unwrap();
+            let mut projection = json!({"Module": {"state": {"shelf": {"item_order": [
+                keys, [[0, 1], [at(tagged)]], {"all": {"added": 0}, "tag": {"added": 1}},
+            ]}}}});
+            comparable(&mut projection);
+            projection
+        };
+        let mut same = Same::default();
+        same.ids.insert(b.clone(), a.clone());
+        same.ids.insert(a.clone(), b.clone());
+        let old = shelf(&a, &b, "one");
+        assert!(same.equal(&old, &shelf(&b, &a, "one")));
+        assert!(!same.equal(&old, &shelf(&b, &a, "two")));
     }
 }
