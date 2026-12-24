@@ -915,6 +915,63 @@ import ColophonHosts
         }
     }
 
+    /// A Bring Them In that only the earlier library records, and a later stop that waits on this device: the older record
+    /// neither starts the copy nor takes the stop away. It can, once the two agree.
+    @Test(arguments: [PairDecisions.Choice.separate, .notNow], [false, true])
+    func anEarlierLibrarysBringInNeverStartsOverAWaitingStop(stop: PairDecisions.Choice, bringing: Bool) async throws {
+        let device = try await WaitingChoice(PairDecisions(choice: stop, working: .earlier))
+        defer { device.stop() }
+        var older = PairDecisions(choice: .bringIn, working: .earlier)
+        older.bringing = bringing
+        try #require(await device.source.keepPairDecisions(older, pair: device.pair, declaring: true))
+        await device.home.answer()
+        for _ in 0..<3 {
+            let flow = await device.launch()
+            await flow.choiceCheckFinished()
+            await flow.journeyRefreshFinished()
+            await flow.refreshJourney()
+            #expect(flow.state == .open(.returning))
+            #expect(flow.session?.libraryID == device.pair.source)
+            #expect(flow.combineState == .idle)
+            #expect(flow.decisions(device.pair)?.choice == nil)
+            #expect(device.waits, "the stop is still known")
+        }
+    }
+
+    /// With access given, a confirmed Bring Them In goes on by itself at the next launch. A stop recorded in either library,
+    /// or a waiting file that can't be read, keeps it from starting.
+    @Test(arguments: ["agreed", "stop in the earlier library", "unreadable file"])
+    func aCopyStartsByItselfOnlyWhereEveryPlaceAgrees(found: String) async throws {
+        let device = try await WaitingChoice(PairDecisions(choice: .separate, working: .earlier))
+        defer { device.stop() }
+        try FileManager.default.removeItem(at: device.file)
+        await device.home.answer()
+        var flow = await device.launch()
+        // Right after the join the first checks can still find a collection of the kept library locked: ask again.
+        var seen: CombinePlan?
+        for _ in 0..<5 where seen == nil { seen = try? await flow.previewCombineAside(device.pair) }
+        let review = try #require(seen)
+        try #require(!review.importAccessNamespaces.isEmpty && review.catalogToSetUp.isEmpty)
+        try await flow.requestImportAccess(device.pair)
+        try #require(flow.decisions(device.pair)?.choice == .bringIn)
+        try #require(try await flow.previewCombineAside(device.pair).canBringIn)
+        try #require(flow.combineState == .idle)
+        switch found {
+        case "stop in the earlier library":
+            try #require(await device.source.keepPairDecisions(PairDecisions(choice: .notNow, working: .earlier), pair: device.pair, declaring: true))
+        case "unreadable file": try Data("no".utf8).write(to: device.file)
+        default: break
+        }
+        flow = await device.launch()
+        await flow.journeyRefreshFinished()
+        await flow.refreshJourney()
+        await flow.refreshJourney()
+        defer { flow.session?.stopSync() }
+        #expect(flow.combineState == (found == "agreed" ? .done(successor: nil) : .idle), "\(flow.combineState)")
+        #expect(flow.session?.libraryID == (found == "agreed" ? device.pair.kept : device.pair.source))
+        #expect(flow.decisions(device.pair)?.choice == (found == "agreed" ? .bringIn : nil))
+    }
+
     @Test(arguments: [false, true])
     func keepSeparateLeavesTheDeviceOnItsLibrary(hosted: Bool) async throws {
         let fixture = try Fixture()

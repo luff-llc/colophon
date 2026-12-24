@@ -2302,6 +2302,12 @@ actor SessionWorker {
         return counts
     }
 
+    /// Whether the folder holds a change that member wrote in the collection, readable or not.
+    func holdsRecords(of member: String, in namespace: String) throws -> Bool {
+        let medium = try storage()
+        return try ["ops", "state"].contains { try !medium.listing(prefix: "\($0)/\(member)/\(namespace)/").isEmpty }
+    }
+
     /// The collections this library declares.
     func declaredNamespaces() async throws -> Set<String> {
         let engine = try await requireOpenEngine()

@@ -1208,11 +1208,13 @@ import os
             if case .approval(let approval) = journey?.step, approval.route == .thisDevice || approval.route == .passkey,
                approval.request == nil, journey?.bringInKeys == nil, decisions(pair)?.choice == .bringIn, !plan.importAccessNamespaces.isEmpty,
                let request = plan.importRequest, request.state == .pending || request.state == .finishing {
+                guard await mayGoOnAlone(pair) else { return }
                 try await requestImportAccess(pair)
                 plan = try await previewCombineAside(pair)
             }
             if case .bringing = journey?.step {
                 if plan.canBringIn || decisions(pair)?.canFinish(plan) == true {
+                    guard await mayGoOnAlone(pair) else { return }
                     await combineAside(pair, automatic: true)
                 } else {
                     journey?.failure = .couldNotFinish
@@ -1640,9 +1642,12 @@ import os
 
     /// This device's record for the pair in its own copy of the kept library (`keptApp`), read without opening that
     /// library for use: a read-only reader of the decisions namespace, with its own journal, no home and no owner.
-    /// Nil when the device has no copy yet (no bring-in or switch happened) or the record isn't there.
-    private func keptCopyDecisions(_ pair: LibraryPair) async -> PairDecisions? {
-        guard let kept = try? keptApp(pair.kept), FileManager.default.fileExists(atPath: kept.privateContainer.path) else { return nil }
+    /// None when the device has no copy yet (no bring-in or switch happened) or the record isn't there.
+    private func keptCopyDecisions(_ pair: LibraryPair) async -> KnownDecisions {
+        guard let kept = try? keptApp(pair.kept) else { return .unreadable }
+        guard FileManager.default.fileExists(atPath: kept.privateContainer.path) else { return .none }
+        // A fetch that ended before the library's history arrived left nothing to read.
+        if let empty = try? kept.records.resolve().listing(prefix: "authority/").isEmpty, empty { return .none }
         var config = SessionConfiguration(memberLabel: kept.deviceLabel, namespaces: [ColophonSession.deviceNamespace],
             access: [.read], location: kept.records,
             privateContainer: kept.privateContainer.deletingLastPathComponent()
@@ -1654,10 +1659,31 @@ import os
         let reader = ColophonSession(configuration: config, expectedAccount: pair.kept)
         reader.stopSync()
         await reader.restore()
-        let read = reader.libraryID == pair.kept ? await reader.pairDecisions(pair) : nil
+        let read = reader.libraryID == pair.kept ? await reader.knownDecisions(pair) : .unreadable
         await reader.lock()
-        Self.trace("kept copy of \(pair.kept.prefix(8)): pair decisions \(read == nil ? "absent" : "found")")
+        Self.trace("kept copy of \(pair.kept.prefix(8)): pair decisions \(read.trace)")
         return read
+    }
+
+    /// Whether every place this device keeps the pair's choice in agrees that a copy may start by itself: the kept
+    /// library's copy here, the earlier library's, and the waiting file. In doubt it may not.
+    private func agreesToCopy(_ pair: LibraryPair, kept: KnownDecisions) async -> Bool {
+        guard kept.allowsCopy, waitingDecisions(pair).allowsCopy,
+              let source = try? await openAsideSource(pair.source, localOnly: true) else { return false }
+        return await source.knownDecisions(pair).allowsCopy
+    }
+
+    /// The same question right before a step of the journey starts by itself. If it may not, the person chooses again.
+    private func mayGoOnAlone(_ pair: LibraryPair) async -> Bool {
+        let agreed = await agreesToCopy(pair, kept: await keptCopyDecisions(pair))
+        // The person can have stopped it while this was read.
+        guard decisions(pair)?.choice == .bringIn else { return false }
+        if agreed { return true }
+        guard asideLibraries == pair, journey?.pair == pair, !isWorking else { return false }
+        Self.trace("journey: the choice isn't clear, so nothing starts by itself")
+        heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
+        setJourney(pair, working: .earlier, step: .found)
+        return false
     }
 
     /// Reads this device's record for the pair from `library` (the earlier library's local copy at arrival, the kept one
@@ -1820,6 +1846,13 @@ import os
         guard let bytes = try? AtomicFile.read(unkeptFile, maximumBytes: 64 * 1024),
               let held = try? JSONDecoder().decode([UnkeptDecisions].self, from: bytes) else { return nil }
         return held.first { $0.pair == Self.pairKey(pair) }?.decisions
+    }
+
+    private func waitingDecisions(_ pair: LibraryPair) -> KnownDecisions {
+        guard FileManager.default.fileExists(atPath: unkeptFile.path) else { return .none }
+        guard let bytes = try? AtomicFile.read(unkeptFile, maximumBytes: 64 * 1024),
+              let held = try? JSONDecoder().decode([UnkeptDecisions].self, from: bytes) else { return .unreadable }
+        return held.first { $0.pair == Self.pairKey(pair) }.map { .made($0.decisions) } ?? .none
     }
 
     private func keepUnkeptDecisions(_ decided: PairDecisions, for pair: LibraryPair) {
@@ -2093,27 +2126,17 @@ import os
         // readable before anything else opens. The kept library's record, the newer side, is read once it opens.
         // After a switch the decisions are only in the kept library: read this device's copy of it, when it has one.
         let waiting = unkeptDecisions(pair)
-        var stopped = false
-        if let kept = await keptCopyDecisions(pair) {
-            // The two histories have no shared revision order. If a recorded copy conflicts
-            // with a signed stop, ask again without writing either side. A completed switch
-            // still follows the kept library.
-            if kept.choice == .bringIn, !kept.broughtIn, let waiting, Self.opensAtOnce(waiting) {
-                // The person's stop here never reached that record. A recorded Bring Them In can start copying by
-                // itself, so nothing is chosen until they choose again, and the stop stays on this device until then.
-                stopped = true
-                heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
-            } else if kept.bringing, kept.choice == .bringIn, !kept.broughtIn,
-               let source = try? await openAsideSource(pair.source, localOnly: true),
-               let earlier = await source.pairDecisions(pair),
-               !earlier.bringing, !earlier.broughtIn, earlier.choice == .notNow || earlier.choice == .separate {
-                heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
-            } else {
-                heldDecisions[Self.pairKey(pair)] = kept
-            }
-        }
+        let kept = await keptCopyDecisions(pair)
+        if case .made(let recorded) = kept { heldDecisions[Self.pairKey(pair)] = recorded }
         if decisions(pair) == nil {
             await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
+        }
+        // A Bring Them In can start copying by itself. The places a choice is kept in have no shared order, so where one of
+        // them says otherwise or can't be read, nothing is chosen until the person chooses again, and nothing is written.
+        var stopped = false
+        if let found = decisions(pair) ?? waiting, found.choice == .bringIn, !found.broughtIn, !(await agreesToCopy(pair, kept: kept)) {
+            stopped = true
+            heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
         }
         if let waiting, !stopped {
             if decisions(pair) != nil { forgetUnkeptDecisions(pair) }
