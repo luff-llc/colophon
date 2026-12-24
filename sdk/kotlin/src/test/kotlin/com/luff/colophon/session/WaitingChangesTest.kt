@@ -97,12 +97,59 @@ class WaitingChangesTest {
             assertEquals(1, owner.session.worker.recordDue().notices.waiting.size, "the removal would lose it")
             owner.session.refresh()
             assertEquals(1, admitted(owner.session, "notes"), "the owner has it now")
+            // Tried again in the background with nothing new: still waiting, and the session is none the worse.
+            assertEquals(1, owner.session.worker.recordDue().notices.waiting.size)
+            owner.session.refresh()
+            assertEquals(null, owner.session.lastError)
             val id = owner.session.notices.waiting.single().id
-            assertFailsWith<Exception> { owner.session.enactChange(id) }
+            assertFailsWith<SessionError.WouldTakeBack> { owner.session.enactChange(id) }
+            assertEquals(SessionPhase.Ready, owner.session.phase, "a refusal is an answer, not a fault")
+            assertEquals(1, admitted(owner.session, "notes"))
             owner.session.enactChange(id, asSigned = true)
             assertTrue(owner.session.notices.waiting.isEmpty(), "in force as it was signed")
             assertEquals(0, admitted(owner.session, "notes"), "without what came late")
         } finally { devices.forEach { it.close() }; relay.stop() }
+    }
+
+    /** A removal nobody wrote after takes effect in the background. */
+    @Test fun aRemovalThatLosesNothingTakesEffectByItself() = runBlocking<Unit> {
+        val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-removal-alone", clockSource = clock)
+        val devices = ArrayList<Device>()
+        try {
+            val owner = Device(homes = listOf(home(relay)), createWithoutHome = false, now = clock).also { devices.add(it) }
+            owner.session.create(); owner.session.stopSync()
+            settle(owner, relay)
+            val phone = Device(medium = MemoryMedium(owner.medium.snapshot().filterKeys { it.startsWith("authority/") }),
+                homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())), createWithoutHome = false, now = clock).also { devices.add(it) }
+            phone.session.restore(); phone.session.stopSync()
+            approveByCode(phone.session, owner.session, """{"records":[{"access":"write","namespace":"notes"}]}""")
+            settle(owner, relay); settle(phone, relay)
+            waitAnHour(owner)
+            owner.session.performAct("device.remove", """{"key":"${phone.session.memberId}"}""")
+            settle(owner, relay); settle(phone, relay)
+            now.addAndGet(3_700_000)
+            assertTrue(owner.session.worker.recordDue().notices.waiting.isEmpty())
+            owner.session.refresh()
+            assertTrue(owner.session.state.value.members.single { it.id == phone.session.memberId }.revokedAt != null)
+        } finally { devices.forEach { it.close() }; relay.stop() }
+    }
+
+    /** What the core refuses while an act is planned was never signed: the library stays open and usable. */
+    @Test fun aRefusedActLeavesTheSessionAsItWas() = runBlocking<Unit> {
+        val owner = Device(now = clock)
+        try {
+            owner.session.create()
+            val nobody = """{"member":"${"0".repeat(64)}","records":[{"namespace":"notes","access":"read"}]}"""
+            for (ask in listOf<suspend () -> Unit>({ owner.session.performAct("member.access", nobody) }, { owner.session.previewAct("member.access", nobody) },
+                { owner.session.performAct("no.such.act", "{}") })) {
+                val refused = assertFailsWith<SessionError.InvalidCommand> { ask() }
+                assertTrue(refused.byCore)
+                assertTrue(!refused.message.isNullOrEmpty() && refused.message != SessionError.InvalidCommand().message, "in the core's words")
+                assertEquals(SessionPhase.Ready, owner.session.phase)
+            }
+            note(owner.session, "after")
+            assertEquals(1, admitted(owner.session))
+        } finally { owner.close() }
     }
 
     /** A removed key's lock is replaced for every key that stays. Where one of those is a passkey, a person confirms it. */

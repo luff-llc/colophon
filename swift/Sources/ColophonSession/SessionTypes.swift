@@ -59,6 +59,13 @@ public enum SessionError: Error, Equatable, Sendable {
     case notReady, staleRevision, destinationChanged, syncRequired, publicationUncertain, finalSyncDeclined
     case invalidCommand(String)
     public static var invalidCommand: Self { .invalidCommand("This command or extension envelope is invalid.") }
+    /// The change that waited stays waiting (`enactChange`): made now, it would take back what someone wrote, or put out
+    /// someone let in since.
+    public static var wouldTakeBack: Self {
+        .invalidCommand("This change would take back what someone wrote while it waited, or put out someone let in since. Call it off and make it again to keep that.")
+    }
+    /// The library's own rules make changes wait, and what was asked for has to take effect at once.
+    static var needsProposal: Self { .invalidCommand("This library requires a proposal before a key can be removed.") }
     /// New in 0.5: the account was created without a home and the host did not opt out (spec §18).
     case noHome
     /// New in 0.5: a step needs the owner controller (the person's passkey or owner key) and this
@@ -423,6 +430,8 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let addsKeys: [Key]
     /// Those of `addsKeys` that may change the library's rules; the others only let someone in.
     public let addsOwners: [String]
+    /// Those of `addsKeys` that may let others in only within limits of their own.
+    public let addsLimited: [String]
     /// The library's own keys it removes.
     public let dropsKeys: [String]
     /// It takes that one key out and does nothing beside it: removing the key again finishes it (`removeLibraryKey`).
@@ -432,9 +441,9 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     /// The addresses of the homes it lets in.
     public let homeEndpoints: [String]
     public init(id: String, by: String, issuedMs: Int64, recorded: Bool = true, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [], endsWriting: Bool = false,
-                widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], dropsKeys: [String] = [], removesKeyOnly: Bool = false, homes: Bool = false, homeEndpoints: [String] = []) {
+                widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], addsLimited: [String] = [], dropsKeys: [String] = [], removesKeyOnly: Bool = false, homes: Bool = false, homeEndpoints: [String] = []) {
         self.id = id; self.by = by; self.issuedMs = issuedMs; self.recorded = recorded; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
-        self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.dropsKeys = dropsKeys; self.removesKeyOnly = removesKeyOnly; self.homes = homes
+        self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.addsLimited = addsLimited; self.dropsKeys = dropsKeys; self.removesKeyOnly = removesKeyOnly; self.homes = homes
         self.homeEndpoints = homeEndpoints
     }
     /// `lawWaitingJson`'s rows.

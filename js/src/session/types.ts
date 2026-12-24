@@ -206,6 +206,8 @@ export interface WaitingChange {
   addsKeys: { id: string; label: string }[];
   /** Those of `addsKeys` that may change the library's rules; the others only let someone in. */
   addsOwners: string[];
+  /** Those of `addsKeys` that may let others in only within limits of their own. */
+  addsLimited: string[];
   /** The library's own keys it removes. */
   dropsKeys: string[];
   /** It takes that one key out and does nothing beside it. */
@@ -218,11 +220,11 @@ export interface WaitingChange {
 /** `law_waiting_json`'s rows. */
 export interface WaitingRow {
   id: string; by: string; issued_ms: number; recorded: boolean; due_ms: number; recovery: boolean; admits: [string, string][];
-  removes: string[]; ends_writing: boolean; widens: string[]; adds_keys: [string, string][]; adds_owners: string[]; drops_keys: string[]; removes_key_only: boolean; homes: boolean; home_endpoints: string[];
+  removes: string[]; ends_writing: boolean; widens: string[]; adds_keys: [string, string][]; adds_owners: string[]; adds_limited: string[]; drops_keys: string[]; removes_key_only: boolean; homes: boolean; home_endpoints: string[];
 }
 const named = (rows: [string, string][]): { id: string; label: string }[] => rows.map(([id, label]) => ({ id, label }));
 export const waitingChange = (r: WaitingRow): WaitingChange => ({ id: r.id, by: r.by, issuedMs: BigInt(r.issued_ms), recorded: r.recorded, dueMs: BigInt(r.due_ms),
-  recovery: r.recovery, admits: named(r.admits), removes: r.removes, endsWriting: r.ends_writing, widens: r.widens, addsKeys: named(r.adds_keys), addsOwners: r.adds_owners, dropsKeys: r.drops_keys, removesKeyOnly: r.removes_key_only, homes: r.homes, homeEndpoints: r.home_endpoints });
+  recovery: r.recovery, admits: named(r.admits), removes: r.removes, endsWriting: r.ends_writing, widens: r.widens, addsKeys: named(r.adds_keys), addsOwners: r.adds_owners, addsLimited: r.adds_limited, dropsKeys: r.drops_keys, removesKeyOnly: r.removes_key_only, homes: r.homes, homeEndpoints: r.home_endpoints });
 
 /** What a person may be shown about this account that is not content (§17.5, §18). */
 export interface SessionNotices {

@@ -213,6 +213,11 @@ that holds its own verified revocation is `denied`, as before.
     waits. If it would take back what someone wrote, or access given to someone since, it stays waiting: `cancelChanges()` and make it again to keep that, or
     `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing. That is also the
     way when a home is gone for good. `endsWriting` says when a change is likely to end someone's writing.
+  * **What the core refuses** while it plans an act or puts a change in force was never signed. The call throws
+    `invalidCommand` with the core's own words and the session stays as it was. `enactChange` throws
+    `SessionError.wouldTakeBack` (Kotlin: `SessionError.WouldTakeBack`) when only `asSigned` would do it.
+  * **For a screen**, the library flow lists the same changes with all each does (`waitingChanges`, in words by
+    `LibraryFlowWords.waitingChange`), and has `finishChange(_:)` for the one the person read and `stopChanges()` for all.
   * **A removal never waits for new keys.** When the key that signs it may not give the parts the member read a new epoch,
     the removal takes effect all the same: homes stop serving the member at once, and what is written next stays under the old
     epoch until an owner that may make one next changes the library, or syncs it from the command line. Refusing would leave

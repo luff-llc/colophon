@@ -292,6 +292,8 @@ A change that needs one of those, or gives what this device's key can't open, st
 Each syncs with every home first, so it waits while a home can't be heard, and is refused if it would take back what
 someone wrote while it waited, or access given to someone since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, [], true)`)
 to leave it out, or when a home is gone for good. `endsWriting` says when that is likely, as far as this device can tell.
+An act or a waiting change the core refuses was never signed: the call throws `SessionError` `invalidCommand` with the
+core's own words, and the session stays as it was.
 `cancelChanges()` calls off everything that waits. `acknowledgeActivation` marks one change seen and never calls it off.
 A library from before 1.0 may still hold a pending transition: `notices.pending` lists it and `veto` stops it.
 

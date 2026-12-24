@@ -333,6 +333,112 @@ class DeviceAppsTest {
         } finally { app.close(); relay.stop() }
     }
 
+    /** A change that waits is read whole in the app and finished there. What someone wrote meanwhile keeps it waiting. */
+    @Test(timeout = 300_000)
+    fun aWaitingChangeIsReadAndFinishedInTheApp() = runBlocking<Unit> {
+        val now = AtomicLong(System.currentTimeMillis())
+        val relay = RelayHome(base, clockSource = now::get)
+        val passkeys = object : LibraryPasskeys {
+            override suspend fun register(account: String, name: String): RegisteredPasskey = error("Unexpected passkey registration")
+            override fun authenticator(): PasskeyAuthenticator = error("Unexpected passkey assertion")
+            override fun restore(descriptor: ByteArray): AsyncKeyProvider = error("Unexpected passkey restore")
+            override fun isCancellation(error: Throwable) = false
+        }
+        val settings = LibraryFlowSettings(appName = "Taupe", relyingParty = "example.org", homeFor = { "$base/" }, homeLabel = "Test home",
+            homeRequest = { a, _ -> relay.memberRequest(a) }, now = now::get)
+        val app = App("Taupe", "notes", mutableListOf(), relay, now = now::get)
+        val owner = SoftwareKeys()
+        val flow = DeviceLibraryFlow(app.device, settings, passkeys, owner)
+        val words = LibraryFlowWords("Taupe", "notes")
+        var phone: Device? = null
+        try {
+            flow.start(); flow.startNewLibrary()
+            val session = app.keep(assertIs<LibraryFlowState.Open>(flow.state.value).session)
+            assertEquals(HomesAppointment.Done, session.appointHomes(listOf(HomeConfiguration("$base/", request = { relay.start(it); relay.memberRequest(it) },
+                transport = relay.transport()))))
+            session.stopSync()
+            suspend fun sync(vararg sessions: ColophonSession) { repeat(3) { for (s in sessions) { now.addAndGet(1000); s.syncNow(); relay.tick() } } }
+            sync(session)
+            val other = Device(medium = MemoryMedium(app.medium.snapshot().filterKeys { it.startsWith("authority/") }),
+                homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false, now = now::get).also { phone = it }
+            other.session.restore(); other.session.stopSync()
+            approveByCode(other.session, session, """{"records":[{"access":"write","namespace":"notes"}]}""")
+            sync(session, other.session)
+            session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"${KeyCustody.keyId(owner)}"}}""")
+            fun waiting() = flow.facts(session.state.value).waitingChanges
+            sync(session, other.session)
+            assertTrue(waiting().isEmpty())
+
+            val remove = """{"key":"${other.session.memberId}"}"""
+            session.performAct("device.remove", remove)
+            val early = waiting().single()
+            assertEquals(listOf(LibraryWaitingChange.Party("Test device")), early.does.putsOut)
+            assertTrue(!early.isRecorded && early.does.mayDoMore && early.madeBy.isThisDevice, "$early")
+            assertEquals(LibraryWaitingChange.Finish.LATER, early.finish)
+            flow.finishChange(early)
+            assertIs<LibraryFlowNotice.ChangeWaiting>(flow.notice.value)
+            sync(session, other.session)
+            val recorded = waiting().single()
+            assertTrue(recorded.isRecorded)
+            assertEquals(LibraryWaitingChange.Finish.LATER, recorded.finish)
+
+            // Written while it waited: finishing it would take that back.
+            note(other.session, "late")
+            sync(other.session)
+            now.addAndGet(3_700_000)
+            val due = waiting().single()
+            assertEquals(LibraryWaitingChange.Finish.NOW, due.finish)
+            assertTrue("Ends access for “Test device”." in words.waitingChange(due, now.get()).lines, "${words.waitingChange(due, now.get())}")
+            flow.finishChange(due)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.ChangeStaysWaiting, flow.notice.value)
+            assertEquals(SessionPhase.Ready, session.phase)
+            assertEquals(1, waiting().size)
+            assertEquals(1, admitted(session))
+            flow.finishChange(due.copy(does = due.does.copy(putsOut = listOf())))
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.ChangeReadsDifferently, flow.notice.value)
+
+            // Stopped and made again, it keeps the writing and can be finished.
+            flow.stopChanges()
+            assertTrue(waiting().isEmpty())
+            flow.finishChange(due)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.ChangeNoLongerWaits, flow.notice.value)
+            session.stopSync()
+            sync(session, other.session)
+            session.performAct("device.remove", remove)
+            sync(session)
+            now.addAndGet(3_700_000)
+            flow.finishChange(waiting().single())
+            assertTrue(waiting().isEmpty(), "${flow.notice.value}")
+            assertTrue(session.state.value.members.single { it.id == other.session.memberId }.revokedAt != null)
+            assertEquals(1, admitted(session), "what it wrote stays")
+        } finally { phone?.close(); app.close(); relay.stop() }
+    }
+
+    /** Everything a change does is said, by name where there is one, and what can't be told is said too. */
+    @Test fun aWaitingChangeIsSaidWhole() {
+        val words = LibraryFlowWords("Taupe", "notes")
+        fun party(name: String?) = LibraryWaitingChange.Party(name)
+        val all = LibraryWaitingChange.Effects(letsIn = listOf(party("Phone")), putsOut = listOf(party("Old phone"), party(null)), givesMore = listOf(party("Agent")),
+            takesWriting = true, addsKeys = listOf(LibraryWaitingChange.NewKey(party("Tablet"), changesRules = true),
+                LibraryWaitingChange.NewKey(party("Desk"), changesRules = false, hasLimits = true)),
+            removesKeys = listOf(party("Laptop")), changesHomes = true, newHomes = listOf("home.example"), mayDoMore = true)
+        assertEquals(listOf(
+            "Adds “Tablet” as a key that can change your library’s keys and rules.",
+            "Adds “Desk” as a key.",
+            "“Desk” can only let others in, within limits.",
+            "Removes “Laptop” as a key.",
+            "Lets in “Phone”.",
+            "Ends access for “Old phone” and a device, app or agent without a name.",
+            "Gives more access to “Agent”.",
+            "Changes the homes that keep your library.",
+            "Adds a home at home.example.",
+            "It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here."),
+            words.effects(all))
+        val only = LibraryWaitingChange("c", party("Laptop"), LibraryWaitingChange.Effects(removesKeys = listOf(party("Tablet")), mayDoMore = false),
+            isRecorded = true, dueMs = 1, finish = LibraryWaitingChange.Finish.NOW)
+        assertEquals(listOf("Removes “Tablet” as a key.", "Made by “Laptop”.", "Its wait is over."), words.waitingChange(only, 2).lines)
+    }
+
     /**
      * A new phone makes nothing by itself; an app that does not answer splits nothing; apps in different libraries
      * are a choice, never a dead end.

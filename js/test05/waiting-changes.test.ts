@@ -133,7 +133,9 @@ test('a removal that waited takes in what the homes hold first, and stays waitin
     equal((await owner.session.worker.recordDue()).notices.waiting.length, 1, 'the removal would lose it');
     await owner.session.refresh();
     equal(await admitted(owner.session), 2, 'the owner has it now');
-    await expect(owner.session.enactChange(owner.session.notices.waiting[0]!.id)).rejects.toThrow();
+    await expect(owner.session.enactChange(owner.session.notices.waiting[0]!.id)).rejects.toMatchObject({ code: 'invalidCommand' });
+    equal(owner.session.phase.kind, 'ready', 'a refusal is an answer, not a fault');
+    equal(await admitted(owner.session), 2, 'still usable');
     // Made again with it, the removal takes effect by itself.
     await owner.session.cancelChanges();
     await settle(owner);

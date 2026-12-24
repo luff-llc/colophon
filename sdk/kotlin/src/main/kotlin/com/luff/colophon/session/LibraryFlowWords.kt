@@ -131,6 +131,11 @@ class LibraryFlowWords(
         is LibraryFlowNotice.ChangeNeedsProposal -> "Your library’s own rules make this change wait. Propose it with colophon on a computer that has your library’s key; it takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.ChangeWaiting -> kind.untilMs?.let { "This change takes effect on ${moment(it)}, after your library’s waiting time." }
             ?: "This change takes effect after your library’s waiting time."
+        is LibraryFlowNotice.KeyRemovedWithMore -> "“${kind.name}” is being removed with other changes. Read them all in ${Page.waitingChanges}, then finish them there."
+        LibraryFlowNotice.ChangeStaysWaiting -> "The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again."
+        LibraryFlowNotice.ChangeReadsDifferently -> "Your library changed since you read this, so nothing was done. Read the change again, then finish it."
+        LibraryFlowNotice.ChangeNoLongerWaits -> "That change isn’t waiting any more: it took effect, or someone stopped it."
+        LibraryFlowNotice.ChangeNotFinishedHere -> "$capitalThisDevice can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         is LibraryFlowNotice.AccessWaiting -> "The new access for ${kind.name} takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.LetInNotSent -> "${kind.name} was let in, but the change hasn’t reached your library’s home yet. It gets in once $thisDevice syncs."
         LibraryFlowNotice.CannotLetIn -> "Only a device that can change your library’s keys lets another device in. Use the device where you made your library, or its passkey."
@@ -152,6 +157,9 @@ class LibraryFlowWords(
         const val keys = "Keys"
         const val access = "Access"
         const val homes = "Homes"
+        const val waitingChanges = "Waiting Changes"
+        const val finishChange = "Finish This Change"          // finishChange(change)
+        const val stopChange = "Stop This Change"              // stopChanges()
         const val letDeviceIn = "Let a Device In"
         const val addPasskey = "Add Passkey"
         const val addSecurityKey = "Add Security Key"
@@ -206,7 +214,7 @@ class LibraryFlowWords(
             key.isUnfinished || (key.isWaiting && (key.waitingUntilMs ?: Long.MAX_VALUE) <= nowMs) -> add("not finished: finish adding it to use it")
             key.isWaiting -> add("becomes a key ${at(key.waitingUntilMs)}")
             key.isBeingRemoved && (key.removingAtMs ?: Long.MAX_VALUE) <= nowMs ->
-                add(if (key.isRemovedWithMore) "being removed with other changes: finish them with the colophon tool on a computer" else "being removed: remove it again to finish")
+                add(if (key.isRemovedWithMore) "being removed with other changes: finish them in ${Page.waitingChanges}" else "being removed: remove it again to finish")
             key.isBeingRemoved -> add("removed ${at(key.removingAtMs)}")
             key.madeMs != null -> add("added ${day(key.madeMs, nowMs)}")
         }
@@ -227,6 +235,46 @@ class LibraryFlowWords(
         if (reads.isNotEmpty()) add("reads ${reads.joinToString(", ")}")
         a.endsMs?.let { add(if (a.hasEnded) "access ended ${day(it, nowMs)}" else "until ${day(it, nowMs)}") }
     }.joinToString(" · ")
+
+    /** A waiting change, whole: everything it does, whose it is, and when it can take effect. */
+    fun waitingChange(c: LibraryWaitingChange, nowMs: Long = System.currentTimeMillis()): Screen = Screen(
+        when {
+            c.does.addsKeys.isNotEmpty() -> "A key is being added to your library"
+            c.does.removesKeys.isNotEmpty() -> "A key is being removed from your library"
+            else -> "A change to your library is waiting"
+        }, effects(c.does) + listOfNotNull(
+            if (c.madeBy.isThisDevice) "You made this change on $thisDevice." else "Made by ${party(c.madeBy, "a key")}.",
+            when {
+                !c.isRecorded -> "Your library’s home hasn’t recorded it yet, and its wait counts from then. It can take effect ${at(c.dueMs)} at the earliest."
+                c.dueMs <= nowMs -> "Its wait is over."
+                else -> "It can take effect ${at(c.dueMs)}."
+            },
+            "Finish it on another device that can change your library’s keys.".takeIf { c.finish == LibraryWaitingChange.Finish.ELSEWHERE }))
+
+    /** Everything a waiting change does, a sentence each. What can't be told from here is said, never left out. */
+    fun effects(does: LibraryWaitingChange.Effects): List<String> = buildList {
+        val someone = "a device, app or agent"
+        fun list(parties: List<LibraryWaitingChange.Party>, kind: String) = names(parties.map { party(it, kind) }, "and")
+        if (does.isRecovery) add("Is a recovery, which can replace the keys that change your library.")
+        for (new in does.addsKeys) {
+            val key = party(new.key, "a key")
+            if (new.changesRules) add("Adds $key as a key that can change your library’s keys and rules.")
+            else {
+                add("Adds $key as a key.")
+                add("${key.capitalized()} can only let others in${if (new.hasLimits) ", within limits" else ""}.")
+            }
+        }
+        if (does.removesKeys.isNotEmpty()) add("Removes ${list(does.removesKeys, "a key")} as a key.")
+        if (does.letsIn.isNotEmpty()) add("Lets in ${list(does.letsIn, someone)}.")
+        if (does.putsOut.isNotEmpty()) add("Ends access for ${list(does.putsOut, someone)}.")
+        else if (does.takesWriting) add("Someone can change less of your library than now. Who can’t be shown here.")
+        if (does.givesMore.isNotEmpty()) add("Gives more access to ${list(does.givesMore, someone)}.")
+        if (does.changesHomes) add("Changes the homes that keep your library.")
+        if (does.newHomes.isNotEmpty()) add("Adds a home at ${names(does.newHomes, "and")}.")
+        if (does.mayDoMore) add("It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here.")
+    }
+    private fun party(p: LibraryWaitingChange.Party, kind: String): String =
+        if (p.isThisDevice) thisDevice else p.name?.let { "“$it”" } ?: "$kind without a name"
 
     fun home(h: LibraryHome): String = buildList {
         if (h.isMain) add("Main home")
@@ -282,6 +330,13 @@ class LibraryFlowWords(
 
     fun confirmEndAccess(a: LibraryAccess): Screen = Screen("End access for “${a.name}”?", listOf(
         "It can’t read or change your library after this. What it already changed stays."))
+
+    /** Asked before a waiting change is finished: all it does again. */
+    fun confirmFinishChange(c: LibraryWaitingChange): Screen = Screen("Finish this change?", effects(c.does) +
+        "If finishing it would take back what someone wrote while it waited, it stays waiting instead.")
+
+    fun confirmStopChange(): Screen = Screen("Stop this change?", listOf(
+        "It won’t take effect, and neither will any other change that is waiting. If you didn’t make it, check your keys and devices afterwards."))
 
     fun confirmRemoveHome(h: LibraryHome): Screen = Screen("Remove “${h.name}”?", listOf(
         "Your devices stop syncing through it. Your library stays on your devices and your other homes."))

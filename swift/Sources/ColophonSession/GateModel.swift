@@ -72,13 +72,9 @@ public enum GateModel {
         for change in notices.waiting {
             let ownChange = mine.contains(change.by)
             let ownKey = !change.addsKeys.isEmpty && change.addsKeys.allSatisfy { mine.contains($0.id) }
-            var lines: [String] = []
-            if !change.addsKeys.isEmpty { lines.append("Adds " + LibraryFlowWords.andList(change.addsKeys.map { name($0.id, $0.label) }) + " as a key.") }
-            if !change.dropsKeys.isEmpty { lines.append("Removes " + LibraryFlowWords.andList(change.dropsKeys.map { name($0) }) + " as a key.") }
-            if !change.admits.isEmpty { lines.append("Lets in " + LibraryFlowWords.andList(change.admits.map { name($0.id, $0.label) }) + ".") }
-            if !change.removes.isEmpty { lines.append("Ends access for " + LibraryFlowWords.andList(change.removes.map { name($0) }) + ".") }
-            if !change.widens.isEmpty { lines.append("Gives more access to " + LibraryFlowWords.andList(change.widens.map { name($0) }) + ".") }
-            if change.homes { lines.append("Changes the homes that keep your library.") }
+            var lines = LibraryFlowWords.effects(LibraryWaitingChange.Effects(change) { id, label in
+                .init(name: (label?.isEmpty == false ? label : nil) ?? names[id])
+            }, thisDevice: "this device")
             lines.append(ownChange ? NoticeWords.madeHere : "Made by " + name(change.by) + ".")
             lines.append("It takes effect " + LibraryFlowWords.when(DeviceLibraryFlow.date(change.dueMs), now: now)
                          + (change.recorded ? "." : ", or shortly after."))

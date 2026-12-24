@@ -1937,13 +1937,27 @@ actor SessionWorker {
     private func enact(_ id: String, owner: ColophonEngine, custody: KeyCustody, ownerID: String, asSigned: Bool = false,
                        inputs: Set<MediumEntry>? = nil) async throws {
         let stores = try await settled(owner, custody: custody, ownerID: ownerID) {
-            try await owner.execute(custody: custody) {
-                try asSigned ? $0.beginLawEnactAsSigned(proposal: id, entropy: Data()) : $0.beginLawEnact(proposal: id, entropy: Data())
-            }
+            try await owner.execute(custody: custody) { try Self.beginEnact($0, id, asSigned: asSigned) }
         }
         if let inputs { try checkInputs(inputs) }
         try await persist(stores, on: owner)
     }
+    /// Starts putting `id` in force. A refusal that taking it as signed would not meet is about what it would take back.
+    private nonisolated static func beginEnact(_ engine: AccountEngine, _ id: String, asSigned: Bool) throws -> AccountAction {
+        if !asSigned {
+            do { return try engine.beginLawEnact(proposal: id, entropy: Data()) } catch AccountError.Malformed {}
+        }
+        let action = try refusable { try engine.beginLawEnactAsSigned(proposal: id, entropy: Data()) }
+        guard asSigned else { throw SessionError.wouldTakeBack }
+        return action
+    }
+    /// Asks the core for something it refuses while nothing is signed yet: `Malformed` is then what the caller asked for,
+    /// not a fault of the library, so the session stays as it was.
+    private nonisolated static func refusable<T>(_ ask: () throws -> T) throws -> T {
+        do { return try ask() } catch AccountError.Malformed(_, let detail) { throw SessionError.invalidCommand(detail) }
+    }
+    /// The owner key this session signs with, for a screen that says what a change does to it.
+    func signingKeyID() async -> String? { try? await KeyCustody.keyID(of: ownerController) }
     /// Calls off every waiting change of law, signed by the owner key.
     func cancelChanges() async throws -> SessionSnapshot {
         try await gated {
@@ -1974,7 +1988,8 @@ actor SessionWorker {
     private var notHere: [String: String] = [:]
     private static func staysWaiting(_ error: any Error) -> Bool {
         if case SessionError.invalidCommand = error { return true }
-        return error is AccountError
+        // The engine's errors arrive wrapped (`ColophonEngine.run`).
+        return error is ColophonError
     }
     /// The changes `ownerID` signed whose delay is over, that ask for no passkey but those `holds` names.
     private func due(_ engine: ColophonEngine, ownerID: String, holds: (String) -> Bool) async throws -> [WaitingChange] {
@@ -2002,7 +2017,7 @@ actor SessionWorker {
         let endsWriting: [[String: String]]
 
         func requireImmediateRemoval() throws {
-            if held { throw SessionError.invalidCommand("This library requires a proposal before a key can be removed.") }
+            if held { throw SessionError.needsProposal }
         }
     }
     /// What a named act would newly allow and refuse for every key, what doing it needs, and its warnings, in the words
@@ -2010,7 +2025,7 @@ actor SessionWorker {
     func previewAct(_ act: String, arguments: Data) async throws -> Data {
         guard let engine else { throw SessionError.notReady }
         let draft = try Self.actJSON(act, arguments: arguments, change: false)
-        return Data(try await engine.run { try $0.lawPreviewJson(draftJson: draft) }.utf8)
+        return Data(try await engine.run { engine in try Self.refusable { try engine.lawPreviewJson(draftJson: draft) } }.utf8)
     }
     /// How long the law in force makes a change wait between its proposal and its effect (`amendDelay`), in seconds.
     /// Zero when changes take effect at once.
@@ -2072,7 +2087,8 @@ actor SessionWorker {
 
     private func actPlan(_ act: String, arguments: Data, on owner: ColophonEngine, requireImmediate: Bool) async throws -> ActPlan {
         let draft = try Self.actJSON(act, arguments: arguments, change: false)
-        let plan = try JSONDecoder().decode(ActPlan.self, from: Data(try await owner.run { try $0.lawPreviewJson(draftJson: draft) }.utf8))
+        let preview = try await owner.run { engine in try Self.refusable { try engine.lawPreviewJson(draftJson: draft) } }
+        let plan = try JSONDecoder().decode(ActPlan.self, from: Data(preview.utf8))
         if requireImmediate { try plan.requireImmediateRemoval() }
         return plan
     }
@@ -2389,8 +2405,8 @@ actor SessionWorker {
                         let arguments = Data(#"{"member":"\#(other)","records":\#(decisions)}"#.utf8)
                         try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
                                          requireImmediate: true)
-                    } catch SessionError.invalidCommand {
-                        NSLog("[colophon] device records: widening %@ waits for a proposal; not proposed here", other)
+                    } catch SessionError.invalidCommand(let reason) {
+                        NSLog("[colophon] device records: %@ is not widened here: %@", other, reason)
                     }
                 }
                 let staged = staging?.stores ?? []

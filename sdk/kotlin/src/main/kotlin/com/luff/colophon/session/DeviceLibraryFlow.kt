@@ -182,6 +182,8 @@ class DeviceLibraryFlow(
     private val waitingKeyFile = File(app.privateDirectory, "library-key-waiting.json")
     /** This app's own owner key's ID in the library, once known. */
     private var deviceOwnerId: String? = null
+    /** The key the open session signs changes of the library with: this app's own, or the passkey. */
+    private var signingKeyId: String? = null
     /** When each entry of the library's history was signed, by seq: dates keys and devices. Refreshed after each change. */
     private val _entryDates = MutableStateFlow<Map<Long, Long>>(mapOf())
     val entryDates: StateFlow<Map<Long, Long>> = _entryDates.asStateFlow()
@@ -628,6 +630,7 @@ class DeviceLibraryFlow(
         }
         _testLibraryEndsMs.value = ends
         deviceOwnerId = try { KeyCustody.keyId(deviceOwner) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        signingKeyId = session.worker.signingKeyId()
         refreshDates(session)
         _state.value = if (session.phase == SessionPhase.Denied) removed(session)
             else LibraryFlowState.Open(session, hasPasskey = app.notes.read()?.passkey != null)
@@ -653,6 +656,7 @@ class DeviceLibraryFlow(
             devices = devices(sessionState),
             access = access(sessionState),
             homes = homes(sessionState),
+            waitingChanges = waitingChanges(sessionState, canChange),
             protection = protection(keys, sessionState),
             canChangeKeys = canChange,
             libraryAddress = sessionState.libraryId?.let { id -> note?.home?.let { LibraryAddress(id, it).toString() } },
@@ -727,6 +731,31 @@ class DeviceLibraryFlow(
             val name = if (isDefault) settings.homeLabel else h.label.ifEmpty { runCatching { URI.create(first).host }.getOrNull() ?: first }
             LibraryHome(h.id, name, first, isDefault, h.primary, h.id in unreachable)
         }.sortedByDescending { it.isMain }
+    }
+
+    private fun waitingChanges(st: SessionState, canChange: Boolean): List<LibraryWaitingChange> {
+        val own = setOfNotNull(st.memberId, deviceOwnerId)
+        val names = (st.members.map { it.id to it.label } + st.libraryKeys.map { it.id to it.label }).filter { it.second.isNotEmpty() }.toMap()
+        fun party(id: String, label: String? = null) = LibraryWaitingChange.Party(label?.takeIf { it.isNotEmpty() } ?: names[id], id in own)
+        return st.notices.waiting.map { change ->
+            LibraryWaitingChange(change.id, party(change.by), LibraryWaitingChange.Effects(
+                letsIn = change.admits.map { party(it.id, it.label) },
+                putsOut = change.removes.map { party(it) },
+                givesMore = change.widens.map { party(it) },
+                takesWriting = change.endsWriting,
+                addsKeys = change.addsKeys.map { LibraryWaitingChange.NewKey(party(it.id, it.label), it.id in change.addsOwners, it.id in change.addsLimited) },
+                removesKeys = change.dropsKeys.map { party(it) },
+                changesHomes = change.homes,
+                newHomes = change.homeEndpoints.map { e -> runCatching { URI.create(e).host }.getOrNull() ?: e }.distinct(),
+                isRecovery = change.recovery,
+                // The one proof the core gives that a change does nothing beside what its fields name.
+                mayDoMore = !change.removesKeyOnly,
+            ), change.recorded, change.dueMs, finish = when {
+                !canChange || signingKeyId == null || signingKeyId in change.dropsKeys -> LibraryWaitingChange.Finish.ELSEWHERE
+                !change.recorded || change.dueMs > settings.now() -> LibraryWaitingChange.Finish.LATER
+                else -> LibraryWaitingChange.Finish.NOW
+            })
+        }
     }
 
     private fun protection(keys: List<LibraryKey>, st: SessionState): LibraryProtection {
@@ -877,6 +906,8 @@ class DeviceLibraryFlow(
      */
     private suspend fun orProposed(session: ColophonSession, change: suspend () -> Unit): Boolean {
         try { change() } catch (e: SessionError.InvalidCommand) {
+            // What the core itself refused can't be proposed either.
+            if (e.byCore) throw e
             val end = delayEnd(session) ?: throw e
             _notice.value = LibraryFlowNotice.ChangeNeedsProposal(end)
             return false
@@ -967,13 +998,55 @@ class DeviceLibraryFlow(
     private suspend fun removeKeyNow(session: ColophonSession, key: LibraryKey) {
         if (!orProposed(session) { session.removeLibraryKey(key.id, ownerKeys(session, setOf(key.id))) }) return
         if (session.homes.isNotEmpty()) session.syncNow()
-        if (session.libraryKeys.any { it.id == key.id })
-            _notice.value = LibraryFlowNotice.KeyRemovalWaiting(key.name, session.notices.waiting.firstOrNull { key.id in it.dropsKeys }?.dueMs)
-        else if (waitingKey()?.id == key.id) {
+        if (session.libraryKeys.any { it.id == key.id }) {
+            val removal = session.notices.waiting.firstOrNull { key.id in it.dropsKeys }
+            _notice.value = if (removal != null && !removal.removesKeyOnly && removal.recorded && removal.dueMs <= settings.now())
+                LibraryFlowNotice.KeyRemovedWithMore(key.name) else LibraryFlowNotice.KeyRemovalWaiting(key.name, removal?.dueMs)
+        } else if (waitingKey()?.id == key.id) {
             // It was still being added: nothing is left to finish, and adding one again registers a new one.
             waitingKeyFile.delete()
             session.libraryId?.let { account -> for (kind in PENDING_KINDS) File(app.privateDirectory, "library-$kind-$account.pending").delete() }
         }
+    }
+
+    // Changes that wait
+
+    /**
+     * Finishes the waiting change the person read whole ([shown]), once its wait is over: with the passkeys and security keys
+     * that stay, where it removes a key. One that does something else by now, or would take back what someone wrote while it
+     * waited, stays waiting and says so.
+     */
+    suspend fun finishChange(shown: LibraryWaitingChange) = act {
+        val session = openSession()
+        // What the change does may have moved on with the library. Finishing it asks every home once more, and needs them all.
+        if (session.homes.isNotEmpty()) session.syncNow()
+        val change = facts(session.state.value).waitingChanges.firstOrNull { it.id == shown.id }
+        _notice.value = when {
+            change == null -> LibraryFlowNotice.ChangeNoLongerWaits
+            change.does != shown.does -> LibraryFlowNotice.ChangeReadsDifferently
+            change.finish == LibraryWaitingChange.Finish.ELSEWHERE -> LibraryFlowNotice.ChangeNotFinishedHere
+            change.finish == LibraryWaitingChange.Finish.LATER -> LibraryFlowNotice.ChangeWaiting(change.dueMs.takeIf { change.isRecorded })
+            else -> try {
+                val removed = session.notices.waiting.firstOrNull { it.id == shown.id }?.dropsKeys.orEmpty().toSet()
+                session.enactChange(shown.id, ownerKeys(session, removed))
+                if (session.homes.isNotEmpty() && !session.syncNow()) LibraryFlowNotice.NotSyncing else null
+            } catch (_: SessionError.WouldTakeBack) { LibraryFlowNotice.ChangeStaysWaiting
+            } catch (_: SessionError.InvalidCommand) { LibraryFlowNotice.ChangeNotFinishedHere
+            } catch (_: SessionError.StaleRevision) { LibraryFlowNotice.ChangeReadsDifferently
+            } catch (_: SessionError.NotReady) { LibraryFlowNotice.HomeNotAnswering }
+        }
+        refreshDates(session)
+    }
+
+    /** Calls off every change that waits, not one alone. A key this app was adding with one is no longer shown as waiting. */
+    suspend fun stopChanges() = act {
+        val session = openSession()
+        session.cancelChanges()
+        waitingKey()?.let { key ->
+            if (session.libraryKeys.none { it.id == key.id } && session.notices.waiting.addingAt(key.id) == null) waitingKeyFile.delete()
+        }
+        if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.NotSyncing
+        refreshDates(session)
     }
 
     // Homes
