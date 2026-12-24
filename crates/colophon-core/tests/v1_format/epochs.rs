@@ -333,6 +333,15 @@ fn shares_the_law_forbids(out: &mut Out, mut c: Case) {
     };
     let env = renews(&c, sg![A], 160);
     c.refuse(env, "malformed");
+    // Any act that ends as one on records does holds a member to those listed.
+    for g in l["grants"].as_array_mut().unwrap() {
+        if g["id"] == AGENT_K.id {
+            g["acts"] = json!(["member", "\n.read"]);
+        }
+    }
+    c.amend(&l, sg![A, B], 163);
+    let env = renews(&c, sg![A], 166);
+    c.refuse(env, "malformed");
     for g in l["grants"].as_array_mut().unwrap() {
         if g["id"] == AGENT_K.id {
             g["acts"] = json!(["member"]);

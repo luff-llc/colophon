@@ -58,7 +58,6 @@ fn encode(v: &Value, out: &mut Vec<u8>) {
         Value::Bool(true) => out.extend_from_slice(b"true"),
         Value::Bool(false) => out.extend_from_slice(b"false"),
         Value::Number(n) => {
-            assert!(!n.is_f64(), "floats are not used in these vectors");
             out.extend_from_slice(n.to_string().as_bytes());
         }
         Value::String(s) => escape(s, out),

@@ -1746,15 +1746,14 @@ impl State {
                         require(
                             statement.what
                                 == model::What::Amend(evidence::digest(
-                                    canonical_law.to_string().as_bytes(),
+                                    evidence::canonical(&canonical_law).as_bytes(),
                                 )),
                             "the statement does not name the law",
                         )?;
                         Ok(law)
                     }
                     file::Reading::UpdateRequired(version) => {
-                        let text =
-                            serde_json::to_string(&value).map_err(|e| malformed(e.to_string()))?;
+                        let text = evidence::canonical(&value);
                         require(
                             statement.what == model::What::Amend(evidence::digest(text.as_bytes())),
                             "the statement does not name the law",

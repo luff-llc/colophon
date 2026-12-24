@@ -43,6 +43,8 @@ fn places(v: &Value, at: &str, out: &mut Vec<String>) {
     }
 }
 
+const HEX_DIGEST: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
 /// Values of the kinds the format has, and of none.
 fn odd(dice: &mut Dice) -> Value {
     let all = [
@@ -51,6 +53,7 @@ fn odd(dice: &mut Dice) -> Value {
         json!("nobody"), json!("anyone"), json!("use"), json!("sensitive"), json!("amend"), json!("member"),
         json!("member.add"), json!("read"), json!("write"), json!("rekey"), json!("renew"), json!("sign"),
         json!("0000-01-01T00:00:00Z"), json!("2026-11-11T08:02:05Z"), json!("2027-02-30T00:00:00Z"), json!([]), json!({}),
+        json!(1.5), json!(1e16), json!(-9_007_199_254_740_992_i64), json!([HEX_DIGEST]),
         json!([null]), json!({"some": 1}), json!([{}]), json!([{"all": []}]), json!(["home"]), json!(["member"]),
     ];
     dice.pick(&all).clone()

@@ -97,7 +97,7 @@ fn verify(proof: &Value, state: &State, now_ms: i64) -> Result<MemberLink> {
         "member.link: foreign person history",
     )?;
     require(
-        state.history().get((link.seq - 1) as usize) == Some(&link.head),
+        crate::v05::encoding::nth(state.history(), link.seq) == Some(&link.head),
         "member.link: the proof does not cite this history",
     )?;
     let signer = controller(state, &link.controller, now_ms)?;

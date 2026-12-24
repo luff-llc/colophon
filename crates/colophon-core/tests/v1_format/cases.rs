@@ -2439,6 +2439,8 @@ fn links(out: &mut Out) {
         json!({"seq": 0}),
         json!({"seq": 2}),
         json!({"seq": 9}),
+        json!({"seq": 4_294_967_297_u64, "head": c.id()}),
+        json!({"head": [good["head"]]}),
         json!({"head": "0".repeat(64)}),
         json!({"note": "more"}),
     ];

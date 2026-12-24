@@ -289,6 +289,10 @@ impl PendingAction {
             Stage::Sign(s) => &s.steps,
         }
     }
+    /// Whether the entry to sign has no more than `room` bytes.
+    fn fits(&self, room: u64) -> bool {
+        self.steps().iter().all(|step| step.body().len() as u64 <= room)
+    }
     /// The account this action is for.
     pub fn account(&self) -> &AccountId {
         &self.account
@@ -563,8 +567,19 @@ impl Account {
         signers: &[String],
         seed: [u8; 32],
     ) -> Result<PendingAction> {
+        self.renew_shares(member, signers, seed, crate::v05::write::records::SHARES_IN_AN_ENTRY)
+    }
+
+    /// [`Account::begin_renew_shares`] with at most `most` shares.
+    fn renew_shares(
+        &self,
+        member: &str,
+        signers: &[String],
+        seed: [u8; 32],
+        most: usize,
+    ) -> Result<PendingAction> {
         self.require_writable()?;
-        let batch = crate::v05::write::records::prepare_renew_shares(
+        let batch = crate::v05::write::records::prepare_some_shares(
             &self.writable_objects(),
             self.now_ms,
             signers,
@@ -572,6 +587,7 @@ impl Account {
             member,
             &self.d.keys,
             seed,
+            most,
         )?;
         Ok(self.batch_action("renew", batch))
     }
@@ -696,7 +712,9 @@ impl Account {
     /// The next thing a library's own key should do unasked, one action at a time until there is
     /// none: a new epoch where someone who may no longer read still holds the latest
     /// ([`Account::namespaces_to_rekey`]), then the epochs a member is owed. A host calls it
-    /// after each sync as an owner. `None` too when these signers may not, or for now cannot.
+    /// after each sync as an owner. `None` too when these signers may not, or for now cannot: a
+    /// day holds only so many entries, and shares leave half of it free, so that a member can
+    /// still be ended.
     pub fn begin_upkeep(
         &self,
         signers: &[String],
@@ -706,13 +724,27 @@ impl Account {
         if self.require_writable().is_err() || self.d.auth.vault_retiring() {
             return Ok(None);
         }
-        let may = |act: &str| st.permits_at(signers, act, self.issue_ms());
+        let Some(by) = signers.first() else {
+            return Ok(None);
+        };
+        let at = self.issue_ms();
+        let may = |act: &str| st.permits_at(signers, act, at);
         if may("rekey") {
             if let Some(part) = self.rekey_parts(&self.namespaces_to_rekey()).first() {
-                return self.begin_rekey(part, signers, seed).map(Some);
+                let room = st.room_today(by, at, false, 1);
+                let action = self.begin_rekey(part, signers, seed)?;
+                return Ok(Some(action).filter(|action| action.fits(room)));
             }
         }
-        if !may(st.renew_act(false, signers, self.issue_ms())) {
+        if !may(st.renew_act(false, signers, at)) {
+            return Ok(None);
+        }
+        let room = st.room_today(by, at, true, 2);
+        // Beside the shares an entry holds its header and the member's ID.
+        let most = usize::try_from(room.saturating_sub(1_024)).unwrap_or(usize::MAX)
+            / crate::v05::write::records::SHARE_BYTES;
+        let most = most.min(crate::v05::write::records::SHARES_IN_AN_ENTRY);
+        if most == 0 {
             return Ok(None);
         }
         // Only a device that opened every epoch a member lacks can pass them on.
@@ -724,7 +756,8 @@ impl Account {
             .collect();
         Ok(owed
             .iter()
-            .find_map(|member| self.begin_renew_shares(member, signers, seed).ok()))
+            .find_map(|member| self.renew_shares(member, signers, seed, most).ok())
+            .filter(|action| action.fits(room)))
     }
 
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and

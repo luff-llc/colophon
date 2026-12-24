@@ -151,6 +151,10 @@ impl Request {
         let mut sink = Unknown::default();
         let unknown = &mut sink;
         let env = RawEnvelope::parse(envelope, bounds::REQUEST_BODY, embedded)?;
+        require(
+            crate::v05::encoding::numbers_are_whole(&env.value),
+            "a number that is not whole, or too large",
+        )?;
         let mut o = Obj::new(env.value.clone(), "request")?;
         require(
             o.string("protocol")? == "colophon/request/5",

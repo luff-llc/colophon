@@ -1013,9 +1013,7 @@ fn transition_batch(
         ),
     };
     require(
-        a_seq
-            .checked_sub(1)
-            .and_then(|i| state.history().get(i as usize))
+        crate::v05::encoding::nth(state.history(), a_seq)
             == Some(&a_digest),
         "anchor is not on this branch",
     )?;
@@ -1823,9 +1821,7 @@ fn final_over(verified: &VerifiedObjects<'_>, activation_seq: u64) -> Result<Pen
         if !required.iter().any(|h| h == by)
             || env.value.get("protocol").and_then(Value::as_str) != Some("colophon/head/5")
             || seq < act.seq
-            || seq
-                .checked_sub(1)
-                .and_then(|i| state.history().get(i as usize))
+            || crate::v05::encoding::nth(state.history(), seq)
                 .map(String::as_str)
                 != Some(dg)
         {
@@ -2107,9 +2103,7 @@ fn judge_heads(
     if recording(&xa) || recording(&xb) {
         // §8.6 rule 1 settles this divergence. An honest home signs a head over what it held,
         // and later over the entry that displaced it, however far past the divergence it is.
-        let standing = at
-            .checked_sub(1)
-            .and_then(|i| st.history().get(i as usize))
+        let standing = crate::v05::encoding::nth(st.history(), at)
             .ok_or_else(|| unavailable("the held history does not reach the divergence"))?;
         let (later_side, issued_later, issued_earlier) = if issued_a > issued_b {
             (&xa, issued_a, issued_b)

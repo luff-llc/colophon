@@ -285,7 +285,8 @@ state for host extensions; routes are not a 0.5 requirement.
 
 Every change of keys, homes, access and imports is one change of law, signed once by the owner's key. It takes effect at
 once unless the library's law has a delay. Then it is a `WaitingChange`: `dueMs` says when it may take effect, the
-session that signed it puts it in force once it is due, `enactChange(id)` does so from any device, and
+session that signed it puts it in force once it is due, `enactChange(id)` does so from any device
+(`{ withoutLateWrites: true }` when someone who loses access by it wrote since it was signed, to go ahead without that), and
 `cancelChanges()` calls off everything that waits. `acknowledgeActivation` marks one change seen and never calls it off.
 A library from before 1.0 may still hold a pending transition: `notices.pending` lists it and `veto` stops it.
 
