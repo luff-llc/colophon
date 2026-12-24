@@ -103,6 +103,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
     let _run = if changes_library(name, rest) {
         match dirs(env, wanted) {
             Ok((owner, _)) => Some(crate::dir::owner_run_lock(&owner)?),
+            Err(e @ CliError::Usage(_)) if wanted.is_some() => return Err(e),
             Err(_) => None,
         }
     } else {
@@ -329,6 +330,7 @@ pub(crate) fn dirs(env: &Env, wanted: Option<&str>) -> CliResult<(MemberDir, Mem
     let all = list_members(&env.root)?;
     let (account, name) = match wanted.map(|w| w.split_once('/').ok_or(w)) {
         None => ("", None),
+        Some(Ok(("", _))) => return Err(usage("--as takes <key> or <library id>/<key>")),
         Some(Ok((account, name))) => (account, Some(name)),
         Some(Err(name)) => ("", Some(name)),
     };

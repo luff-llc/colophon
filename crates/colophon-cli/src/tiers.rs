@@ -264,8 +264,15 @@ fn set(
     let now = match read(&s, ns) {
         Ok(now) => now,
         Err(e) if reply.exit == 0 => return Err(e),
-        // The unconfirmed publication is what to report: it says when to retry.
-        Err(_) => to,
+        // The unconfirmed publication is what to report: it says when to retry. Which tier
+        // stands is not known.
+        Err(e) => {
+            for key in ["tier", "name", "about"] {
+                reply.value[key] = Value::Null;
+            }
+            reply.text = Some(format!("{ns} was set to {} on this computer, but its tier now can't be read: {}", to.name(), e.detail()));
+            return Ok(reply);
+        }
     };
     if now != to {
         // Someone else's tier stands. An unconfirmed publication still says when to retry.

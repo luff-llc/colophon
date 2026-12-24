@@ -205,6 +205,8 @@ fn a_named_key_sets_the_tiers_of_its_own_library_only() {
         let refused = run(&owner, p, &[&["--as", "work"], words].concat()).unwrap_err();
         assert!(refused.to_string().contains("more than one"), "{refused}");
     }
+    let refused = run(&owner, p, &["--as", "/work", "namespace", "add", "library.names"]).unwrap_err();
+    assert!(refused.to_string().contains("<library id>/<key>"), "{refused}");
 }
 
 fn device_of(owner: &Path, account: &str) -> String {
@@ -453,6 +455,17 @@ fn a_tier_held_only_by_a_home_this_computer_never_heard_of_is_replaced_too() {
     act(&phone, false, &["sync"]).unwrap();
     let _ = act(&phone, true, &["write", "library.tiers", "tier", payload]);
     assert_eq!(act(&there, true, &["--as", "owner", "tier", "notes"]).unwrap()["tier"], "public");
+
+    // One sync carries it to the home that lost it.
+    let tiers = |relay: &relay_support::Relay| {
+        let found = std::process::Command::new("find").arg(relay.dir.join("data")).args(["-path", "*library.tiers*", "-type", "f"]).output().unwrap();
+        String::from_utf8(found.stdout).unwrap().lines().count()
+    };
+    let missed = tmp.join("missed");
+    copy_folder(&here, &missed);
+    assert_ne!(tiers(&first), tiers(&second));
+    act(&missed, false, &["tier", "notes", "public"]).unwrap();
+    assert_eq!(tiers(&first), tiers(&second));
 
     let set = act(&here, false, &["tier", "notes", "local"]).unwrap();
     assert_eq!((&set["from"], &set["published"]), (&json!("public"), &json!(true)), "{set}");
