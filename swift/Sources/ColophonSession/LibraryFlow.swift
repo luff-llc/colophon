@@ -398,6 +398,20 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case accessWaiting(name: String, until: Date?)
         /// This device became a key of the library (after Make This Device a Key).
         case becameKey
+        /// Removing the key `name` is part of a change that does more: the person sees all of it in Waiting Changes and
+        /// finishes it there.
+        case keyRemovedWithMore(name: String)
+        /// The change still waits: until `until`, when a home recorded it.
+        case changeWaiting(until: Date?)
+        /// Finishing the change would take back what someone wrote while it waited, or put out someone let in since: it
+        /// stays waiting.
+        case changeStaysWaiting
+        /// The library moved on since the person read the change, which may do something else now. Nothing was done.
+        case changeReadsDifferently
+        /// The change took effect meanwhile, or was called off.
+        case changeNoLongerWaits
+        /// This device could not finish the change; another one that can change the library's keys may.
+        case changeNotFinishedHere
     }
     /// Why it didn't finish, when the flow knows: shown under the notice in plain words.
     public enum Cause: Sendable, Equatable { case libraryDidNotOpen, changedMeanwhile, homeUnreachable, earlierHomeUnreachable, iCloudStopped }
@@ -429,6 +443,8 @@ public struct LibraryKey: Sendable, Equatable, Identifiable {
     /// A removal of this key is waiting; it stops being a key at `removingAt`, when known.
     public var isBeingRemoved = false
     public var removingAt: Date?
+    /// The change that removes it does more than that: it is finished from the list of waiting changes (`LibraryFlow.finishChange`), not by removing the key again.
+    public var isRemovedWithMore = false
     public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
         self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed
         self.changesKeys = changesKeys; self.isLastOwner = isLastOwner
@@ -483,7 +499,8 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
 /// Review of one grant under the current law. While expired these are the rights
 /// that would return, never evidence of current access.
 public struct LibraryRenewal: Sendable, Equatable, Decodable {
-    public enum Result: Sendable, Equatable { case confirmed, reviewAgain, unconfirmed }
+    /// `waiting`: signed, and in force once the library's own delay is over.
+    public enum Result: Sendable, Equatable { case confirmed, waiting, reviewAgain, unconfirmed }
     public struct Record: Sendable, Equatable, Decodable {
         public enum Level: String, Sendable, Decodable { case read = "Read", propose = "Propose", write = "Write" }
         public let namespace: String
@@ -511,9 +528,10 @@ public struct LibraryRenewal: Sendable, Equatable, Decodable {
 
     public var latestEnd: Date? { limit.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
 
+    /// The same access, whatever its end: a renewal moves that, and the library's own limit with it.
     func sameGrant(as other: Self) -> Bool {
         account == other.account && member == other.member && name == other.name && since == other.since
-            && limit == other.limit && records == other.records && services == other.services && remaining == other.remaining
+            && records == other.records && services == other.services && remaining == other.remaining
     }
 }
 
@@ -535,6 +553,86 @@ public struct LibraryHome: Sendable, Equatable, Identifiable {
     public init(id: String, name: String, address: URL, isDefault: Bool, isMain: Bool, unreachable: Bool) {
         self.init(name: name, address: address, isDefault: isDefault)
         self.id = id; self.isMain = isMain; self.unreachable = unreachable
+    }
+}
+
+/// A change to the library that waits out its delay, with everything it is known to do. `LibraryFlowWords.waitingChange`
+/// says it; `LibraryFlow.finishChange` takes the one the person read.
+public struct LibraryWaitingChange: Sendable, Equatable, Identifiable {
+    /// A key, device, app or agent. `name` is nil when the library has none for it.
+    public struct Party: Sendable, Equatable {
+        public var name: String?
+        public var isThisDevice: Bool
+        /// When a passkey or security key was made, which tells it from another of its kind.
+        public var made: Date?
+        public init(name: String?, isThisDevice: Bool = false, made: Date? = nil) {
+            self.name = name; self.isThisDevice = isThisDevice; self.made = made
+        }
+    }
+    /// `changesRules`: it may change the library's keys and rules. Otherwise it only lets others in, `hasLimits`: within
+    /// limits of its own.
+    public struct NewKey: Sendable, Equatable {
+        public var key: Party
+        public var changesRules: Bool
+        public var hasLimits: Bool
+        public init(key: Party, changesRules: Bool, hasLimits: Bool = false) {
+            self.key = key; self.changesRules = changesRules; self.hasLimits = hasLimits
+        }
+    }
+    public struct Effects: Sendable, Equatable {
+        public var letsIn: [Party] = []
+        public var putsOut: [Party] = []
+        public var givesMore: [Party] = []
+        /// Someone can change less than now, as far as this device can tell.
+        public var takesWriting = false
+        public var addsKeys: [NewKey] = []
+        public var removesKeys: [Party] = []
+        /// It changes which homes keep the library, or which one is the main one.
+        public var changesHomes = false
+        /// The hosts of the homes it lets in.
+        public var newHomes: [String] = []
+        public var isRecovery = false
+        /// Nothing here proves that this is all: it may change other rules of the library too.
+        public var mayDoMore = true
+        public init() {}
+        /// What `change` does, its keys, devices, apps and agents named by `party` (an ID, and the label the change gives).
+        init(_ change: WaitingChange, party: (String, String?) -> Party) {
+            letsIn = change.admits.map { party($0.id, $0.label) }
+            putsOut = change.removes.map { party($0, nil) }
+            givesMore = change.widens.map { party($0, nil) }
+            takesWriting = change.endsWriting
+            addsKeys = change.addsKeys.map {
+                NewKey(key: party($0.id, $0.label), changesRules: change.addsOwners.contains($0.id), hasLimits: change.addsLimited.contains($0.id))
+            }
+            removesKeys = change.dropsKeys.map { party($0, nil) }
+            changesHomes = change.homes
+            for endpoint in change.homeEndpoints {
+                let host = URL(string: endpoint)?.host() ?? endpoint
+                if !newHomes.contains(host) { newHomes.append(host) }
+            }
+            isRecovery = change.recovery
+            // The one proof the core gives that a change does nothing beside what its fields name.
+            mayDoMore = !change.removesKeyOnly
+        }
+    }
+    public enum Finish: Sendable, Equatable {
+        /// Its wait is over, and this device can finish it.
+        case now
+        /// It still waits: for its date, or for a home to record it.
+        case later
+        /// This device can't: its key may not change the library's keys, or is one the change removes.
+        case elsewhere
+    }
+    public var id: String
+    /// Whose key signed it.
+    public var madeBy: Party
+    public var does: Effects
+    /// A home recorded it, which its wait counts from. Before that `due` is the earliest it can take effect.
+    public var isRecorded: Bool
+    public var due: Date
+    public var finish: Finish
+    public init(id: String, madeBy: Party, does: Effects, isRecorded: Bool, due: Date, finish: Finish) {
+        self.id = id; self.madeBy = madeBy; self.does = does; self.isRecorded = isRecorded; self.due = due; self.finish = finish
     }
 }
 
@@ -660,6 +758,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var access: [LibraryAccess] { get }
     /// A key this device is still adding (see `LibraryPendingKey`). Nil when none.
     var pendingKey: LibraryPendingKey? { get }
+    /// The changes that wait out the library's delay, each with all it does.
+    var waitingChanges: [LibraryWaitingChange] { get }
     /// The keys this device holds or is adding, for notices to tell the person's own change from another's.
     var ownKeyIDs: Set<String> { get }
     /// The parts of the library this app can give a device, app or agent access to, for the Edit Access screen.
@@ -764,6 +864,12 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func removeKey(_ id: String) async
     /// Finishes adding `pendingKey` once its wait is over: one more prompt for that key, then it opens the library alone.
     func finishPendingKey() async
+    /// Finishes the waiting change the person read whole (`shown`), once its wait is over: with the passkeys and security
+    /// keys that stay, where it removes a key. One the library moved on from, or that would take back what someone wrote
+    /// while it waited, stays waiting, with a notice.
+    func finishChange(_ shown: LibraryWaitingChange) async
+    /// Calls off every change that waits, not one alone.
+    func stopChanges() async
 
     /// From Another Device, for a device with no library address: shows a short code (`anotherDevice`) that a device
     /// of the library types in Let a Device In. Once that device answers, this one asks to join its library and ends in
@@ -945,6 +1051,9 @@ public extension LibraryFlow {
     var ownKeyIDs: Set<String> { [] }
     var accessParts: [String] { [] }
     func finishPendingKey() async {}
+    var waitingChanges: [LibraryWaitingChange] { [] }
+    func finishChange(_ shown: LibraryWaitingChange) async {}
+    func stopChanges() async {}
     func renewalReview(for access: LibraryAccess) async -> LibraryRenewal? { nil }
     func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result { .reviewAgain }
     func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?, reviewed: LibraryRenewal?) async {}

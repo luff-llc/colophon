@@ -1629,8 +1629,14 @@ impl<S: RecordSource> Engine<S> {
         let remote = self.home_mut(home).remote.clone();
         let mut queued = 0usize;
         for (p, sha) in &remote {
-            if let Some(paths::Kind::Live { namespace, .. }) = paths::classify(p) {
+            if let Some(paths::Kind::Live { namespace, author, .. }) = paths::classify(p) {
                 if !super::in_scope(&self.options, &namespace) {
+                    continue;
+                }
+                // The slot of someone removed says nothing any more: their last position was kept
+                // as a record.
+                let gone = self.account.record_authority().member(&author);
+                if gone.is_some_and(|m| m.revoked_seq.is_some()) {
                     continue;
                 }
                 let ours = self.ix.live_have.get(p).map(|h| super::hex(&h.sha));
@@ -3719,21 +3725,33 @@ impl<S: RecordSource> Engine<S> {
             });
             return Ok(());
         }
-        if super::hex(&super::sha(&r.body)) != sha || r.body.len() > super::MAX_RECORD {
+        if r.body.len() > super::MAX_RECORD {
             report.faults.push(Fault::Mismatch {
                 home: home.into(),
                 path: path.into(),
             });
             return Ok(());
         }
+        // A slot is replaced in place, so a list read in parts can name the value before this one.
+        // What the home holds now is judged by itself below, and is what a newer head replaces.
+        let served = super::hex(&super::sha(&r.body));
+        if served != sha {
+            self.home_mut(home).remote.insert(path.to_string(), served.clone());
+        }
+        let sha = served.as_str();
         let cand = HeldRecord {
             path: path.to_string(),
             bytes: r.body.clone(),
         };
         // Verify before anything else: the value is a valid live record of this account, or it
         // is not a value to compare with.
+        let verdict = self.account.preview_live(cand.clone(), false)?;
+        // A value this library refuses its writer is no fault of the home, and no position.
+        if matches!(verdict, crate::v05::live::LiveVerdict::Refused(_)) {
+            return Ok(());
+        }
         let valid = matches!(
-            self.account.preview_live(cand.clone(), false)?,
+            verdict,
             crate::v05::live::LiveVerdict::Current
                 | crate::v05::live::LiveVerdict::Superseded
                 | crate::v05::live::LiveVerdict::Retained

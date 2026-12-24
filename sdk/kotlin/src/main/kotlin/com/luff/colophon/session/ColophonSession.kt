@@ -361,10 +361,10 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         restore()
         if (!hasUsableContent) throw SessionError.NotReady()
         val lease = context
-        val observed = _state.value.namespaceRevisions[namespace] ?: 0u
+        val observed = _state.value.namespaceRevisions[namespace]
         try {
             val result = worker.query(namespace, name, argumentsJson)
-            if (context != lease || !hasUsableContent || (_state.value.namespaceRevisions[namespace] ?: 0u) != observed) throw SessionError.StaleRevision()
+            if (context != lease || !hasUsableContent || _state.value.namespaceRevisions[namespace] != observed) throw SessionError.StaleRevision()
             result
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (context == lease) handleCommandError(e); throw e }
@@ -404,11 +404,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         if (!hasUsableContent) throw SessionError.NotReady()
         // Fenced as `query` is: a fold that returns after the session locked, lost access or changed account is stale.
         val lease = context
-        val observed = _state.value.namespaceRevisions[namespace] ?: 0u
+        val observed = _state.value.namespaceRevisions[namespace]
         try {
             val result = worker.view(namespace)
             afterViewForTests?.invoke()
-            if (context != lease || !hasUsableContent || (_state.value.namespaceRevisions[namespace] ?: 0u) != observed) throw SessionError.StaleRevision()
+            if (context != lease || !hasUsableContent || _state.value.namespaceRevisions[namespace] != observed) throw SessionError.StaleRevision()
             result
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (context == lease) handleCommandError(e); throw e }
@@ -476,14 +476,13 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         worker.addController(ControllerSpec(d, label, roles, d.form == SignForm.WEBAUTHN, null, listOf()), key)
     } }
     /**
-     * Puts a waiting change of law in force once it is due (`notices.waiting`). It is refused when someone who loses access by it
-     * wrote since it was signed, so it syncs first, and is refused ([SessionError.NotReady]) where it can't. [withoutLateWrites] goes ahead without that, so that they can't hold it off by writing.
+     * Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by
+     * itself, unless the change removes a key and [keeping], the library's other passkeys, must confirm their new lock.
+     * It syncs with every home first, and is refused if it would take back what someone wrote while it waited, or access given to someone since.
+     * Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
      */
-    suspend fun enactChange(id: String, withoutLateWrites: Boolean = false) =
-        syncMutex.withLock {
-            if (!withoutLateWrites && homesConfigured && !facade { runSync() }) throw worker.syncFirst()
-            owner { worker.enactChange(id, withoutLateWrites) }
-        }
+    suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf(), asSigned: Boolean = false) =
+        syncMutex.withLock { owner { worker.enactChange(id, keeping, asSigned) } }
     /** Calls off every waiting change of law. */
     suspend fun cancelChanges() = syncMutex.withLock { owner { worker.cancelChanges() } }
     /**
@@ -504,8 +503,6 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             val d = a.provider.keyDescriptor()
             ControllerSpec(d, a.label, a.roles, d.form == SignForm.WEBAUTHN, null, listOf()) to a.provider
         }
-        // One of these that is due takes effect in this call, once this device knows what others wrote meanwhile.
-        if (homesConfigured && worker.dueChangeAwaitsSync()) syncNow()
         val outcome = try { val (o, s) = worker.appointHomes(homes, added); apply(s); o }
         catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
         if (homes.isNotEmpty() && !homesConfigured) { homesConfigured = true; set { copy(syncState = HomeSyncState.Idle) } }
@@ -627,6 +624,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
                 lastSyncedMs = if (status == HomeSyncState.Idle) System.currentTimeMillis() else lastSyncedMs) }
             if (result.changed || phase != SessionPhase.Ready) refresh(true)
             else try { apply(worker.currentSnapshot()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) keepUp()
             status == HomeSyncState.Idle
         } catch (e: CancellationException) { throw e
         } catch (e: HomeTransportException.Offline) { set { copy(syncState = HomeSyncState.Offline(e.reason)) }; false
@@ -635,6 +633,12 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             if (e is AccountException.NewerFormat) fail(e)
             false
         } catch (e: Exception) { set { copy(syncState = HomeSyncState.Error(e.message ?: e.javaClass.simpleName)) }; false }
+    }
+
+    /** The library's own keys a day's limit or an end of access left owed. They are not what this sync was for, so a failure doesn't fail it. */
+    private suspend fun keepUp() {
+        try { if (phase == SessionPhase.Ready && worker.keepUp()) { refresh(true); requestSync() } } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { set { copy(lastError = e.message) } }
     }
 
     /** Wakes the background exchange loop (a local change, the network came back). */
@@ -664,7 +668,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         dueJob = scope.launch {
             while (isActive) {
                 delay(60_000)
-                if (phase == SessionPhase.Ready) try { apply(worker.recordDue()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                if (phase == SessionPhase.Ready) try { syncMutex.withLock { apply(worker.recordDue()) } } catch (e: CancellationException) { throw e }
+                    // It is tried again; the person can see why it has not happened yet.
+                    catch (e: Exception) { set { copy(lastError = e.message) } }
             }
         }
     }

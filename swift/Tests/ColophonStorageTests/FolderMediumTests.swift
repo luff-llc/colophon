@@ -30,6 +30,24 @@ struct FolderMediumTests {
         #expect(try medium.listing().first { $0.path == "authority/00000001.json" }?.version == before)
     }
 
+    /// Two apps share the folder: one that heard an older position from a home doesn't write it over the other's newer one.
+    @Test func aSlotNeverGoesBackToAnOlderPosition() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let one = FolderMedium(folder: root, coordinated: false), other = FolderMedium(folder: root, coordinated: false)
+        let path = "state/a/notes/slot.json"
+        func position(_ clock: Int) -> MediumWrite {
+            let body = Data(#"{"clock":\#(clock)}"#.utf8).base64EncodedString()
+            return MediumWrite(path: path, bytes: Data(#"{"body":"\#(body)","signature":""}"#.utf8))
+        }
+        try one.write([position(5)])
+        try other.write([position(9)])
+        try one.write([position(7), MediumWrite(path: "ops/a/notes/000000000001-b.json", bytes: Data([1]))])
+        #expect(try one.read(path) == position(9).bytes)
+        #expect(try one.read("ops/a/notes/000000000001-b.json") == Data([1]), "the rest of the save is written")
+        try one.write([position(10)])
+        #expect(try other.read(path) == position(10).bytes)
+    }
+
     @Test func packedRecordsListAndReadAsTheyWereWritten() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let medium = FolderMedium(folder: root, coordinated: false)

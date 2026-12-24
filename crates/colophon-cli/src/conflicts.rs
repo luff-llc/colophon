@@ -286,7 +286,7 @@ fn keep(env: &mut Env, mut s: Session, choice: &str, review: &str, yes: bool) ->
             "versions"
         }
     ));
-    crate::owner::agree(env, yes, "Keep this one? [y/N] ", "nothing changed")?;
+    crate::owner::agree(env, &mut s, yes, "Keep this one? [y/N] ", "nothing changed")?;
     let action = match s.engine.account().begin_write(
         BOOKS,
         kind,

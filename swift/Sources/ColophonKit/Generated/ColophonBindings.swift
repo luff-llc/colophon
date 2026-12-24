@@ -1327,7 +1327,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-     * acts that let a member or a home in or give one more.
+     * acts that give a member more. It lets nobody in: `begin_approve` lets in a key whose
+     * pairing is confirmed, `begin_law_with_homes` a home; an act with a `request` here is
+     * `refused:outOfScope`.
      */
     func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data) throws  -> AccountAction
     
@@ -1341,6 +1343,15 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * since: such a member cannot hold off its removal by writing. No entropy.
      */
     func beginLawEnactAsSigned(proposal: String, entropy: Data) throws  -> AccountAction
+    
+    /**
+     * `begin_law` for acts that let homes in (`home.add` with the home's `request` and `terms`),
+     * beside any others. `home_addresses` says where each of those requests was fetched, in the
+     * order of the acts: pass only an address the owner gave, whose home itself answered with that
+     * request over TLS. The request must be a home's, ask only to serve as one and name that
+     * address or a place under it. It lets in no device, app or agent. 32 bytes of entropy.
+     */
+    func beginLawWithHomes(changeJson: String, homeAddresses: [String], keysJson: [String], signers: [String], evidence: [Signature], entropy: Data) throws  -> AccountAction
     
     /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
@@ -1630,6 +1641,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func lawGraphJson() throws  -> String
     
     /**
+     * The last live position of everyone `change_json` takes writing from, as the record it is
+     * kept as. Store these and send them to every home before the change is signed: a device
+     * that is not an owner may not send another's record, so a copy made with the change could
+     * stay on the device that made it. None once they are held.
+     */
+    func lawLastPositions(changeJson: String, signers: [String]) throws  -> [Store]
+    
+    /**
      * What a draft law would newly allow and refuse for every key, what adopting it needs and
      * its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
      */
@@ -1641,7 +1660,7 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func lawShowJson() throws  -> String
     
     /**
-     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * The bytes each signer of a law entry signs first (see `begin_law` and `begin_law_with_homes`). `change_json` is a
      * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
     func lawStatement(changeJson: String, keysJson: [String], signers: [String]) throws  -> Data
@@ -1889,6 +1908,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
      */
     func unlockEpochsBeforeLoad(answers: [EpochAnswer]) throws  -> Changes
+    
+    /**
+     * The key whose device does the library's upkeep in the background: of those that may do it,
+     * the one that signed the latest change of law, so two devices never race to record it.
+     */
+    func upkeepFallsTo() throws  -> String?
     
     /**
      * The verdict the engine would give `bytes` at `path`, without holding them.
@@ -2342,7 +2367,9 @@ open func beginImport(namespace: String, batchJson: String, entropy: Data)throws
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-     * acts that let a member or a home in or give one more.
+     * acts that give a member more. It lets nobody in: `begin_approve` lets in a key whose
+     * pairing is confirmed, `begin_law_with_homes` a home; an act with a `request` here is
+     * `refused:outOfScope`.
      */
 open func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data)throws  -> AccountAction  {
     return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -2382,6 +2409,28 @@ open func beginLawEnactAsSigned(proposal: String, entropy: Data)throws  -> Accou
     uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact_as_signed(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(proposal),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * `begin_law` for acts that let homes in (`home.add` with the home's `request` and `terms`),
+     * beside any others. `home_addresses` says where each of those requests was fetched, in the
+     * order of the acts: pass only an address the owner gave, whose home itself answered with that
+     * request over TLS. The request must be a home's, ask only to serve as one and name that
+     * address or a place under it. It lets in no device, app or agent. 32 bytes of entropy.
+     */
+open func beginLawWithHomes(changeJson: String, homeAddresses: [String], keysJson: [String], signers: [String], evidence: [Signature], entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_law_with_homes(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(changeJson),
+        FfiConverterSequenceString.lower(homeAddresses),
+        FfiConverterSequenceString.lower(keysJson),
+        FfiConverterSequenceString.lower(signers),
+        FfiConverterSequenceTypeSignature.lower(evidence),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -3151,6 +3200,23 @@ open func lawGraphJson()throws  -> String  {
 }
     
     /**
+     * The last live position of everyone `change_json` takes writing from, as the record it is
+     * kept as. Store these and send them to every home before the change is signed: a device
+     * that is not an owner may not send another's record, so a copy made with the change could
+     * stay on the device that made it. None once they are held.
+     */
+open func lawLastPositions(changeJson: String, signers: [String])throws  -> [Store]  {
+    return try  FfiConverterSequenceTypeStore.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_law_last_positions(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(changeJson),
+        FfiConverterSequenceString.lower(signers),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * What a draft law would newly allow and refuse for every key, what adopting it needs and
      * its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
      */
@@ -3177,7 +3243,7 @@ open func lawShowJson()throws  -> String  {
 }
     
     /**
-     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * The bytes each signer of a law entry signs first (see `begin_law` and `begin_law_with_homes`). `change_json` is a
      * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
 open func lawStatement(changeJson: String, keysJson: [String], signers: [String])throws  -> Data  {
@@ -3786,6 +3852,19 @@ open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
     uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(
             self.uniffiCloneHandle(),
         FfiConverterSequenceTypeEpochAnswer.lower(answers),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The key whose device does the library's upkeep in the background: of those that may do it,
+     * the one that signed the latest change of law, so two devices never race to record it.
+     */
+open func upkeepFallsTo()throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_upkeep_falls_to(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -8605,13 +8684,20 @@ public struct AccountMember: Equatable, Hashable {
      * The controllers that signed the entry that granted it (empty for a recording entry).
      */
     public let grantedBy: [String]
+    /**
+     * The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
+     */
+    public let lastMs: Int64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(id: String, label: String, kind: AccountMemberKind, kindRaw: String?, grant: AccountGrant?, since: UInt64, revokedAt: UInt64?, writes: UInt64, expiresMs: Int64?, provisional: Bool, home: Bool, session: UInt64, 
         /**
          * The controllers that signed the entry that granted it (empty for a recording entry).
-         */grantedBy: [String]) {
+         */grantedBy: [String], 
+        /**
+         * The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
+         */lastMs: Int64?) {
         self.id = id
         self.label = label
         self.kind = kind
@@ -8625,6 +8711,7 @@ public struct AccountMember: Equatable, Hashable {
         self.home = home
         self.session = session
         self.grantedBy = grantedBy
+        self.lastMs = lastMs
     }
 
     
@@ -8655,7 +8742,8 @@ public struct FfiConverterTypeAccountMember: FfiConverterRustBuffer {
                 provisional: FfiConverterBool.read(from: &buf), 
                 home: FfiConverterBool.read(from: &buf), 
                 session: FfiConverterUInt64.read(from: &buf), 
-                grantedBy: FfiConverterSequenceString.read(from: &buf)
+                grantedBy: FfiConverterSequenceString.read(from: &buf), 
+                lastMs: FfiConverterOptionInt64.read(from: &buf)
         )
     }
 
@@ -8673,6 +8761,7 @@ public struct FfiConverterTypeAccountMember: FfiConverterRustBuffer {
         FfiConverterBool.write(value.home, into: &buf)
         FfiConverterUInt64.write(value.session, into: &buf)
         FfiConverterSequenceString.write(value.grantedBy, into: &buf)
+        FfiConverterOptionInt64.write(value.lastMs, into: &buf)
     }
 }
 
@@ -12618,14 +12707,22 @@ public struct Owed: Equatable, Hashable {
     public let namespace: String
     public let epoch: UInt64
     public let provisional: Bool
+    /**
+     * This device holds the epoch's key, and so can pass it on.
+     */
+    public let held: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(member: String, namespace: String, epoch: UInt64, provisional: Bool) {
+    public init(member: String, namespace: String, epoch: UInt64, provisional: Bool, 
+        /**
+         * This device holds the epoch's key, and so can pass it on.
+         */held: Bool) {
         self.member = member
         self.namespace = namespace
         self.epoch = epoch
         self.provisional = provisional
+        self.held = held
     }
 
     
@@ -12647,7 +12744,8 @@ public struct FfiConverterTypeOwed: FfiConverterRustBuffer {
                 member: FfiConverterString.read(from: &buf), 
                 namespace: FfiConverterString.read(from: &buf), 
                 epoch: FfiConverterUInt64.read(from: &buf), 
-                provisional: FfiConverterBool.read(from: &buf)
+                provisional: FfiConverterBool.read(from: &buf), 
+                held: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -12656,6 +12754,7 @@ public struct FfiConverterTypeOwed: FfiConverterRustBuffer {
         FfiConverterString.write(value.namespace, into: &buf)
         FfiConverterUInt64.write(value.epoch, into: &buf)
         FfiConverterBool.write(value.provisional, into: &buf)
+        FfiConverterBool.write(value.held, into: &buf)
     }
 }
 
@@ -23532,13 +23631,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_import() != 64191) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 26259) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 14107) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() != 18120) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact_as_signed() != 42753) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law_with_homes() != 38644) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() != 36796) {
@@ -23703,13 +23805,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_graph_json() != 55211) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_last_positions() != 44328) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_preview_json() != 9933) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_show_json() != 57146) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_law_statement() != 36467) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_statement() != 4213) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_waiting_json() != 65507) {
@@ -23845,6 +23950,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() != 45303) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() != 13329) {

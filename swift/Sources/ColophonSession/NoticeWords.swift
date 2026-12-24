@@ -11,7 +11,7 @@ enum NoticeWords {
     static let yourKeyWaiting = "Your new key is waiting"
     static let madeHere = "You made this change on this device."
     static let madeWithKeyHeldHere = "Made with a key this device also holds."
-    static let stopsAll = "Stopping it also stops any other change to the library’s rules that is waiting. It counts once your home has it."
+    static let stopCounts = "Stopping it counts once your home has it."
     static let unnamedKey = "a key without a name"
     static let libraryChangeWaiting = "A change to your library is waiting"
     static let homesWaiting = "A change to your library’s homes is waiting"
@@ -36,6 +36,9 @@ enum NoticeWords {
     static func stopIt(before ms: Int64, now: Date = Date()) -> String {
         "If this wasn’t you, tap \(LibraryFlowWords.StopChange.button) before " + LibraryFlowWords.time(DeviceLibraryFlow.date(ms), now: now) + "."
     }
+
+    /// Shown while more than one change waits: calling one off calls them all off.
+    static let stopsAll = "\(LibraryFlowWords.StopChange.button) stops every change that is waiting, not only this one."
 
     // Why a notice's button didn't finish (`LibraryActionModel`), never the error's own text.
     static let offline = "Couldn’t reach your home, so nothing was sent. Try again when this device is online."

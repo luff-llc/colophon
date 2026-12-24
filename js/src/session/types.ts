@@ -188,7 +188,9 @@ export interface WaitingChange {
   /** The key that signed it. */
   by: string;
   issuedMs: bigint;
-  /** The earliest it can take effect. The delay counts from the home's recording, so it may be a little later. */
+  /** A home recorded it, which is what its delay counts from: `dueMs` is exact. Before that it is the earliest it can be. */
+  recorded: boolean;
+  /** When it can take effect. */
   dueMs: bigint;
   /** A recovery: it waits the recovery delay. */
   recovery: boolean;
@@ -196,12 +198,20 @@ export interface WaitingChange {
   admits: { id: string; label: string }[];
   /** The members whose access it ends. */
   removes: string[];
+  /** It ends someone's writing, as far as this device can tell now. What they wrote since it was signed is not taken back unasked (`enactChange`). */
+  endsWriting: boolean;
   /** The members it gives more. */
   widens: string[];
   /** The library's own keys it adds. */
   addsKeys: { id: string; label: string }[];
+  /** Those of `addsKeys` that may change the library's rules; the others only let someone in. */
+  addsOwners: string[];
+  /** Those of `addsKeys` that may let others in only within limits of their own. */
+  addsLimited: string[];
   /** The library's own keys it removes. */
   dropsKeys: string[];
+  /** It takes that one key out and does nothing beside it. */
+  removesKeyOnly: boolean;
   /** It changes which homes keep the library, or which one orders it. */
   homes: boolean;
   /** The addresses of the homes it lets in. */
@@ -209,12 +219,12 @@ export interface WaitingChange {
 }
 /** `law_waiting_json`'s rows. */
 export interface WaitingRow {
-  id: string; by: string; issued_ms: number; due_ms: number; recovery: boolean; admits: [string, string][];
-  removes: string[]; widens: string[]; adds_keys: [string, string][]; drops_keys: string[]; homes: boolean; home_endpoints: string[];
+  id: string; by: string; issued_ms: number; recorded: boolean; due_ms: number; recovery: boolean; admits: [string, string][];
+  removes: string[]; ends_writing: boolean; widens: string[]; adds_keys: [string, string][]; adds_owners: string[]; adds_limited: string[]; drops_keys: string[]; removes_key_only: boolean; homes: boolean; home_endpoints: string[];
 }
 const named = (rows: [string, string][]): { id: string; label: string }[] => rows.map(([id, label]) => ({ id, label }));
-export const waitingChange = (r: WaitingRow): WaitingChange => ({ id: r.id, by: r.by, issuedMs: BigInt(r.issued_ms), dueMs: BigInt(r.due_ms),
-  recovery: r.recovery, admits: named(r.admits), removes: r.removes, widens: r.widens, addsKeys: named(r.adds_keys), dropsKeys: r.drops_keys, homes: r.homes, homeEndpoints: r.home_endpoints });
+export const waitingChange = (r: WaitingRow): WaitingChange => ({ id: r.id, by: r.by, issuedMs: BigInt(r.issued_ms), recorded: r.recorded, dueMs: BigInt(r.due_ms),
+  recovery: r.recovery, admits: named(r.admits), removes: r.removes, endsWriting: r.ends_writing, widens: r.widens, addsKeys: named(r.adds_keys), addsOwners: r.adds_owners, addsLimited: r.adds_limited, dropsKeys: r.drops_keys, removesKeyOnly: r.removes_key_only, homes: r.homes, homeEndpoints: r.home_endpoints });
 
 /** What a person may be shown about this account that is not content (§17.5, §18). */
 export interface SessionNotices {

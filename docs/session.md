@@ -93,9 +93,10 @@ before any namespace is asked about, so a service or identity-only member, or on
 `libraryNamespaces`, is `denied` too and never `ready`. Then, for each namespace in `libraryNamespaces`, the session asks
 the engine's `access`: no denial, the namespace is readable; `notReadable` or `unavailable`, the phase is
 `unavailable(reason)`; `notGranted` for a namespace that the member's verified grant (`me().member.grant.namespaces`)
-does not name is not this member's namespace and is skipped (neither denied nor published); anything else (`revoked`,
-`expired`, `budgetSpent`, `notGranted` on a granted namespace, or a reason the SDK does not know) is `denied`. Revisions
-are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
+does not name is not this member's namespace and is skipped (neither denied nor published), and so is a granted one that
+an owner has since taken away while others are left; anything else (`revoked`, `expired`, `budgetSpent`, `notGranted` on
+every granted namespace, or a reason the SDK does not know) is `denied`. What a session holds of a namespace that was
+taken away is cleared, and a read of it that is still running is `staleRevision`. Revisions are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
 `GrantedNamespacesTests` and `MemberReadinessTests` (Swift), `LibraryNamespacesTest`, `GrantedNamespacesTest` and
 `MemberReadinessTest` (Kotlin), `library-namespaces.test.ts`, `granted-namespaces.test.ts` and
 `member-readiness.test.ts` (JS).
@@ -192,14 +193,16 @@ that holds its own verified revocation is `denied`, as before.
   the homes (no relaunch; pass the same homes in `SessionConfiguration.homes` from the next launch). The answer is
   `HomesAppointment.done`.
   * **Where the law makes changes wait** the call answers `.pending(changes:)` with the sorted IDs of this owner's waiting
-    changes that carry what was asked (`notices.waiting` says until when). The session that asked finishes by itself after a
-    sync once the change is due, slot included; after a relaunch, call it again with the same arguments.
+    changes that carry what was asked (`notices.waiting` says until when). A device key gets its slot by itself
+    after a sync once the change is due. For a passkey, and after a relaunch, call it again with the same arguments: nothing
+    asks a person in the background.
   * **Idempotent, and bound to what was asked.** What is done is read from the account, never from local memory: a call
     after a crash between any two steps, or after `.pending`, finishes the rest and never signs any part twice. A home is
     done when a current home, or one a waiting change of this owner lets in, names its configured endpoint, whatever member
     the home answers with later; its `request` is called only while none does, and a request that names another account or
     does not name the configured endpoint is refused before anything is signed. The key is done when the library, or a
-    waiting change of this owner, has it: the same key with another label or standing is refused, not skipped. The slot is
+    waiting change of this owner, has it: the same key with another label or standing (`WaitingChange.addsOwners`) is refused,
+    not skipped. The slot is
     done when a slot has exactly the new key as its holder (a combined slot does not count). `insecureHome` for a home that
     is not `https`; `invalidCommand` for a home that is not current and has no `request`, for a request bound elsewhere, and
     for a key already present with another label or standing.
@@ -208,6 +211,26 @@ that holds its own verified revocation is `denied`, as before.
     `HomesAppointment.Done` or `HomesAppointment.Pending(changes)`.
 * **Every other change of keys, homes and access** is one signed change of law too: `performAct(_:arguments:)` takes an act of
   the library's law and its arguments, such as `performAct("home.remove", arguments:)` with `{"home": id}`.
+  * **A change that waited** is put in force by the device that signed it, with everything it leaves owed (new epochs, the
+    keys of whoever may now read, a new vault after a removed key), in one save. One that needs a person to confirm a
+    passkey stays in `notices.waiting` until `enactChange(_:keeping:)` is called with the library's other passkeys. One that
+    gives what this device's key can't open stays there too, for a device whose key can (at once, such a change is refused).
+  * **A device key that may change the library** has its own slot from the save that brings it in. A passkey's is made with
+    the person there, by `appointHomes`.
+  * **Every change that waited** takes in what every home holds before it takes effect, whatever it does: someone let in
+    meanwhile, or whose access changed by itself, may have written what it would take back. While a home can't be heard it
+    waits. If it would take back what someone wrote, or access given to someone since, it stays waiting: `cancelChanges()` and make it again to keep that, or
+    `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing. That is also the
+    way when a home is gone for good. `endsWriting` says when a change is likely to end someone's writing.
+  * **What the core refuses** while it plans an act or puts a change in force was never signed. The call throws
+    `invalidCommand` with the core's own words and the session stays as it was. `enactChange` throws
+    `SessionError.wouldTakeBack` (Kotlin: `SessionError.WouldTakeBack`) when only `asSigned` would do it.
+  * **For a screen**, the library flow lists the same changes with all each does (`waitingChanges`, in words by
+    `LibraryFlowWords.waitingChange`), and has `finishChange(_:)` for the one the person read and `stopChanges()` for all.
+  * **A removal never waits for new keys.** When the key that signs it may not give the parts the member read a new epoch,
+    the removal takes effect all the same: homes stop serving the member at once, and what is written next stays under the old
+    epoch until an owner that may make one next changes the library, or syncs it from the command line. Refusing would leave
+    the member in.
 
 ## Refresh and the exchange with each home
 
@@ -338,10 +361,8 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 * `waiting`: each change of law waiting out the library's delay (`WaitingChange`): the key that signed it, when it is due, whom
   it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges()` calls
   off every waiting change, and `mayCancelWaiting` says whether this device holds a key that may. `enactChange(_:)` puts one in
-  force once it is due; the device that signed it does so by itself. It is refused when someone who loses access by it wrote
-  since it was signed; `withoutLateWrites: true` goes ahead without what they wrote. Otherwise finishing it,
-  by itself or by the call, waits for a sync with every home that began after it was due (`SessionError.syncRequired`). A
-  change is not shown here on the device whose own bring-in it allows.
+  force once it is due (`recorded`: before a home recorded it, `dueMs` is only the earliest it can be); the device that signed it does so by itself. A change is not shown here on the device whose own
+  bring-in it allows.
 * `pending`: transitions of a library from before changes of law, still waiting, with their signers, veto deadline and
   `vetoable`. `veto(_:)` signs a veto, stores it and submits it to every home, retrying until each has receipted it or 300 s
   have passed.

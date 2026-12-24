@@ -957,6 +957,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact_as_signed(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_law_with_homes(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof(
@@ -1065,6 +1067,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_graph_json(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_law_last_positions(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_preview_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_show_json(
@@ -1160,6 +1164,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_tools_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_verdict_of(
     ): Int
@@ -1634,6 +1640,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact_as_signed(`ptr`: Long,`proposal`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_law_with_homes(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`homeAddresses`: RustBuffer.ByValue,`keysJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`evidence`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_live_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_member_link_proof(`ptr`: Long,`project`: RustBuffer.ByValue,`member`: RustBuffer.ByValue,`home`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1742,6 +1750,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_graph_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_law_last_positions(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_preview_json(`ptr`: Long,`draftJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_show_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1837,6 +1847,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_tools_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(`ptr`: Long,`answers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_upkeep_falls_to(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_verdict_of(`ptr`: Long,`path`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2672,13 +2684,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_import() and 0xFFFF) != 64191) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 26259) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 14107) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() and 0xFFFF) != 18120) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact_as_signed() and 0xFFFF) != 42753) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_with_homes() and 0xFFFF) != 38644) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() and 0xFFFF) != 36796) {
@@ -2843,13 +2858,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_graph_json() and 0xFFFF) != 55211) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_last_positions() and 0xFFFF) != 44328) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_preview_json() and 0xFFFF) != 9933) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_show_json() and 0xFFFF) != 57146) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_statement() and 0xFFFF) != 36467) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_statement() and 0xFFFF) != 4213) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_waiting_json() and 0xFFFF) != 65507) {
@@ -2985,6 +3003,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() and 0xFFFF) != 6179) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() and 0xFFFF) != 45303) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() and 0xFFFF) != 13329) {
@@ -5190,7 +5211,9 @@ public interface AccountEngineInterface {
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-     * acts that let a member or a home in or give one more.
+     * acts that give a member more. It lets nobody in: `begin_approve` lets in a key whose
+     * pairing is confirmed, `begin_law_with_homes` a home; an act with a `request` here is
+     * `refused:outOfScope`.
      */
     fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction
     
@@ -5204,6 +5227,15 @@ public interface AccountEngineInterface {
      * since: such a member cannot hold off its removal by writing. No entropy.
      */
     fun `beginLawEnactAsSigned`(`proposal`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
+     * `begin_law` for acts that let homes in (`home.add` with the home's `request` and `terms`),
+     * beside any others. `home_addresses` says where each of those requests was fetched, in the
+     * order of the acts: pass only an address the owner gave, whose home itself answered with that
+     * request over TLS. The request must be a home's, ask only to serve as one and name that
+     * address or a place under it. It lets in no device, app or agent. 32 bytes of entropy.
+     */
+    fun `beginLawWithHomes`(`changeJson`: kotlin.String, `homeAddresses`: List<kotlin.String>, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
@@ -5493,6 +5525,14 @@ public interface AccountEngineInterface {
     fun `lawGraphJson`(): kotlin.String
     
     /**
+     * The last live position of everyone `change_json` takes writing from, as the record it is
+     * kept as. Store these and send them to every home before the change is signed: a device
+     * that is not an owner may not send another's record, so a copy made with the change could
+     * stay on the device that made it. None once they are held.
+     */
+    fun `lawLastPositions`(`changeJson`: kotlin.String, `signers`: List<kotlin.String>): List<Store>
+    
+    /**
      * What a draft law would newly allow and refuse for every key, what adopting it needs and
      * its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
      */
@@ -5504,7 +5544,7 @@ public interface AccountEngineInterface {
     fun `lawShowJson`(): kotlin.String
     
     /**
-     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * The bytes each signer of a law entry signs first (see `begin_law` and `begin_law_with_homes`). `change_json` is a
      * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
     fun `lawStatement`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>): kotlin.ByteArray
@@ -5752,6 +5792,12 @@ public interface AccountEngineInterface {
      * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
      */
     fun `unlockEpochsBeforeLoad`(`answers`: List<EpochAnswer>): Changes
+    
+    /**
+     * The key whose device does the library's upkeep in the background: of those that may do it,
+     * the one that signed the latest change of law, so two devices never race to record it.
+     */
+    fun `upkeepFallsTo`(): kotlin.String?
     
     /**
      * The verdict the engine would give `bytes` at `path`, without holding them.
@@ -6296,7 +6342,9 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-     * acts that let a member or a home in or give one more.
+     * acts that give a member more. It lets nobody in: `begin_approve` lets in a key whose
+     * pairing is confirmed, `begin_law_with_homes` a home; an act with a `request` here is
+     * `refused:outOfScope`.
      */
     @Throws(AccountException::class)override fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction {
             return FfiConverterTypeAccountAction.lift(
@@ -6348,6 +6396,33 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`proposal`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * `begin_law` for acts that let homes in (`home.add` with the home's `request` and `terms`),
+     * beside any others. `home_addresses` says where each of those requests was fetched, in the
+     * order of the acts: pass only an address the owner gave, whose home itself answered with that
+     * request over TLS. The request must be a home's, ask only to serve as one and name that
+     * address or a place under it. It lets in no device, app or agent. 32 bytes of entropy.
+     */
+    @Throws(AccountException::class)override fun `beginLawWithHomes`(`changeJson`: kotlin.String, `homeAddresses`: List<kotlin.String>, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_law_with_homes(
+        it,
+        
+        FfiConverterString.lower(`changeJson`),
+        FfiConverterSequenceString.lower(`homeAddresses`),
+        FfiConverterSequenceString.lower(`keysJson`),
+        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterSequenceTypeSignature.lower(`evidence`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -7390,6 +7465,28 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * The last live position of everyone `change_json` takes writing from, as the record it is
+     * kept as. Store these and send them to every home before the change is signed: a device
+     * that is not an owner may not send another's record, so a copy made with the change could
+     * stay on the device that made it. None once they are held.
+     */
+    @Throws(AccountException::class)override fun `lawLastPositions`(`changeJson`: kotlin.String, `signers`: List<kotlin.String>): List<Store> {
+            return FfiConverterSequenceTypeStore.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_law_last_positions(
+        it,
+        
+        FfiConverterString.lower(`changeJson`),
+        FfiConverterSequenceString.lower(`signers`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * What a draft law would newly allow and refuse for every key, what adopting it needs and
      * its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
      */
@@ -7426,7 +7523,7 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * The bytes each signer of a law entry signs first (see `begin_law` and `begin_law_with_homes`). `change_json` is a
      * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
     @Throws(AccountException::class)override fun `lawStatement`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>): kotlin.ByteArray {
@@ -8262,6 +8359,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterSequenceTypeEpochAnswer.lower(`answers`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The key whose device does the library's upkeep in the background: of those that may do it,
+     * the one that signed the latest change of law, so two devices never race to record it.
+     */
+    @Throws(AccountException::class)override fun `upkeepFallsTo`(): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_upkeep_falls_to(
+        it,
+        _status)
 }
     }
     )
@@ -15608,6 +15723,11 @@ data class AccountMember (
      * The controllers that signed the entry that granted it (empty for a recording entry).
      */
     val `grantedBy`: List<kotlin.String>
+    , 
+    /**
+     * The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
+     */
+    val `lastMs`: kotlin.Long?
     
 ){
     
@@ -15637,6 +15757,7 @@ public object FfiConverterTypeAccountMember: FfiConverterRustBuffer<AccountMembe
             FfiConverterBoolean.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalLong.read(buf),
         )
     }
 
@@ -15653,7 +15774,8 @@ public object FfiConverterTypeAccountMember: FfiConverterRustBuffer<AccountMembe
             FfiConverterBoolean.allocationSize(value.`provisional`) +
             FfiConverterBoolean.allocationSize(value.`home`) +
             FfiConverterULong.allocationSize(value.`session`) +
-            FfiConverterSequenceString.allocationSize(value.`grantedBy`)
+            FfiConverterSequenceString.allocationSize(value.`grantedBy`) +
+            FfiConverterOptionalLong.allocationSize(value.`lastMs`)
     )
 
     override fun write(value: AccountMember, buf: ByteBuffer) {
@@ -15670,6 +15792,7 @@ public object FfiConverterTypeAccountMember: FfiConverterRustBuffer<AccountMembe
             FfiConverterBoolean.write(value.`home`, buf)
             FfiConverterULong.write(value.`session`, buf)
             FfiConverterSequenceString.write(value.`grantedBy`, buf)
+            FfiConverterOptionalLong.write(value.`lastMs`, buf)
     }
 }
 
@@ -18867,6 +18990,11 @@ data class Owed (
     val `epoch`: kotlin.ULong
     , 
     val `provisional`: kotlin.Boolean
+    , 
+    /**
+     * This device holds the epoch's key, and so can pass it on.
+     */
+    val `held`: kotlin.Boolean
     
 ){
     
@@ -18887,6 +19015,7 @@ public object FfiConverterTypeOwed: FfiConverterRustBuffer<Owed> {
             FfiConverterString.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -18894,7 +19023,8 @@ public object FfiConverterTypeOwed: FfiConverterRustBuffer<Owed> {
             FfiConverterString.allocationSize(value.`member`) +
             FfiConverterString.allocationSize(value.`namespace`) +
             FfiConverterULong.allocationSize(value.`epoch`) +
-            FfiConverterBoolean.allocationSize(value.`provisional`)
+            FfiConverterBoolean.allocationSize(value.`provisional`) +
+            FfiConverterBoolean.allocationSize(value.`held`)
     )
 
     override fun write(value: Owed, buf: ByteBuffer) {
@@ -18902,6 +19032,7 @@ public object FfiConverterTypeOwed: FfiConverterRustBuffer<Owed> {
             FfiConverterString.write(value.`namespace`, buf)
             FfiConverterULong.write(value.`epoch`, buf)
             FfiConverterBoolean.write(value.`provisional`, buf)
+            FfiConverterBoolean.write(value.`held`, buf)
     }
 }
 

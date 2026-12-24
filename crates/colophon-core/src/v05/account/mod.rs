@@ -158,8 +158,9 @@ pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
 pub use action::{
-    new_key_statement, proven_key, read_offered_key, ActionInfo, CallTarget, Finished, HomeCall,
-    LawChange, LawEvidence, PendingAction, SignerChoice, UnprovenKey,
+    admitted_request, new_key_statement, proven_key, read_offered_key, ActionInfo, Admission,
+    CallTarget, Finished, HomeCall, HomeRequestFetched, LawChange, LawEvidence, LawStatement,
+    PendingAction, SignerChoice, UnprovenKey,
 };
 #[cfg(feature = "v5-writers")]
 pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
@@ -2550,7 +2551,7 @@ pub fn request_info(raw: &[u8]) -> Result<AccessRequest> {
     Ok(AccessRequest {
         raw: raw.to_vec(),
         member: req.member_id(),
-        label: req.label.clone(),
+        label: crate::v05::names::shown(&req.label),
         kind: body
             .get("kind")
             .and_then(serde_json::Value::as_str)

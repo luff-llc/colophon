@@ -81,17 +81,15 @@ public enum GateModel {
         for change in notices.waiting {
             // A key held here can also sign elsewhere, such as a synced passkey.
             let madeHere = notices.madeHere.contains(change.id), ownKeySigned = mine.contains(change.by)
-            var lines: [String] = []
-            if !change.addsKeys.isEmpty { lines.append("Adds " + LibraryFlowWords.andList(change.addsKeys.map { name($0.id, $0.label) }) + " as a key.") }
-            if !change.dropsKeys.isEmpty { lines.append("Removes " + LibraryFlowWords.andList(change.dropsKeys.map { name($0) }) + " as a key.") }
-            if !change.admits.isEmpty { lines.append("Lets in " + LibraryFlowWords.andList(change.admits.map { name($0.id, $0.label) }) + ".") }
-            if !change.removes.isEmpty { lines.append("Ends access for " + LibraryFlowWords.andList(change.removes.map { name($0) }) + ".") }
-            if !change.widens.isEmpty { lines.append("Gives more access to " + LibraryFlowWords.andList(change.widens.map { name($0) }) + ".") }
-            if change.homes { lines.append("Changes the homes that keep your library.") }
+            var lines = LibraryFlowWords.effects(LibraryWaitingChange.Effects(change) { id, label in
+                .init(name: (label?.isEmpty == false ? label : nil) ?? names[id])
+            }, thisDevice: "this device")
             lines.append(madeHere ? NoticeWords.madeHere : ownKeySigned ? NoticeWords.madeWithKeyHeldHere : "Made by " + name(change.by) + ".")
-            lines.append("It takes effect " + LibraryFlowWords.when(DeviceLibraryFlow.date(change.dueMs), now: now) + ".")
+            lines.append("It takes effect " + LibraryFlowWords.when(DeviceLibraryFlow.date(change.dueMs), now: now)
+                         + (change.recorded ? "." : ", or shortly after."))
             if notices.mayCancelWaiting, !madeHere { lines.append(NoticeWords.stopIt(before: change.dueMs, now: now)) }
-            if notices.mayCancelWaiting { lines.append(NoticeWords.stopsAll) }
+            if notices.mayCancelWaiting, notices.waiting.count > 1 { lines.append(NoticeWords.stopsAll) }
+            if notices.mayCancelWaiting { lines.append(NoticeWords.stopCounts) }
             lines.append(NoticeWords.waiting)
             let controls = notices.mayCancelWaiting ? [GateControl(.cancelChanges, LibraryFlowWords.StopChange.button, "library.notice.cancel.\(change.id.prefix(8))", .destructive)] : []
             cards.append(NoticeCard(id: "library.notice.waiting.\(change.id.prefix(8))", title: title(change, mine: mine), lines: lines, controls: controls))

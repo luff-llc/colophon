@@ -30,6 +30,8 @@ import Observation
     public internal(set) var canAskAnotherDevice = true
     /// Devices waiting at the home, for a preview of Let a Device In and the Library page's notice.
     public var waitingRequests: [LibraryJoinRequest] = []
+    /// The changes that wait, for a preview of Waiting Changes.
+    public var waitingChanges: [LibraryWaitingChange] = []
     /// The short code From Another Device shows, for a preview of that screen.
     public var anotherDevice: AnotherDeviceCode?
     public private(set) var awaitingCodeFrom: String?
@@ -209,6 +211,31 @@ import Observation
             guard let key = keys.first(where: { $0.id == id }), !key.isLastOwner else { notice = LibraryNotice(kind: .couldNotFinish); return }
             keys.removeAll { $0.id == id }
         }
+    }
+
+    public func finishChange(_ shown: LibraryWaitingChange) async {
+        calls.append("finishChange")
+        await work {
+            guard let change = waitingChanges.first(where: { $0.id == shown.id }) else { show(.changeNoLongerWaits); return }
+            guard change.does == shown.does else { show(.changeReadsDifferently); return }
+            switch change.finish {
+            case .now: waitingChanges.removeAll { $0.id == shown.id }
+            case .later: show(.changeWaiting(until: change.isRecorded ? change.due : nil))
+            case .elsewhere: show(.changeNotFinishedHere)
+            }
+        }
+    }
+    public func stopChanges() async {
+        calls.append("stopChanges")
+        await work { waitingChanges = [] }
+    }
+    /// A sample of a change whose wait is over: it removes one key and lets a tablet in.
+    public static func sampleWaitingChange(now: Date = Date()) -> LibraryWaitingChange {
+        var does = LibraryWaitingChange.Effects()
+        does.removesKeys = [.init(name: "Sam’s Mac")]
+        does.letsIn = [.init(name: "Sam’s iPad")]
+        return LibraryWaitingChange(id: "change", madeBy: .init(name: "Sam’s iPhone"), does: does, isRecorded: true,
+                                    due: now.addingTimeInterval(-3600), finish: .now)
     }
 
     public func askAnotherDevice() async {

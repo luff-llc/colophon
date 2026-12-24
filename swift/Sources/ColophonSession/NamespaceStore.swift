@@ -8,7 +8,7 @@ import Observation
 /// does not discard them: `cached` stops returning them (it serves only current values), while
 /// `latest` keeps returning the last value so a view never blanks while it reloads. Only queries
 /// that are loaded again are re-read, concurrent loads of one query share one read, and the bound
-/// evicts stale entries first. Loss of readiness still clears everything.
+/// evicts stale entries first. Loss of readiness, or of this namespace alone, still clears everything.
 @Observable @MainActor public final class NamespaceStore<Query: Hashable & Sendable, Result: Sendable> {
     public enum State: Equatable { case idle, warming, ready, unavailable }
     public private(set) var state: State = .idle
@@ -21,6 +21,8 @@ import Observation
     @ObservationIgnored private let loader: @Sendable (Query) async throws -> Result
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var isClosed = false
+    /// Whether the session has listed the namespace as this member's to read.
+    @ObservationIgnored private var wasListed = false
     @ObservationIgnored private var registration: UUID?
     @ObservationIgnored private let maximumQueries: Int
     /// Reads served by the loader, for tests that prove incremental reloads.
@@ -30,8 +32,14 @@ import Observation
                 load: @escaping @Sendable (Query) async throws -> Result) {
         self.session = session; self.namespace = namespace; self.loader = load
         self.maximumQueries = max(1, maximumQueries)
-        registration = session.registerCache { [weak self] changed, lost in
-            guard let self, lost || changed.contains(namespace) else { return }
+        wasListed = session.namespaceRevisions[namespace] != nil
+        registration = session.registerCache { [weak self] changed, lostAll in
+            guard let self else { return }
+            let listed = self.session.namespaceRevisions[namespace] != nil
+            // A ready session that no longer lists the namespace: the member lost it and kept others.
+            let lost = lostAll || (wasListed && !listed && self.session.phase == .ready)
+            if listed || lost { wasListed = listed }
+            guard lost || changed.contains(namespace) else { return }
             generation &+= 1
             revision = self.session.namespaceRevisions[namespace, default: 0]
             if lost { results = [:]; useOrder = []; inFlight = [:] }

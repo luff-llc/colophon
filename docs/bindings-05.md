@@ -83,6 +83,8 @@ nothing and consumes the action; prepare again with fresh entropy. An action fin
 | `begin_*` | Arguments (besides `entropy`) | Entropy |
 | --- | --- | --- |
 | `begin_approve` | `request: bytes`, `terms_json`, `signers`, `pairing: AccountPairing` (confirmed; spent) | 32 |
+| `begin_law` | `change_json`, `keys_json`, `signers`, `evidence` (an act that lets someone in is `refused:outOfScope`) | 0, or 32 for `member.access` |
+| `begin_law_with_homes` | `change_json` with a `home.add` for each home, `home_addresses` (where each one's request was fetched, in order), `keys_json`, `signers`, `evidence` | 32 |
 | `begin_renew` / `begin_renew_shares` | `member`, `expires_ms` (renew only), `signers` | 32 |
 | `begin_revoke` | `member`, `keep: RevokeKeep`, `signers` | 32 |
 | `begin_end_sessions` / `begin_end_my_sessions` | `member`, `signers` / none | 0 |
@@ -131,8 +133,14 @@ signers, rule, pairing, entropy)` then spend it. A pairing that is not `Confirme
 another key, confirmed on the joining device, or confirmed by the pairing QR (`existing_scan_qr`,
 which moves the seed only), `refused:outOfScope`; more than ten minutes after the
 approving device's session began, or before it (a clock moved back), `refused:expired`. The joining device's
-own confirmed pairing never approves. Appointing a home (`homes.appoint`) is outside this rule: its request
-comes from the home's own base (a stated limit of §9.1).
+own confirmed pairing never approves.
+
+`begin_law` lets nobody in: an act with a `request` (`member.add`, a new home's `home.add`), alone, beside
+others or for the recovery keys, is `refused:outOfScope`. `law_statement` and the previews still take one,
+because nothing can be written from them. A home shows no code to compare: its request comes from the home's own
+base (a stated limit of §9.1). `begin_law_with_homes` is the one call that lets one in. The host names the
+address it fetched each request from, which must be one the owner gave, over TLS; the core requires that the
+request is a `server`'s, asks for `{"serves":["home"]}` and no more, and names that address or a place under it.
 
 **The approving device's ledger: one ceremony at a time, every start counted.** Every session the existing
 device starts (`existing_receive_commitment`, `existing_scan_qr`, `scan_request`, `relayed_request`) comes from its
@@ -570,7 +578,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `Written` | `stores: list<Store>`, `changes: Changes`, `artifact: optional<bytes>` | What a finished action produced: store these bytes at these paths, in order. `artifact` is the envelope of a link or a call (§12), which is not stored: for the host to use. |
 | `Controller` | `id: String`, `label: String`, `roles: list<ControllerRole>`, `roles_raw: list<String>`, `key: KeyDescriptorView`, `form: SignForm`, `verification: bool`, `holder: optional<String>`, `has_slot: bool`, `provisional: bool`, `suspended: bool`, `added_seq: u64`, `added_by: list<String>` | A controller of the verified keyring; `added_by` the controllers that signed the entry that added it (empty for the genesis or a recording entry), for the removal follow-up (§17.5). |
 | `AccountGrant` | `namespaces: list<String>`, `declared_writable: list<String>`, `readable: list<String>`, `writable: list<String>`, `proposal_only: list<String>`, `expires: optional<String>`, `write_budget: optional<u64>`, `import: bool` | `namespaces` and `declared_writable` describe the signed terms before any later restriction. Show current access from `readable`, `writable` and `proposal_only`. The last lists namespaces where the member can suggest changes but cannot write directly. Individual tools can still require approval in a writable namespace. |
-| `AccountMember` | `id: String`, `label: String`, `kind: AccountMemberKind`, `kind_raw: optional<String>`, `grant: optional<AccountGrant>`, `since: u64`, `revoked_at: optional<u64>`, `writes: u64`, `expires_ms: optional<i64>`, `provisional: bool`, `home: bool`, `session: u64`, `granted_by: list<String>` | A member with its standing; `granted_by` the controllers that signed its grant (empty for a recording entry), for the removal follow-up (§17.5). |
+| `AccountMember` | `id: String`, `label: String`, `kind: AccountMemberKind`, `kind_raw: optional<String>`, `grant: optional<AccountGrant>`, `since: u64`, `revoked_at: optional<u64>`, `writes: u64`, `expires_ms: optional<i64>`, `provisional: bool`, `home: bool`, `session: u64`, `granted_by: list<String>`, `last_ms: optional<i64>` | A member with its standing; `last_ms` the last millisecond it is in, up to 999 ms after `expires_ms` where the law ends it; `granted_by` the controllers that signed its grant (empty for a recording entry), for the removal follow-up (§17.5). |
 | `Standing` | `kind: StandingKind`, `controller: optional<Controller>`, `member: optional<AccountMember>`, `unknown_id: optional<String>` | What this session is. Exactly one of `controller`, `member`, `unknown_id` is set, by `kind`. |
 | `Home` | `id: String`, `label: String`, `status: HomeStatus`, `status_raw: optional<String>`, `endpoints: list<String>`, `primary: bool` | A home the account names. |
 | `Policy` | `threshold: u64`, `recover_threshold: u64`, `add_threshold: u64`, `count_by_holders: bool`, `call_window: u64`, `head_max_age: u64`, `head_quorum: u64`, `link_max_age: u64`, `member_rule: String`, `recovery_delay: u64`, `primary_home: optional<String>` | The effective policy (§6.3). |
