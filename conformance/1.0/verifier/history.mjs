@@ -980,8 +980,8 @@ function applyTogether(s, e, statement, world, evidence, now) {
     allHere();
     allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, true), "domain or seen");
     const g = own(seen, target)?.grants.find((g) => g.id === leave.grant && g.since === leave.since);
-    // A grant that speaks for nobody in particular is nobody's to give up.
-    allowed(g && speaks(seen, signers, g.holder) && !speaks(seen, [], g.holder), "not its holder");
+    // A grant that anyone holds is nobody's to end, whatever laws the statement says it saw.
+    allowed(g && speaks(seen, signers, g.holder) && !speaks(world, [], g.holder), "not its holder");
     const next = endGrants(s, [endedIn(target)(g)], removed, e.body.seq);
     // Who goes with its last grant is out, as whoever it ended with it.
     const holds = (id) => next.members.has(id) || ruling(s.law).includes(id) || grantsOf(next).some(([, h]) =>

@@ -2004,6 +2004,27 @@ fn departures(out: &mut Out) {
     c.left(env, &app, "helper", 0);
     c.answer(sg![app_key], "notes.write", 130, false);
     c.write(out, "leave-account");
+
+    let mut c = Case::new("A grant that anyone reaches through an account", "Whether anyone at all speaks for a holder is read from every law in force, and not only from what the statement lists: leaving the open account out of seen ends nothing.", &a);
+    let me = c.id();
+    let founding = with(&law(key(&a)), json!({"use": "anyone", "amend": account(&me, "amend")}));
+    let app = account_of(&founding, "door");
+    let mut l = c.next(json!({"defaultLevel": "use"}));
+    l["grants"].as_array_mut().unwrap().push(grant("door", at_least(1, &[key(&b), account(&app, "use")]), &["read"]));
+    let mut e = c.change("amend", &l, sg![a], 60);
+    e.keys = vec![descriptor(&*B, "Helper")];
+    e.fields["accounts"] = json!({app.clone(): founding});
+    e.fields["founded"] = json!({app.clone(): "door"});
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.owned.insert(app.clone(), founding);
+    let all = [(me.as_str(), 1), (app.as_str(), 0)];
+    for seen in [&all[..], &all[..1]] {
+        let mut e = c.leave(&me, "door", 1, &[(&me, 1)], sg![b], 120);
+        e.statement["seen"] = json!(seen_list(seen));
+        c.refuse(c.sign(&e), "badSignature");
+    }
+    c.write(out, "leave-open-account");
 }
 
 /// A change waits that writes a grant anew, in the library's law and in its app's, and the

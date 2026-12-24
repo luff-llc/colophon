@@ -69,7 +69,7 @@ pub struct LeaveStatement {
 }
 
 /// May these keys, which signed exactly `s`, end that grant? Only its holder may, and needs
-/// nobody's permission. A grant that anyone holds is nobody's to give up. Lean: `mayLeave`.
+/// nobody's permission. Lean: `mayLeave`.
 pub fn may_leave(
     w: &World,
     left: &[Departure],
@@ -82,12 +82,9 @@ pub fn may_leave(
     }
     let seen = w.restrict(&s.seen);
     seen.after(left).law(&s.target).is_some_and(|law| {
-        law.grants.iter().any(|g| {
-            g.id == s.grant
-                && g.since == s.since
-                && speaks(&seen, keys, &g.holder)
-                && !speaks(&seen, &[], &g.holder)
-        })
+        law.grants
+            .iter()
+            .any(|g| g.id == s.grant && g.since == s.since && speaks(&seen, keys, &g.holder))
     })
 }
 
