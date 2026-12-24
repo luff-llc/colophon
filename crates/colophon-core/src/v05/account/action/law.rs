@@ -334,6 +334,7 @@ impl Account {
         if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
             &change
         {
+            st.check_wait(law, &carried.members)?;
             let scopes = self.writing_scopes(law, &carried.accounts);
             if !scopes.is_empty() {
                 (carried.retained, copies) = self.final_writes(scopes)?;
@@ -431,7 +432,7 @@ impl Account {
                 .auth
                 .state()
                 .retained_write(id, ns, proposal, r.authority, r.created_ms, digest, |_| None)
-                .is_some()
+                .is_some_and(|decided| decided != authority::Retained::InTime)
             {
                 settled.insert(digest);
                 continue;

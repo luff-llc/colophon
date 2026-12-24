@@ -7,7 +7,7 @@ use crate::v05::{
     Result,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Member, namespace, proposal. Writes sort before proposals.
 type Scope = (String, String, bool);
@@ -22,6 +22,21 @@ pub(crate) enum Retained {
     Lost,
     /// A header between a named head and this record is not held yet.
     Unavailable,
+    /// Written before the permission ran out by itself. No entry has closed it since, so a
+    /// later one still may.
+    InTime,
+}
+
+/// What a change of law does to one writing permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    /// Taken away: the entry says what is kept.
+    Closes,
+    /// Given, where it was not in force before.
+    Opens,
+    /// It had run out by itself at `until`, with no entry to say so. The change gives it back
+    /// (`again`) or leaves less than it was.
+    RanOut { until: i64, again: bool },
 }
 
 /// The namespace and digest of the newest record of one chain.
@@ -76,13 +91,13 @@ impl State {
     pub(super) fn writing_lost_in(&self, next: &Self, at_ms: i64) -> Vec<(String, String, bool)> {
         self.writing_changes(next, at_ms)
             .into_iter()
-            .filter_map(|(scope, (_, opens))| (!opens).then_some(scope))
+            .filter_map(|(scope, (_, turn))| (turn == Turn::Closes).then_some(scope))
             .collect()
     }
 
     /// Compare effective permissions across all accounts the key runs. Terms are an
     /// independent ceiling. Widening them has its own history at the cited sequence.
-    fn writing_changes(&self, next: &Self, at_ms: i64) -> BTreeMap<Scope, (usize, bool)> {
+    fn writing_changes(&self, next: &Self, at_ms: i64) -> BTreeMap<Scope, (usize, Turn)> {
         let mut changes = BTreeMap::new();
         let next_law = next.standing_law();
         for (index, member) in self.members.iter().enumerate() {
@@ -94,26 +109,62 @@ impl State {
             if !next_law.grants.iter().any(|g| g.id == id) {
                 continue;
             }
-            let was = self.member_has_law_grant_at(&id, false, at_ms);
-            let is = next.member_has_law_grant_at(&id, false, at_ms);
             for entry in member.terms.records().unwrap_or_default() {
                 let ns = &entry.namespace;
                 for need in [Access::Write, Access::Propose] {
                     if entry.access < need {
                         continue;
                     }
-                    let before = was && self.law_allows_records_at(&id, ns, need, at_ms);
-                    let after = is && next.law_allows_records_at(&id, ns, need, at_ms);
-                    if before != after {
-                        changes.insert(
-                            (id.clone(), ns.clone(), need == Access::Propose),
-                            (index, after),
-                        );
+                    let proposal = need == Access::Propose;
+                    let before = self.law_lets_write(&id, ns, need, at_ms);
+                    let after = next.law_lets_write(&id, ns, need, at_ms);
+                    let ran_out = || {
+                        let until = self.ran_out_at(index, ns, need, at_ms)?;
+                        // The law in force later says the same of what was written in time.
+                        (after || !next.law_lets_write(&id, ns, need, until))
+                            .then_some(Turn::RanOut { until, again: after })
+                    };
+                    let turn = match (before, after) {
+                        (true, true) => None,
+                        (true, false) => Some(Turn::Closes),
+                        (false, true) => ran_out().or(Some(Turn::Opens)),
+                        (false, false) => ran_out(),
+                    };
+                    if let Some(turn) = turn {
+                        changes.insert((id.clone(), ns.clone(), proposal), (index, turn));
                     }
                 }
             }
         }
         changes
+    }
+
+    fn law_lets_write(&self, id: &str, ns: &str, need: Access, at_ms: i64) -> bool {
+        self.member_has_law_grant_at(id, false, at_ms)
+            && self.law_allows_records_at(id, ns, need, at_ms)
+    }
+
+    /// The last moment the law in force let a member write, for a permission that only the end
+    /// of a grant took away: not one an entry closed, and not one the law never gave.
+    fn ran_out_at(&self, index: usize, ns: &str, need: Access, at_ms: i64) -> Option<i64> {
+        let member = &self.members[index];
+        let last = member
+            .writing
+            .iter()
+            .rev()
+            .find(|c| c.namespace == ns && c.proposal == (need == Access::Propose));
+        if last.is_some_and(|c| c.digests.is_some()) {
+            return None;
+        }
+        let id = member.request.member_id();
+        let world = self.world();
+        let ends: BTreeSet<u64> =
+            world.accounts.values().flat_map(|law| &law.grants).filter_map(|g| g.expires).collect();
+        // A grant is live through the whole of its last second.
+        ends.into_iter()
+            .rev()
+            .filter_map(|end| i64::try_from(end).ok()?.checked_mul(1000)?.checked_add(999))
+            .find(|until| *until < at_ms && self.law_lets_write(&id, ns, need, *until))
     }
 
     /// Whether the member's terms came to allow this writing after entry `signed`.
@@ -140,9 +191,13 @@ impl State {
         let mut items = items.into_iter().peekable();
         let mut remaining = MAX_KEPT_DIGESTS;
         let mut changes = Vec::new();
-        for ((id, namespace, proposal), (index, opens)) in self.writing_changes(next, at_ms) {
-            let (digests, heads) = if opens {
+        for ((id, namespace, proposal), (index, turn)) in self.writing_changes(next, at_ms) {
+            let mut until_ms = None;
+            let (digests, heads) = if turn == Turn::Opens {
                 (None, Vec::new())
+            } else if let Turn::RanOut { until, again } = turn {
+                until_ms = Some(until);
+                ((!again).then(Vec::new), Vec::new())
             } else if self.gained_since(index, &namespace, proposal, signed) {
                 // Given while the change waited, so nobody who signed it could name it.
                 (Some(Vec::new()), Vec::new())
@@ -181,6 +236,7 @@ impl State {
                     proposal,
                     digests,
                     heads,
+                    until_ms,
                 },
             ));
         }
@@ -208,11 +264,21 @@ impl State {
             Access::Write
         };
         let mut closed = false;
+        let mut in_time = false;
         for (index, change) in member.writing.iter().enumerate() {
             if change.namespace != ns || change.proposal != proposal {
                 continue;
             }
             if change.seq > seq {
+                // It ran out by itself, so no list was signed: what was written in time stands
+                // until an entry closes the permission, which then says what it keeps.
+                if change.until_ms.is_some_and(|until| !closed && created_ms <= until) {
+                    in_time = true;
+                    continue;
+                }
+                if in_time && change.digests.is_none() {
+                    continue;
+                }
                 // Only the verifier can create a close, and only after checking
                 // membership AND the old law at issue time. A prior reopen is
                 // required after any denial. Also require the original terms at
@@ -235,6 +301,10 @@ impl State {
                 });
             }
             closed = change.digests.is_some();
+        }
+        if in_time {
+            let permitted = member.record_entry_at(ns, seq).is_some_and(|e| e.access >= need);
+            return Some(if permitted { Retained::InTime } else { Retained::Lost });
         }
         closed.then_some(Retained::Lost)
     }

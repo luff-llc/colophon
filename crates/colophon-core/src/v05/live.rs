@@ -163,17 +163,18 @@ fn judge_one(
         &body,
         |_| None,
     );
-    if closed.is_none()
-        && !(state.member_granted(&hd.author, false)
-            && state.law_allows_records_at(
-                &hd.author,
-                &hd.namespace,
-                Access::Write,
-                state.last_issued_ms(),
-            ))
-    {
+    let writes_now = state.member_granted(&hd.author, false)
+        && state.law_allows_records_at(
+            &hd.author,
+            &hd.namespace,
+            Access::Write,
+            state.last_issued_ms(),
+        );
+    if closed.is_none() && !writes_now {
         return Err(LiveVerdict::Refused("notGranted"));
     }
+    // A permission that ran out and was given back holds its slot as before.
+    let closed = closed.filter(|c| !(*c == Retained::InTime && writes_now));
     if super::records::live_caveated_at(member, &hd.namespace, hd.authority) {
         return Err(LiveVerdict::Refused(super::Reason::CaveatedLive.as_str()));
     }
@@ -217,7 +218,7 @@ fn judge_one(
     // checks needed to compare and replace the slot, but can never be a head.
     // Only the approved, admitted immutable copy supplies a position.
     if let Some(approved) = closed {
-        return Err(if approved == Retained::Kept && durable.retains(&body) {
+        return Err(if matches!(approved, Retained::Kept | Retained::InTime) && durable.retains(&body) {
             LiveVerdict::Retained
         } else {
             LiveVerdict::Superseded
