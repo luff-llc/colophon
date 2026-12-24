@@ -512,7 +512,7 @@ impl<'a> Row<'a> {
     /// What to write to the original so that it reads with this change made and nothing else. Without
     /// its `id`, and empty if it reads like that already. The original kind's own rules judge the write.
     pub fn write(&self, record: Record<'_>, change: &Fields) -> Result<Fields, Refused> {
-        let seen = self.to_change(record)?;
+        let seen = self.views_before(record)?;
         let to = &self.0[self.0.len() - 1].to;
         for (name, v) in change {
             if !to
@@ -529,7 +529,7 @@ impl<'a> Row<'a> {
     /// What to write to the original so that it is not shown any more: what the last translation
     /// says, passed back through the ones before it like any other change.
     pub fn remove(&self, record: Record<'_>) -> Result<Fields, Refused> {
-        let seen = self.to_change(record)?;
+        let seen = self.views_before(record)?;
         let (last, before) = self.0.split_last().expect("a row has a step");
         let mut change = last.translation.remove.clone();
         if change.is_empty() {
@@ -541,7 +541,7 @@ impl<'a> Row<'a> {
     }
 
     /// How each kind on the way sees a record that is about to be changed.
-    fn to_change(&self, record: Record<'_>) -> Result<Vec<View>, Refused> {
+    fn views_before(&self, record: Record<'_>) -> Result<Vec<View>, Refused> {
         self.writable()?;
         if self.0[0].from.merge == Merge::Append {
             return no("what is appended cannot be changed");
