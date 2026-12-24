@@ -102,6 +102,44 @@ class WaitingChangesTest {
         } finally { devices.forEach { it.close() }; relay.stop() }
     }
 
+    /** Of the owner's devices only the one that made the latest change makes the owed key, so two never record it at once. */
+    @Test fun oneOfTheOwnersDevicesMakesTheKeyThatIsOwed() = runBlocking<Unit> {
+        val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-race", clockSource = clock)
+        val devices = ArrayList<Device>()
+        try {
+            val tabletKey = SoftwareKeys()
+            val phone = Device(homes = listOf(home(relay)), createWithoutHome = false, now = clock,
+                additional = listOf(AdditionalController(tabletKey, "Tablet"))).also { devices.add(it) }
+            phone.session.create(); phone.session.stopSync()
+            settle(phone, relay)
+            fun joining(owner: SoftwareKeys) = Device(medium = MemoryMedium(phone.medium.snapshot().filterKeys { it.startsWith("authority/") }), owner = owner,
+                homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())), createWithoutHome = false, now = clock).also { devices.add(it) }
+            val tablet = joining(tabletKey)
+            tablet.session.restore(); tablet.session.stopSync()
+            approveByCode(tablet.session, phone.session, """{"records":[{"access":"write","namespace":"notes"}]}""")
+            settle(phone, relay); settle(tablet, relay)
+            val guest = joining(SoftwareKeys())
+            guest.session.restore(); guest.session.stopSync()
+            val ends = Instant.ofEpochMilli(now.get() + 3_600_000)
+            approveByCode(guest.session, phone.session, """{"expires":"$ends","records":[{"access":"read","namespace":"notes"}]}""")
+            settle(phone, relay); settle(guest, relay); settle(tablet, relay)
+
+            now.addAndGet(3_700_000)
+            phone.session.refresh(); tablet.session.refresh()
+            assertFalse(tablet.session.worker.keepUp(), "the phone made the latest change")
+            assertTrue(phone.session.worker.keepUp())
+            settle(phone, relay); settle(tablet, relay)
+            note(phone.session, "phone"); note(tablet.session, "tablet")
+            settle(phone, relay); settle(tablet, relay); settle(phone, relay)
+            for (device in listOf(phone, tablet)) {
+                assertEquals(SessionPhase.Ready, device.settledPhase(), device.describe())
+                assertFalse(device.session.worker.keepUp(), "nothing more is owed")
+                assertEquals(2, admitted(device.session), "what each wrote is there")
+            }
+            assertEquals(phone.session.worker.requireEngine().run { it.headDigest() }, tablet.session.worker.requireEngine().run { it.headDigest() })
+        } finally { devices.forEach { it.close() }; relay.stop() }
+    }
+
     /** A removal takes in what the homes hold first. It waits while it would lose something, unless the owner says so. */
     @Test fun aRemovalLosesNothingTheHomesHoldUnlessTheOwnerSaysSo() = runBlocking<Unit> {
         val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-removal", clockSource = clock)

@@ -1159,6 +1159,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_verdict_of(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_verify_batch(
@@ -1827,6 +1829,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_tools_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(`ptr`: Long,`answers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_upkeep_falls_to(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_verdict_of(`ptr`: Long,`path`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2966,6 +2970,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() and 0xFFFF) != 6179) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() and 0xFFFF) != 62483) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() and 0xFFFF) != 13329) {
@@ -5723,6 +5730,12 @@ public interface AccountEngineInterface {
     fun `unlockEpochsBeforeLoad`(`answers`: List<EpochAnswer>): Changes
     
     /**
+     * The key whose device does the library's upkeep in the background: the first that signed its
+     * latest change of law, so two devices never race to record it.
+     */
+    fun `upkeepFallsTo`(): kotlin.String?
+    
+    /**
      * The verdict the engine would give `bytes` at `path`, without holding them.
      */
     fun `verdictOf`(`path`: kotlin.String, `bytes`: kotlin.ByteArray): RecordVerdict?
@@ -8204,6 +8217,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterSequenceTypeEpochAnswer.lower(`answers`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The key whose device does the library's upkeep in the background: the first that signed its
+     * latest change of law, so two devices never race to record it.
+     */
+    @Throws(AccountException::class)override fun `upkeepFallsTo`(): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_upkeep_falls_to(
+        it,
+        _status)
 }
     }
     )

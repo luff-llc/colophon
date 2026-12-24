@@ -1910,8 +1910,9 @@ actor SessionWorker {
             NSLog("[colophon] some of the library's new keys wait for a later sync: %@", detail)
         }
     }
-    /// After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody.
-    /// Whether anything was made, which the next exchange publishes.
+    /// After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody
+    /// and made the library's latest change. One device does it, so two never race to record the same thing. Whether
+    /// anything was made, which the next exchange publishes.
     func keepUp() async throws -> Bool {
         try await gated {
             guard let engine, !locked, !combining, let ownerID = try await silentOwner(engine) else { return false }
@@ -1919,7 +1920,7 @@ actor SessionWorker {
             let due = try await engine.run { account in
                 try withEntropy(32) { try account.beginUpkeep(signers: [ownerID], entropy: $0) } != nil
             }
-            guard due else { return false }
+            guard due, try await engine.run({ try $0.upkeepFallsTo() }) == ownerID else { return false }
             var made = false
             try await withOwner { owner, custody, id in
                 try await upkeepForNow(owner, custody: custody, ownerID: id) {

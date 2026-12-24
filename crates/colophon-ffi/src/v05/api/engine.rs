@@ -1388,6 +1388,11 @@ impl AccountEngine {
     pub fn owed_shares(&self) -> Result<Vec<Owed>, AccountError> {
         self.acct(|a| Ok(a.owed_shares().iter().map(cv::owed).collect()))
     }
+    /// The key whose device does the library's upkeep in the background: the first that signed its
+    /// latest change of law, so two devices never race to record it.
+    pub fn upkeep_falls_to(&self) -> Result<Option<String>, AccountError> {
+        self.acct(|a| Ok(a.upkeep_falls_to()))
+    }
     /// What a person must be shown (§17.5). The host keeps `shown_seq` and the transitions it
     /// showed.
     pub fn notices(

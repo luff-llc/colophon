@@ -569,6 +569,13 @@ impl Account {
             .collect()
     }
 
+    /// The key whose device does in the background what the library owes ([`Account::begin_upkeep`]):
+    /// the first signer of its latest change of law. Devices that hold the same entries name the
+    /// same one, so two never race to record it. Whoever changes the library next takes it over.
+    pub fn upkeep_falls_to(&self) -> Option<String> {
+        self.law_steps().pop()?.signers.into_iter().next()
+    }
+
     /// The changes of law on the verified branch, in order.
     fn law_steps(&self) -> Vec<LawStep> {
         let verified: BTreeMap<&String, u64> = self

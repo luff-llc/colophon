@@ -6900,6 +6900,7 @@ fn new_epochs_leave_a_quarter_of_the_day_for_ending_a_member() {
     sign_law(&mut f, end);
     assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);
     assert!(!upkeep(&mut f), "the day has room, but not for upkeep");
+    assert_eq!(f.account.upkeep_falls_to().as_ref(), me.first(), "to who made the latest change");
     f.account.advance(f.account.now_ms() + 25 * HOUR).unwrap();
     assert!(upkeep(&mut f));
     assert!(f.account.namespaces_to_rekey().is_empty());
