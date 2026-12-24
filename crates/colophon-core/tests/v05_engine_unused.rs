@@ -7,6 +7,7 @@ mod support;
 use colophon_core::blobs::{BlobDescriptor, BlobRead, CHUNK_BYTES};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::Identity;
+use colophon_core::v05::encoding::decode_base64;
 use colophon_core::v05::engine::exchange::{Fault, Response, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::records::Level;
@@ -392,11 +393,13 @@ fn a_file_stays_until_every_home_says_it_holds_it() {
     let owner = w.s.f.d.clone();
     let mut ctl = controller_engine(&w.s.f, &w.host, &device_source(&w.s), &owner, NOW);
     let seed = w.host.fresh();
+    let raw = decode_base64(&request, 1 << 16).unwrap();
+    let (acts, admissions) = home_acts(ctl.account(), &[(base, &raw)]);
     let adding = ctl
         .account()
-        .begin_act(
-            "home.add",
-            &json!({"request": request, "terms": {"serves": ["home"]}}),
+        .begin_acts_admitting(
+            &acts,
+            admissions,
             vec![],
             std::slice::from_ref(&owner),
             Some(seed),
