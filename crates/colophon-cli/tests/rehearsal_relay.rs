@@ -23,6 +23,9 @@ use std::path::Path;
 mod relay_support;
 use relay_support::{env, start, strs, ORIGIN, TOKEN};
 
+/// The token is read from the process's environment, which every test here shares.
+static TOKEN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn ops_held(dir: &Path) -> usize {
     fn walk(d: &Path, n: &mut usize) {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
@@ -42,6 +45,7 @@ fn ops_held(dir: &Path) -> usize {
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
 fn a_rehearsal_against_the_reference_relay() {
+    let _token = TOKEN_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
     let tmp = std::env::temp_dir().join(format!("colophon-rehearsal-{tag}"));
     let relay = start(&tmp.join("relay"));
@@ -267,6 +271,7 @@ fn a_rehearsal_against_the_reference_relay() {
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
 fn an_upgrade_against_the_reference_relay() {
+    let _token = TOKEN_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
     let tmp = std::env::temp_dir().join(format!("colophon-upgrade-relay-{tag}"));
     let relay = start(&tmp.join("relay"));

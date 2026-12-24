@@ -120,6 +120,7 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
     suspend fun execute(custody: KeyCustody, then: (suspend (Written) -> Unit)? = null, begin: (AccountEngine) -> AccountAction): Written =
         execute(run(begin), custody, then)
     /** The same for an action there may be none of: then nothing happens. */
+    @JvmSynthetic
     suspend fun executeIfAny(custody: KeyCustody, then: (suspend (Written) -> Unit)? = null, begin: (AccountEngine) -> AccountAction?): Written? =
         run(begin)?.let { execute(it, custody, then) }
     private suspend fun execute(action: AccountAction, custody: KeyCustody, then: (suspend (Written) -> Unit)?): Written {

@@ -104,6 +104,8 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
         else { Issue.record("Expected the phone to ask to join the kept library"); return }
         let scanned = try await kept.scanRequest(ask.request)
         try await kept.approve(scanned.request, pairing: scanned.pairing)
+        // From now on the kept library's rules make a change wait three days: the safety period.
+        try await makeChangesWait(kept, owner: mac.keychain.ownerKeys, seconds: 259_200)
         try #require(await kept.syncNow())
         guard case .opened(let joined) = try await ColophonDevice.open(joining) else { Issue.record("Not admitted"); return }
         joined.stopSync()
