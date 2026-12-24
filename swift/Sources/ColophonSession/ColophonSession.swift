@@ -149,7 +149,10 @@ import Observation
             OpenTiming.note("library.load.after", since: finished)
             return .idle
         }
-        let reseal: @Sendable () async -> JobNext = { await worker.saveForNextOpen(); return .idle }
+        let reseal: @Sendable () async -> JobNext = { [weak self] in
+            await worker.saveForNextOpen(screen: { await self?.openingScreen?() })
+            return .idle
+        }
         schedule { scheduler in
             await scheduler.register(syncJob, on: [.foreground, .homeEvent, .networkChange], paused: true, run: sync)
             await scheduler.register(dueJob, on: [.foreground], paused: true, run: due)
@@ -182,7 +185,7 @@ import Observation
 
     private func checkpoint() async throws {
         let lease = context, generation = lockGeneration
-        do { try await worker.saveCheckpoint() }
+        do { try await worker.saveCheckpoint(screen: { [weak self] in await self?.openingScreen?() }) }
         catch {
             if canPublish(lease, generation) {
                 // Cancellation cannot restore an engine the audit already discarded.
@@ -1026,7 +1029,9 @@ import Observation
     }
 
     /// Seals the saved state so the next open shows its first rows from it: when the app leaves the foreground.
-    public func saveForNextOpen() async { await worker.saveForNextOpen() }
+    public func saveForNextOpen() async { await worker.saveForNextOpen(screen: { [weak self] in await self?.openingScreen?() }) }
+    /// The app's first rows as it shows them now (`LibraryFlowSettings.openingScreen`), or nil when it has none to keep.
+    @ObservationIgnored var openingScreen: (@MainActor @Sendable () -> OpeningScreen?)?
 
     /// Hides the content and drops every secret the engine holds: call it when the app enters the background.
     /// `unlock()` opens it again (`LibraryGate` calls it on foreground entry); `restore()` and `refresh()` leave a locked session locked.

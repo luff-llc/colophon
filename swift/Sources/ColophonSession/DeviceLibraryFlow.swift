@@ -17,12 +17,20 @@ import os
             if Self.label(oldValue) != Self.label(state) {
                 Self.trace("flow state \(Self.label(oldValue)) -> \(Self.label(state))\(journey.map { " (journey \(Self.label($0.step)))" } ?? "")")
             }
+            switch state {
+            case .starting, .open: break
+            default: openingScreen = nil
+            }
         }
     }
     public internal(set) var session: ColophonSession? {
         didSet {
             oldValue?.onVerifiedRemoval = nil
             session?.onVerifiedRemoval = { [weak self] in self?.memberWasRemoved() }
+            oldValue?.openingScreen = nil
+            if let make = settings.openingScreen {
+                session?.openingScreen = { [weak session] in session.flatMap { $0.hasUsableContent ? make($0) : nil } }
+            }
             // Every finished pass of the app's library, at launch, behind it or later, counts as this device's last sync.
             oldValue?.onSynced = nil
             session?.onSynced = { [weak self, weak session] in if let self, let session { self.noteSynced(session) } }
@@ -37,9 +45,18 @@ import os
         }
     }
     public internal(set) var isWorking = false
-    public internal(set) var notice: LibraryNotice?
+    public internal(set) var notice: LibraryNotice? { didSet { if notice != nil { openingScreen = nil } } }
+    /// The app's first rows as this device last saved them (`LibraryFlowSettings.openingScreen`), from the moment the
+    /// launch decides to open that library until the app dismisses them (`dismissOpeningScreen`). Nil when anything else
+    /// decides what shows: another library, a wait for iCloud, a removal, a notice. A picture: never the library's state.
+    public private(set) var openingScreen: Data?
+    /// The app shows the library itself now.
+    public func dismissOpeningScreen() { openingScreen = nil }
+    #if DEBUG
+    func showForTests(_ rows: Data) { openingScreen = rows }
+    #endif
     /// How many of the app's files iCloud still holds, while the flow waits for them; nil when it isn't waiting.
-    public private(set) var downloading: Int?
+    public private(set) var downloading: Int? { didSet { if downloading != nil { openingScreen = nil } } }
     /// Called when files iCloud had moved off this device are all back, from any entry point, so an app can say later how to
     /// keep them here. Not called when none was missing, nor when iCloud stopped sending.
     @ObservationIgnored public var recordsArrived: (@MainActor () -> Void)?
@@ -3021,6 +3038,7 @@ import os
                 openedNow = true
                 return .created(library: library)
             case .openLibrary(let library, let owner, let syncBrieflyMs, let switchingFrom):
+                if switchingFrom == nil { showOpeningScreen(of: library) }
                 return try await openLibrary(library, owner: owner, syncBrieflyMs: syncBrieflyMs, switchingFrom: switchingFrom,
                                              listing: switchingFrom == nil ? listing : nil)
             case .finishNote(let library):
@@ -3062,6 +3080,33 @@ import os
         } catch {
             recordFailure(error)
             return .failed(DeviceMachine.fault(for: error))
+        }
+    }
+
+    /// Reads the first rows kept beside this library's saved state, beside the open. Only for the app's own launch of the
+    /// library its device note names, and only while nothing else is on the screen.
+    private func showOpeningScreen(of library: String) {
+        openingScreen = nil
+        guard settings.openingScreen != nil, launchSelected == nil, pendingOpened == nil, state == .starting, notice == nil,
+              downloading == nil, journey == nil, session == nil else { return }
+        let app = app
+        Task { [weak self] in
+            let read = await Task.detached(priority: .userInitiated) { await Self.keptScreen(of: library, in: app) }.value
+            guard let self, let read, self.session == nil, self.state == .starting, self.notice == nil, self.downloading == nil,
+                  self.app.privateContainer == app.privateContainer else { return }
+            self.openingScreen = read
+        }
+    }
+    nonisolated static func keptScreen(of library: String, in app: DeviceApp) async -> Data? {
+        await OpenTiming.measure("launch.screen") {
+            guard let note = try? app.keychain.account(), note.account == library, (try? app.keychain.hasMemberKey()) == true,
+                  let member = try? await KeyCustody.keyID(of: app.keychain.keys),
+                  let kept = try? await CheckpointCache(privateContainer: app.privateContainer)
+                      .loadScreen(libraryID: library, maximumBytes: OpeningScreen.maximumBytes + 1024),
+                  let key = try? app.keychain.secrets.key(for: library) else { return nil }
+            let scope = app.configuration(home: nil).openedNamespaces
+            return OpeningScreenSeal.open(kept.sealed, for: .init(library: library, member: member, scope: scope,
+                                                                  checkpoint: kept.checkpointEnd), key: key)
         }
     }
 
