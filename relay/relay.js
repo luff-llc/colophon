@@ -1686,26 +1686,46 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       if (isDiskFull(error)) disk.sawFull(); else console.error(`home tick failed for slot ${name}: ${error.message}`);
     } finally { leave(s); }
   };
+  // Heads first: a slot whose head may be due (the module's last answer says so, or none is known
+  // yet, as after a start) is ticked before every slot whose head is not, oldest stored head
+  // first, so after a restart or an outage devices are not refused `unavailable` (no fresh head)
+  // while the pass works through slots that only have entries to record. The module still
+  // decides, at each slot's settle, what is due; this is only the order.
+  const tickOrder = (rotated) => {
+    const now = clock();
+    const heads = []; const rest = [];
+    for (const name of rotated) {
+      const home = slots.get(name)?.home;
+      if (!home || home.headMayBeDue(now)) heads.push({ name, issued: home?.headIssued ?? -Infinity });
+      else rest.push(name);
+    }
+    heads.sort((a, b) => (a.issued === b.issued ? 0 : a.issued < b.issued ? -1 : 1));
+    return { order: [...heads.map((h) => h.name), ...rest], heads: heads.length, rest };
+  };
   const tickAll = async ({ budgetMs = Infinity } = {}) => {
     const names = [...homeSlots.keys()];
     if (!names.length) return;
     if (budgetMs === Infinity) {
       const start = tickRound++ % names.length;
-      await Promise.all([...names.slice(start), ...names.slice(0, start)].map(tickSlot));
+      await Promise.all(tickOrder([...names.slice(start), ...names.slice(0, start)]).order.map(tickSlot));
       return;
     }
     const begun = performance.now();
     const start = tickRound % names.length;
+    const { order, heads, rest } = tickOrder([...names.slice(start), ...names.slice(0, start)]);
     const running = new Set();
     let reached = 0;
-    while (reached < names.length && performance.now() - begun < budgetMs) {
-      const p = tickSlot(names[(start + reached) % names.length]);
+    while (reached < order.length && performance.now() - begun < budgetMs) {
+      const p = tickSlot(order[reached]);
       reached += 1;
       running.add(p);
       p.finally(() => running.delete(p));
       if (running.size >= TICK_CONCURRENCY) await Promise.race(running);
     }
-    tickRound = start + reached;
+    // The next pass starts from the first slot of the rest this one did not reach (the slots
+    // whose head may be due come first in every pass anyway).
+    const restReached = Math.max(0, reached - heads);
+    if (restReached > 0) tickRound = restReached < rest.length ? names.indexOf(rest[restReached]) : start + names.length;
     await Promise.all(running);
   };
   let timedPass = null;
