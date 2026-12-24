@@ -307,8 +307,12 @@ actor SessionWorker {
     /// Packs settled records when the folder holds enough loose ones (`FolderMedium.pack`; cheap when it doesn't). Between
     /// the worker's other steps, never inside them; a failure leaves every record where it was and is tried on the next trigger.
     static let packBatch = 1_000
+    /// Off until every app version that can open the same folder reads packs: Taupe 73 and 1.2.0 don't, and with the
+    /// library's own history packed they take the folder for records no passkey opens. Packs are always read.
+    static let makesPacks = false
     func packRecords() async {
         looseWrites = 0
+        guard Self.makesPacks else { return await compactIfWanted() }
         // In short batches, off the worker: packing never changes what the engine reads (a record keeps its bytes; only
         // its version token moves), so it needs the folder's own lock, not this worker's gate. Run through the gate, the
         // batches held every worker step behind them (a load waited 4.9 s at 40,000). Each batch holds the folder's lock
@@ -3483,7 +3487,7 @@ actor SessionWorker {
     /// Records written since the last packing: a big sync leaves thousands of loose files.
     private(set) var looseWrites = 0
     /// Enough loose records were written that the folder is worth packing.
-    var wantsPacking: Bool { looseWrites >= Self.packBatch }
+    var wantsPacking: Bool { Self.makesPacks && looseWrites >= Self.packBatch }
 
     private func noteOwnWrites(_ stores: [Store]) {
         looseWrites += stores.count
