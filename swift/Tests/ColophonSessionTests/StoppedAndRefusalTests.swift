@@ -42,7 +42,7 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
     private func earlier(homes: [HomeConfiguration] = [], files: [String: Data]? = nil) throws -> Device {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }
-        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: root.appendingPathComponent("conformance/0.5/host-library.json")))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: root.appendingPathComponent("crates/colophon-ffi/tests/host-library.json")))
         return Device(medium: MemoryMedium(files: files ?? fixture.records), member: try keys(fixture.member), owner: try keys(fixture.owner),
                       homes: homes, namespaces: ["notes"])
     }

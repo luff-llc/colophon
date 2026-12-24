@@ -250,7 +250,8 @@ for (const creator of ["swift", "kotlin"] as const) {
           const identity = await device.call("state");
           expect((await device.call("lock")).phase).toBe("locked");
           await expect(device.call("read")).rejects.toThrow(device.platform === "swift" ? "notReady" : "NotReady");
-          const saved = (await files(join(device.root, "private"))).filter(f => f.endsWith(".checkpoint") || (f.startsWith("saved-") && f.endsWith(".bin")));
+          // The sealed saved state: Swift keeps a folder for each library, Kotlin one file.
+          const saved = (await files(join(device.root, "private"))).filter(f => f === `Checkpoints/${account}/checkpoint` || f === `saved-${account}.bin`);
           expect(saved.length).toBe(1); expect((await stat(join(device.root, "private", saved[0]))).size).toBeGreaterThan(0);
           const reopened = await device.reopen();
           expect(reopened.account).toBe(account); expect(reopened.member).toBe(identity.member);
