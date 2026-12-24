@@ -391,7 +391,8 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
     let me = s.id().to_string();
     let request = get(s, brief, "request", id)?;
     match &request {
-        Some(r) if r["status"] == "working" && r["by"] == me.as_str() && r["removed"] != true && !is_decided(s, r)? => {}
+        // `by` names this member, not who came in through it: one that may not save answers only its own look.
+        Some(r) if reach.saves && r["status"] == "working" && r["by"] == me.as_str() && r["removed"] != true && !is_decided(s, r)? => {}
         Some(_) => return Err(CliError::refused("notYours", "that request is not waiting for your answer")),
         None if is_look(id) => {}
         None => return Err(CliError::refused("notFound", "there is no such job")),

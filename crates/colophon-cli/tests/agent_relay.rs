@@ -350,6 +350,8 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
         let job = chat(&saves, "agent_next", json!({}))["job"].clone();
         assert_eq!(job["request"]["text"], "I watered the fern today");
         assert_eq!(chat(&saves, "agent_next", json!({}))["job"]["job"], job["job"], "asked twice, the same job");
+        // One that may only suggest shares the key that claimed it, and still can't answer or close it.
+        assert_eq!(chat(&suggests, "agent_answer", json!({"job": job["job"], "reply": "Done.", "changes": []}))["reason"], "notYours");
         assert_eq!(chat(&saves, "agent_answer", said(&job))["reason"], "notHeard", "their words are in the app already");
         assert_eq!(chat(&saves, "agent_answer", answers(&job))["ok"], true);
         assert_eq!(chat(&saves, "agent_answer", answers(&job))["reason"], "notYours");
