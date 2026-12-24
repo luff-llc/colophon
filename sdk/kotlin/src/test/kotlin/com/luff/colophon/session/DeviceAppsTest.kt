@@ -7,7 +7,10 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.minutes
@@ -251,7 +254,7 @@ class DeviceAppsTest {
             first.removeHome(page.homes.single().id)
             assertEquals(LibraryFlowNotice.HomeCannotRemove, first.notice.value)
             // A code that is not a request is refused with words, not an error.
-            assertEquals(null, first.read("not a code"))
+            assertEquals(null, first.read("not a code", RequestSource.CAMERA))
             assertEquals(LetInProblem.NotARequest, first.letInProblem.value)
             // Adding the passkey changed the authority head, even though both counts are still empty.
             refused { first.removeImported(source, review) }
@@ -273,6 +276,101 @@ class DeviceAppsTest {
             local.close()
             flows.forEach { it.session?.shutdown() }
             apps.forEach { it.close() }
+            relay.stop()
+        }
+    }
+
+    /**
+     * Another phone asks by the library's address. Its code reached this one without a camera, so nothing is allowed
+     * until the person compared the check both screens show; a request put in its place shows another.
+     */
+    @Test(timeout = 300_000)
+    fun aCarriedRequestIsLetInByItsCheck() = runBlocking<Unit> {
+        val relay = RelayHome(base)
+        val made = ArrayList<App>()
+        val flows = ArrayList<DeviceLibraryFlow>()
+        try {
+            val passkey = TestPasskey()
+            val passkeys = object : LibraryPasskeys {
+                override suspend fun register(account: String, name: String) =
+                    RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+                override fun authenticator() = passkey.authenticator()
+                override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
+                override fun isCancellation(error: Throwable) = false
+            }
+            fun phone(name: String): DeviceLibraryFlow {
+                val app = App(name, "notes", mutableListOf(), relay).also { made.add(it) }
+                return DeviceLibraryFlow(app.device, LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { "$base/" },
+                    homeLabel = "Test home", homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }), passkeys, SoftwareKeys()).also { flows.add(it) }
+            }
+            val owner = phone("Taupe")
+            owner.start()
+            owner.startNewLibrary()
+            owner.addPasskey()
+            val session = assertIs<LibraryFlowState.Open>(owner.state.value).session
+            settle(session)
+            val address = owner.facts(session.state.value).libraryAddress!!
+            suspend fun ask(name: String): Pair<DeviceLibraryFlow, LibraryFlowState.Waiting> {
+                val flow = phone(name)
+                flow.start()
+                flow.askAnotherDevice(address)
+                return flow to assertIs<LibraryFlowState.Waiting>(flow.state.value, "${flow.notice.value}")
+            }
+            val (asking, waiting) = ask("Sepia")
+            val (_, swapped) = ask("Sepia")
+            val shown = assertNotNull(waiting.check)
+            val words = LibraryFlowWords("Sepia", "books")
+            assertTrue(words.screen(waiting)!!.lines.any { shown in it })
+
+            val wrong = assertNotNull(owner.read(swapped.code, RequestSource.RELAYED), "${owner.letInProblem.value}")
+            assertNotEquals(shown, wrong.check)
+            owner.allow(wrong)
+            assertEquals(LibraryFlowNotice.CompareCheckFirst("Sepia on Test phone"), owner.notice.value)
+            owner.checksDiffer(wrong)
+            assertEquals(LibraryFlowNotice.ChecksDiffered("Sepia on Test phone"), owner.notice.value)
+            owner.allow(wrong)
+            assertEquals(1, session.state.value.members.count { it.kind == com.luff.colophon.AccountMemberKind.DEVICE }, "turned down for good")
+
+            val right = assertNotNull(owner.read(waiting.code, RequestSource.RELAYED), "${owner.letInProblem.value}")
+            assertEquals(shown, right.check)
+            assertTrue(words.asking(right).lines.any { shown in it })
+            owner.allow(right)
+            assertEquals(LibraryFlowNotice.CompareCheckFirst("Sepia on Test phone"), owner.notice.value)
+            assertEquals(1, session.state.value.members.count { it.kind == com.luff.colophon.AccountMemberKind.DEVICE })
+            owner.confirmCheck(right)
+            owner.allow(right)
+            assertEquals(null, owner.notice.value)
+            asking.checkAgain()
+            assertIs<LibraryFlowState.Open>(asking.state.value, "${asking.notice.value}")
+
+            // What it asks to sign for is on the screen, and Let In gives it, with an end or without one.
+            val service = ServiceTerms("https://door.test/v1/provision", listOf("home.provision"))
+            val rig = Device(medium = made.first().medium, namespaces = listOf(), services = listOf(service),
+                homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false)
+            try {
+                rig.session.restore()
+                val request = assertNotNull(owner.read(P256.base64url(rig.session.exportRequest()), RequestSource.RELAYED), "${owner.letInProblem.value}")
+                assertEquals(listOf(service), request.services)
+                assertTrue(words.asking(request).lines.any { service.audience in it && "home.provision" in it })
+                owner.confirmCheck(request)
+                owner.allow(request)
+                assertEquals(null, owner.notice.value)
+                settle(rig.session)
+                rig.session.signCall(service.audience, "home.provision", "{}")
+            } finally { rig.close() }
+
+            // A request this app's camera read needs no comparison, and five that nobody confirmed close the hour.
+            val (_, third) = ask("Fawn")
+            val scanned = assertNotNull(owner.read(third.code, RequestSource.CAMERA))
+            assertFalse(scanned.comparesCheck)
+            assertEquals(third.check, scanned.check)
+            owner.refuse(scanned)
+            repeat(4) { assertNotNull(owner.read(third.code, RequestSource.RELAYED)) }
+            assertEquals(null, owner.read(third.code, RequestSource.RELAYED))
+            assertEquals(LetInProblem.TooManyRequests, owner.letInProblem.value)
+        } finally {
+            flows.forEach { it.session?.shutdown() }
+            made.forEach { it.close() }
             relay.stop()
         }
     }

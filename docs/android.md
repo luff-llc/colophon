@@ -100,7 +100,8 @@ session.state.collect { render(it.phase, it.notices) }                    // pen
   the owner device scans the request the new device shows (`exportRequest()` as a QR code, then `scanRequest(bytes)` and
   `approve(scanned.request, scanned.pairing)`), or the two run the six-digit code (`beginJoinPairing()` on the new device;
   `beginApproval(commitment)`, `approvalCode(pairing, e, nb)` and `pairing.confirm()` on the owner device; `rejectPairing`
-  on both when the digits differ; `abandonApproval` to cancel). One ceremony at a time and five failures an hour, kept in a
+  on both when the digits differ; `abandonApproval` to cancel). A request that came without the camera goes to
+  `relayedRequest(bytes)`, and its `check` is compared with the one the new device shows (`accountRequestCheck`). One ceremony at a time and five failures an hour, kept in a
   sealed ledger in the private directory, as `docs/session.md` describes. The new device learns its approval through the
   home (`syncNow()`).
 * **Reads**: `query(namespace, name, argumentsJson)` and `view(namespace)`; there is no typed domain kit in Kotlin yet

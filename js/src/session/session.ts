@@ -4,7 +4,7 @@ import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.j
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LinkedPerson, type ObservedRevision, type ScannedRequest, type SessionConfiguration, type SessionNotices,
+  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LinkedPerson, type ObservedRevision, type RelayedRequest, type ScannedRequest, type SessionConfiguration, type SessionNotices,
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
@@ -208,7 +208,7 @@ export class ColophonSession {
   /**
    * Approves a member's request with the owner controller, spending `pairing`: confirmed on this device for exactly this
    * request's key (spec §9.1), by the six-digit code (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the
-   * person saw the same digits on both devices) or by `scanRequest`. Any other pairing is refused; a pairing is spent
+   * person saw the same digits on both devices), by `scanRequest`, or by the check of a `relayedRequest`. Any other pairing is refused; a pairing is spent
    * whatever the answer. The default omits services. Explicit `terms` overrides the requested terms: their JSON as given, or a `ServiceGrant` that narrows the
    * request (its services, an expiry, conditions; `narrowedTerms`), refused as `invalidCommand` if it would widen it.
    */
@@ -275,6 +275,12 @@ export class ColophonSession {
   async abandonApproval(pairing: glue.AccountPairing): Promise<void> { this.worker.requireOwnerController(); return this.worker.abandonApproval(pairing); }
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
+  /**
+   * The approving device got a request any other way than from the joining device's screen: a home, a message, a link, a
+   * pasted line. Whoever carried it could have put another in its place, so show its `check` and ask the person whether the
+   * joining device shows the same: `pairing.confirm()` if it does, then `approve`; otherwise `rejectPairing(pairing)`.
+   */
+  async relayedRequest(data: Uint8Array): Promise<RelayedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.relayedRequest(data); }
   /** What one named act of the library's law would change, before anyone signs. `args` is the act's one object. */
   async previewAct(act: string, args: unknown): Promise<string> { await this.restore(); return this.worker.previewAct(act, args); }
   /** Does one named act of the library's law, signed by the owner key on this device. */
@@ -324,7 +330,8 @@ export class ColophonSession {
   /** This device's own signed membership request (its canonical envelope), to show as a QR code for the approving device to scan (`scanRequest`). */
   async exportRequest(): Promise<Uint8Array> { await this.restore(); return this.worker.exportRequest(); }
 
-  /** Prepare and save a signed request from just an account ID. Give the bytes to the owner for `scanRequest`. */
+  /** Prepare and save a signed request from just an account ID. Give the bytes to the owner for `scanRequest`, or for
+   *  `relayedRequest` with `requestCheck` of them shown here for the person to compare. */
   async requestJoin(account: string, records?: { namespace: string; access: 'read' | 'write' }[]): Promise<Uint8Array> {
     await this.restore();
     return this.worker.requestJoin(account, records, this.life.signal);

@@ -36,6 +36,10 @@ sealed class LibraryFlowNotice {
     data class LetInNotSent(val name: String) : LibraryFlowNotice()
     /** Only a device that can change the library's keys lets another device in. */
     data object CannotLetIn : LibraryFlowNotice()
+    /** The checks on the two devices haven't been compared yet ([DeviceLibraryFlow.confirmCheck]). */
+    data class CompareCheckFirst(val name: String) : LibraryFlowNotice()
+    /** The person said the two checks differ: the request was turned down. */
+    data class ChecksDiffered(val name: String) : LibraryFlowNotice()
     /** A security key needs the library to have a home first (add a passkey, which gives it one). */
     data object NeedsHomeFirst : LibraryFlowNotice()
     /** This device can't make that kind of key (no security key support here). */
@@ -125,8 +129,25 @@ data class DeviceAsking(
     val endsMs: Long?,
     /** The end the request itself asked for. */
     val askedEndMs: Long? = endsMs,
+    /** Twelve characters made from the request's key: the asking device shows the same. */
+    val check: String? = null,
+    /**
+     * The request didn't come from this device's camera: the person compares [check] with the asking device's screen
+     * ([DeviceLibraryFlow.confirmCheck], [DeviceLibraryFlow.checksDiffer]) before [DeviceLibraryFlow.allow].
+     */
+    val comparesCheck: Boolean = false,
+    /** What it asks to sign for. [DeviceLibraryFlow.allow] gives it, so the screen lists it. */
+    val services: List<ServiceTerms> = listOf(),
 ) {
     enum class Kind { DEVICE, APP, AGENT }
+}
+
+/** How a request reached this device ([DeviceLibraryFlow.read]). */
+enum class RequestSource {
+    /** This app's camera just read it from the asking device's own screen. */
+    CAMERA,
+    /** Any other way: a pasted line, a link, a message, [LibraryDeviceRequest.code]. */
+    RELAYED,
 }
 
 /** Why a code read in Let a Device In is not a request this device can allow. */
@@ -134,13 +155,17 @@ sealed class LetInProblem {
     data object NotARequest : LetInProblem()
     data object OtherLibrary : LetInProblem()
     data object ThisDevice : LetInProblem()
+    /** Another request's check is still being compared; one is at most ten minutes. */
+    data object AnotherBeingChecked : LetInProblem()
+    /** Five requests were read within an hour and not confirmed. */
+    data object TooManyRequests : LetInProblem()
     /** A request to become a key, which the computer that made the library takes. */
     data object KeyRequest : LetInProblem()
     /** The request ended unanswered at [atMs]; the other device asks again. */
     data class Ended(val atMs: Long) : LetInProblem()
 }
 
-/** A device asking to open this library right now; its [code] goes to `read(code)`. */
+/** A device asking to open this library right now; its [code] goes to `read(code, RequestSource.RELAYED)`. */
 data class LibraryDeviceRequest(val id: String, val name: String, val code: String)
 
 /** How well the library survives the loss of this device. */

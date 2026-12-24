@@ -150,7 +150,7 @@ that holds its own verified revocation is `denied`, as before.
   yet is `waitingForApproval` (it carries no code); its engine is loaded without keys so the exchange can bring the approval in.
 * **A device that asks for access** publishes its signed request (`requests/<id>.json` in the library folder) and shows it
   as a QR code (`exportRequest()`, the canonical request envelope). Approving it spends a **confirmed pairing** for exactly its
-  key (spec §7.3, §9.1); no code is derived from a key ID and a listed request cannot be approved by itself. Two ways:
+  key (spec §7.3, §9.1); no code is derived from a key ID and a listed request cannot be approved by itself. Three ways:
   * **Scan:** the owner device's camera reads the request from the joining device's screen; `scanRequest(_:)` returns the
     request and its confirmed pairing (nothing is stored), and `approve(_:pairing:grant:)` spends it.
   * **Six-digit code:** the joining device calls `beginJoinPairing()` and sends `commitment()` (with its request); the owner
@@ -158,6 +158,10 @@ that holds its own verified revocation is `denied`, as before.
     `receiveNonce(na:)` gives the reveal; `approvalCode(pairing:e:nb:)` gives the owner's digits; both screens show the same
     six digits, the person confirms (`pairing.confirm()`) and the owner calls `approve(_:pairing:grant:)`. Different digits:
     `rejectPairing(_:)` on both devices. `abandonApproval(_:)` ends a ceremony the person cancelled.
+  * **Check (JavaScript and Kotlin):** a request that came any other way than from the owner device's camera (a home, a
+    message, a link, a pasted line) goes to `relayedRequest(bytes)`. It returns the request, its pairing and its `check`,
+    twelve characters in three groups. The joining device shows the same for its own request (`requestCheck(bytes)`,
+    `accountRequestCheck(bytes)`); the person compares them, then `pairing.confirm()` and `approve`, or `rejectPairing`.
   * **One ceremony at a time, five failures an hour.** The core keeps the owner device's ledger: while one ceremony is live
     (not confirmed, rejected or abandoned, and younger than ten minutes) another start is refused (`pairing:busy`), and every
     start counts toward five an hour until it confirms (`pairing:limit`). A ceremony starts only when the person starts it;

@@ -71,6 +71,34 @@ class ApprovalPairingTest {
         } finally { first.close(); second.close(); attacker.close() }
     }
 
+    /**
+     * A request someone else carried is let in only after the person compared its check with the joining device's own. One
+     * put in its place shows another check, whatever name it gives itself, and turning it down approves nothing.
+     */
+    @Test fun aCarriedRequestNeedsItsCheckCompared() = runBlocking<Unit> {
+        val (first, second) = world()
+        val other = Device(medium = first.medium)
+        try {
+            other.session.restore()
+            val shown = com.luff.colophon.accountRequestCheck(second.session.exportRequest())
+            assertTrue(Regex("[2-9A-HJ-NP-Z]{4}( [2-9A-HJ-NP-Z]{4}){2}").matches(shown), shown)
+            val swapped = first.session.relayedRequest(other.session.exportRequest())
+            assertNotEquals(shown, swapped.check)
+            assertFails { first.session.approve(swapped.request, swapped.pairing) }
+            first.session.rejectPairing(swapped.pairing)
+            assertFails { first.session.approve(swapped.request, swapped.pairing) }
+            assertFalse(isMember(other, first))
+
+            val carried = first.session.relayedRequest(second.session.exportRequest())
+            assertEquals(shown, carried.check)
+            assertFails { first.session.approve(carried.request, carried.pairing) }
+            assertFalse(isMember(second, first))
+            carried.pairing.confirm()
+            first.session.approve(carried.request, carried.pairing)
+            assertTrue(isMember(second, first))
+        } finally { first.close(); second.close(); other.close() }
+    }
+
     @Test fun onePairingApprovesOnce() = runBlocking<Unit> {
         val (first, second) = world()
         try {

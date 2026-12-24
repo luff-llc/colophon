@@ -3,6 +3,7 @@ package org.luff.colophon.session
 import com.luff.colophon.session.ColophonSession
 import com.luff.colophon.session.DomainCommand
 import com.luff.colophon.session.Json
+import com.luff.colophon.session.LibraryOutbox
 import com.luff.colophon.session.MemoryDeviceSecrets
 import com.luff.colophon.session.MemoryMedium
 import com.luff.colophon.session.P256
@@ -132,6 +133,20 @@ class AndroidSessionTest {
             assertTrue("$phase", phase is SessionPhase.Failed && phase.error is SessionFailure.KeysUnavailable)
             assertTrue("nothing is stored for a creation that could not build its slot", medium.listing().isEmpty())
         } finally { first.shutdown() }
+    }
+
+    /** The outbox seals with a key of its own name, not an account's: what waits survives a restart of the app. */
+    @Test fun theOutboxKeepsWhatWaitsUnderTheKeystore() = runBlocking<Unit> {
+        val dir = Files.createTempDirectory("colophon-android-outbox-").toFile()
+        try {
+            val aes = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+            LibraryOutbox(File(dir, "outbox"), KeystoreDeviceSecrets(File(dir, "keys")) { aes }).add(DomainCommand("notes", "note.put", "{\"id\":\"a\",\"text\":\"a\"}"))
+            assertEquals(1, LibraryOutbox(File(dir, "outbox"), KeystoreDeviceSecrets(File(dir, "keys")) { aes }).waitingCount())
+            val keys = KeystoreDeviceSecrets(File(dir, "keys")) { aes }
+            for (bad in listOf("", "../x", "colophon.", "colophon./x", "AB".repeat(32))) {
+                assertTrue(bad, runCatching { keys.key(bad) }.exceptionOrNull() is IllegalArgumentException)
+            }
+        } finally { dir.deleteRecursively() }
     }
 
     @Test fun deviceKeysAreWrappedAndAReplacedWrappingKeyStartsAgain() {

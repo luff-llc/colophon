@@ -229,7 +229,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /**
      * Approves a member's request with the owner controller, spending `pairing`: confirmed on this device for exactly this
      * request's key (spec §9.1), by the six-digit code (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the
-     * person saw the same digits on both devices) or by `scanRequest`. Any other pairing is refused; a pairing is spent
+     * person saw the same digits on both devices), by `scanRequest`, or by the check of a `relayedRequest`. Any other pairing is refused; a pairing is spent
      * whatever the answer. The default omits services. `termsJson` supplies explicit grant terms.
      */
     suspend fun approve(request: AccessRequest, pairing: AccountPairing, termsJson: String? = null) = owner { worker.approve(request, pairing, termsJson) }
@@ -318,6 +318,12 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun abandonApproval(pairing: AccountPairing) = facade { worker.abandonApproval(pairing) }
     /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
     suspend fun scanRequest(data: ByteArray): ScannedRequest = facade { restore(); worker.scanRequest(data) }
+    /**
+     * The approving device got a request any other way than from the joining device's screen: a home, a message, a link, a
+     * pasted line. Whoever carried it could have put another in its place, so show its `check` and ask the person whether
+     * the joining device shows the same: `pairing.confirm()` if it does, then `approve`; otherwise `rejectPairing(pairing)`.
+     */
+    suspend fun relayedRequest(data: ByteArray): RelayedRequest = facade { restore(); worker.relayedRequest(data) }
     /** What one named act of the library's law would change, before anyone signs. `argsJson` is the act's one JSON object. */
     suspend fun previewAct(act: String, argsJson: String): String = facade { restore(); worker.previewAct(act, argsJson) }
     /** Does one named act of the library's law, signed by the owner key on this device. */

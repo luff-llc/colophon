@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   attachPageLifecycle, FetchHomeTransport, gateContent, glue, HomeLimits, HomeTransportError, init, KeyCustody, KeyCustodyError, MemoryDeviceSecrets, MemoryMedium,
-  MemoryPrivateStore, PasskeyProvider, plain, putBlob, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
+  MemoryPrivateStore, PasskeyProvider, plain, putBlob, requestCheck, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
   type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
@@ -1023,6 +1023,30 @@ describe('approval and pairing', () => {
     const real = (await first.session.scanRequest(await second.session.exportRequest())).request;
     await expect(first.session.approve(real, pairing)).rejects.toThrow();
     first.close(); second.close(); attacker.close();
+  });
+
+  // One put in its place shows another check, whatever name it gives itself, and turning it down approves nothing.
+  test("a request someone else carried needs its check compared with the joining device's own", async () => {
+    const [first, second] = await world();
+    const other = await Device.make({ medium: first.medium });
+    await other.session.restore();
+    const shown = requestCheck(await second.session.exportRequest());
+    expect(/^[2-9A-HJ-NP-Z]{4}( [2-9A-HJ-NP-Z]{4}){2}$/.test(shown)).toBe(true);
+    const swapped = await first.session.relayedRequest(await other.session.exportRequest());
+    expect(swapped.check).not.toBe(shown);
+    await expect(first.session.approve(swapped.request, swapped.pairing)).rejects.toThrow();
+    await first.session.rejectPairing(swapped.pairing);
+    await expect(first.session.approve(swapped.request, swapped.pairing)).rejects.toThrow();
+    expect(await isMember(other, first)).toBe(false);
+
+    const carried = await first.session.relayedRequest(await second.session.exportRequest());
+    expect(carried.check).toBe(shown);
+    await expect(first.session.approve(carried.request, carried.pairing)).rejects.toThrow();
+    expect(await isMember(second, first)).toBe(false);
+    carried.pairing.confirm();
+    await first.session.approve(carried.request, carried.pairing);
+    expect(await isMember(second, first)).toBe(true);
+    first.close(); second.close(); other.close();
   });
 
   test('one pairing approves once', async () => {

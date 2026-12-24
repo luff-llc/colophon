@@ -12,7 +12,7 @@ import { FetchHomeTransport, homeRefusal, HomeLimits, type HomeAnswer, type Home
 import {
   ConfiguredHome, emptyNotices, noDuties, noticesFrom, phaseUsable, samePhase, SessionRefusal,
   type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type RemovalCard, type RouteState,
-  type LinkedPerson, type SessionConfiguration, type SessionNotices, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
+  type LinkedPerson, type SessionConfiguration, type SessionNotices, type RelayedRequest, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
   type ServiceGrant, type ServiceTerms, waitingChange, type WaitingChange, type WaitingRow,
 } from './types.js';
 import { glue, isAccountFault, makeFault, plain } from './wasm.js';
@@ -737,6 +737,17 @@ export class SessionWorker {
       const at = BigInt(this.nowMs);
       const pairing = await this.withLedger(account, limiter => glue.AccountPairing.scan_request(account, data, limiter, at));
       return { request: accessRequest(plain<RequestInfo>(glue.account_request_info(data))), pairing };
+    });
+  }
+  /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
+  relayedRequest(data: Uint8Array): Promise<RelayedRequest> {
+    return this.gated(async () => {
+      if (!this.engine) await this.reconcile();
+      const account = this.accountId;
+      if (account === undefined) throw new SessionError('notReady');
+      const at = BigInt(this.nowMs);
+      const pairing = await this.withLedger(account, limiter => glue.AccountPairing.relayed_request(account, data, limiter, at));
+      return { request: accessRequest(plain<RequestInfo>(glue.account_request_info(data))), pairing, check: pairing.digits() };
     });
   }
 
