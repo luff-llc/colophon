@@ -28,6 +28,24 @@ extension DeviceLibraryFlow {
         return scope
     }
 
+    /// The scope that keeps an app's existing entry in step with its key's access, or nil when the entry already covers
+    /// it. Each namespace keeps the wider of the two levels, so the result only ever grows the entry: a namespace the key
+    /// lost stays listed (the key's own terms still hold it back), and narrowing an app is a person's change.
+    nonisolated static func everydayAccessScope(entry: [String: String], key: [String: String]) -> [String: String]? {
+        let rank = ["read": 0, "propose": 1, "write": 2]
+        var merged = entry
+        for (namespace, level) in key where (rank[level] ?? -1) > (rank[entry[namespace] ?? ""] ?? -1) {
+            merged[namespace] = level
+        }
+        return merged == entry ? nil : merged
+    }
+
+    /// `app.access`'s arguments: the app's account and the scope it holds from now on.
+    nonisolated static func everydayAccessArguments(account: String, scope: [String: String]) throws -> Data {
+        let object: [String: Any] = ["account": account, "scope": scope]
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
     /// What a preview says the act would end: anything at all means it isn't everyday use.
     private struct EverydayPreview: Decodable {
         let endsMembership: Bool?
@@ -36,7 +54,8 @@ extension DeviceLibraryFlow {
         var takesNothing: Bool { endsMembership != true && (endsReading ?? []).isEmpty && (endsWriting ?? []).isEmpty }
     }
 
-    /// Writes the app's everyday use once per library and key, when it's missing and this device can sign it at once.
+    /// Writes the app's everyday use once per library and key, when it's missing and this device can sign it at once, and
+    /// widens an existing entry to the key's access when the key was given more since (`app.access`).
     /// Called from the key watch, so it runs at open, after a join or a bring-in, and when this device becomes a key.
     func keepEverydayUse(_ session: ColophonSession) async {
         guard allowsDeviceLibraryActions, let library = session.libraryID, let member = session.memberID,
@@ -71,6 +90,22 @@ extension DeviceLibraryFlow {
                     Self.log.notice("everyday use not written: this device doesn't write all of the app's collections")
                     self?.everydayUseWhyNot = "this device doesn't write all of the app's collections"
                     return false
+                }
+                // The app already has an entry on this key: a second `app.add` is refused, so the entry follows the key's
+                // access through `app.access` (a section the key was given after the entry was written), and only grows.
+                if let entry = try await session.worker.lawApp(nonce: app.lowercased()) {
+                    guard let wider = Self.everydayAccessScope(entry: entry.scope, key: scope) else { return true }
+                    let access = try Self.everydayAccessArguments(account: entry.account, scope: wider)
+                    let check = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.access", arguments: access))
+                    guard check.takesNothing else {
+                        Self.log.notice("everyday use not widened: it would end some access")
+                        self?.everydayUseWhyNot = "it would end some access"
+                        return false
+                    }
+                    guard self?.session === session else { return false }
+                    try await session.performAct("app.access", arguments: access)
+                    Self.log.notice("everyday use widened to \(wider.count, privacy: .public) collections")
+                    return true
                 }
                 let arguments = try Self.everydayUseArguments(member: member, app: app, scope: scope)
                 // Only an act that takes nothing away from anyone is written without a person.

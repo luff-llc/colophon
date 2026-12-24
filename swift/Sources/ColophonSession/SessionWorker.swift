@@ -1913,6 +1913,15 @@ actor SessionWorker {
             if held { throw SessionError.invalidCommand("This library requires a proposal before a key can be removed.") }
         }
     }
+    /// This key's own entry for one app (the account `app.add` founds with `nonce`) and its scope by namespace, or nil
+    /// while the law has none.
+    func lawApp(nonce: String) async throws -> (account: String, scope: [String: String])? {
+        guard let engine else { throw SessionError.notReady }
+        struct Entry: Decodable { let account: String; let scope: [String: String] }
+        guard let json = try await engine.run({ try $0.lawAppJson(nonce: nonce) }) else { return nil }
+        let entry = try JSONDecoder().decode(Entry.self, from: Data(json.utf8))
+        return (entry.account, entry.scope)
+    }
     /// What a named act would newly allow and refuse for every key, what doing it needs, and its warnings, in the words
     /// the core gives. `endsWriting` lists each affected member, namespace and level.
     func previewAct(_ act: String, arguments: Data) async throws -> Data {
