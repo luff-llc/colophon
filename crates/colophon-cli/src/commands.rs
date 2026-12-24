@@ -238,7 +238,14 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             let (value, text) = crate::migrate::migrate(env, std::path::Path::new(from), wanted)?;
             Ok(Reply::ok(value).with_text(text))
         }
-        Command::Ext { name, rest } => crate::owner::run(env, wanted, name, rest),
+        Command::Ext { name, rest } => match crate::owner::run(env, wanted, name, rest) {
+            // Not a failure: the change is made here and waits for another owner.
+            Err(CliError::NeedsOwner { detail, line, owners }) => Ok(ok(
+                json!({"ok": true, "waiting": true, "cosign": line, "owners": owners}),
+                detail,
+            )),
+            reply => reply,
+        },
     }
 }
 

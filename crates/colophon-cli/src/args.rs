@@ -21,11 +21,12 @@ keeping a library (in its own --dir):
                       --history public lets anyone read its history, which a person's library
                       needs for its links to be checked elsewhere; --expires makes a test library
   address             the library's address, for another device to open it
-  approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
+  approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w|never]
        [--service <audience> --purposes a,b] [--yes] [--dry-run]
                       let in the app, agent or device that printed <request>: never more than
-                      it asked; --read/--propose/--write give it less, --expires gives it an
-                      end; with no terminal to ask on it needs --yes. <request> may be the ID
+                      it asked; --read/--propose/--write give it less, --expires says when it
+                      ends (an agent's or server's access ends after 30 days unless you say
+                      another time, or never); with no terminal to ask on it needs --yes. <request> may be the ID
                       `requests` shows for a device waiting at the library's home
   requests            the devices waiting at the library's home to be let in, with what each
                       asks for, when it asked and when its request ends
@@ -48,6 +49,19 @@ keeping a library (in its own --dir):
                       keys, let devices in and add its own passkey). Nothing to paste back:
                       the device sees it on its next sync. Run again to let it open the
                       library on its own
+  keys add <request> --service <audience> --purposes a,b --expires 30d [--longest 24h]
+                      a key that asked only to let others in (keys request --approver): it may
+                      give no more than this, no longer than --longest at a time, and whoever
+                      it let in goes when it does. --unlimited gives it no such limits
+  keys request <address> --label <name> [--owner | --approver]
+                      on another computer: ask to be a key of that library: your own second
+                      computer, which decides alone as this one does; with --owner another
+                      person, and from then on the owners decide together; with --approver only
+                      to let others in. Prints the line for `keys add`
+  cosign [<line>] [--yes] [--dry-run]
+                      where owners decide together, a change prints a line for another owner.
+                      Their `cosign <line>` shows the change and prints an answer; `cosign
+                      <answer>` here completes it. Alone, it lists what waits for a signature
   keys remove <name|ID start> [--yes] [--dry-run]
                       a lost passkey, security key or device key stops opening the library;
                       says when, if the library makes the removal wait
@@ -104,6 +118,15 @@ keeping a library (in its own --dir):
   sign --audience <https URL or urn:> --purpose <p> [--args <json>]
                       a signed call for a service this key was given (request and approve take
                       --service <https URL or urn:> --purposes a,b for it)
+  session start --service <audience> --purposes a,b --out <file> [--for 1h]
+                      a throwaway key for one service, for a helper this key starts; it can do
+                      no more than this key and ends by itself (request --sessions asks for it)
+  session end         end every session this key started
+  sign --session <file> --audience <a> --purpose <p> [--args <json>]
+                      a signed call with a session's key, on any computer
+  check <call> --audience <a> --purpose <p>
+                      for a service or a script before it acts: whether the library lets this
+                      signed call do that, now; each call is accepted once
   copy --from <key> [--expires 7d] [--dry-run] | --resume <copy> | --delete <library> | --gc
                       copy what <key> reads into a test library on COLOPHON_STAGING_PREFIX or a
                       local home; --resume continues a copy; --gc removes ended test libraries
@@ -509,7 +532,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
         | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "say" | "inbox" | "requests"
-        | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
+        | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),

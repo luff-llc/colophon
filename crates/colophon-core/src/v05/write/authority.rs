@@ -289,7 +289,13 @@ fn immediate_rule(
         | Kind::AddNamespacesV2 { .. }
         | Kind::UpdateKind { .. }
         | Kind::LinkMember { .. } => {
-            state.check_immediate_votes(kind.name(), signers, issued_ms)?;
+            let act = match kind {
+                Kind::Renew { expires, .. } => {
+                    state.renew_act(expires.is_some(), signers, issued_ms)
+                }
+                kind => kind.name(),
+            };
+            state.check_immediate_votes(act, signers, issued_ms)?;
             check_handing(state, kind, signers, issued_ms)?;
             Ok(state.immediate_signature_rule(kind.name()))
         }
@@ -2454,7 +2460,8 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
                 .as_deref()
                 .map(|e| crate::v05::encoding::date(e, "expires"))
                 .transpose()?;
-            state.check_extension("renew", signers, issued_ms, member(id)?, ends, &[])?;
+            let act = state.renew_act(ends.is_some(), signers, issued_ms);
+            state.check_extension(act, signers, issued_ms, member(id)?, ends, &[])?;
         }
         Kind::Widen {
             member: id,

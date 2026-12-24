@@ -18,6 +18,8 @@ use colophon_law::{evidence, file, model, Law};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod cosign;
+
 /// What a law entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LawChange {
@@ -161,6 +163,21 @@ impl LawEvidence {
             self.carried.proofs.insert(c.id(), proof);
         }
         Ok(self)
+    }
+
+    /// Records of this device the change makes durable. They stay here when the change goes to
+    /// another key to sign ([`Self::with_copies`] puts them back).
+    pub fn copies(&self) -> &[HeldRecord] {
+        &self.copies
+    }
+    /// The same change with this device's own records.
+    pub fn with_copies(mut self, copies: Vec<HeldRecord>) -> Self {
+        self.copies = copies;
+        self
+    }
+    /// The laws the change founds (an app's, a machine's), by account id.
+    pub(crate) fn founded(&self) -> &BTreeMap<String, Law> {
+        &self.carried.accounts
     }
 
     /// The exact bytes every signer signs, in [`Self::signers`] order: a raw key directly
@@ -475,10 +492,9 @@ impl Account {
     ) -> Result<LawEvidence> {
         let st = self.d.auth.state();
         let mut built = self.build_acts(acts, seed)?;
-        if acts
-            .iter()
-            .any(|(act, _)| matches!(act.as_str(), "device.remove" | "key.remove"))
-        {
+        if acts.iter().any(|(act, _)| {
+            matches!(act.as_str(), "device.remove" | "key.remove" | "owner.remove")
+        }) {
             st.check_key_removal(&built.law, self.now_ms)?;
         }
         built.keys.splice(0..0, keys);
@@ -664,7 +680,7 @@ impl Account {
             }
             // A key the law does not know yet comes as its descriptor: the entry carries it,
             // and the module is told its id.
-            "device.add" | "passkey.add" | "securityKey.add" | "approver.add"
+            "device.add" | "passkey.add" | "securityKey.add" | "approver.add" | "owner.add"
                 if args["key"].is_object() =>
             {
                 let (descriptor, _) =

@@ -1,0 +1,121 @@
+# A lead agent may hand out staging, two days at a time. Production is nobody's to give but the owner's.
+- id: grants.staging-not-production
+  proves: [grants.ask-approver, grants.add-unlimited, grants.add-approver, grants.ask-service, grants.give-service,
+           grants.give-longer, grants.sign, grants.check, grants.remove-approver]
+  steps:
+    - do: account.create
+      keep: {account: "$.account", home: "$.home", address: "$.address"}
+    - do: grants.ask-approver
+      with: {address: "{address}"}
+      keep: {lead: "$.request", key: "$.key"}
+      expect: {json: {$.roles: [approve], $.joined: false}}
+    - do: grants.add-unlimited
+      with: {request: "{lead}"}
+      expect: {exit: 1, json: {$.reason: usage}}
+    - do: grants.add-approver
+      with: {request: "{lead}"}
+      expect: {json: {$.key: "{key}", $.approver: true, $.waiting: false}}
+    - do: grants.ask-service
+      with: {actor: agent, account: "{account}", home: "{home}", service: "https://deploy.example/staging"}
+      keep: {staging: "$.request", agent: "$.memberId"}
+    - do: grants.ask-service
+      with: {actor: other, account: "{account}", home: "{home}", service: "https://deploy.example/production"}
+      keep: {production: "$.request"}
+    - do: grants.give-longer
+      with: {request: "{staging}"}
+      expect: {exit: 2, json: {$.ok: false}, stdout: {contains: "longer than"}}
+    - do: grants.give-service
+      with: {request: "{production}", service: "https://deploy.example/production"}
+      expect: {exit: 2, json: {$.ok: false}, stdout: {contains: "does not cover"}}
+    - do: grants.give-service
+      with: {request: "{staging}", service: "https://deploy.example/staging"}
+      expect: {json: {$.approved: "{agent}", "$.granted.services[0].audience": "https://deploy.example/staging"}, stdout: {contains: expires}}
+    - do: grants.sign
+      with: {service: "https://deploy.example/staging"}
+      keep: {call: "$.call"}
+    - do: grants.check
+      with: {call: "{call}", service: "https://deploy.example/production"}
+      expect: {exit: 2, json: {$.reason: audience}}
+    - do: grants.check
+      with: {call: "{call}", service: "https://deploy.example/staging"}
+      expect: {json: {$.allowed: true, $.id: "{agent}", $.session: false}}
+    - do: grants.check
+      with: {call: "{call}", service: "https://deploy.example/staging"}
+      expect: {exit: 2, json: {$.reason: replay}}
+    - do: grants.sign
+      with: {service: "https://deploy.example/production"}
+      expect: {exit: 2, json: {$.ok: false}}
+    - do: grants.sign
+      with: {service: "https://deploy.example/staging"}
+      keep: {late: "$.call"}
+    - do: grants.remove-approver
+      expect: {json: {$.key: "{key}", $.removed: true}}
+    - do: grants.check
+      with: {call: "{late}", service: "https://deploy.example/staging"}
+      expect: {exit: 3, json: {$.reason: revoked}}
+
+- id: owners.two-computers
+  proves: [owners.ask, owners.add, owners.keys, records.write, records.read]
+  steps:
+    - do: account.create
+      keep: {address: "$.address"}
+    - do: owners.ask
+      with: {address: "{address}"}
+      keep: {request: "$.request", key: "$.key"}
+    - do: owners.add
+      with: {request: "{request}"}
+      expect: {json: {$.key: "{key}", $.done: true}}
+    - do: owners.keys
+      expect: {json: {"$.keys[key={key}].thisComputer": true, "$.keys[key={key}].changesKeys": true}, stdout: {contains: Owner}}
+    - do: records.write
+      with: {actor: second, namespace: notes, kind: createNotebook, payload: '{"id":"b","title":"From the second"}'}
+      expect: {json: {$.published: true}}
+    - do: records.read
+      with: {actor: owner, namespace: notes, query: notebooks, payload: '{}'}
+      expect: {json: {"$.value.value.rows[id=b].title": From the second}}
+
+# Neither owner lets anyone in alone. Each signs what the other started, from their own copy.
+- id: owners.decide-together
+  proves: [owners.ask-together, owners.add, owners.keys, owners.waiting, owners.cosign, owners.approve]
+  steps:
+    - do: account.create
+      keep: {account: "$.account", home: "$.home", address: "$.address"}
+    - do: owners.ask-together
+      with: {address: "{address}"}
+      keep: {request: "$.request", key: "$.key"}
+    - do: owners.add
+      with: {request: "{request}"}
+      expect: {json: {$.key: "{key}", $.done: true}}
+    - do: owners.keys
+      expect: {json: {$.together: true}}
+    - do: owners.waiting
+      with: {actor: second}
+      keep: {device: "$.waiting[0].cosign"}
+    - do: owners.cosign
+      with: {actor: second, line: "{device}"}
+      expect: {exit: 2, json: {$.ok: false}, stdout: {contains: "signed that change already"}}
+    - do: owners.cosign
+      with: {actor: owner, line: "{device}"}
+      keep: {answer: "$.answer"}
+    - do: owners.cosign
+      with: {actor: second, line: "{answer}"}
+      expect: {json: {$.done: true}}
+    - do: grants.ask-service
+      with: {actor: agent, account: "{account}", home: "{home}", service: "https://deploy.example/staging"}
+      keep: {agent: "$.request"}
+    - do: owners.approve
+      with: {request: "{agent}"}
+      keep: {change: "$.cosign"}
+      expect: {json: {$.waiting: true}}
+    - do: grants.sign
+      with: {service: "https://deploy.example/staging"}
+      expect: {exit: 3, json: {$.reason: awaitingApproval}}
+    - do: owners.cosign
+      with: {actor: second, line: "{change}"}
+      keep: {signed: "$.answer"}
+    - do: owners.cosign
+      with: {actor: owner, line: "{signed}"}
+      expect: {json: {$.done: true}}
+    - do: grants.sign
+      with: {service: "https://deploy.example/staging"}
+      expect: {json: {$.ok: true}}

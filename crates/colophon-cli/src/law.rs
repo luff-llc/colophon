@@ -83,8 +83,14 @@ impl Session {
             signature: self.sign_raw(&evidence.statement_bytes()),
             assertion: None,
         };
-        let action = self.engine.account().begin_law(evidence, vec![signature])?;
-        self.install_law(action, binding)
+        // Where owners decide together, this key's signature starts the change and another
+        // owner's completes it: nothing is stored in the library until then.
+        let account = self.engine.account();
+        if !account.law_votes_suffice(evidence.change(), evidence.signers()) {
+            return Err(crate::cosign::ask(self, &evidence, &signature.signature)?);
+        }
+        let action = account.begin_law(evidence, vec![signature])?;
+        self.install_law(action, &[], binding)
     }
 
     /// Sign and save one named act, before or without a sync: a member, a home or a link that
@@ -109,7 +115,7 @@ impl Session {
     /// Put a held change in force: the law's delay is over.
     pub(crate) fn enact(&mut self, proposal: &str, done: &mut Done) -> CliResult<()> {
         let action = self.engine.account().begin_law_enact(proposal)?;
-        self.install_law(action, Some(done))
+        self.install_law(action, &[], Some(done))
     }
 
     /// Internal member admission and combine steps handle their own shares.
@@ -120,13 +126,14 @@ impl Session {
 
     /// Prepare every dependent action on the locked session before the first file write.
     /// A proposal has no follow-up until it takes effect.
-    fn install_law(
+    pub(crate) fn install_law(
         &mut self,
         action: PendingAction,
+        others: &[(String, Vec<u8>)],
         mut binding: Option<&mut Done>,
     ) -> CliResult<()> {
         let already_retiring = self.engine.account().retiring_vault_namespaces().is_some();
-        let mut stores = self.stage_action(action)?;
+        let mut stores = self.stage_action_with(action, others)?;
         let me = self.id().to_owned();
         let signers = std::slice::from_ref(&me);
         let account = self.engine.account();
@@ -232,7 +239,7 @@ fn named(
     Ok(done)
 }
 
-fn publish_law(env: &mut Env, s: &mut Session) -> CliResult<u64> {
+pub(crate) fn publish_law(env: &mut Env, s: &mut Session) -> CliResult<u64> {
     let (seq, digest) = s.engine.account().head();
     s.sync_required(env).map_err(|e| {
         e.with_detail(|d| format!("{d}. Saved locally. Publication is unconfirmed. Run `colophon --as {}/owner sync`, review any warnings and check `law show` before repeating this change.", s.dir.account))
@@ -404,7 +411,7 @@ pub fn write(
             } else {
                 account.begin_law_enact_as_signed(proposal)?
             };
-            s.install_law(action, Some(&mut binding))?;
+            s.install_law(action, &[], Some(&mut binding))?;
             let rev = publish_law(env, &mut s)?;
             if rev <= before || s.engine.account().retiring_vault_namespaces().is_some() {
                 return Err(CliError::refused(

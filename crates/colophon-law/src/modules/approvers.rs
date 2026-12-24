@@ -132,9 +132,25 @@ pub fn may_hand(law: &Law, g: &Grant, by: &str, what: &Handing) -> Result<(), Re
     if g.budget.is_some() {
         return refuse(format!("the grant {} has a budget, which letting others in cannot count against", g.id));
     }
+    // The whole of a service covers a purpose there, but a level the law names for that very
+    // purpose still counts: one it keeps for its amenders is not handed out under "*".
+    let named = |act: &str, by: &str| {
+        law.levels.get(act).is_none_or(|level| *level != Level::Amend && g.covers(*level, by))
+    };
     for act in &what.acts {
-        let whole = act.rsplit_once('#').is_some_and(|(audience, _)| covers(&service_act(audience, None)));
-        if !whole && !covers(act) {
+        let covered = match act.rsplit_once('#') {
+            Some((audience, purpose)) => {
+                let whole = service_act(audience, None);
+                let every = format!("{audience}#");
+                if purpose == "*" {
+                    covers(&whole) && law.levels.keys().filter(|a| a.starts_with(&every)).all(|a| named(a, &whole))
+                } else {
+                    covers(act) || (covers(&whole) && named(act, &whole))
+                }
+            }
+            None => covers(act),
+        };
+        if !covered {
             return refuse(format!("the grant {} does not cover {act}", g.id));
         }
     }
@@ -148,4 +164,28 @@ pub fn may_hand(law: &Law, g: &Grant, by: &str, what: &Handing) -> Result<(), Re
         return refuse(format!("that is longer than the grant {} may give at once", g.id));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_purpose_the_law_keeps_back_is_not_handed_out_under_the_whole_service() {
+        let mut law: Law = crate::file::parse_law(&crate::file::parse_json(
+            r#"{"defaultLevel":"amend","levels":{"shop#pay":"amend"},"use":{"key":"a"},"sensitive":{"key":"a"},"amend":{"key":"a"}}"#,
+        ).unwrap()).unwrap();
+        law.default_level = Level::Amend;
+        let services = Services::from([("shop".to_owned(), None)]);
+        let law = approver_add(&law, "k", &Scope::new(), &services, 1_000, None).unwrap();
+        let g = grant(&law, &approver_id("k")).unwrap();
+        let hand = |act: &str| {
+            let what = Handing { acts: vec![act.to_owned()], ends: Some(900), lasts: 60 };
+            may_hand(&law, g, "member.add", &what)
+        };
+        assert!(hand("shop#browse").is_ok());
+        assert!(hand("shop#pay").is_err());
+        assert!(hand("shop#*").is_err());
+    }
 }
