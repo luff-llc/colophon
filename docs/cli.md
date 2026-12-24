@@ -866,7 +866,8 @@ colophon --dir .library-agent mcp --relay https://relay.example
 
 `--through <command>` serves an app's own tools in place of the key's: the command is an MCP server that holds no
 key and gets the library through this server, by the rules of each chat app's pairing
-([agent access](agent-access.md) §5.1). A chat app can't save there.
+([agent access](agent-access.md) §5.1). A chat app can't save there. `mcp-approve` names the program and its
+tools; `mcp-approve --tools a,b <pairing id>` lets a chat app use tools that came later.
 
 `https://relay.example` stands for the Ligature relay you use; a staging home pairs with
 its staging relay. Apps reach the same relay through `ChatGateway` on their own path (`/<app>/mcp`,

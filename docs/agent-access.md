@@ -262,25 +262,41 @@ protocol is outside this document.
 An app can bring its own tools to that endpoint: `colophon mcp --relay <origin> --through <command>`. The
 command is an MCP server on standard input and output (one JSON-RPC message a line) that holds no key.
 
-- Colophon starts it at the first message, sends one `initialize` and `notifications/initialized`, and then
-  passes on `tools/list` and `tools/call` only, one at a time, under message IDs of its own. It answers each
-  chat app's `initialize` and `ping` itself. Answers pass unchanged, `_meta` included.
+- Colophon keeps it running, and sends one `initialize`, `notifications/initialized` and one `tools/list` of its
+  own at each start. After that it passes on `tools/list` and `tools/call` only, one at a time, under message IDs
+  of its own. It answers each chat app's `initialize` and `ping` itself. Answers pass unchanged, `_meta`
+  included, except for the tools left out below.
 - Each message says who asks in `params._meta["colophon/caller"]`:
   `{"pairing": "…", "name": "Chat", "allowed": {"propose": true}}`. Keep state (an undo list, say) under
-  `pairing`, never `name`, which the chat app chose. The tools may differ for each caller. Refuse a message
-  with no caller: it didn't come through here. Other `colophon/…` keys of a chat app are dropped, except
-  `colophon/requestId`.
-- For the library, the program asks back on the same pipe while it answers, naming the message:
-  `{"jsonrpc": "2.0", "id": "a", "method": "colophon/call", "params": {"for": 7, "tool": "notes__get", "input": {}, "requestId": "…"}}`.
-  The `result` is the JSON `colophon call` prints, a refusal included (`"ok": false`). Reads are answered; a write
-  is kept as a suggestion of that chat app where its pairing may suggest, and refused elsewhere. Nothing is
-  written at once, even when the key could. A request ID counts once for each chat app.
-- An answer has 25 seconds. Then the chat app gets the reason `timedOut`, the program gets
-  `notifications/cancelled`, and a late answer is dropped. Colophon never repeats a call.
-- A program that stops is started again by a later message, after a pause that doubles up to a minute. At
-  the end its input is closed, and it is killed two seconds later.
+  `pairing`, never `name`, which the chat app chose. `propose` is true where that chat app may suggest and the
+  server's own key can. The tools may differ for each caller. Colophon's own `tools/list` has the pairing
+  `colophon`: give it every tool, in one page. Refuse a message with no caller: it didn't come through here.
+  Other `colophon/…` keys of a chat app are dropped, except `colophon/requestId`.
+- A tool's name is `section__tool`: the section in small letters and digits and the app's own (`kitchen__add_to_list`), the tool in
+  letters, digits, `_` and `-`. Other names, and the shared sections (`library`, `notes`, `reading`, …), are left
+  out, with a line in the terminal. A relay goes by the section when it checks payment.
+- A person says yes to the program and the tools it has then: `mcp-approve` names both. A tool that appears
+  later, or a pairing approved before the server ran with `--through`, waits for
+  `mcp-approve --tools <a,b> <pairing id>`; `mcp-pairings` lists what waits. What a known tool does can change
+  without another yes.
+- For the library, the program asks back on the same pipe while it answers, naming the message by the `id` it got:
+  `{"jsonrpc": "2.0", "id": "a", "method": "colophon/call", "params": {"message": 7, "tool": "notes__get", "input": {}, "requestId": "…"}}`
+  (`input` and `requestId` may be left out). The answer's `result` is the JSON `colophon --json call` prints:
+  `{"ok": true, "tool", "result", …}`, or `{"ok": false, "reason", "detail"}` for a refusal. A request that isn't of this shape, or
+  names another message, gets a JSON-RPC `error`. Every one is answered. Reads are answered; a write is kept as a suggestion of that
+  chat app where it may suggest, and refused elsewhere. Nothing is written at once, even when the key could.
+  A request ID counts once for each chat app.
+- A message has 25 seconds from when it came. If the program hasn't answered by then, the chat app gets the reason `timedOut`, the
+  program gets `{"method": "notifications/cancelled", "params": {"requestId": 7, "reason": "…"}}`, its late answer
+  is dropped and a `colophon/call` for that message gets an `error`. Stop working on it: the next message comes
+  at once. A message still in line after 20 seconds is refused as `busy` and never passed on. Colophon never repeats a call.
+- A program that stops, or is late twice in a row, is started again after a pause that doubles up to a minute.
+  At the end its input is closed, and what is left of its process group is killed two seconds later. The command
+  has to stay in the foreground, and needs `/bin/sh`, so this doesn't work on Windows.
 
-What the program does outside the library is its own, and Colophon can't check it.
+The program runs as the same user as Colophon. It is given no key and no `COLOPHON_…` variable, but nothing here
+keeps it from other files, and Colophon can't check what it does outside the library. Its standard error goes to the
+terminal as it is.
 
 ### 5.2 Through a five-verb door
 

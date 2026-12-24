@@ -6,7 +6,7 @@ const library = (of, tool, input, requestId) =>
   new Promise((done) => {
     const id = `lib-${++next}`;
     waiting.set(id, done);
-    say({ id, method: "colophon/call", params: { for: of, tool, input, requestId } });
+    say({ id, method: "colophon/call", params: { message: of, tool, input, requestId } });
   });
 
 async function answer({ id, method, params }) {
@@ -17,15 +17,19 @@ async function answer({ id, method, params }) {
   const caller = params._meta["colophon/caller"];
   if (method === "tools/list") {
     const tool = (name, meta) => ({ name, inputSchema: { type: "object" }, _meta: meta });
-    return { tools: [tool("look", { ui: { visibility: ["app"] } }), ...(caller.allowed.propose ? [tool("water", {})] : [])] };
+    const rest = ["who", "ask", "die", "sleep", "noise", "deaf"].map((n) => tool(`shed__${n}`, {}));
+    return { tools: [tool("shed__look", { ui: { visibility: ["app"] } }), ...(caller.allowed.propose ? [tool("shed__water", {}), tool("add_to_list", {}), tool("notes__add", {})] : []), ...rest, ...(process.env.SHED_MORE ? [tool("shed__more", {})] : [])] };
   }
   const { name, arguments: a = {} } = params;
   const text = (v) => ({ content: [{ type: "text", text: JSON.stringify(v) }], structuredContent: v, _meta: { kept: true } });
-  switch (name) {
-    case "who": return text({ meta: params._meta, greeted, id, told, home: process.env.COLOPHON_HOME ?? null });
-    case "ask": return text(await library(a.for ?? id, a.tool, a.input, a.requestId));
+  switch (name.replace("shed__", "")) {
+    case "who": return text({ meta: params._meta, greeted, id, told, secrets: Object.keys(process.env).filter((k) => k.startsWith("COLOPHON_")) });
+    case "ask":
+      while (a.ever) await library(id, a.tool, a.input);
+      return text(await library(a.message ?? id, a.tool, a.input, a.requestId));
     case "die": process.exit(1);
     case "sleep": setTimeout(() => say({ id, result: text({ late: true }) }), a.ms); return null;
+    case "deaf": return null;
     case "noise": process.stdout.write("not a message\n"); return text({ ok: true });
   }
   return text({ ok: false });

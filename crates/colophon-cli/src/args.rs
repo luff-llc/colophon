@@ -246,6 +246,8 @@ commands:
                       default, never past this key's own end); --propose lets it suggest,
                       --save lets it save in these sections what you ask it for (through
                       agent mcp --relay, with an undo; its word for what you asked is trusted)
+  mcp-approve --tools <a,b> <id>
+                      let a connected chat app use tools the program behind --through got later
   mcp-deny <code>     refuse a waiting chat app
   mcp-revoke <id>     disconnect a chat app now
   mcp-code            a new code from the running relay server
