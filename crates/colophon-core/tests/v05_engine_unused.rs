@@ -1,6 +1,6 @@
 //! Freeing the space of files nothing uses: a chunk leaves a device only if the device has loaded
-//! everything, nothing it knows uses the file, and a current home said in the latest pass that it
-//! holds the chunk. One test per way that could go wrong.
+//! everything, nothing it knows uses the file, and every current home said in its latest pass that
+//! it holds the chunk. One test per way that could go wrong.
 #![allow(clippy::unwrap_used, clippy::too_many_arguments)]
 #[path = "v05_engine_support/mod.rs"]
 mod support;
@@ -13,6 +13,10 @@ use colophon_core::v05::records::Level;
 use serde_json::{json, Value};
 use support::*;
 
+fn sha_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(bytes))
+}
 const NOW: i64 = T0 + 3 * HOUR;
 const SAVED: &str = "reading.saved";
 
@@ -374,6 +378,74 @@ fn a_home_let_go_proves_nothing() {
     w.e.refresh(w.src.listing()).unwrap();
     assert!(w.e.account().homes().iter().all(|h| h.status != "home"));
     assert!(w.removable().is_empty(), "no home of the library holds it");
+}
+
+/// Once it let a chunk go, the device can't give it to a home that lacks it.
+#[test]
+fn a_file_stays_until_every_home_says_it_holds_it() {
+    let mut w = world();
+    w.unused();
+    assert!(w.checking_pass().is_empty());
+    assert_eq!(w.removable().len(), 2);
+    let base = "https://second.example/v1";
+    let (second, request) = home_request(&mut w.host, w.e.account(), 77, base);
+    let owner = w.s.f.d.clone();
+    let mut ctl = controller_engine(&w.s.f, &w.host, &device_source(&w.s), &owner, NOW);
+    let seed = w.host.fresh();
+    let adding = ctl
+        .account()
+        .begin_act(
+            "home.add",
+            &json!({"request": request, "terms": {"serves": ["home"]}}),
+            vec![],
+            std::slice::from_ref(&owner),
+            Some(seed),
+        )
+        .unwrap();
+    engine_finish(&mut ctl, &w.host, &w.src, adding);
+    w.e.refresh(w.src.listing()).unwrap();
+    assert_eq!(w.e.account().homes().len(), 2);
+    let mut sim = SimHome::of_account(ctl.account(), &second, base, NOW);
+    assert!(w.checking_pass().is_empty());
+    assert!(w.removable().is_empty(), "the second home has not said so");
+
+    // The first pass gives it the chunks, and the next one asks.
+    for _ in 0..2 {
+        w.e.exchange_check_unused(&second).unwrap();
+        let faults = sync_pass(&mut w.e, &w.src, &second, &mut sim, &w.host, NOW);
+        assert!(faults.is_empty(), "{faults:?}");
+    }
+    assert_eq!(w.removable().len(), 2);
+}
+
+/// Whoever may publish a file writes its chunks' paths, and could write those of another file.
+#[test]
+fn a_manifest_that_names_a_chunk_of_something_else_does_not_free_it() {
+    let mut w = world();
+    let own = w.put(&[0x55; 100], "image", false);
+    let mut manifest = match w.e.blob_manifest(SAVED, &own.digest).unwrap() {
+        Outcome::Success { value, .. } => serde_json::to_value(value).unwrap(),
+        Outcome::Failure { reason, .. } => panic!("{reason}"),
+    };
+    w.release(&own, "image");
+    // What another library in the same store holds, or a namespace this session doesn't read.
+    let theirs = b"sealed for something else".to_vec();
+    let path = format!("blobs/{}", sha_hex(&theirs));
+    w.src.put(&path, theirs.clone());
+    w.s.sim.files.insert(path.clone(), theirs);
+    manifest["chunks"][0]["path"] = json!(path);
+    manifest["descriptor"]["digest"] = json!(sha_hex(b"no such content"));
+    let digest = manifest["descriptor"]["digest"].clone();
+    w.write("colophon.blobPublish", json!({"manifest": manifest, "reference": "image"}));
+    w.write(
+        "colophon.blobReference",
+        json!({"digest": digest, "reference": "image", "retain": false}),
+    );
+    w.e.refresh(w.src.listing()).unwrap();
+    assert!(w.checking_pass().is_empty());
+    let gone = w.removable();
+    assert_eq!(gone.len(), 1, "only the file's own chunk");
+    assert!(!gone.contains(&path));
 }
 
 #[test]

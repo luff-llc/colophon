@@ -47,11 +47,11 @@ field; `u64` and `i64` are `bigint`; `optional<T>` is `undefined`.
 ### Freeing the space of unused files
 
 A chunk may leave a device only if the engine has loaded everything the device holds, nothing it knows uses the
-file, and a current home said in its latest pass that it holds the chunk. Any doubt means it stays. The host does it in
+file, and every current home said in its latest pass that it holds the chunk. Any doubt means it stays. The host does it in
 this order:
 
-1. Take a fresh listing (`refresh`), then `exchange_check_unused(home)`, then one whole pass with that home. The pass
-   asks the home for each unused chunk by name, at most 256, with `If-None-Match`; the host sends the header and
+1. Take a fresh listing (`refresh`), then `exchange_check_unused(home)`, then one whole pass with that home, for every
+   home of the library. The pass asks the home for each unused chunk by name that opens as that file's, at most 256, with `If-None-Match`; the host sends the header and
    gives the engine the 304 as it came. A pass with any fault, or one given up, proves nothing.
 2. Take the store's exclusive lock, finish any batch a crash left half written, and list every path.
 3. Still holding the lock, call `removable_blob_chunks(held, now_ms)` with that listing and delete exactly the paths it

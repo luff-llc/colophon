@@ -606,7 +606,9 @@ export class HomeSlot {
   async queuedNotices(after) {
     let text;
     try { text = await fsp.readFile(this.file('notices.jsonl'), 'utf8'); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-    return text.split('\n').slice(0, -1).filter(Boolean).map((line) => JSON.parse(line)).filter((notice) => notice.seq > after);
+    // A damaged line holds up none of the others.
+    const read = (line) => { try { return JSON.parse(line); } catch { return null; } };
+    return text.split('\n').slice(0, -1).map(read).filter((notice) => notice?.seq > after);
   }
 
   /** Forget a push route whose device no longer has that address, unless it was registered again

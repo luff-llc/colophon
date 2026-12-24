@@ -5355,7 +5355,8 @@ public interface AccountEngineInterface {
     
     /**
      * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
-     * After that pass, call `removable_blob_chunks`; repeat until it answers with nothing.
+     * After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+     * with nothing.
      */
     fun `exchangeCheckUnused`(`home`: kotlin.String)
     
@@ -6967,7 +6968,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     
     /**
      * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
-     * After that pass, call `removable_blob_chunks`; repeat until it answers with nothing.
+     * After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+     * with nothing.
      */
     @Throws(AccountException::class)override fun `exchangeCheckUnused`(`home`: kotlin.String)
         = 

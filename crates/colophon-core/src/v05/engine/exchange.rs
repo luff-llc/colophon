@@ -24,6 +24,7 @@
 //! for a call for requests that need one, including reads challenged by the home. The host uses
 //! [`Engine::exchange_begin_call`] to prepare the call, signs it with its own keys, and passes it
 //! to [`Engine::exchange_provide_call`].
+use crate::blobs::BlobRead;
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
 use crate::v05::account::{Changes, Identity, Incoming};
@@ -1740,8 +1741,8 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// Ask that the next pass with `home` check which of the chunks nothing uses it holds, at
-    /// most [`MAX_CHECKED_CHUNKS`]. Once that pass is done without a fault, the host calls
-    /// [`Engine::removable_blob_chunks`]; it goes round again until that answers with nothing.
+    /// most [`MAX_CHECKED_CHUNKS`]. Once such a pass is done without a fault with every home, the host
+    /// calls [`Engine::removable_blob_chunks`]; it goes round again until that answers with nothing.
     pub fn exchange_check_unused(&mut self, home: &str) -> Result<()> {
         self.check_ready()?;
         self.account.refuse_call_if_stopped()?;
@@ -1757,8 +1758,14 @@ impl<S: RecordSource> Engine<S> {
             return;
         }
         let unused = self.unused_chunks();
-        let held = unused.into_iter().filter(|p| self.ix.listing.contains(p));
-        for path in held.take(MAX_CHECKED_CHUNKS).collect::<Vec<_>>() {
+        // A manifest's paths are its publisher's word. Only a chunk that opens with that manifest is
+        // its own: one that belongs to a file elsewhere does not, and stays.
+        let own = |(path, (ns, digest, index)): (String, (String, String, usize))| {
+            let opens = self.ix.listing.contains(&path)
+                && matches!(self.blob_chunk(&ns, &digest, index), Ok(BlobRead::Available(_)));
+            opens.then_some(path)
+        };
+        for path in unused.into_iter().filter_map(own).take(MAX_CHECKED_CHUNKS).collect::<Vec<_>>() {
             let name = path.strip_prefix("blobs/").unwrap_or_default();
             let condition = ("If-None-Match".into(), format!("\"{name}\""));
             let url = format!("/records/{path}");
@@ -1797,30 +1804,29 @@ impl<S: RecordSource> Engine<S> {
         self.home_mut(home).confirmed.insert(path.to_string());
     }
 
-    /// The chunks a home of the account holds, by its own word in a pass that was recent and
-    /// finished without a fault, and after which every record it listed is loaded here. A home
-    /// that expired, was removed or is being removed counts for nothing.
+    /// The chunks every home of the account holds, each by its own word in a pass that was recent
+    /// and finished without a fault, and after which every record it listed is loaded here: a
+    /// device that let a chunk go can't give it to a home that lacks it. A home that expired, was
+    /// removed or is being removed counts for nothing.
     pub(super) fn confirmed_chunks(&self) -> BTreeSet<&String> {
         let now = self.account.now_ms();
         let fresh = (self.account.policy().head_max_age as i64).saturating_mul(1_000);
         let current = self.account.homes();
-        current
-            .iter()
-            .filter(|info| info.status == "home")
-            .filter_map(|info| self.exchange.homes.get(&info.id))
-            .filter(|h| {
+        let said = current.iter().filter(|info| info.status == "home").map(|info| {
+            let h = self.exchange.homes.get(&info.id).filter(|h| {
                 h.phase == Phase::Head
                     && h.inflight.is_none()
                     && !h.faulted
                     && h.accepted_head.is_some()
-                    && now.saturating_sub(h.heads_requested_ms) <= fresh
+                    && (0..=fresh).contains(&now.saturating_sub(h.heads_requested_ms))
                     && h.remote.keys().all(|p| {
                         !matches!(paths::classify(p), Some(paths::Kind::Op { .. }))
                             || self.ix.have.contains_key(p)
                     })
-            })
-            .flat_map(|h| &h.confirmed)
-            .collect()
+            });
+            h.map(|h| h.confirmed.iter().collect::<BTreeSet<_>>()).unwrap_or_default()
+        });
+        said.reduce(|a, b| &a & &b).unwrap_or_default()
     }
 
     /// Queue the pulls of the chunks of one blob this device does not hold and the home lists

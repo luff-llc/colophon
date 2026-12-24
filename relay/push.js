@@ -125,7 +125,11 @@ export class PushSender {
       let text = '';
       const signal = AbortSignal.any([stopping, AbortSignal.timeout(SEND_MS)]);
       const end = (settle, value) => { signal.removeEventListener('abort', cancel); settle(value); };
-      const cancel = () => { stream.close(http2.constants.NGHTTP2_CANCEL); end(reject, new Error('no answer in time')); };
+      const cancel = () => {
+        // Nothing says that this connection still lives: the next push opens another.
+        if (!stopping.aborted) stream.session?.close();
+        stream.close(http2.constants.NGHTTP2_CANCEL); end(reject, new Error('no answer in time'));
+      };
       signal.addEventListener('abort', cancel, { once: true });
       stream.setEncoding('utf8');
       stream.on('response', (answered) => { status = answered[':status']; });
