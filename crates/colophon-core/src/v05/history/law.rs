@@ -322,6 +322,11 @@ fn carries_member(law: &Law, id: &str) -> bool {
     law.grants.iter().any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER))
 }
 
+/// The keys a law's own levels name.
+fn deciding(law: &Law) -> BTreeSet<String> {
+    [&law.use_, &law.sensitive, &law.amend].iter().flat_map(|v| v.keys()).collect()
+}
+
 /// The accounts a law names anywhere: in a level, a rule or a grant's holder.
 fn named_accounts(law: &Law) -> BTreeSet<String> {
     [
@@ -1026,6 +1031,41 @@ impl State {
             .collect()
     }
 
+    /// Make the keyring name the keys the law in force does: each that decides (`use`,
+    /// `sensitive` or `amend`), whenever its descriptor came, for only such a key can be given
+    /// a way into the vault; and none that is gone, so there is always room for the next. What
+    /// a key may do is the law's to say. Those the library was founded with stay, for they
+    /// carry the thresholds.
+    fn settle_keyring(&mut self, seq: u64) -> Result<()> {
+        let law = self.law_in_force();
+        let named: BTreeSet<String> = model::law_keys(law).into_iter().collect();
+        let deciding = deciding(law);
+        let before = self.keyring.raw_controllers();
+        let mut controllers = before.clone();
+        controllers.retain(|id, value| named.contains(id) || value["roles"] != json!(["approve"]));
+        for id in deciding {
+            let Some(c) = self.signer_directory().get(&id) else {
+                continue; // a member, or a key of an account whose law is not here
+            };
+            if controllers.contains_key(&id) {
+                continue;
+            }
+            // Under a law the keyring's roles decide nothing, and its thresholds count them: the
+            // keyring holds the key with the one role that touches no threshold.
+            let mut value = c.value();
+            value["roles"] = json!(["approve"]);
+            controllers.insert(id.clone(), value);
+            let meta = super::state::CtrlMeta { added_seq: seq, planter: None, provisional: None };
+            self.meta.entry(id).or_insert(meta);
+        }
+        if controllers != before {
+            let raw = self.keyring.rebuild(&controllers, &serde_json::Map::new());
+            self.keyring = super::keyring::Keyring::parse_kept(raw, 0, true)
+                .map_err(|e| malformed(format!("the keys break the keyring: {}", e.detail())))?;
+        }
+        Ok(())
+    }
+
     /// A named removal that retires the vault must leave a usable way to rotate it.
     /// Drafting a custom law (including a deliberate freeze) remains a separate choice.
     pub(crate) fn check_key_removal(&self, law: &Law, at_ms: i64) -> Result<()> {
@@ -1600,7 +1640,9 @@ impl State {
         let members = fields.opt_value("members")?;
         let given = fields.opt_value("access")?;
         let shares = shares_in(&members) || shares_in(&given);
-        let admitted = self.admitted_members(members, entry, law.is_some(), admits)?;
+        // Against the keys the change itself brings too: it may wait, and could never take effect.
+        let points = next.as_ref().map_or(&self.points, |next| &next.points);
+        let admitted = self.admitted_members(members, entry, points, law.is_some(), admits)?;
         let removed = removed_members(fields.opt_value("removed")?, law.is_some() || ends)?;
         let retained = fields.opt_value("retained")?;
         require(
@@ -1842,16 +1884,15 @@ impl State {
                 m.end_sessions.push(entry.seq);
             }
         }
-        // A key the change brings that the law itself names is a controller of the keyring
-        // too, so it can be given its own way into the library (a slot). What it may do is
-        // the law's to say; the directory keeps its descriptor as given. A key of another
-        // account the law relies on is not.
-        let own: BTreeSet<String> = [&law.use_, &law.sensitive, &law.amend]
-            .into_iter()
-            .flat_map(|v| v.keys())
-            .collect();
+        // A key the change brings that the law itself names is a controller of the keyring too,
+        // so it can be given its own way into the library (a slot): in a 1.0 library
+        // [`State::settle_keyring`] sees to it. What it may do is the law's to say; the
+        // directory keeps its descriptor as given. A key of another account the law relies on
+        // is not.
+        let own = deciding(&law);
         carried_keys.retain(|value| {
-            Controller::parse(value.clone(), "keys[]").is_ok_and(|c| own.contains(&c.id()))
+            !self.is_v1()
+                && Controller::parse(value.clone(), "keys[]").is_ok_and(|c| own.contains(&c.id()))
         });
         if !carried_keys.is_empty() {
             let mut controllers = next.keyring.raw_controllers();
@@ -1872,7 +1913,7 @@ impl State {
                 controllers.insert(c.id(), value);
             }
             let raw = next.keyring.rebuild(&controllers, &serde_json::Map::new());
-            next.keyring = super::keyring::Keyring::parse_kept(raw, 0, self.is_v1())
+            next.keyring = super::keyring::Keyring::parse_kept(raw, 0, false)
                 .map_err(|e| malformed(format!("the keys break the keyring: {}", e.detail())))?;
         }
         next.constitution = Constitution {
@@ -1893,6 +1934,9 @@ impl State {
             }
         }
         next.retire_law_slots(self, &self.removed_controllers(next.law_in_force()));
+        if self.is_v1() {
+            next.settle_keyring(entry.seq)?;
+        }
         // A member whose grant the change ends is revoked here: it is refused from this entry
         // on, and what it wrote before is kept as the entry says (`removed`).
         let mut ended_members = BTreeSet::new();
@@ -2265,6 +2309,7 @@ impl State {
         &self,
         value: Option<Value>,
         entry: &Entry,
+        known_keys: &BTreeSet<Vec<u8>>,
         changes_law: bool,
         admits: bool,
     ) -> Result<Vec<MemberRecord>> {
@@ -2282,7 +2327,7 @@ impl State {
                 account: self.account(),
                 issued_ms: entry.issued,
                 namespaces: &self.namespaces,
-                known_keys: &self.points,
+                known_keys,
                 epochs: admits.then_some(&self.epochs),
             };
             let g = crate::v05::members::Grant::parse(Obj::new(item, "members[]")?, ctx)?;
