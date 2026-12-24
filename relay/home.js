@@ -20,6 +20,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { appendLines, readLogRows, replayRow, writeAll } from './files.js';
 import { isPublicPeerAddress, kindsAdmit } from './provision.js';
+import { Readers } from './readers.js';
 import { HomeStream } from './stream.js';
 
 // A Buffer is encoded as it is; anything else is viewed as bytes first (no copy of a Buffer).
@@ -345,6 +346,7 @@ export class HomeSlot {
     this.commits = 0; // committed state changes, for long polls judged before one
     this.lastHead = null;
     this.stream = new HomeStream(this, o.stream ?? {});
+    this.readers = new Readers(this);
     this.suspended = false; // read-only (SUSPENSION_FILE); read at open
     // Aborted at shutdown: a forwarding pass's waits on other homes end at once.
     this.stopping = new AbortController();
@@ -391,6 +393,7 @@ export class HomeSlot {
     if (fresh) await this.writeJson('home-state.json', this.state);
     await this.loadRoutes();
     this.inbox = (await this.readOptionalJson('inbox.json'))?.inbox ?? null;
+    await this.readers.open();
     this.noticeCommit = await this.readOptionalJson(NOTICE_COMMIT);
     await this.flushNotices();
     this.noticeSeq = await this.lastNoticeSeq();
@@ -993,11 +996,13 @@ export class HomeSlot {
         ...(section === 'records' && rest === 'batch'
           ? { batchBody: b64(body) }
           : { bodySha256: digest ?? sha(body ?? Buffer.alloc(0)) }),
+        reads: req.headers['colophon-reads'],
       });
       // With counts, the module answers `drop` where it would have listed the expired rows.
       if (r.drop) this.dropRows(share ? [...r.drop, ...share.expired] : r.drop);
       if (r.allowed) {
         if (r.reserve) await this.reserve(r.reserve, effect);
+        this.readers?.note(r);
         return r;
       }
       switch (r.status) {
@@ -1064,6 +1069,11 @@ export class HomeSlot {
     if (section === 'requests') {
       if (req.url.includes('?')) throw new HttpError(400, 'Join request URLs take no query');
       await this.handleRequests(req, res, rest);
+      return true;
+    }
+    if (section === 'readers') {
+      if (req.url.includes('?')) throw new HttpError(400, 'The list of readers takes no query');
+      await this.handleReaders(req, res, rest);
       return true;
     }
     if (section === 'routes') {
@@ -1342,6 +1352,18 @@ export class HomeSlot {
     });
   }
 
+  /** `GET /readers`: who follows this library, as this home noted it (readers.js), for the
+   * library's own keys and devices, with a call. */
+  async handleReaders(req, res, rest) {
+    const { HttpError, send } = this.deps;
+    if (!await carriesNoBody(req)) throw new HttpError(400, 'This request takes no body', { connection: 'close' });
+    await this.lock(async () => {
+      const allowed = await this.access(req, 'readers', rest ?? null, null, Buffer.alloc(0));
+      try { send(res, 200, this.readers.list(), { 'cache-control': 'no-store' }); }
+      finally { await this.complete(allowed.reserve.key, 'completed'); }
+    });
+  }
+
   /** A head forwarded by another current home (§13.1). Anyone may send one: the module checks
    * it, and says which head to serve for that home. */
   async putHead(req, res, recordPath) {
@@ -1578,6 +1600,7 @@ export class HomeSlot {
     await this.lock(async () => {});
     await this.replayLock?.(async () => {});
     await this.saving;
+    await this.readers?.flush();
     await (this.replayLock ? this.replayLock(() => this.closeReplay()) : this.closeReplay());
   }
 
