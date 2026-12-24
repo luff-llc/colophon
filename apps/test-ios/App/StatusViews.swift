@@ -37,10 +37,10 @@ struct DevicesView: View {
                     Section {
                         Text(scanned.comparesCheck ? TrustWords.compare : TrustWords.approve).font(.footnote).foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(scanned.request.label).font(.headline).accessibilityIdentifier("scannedRequest")
+                            CheckText(check: scanned.check)
+                            Text(accountShownName(name: scanned.request.label)).font(.headline).accessibilityIdentifier("scannedRequest")
                             Text("\(scanned.request.kind) · \(scanned.request.id)").font(.caption)
                             ForEach(scanned.grants, id: \.self) { Text($0).font(.footnote) }
-                            CheckText(check: scanned.check)
                             HStack {
                                 if scanned.comparesCheck {
                                     Button(LibraryFlowWords.Check.match) { Task { await model.confirmCheck(of: scanned.id) } }.accessibilityIdentifier("checkMatches")

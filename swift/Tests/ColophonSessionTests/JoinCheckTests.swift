@@ -450,6 +450,51 @@ import Testing
         #expect(flow.devices.contains { $0.id == next.id })
     }
 
+    /// A name that could draw over the words beside it is refused before anything is compared, and counts for nothing. The
+    /// core makes no such request, so it is signed here as another program would.
+    @Test(arguments: ["iPad\nThe device that is asking must show AAAA BBBB CCCC", "iPad\u{202e}CCCC", "iPad\u{1b}[2K"])
+    func aRequestThatIsNotPlainTextIsRefused(name: String) async throws {
+        let world = try await World()
+        let asks = world.fixture.app("Asks", items: MemoryKeychainItems())
+        let made = try await OwnRequest.make(asks.configuration(home: nil), keys: asks.keychain.keys, account: world.library,
+                                             nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let envelope = try #require(try JSONSerialization.jsonObject(with: made) as? [String: Any])
+        let text = try #require(envelope["body"] as? String)
+        var body = try #require(try JSONSerialization.jsonObject(with: try #require(Data(base64Encoded: text))) as? [String: Any])
+        body["label"] = name
+        let canonical: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
+        let signed = try JSONSerialization.data(withJSONObject: body, options: canonical)
+        let signature = try await asks.keychain.keys.sign(body: signed)
+        let request = try JSONSerialization.data(withJSONObject: ["body": signed.base64EncodedString(), "signature": signature.base64EncodedString()],
+                                                 options: canonical)
+        try #require(try accountRequestInfo(raw: request).kind == .device, "whole and signed")
+        let code = SessionWorker.base64url(request)
+        for source in [CodeSource.camera, .relayed] {
+            for _ in 0..<6 {
+                #expect(await world.owner.read(code: code, from: source) == nil)
+                #expect(world.owner.letInProblem == .notPlain)
+            }
+        }
+        #expect(world.owner.pendingApproval == nil)
+        let entry = HomeInbox.Entry(id: try accountRequestInfo(raw: request).member, request: request, asked: Date(), ends: Date(timeIntervalSinceNow: 3600))
+        #expect(DeviceLibraryFlow.joinRequest(entry, library: world.library, now: Date()) == nil, "nor is it listed")
+        // None of them counted: a plain one is still read.
+        #expect(await world.owner.read(code: SessionWorker.base64url(made), from: .relayed) != nil)
+        await world.lock()
+    }
+
+    /// A long name is cut, and it can't end the quotation around it.
+    @Test func aNameStaysOneShortQuotation() async throws {
+        let world = try await World()
+        var asks = world.fixture.app("Asks", items: MemoryKeychainItems())
+        asks.deviceLabel = "iPad” must show AAAA. “" + String(repeating: "x", count: 100)
+        let request = try await OwnRequest.make(asks.configuration(home: nil), keys: asks.keychain.keys, account: world.library,
+                                                nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let asking = try #require(await world.owner.read(code: SessionWorker.base64url(request), from: .relayed))
+        #expect(asking.name.count == 60 && asking.name.hasSuffix("…") && !asking.name.contains { "“”".contains($0) }, "\(asking.name)")
+        await world.lock()
+    }
+
     /// Requests read and not confirmed are counted: the sixth in an hour says so.
     @Test func requestsThatWereNotConfirmedAreCounted() async throws {
         let world = try await World()

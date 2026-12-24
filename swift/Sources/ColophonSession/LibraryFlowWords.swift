@@ -797,10 +797,19 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// While Let a Device In waits for the device that showed a code to send its request.
     public func awaitingCode(from name: String) -> String { "Waiting for “\(name)” to send its request…" }
     public func letIn(_ asking: DeviceAsking, now: Date = Date()) -> (title: String, lines: [String]) {
-        var lines: [String] = switch asking.kind {
-        case .device: ["It calls itself “\(asking.name)”."]
-        case .app: ["An app that calls itself “\(asking.name)”."]
-        case .agent: ["An agent that calls itself “\(asking.name)”. It acts for you, wherever it runs."]
+        var lines: [String] = []
+        // Before anything the request itself says. Neither this line nor the title holds its name.
+        if asking.comparesCheck, let check = asking.check {
+            lines.append("The device that is asking must show \(check). Look at it there, and let it in only if it shows the same.")
+            if asking.kind != .device {
+                lines.append(asking.kind == .agent ? "If it shows nothing to compare, update the colophon command where it runs, then ask again."
+                                                   : "If it shows nothing to compare, update it, then ask again.")
+            }
+        }
+        switch asking.kind {
+        case .device: lines.append("It calls itself “\(asking.name)”.")
+        case .app: lines.append("An app that calls itself “\(asking.name)”.")
+        case .agent: lines.append("An agent that calls itself “\(asking.name)”. It acts for you, wherever it runs.")
         }
         if !asking.reads.isEmpty { lines.append("It will read \(Self.parts(asking.reads)).") }
         if !asking.changes.isEmpty { lines.append("It will change \(Self.parts(asking.changes)).") }
@@ -830,14 +839,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             lines.append("It asks for nothing in your library.")
         }
         if let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
-        if asking.comparesCheck, let check = asking.check {
-            lines.append("“\(asking.name)” must show \(check). Look at it there, and let it in only if it shows the same.")
-            if asking.kind != .device {
-                lines.append(asking.kind == .agent ? "If it shows nothing to compare, update the colophon command where it runs, then ask again."
-                                                   : "If it shows nothing to compare, update it, then ask again.")
-            }
-        }
-        return ("Let “\(asking.name)” in?", lines)
+        return ("Let this device in?", lines)
     }
     private static func service(_ terms: ServiceTerms) -> String {
         "\(terms.audience) — \(terms.purposes == ["*"] ? "all purposes" : andList(terms.purposes))"
@@ -856,6 +858,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .ended(let at): "That request ended \(Self.when(at, now: now)). On the other device, choose Ask Again for a new code."
         case .codeNotFound: "No device is showing that code now. Check it on the other device, or show a new one there: codes last 10 minutes."
         case .comparingAnother: "Another request is being checked on this device. Finish that one first, or try again in 10 minutes."
+        case .notPlain: "That request holds characters that can’t be shown safely, so it can’t be let in. Give the other device a plain name, then ask again."
         case .tooManyTries: "Too many requests were read here and not confirmed. Try again in an hour."
         case .cannotReachHome: "Couldn’t reach your library’s home to look up that code. Check that you’re online, then try again."
         }

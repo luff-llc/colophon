@@ -419,9 +419,10 @@ struct SyncOutcome: Sendable {
     }
 
     /// Approving gives the records on screen and leaves services out. A request for services alone, or for something the
-    /// screen doesn't show (serving the library, importing, a write budget, conditions), is turned away before it is read,
-    /// so it doesn't count toward the five an hour. So is a device's request that ended.
+    /// screen doesn't show (serving the library, importing, a write budget, conditions) or can't show as it is, is turned
+    /// away before it is read, so it doesn't count toward the five an hour. So is a device's request that ended.
     private func refuseWhatCannotBeAllowed(_ envelope: Data) throws {
+        guard accountRequestIsPlain(request: envelope) else { throw SessionError.invalidCommand }
         let info = try accountRequestInfo(raw: envelope)
         let request = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: info.raw)
         let terms = (try? JSONSerialization.jsonObject(with: Data(request.termsJSON.utf8))) as? [String: Any]
