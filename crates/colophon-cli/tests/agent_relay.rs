@@ -65,7 +65,7 @@ impl Garden {
     }
     fn changes(&self, request: Option<&str>) -> Vec<Value> {
         let mut all = self.person("show", &[])["changes"].as_array().unwrap().clone();
-        all.retain(|c| c.get("request").and_then(Value::as_str) == request);
+        all.retain(|c| request.map_or(c["unasked"] == true, |id| c["request"] == id));
         all
     }
     fn record(&self, kind: &str, id: &str) -> Value {
@@ -113,8 +113,8 @@ fn program() -> String {
 /// The four changes of the stand-in's answer came out as the rules say.
 fn check_answer(g: &Garden, id: &str) {
     let r = g.request(id);
-    assert_eq!((&r["status"], &r["changes"]), (&json!("done"), &json!(2)), "{r}");
-    assert!(r["reply"].as_str().unwrap().starts_with("The fern is watered"));
+    assert_eq!((&r["status"], &r["left"]), (&json!("done"), &json!(2)), "{r}");
+    assert_eq!(r["reply"], "", "the reply names what was only offered, so it is left out");
     let c = g.changes(Some(id));
     assert_eq!((&c[0]["form"], &c[0]["was"]), (&json!("done"), &json!({"watered": false})), "{c:?}");
     assert_eq!((&c[1]["form"], &c[1]["label"]), (&json!("offer"), &json!("Repot the basil")));
@@ -131,8 +131,7 @@ fn a_program_answers_and_the_person_has_the_last_word() {
     assert_eq!(g.request(&id)["stands"], "noAgent", "no agent ever stood here");
     let run = |more: &[&str]| g.on(&g.agent, "run", &[&["--once", "--command", &program()], more].concat());
     let done = run(&[]).unwrap();
-    assert_eq!(done["jobs"][0]["unfit"], json!(["A chore with no title"]), "{done}");
-    assert_eq!(done["jobs"][0]["dropped"][0]["why"], "mismatch");
+    assert_eq!(done["jobs"][0]["dropped"], json!([{"change": 3, "why": "mismatch"}, {"change": 2, "why": "unfit"}]), "{done}");
     check_answer(&g, &id);
     assert_eq!(run(&[]).unwrap()["jobs"], json!([]), "nothing waits");
 
@@ -148,9 +147,9 @@ fn a_program_answers_and_the_person_has_the_last_word() {
 
     // Nobody asked: an offer, once, and only when something changed since the last look.
     let look = |more: &[&str]| run(&[&["--look", "1s"], more].concat()).unwrap()["jobs"].clone();
-    assert_eq!(look(&[])[0]["changes"][0]["form"], "offer");
-    let offer = g.changes(None)[0]["id"].as_str().unwrap().to_string();
-    assert_eq!(g.record("plant", "p1")["watered"], false);
+    assert_eq!(look(&[])[0]["changes"]["0"]["form"], "offer");
+    let offer = g.changes(None)[0]["ref"].as_str().unwrap().to_string();
+    assert_eq!(g.record("plant", "p2")["watered"], Value::Null);
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(look(&[]), json!([]), "nothing changed, so nobody was asked to think");
     g.person("decline", &[&offer]);
@@ -160,6 +159,14 @@ fn a_program_answers_and_the_person_has_the_last_word() {
 
     // The agent can't allow itself more. The person can, and then it is done unasked.
     let me = g.person("show", &[])["agents"][0]["id"].clone();
+    // An agent that stopped after deciding goes on from there, and asks its model nothing.
+    let half = json!({"id": "half", "text": "The basil goes to the attic", "at": "2026-12-24T12:00:00Z", "status": "working",
+        "by": me, "since": "2026-12-24T12:00:00Z", "reply": "", "left": 0, "changes": {"0": {"form": "done", "kind": "plant", "id": "p2",
+        "label": "Basil: attic", "set": {"place": "attic"}, "was": {"place": g.record("plant", "p2")["place"]}, "quote": "to the attic"}}});
+    g.run(&g.agent, &["write", "garden", "request", &half.to_string()]);
+    assert_eq!(run(&[]).unwrap()["jobs"], json!([]));
+    assert_eq!((g.request("half")["status"].clone(), g.record("plant", "p2")["place"].clone()), (json!("done"), json!("attic")));
+
     let own = json!({"id": "mine", "agent": me, "kind": "chore", "fields": ["title"], "make": true});
     let wrote = g.try_run(&g.agent, &["write", "garden", "allow", &own.to_string()]);
     let input = json!({"kind": "allow", "id": "mine"}).to_string();
@@ -176,11 +183,11 @@ fn a_program_answers_and_the_person_has_the_last_word() {
     g.person("allow", &allow);
     g.set("plant", json!({"id": "p2", "place": "sill"}));
     std::thread::sleep(std::time::Duration::from_secs(1));
-    let unasked = look(&[])[0]["changes"][0].clone();
-    assert_eq!(unasked["form"], "done", "allowed since: {unasked}");
-    assert_eq!(g.record("plant", "p1")["watered"], true);
-    g.person("undo", &[unasked["id"].as_str().unwrap()]);
-    assert_eq!(g.record("plant", "p1")["watered"], false);
+    let unasked = look(&[])[0].clone();
+    assert_eq!(unasked["changes"]["0"]["form"], "done", "allowed since: {unasked}");
+    assert_eq!(g.record("plant", "p2")["watered"], true);
+    g.person("undo", &[&format!("{}.0", unasked["job"].as_str().unwrap())]);
+    assert_eq!(g.record("plant", "p2")["watered"], false);
     g.set("plant", json!({"id": "p2", "place": "table"}));
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(look(&[])[0]["dropped"][0]["why"], "undone", "taken back once, not done again");
@@ -194,7 +201,7 @@ fn a_program_answers_and_the_person_has_the_last_word() {
     let id = g.ask("be silent");
     for n in 1..=6 {
         assert_eq!(run(&[]).unwrap_err().reason(), "unclear");
-        assert_eq!(g.request(&id)["status"], if n < 6 { "waiting" } else { "failed" });
+        assert_eq!(g.request(&id)["status"], if n < 6 { "new" } else { "failed" });
     }
     assert_eq!(g.request(&id)["problem"], "unclear");
 }
@@ -227,7 +234,7 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
     let other = g.private("other", "whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     let wrong = g.on(&g.agent, "run", &["--once", "--url", &at("/"), "--secret-file", &other]).unwrap_err();
     assert!(wrong.detail().contains("401"), "{wrong:?}");
-    assert_eq!(g.request(&id)["status"], "waiting");
+    assert_eq!(g.request(&id)["status"], "new");
     g.on(&g.agent, "run", &["--once", "--url", &at("/"), "--secret-file", &secret]).unwrap();
     check_answer(&g, &id);
 
@@ -272,7 +279,7 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
         let again = chat(true, &message("agent_next", json!({})))["structuredContent"]["job"].clone();
         assert_eq!(again["job"], job["job"], "asked twice, the same job");
         let out = chat(true, &message("agent_answer", answers(&job)))["structuredContent"].clone();
-        assert_eq!(out["changes"][0]["form"], "offer", "{out}");
+        assert_eq!(out["changes"]["0"]["form"], "offer", "{out}");
         let late = chat(true, &message("agent_answer", answers(&job)));
         assert_eq!(late["structuredContent"]["reason"], "notYours");
     }
@@ -286,7 +293,7 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
         assert_eq!(job["job"], second.as_str());
         assert_eq!(call("agent_give_up", json!({"job": second}))["ok"], true);
         let job = call("agent_next", json!({}))["job"].clone();
-        assert_eq!(call("agent_answer", answers(&job))["changes"][0]["form"], "done");
+        assert_eq!(call("agent_answer", answers(&job))["changes"]["0"]["form"], "done");
         assert_eq!(call("agent_next", json!({}))["job"], Value::Null);
         let look = call("agent_look", json!({}))["job"].clone();
         assert_eq!(look["request"], Value::Null);

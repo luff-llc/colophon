@@ -37,25 +37,14 @@
     }
   },
   {
-    "name": "change",
+    "name": "answer",
     "version": 2,
     "merge": "fields",
     "fields": {
-      "agent": { "type": "id" },
-      "answer": { "type": "string", "max": 16 },
-      "form": { "type": "string", "max": 8 },
-      "kind": { "type": "string", "max": 128 },
-      "label": { "type": "string", "max": 300 },
-      "made": { "type": "boolean" },
-      "quote": { "type": "string", "max": 1000 },
-      "record": { "type": "id" },
-      "request": { "type": "id" },
-      "set": { "type": "json", "max": 16384 },
-      "was": { "type": "json", "max": 16384 },
-      "why": { "type": "string", "max": 1000 }
+      "answer": { "type": "string", "max": 16 }
     },
-    "required": ["agent", "form", "kind", "label", "record", "set"],
-    "maxBytes": 40960,
+    "required": ["answer"],
+    "maxBytes": 1024,
     "rules": {
       "transitions": {
         "answer": {
@@ -75,8 +64,9 @@
       "about": { "type": "ref" },
       "at": { "type": "timestamp" },
       "by": { "type": "id" },
-      "changes": { "type": "integer" },
+      "changes": { "type": "json", "max": 40960 },
       "day": { "type": "string", "max": 10 },
+      "left": { "type": "integer" },
       "problem": { "type": "string", "max": 32 },
       "removed": { "type": "boolean" },
       "reply": { "type": "string", "max": 4000 },
@@ -85,20 +75,20 @@
       "text": { "type": "string", "max": 8000 },
       "tries": { "type": "integer" }
     },
-    "required": ["text"],
-    "maxBytes": 32768,
+    "required": ["at", "status"],
+    "maxBytes": 65536,
     "rules": {
       "transitions": {
         "status": {
-          "": ["waiting", "working"],
+          "": ["new", "working"],
           "done": [],
-          "failed": ["waiting"],
-          "waiting": ["working", "failed"],
-          "working": ["waiting", "done", "failed"]
+          "failed": ["new"],
+          "new": ["working", "failed"],
+          "working": ["new", "done", "failed"]
         }
       },
       "requiredWhen": {
-        "status=done": ["reply"],
+        "status=done": ["changes"],
         "status=failed": ["problem"],
         "status=working": ["by", "since"]
       }

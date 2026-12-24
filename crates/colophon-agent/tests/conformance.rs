@@ -2,7 +2,7 @@
 //! kinds as the library's core reads them.
 #![allow(clippy::unwrap_used)]
 
-use colophon_agent::{apply, judge, kinds, standing, undo, Brief, Ground, OWN_KINDS};
+use colophon_agent::{apply, judge, kinds, outcome, standing, undo, Brief, Ground, OWN_KINDS};
 use colophon_core::v05::kinds::Kinds;
 use serde_json::{json, Value};
 
@@ -39,17 +39,16 @@ fn judging() {
             text: g["text"].as_str(),
             record: &|kind, id| all["records"][kind].get(id).cloned(),
             allows: &list("allows"),
-            offers: &list("offers"),
+            earlier: &list("earlier"),
             now: g["now"].as_str().unwrap(),
             offers_only: g["offersOnly"].as_bool().unwrap(),
         };
         let got = match judge(&brief, &ground, &c["answer"]) {
             Err(why) => json!({"refused": why}),
             Ok(j) => {
-                for change in &j.changes {
-                    core.get("change").unwrap().check(change).unwrap();
-                }
-                json!({"reply": j.reply, "changes": j.changes, "dropped": j.dropped})
+                let record = json!({"id": "r", "reply": j.reply, "changes": j.changes});
+                core.get("request").unwrap().check(&record).unwrap();
+                json!({"reply": j.reply, "unsaid": j.unsaid, "changes": j.changes, "dropped": j.dropped})
             }
         };
         (got, c["expect"].clone())
@@ -59,8 +58,13 @@ fn judging() {
 #[test]
 fn doing_and_undoing() {
     let now = |c: &Value| c.get("now").filter(|n| !n.is_null()).cloned();
-    each("apply", |c| (json!(apply(&c["change"], now(c).as_ref())), c["expect"].clone()));
+    each("apply", |c| (json!(apply(&c["change"], now(c).as_ref(), "removed")), c["expect"].clone()));
     each("undo", |c| (json!(undo(&c["change"], &c["now"], "removed")), c["expect"].clone()));
+}
+
+#[test]
+fn what_came_of_it() {
+    each("outcome", |c| (json!(outcome(&c["changes"])), c["expect"].clone()));
 }
 
 #[test]

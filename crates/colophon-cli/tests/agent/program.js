@@ -1,14 +1,14 @@
 // A stand-in for a model: answers a garden job on standard input, or as a signed webhook with --serve.
 // Synthetic, and always the same, so that the test checks the rules and not the wording.
 function answer(job) {
-  const fern = job.records.plant.find((p) => p.name === "Fern");
-  const water = { kind: "plant", record: fern.id, is: { name: "Fern" }, set: { watered: true }, label: "Fern: watered" };
-  if (!job.request) return { reply: "", changes: [{ ...water, why: "You water it every Thursday." }] };
+  const [fern, basil] = ["Fern", "Basil"].map((name) => job.records.plant.find((p) => p.name === name));
+  const water = (p) => ({ kind: "plant", record: p.id, is: { name: p.name }, set: { watered: true }, label: `${p.name}: watered` });
+  if (!job.request) return { reply: "", changes: [{ ...water(basil), why: "You water it every Thursday." }] };
   if (job.request.text === "be silent") return "nothing";
   return {
-    reply: "The fern is watered. Shall I add a chore for the basil?",
+    reply: "The fern is watered. Repot the basil?",
     changes: [
-      { ...water, quote: "watered the fern" },
+      { ...water(fern), quote: "watered the fern" },
       { kind: "chore", set: { title: "Repot the basil" }, label: "Repot the basil", why: "It has outgrown its pot." },
       { kind: "chore", set: { done: true }, label: "A chore with no title", why: "A mistake the app must catch." },
       { kind: "plant", record: fern.id, is: { name: "Basil" }, set: { place: "bin" }, label: "Mixed up", quote: "watered the fern" },

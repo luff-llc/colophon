@@ -43,8 +43,8 @@ const ANSWER: Duration = Duration::from_secs(300);
 const MAX_ANSWER: u64 = 1 << 20;
 /// The most records of one kind an agent is shown: the latest.
 const MAX_SHOWN: usize = 200;
-/// The most earlier offers an agent is shown.
-const MAX_OFFERS: usize = 50;
+/// The most earlier changes an agent is shown.
+const MAX_EARLIER: usize = 50;
 /// What the waker and the looker remember, in the member's folder.
 const MEMORY: &str = "agent.json";
 
@@ -83,7 +83,7 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             let mut s = acting(env, wanted)?;
             let id = hex(&fresh()?[..8]);
             let now = format_date(env.now());
-            write(&mut s, &brief, "request", json!({"id": id, "text": text, "at": now, "day": &now[..10], "status": "waiting"}))?;
+            write(&mut s, &brief, "request", json!({"id": id, "text": text, "at": now, "day": &now[..10], "status": "new"}))?;
             s.sync_active(env)?;
             Ok(ok(json!({"ok": true, "request": id}), format!("Asked. The answer comes under {id}.")))
         }
@@ -185,11 +185,31 @@ fn all(s: &mut Session, brief: &Brief, kind: &str) -> CliResult<Vec<Value>> {
     Ok(out.iter().map(flat).collect())
 }
 
-/// The offers nobody asked for, oldest first.
-fn unasked(s: &mut Session, brief: &Brief) -> CliResult<Vec<Value>> {
-    let mut changes = all(s, brief, "change")?;
-    changes.retain(|c| c.get("request").is_none());
-    Ok(changes)
+/// The changes of requests, oldest first, each with its own name (`ref`, `<request>.<place>`) and what
+/// the person said to it. One that the app refused was never there.
+fn changes(s: &mut Session, brief: &Brief) -> CliResult<Vec<Value>> {
+    let answers = all(s, brief, "answer")?;
+    let mut out = Vec::new();
+    for r in all(s, brief, "request")? {
+        let id = r["id"].as_str().unwrap_or_default();
+        for (n, c) in r["changes"].as_object().into_iter().flatten().filter(|(_, c)| c["form"] != "refused") {
+            let mut c = c.clone();
+            let name = format!("{id}.{n}");
+            if let Some(a) = answers.iter().find(|a| a["id"] == name.as_str()) {
+                c["answer"] = a["answer"].clone();
+            }
+            c["ref"] = json!(name);
+            c["request"] = r["id"].clone();
+            c["unasked"] = json!(r.get("text").is_none());
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+fn kinds_of(s: &mut Session, brief: &Brief) -> CliResult<Kinds> {
+    let documents = call(s, brief, "kinds", json!({}))?.as_array().cloned().unwrap_or_default();
+    Kinds::parse(documents).map_err(|e| CliError::local(e.to_string()))
 }
 
 /// The app's records as the agent sees them, and whether some were left out.
@@ -207,20 +227,20 @@ fn records(s: &mut Session, brief: &Brief) -> CliResult<Map<String, Value>> {
 // ---------------------------------------------------------------------------------------------
 // The desk: a request is claimed, answered and closed here, whichever door the agent uses.
 
-fn the_job(s: &mut Session, brief: &Brief, id: &str, request: Option<&Value>) -> CliResult<Value> {
+fn the_job(env: &Env, s: &mut Session, brief: &Brief, id: &str, request: Option<&Value>) -> CliResult<Value> {
     let records = records(s, brief)?;
-    let mut offers = unasked(s, brief)?;
-    let from = offers.len().saturating_sub(MAX_OFFERS);
+    let mut earlier = changes(s, brief)?;
+    let from = earlier.len().saturating_sub(MAX_EARLIER);
     let me = s.id().to_string();
     let mut allows = all(s, brief, "allow")?;
     allows.retain(|a| a["agent"] == me.as_str() && a["off"] != true);
-    Ok(job(brief, id, request, &records, &offers.split_off(from), &allows))
+    let known = kinds_of(s, brief)?.documents();
+    Ok(job(brief, id, request, &records, &known, &earlier.split_off(from), &allows, &format_date(env.now())))
 }
 
 /// Says that this agent stands ready, when what it says of itself has changed.
 fn stand(s: &mut Session, brief: &Brief, looks: i64) -> CliResult<()> {
-    let known = Kinds::parse(call(s, brief, "kinds", json!({}))?.as_array().cloned().unwrap_or_default())
-        .map_err(|e| CliError::local(e.to_string()))?;
+    let known = kinds_of(s, brief)?;
     fits(brief, &known).map_err(|e| CliError::refused("kinds", &format!("{e}: add the agent's kinds first (colophon agent kinds)")))?;
     let me = s.id().to_string();
     let want = json!({"id": me, "label": brief.name, "about": brief.about, "looks": looks});
@@ -243,7 +263,7 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
             _ if r["removed"] == true => {}
             Some("done" | "failed") => {}
             // Stopped between the reply and the end: what was decided is carried out.
-            Some("working") if r["by"] == me.as_str() && r.get("changes").is_some() => finish(s, brief, &r)?,
+            Some("working") if r["by"] == me.as_str() && r.get("changes").is_some() => finish(s, brief, &r).map(drop)?,
             Some("working") if !late => {
                 if r["by"] == me.as_str() {
                     held = Some(r);
@@ -260,19 +280,19 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
     }
     if let Some(r) = held {
         let id = r["id"].as_str().unwrap_or_default();
-        return the_job(s, brief, id, Some(&r)).map(Some);
+        return the_job(env, s, brief, id, Some(&r)).map(Some);
     }
     waiting.sort_by_key(|r| r["at"].as_str().map(str::to_string));
     for r in waiting {
         let id = r["id"].as_str().unwrap_or_default().to_string();
         write(s, brief, "request", json!({
-            "id": id, "status": "working", "by": me, "since": format_date(now), "tries": tries(&r) + 1,
+            "id": id, "status": "working", "by": me, "since": format_date(now), "problem": "", "tries": tries(&r) + 1,
         }))?;
         s.sync_required(env)?;
         // Another agent may have claimed it at the same moment: the library says whose it is.
         match get(s, brief, "request", &id)? {
             Some(r) if r["by"] == me.as_str() && r["status"] == "working" => {
-                return the_job(s, brief, &id, Some(&r)).map(Some);
+                return the_job(env, s, brief, &id, Some(&r)).map(Some);
             }
             _ => {}
         }
@@ -291,7 +311,7 @@ fn give_back(s: &mut Session, brief: &Brief, r: &Value, problem: &str) -> CliRes
     write(s, brief, "request", if end {
         json!({"id": r["id"], "status": "failed", "problem": problem, "tries": 0})
     } else {
-        json!({"id": r["id"], "status": "waiting"})
+        json!({"id": r["id"], "status": "new"})
     })
 }
 
@@ -299,31 +319,29 @@ fn give_back(s: &mut Session, brief: &Brief, r: &Value, problem: &str) -> CliRes
 fn look(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Value> {
     s.sync_required(env)?;
     let id = format!("look.{}", hex(&fresh()?[..6]));
-    the_job(s, brief, &id, None)
+    the_job(env, s, brief, &id, None)
 }
 
 fn is_look(id: &str) -> bool {
     id.strip_prefix("look.").is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Takes an answer: judges it on the records as they are now, and writes what comes of it.
+/// Takes an answer: judges it on the records as they are now, and writes what comes of it. The
+/// decided changes are in the library, in one write, before the first of them is made: a run that
+/// stops goes on from there and never asks the agent again.
 fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value, offers_only: bool) -> CliResult<Value> {
     s.sync_required(env)?;
     let me = s.id().to_string();
     let request = get(s, brief, "request", id)?;
     match &request {
-        Some(r) if r["status"] == "working" && r["by"] == me.as_str() && r.get("changes").is_none() => {}
+        Some(r) if r["status"] == "working" && r["by"] == me.as_str() && r.get("changes").is_none() && r["removed"] != true => {}
         Some(_) => return Err(CliError::refused("notYours", "that request is not waiting for your answer")),
-        None if is_look(id) => {
-            if all(s, brief, "change")?.iter().any(|c| c["id"].as_str().is_some_and(|c| c.starts_with(&format!("{id}.")))) {
-                return Err(CliError::refused("answered", "that look was answered"));
-            }
-        }
+        None if is_look(id) => {}
         None => return Err(CliError::refused("notFound", "there is no such job")),
     }
-    let known = Kinds::parse(call(s, brief, "kinds", json!({}))?.as_array().cloned().unwrap_or_default())
-        .map_err(|e| CliError::local(e.to_string()))?;
-    let (allows, offers) = (all(s, brief, "allow")?, unasked(s, brief)?);
+    let known = kinds_of(s, brief)?;
+    let (allows, mut earlier) = (all(s, brief, "allow")?, changes(s, brief)?);
+    earlier.retain(|c| c["request"] != id);
     let mut now_of: std::collections::BTreeMap<(String, String), Value> = Default::default();
     for kind in &brief.see {
         for r in all(s, brief, kind)? {
@@ -339,7 +357,7 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
             text: request.as_ref().map(|r| r["text"].as_str().unwrap_or_default()),
             record: &|kind, record| now_of.get(&(kind.to_string(), record.to_string())).cloned(),
             allows: &allows,
-            offers: &offers,
+            earlier: &earlier,
             now: &now,
             offers_only,
         },
@@ -348,85 +366,66 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
     .map_err(|why| CliError::refused("unclear", why))?;
     // The rules know the brief; the app's kinds say whether a value fits its field.
     let documents = known.documents();
-    let mut unfit = Vec::new();
-    judged.changes.retain(|c| {
-        let mut payload = c["set"].clone();
-        payload["id"] = c["record"].clone();
+    let mut dropped: Vec<Value> = judged.dropped.iter().map(|(n, why)| json!({"change": n, "why": why})).collect();
+    judged.changes.retain(|n, c| {
         let kind = c["kind"].as_str().unwrap_or_default();
-        let whole = c["made"] != true
-            || documents
-                .iter()
-                .find(|d| d["name"] == kind)
-                .and_then(|d| d["required"].as_array())
-                .is_none_or(|r| r.iter().filter_map(Value::as_str).all(|f| c["set"].get(f).is_some()));
-        let fits = whole
-            && known.get(kind).is_some_and(|k| k.check(&payload).is_ok())
-            && known.get("change").is_some_and(|k| k.check(c).is_ok());
+        let mut payload = c["set"].clone();
+        payload["id"] = c["id"].clone();
+        let required = documents.iter().find(|d| d["name"] == kind).and_then(|d| d["required"].as_array());
+        let whole = c.get("was").is_some()
+            || required.is_none_or(|r| r.iter().filter_map(Value::as_str).all(|f| c["set"].get(f).is_some()));
+        let fits = whole && known.get(kind).is_some_and(|k| k.check(&payload).is_ok());
         if !fits {
-            unfit.push(c["label"].clone());
+            dropped.push(json!({"change": n.parse::<usize>().unwrap_or(0), "why": "unfit"}));
         }
         fits
     });
-    // Left by a try that stopped halfway, none of it carried out: written over, or called off.
-    let mut half = if request.is_some() { all(s, brief, "change")? } else { vec![] };
-    half.retain(|c| c["request"] == id);
-    for old in half.iter().filter(|old| !judged.changes.iter().any(|c| c["id"] == old["id"])) {
-        write(s, brief, "change", json!({"id": old["id"], "answer": "undone"}))?;
-    }
-    for c in &judged.changes {
-        let mut c = c.clone();
-        if half.iter().any(|old| old["id"] == c["id"]) {
-            for (field, none) in [("made", json!(false)), ("was", json!({})), ("quote", json!("")), ("why", json!(""))] {
-                if c.get(field).is_none() {
-                    c[field] = none;
-                }
-            }
+    let mut r = json!({"id": id, "status": "working", "by": me, "since": now, "reply": judged.reply, "changes": judged.changes,
+        "left": dropped.len()});
+    if request.is_none() {
+        if judged.changes.is_empty() {
+            return Ok(json!({"ok": true, "job": id, "changes": {}, "dropped": dropped}));
         }
-        write(s, brief, "change", c)?;
+        r["at"] = json!(now);
     }
-    let mut out = json!({
-        "ok": true,
-        "job": id,
-        "changes": judged.changes.iter().map(|c| json!({"id": c["id"], "form": c["form"], "label": c["label"]})).collect::<Vec<_>>(),
-        "dropped": judged.dropped.iter().map(|(n, why)| json!({"change": n, "why": why})).collect::<Vec<_>>(),
-    });
-    if !unfit.is_empty() {
-        out["unfit"] = json!(unfit);
+    if known.get("request").is_none_or(|k| k.check(&r).is_err()) {
+        return Err(CliError::refused("unclear", "the answer is too large to keep"));
     }
-    match request {
-        Some(mut r) => {
-            let said = json!({"id": id, "reply": judged.reply, "changes": judged.changes.len()});
-            write(s, brief, "request", said.clone())?;
-            r["reply"] = said["reply"].clone();
-            finish(s, brief, &r)?;
-        }
-        None => carry_out(s, brief, &judged.changes)?,
-    }
+    write(s, brief, "request", r.clone())?;
+    let changes = finish(s, brief, &r)?;
     s.sync_active(env)?;
+    let mut out = json!({"ok": true, "job": id, "changes": changes, "dropped": dropped});
+    if judged.unsaid {
+        out["note"] = json!("The reply was left out: it names something that was only offered or dropped. The app tells the person what was done.");
+    }
     Ok(out)
 }
 
 /// Carries out a request's decided changes and closes it. Doing it twice does nothing more.
-fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<()> {
-    let mut changes = all(s, brief, "change")?;
-    changes.retain(|c| c["request"] == r["id"]);
-    carry_out(s, brief, &changes)?;
-    write(s, brief, "request", json!({"id": r["id"], "status": "done"}))
-}
-
-fn carry_out(s: &mut Session, brief: &Brief, changes: &[Value]) -> CliResult<()> {
-    for c in changes.iter().filter(|c| c["form"] == "done" && c.get("answer").is_none()) {
-        let (kind, record) = (c["kind"].as_str().unwrap_or_default(), c["record"].as_str().unwrap_or_default());
-        let now = get(s, brief, kind, record)?;
-        if let Some(fields) = apply(c, now.as_ref()) {
+fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
+    let mut changes = r["changes"].clone();
+    for (_, c) in changes.as_object_mut().into_iter().flatten().filter(|(_, c)| c["form"] == "done") {
+        let (kind, record) = (text(c, "kind"), text(c, "id"));
+        let now = get(s, brief, &kind, &record)?;
+        if let Some(fields) = apply(c, now.as_ref(), put_away(brief)) {
             // The app's own rules may still say no: then it was not done, and the person sees that.
-            if let Err(e) = write(s, brief, kind, fields) {
-                eprintln!("colophon agent: {}: {}", c["label"].as_str().unwrap_or_default(), e.detail());
-                write(s, brief, "change", json!({"id": c["id"], "answer": "undone"}))?;
+            if let Err(e) = write(s, brief, &kind, fields) {
+                eprintln!("colophon agent: {}: {}", text(c, "label"), e.detail());
+                c["form"] = json!("refused");
             }
         }
     }
-    Ok(())
+    write(s, brief, "request", json!({"id": r["id"], "status": "done", "changes": changes}))?;
+    Ok(changes)
+}
+
+fn text(v: &Value, field: &str) -> String {
+    v[field].as_str().unwrap_or_default().to_string()
+}
+
+/// The field that puts a record away.
+fn put_away(brief: &Brief) -> &str {
+    brief.remove.first().map_or("removed", String::as_str)
 }
 
 /// The agent could not answer: the request waits for another try.
@@ -465,13 +464,14 @@ pub(crate) fn tools() -> Vec<Spec> {
         spec(
             "agent_look",
             "Look at the app when nobody asked anything, to offer something that helps now. The answer is a job with its own \
-             instructions. Answer it with agent_answer, or not at all.",
+             instructions. Answer it with agent_answer when you have something to offer; otherwise there is nothing to close.",
             json!({}),
             json!([]),
         ),
         spec(
             "agent_answer",
-            "Answer a job. The app checks each change: what the person asked for is done, the rest is offered to them.",
+            "Answer a job. The app checks each change: what the person asked for is done, the rest is offered to them. The result says what \
+             became of each; the app tells the person, so nothing needs correcting.",
             json!({"job": text, "reply": text, "changes": {"type": "array", "items": {"type": "object"},
                    "description": "As the job's \"answer\" schema says."}}),
             json!(["job", "reply", "changes"]),
@@ -775,7 +775,7 @@ fn round(
         let mut woken = Map::new();
         for r in all(s, brief, "request")? {
             let id = r["id"].as_str().unwrap_or_default();
-            if r["removed"] == true || !matches!(r["status"].as_str(), None | Some("waiting")) {
+            if r["removed"] == true || !matches!(r["status"].as_str(), None | Some("new")) {
                 continue;
             }
             // Once for each try: a request that comes back waiting is worth another call.
@@ -838,42 +838,43 @@ fn show(env: &mut Env, wanted: Option<&str>, brief: &Brief) -> CliResult<Reply> 
         let waited = r["at"].as_str().and_then(parse_date).map(|t| env.now() - t);
         r["stands"] = json!(colophon_agent::standing(r["status"].as_str(), waited, looks));
     }
-    let changes = all(&mut s, brief, "change")?;
-    let mut text = String::new();
-    let mut list = |head: Option<&str>, request: Option<&Value>| {
-        text.extend(head.map(|h| format!("{h}\n")));
-        for c in changes.iter().filter(|c| c.get("request") == request) {
-            let word = |k: &str| c[k].as_str().unwrap_or_default();
-            let how = c["answer"].as_str().unwrap_or(if c["form"] == "done" { "done" } else { "offered" });
-            text.push_str(&format!("  {how}: {}  ({})\n", word("label"), word("id")));
-        }
-    };
-    list(None, None);
+    let changes = changes(&mut s, brief)?;
+    let mut said = String::new();
     for r in &requests {
-        let word = |k: &str| r[k].as_str().unwrap_or_default();
-        list(Some(&format!("{}: {}\n  {}", word("stands"), word("text"), word("reply"))), r.get("id"));
+        let asked = r["text"].as_str().unwrap_or("(nobody asked)");
+        let came = match (text(r, "stands").as_str(), colophon_agent::outcome(&r["changes"])) {
+            ("done", "done") => "done".to_string(),
+            ("done", "offered") => "nothing is changed yet, this is suggested".to_string(),
+            ("done", _) => "nothing was changed".to_string(),
+            (stands, _) => stands.to_string(),
+        };
+        said.push_str(&format!("{asked}\n  {came}. {}\n", text(r, "reply")));
+        for c in changes.iter().filter(|c| c["request"] == r["id"]) {
+            let how = c["answer"].as_str().unwrap_or(if c["form"] == "done" { "done" } else { "offered" });
+            said.push_str(&format!("  {how}: {}  ({})\n", text(c, "label"), text(c, "ref")));
+        }
     }
-    Ok(ok(json!({"ok": true, "agents": agents, "requests": requests, "changes": changes}), text.trim_end().to_string()))
+    Ok(ok(json!({"ok": true, "agents": agents, "requests": requests, "changes": changes}), said.trim_end().to_string()))
 }
 
 fn respond(env: &mut Env, wanted: Option<&str>, brief: &Brief, verb: &str, id: &str) -> CliResult<Reply> {
     let mut s = acting(env, wanted)?;
-    let c = get(&mut s, brief, "change", id)?.ok_or_else(|| CliError::refused("notFound", "there is no such change"))?;
-    let (kind, record) = (c["kind"].as_str().unwrap_or_default().to_string(), c["record"].as_str().unwrap_or_default().to_string());
+    let c = changes(&mut s, brief)?.into_iter().find(|c| c["ref"] == id);
+    let c = c.ok_or_else(|| CliError::refused("notFound", "there is no such change"))?;
+    let (kind, record) = (text(&c, "kind"), text(&c, "id"));
     let now = get(&mut s, brief, &kind, &record)?;
     let standing = c["form"] == "done" && c.get("answer").is_none() || c["answer"] == "accepted";
-    let remove = brief.remove.first().map_or("removed", String::as_str);
     let (fields, said) = match (verb, standing) {
-        ("take", false) => (apply(&c, now.as_ref()), "accepted"),
+        ("take", false) => (apply(&c, now.as_ref(), put_away(brief)), "accepted"),
         ("decline", false) => (None, "declined"),
-        ("undo", true) => (now.as_ref().and_then(|now| undo(&c, now, remove)), "undone"),
+        ("undo", true) => (now.as_ref().and_then(|now| undo(&c, now, put_away(brief))), "undone"),
         _ => return Err(CliError::refused("answered", "that change does not stand that way now")),
     };
     let wrote = fields.is_some();
     if let Some(fields) = fields {
         write(&mut s, brief, &kind, fields)?;
     }
-    write(&mut s, brief, "change", json!({"id": id, "answer": said}))?;
+    write(&mut s, brief, "answer", json!({"id": id, "answer": said}))?;
     s.sync_active(env)?;
     Ok(ok(json!({"ok": true, "change": id, "answer": said, "wrote": wrote}), format!("{said}: {}", c["label"].as_str().unwrap_or_default())))
 }
