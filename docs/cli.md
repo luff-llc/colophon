@@ -354,6 +354,10 @@ a device may write a tier. It says so and asks first: an owner's device that may
 `library.names` can then also rename keys. A key that may not read `library.tiers` is told that,
 while a server treats a tier it can't read as `local`. A server that shows pages needs read access to `library.tiers`.
 
+A tier is a signed record like any other: it holds from when the library's home has it, and a server
+applies it once it has synced. When the home can't be reached, the command says that the tier is kept
+on this device and goes out with its next sync. The tier set last is the one that stands.
+
 A tier gives no one access. Who may read or change a part is still its grants alone. Servers
 enforce it with [the page guard](server-calls.md#show-and-enforce-access-tiers).
 

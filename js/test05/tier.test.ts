@@ -83,6 +83,11 @@ test('a page in another charset keeps its bytes', async () => {
   }
 });
 
+test('a byte-order mark is believed before the charset a page names', async () => {
+  const page = '\ufeff' + tierMark('public');
+  expect((await ask('public', () => new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-16le' } }))).status).toBe(200);
+});
+
 test('a page of several parts takes the nearest declared tier, and an unreadable one is local', async () => {
   const declared: Record<string, unknown> = {
     notes: { value: { id: 'notes', tier: 'public' } }, 'reading.saved': { value: { id: 'reading.saved', tier: 'tailnet' } },

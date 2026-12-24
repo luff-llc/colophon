@@ -146,19 +146,18 @@ fn set(
     let elsewhere = account.member_link_proof(&device.member).is_some_and(|proof| {
         MemberLink::parse(proof).map_or(true, |link| link.person != *account.id())
     });
-    let scope = owner
-        .engine
-        .members()
-        .into_iter()
-        .find(|m| m.member.id == device.member)
-        .map(|m| effective_scope(&m))
-        .unwrap_or_default();
+    let standing = owner.engine.members().into_iter().find(|m| m.member.id == device.member);
     drop(owner);
     let has_part = declared && device.namespaces.iter().any(|n| n == tier::NAMESPACE);
-    let level = scope.get(tier::NAMESPACE);
+    let given = standing
+        .as_ref()
+        .and_then(|m| m.member.grant.as_ref())
+        .is_some_and(|g| g.namespaces.iter().any(|n| n == tier::NAMESPACE));
+    let writes = standing
+        .is_some_and(|m| effective_scope(&m).get(tier::NAMESPACE).is_some_and(|level| *level == 2));
     // Checked before anything is signed: a device that had the tiers and may not change them was
     // limited on purpose.
-    if declared && (has_part || level.is_some()) && level.is_none_or(|level| *level < 2) {
+    if declared && (has_part || given) && !writes {
         return Err(CliError::refused(
             "notGranted",
             &format!(
@@ -221,7 +220,7 @@ fn set(
         return Ok(r);
     }
     // Bringing a part nearer is always safe. Reaching further, and marking the device, is asked.
-    match (to > from, linked) {
+    match (to > from.min(kept), linked) {
         (true, _) => agree(env, yes, "Let it be opened from further away?", "nothing changed")?,
         (false, false) => agree(env, yes, "Mark this device as yours and set it?", "nothing changed")?,
         (false, true) => {}
@@ -253,9 +252,8 @@ fn set(
 
     let mut s = Session::open(env, device_dir)?;
     if kept != from {
-        // Signed over what the device kept before anything is sent: a push sends the newest tier
-        // first, so the home never has the old one as its latest. When it fails, the sync below
-        // says so.
+        // Signed over what the device kept before anything is sent, so the two go out together
+        // and this one stands. When that fails, the sync below says so.
         write(&mut s, ns, to)?;
         let _ = s.sync_active(env);
     } else {
@@ -270,7 +268,7 @@ fn set(
     let published = match s.sync_active(env) {
         Ok(_) => true,
         Err(e) => {
-            env.say(&format!("changed on this device; publication failed: {}", e.detail()));
+            env.say(&format!("changed on this device, but not published: {}. It goes out with this device's next sync; to undo it, set the tier back.", e.detail()));
             false
         }
     };

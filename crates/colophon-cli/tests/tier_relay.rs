@@ -132,7 +132,7 @@ fn library(name: &str, namespaces: &str) -> (relay_support::Relay, PathBuf, Stri
 
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
-fn a_tier_that_was_not_published_never_reaches_the_home_once_it_is_replaced() {
+fn the_tier_set_last_stands_even_when_an_earlier_one_was_not_published() {
     let (relay, owner, _) = library("tier-pending", "notes");
     let p = relay.port;
     let cut = |uploads: usize, words: &[&str]| {
@@ -149,15 +149,24 @@ fn a_tier_that_was_not_published_never_reaches_the_home_once_it_is_replaced() {
     assert!(run(&owner, p, &["tier", "--dry-run"]).is_err());
     assert!(run(&owner, p, &["tier", "notes", "--dry-run"]).is_err());
 
+    // Reaching further than what this device kept is asked too.
+    run(&owner, p, &["tier", "notes", "public", "--yes"]).unwrap();
+    assert_eq!(cut(0, &["tier", "notes", "local"])["published"], false);
+    assert!(run(&owner, p, &["tier", "notes", "tailnet"]).unwrap_err().to_string().contains("--yes"));
+    run(&owner, p, &["tier", "notes", "local"]).unwrap();
+    assert_eq!(cut(0, &["tier", "notes", "public", "--yes"])["published"], false);
+
     // Looking first publishes nothing.
     let look = run(&owner, p, &["tier", "notes", "local", "--dry-run"]).unwrap();
     assert_eq!((&look["from"], &look["published"]), (&json!("local"), &json!(false)), "{look}");
     assert_eq!(at_home(), "local");
 
-    // Nor does a reset, wherever it is cut off: the two tiers are two uploads.
+    // A reset sends the two tiers together, and stands wherever that was cut off.
     for (uploads, published) in [(0, false), (1, false), (2, true)] {
         assert_eq!(cut(uploads, &["tier", "notes", "local"])["published"], published, "{uploads}");
-        assert_eq!(at_home(), "local", "{uploads}");
+        if published {
+            assert_eq!(at_home(), "local");
+        }
         run(&owner, p, &["--as", "device", "sync"]).unwrap();
         assert_eq!((at_home(), &run(&owner, p, &["tier", "notes"]).unwrap()["tier"]), (json!("local"), &json!("local")));
         assert_eq!(cut(0, &["tier", "notes", "public", "--yes"])["published"], false);
@@ -197,6 +206,15 @@ fn a_device_already_marked_as_the_owners_or_kept_to_reading_is_known_before_anyt
         run(&owner, p, &["--as", "owner", "sync"]).unwrap();
         assert_eq!(changes(), before, "{limit}");
     }
+    // The same when this computer never heard of the access it was given and lost.
+    let file = owner.join(&account).join("device/member.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    kept["namespaces"] = json!(["notes"]);
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let before = changes();
+    assert!(run(&owner, p, &["tier", "notes", "tailnet", "--yes"]).is_err());
+    run(&owner, p, &["--as", "owner", "sync"]).unwrap();
+    assert_eq!(changes(), before);
 }
 
 /// Runs `then` once, just before request number `at`.

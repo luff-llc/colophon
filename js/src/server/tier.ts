@@ -76,8 +76,9 @@ export function markedTier(html: string): AccessTier | undefined {
 
 /** A page's text as a browser reads it: by its byte-order mark, else the charset its type names, else UTF-8. */
 function textOf(page: ArrayBuffer, type: string | null): string {
-  const [a, b] = new Uint8Array(page, 0, Math.min(2, page.byteLength));
-  const marked = a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xfe && b === 0xff ? 'utf-16be' : undefined;
+  const [a, b, c] = new Uint8Array(page, 0, Math.min(3, page.byteLength));
+  const marked = a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xfe && b === 0xff ? 'utf-16be'
+    : a === 0xef && b === 0xbb && c === 0xbf ? 'utf-8' : undefined;
   const named = marked ?? /;\s*charset\s*=\s*"?([^\s;"]+)/i.exec(type ?? '')?.[1];
   let decoder = new TextDecoder();
   try { decoder = new TextDecoder(named); }
