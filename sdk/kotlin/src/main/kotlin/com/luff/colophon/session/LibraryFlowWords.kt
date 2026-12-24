@@ -68,10 +68,14 @@ class LibraryFlowWords(
             if (state.note.passkey == null && state.note.home == null) listOf(
                 "${names(state.apps).capitalized()} has your library but no passkey yet. Open ${names(state.apps)}, add a passkey in Library, then come back here.")
             else listOf("${names(state.apps).capitalized()} already uses your library on $thisDevice. Use your passkey once to open it in $appName."))
-        is LibraryFlowState.Waiting -> if (state.hasEnded(nowMs)) Screen("Your other device didn’t let $thisDevice in", listOf(
+        is LibraryFlowState.Waiting -> if (state.declinedAtMs != null) Screen("Not let in ${onDay(state.declinedAtMs, nowMs)}", listOf(
+            "A device that has your library chose Don’t Allow. If that was a mistake, ask again and allow the new request there. Or start over on $thisDevice."))
+        else if (state.hasEnded(nowMs)) Screen("Your other device didn’t let $thisDevice in", listOf(
             "The request ended ${onDay(state.endsMs, nowMs)} before a device that has your library allowed it. Ask again for a new code, or start over."))
-        else Screen("Let $thisDevice in", listOf(
-            "On a device that has your library, open a LUFF app, choose Let a Device In in Library, and scan this code.",
+        else Screen("Let $thisDevice in", listOfNotNull(
+            state.answeredBy?.let { "“$it” answered $thisDevice’s code." },
+            if (state.atHome) "On a device that has your library, open a LUFF app and choose Let a Device In in Library: $thisDevice is listed there. Or scan this code."
+            else "On a device that has your library, open a LUFF app, choose Let a Device In in Library, and scan this code.",
             "On a computer that has your library’s key, run colophon approve with the request.",
             "Asked on ${moment(state.askedAtMs)}. The request can be allowed until ${moment(state.endsMs)}."))
         is LibraryFlowState.ChooseLibrary -> Screen("Choose your library", listOf(
@@ -116,13 +120,74 @@ class LibraryFlowWords(
         const val dismiss = "Dismiss"                          // dismissNotice()
     }
 
+    /** The waiting screen's buttons, by action. */
+    object Waiting {
+        const val stopAsking = "Stop Asking"                   // stopAsking()
+        const val askAgain = "Ask Again"                       // askAgain(), once declined or ended
+        const val startOver = "Start Over"                     // stopAsking(), once declined or ended
+    }
+
+    /** From Another Device, by a short code. */
+    object AnotherDevice {
+        const val title = "From Another Device"                // askAnotherDevice()
+        const val codeLabel = "Code"
+        const val stop = "Cancel"                              // stopAskingAnotherDevice()
+        const val newCode = "Show a New Code"                  // askAnotherDevice()
+        const val ended = "This code ended before a device typed it."
+    }
+
+    /** Let a Device In: the devices waiting at the home, and a short code. */
+    object LetIn {
+        const val waitingTitle = "Asking to join"
+        const val allow = "Allow"                              // read(request.code), then allow()
+        const val refuse = "Don’t Allow"                       // dontAllow(request)
+        const val enterCode = "Enter a Code"
+        const val codePrompt = "K7Q4-MP2X"
+        const val codeLine = "If the other device shows a short code, type it here."
+        const val codeButton = "Continue"                      // letInByShortCode(code)
+        const val scanOrPaste = "Scan or Paste a Code"
+        const val cannotAnswer = "Only a device that can change your library’s keys can let a device in. You can see who is asking here."
+        const val show = "Show"
+    }
+
+    /** The line while the library's home can't be reached. */
+    val waitingOffline: String get() = "Not online. $capitalThisDevice keeps asking when it’s back."
+
+    /** Under the short code: what to do with it on the other device, and when it ends. */
+    fun anotherDevice(code: AnotherDeviceCode): List<String> = if (code.hasEnded) listOf("${AnotherDevice.ended} Show a new one, or cancel.")
+        else listOfNotNull(
+            "On a device that has your library, open $appName, choose Let a Device In in Library, and type this code.",
+            "The code ends ${moment(code.endsMs)}.",
+            if (code.cannotReachHome) waitingOffline else null)
+
+    /** A short code spelled out for a screen reader, one character at a time. */
+    fun spokenCode(code: String): String = code.filter { it != '-' }.toList().joinToString(" ")
+
+    /** A row in Let a Device In: who asks, what for, when it asked and when the request ends. */
+    fun joinRequest(r: LibraryJoinRequest): Screen {
+        val reads = readOnly(r.reads, r.changes, r.suggests)
+        val asks = listOfNotNull(
+            reads.takeIf { it.isNotEmpty() }?.let { "Asks to read ${it.joinToString(", ")}." },
+            r.changes.takeIf { it.isNotEmpty() }?.let { "Asks to change ${it.joinToString(", ")}." },
+            r.suggests.takeIf { it.isNotEmpty() }?.let { "Asks to suggest changes to ${it.joinToString(", ")}; you approve them." })
+        return Screen("“${r.name}”", asks.ifEmpty { listOf("It asks for nothing in your library.") } +
+            "Asked ${moment(r.askedMs)}. The request ends ${moment(r.endsMs)}.")
+    }
+
+    /** The Library page's notice while devices wait. */
+    fun joinRequestsNotice(requests: List<LibraryJoinRequest>): String = requests.singleOrNull()
+        ?.let { "“${it.name}” is asking to join your library." } ?: "${requests.size} devices are asking to join your library."
+
+    /** While Let a Device In waits for the device that showed a code to send its request. */
+    fun awaitingCode(from: String): String = "Waiting for “$from” to send its request…"
+
     fun notice(kind: LibraryFlowNotice): String = when (kind) {
         LibraryFlowNotice.PasskeyCancelled -> "No passkey was used. Nothing changed."
         LibraryFlowNotice.PasskeyNotHere -> "No passkey for your library is on $thisDevice. Use the device where you made it, or ask another device instead."
         is LibraryFlowNotice.NoPasskeyYet -> if (kind.apps.isEmpty()) "Your library has no passkey yet. Add one in the app that made it, then try again."
             else "Open ${names(kind.apps)} and add a passkey to your library in Library. Then come back here."
         LibraryFlowNotice.NotAnAddress -> "That isn’t a whole library address. Copy the full line from Library on a device that has your library."
-        LibraryFlowNotice.NotLetInYet -> "Not let in yet. If the request was turned down, start over to ask again."
+        LibraryFlowNotice.NotLetInYet -> "Not let in yet. Allow the request on a device that has your library."
         LibraryFlowNotice.HomeNotAnswering -> "Your library’s home isn’t answering. Your library is safe on $thisDevice. Try again in a moment."
         LibraryFlowNotice.HomeBusy -> "Your library’s home is busy. Try again in a moment."
         LibraryFlowNotice.NotSyncing -> "Done on $thisDevice. It reaches your other devices once your library’s home answers; $appName keeps trying."
@@ -290,6 +355,8 @@ class LibraryFlowWords(
         LetInProblem.OtherLibrary -> "That request is for a different library, so it can’t be let in here."
         LetInProblem.ThisDevice -> "That is $thisDevice’s own request. Scan the code on the device that is asking."
         LetInProblem.KeyRequest -> "That code asks to become a key of your library. The computer that has your library’s key takes it with colophon."
+        LetInProblem.CodeNotFound -> "No device is showing that code now. Check it on the other device, or show a new one there: codes last 10 minutes."
+        LetInProblem.CannotReachHome -> "Couldn’t reach your library’s home to look up that code. Check that you’re online, then try again."
         is LetInProblem.Ended -> "That request ended ${onDay(p.atMs, nowMs)}. On the other device, ask again for a new code."
     }
 

@@ -164,6 +164,10 @@ sealed class LetInProblem {
     data object KeyRequest : LetInProblem()
     /** The request ended unanswered at [atMs]; the other device asks again. */
     data class Ended(val atMs: Long) : LetInProblem()
+    /** No device shows that short code now: mistyped, ended (codes last 10 minutes) or answered by another device. */
+    data object CodeNotFound : LetInProblem()
+    /** The home could not be asked about the short code. */
+    data object CannotReachHome : LetInProblem()
 }
 
 /** A device asking to open this library right now; its [code] goes to `read(code)`. */
@@ -192,6 +196,7 @@ data class LibraryPageFacts(
     val canChangeKeys: Boolean,
     /** The line another device types to use this library (`<library ID> <home>`); null without a home. */
     val libraryAddress: String?,
+    /** Requests this device can answer: those it holds and those waiting at the home ([DeviceLibraryFlow.joinRequests]), each once. */
     val devicesAsking: List<LibraryDeviceRequest>,
     /** The end of a test library, while it lasts. */
     val testLibraryEndsMs: Long?,

@@ -63,6 +63,34 @@ wait, Keys lists the key as waiting with its date, and `finishWaitingKey()` fini
 `replaceKey(id)` registers the new passkey or security key, adds it, then removes the old one. The new key's registration
 is kept until it is done, so a call after a closed prompt or a crash goes on with the same one. The other apps on the device
 take the new passkey from the history the next time they open.
+## Asking to join, and letting devices in
+
+The same as on iPhone (`HomeInbox`, and `DeviceLibraryFlow`'s functions below). An app's request is a device's, so every
+home that keeps an inbox takes it.
+
+```kotlin
+// This phone asks: by a typed address, or by a short code another device types
+flow.askAnotherDevice(address)          // Waiting(code, …, atHome): the library's devices list it when atHome
+flow.askAnotherDevice()                 // flow.anotherDevice: the code (K7Q4-MP2X, 10 minutes)
+flow.watchAnotherDevice(everyMs = 2000) // while the code shows; once answered: Waiting(…, answeredBy)
+flow.stopAskingAnotherDevice()
+flow.checkAgain()                       // Open once let in; declinedAtMs set after Don't Allow
+flow.askAgain()                         // declined or ended: a new request; stopAsking() starts over
+
+// This phone lets others in
+flow.watchRequests(everyMs = 15000)     // flow.joinRequests: the devices waiting at the home
+flow.read(request.code)                 // then allow(asking), or refuse(asking), which declines at the home too
+flow.dontAllow(request)
+flow.letInByShortCode("k7q4 mp2x")      // the other device's request, to check; flow.awaitingCodeFrom while it waits
+```
+
+- Stop checking by itself once `declinedAtMs` is set or `hasEnded(now)`: show Ask Again and Start Over.
+- A home that keeps no inbox changes nothing on the screen: `atHome` stays false and the code is the way in.
+- An answered short code starts the same join as a typed address, and that join runs to its end when the screen that
+  watched the code goes away.
+- `facts(sessionState).devicesAsking` includes the devices waiting at the home. Build the facts again when
+  `joinRequests` changes. Only a device that can change the library's keys answers; the others can read `joinRequests`.
+- Declining and listing are `colophon.home.read` calls by this app's own key (`ColophonSession.inboxCall`).
 
 ## Chat apps through the relay
 

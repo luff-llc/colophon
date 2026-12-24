@@ -100,6 +100,8 @@ class MemoryMedium(files: Map<String, ByteArray> = mapOf()) : RecordMedium {
         hints.tryEmit(Unit)
     }
 
+    internal fun forgetRequest(path: String) { synchronized(lock) { files.remove(path); versions.remove(path); generation++ } }
+
     override fun listing(): List<MediumEntry> = synchronized(lock) { files.keys.sorted().map { MediumEntry(it, (versions[it] ?: 0).toString()) } }
     override fun read(path: String): ByteArray = synchronized(lock) { files[path] ?: throw StorageException.Unavailable("Missing record: $path") }
     override fun readBlob(path: String): ByteArray = synchronized(lock) { files[path] ?: ByteArray(0) }
@@ -221,6 +223,14 @@ class FolderMedium(val root: File) : RecordMedium {
         commit.delete()
         fsyncDir(control)
         dir.deleteRecursively()
+    }
+
+    internal fun forgetRequest(path: String) {
+        settle()
+        synchronized(lock) {
+            val f = file(path)
+            if (f.exists() && !f.delete()) throw StorageException.Unavailable("Cannot remove $path")
+        }
     }
 
     override fun listing(): List<MediumEntry> {
