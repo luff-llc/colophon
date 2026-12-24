@@ -453,13 +453,17 @@ colophon --json upgrade --from "$OLD" --rehearse
 ```
 
 Add `--with "$SECOND"` to also rehearse bringing a second library's records in. Its result is
-under `with`: what arrived, what could not (`cantBringHere`), what both hold, and how many
-records the first library also has read differently afterwards (`changedRecords`).
+under `with`: what arrived, what could not (`cantBringHere`), what both hold, and how many of the
+first library's records read differently or have a conflict afterwards (`changedRecords`). A record
+that links to an item this key can't read is among those that could not arrive: the item has
+another ID in the new library.
 
 Parts that no key here can read are listed as `unread`. A rehearsal goes on without them and
 does not exit 0; the move itself refuses until a key here can read them. The same goes for a
 key kept here that could not be opened or synced (`keysLeftOut`), files whose bytes are not
-here (`filesNotHere`), and records that are stored but not verified yet (`held`).
+here (`filesNotHere`), and records that are stored but not verified yet (`held`). A key kept here
+that has ended or waits for approval is named with the reason (`keysEnded`) and stops nothing:
+what only its folder holds stays behind.
 
 Then preview and apply with the returned `review`, as for `combine`:
 

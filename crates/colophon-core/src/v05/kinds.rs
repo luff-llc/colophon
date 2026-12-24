@@ -224,12 +224,18 @@ impl Kind {
     }
 
     /// Point the payload's `ref` and `id` fields at the records they name in another library.
-    /// `new` answers for a namespace (none is this kind's own) and an ID, when that ID changed.
-    pub(crate) fn point_links<'a>(&self, payload: &mut Value, new: impl Fn(Option<&str>, &str) -> Option<&'a String>) {
+    /// `new` answers for a namespace (none is this kind's own), a kind when the link names one, and
+    /// an ID, when that ID changed.
+    pub(crate) fn point_links<'a>(
+        &self,
+        payload: &mut Value,
+        new: impl Fn(Option<&str>, Option<&str>, &str) -> Option<&'a String>,
+    ) {
         let point = |scalar: Scalar, value: &mut Value| {
             let changed = match scalar {
-                Scalar::Ref => value["id"].as_str().and_then(|id| new(value["namespace"].as_str(), id)),
-                Scalar::Id => value.as_str().and_then(|id| new(None, id)),
+                Scalar::Ref => value["id"].as_str()
+                    .and_then(|id| new(value["namespace"].as_str(), value["kind"].as_str(), id)),
+                Scalar::Id => value.as_str().and_then(|id| new(None, None, id)),
                 _ => None,
             };
             if let Some(id) = changed {

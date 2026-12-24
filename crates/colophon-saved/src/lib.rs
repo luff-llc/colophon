@@ -302,6 +302,17 @@ pub fn validate_with_sources(
     Ok(())
 }
 impl DomainModule for ReadingSaved {
+    fn revision_fields(&self) -> &'static [&'static str] {
+        &["expect", "expectActivity"]
+    }
+
+    fn record_or_revision_fields(&self) -> &'static [&'static str] {
+        &[
+            "parents", "annotation", "undoing", "evidence.annotation", "claims.citations.annotation",
+            "source.annotation", "target.annotation",
+        ]
+    }
+
     fn new_state(&self) -> Box<dyn ModuleState> {
         Box::new(SavedState::default())
     }

@@ -1,6 +1,6 @@
 //! Reviewed operations on two local replicas. Only an explicit close signs source history.
 use crate::commands::Reply;
-use crate::dir::{list_members, select_member, MemberDir};
+use crate::dir::{list_members, select_member, unusable_members, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::owner::{
@@ -221,19 +221,31 @@ fn prepare_kept(
     Ok(reply(result))
 }
 
-/// The sessions of a library's keys kept here, synced unless this is a preview, and the names of
-/// the keys that could not be read or synced now. A key that may not act in the library (still
-/// waiting, expired or removed) is neither: it has nothing more to bring.
-pub(crate) fn open_sources(
-    env: &mut Env,
-    dirs: Vec<MemberDir>,
-    preview: bool,
-) -> (Vec<Session>, Vec<String>) {
-    let mut left_out = Vec::new();
+/// A library's keys kept here, opened.
+pub(crate) struct Sources {
+    pub keys: Vec<Session>,
+    /// The names of those that could not be read or synced now.
+    pub left_out: Vec<String>,
+    /// Those that may no longer act in the library, or not yet, and why: their folder may still
+    /// hold what was never sent. A key that never joined is not among them.
+    pub ended: Vec<(String, String)>,
+}
+
+/// The sessions of a library's keys kept here, synced unless this is a preview.
+pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<Sources> {
+    let mut dirs = list_members(&env.root)?;
+    dirs.retain(|dir| dir.account == id);
+    let mut left_out = unusable_members(&env.root, id)?;
+    for name in &left_out {
+        env.say(&format!("Skipping a source key ({name}): its folder can't be used"));
+    }
+    let mut ended = Vec::new();
     let mut skip = |env: &mut Env, name: &str, error: &CliError| {
         env.say(&format!("Skipping a source key ({name}): {}", error.detail()));
-        if !matches!(error, CliError::Standing { .. }) {
-            left_out.push(name.to_owned());
+        match error {
+            CliError::Standing { reason, .. } if reason == "notJoined" => {}
+            CliError::Standing { reason, .. } => ended.push((name.to_owned(), reason.clone())),
+            _ => left_out.push(name.to_owned()),
         }
     };
     let mut source = Vec::new();
@@ -287,7 +299,7 @@ pub(crate) fn open_sources(
                     .is_ok()
         });
     }
-    (source, left_out)
+    Ok(Sources { keys: source, left_out, ended })
 }
 
 /// A bare library ID selects its device. A key selector always selects that exact replica.
@@ -417,9 +429,7 @@ fn close_aside(
             "give the full ID of a different source library".into(),
         ));
     }
-    let mut dirs = list_members(&env.root)?;
-    dirs.retain(|dir| dir.account == id);
-    let (mut source, _) = open_sources(env, dirs, review.is_none());
+    let mut source = open_sources(env, id, review.is_none())?.keys;
     // Check every source namespace through the device that reads its records.
     // Other local keys only supply signatures required by the source's own law.
     let newest = source.iter().map(|s| s.engine.account().head().0).max();

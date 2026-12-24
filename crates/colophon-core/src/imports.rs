@@ -891,12 +891,20 @@ impl VerifiedOperation {
         let mut payload = self.payload.clone();
         if self.declared {
             if let Some(kind) = kind {
-                kind.point_links(&mut payload, |namespace, id| {
-                    revisions.item(namespace.unwrap_or(&self.namespace), id)
+                kind.point_links(&mut payload, |namespace, kind, id| {
+                    revisions.item(namespace.unwrap_or(&self.namespace), kind, id)
                 });
             }
         } else if let (Some(module), Some(ids)) = (modules.module(&self.namespace), revisions.ids.get(&self.namespace)) {
-            module.translate_import_revisions(&mut payload, ids);
+            let record = revisions.records.get(&self.namespace);
+            for path in module.revision_fields() {
+                point_revisions(&mut payload, path, &|id| ids.get(id));
+            }
+            for path in module.record_or_revision_fields() {
+                point_revisions(&mut payload, path, &|id| {
+                    ids.get(id).filter(|_| !record.is_some_and(|records| records.contains(id)))
+                });
+            }
         }
         Ok(ImportBatch {
             key: self.import_key(),
@@ -919,13 +927,22 @@ impl VerifiedOperation {
 #[derive(Clone, Debug, Default)]
 pub struct Revisions {
     ids: BTreeMap<String, BTreeMap<String, String>>,
-    /// The operations that are records of their own, as an appended item is: a link names them by
-    /// operation ID. Any other record is named by the `id` its payload gives, which does not change.
-    items: BTreeMap<String, BTreeSet<String>>,
+    /// The operations that are records of their own, as an item of an append kind is, and their
+    /// kinds: a link names them by operation ID.
+    items: BTreeMap<String, BTreeMap<String, String>>,
+    /// The records named by the `id` their payload gives, which does not change.
+    records: BTreeMap<String, BTreeSet<String>>,
 }
 impl Revisions {
-    fn item(&self, namespace: &str, id: &str) -> Option<&String> {
-        self.items.get(namespace)?.contains(id).then(|| self.ids.get(namespace)?.get(id)).flatten()
+    /// The new ID of the item `id`, when a link means that one: one that names a `kind` means an
+    /// item of it, and one that does not means a record of that name first.
+    fn item(&self, namespace: &str, kind: Option<&str>, id: &str) -> Option<&String> {
+        let item = self.items.get(namespace)?.get(id)?;
+        let meant = match kind {
+            Some(kind) => kind == item,
+            None => !self.records.get(namespace).is_some_and(|records| records.contains(id)),
+        };
+        meant.then(|| self.ids.get(namespace)?.get(id)).flatten()
     }
 
     /// Every operation: its ID in the source and in the library it goes to.
@@ -934,36 +951,25 @@ impl Revisions {
     }
 }
 
-/// Payload fields that hold a person's words in every domain: a text that happens to equal an
-/// operation ID names nothing, and moves as it was written.
-pub const TEXT_FIELDS: &[&str] = &[
-    "alt", "author", "category", "collection", "creator", "error", "location", "markdown", "name",
-    "note", "originalText", "place", "question", "quote", "reason", "reflection", "sourceName",
-    "summary", "surroundingText", "tag", "tags", "text", "title", "transcriptExcerpt",
-];
-
-/// Whether a field is a person's words: named in [`TEXT_FIELDS`], and a text or a list of texts.
-pub(crate) fn is_words(field: &str, value: &Value) -> bool {
-    TEXT_FIELDS.contains(&field)
-        && match value {
-            Value::Array(list) => list.iter().all(Value::is_string),
-            value => value.is_string(),
-        }
-}
-
-/// Replace every operation ID of `revisions` in `value`, except in [`TEXT_FIELDS`] and inside the
-/// fields named in `kept`.
-pub fn translate_revisions(value: &mut Value, kept: &[&str], revisions: &BTreeMap<String, String>) {
+/// Replace what `new` answers for in the strings at `path`: each entry of a list on the way, and
+/// every field where the path says `*`.
+fn point_revisions<'a>(value: &mut Value, path: &str, new: &impl Fn(&str) -> Option<&'a String>) {
+    if let Value::Array(list) = value {
+        return list.iter_mut().for_each(|v| point_revisions(v, path, new));
+    }
+    let (field, rest) = path.split_once('.').unwrap_or((path, ""));
     match value {
-        Value::String(id) => {
-            if let Some(mapped) = revisions.get(id) {
-                *id = mapped.clone();
+        Value::String(id) if path.is_empty() => {
+            if let Some(new) = new(id) {
+                id.clone_from(new);
             }
         }
-        Value::Array(list) => list.iter_mut().for_each(|v| translate_revisions(v, kept, revisions)),
-        Value::Object(map) => map.iter_mut()
-            .filter(|(field, value)| !kept.contains(&field.as_str()) && !is_words(field, value))
-            .for_each(|(_, v)| translate_revisions(v, kept, revisions)),
+        Value::Object(map) if field == "*" => map.values_mut().for_each(|v| point_revisions(v, rest, new)),
+        Value::Object(map) if !path.is_empty() => {
+            if let Some(value) = map.get_mut(field) {
+                point_revisions(value, rest, new);
+            }
+        }
         _ => {}
     }
 }
@@ -1112,7 +1118,7 @@ impl CopyPlan {
     }
 }
 
-/// A group of operations with the same namespace, kind, level and version.
+/// A group of operations with the same namespace, kind, level, version and reason.
 #[derive(Debug, Serialize)]
 pub struct ImportIssue {
     namespace: String,
@@ -1145,9 +1151,9 @@ impl ImportReport {
                 && group.kind == op.kind
                 && group.level == op.level
                 && group.version == op.version
+                && group.reasons.contains(reason)
         }) {
             group.count += 1;
-            group.reasons.insert(reason.into());
         } else {
             groups.push(ImportIssue {
                 namespace: op.namespace.clone(),
@@ -1481,8 +1487,10 @@ impl Account {
             let key = if detached { copy_key(self, &op.import_key())?.1 } else { op.import_key() };
             let new = output_id(self.id().projection_id(), &op.namespace, &key, "0")
                 .map_err(|e| malformed(e.to_string()))?;
-            if op.payload["id"].as_str().is_none() {
-                out.items.entry(op.namespace.clone()).or_default().insert(op.operation_id.clone());
+            if let Some(id) = op.payload["id"].as_str() {
+                out.records.entry(op.namespace.clone()).or_default().insert(id.to_owned());
+            } else if op.declared {
+                out.items.entry(op.namespace.clone()).or_default().insert(op.operation_id.clone(), op.kind.clone());
             }
             out.ids.entry(op.namespace.clone()).or_default().insert(op.operation_id.clone(), new);
         }
@@ -1596,7 +1604,12 @@ impl Account {
         }
     }
 
-    fn imported_children(&self, op: &VerifiedOperation) -> TransferResult<Vec<VerifiedOperation>> {
+    /// The operations of the parts this member reads.
+    pub(super) fn scoped_operations(&self) -> TransferResult<Vec<VerifiedOperation>> {
+        self.read_import_operations(true, None)
+    }
+
+    pub(super) fn imported_children(&self, op: &VerifiedOperation) -> TransferResult<Vec<VerifiedOperation>> {
         if op.kind != BATCH_KIND || op.omission.is_some() {
             return Ok(vec![op.clone()]);
         }
@@ -1783,35 +1796,54 @@ impl Account {
             grant: None,
         };
         let seq = self.d.auth.authority_seq();
-        let mut states = BTreeMap::<String, crate::domain::State>::new();
+        // Each part twice: as its writers wrote it, and as a copy's device would. A module may set a
+        // change aside as a conflict instead of refusing it, and only the second one shows that.
+        let mut states = BTreeMap::<String, [crate::domain::State; 2]>::new();
+        let mut set_aside = BTreeSet::new();
         for op in operations.iter().filter(|op| op.omission.is_none() && !blob_kind(&op.kind)) {
-            let state = states.entry(op.namespace.clone()).or_insert_with(|| {
+            let states = states.entry(op.namespace.clone()).or_insert_with(|| [(); 2].map(|()| {
                 crate::domain::State::new(&op.namespace, self.d.auth.kinds(&op.namespace), self.modules())
-            });
+            }));
             let (clock, author, id) = op.position();
-            state.apply_with_context(
-                &crate::model::OperationView {
-                    id: op.operation_id.clone(),
-                    kind: op.kind.clone(),
-                    author: "0".repeat(32),
-                    author_label: String::new(),
-                    origin: "person".into(),
-                    clock: op.clock,
-                    authority: Some(seq),
-                    created: op.written.created.clone(),
-                    payload: op.payload.clone(),
-                },
-                Some(&context),
-                crate::v05::kinds::FoldContext {
+            let position = (clock, author.into(), id.into(), op.signed_body_digest.clone());
+            let mut view = crate::model::OperationView {
+                id: op.operation_id.clone(),
+                kind: op.kind.clone(),
+                author: op.written.author.clone(),
+                author_label: op.written.label.clone(),
+                origin: if op.written.kind == crate::model::MemberKind::Agent { "ai" } else { "person" }.into(),
+                clock: op.clock,
+                authority: Some(seq),
+                created: op.written.created.clone(),
+                payload: op.payload.clone(),
+            };
+            let writer = crate::domain::AuthorContext {
+                kind: op.written.kind,
+                ..context.clone()
+            };
+            // Whether this change adds a conflict to a module's. Declared kinds have none.
+            let count = |state: &crate::domain::State| if op.declared { 0 } else { state.conflict_count() };
+            let conflicts = |state: &mut crate::domain::State, view: &_, context: &_| {
+                let before = count(state);
+                state.apply_with_context(view, Some(context), crate::v05::kinds::FoldContext {
                     kind: self.d.auth.state().kind_at(&op.namespace, &op.kind, seq),
                     controller: is_display_name(&op.namespace, &op.kind),
-                    position: Some(&(clock, author.into(), id.into(), op.signed_body_digest.clone())),
-                },
-            );
+                    position: Some(&position),
+                });
+                count(state) > before
+            };
+            let [by_writer, by_copy] = states;
+            let already = !op.declared && conflicts(by_writer, &view, &writer);
+            (view.author, view.author_label, view.origin) = ("0".repeat(32), String::new(), "person".into());
+            if conflicts(by_copy, &view, &context) && !already {
+                set_aside.insert(op.operation_id.clone());
+            }
         }
-        let refused: BTreeMap<_, _> = states.into_iter().map(|(ns, state)| (ns, state.refused())).collect();
+        let refused: BTreeMap<_, _> = states.into_iter().map(|(ns, [_, state])| (ns, state.refused())).collect();
         for op in operations.iter_mut().filter(|op| op.omission.is_none()) {
-            if refused.get(&op.namespace).is_some_and(|ids| ids.contains(&op.operation_id)) {
+            if set_aside.contains(&op.operation_id)
+                || refused.get(&op.namespace).is_some_and(|ids| ids.contains(&op.operation_id))
+            {
                 op.omission = Some(WRITER_ONLY);
                 ImportReport::issue(&mut imports.notices, op, WRITER_ONLY);
             }
@@ -2239,6 +2271,33 @@ impl Account {
         Ok(batches)
     }
 
+    /// The namespaces this member cannot read.
+    fn unread_scope(&self) -> BTreeSet<&str> {
+        self.d.auth.namespaces().iter().map(String::as_str)
+            .filter(|ns| self.scope.as_ref().is_some_and(|scope| !scope.contains(*ns))
+                || self.authorize(ns, crate::v05::terms::Access::Read).is_some()
+                || self.access(ns).is_some())
+            .collect()
+    }
+
+    /// Whether `op` links to an item of an append kind in one of `spaces`. Such an item is named by
+    /// its operation ID, which changes in another library: who can't read it can't say to what.
+    fn links_to_an_item_of(&self, op: &VerifiedOperation, spaces: &BTreeSet<&str>) -> bool {
+        let Some(kind) = self.d.auth.kinds(&op.namespace).and_then(|kinds| kinds.get(&op.kind)) else {
+            return false;
+        };
+        let found = std::cell::Cell::new(false);
+        kind.point_links(&mut op.payload.clone(), |ns, kind, _| {
+            let ns = ns.unwrap_or(&op.namespace);
+            let item = || self.d.auth.kinds(ns)
+                .and_then(|kinds| kinds.get(kind?))
+                .is_some_and(|kind| kind.merge == crate::v05::kinds::Merge::Append);
+            found.set(found.get() || (spaces.contains(ns) && item()));
+            None
+        });
+        found.get()
+    }
+
     fn prepare_bring_in(
         from: &Account,
         into: &Account,
@@ -2294,8 +2353,10 @@ impl Account {
                 .or_default() += issue.count;
             false
         });
+        let unread = from.unread_scope();
         source.retain(|op| {
             let admitted = may_write(&op.namespace, &op.kind)
+                && !from.links_to_an_item_of(op, &unread)
                 && (!may_import
                     || member.is_some_and(|m| m.terms.conditions().is_none())
                     || into.d.auth.kinds(&op.namespace).is_none())

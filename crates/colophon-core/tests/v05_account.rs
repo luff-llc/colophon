@@ -2144,7 +2144,8 @@ fn records_held_for_a_newer_authority_are_named_before_a_move() {
     assert_eq!(held.values().sum::<usize>(), 1, "{held:?}");
     assert!(!held.contains_key("held:revokedBackdated"), "{held:?}");
     merge_done(&mut behind, &rekeyed, now);
-    assert!(behind.held_back(&[&behind], &[]).is_empty());
+    // In effect now; that it holds no key to read it with is what `unread` names.
+    assert!(behind.held_back(&[&behind], &behind.unread(&[&behind])).is_empty());
 }
 
 /// A reader with only the key after a change of keys opens none of what was written before it, so

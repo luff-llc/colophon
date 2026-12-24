@@ -106,12 +106,17 @@ pub trait DomainModule: Send + Sync {
         Ok(())
     }
 
-    /// Point an imported payload's references to earlier operations at their imports. An
-    /// operation ID is a random 128-bit value, so a string that equals one names it in any field
-    /// but the text ones ([`crate::imports::TEXT_FIELDS`]); a module overrides this to keep more
-    /// fields as they were signed.
-    fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
-        crate::imports::translate_revisions(payload, &[], revisions);
+    /// The payload fields that name an operation by its ID, which a move to another library
+    /// changes: paths such as `events.expect`, where a list stands for each of its entries and `*`
+    /// for every field. What is not named here moves as it was signed.
+    fn revision_fields(&self) -> &'static [&'static str] {
+        &["expect", "resolves"]
+    }
+
+    /// Like [`Self::revision_fields`], for fields that name either a record by its own `id`, which
+    /// a move keeps, or the operation that wrote it. The record comes first, as it does in a read.
+    fn record_or_revision_fields(&self) -> &'static [&'static str] {
+        &[]
     }
 
     /// The slot for an operation whose payload qualifies for replaceable live state.
@@ -587,6 +592,15 @@ impl State {
         }
         out
     }
+    /// The domain's own `read`: its records, without what is kept of imports and files.
+    pub(crate) fn read(&self) -> crate::Result<Value> {
+        self.projection.query("read", &json!({}))
+    }
+
+    pub(crate) fn conflict_count(&self) -> usize {
+        self.projection.conflict_count()
+    }
+
     pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {
         self.sidecar.blob_descriptor(digest)
     }

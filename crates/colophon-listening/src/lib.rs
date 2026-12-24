@@ -310,10 +310,13 @@ impl DomainModule for ListeningPodcasts {
         kind == "addNote" || kind == "follow" && payload.get("expect").is_some_and(Value::is_null)
     }
 
-    fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
-        // A citation names its source as it was cited: the answer to a question is bound to the
-        // digest of those citations, and the blob digest in each one finds the words.
-        colophon_core::imports::translate_revisions(payload, &["reference"], revisions);
+    // Not the citations: each names its source as it was cited. The answer to a question is bound
+    // to their digest, and the blob digest in each one finds the words.
+    fn revision_fields(&self) -> &'static [&'static str] {
+        &[
+            "expect", "expectedPosition", "expectedState", "resolves", "request", "response", "proposal",
+            "changes.expect", "events.expectedPosition", "events.expectedState", "metadata.expect",
+        ]
     }
 
     fn namespace(&self) -> &'static str {

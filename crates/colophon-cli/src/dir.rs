@@ -404,7 +404,7 @@ impl Dir {
     }
 
     /// Take the exclusive lock file `name`, without waiting.
-    fn lock(&self, name: &str) -> CliResult<File> {
+    pub(crate) fn lock(&self, name: &str) -> CliResult<File> {
         let what = format!("{}/{name}", self.what);
         let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = rustix::fs::openat(
@@ -502,6 +502,25 @@ pub fn list_members(root: &Path) -> CliResult<Vec<MemberDir>> {
     }
     out.sort_by(|a, b| (&a.account, &a.name).cmp(&(&b.account, &b.name)));
     Ok(out)
+}
+
+/// The keys kept for `account` under `root` that [`list_members`] passes over, by name: folders that
+/// hold a key and cannot be used as one. A command that must see every key names them.
+pub fn unusable_members(root: &Path, account: &str) -> CliResult<Vec<String>> {
+    if !root.join(account).exists() {
+        return Ok(Vec::new());
+    }
+    let Ok(folder) = Dir::root(root)?.sub(account, false) else {
+        return Ok(vec!["all of them".into()]);
+    };
+    let listed = list_members(root)?;
+    Ok(folder.entries()?.into_iter()
+        .filter(|(name, kind)| *kind == FileType::Directory
+            && !listed.iter().any(|m| m.account == account && m.name == *name)
+            // What cannot be looked into may hold one too.
+            && folder.sub(name, false).map_or(true, |dir| dir.has(KEY_FILE)))
+        .map(|(name, _)| name)
+        .collect())
 }
 
 /// The member `--as` (or `COLOPHON_MEMBER`) names: `<name>` or `<account>/<name>`. With no name,
