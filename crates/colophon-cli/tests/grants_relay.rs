@@ -74,12 +74,12 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     let asked = run(&lead, p, &["keys", "request", &address, "--label", "Lead agent", "--approver"]);
     let line = asked["request"].as_str().unwrap();
     assert!(refused(&owner, p, &["keys", "add", line, "--yes"]).contains("Say how far"));
-    let added = run(
-        &owner,
-        p,
-        &["keys", "add", line, "--service", STAGING, "--purposes", "deploy", "--expires", "7d", "--longest", "2d", "--yes"],
-    );
-    assert_eq!(added["approver"], true, "{added}");
+    // Its limits can be set again: the library knows the key by then.
+    for longest in ["3d", "2d"] {
+        let limits = ["--service", STAGING, "--purposes", "deploy", "--expires", "7d", "--longest", longest, "--yes"];
+        let added = run(&owner, p, &[&["keys", "add", line][..], &limits].concat());
+        assert_eq!(added["approver"], true, "{added}");
+    }
     let keys = run(&owner, p, &["keys"]).to_string();
     assert!(keys.contains("Lead agent") && keys.contains(STAGING), "{keys}");
 

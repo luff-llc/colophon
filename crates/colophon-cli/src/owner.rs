@@ -14,6 +14,7 @@
 //!
 //! Software keys are stored in mode-0600 files.
 use crate::args::{default_kinds, Ask};
+use colophon_core::v05::names::{check_label, shown};
 use crate::commands::{ok, publish_write, Reply};
 use crate::dir::{hex, list_members, lock, MemberDir, Replica};
 use crate::error::{usage, CliError, CliResult};
@@ -653,7 +654,7 @@ fn create(
         return Err(usage("an expiring library needs the home origin so its slot uses its library ID"));
     }
     let label = o.get("--label").unwrap_or("Owner").to_string();
-    if label.is_empty() || label.len() > 200 || label.chars().any(char::is_control) {
+    if label.is_empty() || label.len() > 200 || check_label(&label).is_err() {
         return Err(usage(
             "a label is 1 to 200 bytes, without control characters",
         ));
@@ -1334,7 +1335,7 @@ fn request(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let label = o
         .get("--label")
         .ok_or_else(|| usage("request needs --label <what the person sees>"))?;
-    if label.is_empty() || label.len() > 200 || label.chars().any(char::is_control) {
+    if label.is_empty() || label.len() > 200 || check_label(label).is_err() {
         return Err(usage(
             "a label is 1 to 200 bytes, without control characters",
         ));
@@ -2950,7 +2951,7 @@ fn say(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply>
                 .engine
                 .members()
                 .into_iter()
-                .filter(|m| m.member.id == t || m.member.id.starts_with(t) || m.member.label == t)
+                .filter(|m| m.member.id == t || m.member.id.starts_with(t) || shown(&m.member.label) == shown(t))
                 .map(|m| m.member.id)
                 .collect();
             match found.as_slice() {
@@ -3405,7 +3406,7 @@ fn member_with_access(
     let exact: Vec<_> = live.iter().filter(|m| m.member.id == target).collect();
     let found: Vec<_> = if exact.is_empty() {
         live.iter()
-            .filter(|m| m.member.id.starts_with(target) || m.member.label == target)
+            .filter(|m| m.member.id.starts_with(target) || shown(&m.member.label) == shown(target))
             .collect()
     } else {
         exact
@@ -3442,7 +3443,7 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let account = s.engine.account();
     let done = if crate::cosign::together(account) && account.keys_may("member.remove", &me) {
         // Owners decide together who comes in; each may end a member's access alone.
-        let evidence = crate::law::send_last_positions(env, &mut s, |s| {
+        let evidence = crate::law::send_last_positions(env, &mut s, None, |s| {
             Ok(s.engine.account().begin_end_member(&m.member.id, &me)?)
         })?;
         s.adopt(evidence)?;
@@ -4139,7 +4140,10 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         o.get("--expires").ok_or_else(|| usage("say when its own access ends: --expires 30d"))?,
         now,
     )?;
-    let mut args = json!({"key": controller, "services": {}, "expires": end.div_euclid(1_000)});
+    let replaces = crate::second_key::approver_grant(account, id).is_some();
+    // The library knows an approver's key already: only a new one comes with its descriptor.
+    let key = if replaces { json!(id) } else { controller };
+    let mut args = json!({"key": key, "services": {}, "expires": end.div_euclid(1_000)});
     for sv in services.as_array().into_iter().flatten() {
         let every = sv["purposes"].as_array().is_some_and(|p| p.iter().any(|x| x == "*"));
         args["services"][sv["audience"].as_str().unwrap_or_default()] =
@@ -4149,7 +4153,6 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         let longest = expiry(d, 0).map_err(|_| usage("--longest is a duration such as 1h, 24h or 7d"))?;
         args["longest"] = json!(longest.div_euclid(1_000));
     }
-    let replaces = crate::second_key::approver_grant(account, id).is_some();
     let limits = |law: &colophon_law::Law| {
         let grant = colophon_law::modules::approvers::approver_id(id);
         law.grants.iter().find(|g| g.id == grant).cloned()
@@ -4368,16 +4371,16 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
     let approvers: Vec<String> = crate::second_key::approver_grants(s.engine.account())
         .into_iter()
         .map(|(id, _)| id)
-        .filter(|id| id.starts_with(target) || labels.get(id).is_some_and(|l| l == target))
+        .filter(|id| id.starts_with(target) || labels.get(id).is_some_and(|l| *l == shown(target)))
         .collect();
     let keys = s.engine.account().controllers();
-    if let ([id], false) = (approvers.as_slice(), keys.iter().any(|k| k.id.starts_with(target) || k.label == target)) {
+    if let ([id], false) = (approvers.as_slice(), keys.iter().any(|k| k.id.starts_with(target) || shown(&k.label) == shown(target))) {
         return remove_approver(env, &mut s, o, id, labels.get(id).map_or("a key", String::as_str));
     }
     let exact: Vec<_> = keys.iter().filter(|k| k.id == target).collect();
     let found: Vec<_> = if exact.is_empty() {
         keys.iter()
-            .filter(|k| k.id.starts_with(target) || k.label == target)
+            .filter(|k| k.id.starts_with(target) || shown(&k.label) == shown(target))
             .collect()
     } else {
         exact

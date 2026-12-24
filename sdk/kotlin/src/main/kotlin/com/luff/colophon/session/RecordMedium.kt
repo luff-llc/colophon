@@ -228,6 +228,8 @@ class FolderMedium(val root: File) : RecordMedium {
             val staged = File(dir, e.staged)
             val target = file(e.path)
             if (!staged.exists()) {
+                // A replaceable path may hold a newer value than the one this batch put there.
+                if (late && target.isFile && RecordPaths.isReplaceable(e.path)) continue
                 val present = if (target.isFile) Files.readAllBytes(target.toPath()) else null
                 if (present == null || sha256(present) != e.digest) throw StorageException.Unavailable("batch $id lost the staged file of ${e.path}")
                 continue

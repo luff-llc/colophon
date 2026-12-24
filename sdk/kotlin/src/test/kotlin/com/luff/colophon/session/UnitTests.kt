@@ -139,6 +139,13 @@ class MediumTest {
                 m.fault = null
                 java.nio.file.Files.write(File(m.root, "state/x.json").toPath(), at(14))
                 assertContentEquals(at(14), m.read("state/x.json"))
+                // The same where the position itself was in place already and the rest was not.
+                m.fault = { if (it == "move:ops/z.json") throw java.io.IOException("stopped") }
+                assertFailsWith<StorageException.Unavailable> { m.write(listOf(MediumWrite("state/x.json", at(15)), MediumWrite("ops/z.json", byteArrayOf(2)))) }
+                m.fault = null
+                java.nio.file.Files.write(File(m.root, "state/x.json").toPath(), at(16))
+                assertContentEquals(byteArrayOf(2), m.read("ops/z.json"))
+                assertContentEquals(at(16), m.read("state/x.json"))
             }
             if (m is FolderMedium) m.root.deleteRecursively()
         }

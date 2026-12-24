@@ -810,6 +810,7 @@ impl Account {
                 let (descriptor, _) =
                     read_offered_key(self.d.auth.state().account().as_str(), &args["key"])?;
                 let c = Controller::parse(descriptor, "key")?;
+                crate::v05::names::check_label(c.label())?;
                 let mut module = args.clone();
                 module["key"] = json!(c.id());
                 carried_keys.push(args["key"].clone());
@@ -836,6 +837,7 @@ impl Account {
             .as_str()
             .and_then(|text| crate::v05::encoding::decode_base64(text, 1 << 20).ok())
             .ok_or_else(|| malformed(format!("{act}: \"request\" is the key's signed request")))?;
+        crate::v05::names::check_label(&crate::v05::members::Request::parse(&request, true)?.label)?;
         let (id, parsed, member) = crate::v05::write::records::admitted_member(
             &self.writable_objects(),
             self.now_ms,

@@ -226,7 +226,8 @@ impl Session {
 
 /// Internal grants and member removals have no approval to close other permissions.
 pub fn do_act(env: &mut Env, s: &mut Session, act: &str, args: &Value) -> CliResult<Done> {
-    named(env, s, act, args, None)
+    let seen = s.engine.account().head();
+    named(env, s, act, args, &seen, None)
 }
 
 /// [`do_act`] for acts signed as one change that may end someone's writing (holding a member to
@@ -239,38 +240,49 @@ pub fn do_acts_after_final_sync(
     acts: &[(String, Value)],
     yes: bool,
 ) -> CliResult<Done> {
+    let seen = s.engine.account().head();
     let plan = s.engine.account().acts_preview(acts)?;
     let sync = sync_before_change(env, s, device, yes, plan)?;
     let ends = s.engine.account().acts_end_reading(acts)?;
-    let evidence = send_last_positions(env, s, |s| {
+    let evidence = send_last_positions(env, s, Some(&seen), |s| {
         let me = [s.id().to_owned()];
         Ok(s.engine.account().begin_acts(acts, vec![], &me, Some(fresh()?))?)
     })?;
     signed(env, s, evidence, ends, Some(&sync))
 }
 
-/// Complete a named act and its read binding before one publication attempt.
+/// Complete a named act and its read binding before one publication attempt. `seen` is the head the person decided at.
 fn named(
     env: &mut Env,
     s: &mut Session,
     act: &str,
     args: &Value,
+    seen: &(u64, String),
     approval: Option<&FinalSync>,
 ) -> CliResult<Done> {
     let account = s.engine.account();
     let ends = account.act_ends_reading(act, args)?;
-    let evidence = send_last_positions(env, s, |s| s.act_evidence(act, args))?;
+    let evidence = send_last_positions(env, s, Some(seen), |s| s.act_evidence(act, args))?;
     signed(env, s, evidence, ends, approval)
 }
 
 /// The change `make` prepares, once every home holds the last live positions it keeps of whoever it
 /// takes writing from: a home that has no room for them is found out before anything is signed.
+/// With `seen`, the head the change was shown at, it is refused once the library has moved on: the same words may then do
+/// something else (at once instead of after a wait, or with another end), or put out someone who was not there.
 pub(crate) fn send_last_positions(
     env: &mut Env,
     s: &mut Session,
+    seen: Option<&(u64, String)>,
     make: impl Fn(&Session) -> CliResult<LawEvidence>,
 ) -> CliResult<LawEvidence> {
     for _ in 0..16 {
+        if seen.is_some_and(|head| *head != s.engine.account().head()) {
+            return Err(CliError::refused(
+                "conflict",
+                "the library changed while this was prepared. Nothing was signed: look at it again, then repeat this",
+            ));
+        }
         let evidence = make(s)?;
         if evidence.copies().is_empty() {
             return Ok(evidence);
@@ -394,10 +406,11 @@ pub fn write(
     if let [cmd, act, args] = rest {
         if cmd == "do" {
             let args = read_args(args)?;
+            let seen = s.engine.account().head();
             let plan = s.engine.account().act_preview(act, &args)?;
             let sync = sync_before_change(env, &mut s, device, yes, plan)?;
             let before = s.engine.account().law_revision();
-            let done = named(env, &mut s, act, &args, Some(&sync))?;
+            let done = named(env, &mut s, act, &args, &seen, Some(&sync))?;
             let Done {
                 proposal,
                 revision: rev,
@@ -515,13 +528,8 @@ pub fn write(
         _ => return Err(usage(USE)),
     };
     let me = [s.id().to_owned()];
-    let evidence = send_last_positions(env, &mut s, |s| {
-        if !matches!(action, LawChange::Cancel) && s.engine.account().head() != seen {
-            return Err(CliError::refused(
-                "conflict",
-                "the library changed while this was prepared: look at its rules again (`colophon law show`), then repeat this",
-            ));
-        }
+    let pinned = (!matches!(action, LawChange::Cancel)).then_some(&seen);
+    let evidence = send_last_positions(env, &mut s, pinned, |s| {
         Ok(s.engine.account().begin_law_evidence(action.clone(), vec![], &me)?)
     })?;
     let account = s.engine.account();

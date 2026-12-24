@@ -309,6 +309,7 @@ impl Creation {
             (1..=200).contains(&params.label.len()),
             "the label is 1 to 200 bytes",
         )?;
+        crate::v05::names::check_label(&params.label)?;
         require(
             !params.slots.is_empty(),
             "an account is created with a slot",
