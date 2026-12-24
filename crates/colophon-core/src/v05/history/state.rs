@@ -43,6 +43,9 @@ pub(super) struct WriteChange {
     pub(super) namespace: String,
     pub(super) proposal: bool,
     pub(super) digests: Option<Vec<String>>,
+    /// The newest approved headers of the member's chains here: each keeps itself and every
+    /// header its chain reaches back to, so a long history is named by a few digests.
+    pub(super) heads: Vec<String>,
 }
 
 /// A member (§9) and, for a home, its status.
@@ -118,6 +121,20 @@ impl MemberRecord {
             return previous.as_ref();
         }
         self.terms.records()?.iter().find(|e| e.namespace == namespace)
+    }
+
+    /// A later end is for a member that has one: after what it has and after `issued`.
+    pub(crate) fn check_later_end(&self, issued: i64, expires_ms: i64) -> Result<()> {
+        use crate::v05::require;
+        require(
+            self.revoked_seq.is_none() && self.provisional.is_none(),
+            "a later end for a member that isn't current",
+        )?;
+        require(expires_ms > issued, "the later end must be after issued")?;
+        require(
+            self.expires_ms.is_some_and(|current| expires_ms > current),
+            "a later end must extend the member's end",
+        )
     }
 
     /// Validate the proposed changes and return exactly the namespaces newly readable.
@@ -330,7 +347,7 @@ pub struct State {
     pub(crate) suspensions: Vec<Suspension>,
     rate: Vec<RateItem>,
     retiring: Option<Retiring>,
-    excused: BTreeSet<String>,
+    pub(super) excused: BTreeSet<String>,
     pub(crate) points: BTreeSet<Vec<u8>>,
     /// `(seq, digest)` of the entry each `resolve` activation on this branch kept.
     #[serde(default)]
@@ -692,7 +709,7 @@ impl State {
             let kinds = if documents.is_empty() {
                 None
             } else {
-                Some(Arc::new(Kinds::parse_with_rules_format(documents, v2)?))
+                Some(Arc::new(Kinds::parse_with_rules_format(documents, v2 || self.is_v1())?))
             };
             let mut grants = BTreeMap::new();
             if v2 {
@@ -762,12 +779,10 @@ impl State {
 
     pub(crate) fn check_member_link(
         &self,
-        mut fields: Obj,
+        proof: &Value,
         issued: i64,
-    ) -> Result<(crate::v05::member_link::MemberLink, Value)> {
-        let proof = fields.value("proof")?;
-        fields.finish_closed()?;
-        let link = crate::v05::member_link::MemberLink::parse(&proof)?;
+    ) -> Result<crate::v05::member_link::MemberLink> {
+        let link = crate::v05::member_link::MemberLink::parse(proof)?;
         crate::v05::require(
             link.project == self.account,
             "member.link: proof names another project",
@@ -777,9 +792,21 @@ impl State {
             "member.link: proof must name a current project member",
         )?;
         if link.person == self.account {
-            crate::v05::member_link::verify_local(&proof, self, issued)?;
+            crate::v05::member_link::verify_local(proof, self, issued)?;
         }
-        Ok((link, proof))
+        Ok(link)
+    }
+
+    /// Keep a person's claim to a member of this library.
+    pub(super) fn link_member(&mut self, proof: Value, seq: u64, issued: i64) -> Result<()> {
+        let link = self.check_member_link(&proof, issued)?;
+        self.member_links.insert(link.member.clone(), proof);
+        if link.person == self.account {
+            self.local_link_signers.insert(link.member, link.controller);
+        } else if self.local_link_signers.remove(&link.member).is_some() {
+            self.record_controller_member(link.member, seq, issued);
+        }
+        Ok(())
     }
 
     fn record_controller_member(&mut self, member: String, seq: u64, at: i64) {
@@ -896,6 +923,17 @@ impl State {
             .into_iter()
             .find(|m| m.request.member_id() == id)
             .map(|m| m.request.signing.clone())
+    }
+    /// The current homes, the one that orders changes first.
+    pub(crate) fn homes_in_order(&self) -> Vec<String> {
+        let first = self.primary_home();
+        let mut homes: Vec<_> = self
+            .current_homes()
+            .iter()
+            .map(|m| m.request.member_id())
+            .collect();
+        homes.sort_by_key(|id| Some(id) != first.as_ref());
+        homes
     }
     /// The home that orders this library's changes and stamps their receipts.
     pub fn main_home(&self) -> Option<String> {
@@ -1349,7 +1387,7 @@ pub(crate) fn genesis(
     let policy = keyring.policy.clone();
     let epochs = namespaces.iter().map(|n| (n.clone(), 0)).collect();
     Ok(State {
-        constitution: super::law::Constitution::derive(&keyring),
+        constitution: super::law::Constitution::derive(&keyring, e.is_v1()),
         libraries: Default::default(),
         prepared: prepared.clone(),
         account: AccountId::of_genesis(&e.env.body),
@@ -1791,6 +1829,10 @@ pub(crate) fn check_transition(
         bounds::TRANSITION_ENVELOPE,
         bounds::TRANSITION_ENVELOPE,
         embedded,
+    )?;
+    crate::v05::require(
+        !s.is_v1() || only_resolves(&env.value),
+        "transition: a 1.0 library does this by a change of law",
     )?;
     let mut o = Obj::new(env.value.clone(), "transition")?;
     crate::v05::require(
@@ -2766,7 +2808,65 @@ fn check_entry_header(s: &State, e: &Entry) -> Step<()> {
         e.protocol() == s.protocol || e.is_law(),
         "the entry's version is not its library's",
     )?;
+    if s.is_v1() {
+        check_kept_in_v1(s, e)?;
+    }
     Ok(())
+}
+
+/// Refuse, in a library founded in 1.0, the entries a change of law replaces: letting a member
+/// in, giving it more, ending it, linking it, and changing keys, homes and policy.
+fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
+    let v = &e.env.value;
+    let kept = match e.kind.as_str() {
+        "grant" | "widen" | "revoke" | "member.link" | "namespace.add.v2" | "suspend" => false,
+        // The shares form seals epochs a member lacks. A later end is an act of the law.
+        "renew" => v.get("expires").is_none(),
+        // A way into the vault. The keys and the policy are the law's.
+        "keyring" => {
+            let old = &s.keyring;
+            let new = Keyring::parse(v.get("keyring").cloned().unwrap_or(Value::Null), 0)?;
+            new.controllers == old.controllers
+                && new.raw.get("policy") == old.raw.get("policy")
+        }
+        // A fork is settled by a transition that keeps one side of it, and by nothing else.
+        "activate" | "vetoed" => {
+            let bytes = embedded_bytes(
+                v.get("transition").unwrap_or(&Value::Null),
+                "transition",
+                bounds::TRANSITION_ENVELOPE,
+            )?;
+            resolves_only(&bytes)?
+        }
+        _ => true,
+    };
+    crate::v05::require(
+        kept,
+        &format!("{}: a 1.0 library does this by a change of law", e.kind),
+    )?;
+    Ok(())
+}
+
+/// Whether a transition does nothing but settle a fork.
+fn resolves_only(transition: &[u8]) -> Result<bool> {
+    let t = AuthEnvelope::parse(
+        transition,
+        bounds::TRANSITION_ENVELOPE,
+        bounds::TRANSITION_ENVELOPE,
+        true,
+    )?;
+    Ok(only_resolves(&t.value))
+}
+
+fn only_resolves(transition: &Value) -> bool {
+    transition.get("change").and_then(Value::as_object).is_some_and(|change| {
+        change.len() == 1 && change.contains_key("resolve")
+    })
+}
+
+/// Whether the entry is of a kind, or a form of one, that 1.0 libraries do not have.
+pub(super) fn retired_in_v1(s: &State, e: &Entry) -> bool {
+    s.is_v1() && check_kept_in_v1(s, e).is_err()
 }
 
 fn check_issued<T>(result: Step<T>, issued: i64, now_ms: i64) -> Step<T> {
@@ -4022,15 +4122,8 @@ fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bo
         }
         "member.link" => {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
-            let (link, proof) = s.check_member_link(fields, e.issued)?;
             charge_rate(&mut n, e, false)?;
-            n.member_links.insert(link.member.clone(), proof);
-            if link.person == s.account {
-                n.local_link_signers
-                    .insert(link.member.clone(), link.controller);
-            } else if n.local_link_signers.remove(&link.member).is_some() {
-                n.record_controller_member(link.member, e.seq, e.issued);
-            }
+            n.link_member(link_proof(fields)?, e.seq, e.issued)?;
         }
         "kind.update" => {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
@@ -4096,6 +4189,12 @@ fn check_immediate_tail(s: &State, e: &Entry, undecidable: bool) -> Step<()> {
         return Err(Failure::NewerFormat("a signer's key form is unknown".into()).into());
     }
     Ok(())
+}
+
+fn link_proof(mut fields: Obj) -> Result<Value> {
+    let proof = fields.value("proof")?;
+    fields.finish_closed()?;
+    Ok(proof)
 }
 
 fn fields_member(v: &Value) -> Result<String> {

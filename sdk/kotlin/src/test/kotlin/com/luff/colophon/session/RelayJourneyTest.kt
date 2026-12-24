@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.ControllerRole
 import com.luff.colophon.ExchangeFaultKind
 import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
@@ -163,27 +164,19 @@ class RelayJourneyTest {
                 assertTrue(admitted(third.session) <= 5, "the revoked device reads nothing new: ${third.describe()}")
             }
 
-            // A pending change proposed on the first device is shown on the second and vetoed there: a policy change
-            // (a longer recovery delay), a transition with a veto window, signed by the first device's owner.
-            val digest = first.session.proposeTransition("{\"policy\":{\"recoveryDelay\":7200}}")
+            // With a delay on changes of law, one made on the first device is shown on the second and called off there.
+            first.session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"${KeyCustody.keyId(phoneOwner)}"}}""")
+            first.session.addController(SoftwareKeys(), "Tablet", listOf(ControllerRole.APPROVE, ControllerRole.CONTROL))
             assertTrue(settle(first), first.describe())
             assertTrue(settle(second), second.describe())
-            val shown = second.session.notices.pending.firstOrNull { it.digest == digest } ?: fail("the second device shows the pending change: ${second.describe()}")
-            assertTrue(shown.vetoable, "the phone's owner key may veto it")
-            second.session.veto(digest)
-            val veto = second.session.duties.submissions.single { it.kind == Submission.Kind.VETO }
-            assertTrue(veto.obj != digest && "vetoes/${veto.obj}.json" in second.medium.snapshot())
-            assertTrue(veto.finished && veto.homes == homeCount && veto.receipted > 0)
-            assertTrue(veto.complete || second.session.notices.pending.none { it.digest == digest })
+            val shown = second.session.notices.waiting.single()
+            assertEquals(listOf("Tablet"), shown.addsKeys.map { it.label })
+            assertTrue(shown.dueMs > System.currentTimeMillis())
+            second.session.cancelChanges()
+            assertTrue(second.session.notices.waiting.isEmpty(), "nothing waits on the second device: ${second.describe()}")
             assertTrue(settle(second), second.describe())
-            var gone = false
-            for (n in 0 until 60) {
-                first.session.syncNow()
-                gone = first.session.notices.pending.none { it.digest == digest }
-                if (gone) break
-                delay(150)
-            }
-            assertTrue(gone, "the home recorded the veto and the first device no longer shows the change: ${first.describe()}")
+            assertTrue(settle(first), first.describe())
+            assertTrue(first.session.notices.waiting.isEmpty(), "nor on the first: ${first.describe()}")
             if (homeCount == 2) {
                 val session = first.session
                 val order = session.worker.requireEngine().run { it.exchangeHomes() }.map { it.id }
@@ -233,7 +226,7 @@ class RelayJourneyTest {
                     assertEquals(last, session.state.value.lastSyncedMs)
                 }
                 val other = second.session
-                assertFailsWith<SessionError.NotReady> { session.revoke(other.memberId ?: fail("missing second member")) }
+                assertFailsWith<SessionError.NotReady> { session.performAct("device.remove", Json.write(mapOf("key" to (other.memberId ?: fail("missing second member"))))) }
                 assertEquals(listOf(order.first()), passes)
 
                 // On the other device the first home actually goes away. Its peer still gets a pass at quorum two.

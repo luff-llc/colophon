@@ -11,12 +11,13 @@ use crate::model::{Law, Level, Validator};
 use serde_json::{Map, Value};
 
 /// The named acts that are shapes of one amendment, in the order a surface lists them.
-pub const ACTS: [&str; 27] = [
+pub const ACTS: [&str; 28] = [
     "device.add",
     "device.remove",
     "member.add",
     "member.access",
     "member.limit",
+    "member.link",
     "passkey.add",
     "securityKey.add",
     "key.remove",
@@ -200,13 +201,15 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
         "member.access" => {
             let member = a.text("member")?;
             let scope = if a.left.contains_key("scope") { a.scope()? } else { Scope::new() };
-            Change::of(grants::member_access(law, &member, &scope)?)
+            let expires = if a.left.contains_key("expires") { Some(a.number("expires")?) } else { None };
+            Change::of(grants::member_access(law, &member, &scope, expires)?)
         }
         "member.limit" => {
             let (member, scope) = (a.text("member")?, a.scope()?);
             let expires = if a.left.contains_key("expires") { Some(a.number("expires")?) } else { None };
             Change::of(grants::member_limit(law, &member, &scope, expires)?)
         }
+        "member.link" => Change::of(grants::member_link(law, &a.text("member")?)?),
         "device.remove" | "key.remove" => Change::of(validators::key_remove(law, &a.text("key")?)?),
         "passkey.add" | "securityKey.add" => {
             let key = a.text("key")?;
@@ -260,7 +263,11 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
             Change::of(actors::exit_allow(law, &name, holder, &scope, expires)?)
         }
         "exit.end" => Change::of(actors::exit_end(law, &a.text("name")?)?),
-        "home.add" => Change::of(places::home_add(law, &a.text("home")?)?),
+        "home.add" => {
+            let (home, admit) = (a.text("home")?, a.flag("admit")?);
+            let named = places::home_add(law, &home)?;
+            Change::of(if admit { grants::member_add(&named, &home, false)? } else { named })
+        }
         "home.main" => Change::of(places::home_main(law, &a.text("home")?)?),
         "home.remove" => Change::of(places::home_remove(law, &a.text("home")?)?),
         "recovery.set" => {

@@ -7,7 +7,12 @@ import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountKeyId
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import java.io.File
+import java.math.BigInteger
+import java.security.KeyFactory
 import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.spec.ECPrivateKeySpec
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -28,11 +33,12 @@ suspend fun raiseLayout(device: Device, layout: Int = 3, nowMs: Long = System.cu
     val envelope = assertNotNull(Json.obj(device.medium.read(last).toString(Charsets.UTF_8)))
     val headBody = Base64.getDecoder().decode(assertNotNull(envelope.string("body")))
     val seq = last.removePrefix("authority/").take(8).toInt()
-    val owner = accountKeyId(device.owner.publicKeys().signing)
+    val key = assertNotNull(device.configuration.ownerController)
+    val owner = accountKeyId(key.publicKeys().signing)
     val issued = accountFormatDate(nowMs)
     val body = ("{\"account\":\"$account\",\"anchor\":{\"digest\":\"${sha256Hex(headBody)}\",\"seq\":$seq},\"by\":\"$owner\"," +
         "\"change\":{\"layout\":$layout},\"issued\":\"$issued\",\"protocol\":\"colophon/transition/5\",\"signers\":[\"$owner\"]}").toByteArray()
-    val signature = device.owner.sign(body)
+    val signature = key.sign(body)
     val b64 = Base64.getEncoder()
     val transition = "{\"body\":\"${b64.encodeToString(body)}\",\"signature\":\"${b64.encodeToString(signature)}\"}".toByteArray()
     device.medium.write(listOf(MediumWrite("transitions/${sha256Hex(body)}.json", transition)))
@@ -40,6 +46,30 @@ suspend fun raiseLayout(device: Device, layout: Int = 3, nowMs: Long = System.cu
 
 /** A home's error body: the result, and bytes a session must never echo. */
 fun refusalBody(result: String): ByteArray = "{\"result\":\"$result\",\"detail\":\"SECRET-BODY-BYTES\"}".toByteArray()
+
+/** Keys a fixture holds, which is all that tells them from [SoftwareKeys]. */
+private class FixtureKeys(fixture: Map<String, Any?>) : AsyncKeyProvider {
+    private val signing = key(assertNotNull(fixture.obj("signing")))
+    private val agreement = key(assertNotNull(fixture.obj("agreement")))
+    override suspend fun publicKeys() = KeyPublicPoints(signing.second.copyOf(), agreement.second.copyOf())
+    override suspend fun sign(body: ByteArray): ByteArray = P256.sign(signing.first, body)
+    override suspend fun sharedSecret(peer: ByteArray): SecretBytes = SecretBytes.adopt(P256.agree(agreement.first, peer))
+    private fun key(pair: Map<String, Any?>): Pair<PrivateKey, ByteArray> {
+        fun bytes(name: String) = Base64.getDecoder().decode(assertNotNull(pair.string(name)))
+        return KeyFactory.getInstance("EC").generatePrivate(ECPrivateKeySpec(BigInteger(1, bytes("private")), P256.parameters)) to bytes("public")
+    }
+}
+
+/**
+ * A device of the library from before 1.0 that `crates/colophon-ffi/tests/v05_stopped.rs` writes: only such a library
+ * can be stopped. Its member may write `notes`.
+ */
+private fun earlier(homes: List<HomeConfiguration> = listOf(), files: Map<String, ByteArray>? = null): Device {
+    val fixture = assertNotNull(Json.obj(File(System.getProperty("colophon.repo") ?: "../..", "conformance/0.5/host-library.json").readText()))
+    val records = assertNotNull(fixture.obj("records")).mapValues { Base64.getDecoder().decode(it.value as String) }
+    return Device(medium = MemoryMedium(files ?: records), homes = homes, keys = FixtureKeys(assertNotNull(fixture.obj("member"))),
+        ownerKey = FixtureKeys(assertNotNull(fixture.obj("owner"))))
+}
 
 class StoppedAccountTest {
     private suspend fun items(session: ColophonSession): Int = admitted(session)
@@ -53,10 +83,10 @@ class StoppedAccountTest {
         // A home is configured (so a sync loop exists) but not appointed: the raise is final at once. Any request fails.
         val sent = AtomicInteger()
         val home = HomeConfiguration("https://home.example/", transport = HomeTransport { sent.incrementAndGet(); HttpAnswer(500u, listOf(), ByteArray(0)) })
-        val device = Device(homes = listOf(home))
+        val device = earlier(listOf(home))
         var relaunched: ColophonSession? = null
         try {
-            device.session.create()
+            device.session.restore()
             assertEquals(SessionPhase.Ready, device.session.phase, device.describe())
             note(device.session, "before")
             assertEquals(1, items(device.session))
@@ -92,7 +122,7 @@ class StoppedAccountTest {
             device.session.shutdown()
             // Relaunch: still stopped, still readable.
             relaunched = ColophonSession(SessionConfiguration(memberLabel = "Test device", namespaces = listOf("notes"), medium = device.medium,
-                privateDirectory = device.dir, keys = device.member, ownerController = device.owner, homes = listOf(home), deviceSecrets = device.secrets))
+                privateDirectory = device.dir, keys = device.configuration.keys, ownerController = device.configuration.ownerController, homes = listOf(home), deviceSecrets = device.secrets))
             relaunched.restore()
             relaunched.stopSync()
             assertEquals(SessionPhase.Stopped(head + 1L, 3L), relaunched.phase)
@@ -104,15 +134,15 @@ class StoppedAccountTest {
     }
 
     private fun relaunch(device: Device, medium: MemoryMedium) = ColophonSession(SessionConfiguration(memberLabel = "Test device",
-        namespaces = listOf("notes"), medium = medium, privateDirectory = device.dir, keys = device.member, ownerController = device.owner,
+        namespaces = listOf("notes"), medium = medium, privateDirectory = device.dir, keys = device.configuration.keys, ownerController = device.configuration.ownerController,
         deviceSecrets = device.secrets))
 
     /** A stop once verified survives its evidence going missing: a store without the raise relaunches stopped and writes nothing. */
     @Test fun aStopSurvivesItsEvidenceGoingMissing() = runBlocking<Unit> {
-        val device = Device()
+        val device = earlier()
         var relaunched: ColophonSession? = null
         try {
-            device.session.create()
+            device.session.restore()
             note(device.session, "kept")
             val before = device.medium.listing().map { it.path }.toSet()
             raiseLayout(device)
@@ -134,14 +164,14 @@ class StoppedAccountTest {
 
     /** A record written elsewhere under the old authority and put into the store after the stop is not admitted. */
     @Test fun aRecordThatArrivesAfterTheStopIsNotAdmitted() = runBlocking<Unit> {
-        val device = Device()
+        val device = earlier()
         val files = HashMap<String, ByteArray>()
         var copy: Device? = null
         try {
-            device.session.create()
+            device.session.restore()
             note(device.session, "one")
             for (e in device.medium.listing()) files[e.path] = device.medium.read(e.path)
-            copy = Device(medium = MemoryMedium(files), member = device.member, owner = device.owner)
+            copy = earlier(files = files)
             copy.session.restore()
             assertEquals(SessionPhase.Ready, copy.session.phase, copy.describe())
             note(copy.session, "late")
@@ -159,9 +189,9 @@ class StoppedAccountTest {
 
     /** A raise that is only held (not yet due) changes nothing. */
     @Test fun aRaiseThatIsNotYetRecordedStopsNothing() = runBlocking<Unit> {
-        val device = Device()
+        val device = earlier()
         try {
-            device.session.create()
+            device.session.restore()
             raiseLayout(device, nowMs = System.currentTimeMillis() + 3_600_000)
             device.session.flushExternalChanges()
             assertFalse(device.session.phase.isStopped, device.describe())

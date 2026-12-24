@@ -179,6 +179,9 @@ fn verify_appended(
     if final_raise.is_none() || final_raise != verdict.stopped {
         stop_to_error(&verdict.stop)?;
     }
+    if let Some(refused) = verdict.set_aside.get(&digest(env)) {
+        return Err(refused.clone());
+    }
     let want = digest(body);
     require(
         verdict.branch.len() as u64 == seq && verdict.branch.last() == Some(&want),
@@ -366,6 +369,8 @@ fn is_self_slot(old: &Keyring, new: &Value, signer: &str) -> bool {
 
 /// Inputs of [`prepare_genesis`].
 pub struct GenesisParams {
+    /// The marker every entry of the library carries: [`super::AUTHORITY_PROTOCOL`].
+    pub protocol: String,
     /// 1–200 bytes.
     pub label: String,
     /// Declared namespaces: sorted, distinct.
@@ -406,7 +411,7 @@ pub fn prepare_genesis(p: &GenesisParams, now_ms: i64) -> Result<PendingBatch> {
         keyring: p.keyring.clone(),
     }
     .body(&Header {
-        protocol: super::AUTHORITY_PROTOCOL.into(),
+        protocol: p.protocol.clone(),
         seq: 1,
         previous: None,
         issued: format_date(p.issued_ms),
@@ -527,7 +532,7 @@ pub fn prepare_signed(
             state.check_kind_update(fields()?)?;
         }
         Kind::LinkMember { .. } => {
-            state.check_member_link(fields()?, issued_ms)?;
+            state.check_member_link(&fields()?.value("proof")?, issued_ms)?;
         }
         _ => {}
     }

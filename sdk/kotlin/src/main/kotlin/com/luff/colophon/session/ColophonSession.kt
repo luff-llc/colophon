@@ -4,7 +4,6 @@ import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountDenialReason
 import com.luff.colophon.AccountPairing
-import com.luff.colophon.AddMode
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.ControllerSpec
 import com.luff.colophon.PairingTransferKey
@@ -330,12 +329,12 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun revoke(memberId: String) = syncMutex.withLock { owner { worker.revoke(memberId) } }
     /**
      * Removes the library key [id]. [keeping]: the library's other passkeys and security keys, so their slots are kept
-     * when the vault is rotated. A removal the library holds waits; it shows in `notices.pending`.
+     * when the vault is rotated. A removal the library holds waits; it shows in `notices.waiting`.
      */
     suspend fun removeLibraryKey(id: String, keeping: List<AsyncKeyProvider> = listOf()) = syncMutex.withLock { owner { worker.removeLibraryKey(id, keeping) } }
 
-    /** Gives [memberId] a new end for its access (`renew`): later than it had, or again after it ended. */
-    suspend fun renewAccess(memberId: String, untilMs: Long) = owner { worker.renew(memberId, untilMs) }
+    /** Gives [memberId] a new end for its access (`member.access`): later than it had, or again after it ended. */
+    suspend fun renewAccess(memberId: String, untilMs: Long) = syncMutex.withLock { owner { worker.renew(memberId, untilMs) } }
 
     /** How long this library's rules make a change wait before it takes effect, in seconds; zero when at once. */
     suspend fun changeDelaySeconds(): Double = facade { restore(); try { worker.lawDelaySeconds() } catch (e: CancellationException) { throw e } catch (_: Exception) { 0.0 } }
@@ -471,23 +470,26 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
 
     // Adding a device, pending changes
 
-    /** Adds a controller key (a second device's owner key, a passkey, a security key). The owner confirms. */
-    suspend fun addController(key: AsyncKeyProvider, label: String, roles: List<ControllerRole> = listOf(ControllerRole.APPROVE), immediate: Boolean = true) = owner {
+    /** Adds one of the library's own keys: a second device's owner key, or a passkey. With CONTROL it may change the rules; without, only let others in. */
+    suspend fun addController(key: AsyncKeyProvider, label: String, roles: List<ControllerRole> = listOf(ControllerRole.APPROVE)) = syncMutex.withLock { owner {
         val d = key.keyDescriptor()
-        worker.addController(ControllerSpec(d, label, roles, d.form == SignForm.WEBAUTHN, null, listOf()), if (immediate) AddMode.IMMEDIATE else AddMode.TRANSITION, key)
-    }
+        worker.addController(ControllerSpec(d, label, roles, d.form == SignForm.WEBAUTHN, null, listOf()), key)
+    } }
+    /** Puts a waiting change of law in force once it is due (`notices.waiting`). */
+    suspend fun enactChange(id: String) = syncMutex.withLock { owner { worker.enactChange(id) } }
+    /** Calls off every waiting change of law. */
+    suspend fun cancelChanges() = syncMutex.withLock { owner { worker.cancelChanges() } }
     /**
-     * Appoints `homes` to an account that has none yet (one created with `createWithoutHome`), and with `adding` adds that
-     * controller (a passkey, say, with roles CONTROL and RECOVER), in ONE transition (spec §8.7) the owner signs with the new
-     * key's possession proof. With no home before it, it is recorded at once and final (§13.1): the new controller then builds
-     * its own slot, so it unlocks alone, and this session starts syncing with the homes at once (no relaunch; pass the same
-     * homes in `SessionConfiguration.homes` on the next launch). With a home already current the transition waits out its
-     * delay: the call submits each transition it waits on like [proposeTransition] and answers [HomesAppointment.Pending].
+     * Lets in `homes`, and with `adding` adds that key (a passkey, say, with roles APPROVE and CONTROL), in ONE change of law
+     * the owner signs with the new key's own proof. It takes effect at once: the new key then builds its own slot, so it
+     * unlocks alone, and this session starts syncing with the homes (no relaunch; pass the same homes in
+     * `SessionConfiguration.homes` on the next launch). Where the library's law makes changes wait it answers
+     * [HomesAppointment.Pending].
      *
      * Idempotent: called again after a crash or a `Pending`, it finishes what the account shows is not done, and never adds
-     * the controller or appoints a home twice. A home's `request` is called only while no current or pending appointment
-     * names its endpoint; a request that names another account or not that endpoint, or a key already present with another
-     * label or roles, is `InvalidCommand` before anything is signed.
+     * the key or lets in a home twice. A home's `request` is called only while no current or waiting home names its
+     * endpoint; a request that names another account or not that endpoint, or a key already present with another label or
+     * standing, is `InvalidCommand` before anything is signed.
      */
     suspend fun appointHomes(homes: List<HomeConfiguration>, adding: AdditionalController? = null): HomesAppointment = facade {
         restore()
@@ -499,7 +501,6 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
         if (homes.isNotEmpty() && !homesConfigured) { homesConfigured = true; set { copy(syncState = HomeSyncState.Idle) } }
         startSyncLoop()
-        if (outcome is HomesAppointment.Pending) for (digest in outcome.transitions) submitUntilReceipted(digest, Submission.Kind.TRANSITION)
         if (homesConfigured) try { apply(worker.registerRoutes()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         outcome
     }
@@ -509,7 +510,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun acceptSeedTransfer(key: PairingTransferKey, pairing: AccountPairing, sealed: SealedSeed, label: String) =
         owner { worker.acceptSeedTransfer(key, pairing, sealed, label) }
     /** The removal follow-up (§17.5, `duties.removals`): revokes and removes in one action what a removed key admitted. */
-    suspend fun removeFollowUp(seq: ULong) = owner { worker.removeFollowUp(seq) }
+    suspend fun removeFollowUp(seq: ULong) = syncMutex.withLock { owner { worker.removeFollowUp(seq) } }
     /** The person keeps what a removed key admitted; the card is not shown again. */
     suspend fun keepFollowUp(seq: ULong) = owner { worker.keepFollowUp(seq) }
     /** Submit the veto to each home until all acknowledge it, the change settles or 300 s pass (§17.5). */
@@ -524,29 +525,6 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { if (lease == context) handleCommandError(e); throw e }
         submitUntilReceipted(digest, Submission.Kind.VETO, vetoOf = transition)
-    }
-    /** Proposes a change to the account (spec §8.7: homes, keyring, policy) signed with the owner's keys, and submits it. Returns its digest. */
-    suspend fun proposeTransition(changeJson: String): String = facade {
-        restore()
-        val digest = try { val (d, s) = worker.submitTransition(changeJson); apply(s); d }
-        catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
-        submitUntilReceipted(digest, Submission.Kind.TRANSITION)
-        digest
-    }
-    /** Signs a dead transition this device signed again and submits the new one. */
-    suspend fun resign(transition: String): String = facade {
-        restore()
-        val digest = try { val (d, s) = worker.resign(transition); apply(s); d }
-        catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
-        submitUntilReceipted(digest, Submission.Kind.TRANSITION)
-        digest
-    }
-    /** Suspends `key` while `transition` is pending (§8.7), and submits it like a veto. */
-    suspend fun suspendKey(key: String, transition: String) = facade {
-        restore()
-        val digest = try { val (d, s) = worker.suspend(key, transition); apply(s); d }
-        catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
-        submitUntilReceipted(digest, Submission.Kind.SUSPEND)
     }
     /** Records that the person saw one activation. A pending transition stays until it is vetoed, activates or is dead. */
     suspend fun acknowledgeActivation(seq: ULong) = facade {

@@ -3,13 +3,42 @@
 
 use super::{state::WriteChange, Access, Law, Obj, State};
 use crate::v05::{
-    encoding::is_digest, malformed, require, write::records::MAX_KEPT_DIGESTS, Result,
+    encoding::is_digest, malformed, records::KeptSet, require, write::records::MAX_KEPT_DIGESTS,
+    Result,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 // Member, namespace, proposal. Writes sort before proposals.
 type Scope = (String, String, bool);
+
+/// The most chain heads one lost permission names, as for a removed member (§9.5).
+pub const MAX_RETAINED_HEADS: usize = 16;
+
+/// What a closed permission says of one record written before it closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Retained {
+    Kept,
+    Lost,
+    /// A header between a named head and this record is not held yet.
+    Unavailable,
+}
+
+/// Sorted, distinct digests.
+fn digests_in(values: Vec<Value>) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::with_capacity(values.len());
+    for value in values {
+        let Value::String(digest) = value else {
+            return Err(malformed("expected a retained digest"));
+        };
+        require(
+            is_digest(&digest) && out.last().is_none_or(|last| last < &digest),
+            "retained digests must be sorted and distinct SHA-256 digests",
+        )?;
+        out.push(digest);
+    }
+    Ok(out)
+}
 
 impl State {
     /// The permissions that need an approved snapshot, in signed row order.
@@ -60,11 +89,18 @@ impl State {
         changes
     }
 
+    /// Whether the member's terms came to allow this writing after entry `signed`.
+    fn gained_since(&self, index: usize, ns: &str, proposal: bool, signed: u64) -> bool {
+        let need = if proposal { Access::Propose } else { Access::Write };
+        self.members[index].record_entry_at(ns, signed).is_none_or(|entry| entry.access < need)
+    }
+
     pub(super) fn check_writing(
         &self,
         next: &Self,
         at_ms: i64,
         seq: u64,
+        signed: u64,
         retained: Option<Value>,
     ) -> Result<Vec<(usize, WriteChange)>> {
         let mut items = match retained {
@@ -76,8 +112,11 @@ impl State {
         let mut remaining = MAX_KEPT_DIGESTS;
         let mut changes = Vec::new();
         for ((id, namespace, proposal), (index, opens)) in self.writing_changes(next, at_ms) {
-            let digests = if opens {
-                None
+            let (digests, heads) = if opens {
+                (None, Vec::new())
+            } else if self.gained_since(index, &namespace, proposal, signed) {
+                // Given while the change waited, so nobody who signed it could name it.
+                (Some(Vec::new()), Vec::new())
             } else {
                 let item = items
                     .next()
@@ -91,21 +130,13 @@ impl State {
                     "retained must name exactly the lost permissions in order",
                 )?;
                 let values = row.array("digests")?;
+                // Libraries founded before 1.0 listed every record.
+                let heads = if self.is_v1() { row.array("heads")? } else { Vec::new() };
                 row.finish_closed()?;
+                require(heads.len() <= MAX_RETAINED_HEADS, "too many retained heads")?;
                 require(values.len() <= remaining, "too many retained digests")?;
                 remaining -= values.len();
-                let mut digests = Vec::with_capacity(values.len());
-                for value in values {
-                    let Value::String(digest) = value else {
-                        return Err(malformed("expected a retained digest"));
-                    };
-                    require(
-                        is_digest(&digest) && digests.last().is_none_or(|last| last < &digest),
-                        "retained digests must be sorted and distinct SHA-256 digests",
-                    )?;
-                    digests.push(digest);
-                }
-                Some(digests)
+                (Some(digests_in(values)?), digests_in(heads)?)
             };
             changes.push((
                 index,
@@ -115,6 +146,7 @@ impl State {
                     namespace,
                     proposal,
                     digests,
+                    heads,
                 },
             ));
         }
@@ -124,7 +156,7 @@ impl State {
 
     /// The first boundary after a record's cited sequence decides its interval. A
     /// reopening follows a denied interval. Only a still-open interval uses today's law.
-    pub(crate) fn retained_write(
+    pub(crate) fn retained_write<'a>(
         &self,
         id: &str,
         ns: &str,
@@ -132,7 +164,8 @@ impl State {
         seq: u64,
         created_ms: i64,
         digest: &str,
-    ) -> Option<bool> {
+        reached: impl Fn(usize) -> Option<&'a KeptSet>,
+    ) -> Option<Retained> {
         let member = self.members.iter().find(|m| m.request.member_id() == id)?;
         let need = if proposal {
             Access::Propose
@@ -140,7 +173,7 @@ impl State {
             Access::Write
         };
         let mut closed = false;
-        for change in &member.writing {
+        for (index, change) in member.writing.iter().enumerate() {
             if change.namespace != ns || change.proposal != proposal {
                 continue;
             }
@@ -150,19 +183,40 @@ impl State {
                 // required after any denial. Also require the original terms at
                 // the cited sequence and an exact signed header no later than
                 // the checked grant. Revocation has its own additional kept set.
-                return Some(
-                    !closed
-                        && created_ms <= change.issued_ms
-                        && member
-                            .record_entry_at(ns, seq)
-                            .is_some_and(|entry| entry.access >= need)
-                        && change.digests.as_ref().is_some_and(|digests| {
-                            digests.binary_search_by(|d| d.as_str().cmp(digest)).is_ok()
-                        }),
-                );
+                let allowed = !closed
+                    && created_ms <= change.issued_ms
+                    && member
+                        .record_entry_at(ns, seq)
+                        .is_some_and(|entry| entry.access >= need);
+                let listed = |digests: &Vec<String>| {
+                    digests.binary_search_by(|d| d.as_str().cmp(digest)).is_ok()
+                };
+                return Some(match (allowed, reached(index)) {
+                    (false, _) => Retained::Lost,
+                    _ if change.digests.as_ref().is_some_and(listed) => Retained::Kept,
+                    (_, Some(set)) if set.digests.contains(digest) => Retained::Kept,
+                    (_, Some(set)) if set.incomplete => Retained::Unavailable,
+                    _ => Retained::Lost,
+                });
             }
             closed = change.digests.is_some();
         }
-        closed.then_some(false)
+        closed.then_some(Retained::Lost)
+    }
+
+    /// Every closed permission that names chain heads: the member, its place in the member's
+    /// history, and the heads with their namespace.
+    pub(crate) fn retained_heads(&self) -> Vec<(String, usize, Vec<(String, String)>)> {
+        let mut out = Vec::new();
+        for member in &self.members {
+            for (index, change) in member.writing.iter().enumerate() {
+                if !change.heads.is_empty() {
+                    let heads =
+                        change.heads.iter().map(|d| (change.namespace.clone(), d.clone())).collect();
+                    out.push((member.request.member_id(), index, heads));
+                }
+            }
+        }
+        out
     }
 }

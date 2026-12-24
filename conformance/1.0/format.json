@@ -3,24 +3,14 @@
   "state": "candidate",
   "open": [
     {
-      "id": "approvals-on-the-law",
-      "waitsFor": "Move approvals onto the law model",
-      "what": "The retiring entry kinds and markers leave the reader, and admitting a member, appointing a home and an approving key's own entry get their law form. A session let in by a signed admission (links) stays beside one named in the law, since it does not move the revision."
+      "id": "old-libraries-upgraded",
+      "waitsFor": "Build the library upgrade tool",
+      "what": "The reader of libraries founded before 1.0 leaves once no library needs it."
     },
     {
       "id": "joint-act-and-leave",
       "waitsFor": "Merge and extend the constitution model",
       "what": "Two added statement shapes: an act that needs several accounts (parts) and a holder ending its own grant (leave)."
-    },
-    {
-      "id": "import-written",
-      "waitsFor": "Build the library upgrade tool",
-      "what": "The optional evidence.written object of an import batch: author, label, kind, created."
-    },
-    {
-      "id": "retained-heads",
-      "waitsFor": "Write and freeze the 1.0 format",
-      "what": "Writing kept from a member that stays (retained) names record chains by their heads, as removed does, so its size does not grow with the records."
     },
     {
       "id": "epoch-key-sharers",
@@ -34,7 +24,6 @@
     "colophon-cli/member/1": "local",
     "colophon-cli/state/1": "local",
     "colophon-cli/session/1": "local",
-    "colophon/key-request/2": "signed",
     "colophon-law/account/v1": "derived",
     "colophon-law/key/v1": "signed",
     "colophon-law/v1": "signed",
@@ -56,7 +45,7 @@
     "colophon/link/5": "signed",
     "colophon/listening-import-occurrence/1": "derived",
     "colophon/meeting/1": "derived",
-    "colophon/member.link/1": "retiring",
+    "colophon/member.link/1": "signed",
     "colophon/notes-import-run/1": "derived",
     "colophon/notes-import/1": "derived",
     "colophon/notes-prefix/1": "derived",
@@ -77,18 +66,19 @@
     "colophon/session-key/6": "derived",
     "colophon/session/5": "signed",
     "colophon/session/6": "signed",
-    "colophon/transition/5": "retiring",
+    "colophon/transition/5": "signed",
     "colophon/vault-part/4": "derived",
     "colophon/vault-previous/5": "derived",
     "colophon/vault-slot/4": "derived",
     "colophon/vault-transfer/5": "derived",
     "colophon/vault/4": "carried",
-    "colophon/veto/5": "retiring"
+    "colophon/veto/5": "signed"
   },
   "entries": {
     "staying": [
       "activate",
       "endSessions",
+      "final",
       "genesis",
       "keyring",
       "kind.update",
@@ -97,23 +87,11 @@
       "namespace.add",
       "rekey",
       "renew",
-      "vault"
+      "vault",
+      "vetoed"
     ],
-    "retiringInPart": {
-      "activate": "every transition but one that only resolves a fork",
-      "keyring": "adding a key and changing the policy; adding a way in (a slot) stays",
-      "renew": "the expires form; the shares form stays"
-    },
-    "retiring": [
-      "final",
-      "grant",
-      "member.link",
-      "namespace.add.v2",
-      "revoke",
-      "suspend",
-      "vetoed",
-      "widen"
-    ]
+    "retiringInPart": {},
+    "retiring": []
   },
   "lawEntry": {
     "header": [
@@ -139,6 +117,7 @@
           "founded",
           "members",
           "access",
+          "links",
           "removed",
           "retained",
           "proofs"
@@ -156,6 +135,7 @@
           "founded",
           "members",
           "access",
+          "links",
           "removed",
           "retained",
           "proofs"
@@ -173,10 +153,31 @@
           "founded",
           "members",
           "access",
+          "links",
           "removed",
           "retained",
           "proofs"
         ]
+      },
+      "admit": {
+        "required": [
+          "keys",
+          "evidence",
+          "statement"
+        ],
+        "optional": [
+          "members",
+          "access"
+        ]
+      },
+      "end": {
+        "required": [
+          "keys",
+          "evidence",
+          "statement",
+          "removed"
+        ],
+        "optional": []
       },
       "cancel": {
         "required": [
@@ -265,12 +266,14 @@
     "receiptWindowSeconds": 300,
     "clockLeadSeconds": 60,
     "foundingNonce": 128,
+    "retainedHeads": 16,
     "largestInteger": 9007199254740991
   },
   "suites": [
     "conformance/0.5",
     "conformance/0.6-kinds-v2",
     "conformance/0.6-sessions",
+    "conformance/1.0/import",
     "conformance/1.0/law",
     "conformance/device",
     "crates/colophon-law/conformance"

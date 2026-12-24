@@ -88,6 +88,28 @@ impl Host {
         self.counter += 1;
         [self.counter; 32]
     }
+    /// Each signer's signature over the statement of a change of law.
+    pub(super) fn vote(&self, evidence: &LawEvidence) -> Vec<SignatureResult> {
+        let bytes = evidence.statement_bytes();
+        evidence
+            .signers()
+            .iter()
+            .map(|id| match (self.ids.get(id), &self.passkey) {
+                (Some(key), _) => SignatureResult {
+                    signature: key.sign(&bytes).to_vec(),
+                    assertion: None,
+                },
+                (None, Some((auth, passkey))) if passkey == id => {
+                    let a = auth.assertion(&bytes, RP, ORIGIN, 0x05, false).unwrap();
+                    SignatureResult {
+                        signature: a.signature,
+                        assertion: Some((a.assertion.authenticator_data, a.assertion.client_data)),
+                    }
+                }
+                _ => panic!("no key {id}"),
+            })
+            .collect()
+    }
     pub(super) fn sign(&self, steps: &[SigningStep]) -> Vec<SignatureResult> {
         steps
             .iter()
@@ -169,9 +191,50 @@ impl Host {
     }
 }
 
-pub(super) fn run(a: &mut Account, host: &Host, action: PendingAction) -> Finished {
+thread_local! {
+    static OLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From here on, this test's libraries are founded and written as they were before 1.0: a member
+/// comes in by a grant and a home by a transition. The reader still opens such histories.
+pub(super) fn before_v1() {
+    OLD.with(|old| old.set(true));
+}
+
+pub(super) fn old() -> bool {
+    OLD.with(std::cell::Cell::get)
+}
+
+/// What a host signs: an action, or a change of law that needs its statement signed first.
+pub(super) trait Signed {
+    fn action(self, a: &Account, host: &Host) -> PendingAction;
+}
+impl Signed for PendingAction {
+    fn action(self, _: &Account, _: &Host) -> PendingAction {
+        self
+    }
+}
+impl Signed for LawEvidence {
+    fn action(self, a: &Account, host: &Host) -> PendingAction {
+        let votes = host.vote(&self);
+        a.begin_law(self, votes).unwrap()
+    }
+}
+
+pub(super) fn run(a: &mut Account, host: &Host, action: impl Signed) -> Finished {
+    let action = action.action(a, host);
     let sigs = host.sign(action.steps());
     a.finish(action, sigs).unwrap()
+}
+
+/// Do one named act of the law, signed by the device key.
+pub(super) fn act(f: &mut Fixture, name: &str, args: Value) -> Finished {
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_act(name, &args, vec![], std::slice::from_ref(&f.d), Some(seed))
+        .unwrap();
+    run(&mut f.account, &f.host, evidence)
 }
 
 pub(super) struct Fixture {
@@ -240,8 +303,8 @@ pub(super) fn create_with_modules(namespaces: &[&str], v: u8, modules: ModuleReg
     let k = host.kit(20 + v);
     let p = host.passkey();
     let params = params(&mut host, &d, &p, &k, namespaces);
-    let mut creation =
-        Creation::begin_with_modules(params, Identity::Controller(d.clone()), T0, modules).unwrap();
+    let begin = if old() { Creation::begin_before_v1 } else { Creation::begin_with_modules };
+    let mut creation = begin(params, Identity::Controller(d.clone()), T0, modules).unwrap();
     assert_eq!(
         creation.prf_requests().len(),
         2,
@@ -320,6 +383,14 @@ pub(super) fn admit(
         FailureLimiter::new().permit(f.account.now_ms()).unwrap(),
     )
     .unwrap();
+    if old() {
+        let action = f
+            .account
+            .begin_grant(&req.raw, granted, &[f.d.clone()], seed, pairing)
+            .unwrap();
+        run(&mut f.account, &f.host, action);
+        return;
+    }
     let action = f
         .account
         .begin_approve(&req.raw, granted, &[f.d.clone()], seed, pairing)

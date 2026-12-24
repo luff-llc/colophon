@@ -14,7 +14,7 @@ pub const UPKEEP: &str = "owners.upkeep:";
 /// What each owner may still do alone when the owners decide together: seal what the law
 /// already lets someone read, change the lock after a key left, give a key of the law its own
 /// way in, and take access away from a member. None of these lets anyone in.
-pub const UPKEEP_ACTS: [&str; 5] = ["rekey", "vault", "keyring", "revoke", "endSessions"];
+pub const UPKEEP_ACTS: [&str; 5] = ["rekey", "vault", "keyring", "member.remove", "endSessions"];
 
 /// What a device may do once it is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

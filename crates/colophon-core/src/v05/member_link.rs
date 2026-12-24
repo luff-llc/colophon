@@ -5,7 +5,7 @@ use super::history::{Claim, Principal, State};
 use super::ids::AccountId;
 use super::signature::{verify_authority_signature, AuthorityRule, Checked};
 use super::write::{SignatureResult, SigningStep, StepRole};
-use super::{bad_signature, malformed, require, Failure, Reason, Result};
+use super::{bad_signature, malformed, require, Failure, Result};
 use serde_json::{json, Value};
 
 const PROTOCOL: &str = "colophon/member.link/1";
@@ -86,7 +86,7 @@ fn controller<'a>(
     };
     match state.current_principal(id, claim, at) {
         Ok(Principal::Controller(c)) => Ok(c),
-        _ => Err(Failure::Refused(Reason::Revoked)),
+        _ => Err(bad_signature("member.link: the signer is not a controller")),
     }
 }
 

@@ -10,9 +10,8 @@ use super::{grant, put_grant, refuse, Refused};
 use crate::model::{Act, Grant, Law, Level, Validator};
 use std::collections::BTreeMap;
 
-/// The acts of letting a member in (`member.add` and the older `grant` entry), giving it
-/// longer and giving it more.
-pub const HANDING: [&str; 4] = ["member.add", "grant", "renew", "widen"];
+/// The acts of letting a member in, and of giving it longer or giving it more.
+pub const HANDING: [&str; 2] = ["member.add", "member.access"];
 
 /// Services by audience, as a member's terms list them; `None` is every purpose there.
 pub type Services = BTreeMap<String, Option<Vec<String>>>;

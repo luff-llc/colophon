@@ -218,8 +218,8 @@ private class CrossDriver {
             "availability" -> return if (s.blobAvailability("reading.saved", text("digest")) == BlobAvailabilityState.Available) "available" else "missing"
             "blob" -> return encode(s.blobData("reading.saved", text("digest")))
             "prefetch" -> s.prefetchBlob("reading.saved", text("digest"))
-            "propose" -> return s.proposeTransition(text("change"))
-            "veto" -> s.veto(text("digest"))
+            "act" -> s.performAct(text("act"), text("args"))
+            "cancel" -> s.cancelChanges()
             "transfer" -> { val sealed = s.transferSeed(pairing!!); return mapOf("enc" to encode(sealed.enc), "ciphertext" to encode(sealed.ciphertext)) }
             "accept" -> s.acceptSeedTransfer(transferKey!!, pairing!!, SealedSeed(data("enc"), data("ciphertext")), "Kotlin paired owner")
             "checkpoint" -> s.flushCheckpoint()

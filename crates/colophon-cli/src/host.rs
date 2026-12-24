@@ -752,12 +752,19 @@ impl Session {
     }
 
     /// Catch up with every current home of the account and publish what this member holds
-    /// that the home does not. Honours a home's `Retry-After`.
+    /// that the home does not. Honours a home's `Retry-After`. A key of the library then does
+    /// what is due (`Account::begin_upkeep`) and publishes that too.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
-        let out = self.sync_once(env)?;
+        let mut out = self.exchange(env)?;
         // Access given since this member joined: open those parts too, and read them.
         if out.stopped.is_none() && self.open_new_parts(env)? {
-            return self.sync_once(env);
+            out = self.exchange(env)?;
+        }
+        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() && self.upkeep()? {
+            let after = self.exchange(env)?;
+            out.stopped = after.stopped;
+            out.faults.extend(after.faults);
+            out.warnings.extend(after.warnings);
         }
         Ok(out)
     }
@@ -806,7 +813,18 @@ impl Session {
         Ok(true)
     }
 
-    fn sync_once(&mut self, env: &mut Env) -> CliResult<Synced> {
+    /// Whether anything was due.
+    fn upkeep(&mut self) -> CliResult<bool> {
+        let me = [self.id().to_owned()];
+        let mut done = false;
+        while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?)? {
+            self.act(action)?;
+            done = true;
+        }
+        Ok(done)
+    }
+
+    fn exchange(&mut self, env: &mut Env) -> CliResult<Synced> {
         let now = env.now();
         self.engine.advance(now)?;
         self.engine.refresh(self.replica.listing()?)?;

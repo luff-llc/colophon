@@ -180,6 +180,7 @@ impl World {
         };
         let batch = prepare_genesis(
             &GenesisParams {
+                protocol: "colophon/authority/5".into(),
                 label: "Test".into(),
                 namespaces: vec!["journal".into(), "notes".into()],
                 keyring,
@@ -1730,6 +1731,7 @@ fn world_two(now: i64) -> (World, Person) {
     };
     let batch = prepare_genesis(
         &GenesisParams {
+            protocol: "colophon/authority/5".into(),
             label: "Two".into(),
             namespaces: vec!["journal".into(), "notes".into()],
             keyring,
@@ -2164,13 +2166,13 @@ fn l3_epoch_keys_refuse_a_key_of_another_account() {
 
 /// L4: members owed shares for epochs, from the verified state.
 #[test]
-fn l4_owed_shares_lists_members_missing_an_epoch() {
+fn an_expired_member_is_owed_no_epoch() {
     let mut w = World::new(T0 + 120 * SEC);
     let wr = person(10);
     let short = json!({"records": [{"namespace": "notes", "access": "write"}],
                        "expires": "2026-11-11T08:05:00Z"});
     w.grant(&wr, "device", short);
-    assert!(w.auth().owed_shares().is_empty());
+    assert!(w.auth().owed_shares(w.now).is_empty());
     w.now = T0 + 600 * SEC;
     let seed = w.seed();
     let (batch, keys) = prepare_rekey(
@@ -2184,16 +2186,8 @@ fn l4_owed_shares_lists_members_missing_an_epoch() {
     .unwrap();
     w.run(batch);
     w.absorb(keys);
-    let owed = w.auth().owed_shares();
-    assert_eq!(owed.len(), 1);
-    assert_eq!(
-        (
-            owed[0].member.as_str(),
-            owed[0].namespace.as_str(),
-            owed[0].epoch
-        ),
-        (wr.sign.id.as_str(), "notes", 2)
-    );
+    // It missed the epoch because it had expired, and until it is renewed it is owed nothing.
+    assert!(w.auth().owed_shares(w.now).is_empty());
 }
 
 /// The record layer's rebuilt epoch history equals the verifier's folded epochs on every

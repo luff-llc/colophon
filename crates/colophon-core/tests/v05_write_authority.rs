@@ -22,6 +22,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// The marker of the libraries here, which are founded and written as before 1.0.
+const MARKER: &str = "colophon/authority/5";
 const T0: i64 = 1_794_384_000_000; // 2026-11-11T08:00:00Z
 const SEC: i64 = 1_000;
 const RP: &str = "id.luff.works";
@@ -248,8 +250,20 @@ impl Chain {
         self.objects.pending.extend(r.pending.iter().cloned());
     }
     fn genesis(&mut self, host: &Host, label: &str, ns: &[&str], kr: Value, signers: &[String]) {
+        self.genesis_marked(MARKER, host, label, ns, kr, signers);
+    }
+    fn genesis_marked(
+        &mut self,
+        marker: &str,
+        host: &Host,
+        label: &str,
+        ns: &[&str],
+        kr: Value,
+        signers: &[String],
+    ) {
         let batch = prepare_genesis(
             &GenesisParams {
+                protocol: marker.into(),
                 label: label.into(),
                 namespaces: ns.iter().map(|s| s.to_string()).collect(),
                 keyring: kr,
@@ -327,6 +341,7 @@ fn genesis_single_signer_verifies() {
     // B's possession proof is needed too: B is a controller other than `by`.
     let batch = prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "Test".into(),
             namespaces: vec![],
             keyring: fixture_keyring(&f),
@@ -365,6 +380,7 @@ fn genesis_refuses_signers_below_the_control_rule() {
     );
     let r = prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "x".into(),
             namespaces: vec![],
             keyring: kr.clone(),
@@ -401,6 +417,7 @@ fn genesis_with_a_webauthn_signer_carries_an_assertion() {
     );
     let batch = prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "Passkey account".into(),
             namespaces: vec![],
             keyring: kr,
@@ -428,6 +445,7 @@ fn a_bad_signature_returns_nothing() {
     let f = fixture();
     let batch = prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "x".into(),
             namespaces: vec![],
             keyring: fixture_keyring(&f),
@@ -708,6 +726,7 @@ fn genesis_and_keyring_builders_validate_slots_with_the_slot_module() {
     );
     let r = prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "x".into(),
             namespaces: vec![],
             keyring: kr,
@@ -1169,13 +1188,13 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
     absorb(&mut keys, k, &chain);
     let auth = RecordAuthority::from_objects(&chain.objects, chain.now).unwrap();
     assert!(!auth.sealed_to("notes", 2).contains(&m.id));
-    let owed = auth.owed_shares();
+    let owed = auth.owed_shares(chain.now);
     assert_eq!(
         owed.len(),
         2,
         "epochs 1 and 2: a transition's grant carries no shares"
     );
-    assert!(owed.iter().all(|o| o.provisional && o.shares_only));
+    assert!(owed.iter().all(|o| o.provisional));
     // While provisional, the shares-only renew is refused (the member is not current).
     let batch = prepare_renew_shares(
         &chain.objects,
@@ -1217,7 +1236,7 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
     assert_eq!(after.expires_ms, None, "the expiry is left as it was: none");
     assert!(after.renewals.is_empty());
     let auth = RecordAuthority::from_objects(&chain.objects, chain.now).unwrap();
-    assert!(auth.owed_shares().is_empty());
+    assert!(auth.owed_shares(chain.now).is_empty());
     for e in [1u64, 2] {
         assert!(auth.sealed_to("notes", e).contains(&m.id));
         let r = auth.epoch_seal_request("notes", e, &m.id).unwrap();
@@ -1347,7 +1366,7 @@ fn entries_evidence_from_fabricated_entries_convicts_nobody() {
         now_ms: chain.now,
     };
     let mk = |previous: &str, member: &str| {
-        let b = canonical(&json!({"protocol": colophon_core::v05::write::AUTHORITY_PROTOCOL, "seq": 2,
+        let b = canonical(&json!({"protocol": MARKER, "seq": 2,
             "previous": previous, "issued": "2026-11-11T09:00:00Z", "by": f.a.id,
             "kind": "endSessions", "member": member}))
         .unwrap();
@@ -1378,7 +1397,7 @@ fn entries_evidence_from_fabricated_entries_convicts_nobody() {
 fn activate_on(seq: u64, previous: &str, transition: &[u8], issued_ms: i64, by: &str) -> Vec<u8> {
     use colophon_core::v05::write::{envelope, Header, Kind};
     let header = Header {
-        protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
+        protocol: MARKER.into(),
         seq,
         previous: Some(previous.to_string()),
         issued: format_date(issued_ms),
@@ -2740,6 +2759,7 @@ fn prepare_refuses_what_only_finish_would_refuse() {
     }
     assert!(prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "x".into(),
             namespaces: vec![],
             keyring: fixture_keyring(&f),
@@ -2779,7 +2799,7 @@ fn prepare_refuses_what_only_finish_would_refuse() {
         shares: vec![],
     };
     let header = Header {
-        protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
+        protocol: MARKER.into(),
         seq: 2,
         previous: Some("0".repeat(64)),
         issued: "2026-11-11T08:00:00Z".into(),
@@ -3891,7 +3911,7 @@ fn activate_with(
 ) -> Vec<u8> {
     use colophon_core::v05::write::{envelope, Header, Kind};
     let header = Header {
-        protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
+        protocol: MARKER.into(),
         seq,
         previous: Some(previous.to_string()),
         issued: format_date(issued_ms),

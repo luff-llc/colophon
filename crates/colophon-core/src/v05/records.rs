@@ -40,6 +40,7 @@
 //! it, see the E4 report).
 use super::encoding::{bounds, canonical, is_lower_hex, Obj};
 use super::history::envelope::AuthEnvelope;
+use super::history::law::Retained;
 use super::history::{verify_history, MemberRecord, Objects, Persisted, State, Stop};
 use super::ids::{is_key_id, AccountId};
 use super::signature::RawEnvelope;
@@ -649,9 +650,6 @@ pub struct OwedShare {
     pub epoch: u64,
     /// The member is provisional (its activation is not final yet).
     pub provisional: bool,
-    /// The member has no expiry, so only the shares-only `renew` (§9.4, no `expires`) can carry
-    /// the share.
-    pub shares_only: bool,
 }
 /// What an ECDH needs to open an epoch seal: the peer point to agree with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -760,13 +758,40 @@ impl RecordAuthority {
         let mut checks = BTreeMap::new();
         let mut revokes = BTreeMap::new();
         let mut member_links: BTreeMap<String, Vec<u64>> = BTreeMap::new();
-        for (seq, v) in &by_seq {
+        // What a change of law carries counts from the entry that puts it in force. A change
+        // that waits, or was cancelled, gives nobody anything.
+        let mut waiting: BTreeMap<String, &Value> = BTreeMap::new();
+        for (seq, entry) in &by_seq {
+            let mut v = entry;
             let kind = v.get("kind").and_then(Value::as_str);
+            if kind == Some("law") {
+                match v.get("operation").and_then(Value::as_str) {
+                    Some("propose" | "proposeRecovery") => {
+                        waiting.insert(verdict.branch[(*seq - 1) as usize].clone(), v);
+                        continue;
+                    }
+                    Some("enact") => {
+                        let proposal = v.get("proposal").and_then(Value::as_str);
+                        let Some(change) = proposal.and_then(|id| waiting.get(id)) else {
+                            continue;
+                        };
+                        v = change;
+                    }
+                    _ => {}
+                }
+            }
             if kind == Some("member.link") {
                 if let Some(link) = v.get("proof").and_then(|proof| {
                     super::member_link::MemberLink::parse(proof).ok()
                 }) {
                     member_links.entry(link.member).or_default().push(*seq);
+                }
+            }
+            if kind == Some("law") {
+                for proof in v.get("links").and_then(Value::as_array).into_iter().flatten() {
+                    if let Ok(link) = super::member_link::MemberLink::parse(proof) {
+                        member_links.entry(link.member).or_default().push(*seq);
+                    }
                 }
             }
             // A change of law that admits members carries each one's shares with it.
@@ -873,7 +898,11 @@ impl RecordAuthority {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    revokes.insert(member.to_string(), RevokeInfo { kept, heads });
+                    // In a 1.0 library a member ends once: a change that waited meanwhile
+                    // does not decide again what is kept.
+                    if !(state.is_v1() && revokes.contains_key(member)) {
+                        revokes.insert(member.to_string(), RevokeInfo { kept, heads });
+                    }
                 }
             }
         }
@@ -1014,15 +1043,18 @@ impl RecordAuthority {
     /// for example an epoch made while it was expired or provisional (§9.4: a `renew` carries
     /// the shares; a member that was provisional when an epoch was made gets its shares by a
     /// `renew` once its activation is final). Sorted by member, namespace, epoch.
-    pub fn owed_shares(&self) -> Vec<OwedShare> {
+    /// A member whose own end has passed at `at_ms` is owed nothing until it is given a later one.
+    pub fn owed_shares(&self, at_ms: i64) -> Vec<OwedShare> {
         let mut out = Vec::new();
+        let now = at_ms.max(self.state.last_issued_ms());
         for m in self.state.members() {
-            if m.revoked_seq.is_some() || !self.state.member_granted(&m.request.member_id(), false)
+            if m.revoked_seq.is_some()
+                || m.expires_ms.is_some_and(|end| now > end)
+                || !self.state.member_granted_at(&m.request.member_id(), false, now)
             {
                 continue;
             }
             let id = m.request.member_id();
-            let now = self.state.last_issued_ms();
             for entry in m.terms.records().unwrap_or_default() {
                 // A key the law keeps out of a namespace is owed nothing there.
                 if !self
@@ -1038,7 +1070,6 @@ impl RecordAuthority {
                             namespace: entry.namespace.clone(),
                             epoch: e,
                             provisional: m.provisional.is_some(),
-                            shares_only: m.expires_ms.is_none(),
                         });
                     }
                 }
@@ -1048,6 +1079,25 @@ impl RecordAuthority {
             (&a.member, &a.namespace, a.epoch).cmp(&(&b.member, &b.namespace, b.epoch))
         });
         out
+    }
+    /// The namespaces whose latest epoch is sealed to someone who may no longer read them: a
+    /// member that ended, expired, left or was held to less, or a vault since replaced. Each
+    /// needs a new epoch before more is written, however the reader was lost.
+    pub fn stale_epochs(&self, at_ms: i64) -> Vec<String> {
+        if self.vault_retiring() {
+            return Vec::new();
+        }
+        let now = at_ms.max(self.state.last_issued_ms());
+        self.namespaces
+            .iter()
+            .filter(|ns| {
+                let readers = self.recipients(ns, now, None);
+                self.sealed_to(ns, self.latest_epoch(ns))
+                    .iter()
+                    .any(|id| readers.iter().all(|r| &r.id != id))
+            })
+            .cloned()
+            .collect()
     }
     /// The latest epoch of `namespace` in the verified history (0: none yet).
     pub fn latest_epoch(&self, namespace: &str) -> u64 {
@@ -1394,6 +1444,9 @@ pub(crate) struct KeptSet {
     /// changes the kept set.
     pub missing: BTreeSet<String>,
 }
+/// The kept set of a member's revocation (`None`), or of its writing change at an index that
+/// names chain heads (`retained`).
+type KeptSets = BTreeMap<(String, Option<usize>), KeptSet>;
 /// Compute the §9.5 kept set from `kept` and `heads` over the held headers by digest.
 pub(crate) fn kept_set(
     kept: &BTreeSet<String>,
@@ -1656,8 +1709,9 @@ struct JudgeEnv<'a> {
     auth: &'a RecordAuthority,
     keys: &'a EpochKeys,
     account: AccountId,
-    /// The §9.5 kept set of each revoked member whose revocation is on the verified branch.
-    kept: &'a BTreeMap<String, KeptSet>,
+    /// The §9.5 kept set of each revoked member whose revocation is on the verified branch, and
+    /// of each writing permission that ended.
+    kept: &'a KeptSets,
 }
 /// What the walk in fold order carries from one candidate to the next: the highest admitted
 /// clock per namespace, the budget slots reserved per author, and the `(author, id)` pairs
@@ -1769,11 +1823,21 @@ fn judge_candidate(
         hd.authority,
         hd.created.1,
         &c.digest,
+        |index| env.kept.get(&(hd.author.clone(), Some(index))),
     );
+    // Only the chain of durable records is walked: a live copy is kept by its own digest.
+    let interval = match interval {
+        Some(Retained::Unavailable) if hd.live.is_some() => Some(Retained::Lost),
+        other => other,
+    };
+    if interval == Some(Retained::Unavailable) {
+        j.outcome = Outcome::Held("unavailable");
+        return j;
+    }
     // A revoked author still has to pass the separate signed revocation below.
     // For a continuing member the law checked at the cited interval applies.
     // Its current membership was checked above in both open and closed intervals.
-    if interval == Some(false)
+    if interval == Some(Retained::Lost)
         || (member.revoked_seq.is_none()
             && interval.is_none()
             && !auth
@@ -1786,7 +1850,7 @@ fn judge_candidate(
     let entry = member.record_entry_at(&hd.namespace, hd.authority);
     let kept = match member.revoked_seq {
         None => Kept::NotKept,
-        Some(_) => match env.kept.get(&hd.author) {
+        Some(_) => match env.kept.get(&(hd.author.clone(), None)) {
             Some(set) if set.digests.contains(&c.digest) => Kept::Kept,
             Some(set) if set.incomplete => Kept::Incomplete,
             _ => Kept::NotKept,
@@ -1924,9 +1988,9 @@ fn judge_candidate(
     j
 }
 
-/// The §9.5 kept set of every member whose revocation is on the verified branch, over the
-/// candidates held.
-fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> BTreeMap<String, KeptSet> {
+/// The §9.5 kept set of every member whose revocation is on the verified branch, and of every
+/// writing permission closed with chain heads, over the candidates held.
+fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
     let owners: Vec<String> = auth
         .state()
         .members()
@@ -1935,7 +1999,8 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> BTreeMap<String, K
         .map(|m| m.request.member_id())
         .filter(|id| auth.revokes.contains_key(id))
         .collect();
-    if owners.is_empty() {
+    let retained = auth.state().retained_heads();
+    if owners.is_empty() && retained.is_empty() {
         return BTreeMap::new();
     }
     let walkable: BTreeMap<String, Walk> = cands
@@ -1957,8 +2022,12 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> BTreeMap<String, K
         .filter_map(|id| {
             let info = auth.revokes.get(&id)?;
             let set = kept_set(&info.kept, &info.heads, &id, &walkable);
-            Some((id, set))
+            Some(((id, None), set))
         })
+        .chain(retained.into_iter().map(|(id, index, heads)| {
+            let set = kept_set(&BTreeSet::new(), &heads, &id, &walkable);
+            ((id, Some(index)), set)
+        }))
         .collect()
 }
 
@@ -1989,7 +2058,7 @@ pub struct JudgeStats {
 struct Last {
     print: [u8; 32],
     keys: Vec<(String, u64)>,
-    kept: BTreeMap<String, KeptSet>,
+    kept: KeptSets,
     by_digest: BTreeMap<String, Arc<Judged>>,
     state: WalkState,
     last_key: Option<FoldKey>,
@@ -2761,7 +2830,7 @@ pub(crate) fn judge_extend(
     }
     // From here nothing refuses: the walk resumes.
     let mut last = cache.last.take()?;
-    let kept: BTreeMap<String, KeptSet> = last.kept.clone();
+    let kept: KeptSets = last.kept.clone();
     let env = JudgeEnv {
         auth,
         keys,

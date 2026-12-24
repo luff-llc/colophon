@@ -96,6 +96,7 @@ pub fn check_receipt(
 /// The members a transition's `change` would add, judged as at activation in `s` with
 /// `issued_ms` (§9.3 "A grant inside a transition"): the same function the verifier applies, so
 /// the write side refuses at prepare what a verifier would find void.
+#[cfg(feature = "v5-writers")]
 pub(crate) fn check_transition_members(
     s: &State,
     change: &serde_json::Map<String, serde_json::Value>,
@@ -154,8 +155,13 @@ pub struct Persisted {
 /// 14: the constitution holds the laws of the accounts the library owns (its apps and
 /// machines). An earlier build would drop them, so its checkpoints are folded again.
 /// 15: replay law changes to retire vault slots belonging to removed controllers.
-/// 19: a member keeps the approver's grant it was let in under.
-const CHECKPOINT_VERSION: u32 = 19;
+/// 16: a member keeps the approver's grant it was let in under.
+/// 18: 1.0 libraries, and a law that asks new keys for a proof.
+/// 19: homes, importers and links come in by a change of law, and a derived law names the acts
+/// that let members in and its recovery keys.
+/// 20: writing kept from a member that stays names chains by their heads.
+/// 21: a member keeps every share it was given, and an epoch names its key.
+const CHECKPOINT_VERSION: u32 = 21;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
@@ -724,6 +730,11 @@ impl Entry {
         self.protocol() == law::PROTOCOL && self.kind == "law"
     }
 
+    /// Whether the entry carries the 1.0 marker.
+    pub(crate) fn is_v1(&self) -> bool {
+        self.protocol() == law::PROTOCOL
+    }
+
     /// The marker the entry carries, one [`entry_from_envelope`] knows.
     pub(crate) fn protocol(&self) -> &str {
         self.env.value["protocol"].as_str().unwrap_or_default()
@@ -1129,7 +1140,9 @@ impl Folder<'_> {
                             if frozen
                                 || e.is_law()
                                 || e.kind == CombinedLibrary::KIND
-                                || st.as_ref().is_some_and(|s| s.protocol() != e.protocol()) =>
+                                || st.as_ref().is_some_and(|s| {
+                                    s.protocol() != e.protocol() || state::retired_in_v1(s, e)
+                                }) =>
                         {
                             verdict
                                 .set_aside

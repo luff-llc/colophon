@@ -19,6 +19,7 @@ mod kit;
 #[path = "v1_format/cases.rs"]
 mod cases;
 
+use colophon_core::v05::account::imports::Written;
 use colophon_core::v05::encoding::{bounds, parse_date};
 use colophon_core::v05::history::law::{enact_body, VerifiedLibraries};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
@@ -121,7 +122,21 @@ fn reads_kind(genesis: &Chain, kind: &str) -> bool {
         ..Objects::default()
     };
     let verdict = verify_history(&objects, &Persisted::default(), parse_date(&ts(120)).unwrap());
-    !matches!(verdict.stop, Some(Stop::Failed { failure: Failure::NewerFormat(_), .. }))
+    // A kind only an earlier library may hold is refused by name.
+    let left = verdict.set_aside.values().any(|why| why.detail().contains("a 1.0 library does this"));
+    !left && !matches!(verdict.stop, Some(Stop::Failed { failure: Failure::NewerFormat(_), .. }))
+}
+
+#[test]
+fn an_imported_record_names_its_first_writer_as_the_cases_say() {
+    let file = std::fs::read(home().join("import/written.json")).unwrap();
+    let file: Value = serde_json::from_slice(&file).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let read = Written::of(&json!({"written": case["written"]}));
+        let got = if read.is_ok() { "ok" } else { "malformed" };
+        assert_eq!(got, case["expect"], "{}", case["why"]);
+    }
+    assert_eq!(Written::of(&json!({})).unwrap(), None);
 }
 
 #[test]
@@ -159,6 +174,7 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("receiptBody", bounds::RECEIPT_BODY as u64),
         ("receiptEnvelope", bounds::RECEIPT_ENVELOPE as u64),
         ("foundingNonce", colophon_core::v05::history::law::MAX_NONCE_BYTES as u64),
+        ("retainedHeads", colophon_core::v05::history::law::MAX_RETAINED_HEADS as u64),
         ("largestInteger", bounds::MAX_INTEGER),
     ] {
         assert_eq!(b[name], value, "{name}");

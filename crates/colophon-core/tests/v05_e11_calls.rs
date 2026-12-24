@@ -22,7 +22,7 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use colophon_core::v05::account::{CreateProgress, Creation, HomeCall, Identity, RevokeKeep};
+use colophon_core::v05::account::{CreateProgress, HomeCall, Identity, RevokeKeep};
 use colophon_core::v05::calls::{
     home_record_writes, verify_home_request, AccountView, CallConfig, HomeRequest,
 };
@@ -51,7 +51,7 @@ fn fixture_with_namespaces(history: &str, namespaces: &[&str]) -> Fixture {
     let p = host.passkey();
     let mut params = params(&mut host, &d, &p, &k, namespaces);
     params.policy.as_mut().unwrap()["history"] = json!(history);
-    let mut creation = Creation::begin_with_modules(
+    let mut creation = support::found(
         params,
         Identity::Controller(d.clone()),
         T0,
@@ -630,6 +630,7 @@ fn a_device_approved_elsewhere_learns_its_approval_through_the_home() {
 /// that is behind and not a member at all (never approved) may ask; the home refuses it.
 #[test]
 fn a_revoked_or_unknown_device_is_refused_by_its_own_check_or_by_the_home() {
+    support::before_v1();
     let mut f = fixture("members");
     let home = appoint_home(&mut f);
     let a = f.host.identity(30);

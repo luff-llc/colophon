@@ -58,7 +58,7 @@ fn is_member(f: &Fixture, id: &str) -> bool {
     f.account.members().iter().any(|m| m.member.id == id)
 }
 
-fn refused(r: colophon_core::v05::Result<colophon_core::v05::account::PendingAction>) -> String {
+fn refused<T>(r: colophon_core::v05::Result<T>) -> String {
     match r {
         Ok(_) => panic!("the approval was prepared"),
         Err(e) => e.code(),
@@ -203,6 +203,7 @@ fn a_grant_component_without_a_pairing_is_refused() {
 
 #[test]
 fn a_grant_transition_spends_a_pairing_for_exactly_its_request() {
+    support::before_v1();
     let (mut f, m, req) = with_request();
     let now = f.account.now_ms();
     let acct = f.account.id().clone();

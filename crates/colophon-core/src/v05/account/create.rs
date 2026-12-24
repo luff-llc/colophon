@@ -16,6 +16,7 @@ use crate::v05::records::EpochKeys;
 use crate::v05::slots::{PrfRequest, PrfResult, SlotBuild, SlotPlan, SlotTarget};
 use crate::v05::vault::VaultSeed;
 use crate::v05::write::authority::{prepare_genesis, GenesisParams, PendingBatch};
+use crate::v05::write::AUTHORITY_PROTOCOL;
 use crate::v05::write::records::prepare_rekey;
 use crate::v05::write::{SignatureResult, SigningStep, StepRole};
 use crate::v05::{malformed, require, Result};
@@ -195,6 +196,8 @@ enum CStage {
         builds: Vec<SlotBuild>,
         requests: Vec<PrfRequest>,
         controllers: BTreeMap<String, Controller>,
+        /// The marker of the genesis, which the library keeps.
+        protocol: &'static str,
     },
     Genesis {
         batch: PendingBatch,
@@ -255,6 +258,28 @@ impl Creation {
         now_ms: i64,
         modules: crate::domain::ModuleRegistry,
         expires: Option<LibraryExpiry>,
+    ) -> Result<Self> {
+        Self::begin_marked(params, me, now_ms, modules, expires, AUTHORITY_PROTOCOL)
+    }
+
+    /// Start a library as one founded before 1.0, so that tests have such histories to read.
+    #[cfg(feature = "v5-writers")]
+    pub fn begin_before_v1(
+        params: CreateParams,
+        me: Identity,
+        now_ms: i64,
+        modules: crate::domain::ModuleRegistry,
+    ) -> Result<Self> {
+        Self::begin_marked(params, me, now_ms, modules, None, crate::v05::history::BEFORE_V1)
+    }
+
+    fn begin_marked(
+        params: CreateParams,
+        me: Identity,
+        now_ms: i64,
+        modules: crate::domain::ModuleRegistry,
+        expires: Option<LibraryExpiry>,
+        protocol: &'static str,
     ) -> Result<Self> {
         crate::v05::write::check_issued(now_ms)?;
         if let Some(expiry) = &expires {
@@ -319,6 +344,7 @@ impl Creation {
                 builds,
                 requests,
                 controllers,
+                protocol,
             },
         };
         if c.prf_requests().is_empty() {
@@ -366,6 +392,7 @@ impl Creation {
             builds,
             requests,
             controllers,
+            protocol,
         } = stage
         else {
             return Err(malformed("this creation needs no PRF assertions"));
@@ -399,6 +426,7 @@ impl Creation {
         });
         let batch = prepare_genesis(
             &GenesisParams {
+                protocol: protocol.into(),
                 label: params.label.clone(),
                 namespaces: params.namespaces.clone(),
                 keyring,

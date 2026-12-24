@@ -138,7 +138,9 @@ pub(crate) mod take_back;
 pub use combine::{CloseAsideHost, CloseAsideKeys, CloseAsideReason};
 #[path = "../../imports.rs"]
 pub mod imports;
-pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportDestination, ImportIssue, ImportReport};
+pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportIssue, ImportReport};
+mod upgrade;
+pub use upgrade::{NamespaceCheck, UpgradeCheck};
 mod law_view;
 pub use law_view::LawView;
 mod create;
@@ -154,10 +156,11 @@ mod unlock;
 pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
+#[cfg(feature = "v5-writers")]
+pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 pub use action::{
-    new_key_statement, proven_key, read_offered_key, LawChange, LawEvidence, UnprovenKey, 
-    ActionInfo, AddController, AddMode, CallTarget, Change, Finished, HomeCall, KeyringEdit, PendingAction,
-    RevokeKeep, SignerChoice,
+    new_key_statement, proven_key, read_offered_key, ActionInfo, CallTarget, Finished, HomeCall,
+    LawChange, LawEvidence, PendingAction, SignerChoice, UnprovenKey,
 };
 pub use create::{check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry};
 pub use read::Standing;

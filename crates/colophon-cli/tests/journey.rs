@@ -63,7 +63,7 @@ impl Transport for SimTransport {
                 .iter()
                 .any(|entry| {
                     let bytes = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
-                    serde_json::from_slice::<Value>(&bytes).unwrap()["kind"] == "namespace.add.v2"
+                    serde_json::from_slice::<Value>(&bytes).unwrap()["kind"] == "namespace.add"
                 })
         {
             return Ok(Response {
@@ -84,7 +84,7 @@ impl Transport for SimTransport {
         if req.method == Method::Get && req.url == format!("{BASE}/head") {
             response.headers.push((
                 "Colophon-Version".into(),
-                if w.old_home { "0.5.2" } else { "0.6.0" }.into(),
+                if w.old_home { "0.7.0" } else { "0.8.0" }.into(),
             ));
         }
         Ok(response)
@@ -221,7 +221,7 @@ impl Rig {
 fn run_action(
     a: &mut colophon_core::v05::account::Account,
     host: &Host,
-    action: colophon_core::v05::account::PendingAction,
+    action: impl support::Signed,
 ) -> colophon_core::v05::account::Finished {
     support::run(a, host, action)
 }
@@ -677,7 +677,7 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     let synced = rig.ok(&["--as", "helper", "sync"]);
     assert_eq!(synced["faults"], json!([]));
     assert_eq!(synced["warnings"], json!([
-        "Home https://home.example needs Colophon 0.6.0 or later to read the refused entry. This device will retry the upload."
+        "Home https://home.example needs Colophon 0.8.0 or later to read the refused entry. This device will retry the upload."
     ]));
     assert_eq!(rig.home_ops().len(), 2);
     assert!(!rig.world.borrow().sim.entries.contains_key(&seq));

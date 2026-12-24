@@ -2543,7 +2543,10 @@ impl<S: RecordSource> Engine<S> {
         let now = self.account.now_ms();
         let verified = self.account.head().0;
         let refused = self.refused_authority(home, r);
-        let version = refused.as_ref().and_then(|(entry, _)| entry_format_version(&entry.kind));
+        // This device read the entry, so a home that can't is behind the release that added it.
+        let version = refused.as_ref().and_then(|(entry, _)| {
+            entry_format_version(&entry.kind).or(entry.is_v1().then_some("0.8.0"))
+        });
         let h = self.home_mut(home);
         if let Some((entry, acknowledged_prefix)) = refused {
             if acknowledged_prefix {

@@ -100,9 +100,8 @@ cenum! {
 cenum! {
     /// What kind of action a prepared action is.
     pub enum ActionKind {
-        Approve, Renew, RenewShares, Revoke, EndSessions, EndMySessions, Rekey, Keyring,
-        AddController, AddSlot, RotateVault, RemoveController, Transition, Veto, Suspend, Resolve,
-        Write, Propose, Resolution, Import, Link, Call, AddNamespaces, Widen, UpdateKind, MemberLinkProof, LinkMember, Law
+        Approve, RenewShares, EndSessions, EndMySessions, Rekey, AddSlot, RotateVault, Veto, Resolve,
+        Write, Propose, Resolution, Import, Link, Call, AddNamespaces, UpdateKind, MemberLinkProof, Law, Upkeep
     }
 }
 cenum! {
@@ -174,10 +173,6 @@ cenum! {
     pub enum StandingKind { Controller, Member, Unknown }
 }
 cenum! {
-    /// Which of a revoked member's records a revocation keeps.
-    pub enum KeepMode { Everything, Nothing, Explicit }
-}
-cenum! {
     /// The route of a slot an unlock needs the host to answer.
     pub enum UnlockKind { Ecdh, Prf }
 }
@@ -194,10 +189,6 @@ cenum! {
 cenum! {
     /// The rule a transition is counted under.
     pub enum RuleKind { Control, Recovery }
-}
-cenum! {
-    /// How a controller is added.
-    pub enum AddMode { Immediate, Transition }
 }
 cenum! {
     /// Which rule a set of signers is chosen for.
@@ -768,10 +759,6 @@ record! {
 record! {
     /// Progress of the integrity audit.
     pub struct VerifyProgress { pub checked: u64, pub remaining: u64 }
-}
-record! {
-    /// Which of a revoked member's records a revocation keeps (§9.5).
-    pub struct RevokeKeep { pub mode: KeepMode, pub kept: Vec<String>, pub heads: Vec<HeadRef> }
 }
 record! {
     /// A deadline in milliseconds since the Unix epoch for a library on a test home.

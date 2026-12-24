@@ -50,6 +50,7 @@ sha2.workspace = true
 
 [dev-dependencies]
 colophon-cli = { path = ".", features = ["test-hooks"] }
+colophon-core = { path = "../colophon-core", features = ["v5-writers"] }
 # The core's own test host and simulated home (crates/colophon-core/tests/v05_engine_support).
 p256.workspace = true
 sha2.workspace = true

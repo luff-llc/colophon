@@ -11,6 +11,9 @@ parallel = []
 # Per-thread counts of history verifications and recording-entry builds, for tests that bound
 # work by counting (v05::history::work). Off in every shipped build.
 work-counters = []
+# Writers of the entries 1.0 libraries no longer have, so the reader of older libraries can be
+# tested until they are all upgraded. Off in every shipped build.
+v5-writers = []
 
 [dependencies]
 colophon-law = { path = "../colophon-law" }
@@ -29,7 +32,7 @@ unicode-normalization = "=0.1.26"
 
 [dev-dependencies]
 # The history differential tests use fixtures wired to the normal library's module registry.
-colophon-core = { path = ".", default-features = false }
+colophon-core = { path = ".", default-features = false, features = ["v5-writers"] }
 colophon-books = { path = "../colophon-books", default-features = false }
 colophon-listening = { path = "../colophon-listening", default-features = false }
 colophon-notes = { path = "../colophon-notes", default-features = false }

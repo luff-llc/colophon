@@ -171,6 +171,7 @@ fn transition(s: &mut Setup, window: u64, by: &[String]) -> (String, Value) {
 
 #[test]
 fn a_batch_uses_one_bound_call_for_records_and_members_only_history() {
+    before_v1();
     let mut f = create_with(&[NS, "notes"], "members", 1);
     let member = f.host.identity(31);
     let revoked = f.host.identity(32);
@@ -539,6 +540,7 @@ fn a_conditional_delegation_cannot_batch_paths_it_could_not_get_one_at_a_time() 
 
 #[test]
 fn recover_only_and_suspended_controllers_cannot_batch_history() {
+    before_v1();
     let mut recovery = setup("members");
     assert!(recovery.home.head(NOW).is_some());
     assert_history_only(
@@ -641,6 +643,7 @@ fn assert_history_only(f: &Fixture, home: &Home, controller: &str, now: i64, ref
 
 #[test]
 fn public_history_requires_a_batch_call_and_a_stopped_home_refuses_it() {
+    before_v1();
     use stopped_support::{activate, final_entry, head, transition, value, DUE};
 
     let keys = HomeKeys::new(0x77);
@@ -723,6 +726,7 @@ fn a_first_upload_appoints_the_home_and_a_head_is_due_then_guarded() {
 
 #[test]
 fn a_transition_is_receipted_once_then_due_activated_and_recorded() {
+    before_v1();
     let mut s = setup("public");
     let d = s.f.d.clone();
     let (digest, env) = transition(&mut s, 600, &[d]);
@@ -857,7 +861,8 @@ fn the_slot_state_does_not_grow_with_heads() {
         }
     }
     eprintln!("slot state bytes after 1, 40 and 1,000 heads: {sizes:?}");
-    assert!(sizes[2] <= sizes[0] + 256, "{sizes:?}");
+    // It holds the first head over a history and the latest one, whatever came between.
+    assert!(sizes[1] <= sizes[0] + 4_096 && sizes[2] <= sizes[1] + 256, "{sizes:?}");
 }
 
 /// The answer `check_record` gave when it replayed the held history from genesis
@@ -928,6 +933,7 @@ fn check_record_by_replay(state: &str, now: i64, path: &str, bytes: &[u8]) -> Va
 /// gave, with at most the replay besides the checkpoint's verification.
 #[test]
 fn a_record_check_answers_as_the_replay_from_genesis_did() {
+    before_v1();
     use colophon_core::v05::history::work;
     let mut f = create_with(&[NS], "members", 1);
     let writer = f.host.identity(41);
@@ -1028,6 +1034,7 @@ fn a_record_check_answers_as_the_replay_from_genesis_did() {
 /// A stopped home takes no record, from the same verified view.
 #[test]
 fn a_stopped_home_refuses_every_record_check_as_before() {
+    before_v1();
     use stopped_support::{activate, final_entry, head, transition, value, DUE};
     let keys = HomeKeys::new(0x77);
     let f = stopped_support::fixture("public", &[(&keys, BASE_A)]);
@@ -1271,6 +1278,7 @@ fn write_request_bench_input() {
 /// holds among its entries: the replay does not know the member, so the record is refused.
 #[test]
 fn a_record_check_does_not_trust_the_fold_a_checkpoint_carries() {
+    before_v1();
     use colophon_core::v05::history::home::HomeState;
     let mut f = create_with(&[NS], "members", 1);
     let writer = f.host.identity(31);

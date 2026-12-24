@@ -445,7 +445,7 @@ pub fn create_with(namespaces: &[&str], history: &str, quorum: u64) -> Fixture {
         policy["history"] = json!(history);
         policy["headQuorum"] = json!(quorum);
     }
-    let mut creation = Creation::begin_with_modules(
+    let mut creation = crate::support::found(
         params,
         Identity::Controller(d.clone()),
         T0,
@@ -505,6 +505,16 @@ pub fn appoint_homes(f: &mut Fixture, homes: &[(&HomeKeys, &str)]) {
         let sig = keys.sign(prepared.step().body());
         let req = finish_request(&prepared, &sig).unwrap();
         appoint.push(json!({"request": b64(&req.raw), "terms": {"serves": ["home"]}}));
+    }
+    if !crate::support::old() {
+        let acts: Vec<_> = appoint.into_iter().map(|home| ("home.add".to_owned(), home)).collect();
+        let seed = f.host.fresh();
+        let evidence = f
+            .account
+            .begin_acts(&acts, vec![], std::slice::from_ref(&f.d), Some(seed))
+            .unwrap();
+        run(&mut f.account, &f.host, evidence);
+        return;
     }
     let change = Change::homes(json!({"appoint": appoint}));
     let action = f

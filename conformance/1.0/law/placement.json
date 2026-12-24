@@ -90,13 +90,12 @@
       ],
       "levels": {
         "endSessions": "sensitive",
-        "grant": "sensitive",
         "member": "use",
+        "member.access": "sensitive",
+        "member.add": "sensitive",
         "read": "use",
         "rekey": "sensitive",
-        "renew": "sensitive",
-        "revoke": "sensitive",
-        "widen": "sensitive"
+        "renew": "sensitive"
       },
       "recovery": "nobody",
       "recoveryDelay": 0,
@@ -110,7 +109,7 @@
       "version": 1,
       "veto": "nobody"
     },
-    "lawDigest": "82f5de799ba9790d28b184f931b329e23838ad081d3ff65eb3464bd43edadc58",
+    "lawDigest": "458affd9571be60db76ea7b64aa4e443e3f590ad8642348f8424b49dc037a342",
     "library": "2d4684721212b29ba0fe498dcc59f51aa9b91e20a773d89e813baa9f88062cee",
     "members": [],
     "owned": {},

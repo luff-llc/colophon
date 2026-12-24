@@ -5,16 +5,16 @@
 //! library ([`Account::law_change_from`]), so it judges the change itself and signs no more
 //! than it was shown. Both then build the same body: the change says when it was made and at
 //! which head, and a copy of the library that is at another head refuses it.
-use super::{authority, evidence_law, Account, LawChange, LawEvidence};
+use super::{authority, Account, LawChange, LawEvidence};
 use crate::v05::encoding::decode_base64;
 use crate::v05::encoding::bounds;
 use crate::v05::{malformed, require, Result};
 use colophon_law::{file, model};
 use serde_json::{json, Map, Value};
 
-const FIELDS: [&str; 15] = [
+const FIELDS: [&str; 16] = [
     "account", "seq", "head", "change", "law", "keys", "issued", "accounts", "members", "access",
-    "removed", "retained", "by", "founded", "proofs",
+    "removed", "retained", "by", "founded", "proofs", "links",
 ];
 
 impl LawEvidence {
@@ -32,7 +32,7 @@ impl LawEvidence {
                 Ok(json!({"member": request.member_id(), "label": request.label, "terms": m["terms"]}))
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(json!({"members": members, "access": c.access, "removed": c.removed, "retained": c.retained}))
+        Ok(json!({"members": members, "access": c.access, "links": c.links, "removed": c.removed, "retained": c.retained}))
     }
 
     /// Descriptors of the keys the change brings in.
@@ -52,11 +52,12 @@ impl Account {
             LawChange::Cancel => {
                 model::speaks(&world, keys, &law.amend) || model::speaks(&world, keys, &law.veto)
             }
-            LawChange::Act(name) => st.permits_at(keys, name, self.now_ms),
+            LawChange::End => st.permits_at(keys, authority::MEMBER_REMOVE, self.now_ms),
+            LawChange::Admit(name) | LawChange::Act(name) => st.permits_at(keys, name, self.now_ms),
         }
     }
 
-    /// Whether these keys may sign an entry of this kind now (`revoke`, `keyring`, …).
+    /// Whether these keys may sign an entry of this kind now (`keyring`, `rekey`, …).
     pub fn keys_may(&self, act: &str, keys: &[String]) -> bool {
         self.d.auth.state().permits_at(keys, act, self.now_ms)
     }
@@ -85,18 +86,21 @@ impl Account {
         let mut out = json!({
             "account": self.id().as_str(), "seq": seq, "head": head,
             "keys": evidence.keys, "issued": evidence.issued_ms, "by": evidence.signers[0],
-            "members": c.members, "access": c.access, "removed": c.removed, "retained": c.retained,
+            "members": c.members, "access": c.access, "links": c.links, "removed": c.removed, "retained": c.retained,
             "founded": c.founded, "proofs": c.proofs,
         });
-        out["change"] = json!(match &evidence.change {
-            LawChange::Amend(_) => "amend",
-            LawChange::Propose(_) => "propose",
-            LawChange::ProposeRecovery(_) => "proposeRecovery",
-            LawChange::Cancel => "cancel",
-            LawChange::Act(_) => return Err(malformed("a named act is signed by itself")),
-        });
-        if !matches!(evidence.change, LawChange::Cancel) {
-            out["law"] = file::law_json(&evidence_law(&evidence.change));
+        let (change, law) = match &evidence.change {
+            LawChange::Amend(law) => ("amend", Some(law)),
+            LawChange::Propose(law) => ("propose", Some(law)),
+            LawChange::ProposeRecovery(law) => ("proposeRecovery", Some(law)),
+            LawChange::Cancel => ("cancel", None),
+            LawChange::Admit(_) | LawChange::End | LawChange::Act(_) => {
+                return Err(malformed("a named act is signed by itself"))
+            }
+        };
+        out["change"] = json!(change);
+        if let Some(law) = law {
+            out["law"] = file::law_json(law);
         }
         out["accounts"] = Value::Object(
             c.accounts.iter().map(|(id, law)| (id.clone(), file::law_json(law))).collect(),
@@ -140,7 +144,7 @@ impl Account {
         let statement = match &change {
             LawChange::Amend(law) | LawChange::Propose(law) => authority::statement(st, law),
             LawChange::ProposeRecovery(law) => authority::recovery_statement(st, law),
-            LawChange::Cancel | LawChange::Act(_) => authority::cancel_statement(st),
+            _ => authority::cancel_statement(st),
         };
         let by = text("by")?.to_owned();
         require(by != cosigner, "this key signed that change already: another owner signs it")?;
@@ -169,6 +173,7 @@ impl Account {
                 proofs,
                 members: list("members")?,
                 access: list("access")?,
+                links: list("links")?,
                 removed: list("removed")?,
                 retained: list("retained")?,
             },

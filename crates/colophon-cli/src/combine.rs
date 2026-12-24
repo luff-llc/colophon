@@ -135,7 +135,7 @@ fn check_actor(env: &Env, wanted: Option<&str>, dir: &MemberDir) -> CliResult<()
 
 // The core identifies the exact publications for bring-in and take-back.
 // Bind a close to both actual keys, their authority heads and record revisions.
-fn snapshot(session: &Session) -> Value {
+pub(crate) fn snapshot(session: &Session) -> Value {
     let account = session.engine.account();
     let revisions: Vec<_> = session
         .member
@@ -221,7 +221,7 @@ fn prepare_kept(
     Ok(reply(result))
 }
 
-fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -> Vec<Session> {
+pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -> Vec<Session> {
     let mut source = Vec::new();
     for dir in dirs {
         let opened = if preview {
