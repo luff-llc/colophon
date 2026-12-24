@@ -70,6 +70,7 @@ extension DeviceLibraryFlow {
         guard self.session === session else { return false }
         try await session.performAct("app.access", arguments: access)
         Self.log.notice("everyday use widened to \(wider.count, privacy: .public) collections")
+        everydayUseWhyNot = nil
         return true
     }
 
@@ -83,8 +84,10 @@ extension DeviceLibraryFlow {
         // them keeps them in memory, and that never holds back the app's everyday use.
         let namespaces = session.worker.configuration.namespaces.filter { $0 != ColophonSession.deviceNamespace }
         guard !namespaces.isEmpty else { return }
-        let attempt = "\(library) \(member)"
-        // One attempt per library and key in this process: a second caller waits for the first.
+        // One attempt per library, key and access in this process: a second caller waits for the first. Access the key
+        // is given while the app runs is a new attempt, so the app's entry follows it without a relaunch.
+        let known = session.members.first(where: { $0.id == member && $0.revokedAt == nil })?.grant.map(Self.everydayScope) ?? [:]
+        let attempt = "\(library) \(member) " + known.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
         if let running = everydayUseTried[attempt] { _ = await running.value; return }
         let app = settings.appName
         let task = Task { @MainActor [weak self] () -> Bool in
