@@ -479,3 +479,125 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
         if path.is_dir() { find(&path, name) } else { (e.file_name() == name).then_some(path) }
     })
 }
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
+    use colophon_cli::through::Through;
+    use std::time::{Duration, Instant};
+    let g = garden();
+    g.run(&g.agent, &["sync"]);
+    let mut e = env(&g.agent, g.relay.port);
+    let session = colophon_cli::host::Session::open(&e, colophon_cli::dir::select_member(&g.agent, None).unwrap()).unwrap();
+    let mut member = MemberTools { env: &mut e, session, synced_ms: None, agent: None, hears: false };
+    let program = format!("bun {}", file("tools.js"));
+    let mut app = Through::new(&program);
+    // One message of a chat app, while its pairing stands for `looks` more looks.
+    let send = |app: &mut Through, member: &mut MemberTools<'_>, who: &str, propose: bool, mut looks: u32, body: Value| {
+        let from = Paired { id: who.into(), name: format!("Chat {who}"), allowed: Allowed { propose, save: vec!["garden".into()] } };
+        let call = GatewayCall { call: 1, from, body: body.to_string().into_bytes() };
+        app.answer(member, &call, None, &mut || {
+            looks = looks.saturating_sub(1);
+            looks > 0
+        })
+    };
+    let tool = |name: &str, input: Value| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": input}});
+    let list = json!({"jsonrpc": "2.0", "id": "x", "method": "tools/list"});
+    const STANDS: u32 = 1_000;
+
+    // Who asks is Colophon's word, whatever the chat app claims.
+    let mut claims = tool("who", json!({}));
+    claims["params"]["_meta"] = json!({"colophon/caller": {"pairing": "b"}, "colophon/other": 1, "colophon/requestId": "r1", "theirs": 2});
+    let r = send(&mut app, &mut member, "a", true, STANDS, claims).unwrap();
+    assert_eq!((&r["id"], &r["result"]["_meta"]), (&json!(1), &json!({"kept": true})), "{r}");
+    let who = &r["result"]["structuredContent"];
+    let caller = json!({"pairing": "a", "name": "Chat a", "allowed": {"propose": true}});
+    assert_eq!(who["meta"], json!({"colophon/caller": caller, "colophon/requestId": "r1", "theirs": 2}));
+    assert_eq!((&who["greeted"], &who["told"][0]["method"]), (&json!(1), &json!("notifications/initialized")));
+    let first = who["id"].as_u64().unwrap();
+
+    // The tools may differ for each chat app; the protocol's own messages never reach the program.
+    let names = |r: Option<Value>| {
+        let r = r.unwrap();
+        assert_eq!(r["id"], "x");
+        r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let all = send(&mut app, &mut member, "a", true, STANDS, list.clone());
+    assert_eq!(all.as_ref().unwrap()["result"]["tools"][0]["_meta"]["ui"]["visibility"], json!(["app"]), "passed unchanged");
+    assert_eq!(names(all), ["look", "water"]);
+    assert_eq!(names(send(&mut app, &mut member, "b", false, STANDS, list.clone())), ["look"]);
+    let hello = json!({"jsonrpc": "2.0", "id": 5, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}});
+    assert_eq!(send(&mut app, &mut member, "b", false, STANDS, hello).unwrap()["result"]["protocolVersion"], "2025-06-18");
+    assert!(send(&mut app, &mut member, "b", false, STANDS, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+    let read = json!({"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {}});
+    assert_eq!(send(&mut app, &mut member, "b", false, STANDS, read).unwrap()["error"]["code"], -32601);
+    let odd = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "who", "arguments": [1]}});
+    assert_eq!(send(&mut app, &mut member, "b", false, STANDS, odd).unwrap()["error"]["code"], -32602);
+    let who = send(&mut app, &mut member, "a", true, STANDS, tool("who", json!({}))).unwrap()["result"]["structuredContent"].clone();
+    assert_eq!((&who["greeted"], who["id"].as_u64().unwrap()), (&json!(1), first + 3), "{who}");
+
+    // The library, for as much as each chat app may have. The key itself could write.
+    let mut ask = |who: &str, propose: bool, looks: u32, input: Value| {
+        send(&mut app, &mut member, who, propose, looks, tool("ask", input)).unwrap()
+    };
+    let got = |r: Value| r["result"]["structuredContent"].clone();
+    let fern = json!({"tool": "garden__get", "input": {"kind": "plant", "id": "p1"}});
+    assert_eq!(got(ask("b", false, STANDS, fern.clone()))["result"]["value"]["value"]["name"], "Fern");
+    let water = json!({"tool": "garden__plant", "input": {"id": "p1", "watered": true}, "requestId": "w1"});
+    assert_eq!(got(ask("b", false, STANDS, water.clone()))["reason"], "outOfScope");
+    let once = got(ask("a", true, STANDS, water.clone()));
+    assert_eq!(once["ok"], true, "{once}");
+    let again = got(ask("a", true, STANDS, water.clone()));
+    assert_eq!(again["result"]["change"], once["result"]["change"], "a request ID counts once: {once} {again}");
+    assert_eq!(got(ask("b", false, STANDS, fern))["result"]["value"]["value"]["watered"], false, "only suggested, though its pairing says it may save");
+    let elsewhere = json!({"for": 1, "tool": "garden__get", "input": {"kind": "plant", "id": "p1"}});
+    assert_eq!(got(ask("a", true, STANDS, elsewhere))["error"], "`for` names the message being answered");
+
+    // An access that ends while the program works: no library, and no answer either.
+    let unanswered = json!({"tool": "garden__plant", "input": {"id": "p2", "watered": true}});
+    for looks in [1, 2, 3] {
+        assert_eq!(ask("a", true, looks, unanswered.clone())["error"]["message"], "this chat app's access has ended");
+    }
+
+    // A slow answer is given up and its late words go nowhere; a line that is no message changes nothing.
+    let mut quick = Through::waiting(&program, Duration::from_millis(1_500));
+    assert_eq!(got(send(&mut quick, &mut member, "a", true, STANDS, tool("noise", json!({}))).unwrap())["ok"], true);
+    let late = send(&mut quick, &mut member, "a", true, STANDS, tool("sleep", json!({"ms": 1_700}))).unwrap();
+    assert_eq!((&late["result"]["isError"], &late["result"]["structuredContent"]["reason"]), (&json!(true), &json!("timedOut")));
+    std::thread::sleep(Duration::from_millis(400));
+    let who = got(send(&mut quick, &mut member, "a", true, STANDS, tool("who", json!({}))).unwrap());
+    let cancelled = who["told"].as_array().unwrap().iter().find(|m| m["method"] == "notifications/cancelled").unwrap();
+    assert_eq!(cancelled["params"]["requestId"].as_u64().unwrap() + 1, who["id"].as_u64().unwrap());
+
+    // A program that stops: said, not repeated, and started again after a pause.
+    let reason = |r: Option<Value>| r.unwrap()["result"]["structuredContent"]["reason"].clone();
+    assert_eq!(reason(send(&mut quick, &mut member, "a", true, STANDS, tool("die", json!({})))), "appUnavailable");
+    assert_eq!(reason(send(&mut quick, &mut member, "a", true, STANDS, tool("who", json!({})))), "appUnavailable", "not at once");
+    std::thread::sleep(Duration::from_millis(1_100));
+    assert_eq!(got(send(&mut quick, &mut member, "a", true, STANDS, tool("who", json!({}))).unwrap())["greeted"], 1);
+    let mut none = Through::new("exit 3");
+    assert_eq!(send(&mut none, &mut member, "a", true, STANDS, list).unwrap()["error"]["code"], -32000);
+
+    // One that doesn't listen is ended all the same.
+    let started = Instant::now();
+    let mut deaf = Through::waiting("sleep 30", Duration::from_millis(200));
+    assert_eq!(reason(send(&mut deaf, &mut member, "a", true, STANDS, tool("who", json!({})))), "timedOut");
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    // While such a server runs, no chat app is let in to save.
+    let pairings = colophon_cli::dir::select_member(&g.agent, None).unwrap().path.join("mcp-pairings");
+    std::fs::create_dir_all(&pairings).unwrap();
+    std::fs::write(pairings.join("server.json"), json!({"pid": std::process::id(), "through": true}).to_string()).unwrap();
+    drop(member);
+    let refused = g.try_run(&g.agent, &["mcp-approve", "123-456", "--save", "garden"]).unwrap_err();
+    assert!(refused.detail().contains("--through"), "{refused:?}");
+    for wrong in [&["mcp", "--through", "x"][..], &["mcp", "--http", "1", "--through", "x"], &["mcp", "--relay", ORIGIN, "--through", " "]] {
+        assert!(matches!(g.try_run(&g.agent, wrong), Err(CliError::Usage(_))), "{wrong:?}");
+    }
+
+    // Closing its input ends it.
+    let started = Instant::now();
+    drop(app);
+    drop(quick);
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+}

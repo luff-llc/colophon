@@ -259,6 +259,29 @@ has enrolled for that purpose, and never holds a key for the account. Tool names
 and outcomes are identical to the CLI's because both sit on the core dispatcher. The relay's own
 protocol is outside this document.
 
+An app can bring its own tools to that endpoint: `colophon mcp --relay <origin> --through <command>`. The
+command is an MCP server on standard input and output (one JSON-RPC message a line) that holds no key.
+
+- Colophon starts it at the first message, sends one `initialize` and `notifications/initialized`, and then
+  passes on `tools/list` and `tools/call` only, one at a time, under message IDs of its own. It answers each
+  chat app's `initialize` and `ping` itself. Answers pass unchanged, `_meta` included.
+- Each message says who asks in `params._meta["colophon/caller"]`:
+  `{"pairing": "…", "name": "Chat", "allowed": {"propose": true}}`. Keep state (an undo list, say) under
+  `pairing`, never `name`, which the chat app chose. The tools may differ for each caller. Refuse a message
+  with no caller: it didn't come through here. Other `colophon/…` keys of a chat app are dropped, except
+  `colophon/requestId`.
+- For the library, the program asks back on the same pipe while it answers, naming the message:
+  `{"jsonrpc": "2.0", "id": "a", "method": "colophon/call", "params": {"for": 7, "tool": "notes__get", "input": {}, "requestId": "…"}}`.
+  The `result` is the JSON `colophon call` prints, a refusal included (`"ok": false`). Reads are answered; a write
+  is kept as a suggestion of that chat app where its pairing may suggest, and refused elsewhere. Nothing is
+  written at once, even when the key could. A request ID counts once for each chat app.
+- An answer has 25 seconds. Then the chat app gets the reason `timedOut`, the program gets
+  `notifications/cancelled`, and a late answer is dropped. Colophon never repeats a call.
+- A program that stops is started again by a later message, after a pause that doubles up to a minute. At
+  the end its input is closed, and it is killed two seconds later.
+
+What the program does outside the library is its own, and Colophon can't check it.
+
 ### 5.2 Through a five-verb door
 
 Some agent connections offer a small fixed set of verbs for every source (`sources`, `find`,

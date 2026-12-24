@@ -233,9 +233,11 @@ commands:
                       was signed, without them
   mcp                 serve this key's tools over MCP on standard input and output; a key
                       still waiting to be let in gets library_status, which says why
-  mcp --relay <origin> [--namespaces a,b]
+  mcp --relay <origin> [--namespaces a,b] [--through <command>]
                       serve them to chat apps through a Ligature relay: reads, and
-                      suggestions for chat apps that may propose; never a write
+                      suggestions for chat apps that may propose; never a write. --through
+                      serves an app's own tools instead: an MCP server on standard input and
+                      output that asks this key for the library, by the same rules
   mcp --http <port> --token-file <0600 file> [--allow-origin a,b] [--namespaces a,b]
                       serve them over MCP's HTTP transport on 127.0.0.1, to holders of the token
   mcp-pairings        the chat apps connected to this key, and those waiting
