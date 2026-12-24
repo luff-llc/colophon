@@ -1,0 +1,179 @@
+import ColophonKit
+import ColophonSession
+import Foundation
+
+/// A thing an app has open: an article, a book, a note.
+public struct OpenItem: Sendable, Equatable {
+    /// The record's ID in its part of the library.
+    public var id: String
+    public var title: String
+    /// The site, the author or the notebook.
+    public var from: String?
+    /// Where in it, in the app's words: "page 120 of 300".
+    public var place: String?
+    /// How far through it, 0 to 1.
+    public var progress: Double?
+    /// The words in front of the person now, only ones already saved in this part of the library. Cut to 1,000 characters.
+    public var text: String?
+
+    public init(id: String, title: String, from: String? = nil, place: String? = nil, progress: Double? = nil, text: String? = nil) {
+        self.id = id; self.title = title; self.from = from; self.place = place; self.progress = progress; self.text = text
+    }
+}
+
+/// Says in a part's `open` cell (sessions §S13) what this device has open there, as it opens, moves on and closes.
+/// Whoever may read the part can then follow along (`colophon follow`); nothing is written to the library.
+///
+/// The app makes one, beside its `Library`, and calls `show(_:on:)` when a screen with a thing on it is up or changes and
+/// `close(_:)` when it goes. It says nothing until the person turns following on (`LibraryFlow.followAlong`), and keeps the
+/// last value until then, so the app never asks.
+@MainActor public final class OpenItemPublisher {
+    static let cellName = "open"
+    /// §S13: said again this often, and dropped by the others after three times as long.
+    static let repeatEvery = Duration.seconds(20)
+    static let timeoutMs = 60_000
+
+    private struct Shown { let screen: AnyHashable; let item: OpenItem; let since: ContinuousClock.Instant }
+
+    private let part: String
+    private let label: String
+    private let clock = ContinuousClock()
+    private var home: (session: ColophonSession, stream: HomeStreamHost)?
+    /// What the app's screens show, the one shown or changed last at the end.
+    private var shown: [Shown] = []
+    private var cell: CellSession?
+    /// Something was said that the others may still think is open.
+    private var saidOpen = false
+    private var changed = false
+    private var running: Task<Void, Never>?
+    private var pause: Task<Void, Never>?
+
+    /// `part` is the part of the library the things are in ("reading.saved"). `label` names this device for the person's
+    /// others.
+    public init(library: Library, part: String, label: String) {
+        self.part = part; self.label = label
+        library.onFollowAlong { [weak self] session, stream in self?.follow(session, stream) }
+    }
+    /// For tests: a session and its stream, without a `Library`.
+    init(part: String, label: String) { self.part = part; self.label = label }
+
+    /// `screen` (any value that names it) shows `item`. Of several screens the one shown or changed last is what is told.
+    public func show(_ item: OpenItem, on screen: AnyHashable) {
+        let last = shown.last
+        let was = shown.first { $0.screen == screen }
+        shown.removeAll { $0.screen == screen }
+        shown.append(Shown(screen: screen, item: item, since: was?.item.id == item.id ? was?.since ?? clock.now : clock.now))
+        if last?.item != item { wake() }
+    }
+
+    /// `screen` shows nothing any more; the one before it is told again.
+    public func close(_ screen: AnyHashable) {
+        let last = shown.last?.item
+        shown.removeAll { $0.screen == screen }
+        if shown.last?.item != last { wake() }
+    }
+
+    func follow(_ session: ColophonSession?, _ stream: HomeStreamHost?) {
+        running?.cancel()
+        running = nil
+        if let cell {
+            // Turned off, or another library: say goodbye rather than let the others wait it out.
+            Task { try? await cell.leave(); cell.close() }
+        }
+        cell = nil
+        saidOpen = false
+        home = session.flatMap { session in stream.map { (session, $0) } }
+        wake()
+    }
+
+    private func wake() {
+        changed = true
+        pause?.cancel()
+        guard running == nil, let home, saidOpen || !shown.isEmpty else { return }
+        running = Task { await run(home.session, home.stream) }
+    }
+
+    /// Joins the cell when there is something to say, says it at each change (once a second at most) and again every
+    /// `repeatEvery`, and ends once it has said that nothing is open.
+    private func run(_ session: ColophonSession, _ stream: HomeStreamHost) async {
+        var failures = 0
+        while !Task.isCancelled {
+            changed = false
+            guard let payload = self.payload() else {
+                running = nil
+                return
+            }
+            let isOpen = !shown.isEmpty
+            do {
+                let cell = try await joined(session, stream)
+                try Task.checkCancellation()
+                try await cell.presence(payload)
+                try Task.checkCancellation()
+                saidOpen = isOpen
+                failures = 0
+            } catch {
+                guard !Task.isCancelled else { return }
+                cell?.close()
+                cell = nil
+                failures += 1
+            }
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            if changed, failures == 0 { continue }
+            // Frames said while the stream is down are lost, so it is looked at sooner until it is back.
+            let live = await stream.live
+            guard !Task.isCancelled else { return }
+            if changed, failures == 0 { continue }
+            let wait: Duration = failures > 0 ? min(Self.repeatEvery * (1 << min(failures - 1, 5)), .seconds(600)) : live ? Self.repeatEvery : .seconds(3)
+            let waiting = Task { _ = try? await Task.sleep(for: wait) }
+            pause = waiting
+            await withTaskCancellationHandler { await waiting.value } onCancel: { waiting.cancel() }
+        }
+    }
+
+    private func joined(_ session: ColophonSession, _ stream: HomeStreamHost) async throws -> CellSession {
+        if let cell { return cell }
+        // Nobody holds this cell, so there is no claim to keep.
+        var options = CellHostOptions(account: try ColophonHostAccount(session: session), carrier: stream, namespace: part,
+                                      cell: Self.cellName, store: MemoryClaimStore())
+        options.policy = try Self.policy()
+        let made = try await CellSession.join(options)
+        guard !Task.isCancelled else { made.close(); throw CancellationError() }
+        cell = made
+        return made
+    }
+
+    static func policy() throws -> String {
+        var policy = try JSONSerialization.jsonObject(with: Data(sessionDefaultPolicy().utf8)) as? [String: Any] ?? [:]
+        policy["presenceTimeoutMs"] = timeoutMs
+        return String(decoding: try JSONSerialization.data(withJSONObject: policy, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    /// What to say now: what is open, that nothing is, or nil when the others already know that nothing is.
+    private func payload() -> Data? {
+        guard let top = shown.last else { return saidOpen ? Self.encode(label: label, item: nil, openFor: .zero) : nil }
+        return Self.encode(label: label, item: top.item, openFor: clock.now - top.since)
+    }
+
+    static func encode(label: String, item: OpenItem?, openFor: Duration) -> Data? {
+        struct Told: Encodable {
+            struct Open: Encodable {
+                var id: String, title: String, from: String?, place: String?, progressPermille: Int?, text: String?, forMs: Int64
+            }
+            var label: String
+            var open: Open?
+        }
+        // By scalar, not by character, so what is said always fits in a frame.
+        func cut(_ text: String?, _ most: Int) -> String? {
+            text.flatMap { $0.isEmpty ? nil : String(String.UnicodeScalarView($0.unicodeScalars.prefix(most))) }
+        }
+        let open = item.map { item in
+            Told.Open(id: item.id, title: cut(item.title, 200) ?? "Untitled", from: cut(item.from, 200), place: cut(item.place, 100),
+                      progressPermille: item.progress.flatMap { $0.isFinite ? Int((min(max($0, 0), 1) * 1_000).rounded()) : nil },
+                      text: cut(item.text, 1_000), forMs: max(0, Int64(openFor / .milliseconds(1))))
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try? encoder.encode(Told(label: cut(label, 60) ?? "A device", open: open))
+    }
+}

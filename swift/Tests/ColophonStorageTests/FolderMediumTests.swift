@@ -30,6 +30,65 @@ struct FolderMediumTests {
         #expect(try medium.listing().first { $0.path == "authority/00000001.json" }?.version == before)
     }
 
+    /// The many-at-once listing says exactly what one `lstat` for each entry says, over more entries than one answer holds.
+    @Test func aFolderListedAtOnceIsTheFolderListedOneByOne() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        for i in 0..<3_000 { try Data(repeating: 1, count: i % 7).write(to: root.appendingPathComponent(String(format: "%012d-é-b.json", i))) }
+        try Data().write(to: root.appendingPathComponent(".hidden.icloud"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("inner"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: root.appendingPathComponent("inner"))
+        #expect(chflags(root.appendingPathComponent("inner").path, UInt32(UF_HIDDEN)) == 0)
+        let directory = try #require(try DirectoryHandle.open(root.path))
+        func described(_ entries: [DirectoryHandle.Entry]) -> [String] {
+            entries.map { "\($0.name) \($0.isDirectory) \($0.isSymlink) \($0.isRegular) \($0.info.st_ino) \($0.isRegular ? $0.info.st_size : 0) \($0.info.st_mtimespec.tv_sec).\($0.info.st_mtimespec.tv_nsec) \($0.info.st_flags)" }.sorted()
+        }
+        let all = described(try directory.entries())
+        #expect(all.count == 3_003)
+        #expect(all == described(try directory.entriesOneByOne()))
+        #expect(all == described(try directory.entries()), "a handle lists again from the start")
+    }
+
+    /// The call that lists many at once failing in any way, at first or after some answers, changes nothing in the listing.
+    @Test(arguments: [EIO, EPERM, ENOTSUP, EINVAL, ERANGE, EDEADLK, -1, -2, -3, -4], [1, 2])
+    func aListingThatFailsAtOnceIsMadeOneByOne(code: Int32, call: Int) throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        for i in 0..<3_000 { try Data(repeating: 1, count: i % 7).write(to: root.appendingPathComponent(String(format: "%040d.json", i))) }
+        let directory = try #require(try DirectoryHandle.open(root.path))
+        var calls = 0
+        let entries = try directory.entries { fd, wanted, buffer, size, options in
+            calls += 1
+            guard calls == call else { return getattrlistbulk(fd, wanted, buffer, size, options) }
+            if code > 0 { errno = code; return -1 }
+            let count = getattrlistbulk(fd, wanted, buffer, size, options)
+            switch code {
+            case -1: buffer.storeBytes(of: 0, as: UInt32.self) // a record of no length
+            case -2: buffer.storeBytes(of: UInt32.max, as: UInt32.self) // one past the buffer
+            case -3: // a record without a name
+                let given = buffer.loadUnaligned(fromByteOffset: 4, as: UInt32.self)
+                buffer.storeBytes(of: given & ~UInt32(ATTR_CMN_NAME), toByteOffset: 4, as: UInt32.self)
+            default: buffer.storeBytes(of: Int32.max, toByteOffset: 24, as: Int32.self) // a name somewhere else
+            }
+            return count
+        }
+        #expect(calls == call)
+        #expect(entries.map(\.name).sorted() == (0..<3_000).map { String(format: "%040d.json", $0) })
+        #expect(entries.allSatisfy { $0.isRegular })
+    }
+
+    /// When the listing one by one fails too, its error is the one the library reports.
+    @Test func aListingThatFailsBothWaysSaysTheRealError() throws {
+        let closed = DirectoryHandle(fd: -1)
+        #expect(throws: FolderFiles.failure(EBADF, "directory")) { _ = try closed.entries() }
+    }
+
+    @Test func onlyPlainRelativePathsAreRecords() {
+        for path in ["a", "ops/a/b.json", String(repeating: "a", count: 255), "a.b/c."] { #expect(throws: Never.self) { try RecordPaths.validate(path) } }
+        let long = Array(repeating: String(repeating: "a", count: 127), count: 4).joined(separator: "/")
+        for path in ["", "/a", "a/", "a//b", ".a", "a/.b", "a\\b", "a\0b", String(repeating: "a", count: 256), long + "/aa"] {
+            #expect(throws: StorageError.self) { try RecordPaths.validate(path) }
+        }
+    }
+
     @Test func packedRecordsListAndReadAsTheyWereWritten() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let medium = FolderMedium(folder: root, coordinated: false)

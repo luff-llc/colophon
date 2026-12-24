@@ -1057,6 +1057,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_law_app_json(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_check_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_graph_json(
@@ -1720,6 +1722,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_latest_epoch(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_law_app_json(`ptr`: Long,`nonce`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_check_json(`ptr`: Long,`draftJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_graph_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2797,6 +2801,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() and 0xFFFF) != 3767) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_app_json() and 0xFFFF) != 49673) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_check_json() and 0xFFFF) != 7767) {
@@ -5420,6 +5427,13 @@ public interface AccountEngineInterface {
     fun `latestEpoch`(`namespace`: kotlin.String): kotlin.ULong
     
     /**
+     * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
+     * or `None` while the law has none. The app keeps it in step with the key's access by
+     * `app.access`.
+     */
+    fun `lawAppJson`(`nonce`: kotlin.String): kotlin.String?
+    
+    /**
      * The warnings a draft law would raise: `{"warnings", "text"}`.
      */
     fun `lawCheckJson`(`draftJson`: kotlin.String): kotlin.String
@@ -7236,6 +7250,26 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`namespace`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
+     * or `None` while the law has none. The app keeps it in step with the key's access by
+     * `app.access`.
+     */
+    @Throws(AccountException::class)override fun `lawAppJson`(`nonce`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_law_app_json(
+        it,
+        
+        FfiConverterString.lower(`nonce`),_status)
 }
     }
     )
