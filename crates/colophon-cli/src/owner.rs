@@ -3424,9 +3424,24 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             "the removal isn't confirmed yet: run `colophon sync`, then check `colophon members`",
         ));
     }
+    // What the key holds together with others is theirs too, so ending it alone leaves that.
+    let (id, world) = s.engine.account().law_world();
+    let shared: Vec<&str> = world.accounts.get(&id).map_or_else(Vec::new, |law| {
+        let holds = |g: &&colophon_law::Grant| g.holder.keys().contains(&m.member.id);
+        law.grants.iter().filter(holds).map(|g| g.id.as_str()).collect()
+    });
+    let mut text = format!("Removed \"{}\": its access has ended.", m.member.label);
+    if !shared.is_empty() {
+        text.push_str(&format!(
+            "\nIts key is still named in what it holds together with others: {}. Taking it out changes the \
+             library's rules: `colophon law do device.remove '{}'`.",
+            crate::words::and_list(&shared.iter().map(|g| format!("\"{g}\"")).collect::<Vec<_>>()),
+            json!({"key": m.member.id}),
+        ));
+    }
     Ok(ok(
-        json!({"ok": true, "revoked": m.member.id, "label": m.member.label}),
-        format!("Removed \"{}\": its access has ended.", m.member.label),
+        json!({"ok": true, "revoked": m.member.id, "label": m.member.label, "sharedGrants": shared}),
+        text,
     ))
 }
 
