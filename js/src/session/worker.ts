@@ -46,6 +46,17 @@ class HistoryPages {
   envelopes(): glue.ByteString[] { return this.objects.map(bytes => new glue.ByteString(bytes)); }
 }
 
+/**
+ * Asks the core for something it refuses while nothing is signed yet: `Malformed` is then what the caller asked for, not a
+ * fault of the library, so the session stays as it was.
+ */
+function refusable<T>(ask: () => T): T {
+  try { return ask(); } catch (error) {
+    if (isAccountFault(error) && error.kind === 'Malformed') throw new SessionError('invalidCommand', { message: error.detail, cause: error });
+    throw error;
+  }
+}
+
 /** One operation at a time, in arrival order, across awaits. */
 class Gate {
   private tail: Promise<void> = Promise.resolve();
@@ -925,7 +936,7 @@ export class SessionWorker {
       return asSigned ? undefined : this.finalReview();
     });
     return this.withFinalSync(signal, review, keeping, (owner, custody, ownerId, waiting, check) => this.settled(owner, custody, ownerId, waiting,
-      e => asSigned ? e.begin_law_enact_as_signed(id, NOTHING) : e.begin_law_enact(id, NOTHING), check));
+      e => refusable(() => asSigned ? e.begin_law_enact_as_signed(id, NOTHING) : e.begin_law_enact(id, NOTHING)), check));
   }
   /** Calls off every waiting change of law, signed by the owner key. */
   cancelChanges(signal?: AbortSignal): Promise<SessionSnapshot> {
@@ -934,13 +945,13 @@ export class SessionWorker {
   }
   /** What one named act of the library's law would change, as the core words it (`{changes, adoptionNeeds, warnings, text}`). */
   previewAct(act: string, args: unknown): string {
-    return this.requireEngine().run(e => e.law_preview_json(JSON.stringify({ act, args })));
+    return this.requireEngine().run(e => refusable(() => e.law_preview_json(JSON.stringify({ act, args }))));
   }
   /** Does one named act (`device.add`, `app.add`, `agent.add`, `home.main` …): the owner key signs the statement, then the entry. */
   async performAct(act: string, args: unknown, signal?: AbortSignal, immediate = false, keeping: readonly AsyncKeyProvider[] = []): Promise<SessionSnapshot> {
     const change = JSON.stringify({ operation: 'do', act, args });
     const preview = (engine: ColophonEngine) => {
-      const plan = JSON.parse(engine.run(e => e.law_preview_json(change))) as {
+      const plan = JSON.parse(engine.run(e => refusable(() => e.law_preview_json(change)))) as {
         held: boolean; endsReading: string[]; endsMembership: boolean; endsWriting: unknown[];
       };
       if (typeof plan.endsMembership !== 'boolean' || typeof plan.held !== 'boolean' ||

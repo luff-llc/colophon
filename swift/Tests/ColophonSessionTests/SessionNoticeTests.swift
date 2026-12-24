@@ -108,6 +108,12 @@ private func activation() -> SeenActivation {
         #expect(card?.controls.map(\.action) == [.cancelChanges])
         let ours = GateModel.notices(theirs, names: names, mine: ["22222222222222222222222222222222"]).first
         #expect(ours?.lines.contains(NoticeWords.madeHere) == true && ours?.lines.contains { $0.hasPrefix("If this wasn’t you") } == false)
+        // The core proves only a removal of one key to be all a change does. Any other card says that there may be more.
+        #expect(card?.lines.contains { $0.hasPrefix("It may change other rules of your library too") } == true)
+        let removal = WaitingChange(id: String(repeating: "ab", count: 32), by: "22222222222222222222222222222222", issuedMs: 1_000, dueMs: 260_000_000,
+                                    dropsKeys: ["22222222222222222222222222222222"], removesKeyOnly: true)
+        let only = GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, waiting: [removal]), names: names).first
+        #expect(only?.lines.first == "Removes “Laptop” as a key." && only?.lines.contains { $0.hasPrefix("It may change other rules") } == false)
         let watched = GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, waiting: [change()]), names: names).first
         #expect(watched?.controls.isEmpty == true, "a device whose key may not call it off offers no stop")
     }

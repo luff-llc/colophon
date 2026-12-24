@@ -351,6 +351,17 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .accessWaiting(let name, let until):
             guard let until else { return "More access for “\(name)” is proposed and takes effect after your library’s waiting period." }
             return "More access for “\(name)” is proposed. It takes effect \(Self.when(until, now: now)), when the computer that made your library enacts it."
+        case .keyRemovedWithMore(let name):
+            return "“\(name)” is being removed with other changes. Read them all in \(Page.waitingChanges), then finish them there."
+        case .changeWaiting(let until):
+            guard let until, until > now else { return "This change takes effect after your library’s waiting period." }
+            return "This change can take effect \(Self.when(until, now: now)), after your library’s waiting period."
+        case .changeStaysWaiting:
+            return "The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again."
+        case .changeReadsDifferently: return "Your library changed since you read this, so nothing was done. Read the change again, then finish it."
+        case .changeNoLongerWaits: return "That change isn’t waiting any more: it took effect, or someone stopped it."
+        case .changeNotFinishedHere:
+            return "\(capitalThisDevice) can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         case .becameKey: return "\(capitalThisDevice) is a key of your library now. Add a passkey so your library opens anywhere."
         case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
         case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."
@@ -417,6 +428,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let advanced = "Advanced"
         public static let home = "Home"
         public static let homes = "Homes"
+        public static let waitingChanges = "Waiting Changes"
         public static let howItWorks = "How this works"
         public static let copyAddress = "Copy Library Address"
         public static let copied = "Copied"
@@ -537,7 +549,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return until <= now ? "Ready to finish adding" : "Waiting: becomes a key \(Self.when(until, now: now))"
         }
         var parts: [String] = []
-        let finish = key.isRemovedWithMore ? "being removed with other changes: finish them with the colophon tool on a computer" : "being removed: remove it again to finish"
+        let finish = key.isRemovedWithMore ? "being removed with other changes: finish them in \(Page.waitingChanges)" : "being removed: remove it again to finish"
         if key.isBeingRemoved { parts.append(key.removingAt.map { $0 <= now ? finish : "being removed: gone \(Self.when($0, now: now))" } ?? "being removed") }
         if let made = key.made { parts.append("made \(Self.day(made, now: now))") }
         if let used = key.lastUsed { parts.append("used \(Self.day(used, now: now))") }
@@ -618,6 +630,67 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static func until(_ date: Date) -> String {
             "Until \(date.formatted(.dateTime.day().month(.wide).year()))"
         }
+    }
+
+    // MARK: Changes that wait
+
+    /// Asked before a waiting change is finished (`finishConfirmation`).
+    public enum FinishChange {
+        public static let title = "Finish this change?"
+        public static let staysWaiting = "If finishing it would take back what someone wrote while it waited, it stays waiting instead."
+        public static let button = "Finish This Change"
+    }
+    /// A waiting change, whole: everything it does, whose it is, and when it can take effect.
+    public func waitingChange(_ change: LibraryWaitingChange, now: Date = Date()) -> (title: String, lines: [String]) {
+        var lines = effects(change.does)
+        lines.append(change.madeBy.isThisDevice ? "You made this change on \(thisDevice)." : "Made by \(Self.party(change.madeBy, or: NoticeWords.unnamedKey, thisDevice: thisDevice)).")
+        if !change.isRecorded {
+            lines.append("Your library’s home hasn’t recorded it yet, and its wait counts from then. It can take effect \(Self.when(change.due, now: now)) at the earliest.")
+        } else {
+            lines.append(change.due <= now ? "Its wait is over." : "It can take effect \(Self.when(change.due, now: now)).")
+        }
+        if change.finish == .elsewhere { lines.append("Finish it on another device that can change your library’s keys.") }
+        let title = !change.does.addsKeys.isEmpty ? NoticeWords.keyBeingAdded
+            : !change.does.removesKeys.isEmpty ? NoticeWords.keyBeingRemoved
+            : NoticeWords.libraryChangeWaiting
+        return (title, lines)
+    }
+    /// All the change does again, before it is finished.
+    public func finishConfirmation(_ change: LibraryWaitingChange) -> (title: String, lines: [String], button: String) {
+        (FinishChange.title, effects(change.does) + [FinishChange.staysWaiting], FinishChange.button)
+    }
+    /// Everything a waiting change does, a sentence each. What can't be told from here is said, never left out.
+    public func effects(_ does: LibraryWaitingChange.Effects) -> [String] { Self.effects(does, thisDevice: thisDevice) }
+    static func effects(_ does: LibraryWaitingChange.Effects, thisDevice: String) -> [String] {
+        let someone = "a device, app or agent without a name"
+        func names(_ parties: [LibraryWaitingChange.Party], or unnamed: String) -> String {
+            andList(parties.map { party($0, or: unnamed, thisDevice: thisDevice) })
+        }
+        var lines: [String] = []
+        if does.isRecovery { lines.append("Is a recovery, which can replace the keys that change your library.") }
+        for new in does.addsKeys {
+            let key = party(new.key, or: NoticeWords.unnamedKey, thisDevice: thisDevice)
+            if new.changesRules { lines.append("Adds \(key) as a key that can change your library’s keys and rules."); continue }
+            lines.append("Adds \(key) as a key.")
+            lines.append("\(sentenceCase(key)) can only let others in\(new.hasLimits ? ", within limits" : "").")
+        }
+        if !does.removesKeys.isEmpty { lines.append("Removes \(names(does.removesKeys, or: NoticeWords.unnamedKey)) as a key.") }
+        if !does.letsIn.isEmpty { lines.append("Lets in \(names(does.letsIn, or: someone)).") }
+        if !does.putsOut.isEmpty { lines.append("Ends access for \(names(does.putsOut, or: someone)).") }
+        else if does.takesWriting { lines.append("Someone can change less of your library than now. Who can’t be shown here.") }
+        if !does.givesMore.isEmpty { lines.append("Gives more access to \(names(does.givesMore, or: someone)).") }
+        if does.changesHomes { lines.append("Changes the homes that keep your library.") }
+        if !does.newHomes.isEmpty { lines.append("Adds a home at \(andList(does.newHomes)).") }
+        if does.mayDoMore {
+            lines.append("It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here.")
+        }
+        return lines
+    }
+    private static func party(_ party: LibraryWaitingChange.Party, or unnamed: String, thisDevice: String) -> String {
+        if party.isThisDevice { return thisDevice }
+        guard let name = party.name else { return unnamed }
+        // The date without "today": the sentence reads the same whenever it is read.
+        return "“\(name)”" + (party.made.map { " (made \($0.formatted(.dateTime.day().month().year())))" } ?? "")
     }
 
     /// Asked before a key on this device stops a change that is waiting to take effect.

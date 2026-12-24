@@ -2,6 +2,8 @@ package com.luff.colophon.session
 
 import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccessKind
+import com.luff.colophon.AccountAction
+import com.luff.colophon.AccountEngine
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountIdentity
 import com.luff.colophon.AccountIdentityKind
@@ -410,6 +412,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     private suspend fun ownerId(): String? = try { KeyCustody.keyId(configuration.ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
+    /** The owner key this session signs with, for a screen that says what a change does to it. */
+    @JvmSynthetic internal suspend fun signingKeyId(): String? = ownerId()
+
     private suspend fun localKeyIds(): List<String> {
         val ids = ArrayList<String>()
         memberId?.let { ids.add(it) }
@@ -799,11 +804,24 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private val notHere = HashMap<String, String>()
     private suspend fun enact(id: String, owner: ColophonEngine, custody: KeyCustody, ownerId: String, asSigned: Boolean = false, check: () -> Unit = {}) {
         val stores = settled(owner, custody, ownerId) {
-            owner.execute(custody) { if (asSigned) it.beginLawEnactAsSigned(id, ByteArray(0)) else it.beginLawEnact(id, ByteArray(0)) }
+            owner.execute(custody) { if (asSigned) refusable { it.beginLawEnactAsSigned(id, ByteArray(0)) } else beginEnact(it, id) }
         }
         check()
         store(stores, owner)
     }
+    /** Starts putting [id] in force. A refusal that taking it as signed would not meet is about what it would take back. */
+    private fun beginEnact(engine: AccountEngine, id: String): AccountAction = try {
+        engine.beginLawEnact(id, ByteArray(0))
+    } catch (refused: AccountException.Malformed) {
+        refusable { engine.beginLawEnactAsSigned(id, ByteArray(0)) }.close()
+        throw SessionError.WouldTakeBack(refused)
+    }
+    /**
+     * Asks the core for something it refuses while nothing is signed yet: `Malformed` is then what the caller asked for, not
+     * a fault of the library, so the session stays as it was.
+     */
+    private fun <T> refusable(ask: () -> T): T =
+        try { ask() } catch (refused: AccountException.Malformed) { throw SessionError.InvalidCommand(refused.detail, refused) }
     /** The changes [ownerId] signed whose delay is over, that ask for no passkey but those [holds] names. */
     private suspend fun due(engine: ColophonEngine, ownerId: String, holds: (String) -> Boolean): List<WaitingChange> =
         engine.run(::waitingChanges).filter { change ->
@@ -846,12 +864,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         "{${if (change) "\"operation\":\"do\"," else ""}\"act\":${Json.quote(act)},\"args\":$argsJson}"
     /** What one named act of the library's law would change, as the core words it (`{changes, adoptionNeeds, warnings, text}`). */
     suspend fun previewAct(act: String, argsJson: String): String =
-        onLane { (engine ?: throw SessionError.NotReady()).run { it.lawPreviewJson(actJson(act, argsJson, false)) } }
+        onLane { (engine ?: throw SessionError.NotReady()).run { e -> refusable { e.lawPreviewJson(actJson(act, argsJson, false)) } } }
 
     private data class ActPlan(val head: String, val held: Boolean, val endsMembership: Boolean, val homes: List<Home>)
 
     private suspend fun actPlan(source: ColophonEngine, draft: String): ActPlan = source.run { e ->
-        val plan = Json.obj(e.lawPreviewJson(draft)) ?: throw SessionError.InvalidCommand()
+        val plan = Json.obj(refusable { e.lawPreviewJson(draft) }) ?: throw SessionError.InvalidCommand()
         val losses = plan["endsWriting"] as? List<*> ?: throw SessionError.InvalidCommand()
         if (losses.isNotEmpty()) throw SessionError.InvalidCommand("Use a client that can confirm the final sync before reducing write access.")
         val held = plan["held"] as? Boolean ?: throw SessionError.InvalidCommand()

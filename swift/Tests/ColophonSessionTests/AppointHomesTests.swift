@@ -438,6 +438,67 @@ import ColophonSavedKit
         #expect(try await reader.session.view(namespace: "notes").range(of: Data("Earlier notebook".utf8)) != nil, "the reader opens what was written before")
     }
 
+    /// (5e) A removal that waited takes effect by itself when it takes nothing back. While it would, it stays waiting: the
+    /// background tries it once for what this device holds, and the person's own try is an answer, not a fault.
+    @Test(arguments: [false, true]) func aRemovalThatWaitedTakesNothingBack(wroteLate: Bool) async throws {
+        let clock = TestClock(Self.t0)
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-removal-\(wroteLate)", clock: { clock.now })
+        defer { relay.stop() }
+        let first = Device(homes: [appointable(relay)], createWithoutHome: false, clock: { clock.date })
+        await first.session.create()
+        first.session.stopSync()
+        try #require(first.session.phase == .ready, "\(describe(first))")
+        try await settle(first, relay, clock)
+        let phone = Device(medium: MemoryMedium(files: first.medium.snapshot().filter { $0.key.hasPrefix("authority/") }),
+                           homes: [joining(relay)], createWithoutHome: false, clock: { clock.date })
+        await phone.session.restore()
+        phone.session.stopSync()
+        try await approveByCode(joining: phone.session, approving: first.session,
+                                grant: RecordGrantOptions(namespaces: ["reading.saved"], access: [.read, .write], expires: nil, writeBudget: nil))
+        try await settle(first, relay, clock)
+        for _ in 0..<2 { try await settle(phone, relay, clock) }
+        let member = try #require(phone.session.memberID)
+        try await makeChangesWait(first.session, owner: first.owner)
+        try await settle(first, relay, clock)
+        try await first.session.performAct("device.remove", arguments: Data(#"{"key":"\#(member)"}"#.utf8))
+        try #require(first.session.notices.waiting.map(\.removes) == [[member]])
+        try await settle(first, relay, clock)
+        try await settle(phone, relay, clock)
+        if wroteLate {
+            try await save(phone, "late")
+            try await settle(phone, relay, clock)
+        }
+        clock.advance(3_700_000)
+        #expect(try await first.session.worker.recordDue().notices.waiting.count == (wroteLate ? 1 : 0))
+        guard wroteLate else { return }
+        #expect(try await first.session.worker.recordDue().notices.waiting.count == 1, "asked again with nothing new: no error, and still waiting")
+        await first.session.refresh()
+        let id = try #require(first.session.notices.waiting.first?.id)
+        await #expect(throws: SessionError.wouldTakeBack) { try await first.session.enactChange(id) }
+        #expect(first.session.phase == .ready && first.session.hasUsableContent, "\(describe(first))")
+        #expect(first.session.notices.waiting.count == 1)
+        #expect(try await items(first) == 1, "what the phone wrote is here")
+    }
+
+    /// What the core refuses while an act is planned was never signed: the library stays open and usable.
+    @Test func aRefusedActLeavesTheSessionAsItWas() async throws {
+        let clock = TestClock(Self.t0)
+        let device = Device(createWithoutHome: true, clock: { clock.date })
+        await device.session.create()
+        try #require(device.session.phase == .ready, "\(describe(device))")
+        let unknown = String(repeating: "0", count: 64)
+        let nobody = Data(#"{"member":"\#(unknown)","records":[{"namespace":"reading.saved","access":"read"}]}"#.utf8)
+        do {
+            try await device.session.performAct("member.access", arguments: nobody)
+            Issue.record("the core let in more access for nobody")
+        } catch SessionError.invalidCommand(let reason) {
+            #expect(!reason.isEmpty && SessionError.invalidCommand(reason) != .invalidCommand, "in the core's words")
+        }
+        #expect(device.session.phase == .ready && device.session.hasUsableContent)
+        try await save(device, "after")
+        #expect(try await items(device) == 1)
+    }
+
     /// A member who loses one section keeps the others, and nothing of the lost one stays on screen.
     @Test func aSectionTakenAwayLeavesNothingOnScreen() async throws {
         let clock = TestClock(Self.t0)

@@ -157,7 +157,74 @@ import Testing
         #expect(flow.devices.contains { $0.name == "Sam’s iPad" && !$0.isThisDevice })
     }
 
+    /// A waiting change is finished only as the person read it, and only here once its wait is over.
+    @Test func aWaitingChangeIsFinishedAsItWasRead() async throws {
+        let flow = PreviewLibraryFlow()
+        let change = PreviewLibraryFlow.sampleWaitingChange()
+        var later = change
+        later.finish = .later
+        flow.waitingChanges = [later]
+        await flow.finishChange(later)
+        #expect(flow.notice?.kind == .changeWaiting(until: later.due) && flow.waitingChanges == [later])
+        flow.waitingChanges = [change]
+        var other = change
+        other.does.putsOut = [.init(name: "Sam’s iPod")]
+        await flow.finishChange(other)
+        #expect(flow.notice?.kind == .changeReadsDifferently && flow.waitingChanges == [change])
+        flow.dismissNotice()
+        await flow.finishChange(change)
+        #expect(flow.waitingChanges.isEmpty && flow.notice == nil)
+        await flow.finishChange(change)
+        #expect(flow.notice?.kind == .changeNoLongerWaits)
+        flow.waitingChanges = [later]
+        await flow.stopChanges()
+        #expect(flow.waitingChanges.isEmpty)
+    }
+
     // MARK: Words
+
+    /// A change that does everything a change can.
+    private static var everything: LibraryWaitingChange {
+        var does = LibraryWaitingChange.Effects()
+        does.addsKeys = [.init(key: .init(name: "Tablet"), changesRules: true), .init(key: .init(name: "Desk"), changesRules: false, hasLimits: true)]
+        does.removesKeys = [.init(name: "Laptop")]
+        does.letsIn = [.init(name: "Phone")]
+        does.putsOut = [.init(name: "Old phone"), .init(name: nil)]
+        does.takesWriting = true
+        does.givesMore = [.init(name: "Agent")]
+        does.changesHomes = true
+        does.newHomes = ["home.example"]
+        return LibraryWaitingChange(id: "c", madeBy: .init(name: "Laptop"), does: does, isRecorded: true, due: Date(timeIntervalSince1970: 1), finish: .now)
+    }
+
+    /// Everything a change does is said, by name where there is one, and what can't be told is said too.
+    @Test func aWaitingChangeIsSaidWhole() {
+        #expect(words.effects(Self.everything.does) == [
+            "Adds “Tablet” as a key that can change your library’s keys and rules.",
+            "Adds “Desk” as a key.",
+            "“Desk” can only let others in, within limits.",
+            "Removes “Laptop” as a key.",
+            "Lets in “Phone”.",
+            "Ends access for “Old phone” and a device, app or agent without a name.",
+            "Gives more access to “Agent”.",
+            "Changes the homes that keep your library.",
+            "Adds a home at home.example.",
+            "It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here."])
+        var only = Self.everything
+        only.does = .init()
+        only.does.removesKeys = [.init(name: "Tablet")]
+        only.does.mayDoMore = false
+        #expect(words.waitingChange(only).lines == ["Removes “Tablet” as a key.", "Made by “Laptop”.", "Its wait is over."])
+        only.madeBy.isThisDevice = true
+        #expect(words.waitingChange(only).lines.contains("You made this change on this iPhone."))
+        only.isRecorded = false
+        #expect(words.waitingChange(only).lines.last?.hasPrefix("Your library’s home hasn’t recorded it yet") == true)
+        var key = LibraryKey(id: "k", kind: .otherDevice, name: "Tablet", made: nil, lastUsed: nil, changesKeys: true, isLastOwner: false)
+        key.isBeingRemoved = true
+        key.isRemovedWithMore = true
+        key.removingAt = Date(timeIntervalSince1970: 1)
+        #expect(words.keyLine(key) == "Being removed with other changes: finish them in Waiting Changes")
+    }
 
     @Test func noticesSayWhenAndDeviceNounsFollowThePlatform() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -214,8 +281,15 @@ import Testing
                                          .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
-                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey] {
+                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
+                                         .keyRemovedWithMore(name: "Yubi"), .changeWaiting(until: nil), .changeStaysWaiting,
+                                         .changeReadsDifferently, .changeNoLongerWaits, .changeNotFinishedHere] {
             sentences.append(words.notice(kind))
+        }
+        for finish: LibraryWaitingChange.Finish in [.now, .later, .elsewhere] {
+            var change = Self.everything
+            change.finish = finish
+            sentences += [words.waitingChange(change).title] + words.waitingChange(change).lines + words.finishConfirmation(change).lines
         }
         for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other] {
             sentences += [words.cannotOpen(problem).title] + words.cannotOpen(problem).lines
