@@ -227,4 +227,13 @@ fn a_command_that_reads_leaves_the_library_as_it_is() {
     run_in(&mut there, &["sync"]).unwrap();
     let members = run_in(&mut there, &["members"]).unwrap();
     assert!(members.to_string().contains("Second's device"), "{members}");
+    // The home noted who called, and lists it to a key of the library.
+    let members = run_in(&mut here, &["--as", &as_owner, "members"]).unwrap();
+    let seen: Vec<_> = members["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|m| m["seen"].as_array().cloned().unwrap_or_default())
+        .collect();
+    assert!(seen.iter().any(|s| s["app"] == "colophon CLI" && s["follows"] == "current"), "{members}");
 }

@@ -216,7 +216,7 @@ fn readers_are_asked_every_ten_minutes_of_a_home_that_keeps_them() {
         .map(|r| r.headers.iter().find(|(k, _)| k == HEADER).map(|(_, v)| v.as_str()))
         .collect();
     assert_eq!(said[0], None, "not before the home says it listens");
-    assert!(said[1..].iter().all(|v| *v == Some("1; Notes/1.2")), "{said:?}");
+    assert!(said[1..].iter().all(|v| *v == Some("2; Notes/1.2")), "{said:?}");
     assert_eq!(readers_asked(&w.pass(listed.clone(), NOW + 10 * MINUTE)), 0);
     assert_eq!(readers_asked(&w.pass(listed, NOW + 10 * MINUTE + SEC)), 1);
 }

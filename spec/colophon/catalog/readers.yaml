@@ -30,10 +30,10 @@
       status: implemented
       source: [crates/colophon-core/src/v05/readers.rs#needs, crates/colophon-core/src/v05/readers.rs#left_behind, crates/colophon-core/src/v05/engine/mod.rs#finish_write]
       tests: [crates/colophon-core/tests/v05_engine_readers.rs#a_change_an_older_device_could_not_read_waits_for_a_person, crates/colophon-core/tests/v05_engine_readers.rs#a_change_everyone_reads_asks_nobody, crates/colophon-core/tests/v05_engine_readers.rs#a_device_silent_for_a_month_is_named_but_holds_up_nothing]
-    swift: {status: missing, source: [], tests: []}
-    kotlin: {status: missing, source: [], tests: []}
-    js: {status: missing, source: [], tests: []}
-    cli: {status: missing, source: [], tests: []}
+    swift: {status: partial, source: [swift/Sources/ColophonSession/SessionWorker.swift#finish, swift/Sources/ColophonSession/DeviceLibraryFlow+LeavingBehind.swift#continueLeavingBehind], tests: [swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#aWordCoversOnlyTheChangeItWasGivenFor, swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#theQuestionNamesWhoAndWhatToDo]}
+    kotlin: {status: implemented, source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ColophonEngine.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt], tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LeavingBehindTest.kt#aWriteThatLeavesSomeoneBehindWaitsForThePerson]}
+    js: {status: partial, source: [js/src/session/engine.ts, js/src/session/errors.ts], tests: [js/test05/leaving-behind.test.ts]}
+    cli: {status: implemented, source: [crates/colophon-cli/src/behind.rs, crates/colophon-cli/src/second_key.rs], tests: [crates/colophon-cli/tests/readers.rs#a_change_some_cannot_read_lists_them_and_waits_for_a_yes]}
   acceptance:
     - given: A device whose version can't read the change
       when: The change is finished without the person's word
@@ -73,10 +73,10 @@
       status: implemented
       source: [crates/colophon-core/src/v05/readers.rs#readers, crates/colophon-core/src/v05/readers.rs#note, crates/colophon-core/src/v05/engine/exchange.rs#cannot_follow, crates/colophon-core/src/device/reasons.rs#CannotFollow]
       tests: [crates/colophon-core/tests/v05_engine_readers.rs#an_engine_that_gets_no_further_says_since_when_until_it_does, crates/colophon-core/tests/v05_engine_readers.rs#an_engine_that_meets_an_entry_it_does_not_know_says_so_also_after_a_restart, crates/colophon-core/tests/v05_engine_readers.rs#readers_are_asked_every_ten_minutes_of_a_home_that_keeps_them]
-    swift: {status: missing, source: [], tests: []}
-    kotlin: {status: missing, source: [], tests: []}
-    js: {status: missing, source: [], tests: []}
-    cli: {status: missing, source: [], tests: []}
+    swift: {status: partial, source: [swift/Sources/ColophonSession/LibraryFollowing.swift, swift/Sources/ColophonSession/DeviceLibraryFlow+SyncStatus.swift], tests: [swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#oneDeviceShowsItsWorstAppAndItsNewestCall, swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#anAppThatCannotFollowSaysUpdateInsteadOfNotSyncing]}
+    kotlin: {status: implemented, source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowValues.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt], tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LeavingBehindTest.kt#aDeviceStandsWhereItsWorstAppDoes, sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LeavingBehindTest.kt#onlyARealProblemIsAWarning]}
+    js: {status: partial, source: [js/src/session/session.ts, js/src/session/gate.ts], tests: [js/test05/leaving-behind.test.ts]}
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs], tests: [crates/colophon-cli/tests/readers.rs, crates/colophon-cli/tests/read_only_relay.rs#a_command_that_reads_leaves_the_library_as_it_is]}
   acceptance:
     - given: An app that meets a change it can't read
       when: An hour has passed and it still gets no further
@@ -105,14 +105,13 @@
   design: []
   depends_on: [readers.following]
   impact: high
-  applies_to: [core, swift, kotlin]
+  applies_to: [core, swift]
   platforms:
     core:
       status: implemented
       source: [crates/colophon-core/src/v05/readers.rs#devices_read, crates/colophon-core/src/v05/engine/exchange.rs#may_pack]
       tests: [crates/colophon-core/tests/v05_engine_readers.rs#the_packed_format_waits_for_every_device_in_use]
-    swift: {status: missing, source: [], tests: []}
-    kotlin: {status: missing, source: [], tests: []}
+    swift: {status: partial, source: [swift/Sources/ColophonSession/SessionWorker.swift#packRecords], tests: []}
   acceptance:
     - given: A device in use that doesn't say it reads the packed format
       when: Another device syncs
@@ -140,7 +139,7 @@
   impact: high
   applies_to: [cli]
   platforms:
-    cli: {status: missing, source: [], tests: []}
+    cli: {status: implemented, source: [crates/colophon-cli/src/host.rs], tests: [crates/colophon-cli/tests/read_only_relay.rs#a_command_that_reads_leaves_the_library_as_it_is, crates/colophon-cli/tests/dry_run_relay.rs]}
   acceptance:
     - given: A library whose keys are due to be renewed
       when: A command that only shows something runs
@@ -171,8 +170,8 @@
       status: partial
       source: [crates/colophon-core/src/device/reasons.rs#AppAccessEnded]
       tests: [crates/colophon-core/tests/device.rs#the_reason_vectors_match_the_core]
-    swift: {status: missing, source: [], tests: []}
-    kotlin: {status: missing, source: [], tests: []}
+    swift: {status: partial, source: [swift/Sources/ColophonSession/LibraryFlow.swift#ownAccessEnded, swift/Sources/ColophonSession/DeviceLibraryFlow+EverydayUse.swift#giveOwnAccessBack], tests: [swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#ownAccessEndsOnlyWhenTheLibraryTookIt, swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#endedAccessOffersTheWayBackOnlyWithAKey]}
+    kotlin: {status: implemented, source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt], tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LeavingBehindTest.kt#theFlowAsksShowsAndGivesBack]}
     js: {status: missing, source: [], tests: []}
   acceptance:
     - given: An app whose access was taken away on a device that is still in the library

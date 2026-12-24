@@ -54,8 +54,8 @@ A change that some devices couldn't read now waits for a person ([session.md](se
 - **Homes come first.** Only a home that keeps readers can say who follows. Until a library's home runs this version, every
   other device is named as one that may not follow, and the packed storage format is not written.
 - **Builds that say nothing count as level 0**, the level of 0.7.0. Those that already read further are named too, until
-  their app is updated or they have read a change that proves it. A build older than 0.7.0 may stop at a change that asks
-  nothing of 0.7.0, and no one is told beforehand.
+  their app is updated or they have read a change that proves it (development builds after 0.7.0 read level 1). A build
+  older than 0.7.0 may stop at a change that asks nothing of 0.7.0, and no one is told beforehand.
 - **For a week after an app is updated** its earlier version, which gave no name, still shows beside it: apps on a device
   can share one key, so the two can't be told apart sooner.
 - **Packing waits 30 days** after a home starts to keep readers, and for every device that called in the last 30 days.

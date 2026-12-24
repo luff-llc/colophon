@@ -212,7 +212,7 @@ fn a_change_some_cannot_read_lists_them_and_waits_for_a_yes() {
     assert_eq!(seen["seen"][0]["version"], "1.0", "{seen}");
     assert_eq!(seen["seen"][0]["follows"], "current");
     assert!(line.contains("last seen ") && line.contains("(Reader 1.0)"), "{line}");
-    assert!(rig.world.borrow().named.iter().any(|n| n.starts_with("1; colophon CLI/")));
+    assert!(rig.world.borrow().named.iter().any(|n| n.starts_with("2; colophon CLI/")));
 
     // A link is one of the entries a version from before 1.0 can't read.
     let account = rig.world.borrow().f.account.id().as_str().to_owned();

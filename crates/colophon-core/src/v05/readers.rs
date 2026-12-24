@@ -19,11 +19,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What this build reads. 0 is every build that doesn't say, which is 0.7.0 and before: 0.7.0 reads
-/// the history of a library made before 1.0 and its law, but not what law entries carry since.
-pub const READS: u32 = 1;
+/// What this build reads. 0 is 0.7.0, and what every build that doesn't say counts as: it reads the
+/// history of a library made before 1.0 and its law. 1 is the development builds after it, which
+/// say nothing either but show by the entries they followed that they read the fields law entries
+/// gained since. 2 reads what 1.0 added.
+pub const READS: u32 = 2;
 /// What a reader of the packed storage format says at least: every build that says anything reads it.
-pub const PACKS: u32 = 1;
+pub const PACKS: u32 = 2;
 /// The request header a build says this in: `<reads>; <app>/<version>`, or `<reads>` alone. A home
 /// that keeps readers answers with its own `<reads>` under the same name, and only then is it sent.
 pub const HEADER: &str = "Colophon-Reads";
@@ -43,28 +45,32 @@ pub const IN_USE_MS: i64 = 30 * 86_400_000;
 /// `body` is the entry's body. What this build doesn't know itself asks for more than it reads;
 /// what it folds never does (`history::state` asserts that in debug builds).
 pub fn needs(body: &Value) -> u32 {
-    /// What a law entry may carry that 0.7.0 refuses.
-    const LAW_FIELDS: [&str; 8] = [
-        "accounts", "members", "access", "links", "removed", "retained", "founded", "proofs",
-    ];
+    /// What a law entry may carry that 0.7.0 refuses, and what the builds before 1.0 refuse.
+    const SINCE_0_7: [&str; 5] = ["accounts", "members", "access", "removed", "retained"];
+    const SINCE_1_0: [&str; 3] = ["links", "founded", "proofs"];
+    let carries = |fields: &[&str]| fields.iter().any(|f| body.get(f).is_some());
     let marker = body["protocol"].as_str().unwrap_or_default();
     match body["kind"].as_str().unwrap_or_default() {
         "law" => match body["operation"].as_str().unwrap_or_default() {
-            "admit" => 1,
-            "amend" | "propose" | "proposeRecovery" | "cancel" | "act" | "enact" => u32::from(
-                LAW_FIELDS.iter().any(|f| body.get(f).is_some())
-                    || body["law"].get("proveNewKeys").is_some()
-                    // A passkey's or security key's vote; 0.7.0 reads only a raw key's.
-                    || body["evidence"]
-                        .as_object()
-                        .is_some_and(|votes| votes.values().any(Value::is_object)),
-            ),
+            "admit" => 2,
+            "amend" | "propose" | "proposeRecovery" | "cancel" | "act" | "enact" => {
+                // A passkey's or security key's vote; 0.7.0 reads only a raw key's.
+                let passkey_vote = || {
+                    let votes = body["evidence"].as_object();
+                    votes.is_some_and(|v| v.values().any(Value::is_object))
+                };
+                if carries(&SINCE_1_0) || body["law"].get("proveNewKeys").is_some() {
+                    2
+                } else {
+                    u32::from(carries(&SINCE_0_7) || passkey_vote())
+                }
+            }
             _ => READS + 1,
         },
         "genesis" | "grant" | "renew" | "widen" | "revoke" | "endSessions" | "rekey"
         | "member.link" | "kind.update" | "namespace.add" | "namespace.add.v2" | "keyring"
         | "vault" | "activate" | "vetoed" | "final" | "suspend" | CombinedLibrary::KIND => {
-            u32::from(marker == law::PROTOCOL)
+            2 * u32::from(marker == law::PROTOCOL)
         }
         _ => READS + 1,
     }
@@ -556,17 +562,17 @@ mod tests {
         );
         assert_eq!(
             needs(&json!({"protocol": law::PROTOCOL, "kind": "law", "operation": "admit"})),
-            1
+            2
         );
         assert_eq!(
             needs(
                 &json!({"protocol": law::PROTOCOL, "kind": "law", "operation": "amend", "proofs": []})
             ),
-            1
+            2
         );
         assert_eq!(
             needs(&json!({"protocol": law::PROTOCOL, "kind": "genesis"})),
-            1
+            2
         );
         assert_eq!(needs(&json!({"protocol": old, "kind": "library.combined"})), 0);
         for later in [
@@ -589,10 +595,13 @@ mod tests {
             needs(&body)
         };
         assert_eq!(law(json!({})), 0);
-        for field in ["accounts", "members", "access", "links", "removed", "retained", "founded"] {
+        for field in ["accounts", "members", "access", "removed", "retained"] {
             assert_eq!(law(json!({field: []})), 1, "{field}");
         }
-        assert_eq!(law(json!({"law": {"use": "x", "proveNewKeys": false}})), 1);
+        for field in ["links", "founded", "proofs"] {
+            assert_eq!(law(json!({field: [], "access": []})), 2, "{field}");
+        }
+        assert_eq!(law(json!({"law": {"use": "x", "proveNewKeys": false}})), 2);
         assert_eq!(law(json!({"evidence": {"key": {"signature": "c2ln"}}})), 1);
     }
 

@@ -23,5 +23,6 @@ What follows by itself:
   (`left_behind`, `leave_behind`, [session.md](session.md#devices-that-cant-follow)).
 - A device that is left behind shows as needing an update to the library's other devices, and says so itself.
 
-What doesn't: builds that say nothing count as 0, which stands for 0.7.0. `needs` follows what 0.7.0 refuses; a build
+What doesn't: builds that say nothing count as 0, which stands for 0.7.0. Development builds after it say nothing either;
+they count as 1 once they followed an entry that asks for it. `needs` follows what 0.7.0 refuses; a build
 older than that may stop at an entry `needs` calls 0.
