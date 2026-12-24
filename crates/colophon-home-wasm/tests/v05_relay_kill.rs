@@ -349,6 +349,7 @@ fn check(
 #[test]
 #[ignore = "about 5 minutes: scripts/test-home.sh runs it (cargo test --test v05_relay_kill -- --ignored)"]
 fn the_relay_killed_at_random_points_loses_nothing_and_receipts_nothing_twice() {
+    before_v1();
     if prerequisites().is_none() {
         return;
     }

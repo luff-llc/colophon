@@ -50,7 +50,7 @@ import ColophonKeys
     }
 
     @Test(.timeLimit(.minutes(10))) func recoverFromTheHomeWithAPasskey() async throws {
-        let relay = RelayHome(base: base, port: RelayHome.freePort())
+        let relay = RelayHome(base: base)
         defer { relay.stop() }
         let passkey = TestPasskey()
         let owner = owner(relay, passkey: passkey, roles: [.approve, .control])
@@ -123,7 +123,7 @@ import ColophonKeys
     }
 
     @Test(.timeLimit(.minutes(10))) func approveOwnJoinWithAPasskey() async throws {
-        let relay = RelayHome(base: base, port: RelayHome.freePort())
+        let relay = RelayHome(base: base)
         defer { relay.stop() }
         let passkey = TestPasskey()
         let owner = owner(relay, passkey: passkey, roles: [.approve, .control])
@@ -161,7 +161,7 @@ import ColophonKeys
     }
 
     @Test(.timeLimit(.minutes(10))) func aRecoverOnlyPasskeyReadsButDoesNotApprove() async throws {
-        let relay = RelayHome(base: base, port: RelayHome.freePort())
+        let relay = RelayHome(base: base)
         defer { relay.stop() }
         let passkey = TestPasskey()
         let owner = owner(relay, passkey: passkey, roles: [.recover])

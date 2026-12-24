@@ -425,10 +425,7 @@ pub fn seal_bytes(body: &[u8], primary: &dyn Signer, o: Opt) -> Value {
     if let Some(a) = p.get("assertion") {
         env.insert("assertion".into(), a.clone());
     }
-    for (name, group) in [
-        ("cosignatures", o.cos),
-        ("additions", o.adds),
-    ] {
+    for (name, group) in [("cosignatures", o.cos), ("additions", o.adds)] {
         if !group.is_empty() {
             let mut items: Vec<Value> = group
                 .iter()
@@ -534,7 +531,6 @@ pub fn secs(date: &str) -> i64 {
         + n(17, 19)
         - base_epoch()
 }
-
 
 // ---------------------------------------------------------------------------------------
 // Published keys and the shared keys.

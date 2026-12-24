@@ -4,9 +4,9 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use colophon_core::v05::account::{Change, CreateProgress, Creation, Identity, KeyringEdit};
-use colophon_core::v05::write::authority::TransitionRule;
 use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::records::Level;
+use colophon_core::v05::write::authority::TransitionRule;
 use serde_json::json;
 use support::*;
 
@@ -112,7 +112,10 @@ fn an_engine_over_a_created_account_is_unlocked_at_once() {
         )
         .unwrap();
     let w = engine_finish(&mut e, &host, &src, action);
-    assert!(!w.stores.is_empty(), "the owner approved a member without unlocking again");
+    assert!(
+        !w.stores.is_empty(),
+        "the owner approved a member without unlocking again"
+    );
     let _ = (&mut host, Level::Write, json!({}));
 }
 
@@ -123,7 +126,12 @@ fn an_engine_over_a_created_account_refuses_another_source() {
     let src = MemSource::new();
     src.store_account(&account);
     let id = account.id().as_str().to_string();
-    let last = src.listing().into_iter().filter(|p| p.starts_with("authority/")).max().unwrap();
+    let last = src
+        .listing()
+        .into_iter()
+        .filter(|p| p.starts_with("authority/"))
+        .max()
+        .unwrap();
     src.remove(&last);
     let r = Engine::open_created(
         src.clone(),
@@ -139,13 +147,30 @@ fn an_engine_over_a_created_account_refuses_another_source() {
 /// controller addition's signers, nobody for the genesis and for a home a recording entry added.
 #[test]
 fn members_and_controllers_say_who_signed_their_admission() {
+    support::before_v1();
     let mut f = create(&["notes"]);
     let home = appoint_home(&mut f);
     let m = f.host.identity(31);
-    admit(&mut f, &m, "Phone", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+    admit(
+        &mut f,
+        &m,
+        "Phone",
+        "device",
+        terms_for(&[("notes", "write")]),
+        terms_for(&[("notes", "write")]),
+    );
     let s = f.host.identity(40);
     let added = f.host.raw_controller(&s, "Laptop", &["approve"]);
-    let action = f.account.begin_keyring(&KeyringEdit { add_controllers: vec![added], ..Default::default() }, &[f.d.clone()]).unwrap();
+    let action = f
+        .account
+        .begin_keyring(
+            &KeyringEdit {
+                add_controllers: vec![added],
+                ..Default::default()
+            },
+            &[f.d.clone()],
+        )
+        .unwrap();
     run(&mut f.account, &f.host, action);
     let members = f.account.members();
     let phone = members.iter().find(|x| x.member.id == m).unwrap();
@@ -157,7 +182,10 @@ fn members_and_controllers_say_who_signed_their_admission() {
     assert_eq!(laptop.added_by, vec![f.d.clone()]);
     assert_eq!(laptop.added_seq, f.account.head().0);
     let mac = controllers.iter().find(|c| c.id == f.d).unwrap();
-    assert!(mac.added_by.is_empty() && mac.added_seq == 1, "the genesis has no adder");
+    assert!(
+        mac.added_by.is_empty() && mac.added_seq == 1,
+        "the genesis has no adder"
+    );
 }
 
 /// The removal follow-up (§17.5): when a controller's removal activates, the members whose grant
@@ -165,13 +193,28 @@ fn members_and_controllers_say_who_signed_their_admission() {
 /// anchor (its proposal) are listed; what it admitted before, and what another key admitted, is not.
 #[test]
 fn a_removal_lists_what_the_removed_key_admitted_since_the_anchor() {
+    support::before_v1();
     let mut f = create(&["notes"]);
     let early = f.host.identity(30);
-    admit(&mut f, &early, "Old phone", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+    admit(
+        &mut f,
+        &early,
+        "Old phone",
+        "device",
+        terms_for(&[("notes", "write")]),
+        terms_for(&[("notes", "write")]),
+    );
     let s = f.host.identity(40);
     let mut change = Change::default();
-    change.0.insert("keyring".into(), json!({"remove": [f.d.clone()], "keep": [s.clone()]}));
-    let proposal = f.account.begin_transition(&change, &[f.k.clone(), f.p.clone()], TransitionRule::Recovery);
+    change.0.insert(
+        "keyring".into(),
+        json!({"remove": [f.d.clone()], "keep": [s.clone()]}),
+    );
+    let proposal = f.account.begin_transition(
+        &change,
+        &[f.k.clone(), f.p.clone()],
+        TransitionRule::Recovery,
+    );
     let action = match proposal {
         Ok(a) => a,
         Err(e) => panic!("{e:?}"),
@@ -179,18 +222,48 @@ fn a_removal_lists_what_the_removed_key_admitted_since_the_anchor() {
     run(&mut f.account, &f.host, action);
     // While the removal is pending, the Mac key admits a member and adds an approve key.
     let late = f.host.identity(31);
-    admit(&mut f, &late, "Phone", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+    admit(
+        &mut f,
+        &late,
+        "Phone",
+        "device",
+        terms_for(&[("notes", "write")]),
+        terms_for(&[("notes", "write")]),
+    );
     let added = f.host.raw_controller(&s, "Laptop", &["approve"]);
-    let action = f.account.begin_keyring(&KeyringEdit { add_controllers: vec![added], ..Default::default() }, &[f.d.clone()]).unwrap();
+    let action = f
+        .account
+        .begin_keyring(
+            &KeyringEdit {
+                add_controllers: vec![added],
+                ..Default::default()
+            },
+            &[f.d.clone()],
+        )
+        .unwrap();
     run(&mut f.account, &f.host, action);
-    assert!(f.account.removal_follow_up().is_empty(), "nothing is removed yet");
+    assert!(
+        f.account.removal_follow_up().is_empty(),
+        "nothing is removed yet"
+    );
     let rec = f.account.record_due().unwrap();
     assert_eq!(rec.len(), 1, "the removal activates (no home: at once)");
-    assert!(!f.account.controllers().iter().any(|c| c.id == f.d), "the Mac key is removed");
+    assert!(
+        !f.account.controllers().iter().any(|c| c.id == f.d),
+        "the Mac key is removed"
+    );
     let follow = f.account.removal_follow_up();
     assert_eq!(follow.len(), 1, "{follow:?}");
     let r = &follow[0];
     assert_eq!(r.removed, vec![f.d.clone()]);
-    assert_eq!(r.members, vec![late.clone()], "only what it admitted since the anchor: {r:?}");
-    assert_eq!(r.controllers, vec![s.clone()], "the kept approve key it added: {r:?}");
+    assert_eq!(
+        r.members,
+        vec![late.clone()],
+        "only what it admitted since the anchor: {r:?}"
+    );
+    assert_eq!(
+        r.controllers,
+        vec![s.clone()],
+        "the kept approve key it added: {r:?}"
+    );
 }

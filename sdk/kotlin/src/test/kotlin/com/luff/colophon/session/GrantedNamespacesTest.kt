@@ -21,6 +21,20 @@ class GrantedNamespacesTest {
     private fun published(session: ColophonSession): Set<String> =
         session.state.value.namespaceRevisions.keys.filter { it != "colophon.authority" }.toSet()
 
+    @Test fun aNamedActIsPreviewedThenDoneByTheOwnerKey() = runBlocking<Unit> {
+        val d = Device(namespaces = listOf("notes"), libraryNamespaces = listOf("notes"))
+        try {
+            d.session.create()
+            val add = """{"name":"reader","holder":{"key":"k-agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}"""
+            assertTrue(d.session.previewAct("agent.add", add).contains("notes.read"))
+            d.session.performAct("agent.add", add)
+            assertEquals(SessionPhase.Ready, d.session.phase, d.describe())
+            assertTrue(d.session.previewAct("agent.remove", """{"name":"reader"}""").contains("notes.read"))
+            d.session.performAct("agent.remove", """{"name":"reader"}""")
+            assertTrue(runCatching { d.session.performAct("app.default", "{}") }.isFailure)
+        } finally { d.close() }
+    }
+
     @Test fun aMemberOfAWiderLibraryIsReadyAfterCreation() = runBlocking<Unit> {
         val cases = listOf(
             listOf("listening.podcasts") to listOf("listening.podcasts", "reading.saved", "notes", "reading.books"),

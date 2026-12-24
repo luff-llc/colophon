@@ -79,6 +79,6 @@ export COLOPHON_CROSS_SWIFT="$bin/ColophonCrossDevice"
 sdk/kotlin/gradlew -p sdk/kotlin --no-daemon --max-workers="$jobs" crossDeviceClasspath test --rerun \
   --tests com.luff.colophon.session.PairingTest --tests com.luff.colophon.session.RevokedReopenTest
 kotlin_count="$(bun scripts/cross-results.ts kotlin sdk/kotlin/build/test-results/test)"
-run_logged "$run_dir/bun.log" bun test tests/cross
+run_logged "$run_dir/bun.log" bun test ./tests/cross/*.test.ts
 bun_count="$(bun scripts/cross-results.ts bun "$run_dir/bun.log")"
 [[ "$source_hash" == "$(bash scripts/apple-provenance.sh "$root" hash)" ]] && bash scripts/apple-provenance.sh "$root" check

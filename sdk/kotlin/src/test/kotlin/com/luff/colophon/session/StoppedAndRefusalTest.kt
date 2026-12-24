@@ -7,9 +7,15 @@ import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountKeyId
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import java.io.File
+import java.math.BigInteger
+import java.security.KeyFactory
 import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.spec.ECPrivateKeySpec
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.*
 
 private fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -27,11 +33,12 @@ suspend fun raiseLayout(device: Device, layout: Int = 3, nowMs: Long = System.cu
     val envelope = assertNotNull(Json.obj(device.medium.read(last).toString(Charsets.UTF_8)))
     val headBody = Base64.getDecoder().decode(assertNotNull(envelope.string("body")))
     val seq = last.removePrefix("authority/").take(8).toInt()
-    val owner = accountKeyId(device.owner.publicKeys().signing)
+    val key = assertNotNull(device.configuration.ownerController)
+    val owner = accountKeyId(key.publicKeys().signing)
     val issued = accountFormatDate(nowMs)
     val body = ("{\"account\":\"$account\",\"anchor\":{\"digest\":\"${sha256Hex(headBody)}\",\"seq\":$seq},\"by\":\"$owner\"," +
         "\"change\":{\"layout\":$layout},\"issued\":\"$issued\",\"protocol\":\"colophon/transition/5\",\"signers\":[\"$owner\"]}").toByteArray()
-    val signature = device.owner.sign(body)
+    val signature = key.sign(body)
     val b64 = Base64.getEncoder()
     val transition = "{\"body\":\"${b64.encodeToString(body)}\",\"signature\":\"${b64.encodeToString(signature)}\"}".toByteArray()
     device.medium.write(listOf(MediumWrite("transitions/${sha256Hex(body)}.json", transition)))
@@ -39,6 +46,30 @@ suspend fun raiseLayout(device: Device, layout: Int = 3, nowMs: Long = System.cu
 
 /** A home's error body: the result, and bytes a session must never echo. */
 fun refusalBody(result: String): ByteArray = "{\"result\":\"$result\",\"detail\":\"SECRET-BODY-BYTES\"}".toByteArray()
+
+/** Keys a fixture holds, which is all that tells them from [SoftwareKeys]. */
+private class FixtureKeys(fixture: Map<String, Any?>) : AsyncKeyProvider {
+    private val signing = key(assertNotNull(fixture.obj("signing")))
+    private val agreement = key(assertNotNull(fixture.obj("agreement")))
+    override suspend fun publicKeys() = KeyPublicPoints(signing.second.copyOf(), agreement.second.copyOf())
+    override suspend fun sign(body: ByteArray): ByteArray = P256.sign(signing.first, body)
+    override suspend fun sharedSecret(peer: ByteArray): SecretBytes = SecretBytes.adopt(P256.agree(agreement.first, peer))
+    private fun key(pair: Map<String, Any?>): Pair<PrivateKey, ByteArray> {
+        fun bytes(name: String) = Base64.getDecoder().decode(assertNotNull(pair.string(name)))
+        return KeyFactory.getInstance("EC").generatePrivate(ECPrivateKeySpec(BigInteger(1, bytes("private")), P256.parameters)) to bytes("public")
+    }
+}
+
+/**
+ * A device of the library from before 1.0 that `crates/colophon-ffi/tests/v05_stopped.rs` writes: only such a library
+ * can be stopped. Its member may write `notes`.
+ */
+private fun earlier(homes: List<HomeConfiguration> = listOf(), files: Map<String, ByteArray>? = null): Device {
+    val fixture = assertNotNull(Json.obj(File(System.getProperty("colophon.repo") ?: "../..", "crates/colophon-ffi/tests/host-library.json").readText()))
+    val records = assertNotNull(fixture.obj("records")).mapValues { Base64.getDecoder().decode(it.value as String) }
+    return Device(medium = MemoryMedium(files ?: records), homes = homes, keys = FixtureKeys(assertNotNull(fixture.obj("member"))),
+        ownerKey = FixtureKeys(assertNotNull(fixture.obj("owner"))))
+}
 
 class StoppedAccountTest {
     private suspend fun items(session: ColophonSession): Int = admitted(session)
@@ -52,10 +83,10 @@ class StoppedAccountTest {
         // A home is configured (so a sync loop exists) but not appointed: the raise is final at once. Any request fails.
         val sent = AtomicInteger()
         val home = HomeConfiguration("https://home.example/", transport = HomeTransport { sent.incrementAndGet(); HttpAnswer(500u, listOf(), ByteArray(0)) })
-        val device = Device(homes = listOf(home))
+        val device = earlier(listOf(home))
         var relaunched: ColophonSession? = null
         try {
-            device.session.create()
+            device.session.restore()
             assertEquals(SessionPhase.Ready, device.session.phase, device.describe())
             note(device.session, "before")
             assertEquals(1, items(device.session))
@@ -82,12 +113,16 @@ class StoppedAccountTest {
             // Lock and unlock: back to stopped.
             device.session.lock()
             assertEquals(SessionPhase.Locked, device.session.phase)
+            val locked = device.session.state.value
+            assertFalse(device.session.syncNow())
+            assertEquals(locked, device.session.state.value)
+            assertEquals(0, sent.get())
             device.session.unlock()
             assertTrue(device.session.phase.isStopped, device.describe())
             device.session.shutdown()
             // Relaunch: still stopped, still readable.
             relaunched = ColophonSession(SessionConfiguration(memberLabel = "Test device", namespaces = listOf("notes"), medium = device.medium,
-                privateDirectory = device.dir, keys = device.member, ownerController = device.owner, homes = listOf(home), deviceSecrets = device.secrets))
+                privateDirectory = device.dir, keys = device.configuration.keys, ownerController = device.configuration.ownerController, homes = listOf(home), deviceSecrets = device.secrets))
             relaunched.restore()
             relaunched.stopSync()
             assertEquals(SessionPhase.Stopped(head + 1L, 3L), relaunched.phase)
@@ -99,15 +134,15 @@ class StoppedAccountTest {
     }
 
     private fun relaunch(device: Device, medium: MemoryMedium) = ColophonSession(SessionConfiguration(memberLabel = "Test device",
-        namespaces = listOf("notes"), medium = medium, privateDirectory = device.dir, keys = device.member, ownerController = device.owner,
+        namespaces = listOf("notes"), medium = medium, privateDirectory = device.dir, keys = device.configuration.keys, ownerController = device.configuration.ownerController,
         deviceSecrets = device.secrets))
 
     /** A stop once verified survives its evidence going missing: a store without the raise relaunches stopped and writes nothing. */
     @Test fun aStopSurvivesItsEvidenceGoingMissing() = runBlocking<Unit> {
-        val device = Device()
+        val device = earlier()
         var relaunched: ColophonSession? = null
         try {
-            device.session.create()
+            device.session.restore()
             note(device.session, "kept")
             val before = device.medium.listing().map { it.path }.toSet()
             raiseLayout(device)
@@ -129,14 +164,14 @@ class StoppedAccountTest {
 
     /** A record written elsewhere under the old authority and put into the store after the stop is not admitted. */
     @Test fun aRecordThatArrivesAfterTheStopIsNotAdmitted() = runBlocking<Unit> {
-        val device = Device()
+        val device = earlier()
         val files = HashMap<String, ByteArray>()
         var copy: Device? = null
         try {
-            device.session.create()
+            device.session.restore()
             note(device.session, "one")
             for (e in device.medium.listing()) files[e.path] = device.medium.read(e.path)
-            copy = Device(medium = MemoryMedium(files), member = device.member, owner = device.owner)
+            copy = earlier(files = files)
             copy.session.restore()
             assertEquals(SessionPhase.Ready, copy.session.phase, copy.describe())
             note(copy.session, "late")
@@ -154,9 +189,9 @@ class StoppedAccountTest {
 
     /** A raise that is only held (not yet due) changes nothing. */
     @Test fun aRaiseThatIsNotYetRecordedStopsNothing() = runBlocking<Unit> {
-        val device = Device()
+        val device = earlier()
         try {
-            device.session.create()
+            device.session.restore()
             raiseLayout(device, nowMs = System.currentTimeMillis() + 3_600_000)
             device.session.flushExternalChanges()
             assertFalse(device.session.phase.isStopped, device.describe())
@@ -197,7 +232,9 @@ class HomeRefusalTest {
 
     @Test fun unknownAndReservedRefusalsRetryAfterAndAnUnavailableHome() = runBlocking<Unit> {
         val w = World()
-        val device = Device(homes = listOf(w.creatorHome), createWithoutHome = false, history = HistoryAccess.EVERYONE)
+        val offset = AtomicLong()
+        val device = Device(homes = listOf(w.creatorHome), createWithoutHome = false, history = HistoryAccess.EVERYONE,
+            now = { System.currentTimeMillis() + offset.get() })
         try {
             device.session.create()
             device.session.stopSync()
@@ -211,7 +248,36 @@ class HomeRefusalTest {
                 assertFalse("SECRET" in device.session.homeIssues.toString(), "the body is never echoed")
                 assertEquals(SessionPhase.Ready, device.session.phase, "$code is not a state of the account")
             }
-            // `refused:notProvisioned` (403) ends the pass, as a refused call does, and is still only the home's word.
+            // The same signed 403 refuses only the PUT but denies the challenged read. Keep each verdict until retry.
+            note(device.session, "signed-put")
+            for (method in listOf(HttpMethod.PUT, HttpMethod.GET)) {
+                val path = if (method == HttpMethod.PUT) "/records/ops/" else "/pending?"
+                val code = "refused:noEntitlement"
+                val last = device.session.state.value.lastSyncedMs
+                val expected = if (method == HttpMethod.PUT) HomeSyncState.Offline(HomeWords.UNAVAILABLE) else HomeSyncState.Unauthorized
+                w.answer = { r ->
+                    when {
+                        r.method != method || path !in r.url -> null
+                        r.headers.none { it.name.equals("authorization", true) && it.value.startsWith("Colophon ") } ->
+                            HttpAnswer(401u, listOf(), ByteArray(0))
+                        else -> HttpAnswer(403u, listOf(Header("Retry-After", "5")), refusalBody(code))
+                    }
+                }
+                var count = 0
+                repeat(2) { attempt ->
+                    assertFalse(device.session.syncNow(), device.describe())
+                    if (attempt == 0) count = w.sent.get()
+                    assertEquals(expected, device.session.state.value.syncState, "$method: ${device.describe()}")
+                    assertEquals(listOf(HomeIssue(w.relay.id, HomeProblem.RemoteCallRefused(code, 5))), device.session.homeIssues)
+                    assertEquals(last, device.session.state.value.lastSyncedMs)
+                    assertEquals(count, w.sent.get())
+                }
+                offset.addAndGet(5_000)
+                w.answer = null
+                assertTrue(device.session.syncNow(), device.describe())
+                assertTrue(device.session.homeIssues.isEmpty(), device.describe())
+            }
+            // A 403 without a call is still only the home's word.
             w.answer = { r -> if (r.url.endsWith("/head")) null else HttpAnswer(403u, listOf(), refusalBody("refused:notProvisioned")) }
             device.session.syncNow()
             assertTrue(device.session.homeIssues.any { it.problem == HomeProblem.RemoteCallRefused("refused:notProvisioned") }, device.describe())
@@ -225,13 +291,22 @@ class HomeRefusalTest {
             assertTrue(device.session.homeIssues.any { it.problem == HomeProblem.HomeUnavailable(null) }, device.describe())
             assertFalse(device.session.phase.isStopped)
             assertTrue(device.session.hasUsableContent)
-            // `Retry-After` is honoured: not contacted again before then.
-            w.answer = { HttpAnswer(429u, listOf(Header("Retry-After", "120")), refusalBody("refused:window")) }
-            device.session.syncNow()
-            assertTrue(device.session.homeIssues.any { it.problem == HomeProblem.RemoteCallRefused("refused:window", 120) }, device.describe())
-            val count = w.sent.get()
-            device.session.syncNow(); device.session.syncNow()
-            assertEquals(count, w.sent.get(), "not contacted again before the time it asked for")
+            // The relay's per-address 429 has no result. A delayed 401 must wait before asking for a call.
+            val last = assertNotNull(device.session.state.value.lastSyncedMs)
+            for ((status, code) in listOf(429u to null, 401u to "refused:window", 429u to "refused:window", 503u to null)) {
+                val body = code?.let { refusalBody(it) } ?: ByteArray(0)
+                val problem = if (code == null) HomeProblem.HomeUnavailable(60) else HomeProblem.RemoteCallRefused(code, 60)
+                w.answer = { HttpAnswer(status, listOf(Header("Retry-After", "60")), body) }
+                val count = w.sent.get()
+                repeat(2) {
+                    assertFalse(device.session.syncNow(), device.describe())
+                    assertEquals(listOf(HomeIssue(w.relay.id, problem)), device.session.homeIssues)
+                    assertEquals(HomeSyncState.Offline(HomeWords.UNAVAILABLE), device.session.state.value.syncState)
+                    assertEquals(last, device.session.state.value.lastSyncedMs)
+                    assertEquals(count + 1, w.sent.get(), "one request, no further contact before the retry deadline")
+                }
+                offset.addAndGet(60_000)
+            }
         } finally { device.close(); w.relay.stop() }
     }
 
@@ -258,6 +333,15 @@ class HomeRefusalTest {
             first.session.syncNow()
             assertTrue(first.session.homeIssues.any { it.problem == HomeProblem.RemoteCallRefused("refused:revoked") }, first.describe())
             assertEquals(SessionPhase.Ready, first.session.phase)
+            // A delayed 401 cannot turn a pending join into a denied signed call, even on the cached attempt.
+            w.answer = { r -> if (r.url.endsWith("/head")) null else
+                HttpAnswer(401u, listOf(Header("Retry-After", "60")), refusalBody("refused:revoked")) }
+            repeat(2) {
+                assertFalse(joining.session.syncNow(), joining.describe())
+                assertEquals(SessionPhase.WaitingForApproval, joining.session.phase)
+                assertEquals(listOf(HomeIssue(w.relay.id, HomeProblem.WaitingForApproval)), joining.session.homeIssues)
+                assertEquals(HomeSyncState.Offline(HomeWords.UNAVAILABLE), joining.session.state.value.syncState)
+            }
         } finally { joining.close(); first.close(); w.relay.stop() }
     }
 }

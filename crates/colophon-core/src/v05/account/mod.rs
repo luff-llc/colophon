@@ -134,9 +134,13 @@
 //! | (new) proposals (§11.6) | [`Account::proposals`], [`Account::begin_propose`], [`Account::begin_resolution`] |
 mod action;
 mod combine;
+pub(crate) mod take_back;
+pub use combine::{CloseAsideHost, CloseAsideKeys, CloseAsideReason};
 #[path = "../../imports.rs"]
 pub mod imports;
-pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportDestination, ImportIssue, ImportReport};
+pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportIssue, ImportReport};
+mod upgrade;
+pub use upgrade::{NamespaceCheck, UpgradeCheck};
 mod law_view;
 pub use law_view::LawView;
 mod create;
@@ -152,15 +156,19 @@ mod unlock;
 pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
-pub use action::{LawChange, LawEvidence, 
-    ActionInfo, AddController, AddMode, CallTarget, Change, Finished, HomeCall, KeyringEdit, PendingAction,
-    RevokeKeep, SignerChoice,
+pub use action::{
+    new_key_statement, proven_key, read_offered_key, ActionInfo, CallTarget, Finished, HomeCall,
+    LawChange, LawEvidence, PendingAction, SignerChoice, UnprovenKey,
 };
-pub use create::{check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry};
+#[cfg(feature = "v5-writers")]
+pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
+pub use create::{
+    check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry,
+};
 pub use read::Standing;
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
-    ProposalInfo, RemovalFollowUp, SeenActivation,
+    ProposalInfo, RemovalFollowUp, SeenActivation, WaitingLaw,
 };
 pub use tool_call::{
     CallResult, PendingToolCall, ToolCall, ToolFinished, ToolLedgerEntry, ToolLedgerState,
@@ -295,18 +303,30 @@ fn raised_layout(objects: &Objects, digest: &str) -> Option<u64> {
     use crate::v05::encoding::bounds;
     use crate::v05::history::envelope::AuthEnvelope;
     let entry = objects.entries.iter().find_map(|b| {
-        AuthEnvelope::parse(b, bounds::AUTHORITY_BODY, bounds::AUTHORITY_BODY.saturating_mul(2), false)
-            .ok()
-            .filter(|e| e.digest == digest)
+        AuthEnvelope::parse(
+            b,
+            bounds::AUTHORITY_BODY,
+            bounds::AUTHORITY_BODY.saturating_mul(2),
+            false,
+        )
+        .ok()
+        .filter(|e| e.digest == digest)
     })?;
     if entry.value.get("kind").and_then(serde_json::Value::as_str) != Some("activate") {
         return None;
     }
-    let embedded = entry.value.get("transition").and_then(serde_json::Value::as_str)?;
-    let bytes =
-        crate::v05::encoding::decode_base64(embedded, bounds::TRANSITION_ENVELOPE).ok()?;
-    let t = AuthEnvelope::parse(&bytes, bounds::TRANSITION_ENVELOPE, bounds::TRANSITION_ENVELOPE, false)
-        .ok()?;
+    let embedded = entry
+        .value
+        .get("transition")
+        .and_then(serde_json::Value::as_str)?;
+    let bytes = crate::v05::encoding::decode_base64(embedded, bounds::TRANSITION_ENVELOPE).ok()?;
+    let t = AuthEnvelope::parse(
+        &bytes,
+        bounds::TRANSITION_ENVELOPE,
+        bounds::TRANSITION_ENVELOPE,
+        false,
+    )
+    .ok()?;
     t.value
         .get("change")
         .and_then(|c| c.get("layout"))
@@ -325,6 +345,17 @@ pub struct Work {
     pub fold_applied: u64,
 }
 
+/// A [`FoldSnapshot`] as a save writes it: the state as JSON text written straight from the fold, the order borrowed.
+#[derive(Serialize)]
+pub(crate) struct FoldOut<'a> {
+    pub namespace: &'a str,
+    pub print: String,
+    pub state: Box<serde_json::value::RawValue>,
+    pub order: &'a [String],
+    pub clock: u64,
+    pub applied: u64,
+}
+
 /// One namespace's fold, as a sealed checkpoint carries it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FoldSnapshot {
@@ -340,7 +371,9 @@ pub struct FoldSnapshot {
     pub clock: u64,
     /// Operations applied.
     pub applied: u64,
-    /// The admitted operations.
+    /// The admitted operations. Not stored: they are the views of the operations folded, which the judgement
+    /// gives again at open.
+    #[serde(skip)]
     pub admitted: Vec<crate::model::OperationView>,
 }
 
@@ -571,12 +604,7 @@ fn prune_heads(objects: &mut Objects, state: &crate::v05::history::State, now_ms
     // unknown fields, a current unexpired home's signature, the clock) with the held history
     // reaching it and agreeing with it. Fork evidence and heads ahead of the history are not
     // settled, so they are all kept.
-    let homes: Vec<(String, Vec<u8>)> = state
-        .current_homes()
-        .iter()
-        .filter(|m| m.expires_ms.is_none_or(|e| now_ms <= e))
-        .map(|m| (m.request.member_id(), m.request.signing.clone()))
-        .collect();
+    let homes = state.current_home_keys(now_ms);
     let ctx = crate::v05::heads::HeadContext {
         account: state.account(),
         history: state.history(),
@@ -619,7 +647,8 @@ fn prune_heads(objects: &mut Objects, state: &crate::v05::history::State, now_ms
         .iter()
         .enumerate()
         .filter(|(i, b)| {
-            b.len() <= crate::v05::calls::MAX_HEAD_ENVELOPE && (settled[*i].is_none() || keep.contains(i))
+            b.len() <= crate::v05::calls::MAX_HEAD_ENVELOPE
+                && (settled[*i].is_none() || keep.contains(i))
         })
         .map(|(_, b)| b.clone())
         .collect();
@@ -856,7 +885,9 @@ impl Account {
         // Pruned at the earlier of this clock and the one the saved state was made at: a head is
         // dropped only when one kept for its claim is usable at both, so a clock set back between
         // two runs never leaves a claim with only heads that are ahead of it.
-        let prune_clock = persisted.checkpoint_clock().map_or(now_ms, |t| t.min(now_ms));
+        let prune_clock = persisted
+            .checkpoint_clock()
+            .map_or(now_ms, |t| t.min(now_ms));
         if prune_heads(&mut all, d.auth.state(), prune_clock) {
             // Derived again from the exact retained objects, never from a checkpoint folded with
             // the heads just dropped; the marks, the high-water mark and the floors are kept.
@@ -925,24 +956,25 @@ impl Account {
     /// namespace revisions before, or `None` with nothing changed when it cannot.
     pub(super) fn extend_records(
         &mut self,
-        new: &[HeldRecord],
+        new: &mut [HeldRecord],
         now: i64,
     ) -> Option<BTreeMap<String, u64>> {
         if now != self.now_ms {
             return None;
         }
-        let mut fresh: Vec<&HeldRecord> = Vec::new();
+        let mut fresh: Vec<usize> = Vec::new();
         let mut seen: BTreeSet<(&str, &[u8])> = BTreeSet::new();
-        for r in new {
+        for (i, r) in new.iter().enumerate() {
             let key = (r.path.as_str(), r.bytes.as_slice());
             let held = self
                 .records
                 .binary_search_by(|h| (h.path.as_str(), h.bytes.as_slice()).cmp(&key))
                 .is_ok();
             if !held && seen.insert(key) {
-                fresh.push(r);
+                fresh.push(i);
             }
         }
+        drop(seen);
         let before: BTreeMap<String, u64> = self
             .d
             .folded
@@ -952,15 +984,19 @@ impl Account {
         if fresh.is_empty() {
             return Some(before);
         }
-        fresh.sort_by(|a, b| (&a.path, &a.bytes).cmp(&(&b.path, &b.bytes)));
+        fresh.sort_by(|a, b| {
+            let (a, b) = (&new[*a], &new[*b]);
+            (&a.path, &a.bytes).cmp(&(&b.path, &b.bytes))
+        });
         let placed: Vec<(usize, &HeldRecord)> = fresh
             .iter()
+            .map(|i| &new[*i])
             .enumerate()
             .map(|(i, r)| {
                 let at = self.records.partition_point(|h| {
                     (h.path.as_str(), h.bytes.as_slice()) < (r.path.as_str(), r.bytes.as_slice())
                 });
-                (at + i, *r)
+                (at + i, r)
             })
             .collect();
         // A held byte string at one of these paths that is no record at all would be dropped
@@ -1001,23 +1037,32 @@ impl Account {
         if !ok {
             return None;
         }
+        // The records move in: on a first load they are the whole library, and a copy would hold it twice.
+        let at_new: Vec<usize> = placed.iter().map(|(at, _)| *at).collect();
+        drop(placed);
+        let mut placed = at_new
+            .into_iter()
+            .zip(fresh.into_iter().map(|i| HeldRecord {
+                path: std::mem::take(&mut new[i].path),
+                bytes: std::mem::take(&mut new[i].bytes),
+            }));
         if placed.len() <= 16 {
-            for (pos, r) in &placed {
-                self.records.insert(*pos, (*r).clone());
+            for (pos, r) in placed {
+                self.records.insert(pos, r);
             }
         } else {
             let old = std::mem::take(&mut self.records);
             let mut merged: Vec<HeldRecord> = Vec::with_capacity(total);
             let mut old_it = old.into_iter();
             let mut at = 0usize;
-            for (pos, r) in &placed {
-                while at < *pos {
+            for (pos, r) in placed.by_ref() {
+                while at < pos {
                     if let Some(o) = old_it.next() {
                         merged.push(o);
                     }
                     at += 1;
                 }
-                merged.push((*r).clone());
+                merged.push(r);
                 at += 1;
             }
             merged.extend(old_it);
@@ -1038,7 +1083,7 @@ impl Account {
             .records
             .binary_search_by(|r| (r.path.as_str(), r.bytes.as_slice()).cmp(&(path, bytes)))
             .ok()?;
-        self.d.judgement.records.get(i)
+        self.d.judgement.records.get(i).map(|r| &**r)
     }
 
     /// What changed when `before` (namespace revisions) became what the derivation holds, the
@@ -1317,7 +1362,9 @@ impl Account {
     /// step and asks to be updated: `newerFormat`.
     pub(crate) fn refuse_if_stopped(&self) -> Result<()> {
         if self.stop_seq().is_some() {
-            return Err(crate::v05::Failure::NewerFormat(self.stopped_write_message()));
+            return Err(crate::v05::Failure::NewerFormat(
+                self.stopped_write_message(),
+            ));
         }
         Ok(())
     }
@@ -1384,7 +1431,10 @@ impl Account {
             Some(&self.d.keys),
             self.modules(),
         )?;
-        let (mine, theirs) = (derived::fingerprint(&self.d)?, derived::fingerprint(&fresh)?);
+        let (mine, theirs) = (
+            derived::fingerprint(&self.d)?,
+            derived::fingerprint(&fresh)?,
+        );
         if mine != theirs {
             let part = mine
                 .iter()
@@ -1435,7 +1485,8 @@ impl Account {
                 .checkpoint()
                 .map_err(|e| crate::v05::malformed(e.0))?;
             require(
-                state == overlay_state && admitted == serde_json::to_string(&all).unwrap_or_default(),
+                state.get() == overlay_state.get()
+                    && admitted == serde_json::to_string(&all).unwrap_or_default(),
                 "the live overlay differs from a fold of the merged order",
             )?;
         }
@@ -1476,22 +1527,56 @@ impl Account {
     pub(crate) fn checkpoint_verifier(&mut self) {
         self.persisted = Persisted::checkpoint_exact(&self.objects, &self.persisted, self.now_ms);
     }
-    /// What this device may remember of the held records' crypto, for the engine's sealed
-    /// checkpoint (crate-private: a caller could not tell it from verified state).
-    pub(crate) fn export_judge_memo(&self) -> Vec<crate::v05::records::RecordMemo> {
+    /// What this device may remember of the crypto of the held records `keep` takes, for the engine's sealed
+    /// state (crate-private: a caller could not tell it from verified state). A save seals the memo of what arrived
+    /// since.
+    pub(crate) fn export_judge_memo_where(
+        &self,
+        keep: impl Fn(&HeldRecord) -> bool,
+    ) -> Vec<crate::v05::records::RecordMemo> {
         self.d
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .export_memo(&self.records)
+            .export_memo(self.records.iter().filter(|r| keep(r)))
+    }
+    /// The namespaces folded, each with the number of operations folded.
+    pub(crate) fn fold_lengths(&self) -> BTreeMap<String, usize> {
+        self.d
+            .folded
+            .iter()
+            .map(|(ns, f)| (ns.clone(), f.fold.order.len()))
+            .collect()
+    }
+    /// The rolling hash of the first `n` operations a namespace folds, when it folds that many.
+    pub(crate) fn fold_prefix(&self, namespace: &str, n: usize) -> Option<[u8; 32]> {
+        self.d.folded.get(namespace)?.fold.hashes.get(n).copied()
+    }
+    /// The print of the verified standing the folds were made under, hex.
+    /// Lets go of the folds a saved state restored, once the records are loaded: the derived folds have taken over
+    /// from them (a whole second copy of each namespace's state otherwise).
+    pub(crate) fn drop_fold_seed(&mut self) {
+        self.fold_seed.clear();
+    }
+    /// The fold a saved state restored for `namespace`, when it was made under the standing held now.
+    pub(crate) fn saved_fold(&self, namespace: &str) -> Option<&crate::engine::Namespace> {
+        let print = crate::v05::engine::hex(&self.d.print);
+        self.fold_seed
+            .get(namespace)
+            .filter(|(p, _)| *p == print)
+            .map(|(_, f)| &f.fold)
+    }
+    pub(crate) fn fold_print(&self) -> String {
+        crate::v05::engine::hex(&self.d.print)
     }
     /// Take a memo back from a checkpoint whose seal verified.
     pub(crate) fn import_judge_memo(&mut self, memo: Vec<crate::v05::records::RecordMemo>) {
+        let account = self.d.auth.account().clone();
         self.d
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .import_memo(memo);
+            .import_memo(memo, &account);
     }
     /// The live candidates held (sorted by path and bytes): what is left after each is judged
     /// and what can no longer matter is dropped. A merge of exactly these into an account with
@@ -1518,10 +1603,19 @@ impl Account {
     }
     /// [`Account::merge_live`] for what the device already held (the engine's first read of its
     /// store): taken even when stopped.
-    pub(crate) fn merge_live_held(&mut self, candidates: Vec<HeldRecord>, now_ms: i64) -> Result<Changes> {
+    pub(crate) fn merge_live_held(
+        &mut self,
+        candidates: Vec<HeldRecord>,
+        now_ms: i64,
+    ) -> Result<Changes> {
         self.merge_live_inner(candidates, now_ms, true)
     }
-    fn merge_live_inner(&mut self, candidates: Vec<HeldRecord>, now_ms: i64, held: bool) -> Result<Changes> {
+    fn merge_live_inner(
+        &mut self,
+        candidates: Vec<HeldRecord>,
+        now_ms: i64,
+        held: bool,
+    ) -> Result<Changes> {
         crate::v05::write::check_issued(now_ms)?;
         // A stopped reader admits no live candidate (§1 "A stop"): what arrives now is ignored, not held.
         if !held && self.stop_seq().is_some() {
@@ -1979,29 +2073,24 @@ impl Account {
     }
     /// The namespace folds, for the engine's sealed checkpoint: what a resumed open reuses
     /// instead of folding every operation again. Crate-private (it holds plaintext state).
-    pub(crate) fn export_folds(&self) -> Vec<FoldSnapshot> {
-        let print = crate::v05::engine::hex(&self.d.print);
-        self.d
-            .folded
-            .iter()
-            .filter_map(|(ns, f)| {
-                Some(FoldSnapshot {
-                    namespace: ns.clone(),
-                    print: print.clone(),
-                    state: f.fold.state.checkpoint().ok()?,
-                    order: f.fold.order.clone(),
-                    clock: f.fold.clock,
-                    applied: f.fold.applied,
-                    admitted: f.admitted.clone(),
-                })
-            })
-            .collect()
+    pub(crate) fn export_fold<'a>(&'a self, namespace: &'a str) -> Option<FoldOut<'a>> {
+        let f = self.d.folded.get(namespace)?;
+        Some(FoldOut {
+            namespace,
+            print: crate::v05::encoding::hex(&self.d.print),
+            state: f.fold.state.checkpoint().ok()?,
+            order: &f.fold.order,
+            clock: f.fold.clock,
+            applied: f.fold.applied,
+        })
     }
     /// Take namespace folds back from a checkpoint whose seal verified. They are used only
     /// when the verified standing they were made under (the print) and the operations folded
     /// are exactly those the judgement now yields, as a prefix.
-    pub(crate) fn import_folds(&mut self, snaps: Vec<FoldSnapshot>) {
-        for s in snaps {
+    /// Takes back the folds of a saved state. `saved` is the state's JSON as the part held it: kept as the fold's
+    /// snapshot at its length, so a late record rewinds there and resuming serializes nothing.
+    pub(crate) fn import_folds(&mut self, snaps: Vec<(FoldSnapshot, std::sync::Arc<[u8]>)>) {
+        for (s, saved) in snaps {
             let Ok(state) = crate::domain::State::restore(
                 &s.namespace,
                 self.d.auth.kinds(&s.namespace),
@@ -2011,12 +2100,17 @@ impl Account {
                 continue;
             };
             let hashes = crate::engine::prefix_hashes(&s.order);
+            let at = crate::engine::Snapshot {
+                position: s.order.len(),
+                digest: hashes.last().copied().unwrap_or([0; 32]),
+                state: saved,
+            };
             let fold = crate::engine::Namespace {
                 state,
                 order: s.order,
                 hashes,
                 clock: s.clock,
-                checkpoints: Vec::new(),
+                checkpoints: vec![at],
                 applied: s.applied,
             };
             self.fold_seed.insert(
@@ -2039,12 +2133,32 @@ impl Account {
         &self.d.auth
     }
 
+    /// A home can omit losing branches after a verified resolve (§8.6).
+    /// Preview only a disputed page, using the same authority as intake.
+    pub(crate) fn first_unresolved(
+        &self,
+        page: &Objects,
+        mut missing: impl Iterator<Item = u64>,
+    ) -> Result<Option<u64>> {
+        check_bounds(&self.objects, &[], page, &[])?;
+        let mut combined = self.objects.clone();
+        union(&mut combined, page);
+        let verdict = crate::v05::history::verify_history(&combined, &self.persisted, self.now_ms);
+        let state = intake::verified_state(&verdict)?;
+        Ok(missing.find(|seq| !state.resolved_forks().iter().any(|(at, _)| at == seq)))
+    }
+
     /// Refusal handling compares law standing against the prefix the home acknowledged.
     pub(crate) fn authority_prefix(&self, seq: u64) -> Option<crate::v05::history::State> {
         let anchor = self.branch_digests().get(seq.checked_sub(1)? as usize)?;
-        crate::v05::history::home::verify_branch(&self.objects, &self.persisted, anchor, self.now_ms)
-            .ok()
-            .filter(|state| state.history().last() == Some(anchor))
+        crate::v05::history::home::verify_branch(
+            &self.objects,
+            &self.persisted,
+            anchor,
+            self.now_ms,
+        )
+        .ok()
+        .filter(|state| state.history().last() == Some(anchor))
     }
     /// The epoch keys this account holds, for the engine's blob and live-state work.
     /// Crate-private: nothing outside the crate can read a key through it.
@@ -2277,7 +2391,7 @@ impl Account {
         if only_records {
             // New records after nothing else: the derivation is extended, not rebuilt, and no
             // held record or object is copied.
-            if let Some(before) = self.extend_records(&incoming.records, now) {
+            if let Some(before) = self.extend_records(&mut incoming.records, now) {
                 let mut c = self.changes_since(&before);
                 c.foreign = foreign;
                 self.commit_intake(waiting, &intake);

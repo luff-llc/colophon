@@ -12,10 +12,6 @@
 //!   cargo test -p colophon-cli --test rehearsal_relay -- --ignored
 //! ```
 #![allow(clippy::unwrap_used)]
-#[path = "../examples/rehearsal_owner.rs"]
-#[allow(dead_code)]
-mod owner;
-
 use colophon_cli::args;
 use colophon_cli::commands::Reply;
 use colophon_cli::error::CliResult;
@@ -26,6 +22,9 @@ use std::path::Path;
 
 mod relay_support;
 use relay_support::{env, start, strs, ORIGIN, TOKEN};
+
+/// The token is read from the process's environment, which every test here shares.
+static TOKEN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn ops_held(dir: &Path) -> usize {
     fn walk(d: &Path, n: &mut usize) {
@@ -46,36 +45,30 @@ fn ops_held(dir: &Path) -> usize {
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
 fn a_rehearsal_against_the_reference_relay() {
+    let _token = TOKEN_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
     let tmp = std::env::temp_dir().join(format!("colophon-rehearsal-{tag}"));
     let relay = start(&tmp.join("relay"));
     let (owner_root, agent_root) = (tmp.join("owner"), tmp.join("agent"));
-    let own = |argv: &[&str]| -> CliResult<Value> {
-        owner::run(&mut env(&owner_root, relay.port), &strs(argv)).map(|r| r.value)
-    };
-    let agent = |argv: &[&str]| -> CliResult<Reply> {
-        colophon_cli::commands::run(
-            &mut env(&agent_root, relay.port),
-            &args::parse(&strs(argv))?,
-        )
+    let cli = |root: &Path, argv: &[&str]| -> CliResult<Reply> {
+        colophon_cli::commands::run(&mut env(root, relay.port), &args::parse(&strs(argv))?)
     };
 
     // Without the token the door refuses; with it, the account is made and uploaded.
-    let e = own(&["--home", ORIGIN, "create", "--slot", "rehearsal-relay"]).unwrap_err();
+    let home = format!("{ORIGIN}/v1/libraries/rehearsal-relay");
+    let create = ["create", "--home", &home, "--namespaces", "reading.books"];
+    let e = cli(&owner_root, &create).unwrap_err();
     assert_eq!(e.reason(), "noEntitlement", "{e}");
     assert!(
         !owner_root.exists(),
         "a refused provision leaves nothing behind"
     );
     std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
-    let invite = own(&["--home", ORIGIN, "create", "--slot", "rehearsal-relay"]);
+    let invite = cli(&owner_root, &create);
     std::env::remove_var("COLOPHON_PROVISION_TOKEN");
-    let invite = invite.unwrap();
+    let invite = invite.unwrap().value;
     assert!(!invite.to_string().contains(TOKEN));
-    assert_eq!(
-        invite["home"],
-        format!("{ORIGIN}/v1/libraries/rehearsal-relay")
-    );
+    assert_eq!(invite["home"], home);
 
     let join = [
         "join",
@@ -87,22 +80,19 @@ fn a_rehearsal_against_the_reference_relay() {
         "--as",
         "helper",
     ];
-    let r = agent(&join).unwrap();
+    let r = cli(&agent_root, &join).unwrap();
     assert_eq!(r.exit, 3, "{}", r.value);
     let request = r.value["request"].as_str().unwrap().to_string();
-    own(&[
-        "approve",
-        "--request",
-        &request,
-        "--access",
-        "reading.books:write",
-        "--yes",
-    ])
+    let approved = cli(
+        &owner_root,
+        &["approve", &request, "--write", "reading.books", "--yes"],
+    )
     .unwrap();
-    let joined = agent(&join).unwrap();
+    assert_eq!(approved.value["approved"], r.value["memberId"]);
+    let joined = cli(&agent_root, &join).unwrap();
     assert_eq!(joined.exit, 0, "{}", joined.value);
 
-    // The agent over MCP: one record however often the same request ID is sent.
+    // The agent writes over MCP, then replays the request from the CLI.
     let mut e = env(&agent_root, relay.port);
     let dir = colophon_cli::dir::select_member(&agent_root, Some("helper")).unwrap();
     let session = Session::open(&e, dir).unwrap();
@@ -114,30 +104,46 @@ fn a_rehearsal_against_the_reference_relay() {
     let mut ask = |v: Value| server.handle(v.to_string().as_bytes()).unwrap();
     ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                "params": {"protocolVersion": "2025-06-18"}}));
-    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+    let book = json!({"id": "b1", "title": "Dune", "creator": "Frank Herbert"});
+    let first = ask(
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
         "name": "reading.books__addBook",
-        "arguments": {"id": "b1", "title": "Dune", "creator": "Frank Herbert"},
-        "_meta": {"colophon/requestId": "relay-1"}}});
-    let first = ask(call.clone());
-    assert_eq!(first["result"]["isError"], false, "{first}");
-    assert_eq!(first["result"]["structuredContent"]["published"], true);
-    let again = ask(call);
-    assert_eq!(
-        again["result"]["structuredContent"]["result"],
-        first["result"]["structuredContent"]["result"]
+        "arguments": book,
+        "_meta": {"colophon/requestId": "relay-1"}}}),
     );
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let receipt = &first["result"]["structuredContent"];
+    assert_eq!(receipt["published"], true);
     let refused = ask(
         json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
         "name": "reading.books__addBook", "arguments": {"id": 7}}}),
     );
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     drop(server);
+    let again = cli(
+        &agent_root,
+        &[
+            "--as",
+            "helper",
+            "call",
+            "reading.books__addBook",
+            "--input",
+            &book.to_string(),
+            "--request-id",
+            "relay-1",
+        ],
+    )
+    .unwrap();
+    assert_eq!(again.exit, 0, "{}", again.value);
+    assert_eq!(&again.value, receipt);
     assert_eq!(ops_held(&relay.dir), 1, "the home holds one record");
 
     // The owner's device reads it as the person; the agent is listed with its kind.
-    let books = own(&["query", "reading.books__books"]).unwrap();
+    let books = cli(&owner_root, &["query", "reading.books__books"])
+        .unwrap()
+        .value;
     assert!(books.to_string().contains("Dune"), "{books}");
-    let members = own(&["members"]).unwrap();
+    let members = cli(&owner_root, &["members"]).unwrap().value;
     assert!(
         members["members"]
             .as_array()
@@ -146,6 +152,150 @@ fn a_rehearsal_against_the_reference_relay() {
             .any(|m| m["member"]["kind"] == "agent"),
         "{members}"
     );
+    // A second edit arrives after listing but before the person chooses the first.
+    let write = |kind: &str, input: Value| {
+        let reply = cli(
+            &owner_root,
+            &["write", "reading.books", kind, &input.to_string()],
+        )
+        .unwrap();
+        assert_eq!(reply.value["published"], true, "{}", reply.value);
+    };
+    let conflicts = || cli(&owner_root, &["conflicts"]).unwrap().value["conflicts"].clone();
+    write(
+        "setPlan",
+        json!({"id":"b1","status":"paused","expect":"earlier"}),
+    );
+    let displayed = conflicts();
+    assert_eq!(displayed[0]["resolves"].as_array().unwrap().len(), 1);
+    let choice = displayed[0]["resolves"][0].as_str().unwrap();
+    write(
+        "setPlan",
+        json!({"id":"b1","status":"finished","expect":"earlier"}),
+    );
+    let changed = conflicts();
+    assert_eq!(changed[0]["resolves"].as_array().unwrap().len(), 2);
+    // The read-only MCP listing and the CLI must name the same decision.
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"journey","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"library_conflicts","arguments":{}}}),
+    ].map(|v| v.to_string()).join("\n");
+    let mut replies = Vec::new();
+    colophon_cli::mcp::serve(
+        &mut env(&owner_root, relay.port),
+        None,
+        input.as_bytes(),
+        &mut replies,
+    )
+    .unwrap();
+    let mcp = serde_json::Deserializer::from_slice(&replies)
+        .into_iter::<Value>()
+        .nth(1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        mcp["result"]["structuredContent"]["conflicts"], changed,
+        "{mcp}"
+    );
+    let count = ops_held(&relay.dir);
+    let keep = |choice: &str, row: &Value| {
+        cli(
+            &owner_root,
+            &[
+                "conflicts",
+                "keep",
+                choice,
+                "--review",
+                row["review"].as_str().unwrap(),
+                "--yes",
+            ],
+        )
+    };
+    assert!(cli(&owner_root, &["conflicts", "keep", choice, "--yes"]).is_err());
+    assert_eq!(
+        keep(choice, &displayed[0]).unwrap_err().reason(),
+        "conflict"
+    );
+    assert_eq!(ops_held(&relay.dir), count);
+    assert_eq!(conflicts(), changed);
+    // A note may share its book's ID. The two reviews must select distinct parts.
+    write("addNote", json!({"id":"b1","book":"b1","text":"original"}));
+    write("deleteNote", json!({"id":"b1","expect":"earlier"}));
+    let both = conflicts();
+    assert_eq!(both.as_array().unwrap().len(), 2);
+    let note = both
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["component"] == "text")
+        .unwrap();
+    let delete = note["resolves"][0].as_str().unwrap();
+    assert!(keep(delete, note).is_err());
+    assert_eq!(note["current"], "original");
+    assert_eq!(keep(choice, &changed[0]).unwrap().value["settled"], true);
+    let remaining = conflicts();
+    assert_eq!(remaining, json!([note]));
+    assert_eq!(keep("current", note).unwrap().value["settled"], true);
+    assert_eq!(conflicts(), json!([]));
+    // Keeping only the text of a session correction would discard its duration.
+    write(
+        "editNote",
+        json!({"id":"b1","expect":"earlier","text":"Read for 12 minutes",
+               "org.luff.sepia.readingSession":{"minutes":12}}),
+    );
+    let structured = conflicts();
+    assert_eq!(structured[0]["current"], "original");
+    assert!(structured[0]["resolve"].is_null());
+    assert!(structured[0].get("review").is_none());
+    let count = ops_held(&relay.dir);
+    assert!(keep(structured[0]["resolves"][0].as_str().unwrap(), note).is_err());
+    assert_eq!(ops_held(&relay.dir), count);
+    assert_eq!(conflicts(), structured);
+    let detail = cli(
+        &owner_root,
+        &["query", "reading.books__book", "--input", r#"{"id":"b1"}"#],
+    )
+    .unwrap();
+    assert_eq!(
+        detail.value["result"]["value"]["value"]["currentReading"]["status"],
+        "paused"
+    );
     drop(relay);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The upgrade against the home itself: the new library gets its place at the token door, and is
+/// compared as that home returns it.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn an_upgrade_against_the_reference_relay() {
+    let _token = TOKEN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-upgrade-relay-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let root = tmp.join("owner");
+    let cli = |argv: &[&str]| {
+        colophon_cli::commands::run(&mut env(&root, relay.port), &args::parse(&strs(argv)).unwrap())
+    };
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let made = cli(&["create", "--home", ORIGIN, "--namespaces", "notes,reading.books"]).unwrap().value;
+    let old = made["account"].as_str().unwrap();
+    let device = format!("{old}/device");
+    for i in 0..5 {
+        cli(&["--as", &device, "write", "reading.books", "addBook",
+            &json!({"id": format!("b{i}"), "title": format!("Book {i}"), "creator": "A"}).to_string()]).unwrap();
+    }
+    cli(&["--as", &device, "sync"]).unwrap();
+    let held = ops_held(&tmp.join("relay"));
+    let rehearsal = cli(&["upgrade", "--from", old, "--rehearse"]).unwrap();
+    assert_eq!((rehearsal.exit, held), (0, ops_held(&tmp.join("relay"))), "{:#}", rehearsal.value);
+    let preview = cli(&["upgrade", "--from", old]).unwrap().value;
+    let moved = cli(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]).unwrap();
+    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
+    assert_eq!((moved.exit, &moved.value["ok"]), (0, &json!(true)), "{:#}", moved.value);
+    assert_eq!(moved.value["check"]["namespaces"]["reading.books"]["operations"], 5);
+    assert_eq!(ops_held(&tmp.join("relay")), held + 5);
     let _ = std::fs::remove_dir_all(&tmp);
 }

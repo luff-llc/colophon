@@ -3,7 +3,7 @@ import Foundation
 
 enum BlobStagePlan: Sendable {
     case published(BlobManifestInfo)
-    case write(AccountBlobWriter, any RecordMedium)
+    case write(AccountBlobWriter)
 }
 
 struct StagedBlob: Sendable {
@@ -42,7 +42,7 @@ extension SessionWorker {
             let writer = try await engine.run { engine in
                 try withEntropy(32) { try engine.beginBlob(namespace: space, mediaType: mediaType, entropy: $0) }
             }
-            let sealed = try await BlobIO.store(.file(file), writer: writer, medium: storage(),
+            let sealed = try await BlobIO.store(.file(file), writer: writer, worker: self,
                                                 expected: .init(digest: digest, size: size), progress: nil)
             payload["manifest"] = try JSONSerialization.jsonObject(with: sealed)
             children[index]["payload"] = payload
@@ -53,15 +53,21 @@ extension SessionWorker {
     }
 
     /// The engine half of an upload, inside the gate and quick: the published manifest when identical content is
-    /// already published, else a blob writer and the medium to store its chunks in. The chunks themselves are
-    /// encrypted and stored outside the gate (`BlobIO.store`), so a large upload holds no other session operation.
+    /// already published, else a blob writer. Streaming runs outside the gate (`BlobIO.store`).
     func beginBlobStage(namespace: String, mediaType: String, digest: String) async throws -> BlobStagePlan {
         try await inGate {
             let engine = try requireEngine()
             if let existing = try? await blobManifestLocked(engine, namespace: namespace, digest: digest) { return .published(existing) }
             let writer = try await engine.run { engine in try withEntropy(32) { try engine.beginBlob(namespace: namespace, mediaType: mediaType, entropy: $0) } }
-            return .write(writer, try storage())
+            return .write(writer)
         }
+    }
+
+    /// Each write runs on the same serial executor as folder listings. A refresh triggered by one
+    /// chunk cannot hold the shared folder lock against the next. Never hold the gate across a stream.
+    func storeBlobChunk(_ chunk: BlobChunk) throws {
+        try Task.checkCancellation()
+        try storage().write([MediumWrite(path: chunk.path, bytes: chunk.bytes)])
     }
 
     private func blobManifestLocked(_ engine: ColophonEngine, namespace: String, digest: String) async throws -> BlobManifestInfo {

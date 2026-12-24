@@ -41,7 +41,7 @@ field; `u64` and `i64` are `bigint`; `optional<T>` is `undefined`.
 | `AccountPairing`, `PairingFailureLimiter`, `PairingTransferKey` | The pairing ceremony (§7.3). A confirmed `AccountPairing` is also what approving a member spends (§9.1): see "Approving a member" below. |
 | `AccountBlobWriter`, `AccountLiveWrite` | A streaming blob upload; a prepared live write. |
 | free `account_*` | The standalone verifiers and helpers. |
-| `HostSource` | The host callback: `read(path)`, `read_blob(path)`. |
+| `HostSource` | The host callback: `read(path)`, `read_many(paths)` (one `HostRead` per path, in order: the engine names every path it reads next, so a host reads them under one lock; a JS source answers it through `read`), `read_blob(path)`. |
 | `AccountError` | The error of every call. |
 
 ### Prepare, sign, finish
@@ -152,7 +152,9 @@ head_digest controllers homes policy pending owed_shares notices(shown_seq, show
 slots is_unlocked begin_unlock_slot(index) begin_unlock_epochs fork_candidates suggest_signers(available, need)
 latest_epoch write_denial record_verdict verdict_of (each `optional<RecordVerdict>`) live_heads open_info stats access revision revisions removal_follow_up me
 members`, and JSON: `proposals_json tools_json ledger_json view_json query_json history_json
-operation_at_json blob_manifest_json`. Progress: `load refresh(listing) apply_paths(list<ListedPath>) advance
+operation_at_json blob_manifest_json renewal_scope_json(member)`. The last shows what a renewal
+would restore under current library rules and which operations a level change can preserve.
+An expired member has no current access from this preview. Progress: `load refresh(listing) apply_paths(list<ListedPath>) advance
 finish_unlock_slot(index, list<UnlockSecret>) finish_unlock_epochs(list<EpochAnswer>) apply_live stale_live
 live_verdicts missing_covered budget_scope_unavailable rejudged save(nonce_seed) verify_batch(limit)`. Blobs:
 `begin_blob open_blob_chunk blob_chunk read_blob blob_availability required_blob_fetches`. Live: `begin_live_write
@@ -183,13 +185,19 @@ still read with its own key at a home it is behind (an approval it has not fetch
 Standalone: `account_verify_history`, `account_webauthn_check(KeyDescriptorView, body, der_signature,
 authenticator_data, client_data, WebauthnMode)`, `account_key_id`,
 `account_webauthn_prf_input`, `account_vault_public`, `account_format_date`, `account_request_info`,
-`account_default_policy`.
+`account_default_policy` and `account_agent_default_kinds(namespace, access)`. For write or proposal access
+an empty list means no operations are offered by default.
 
 Joining at an invite's head (0.5.2): `account_history_page_path(after)`, `account_history_page(body)` (one page of
 `GET {base}/authority`), `account_verify_at_head(account, seq, head, member, request, base, signed_head, entries, now_ms)` (accept
 a fetched history only when it verifies `ok`, is the account's, holds the head at `seq`, ends at the home's fresh signed
 head and grants the member of `request`, which must be `member` (the reading key), from exactly that request; `admitted` false when it names no such member) and
 `account_current_webauthn_controller(entries, id, now_ms)`. The SDKs wrap them as `ColophonJoin`.
+
+Advance `after` by the number of authority entries only. Pass each page’s `entries`
+and `receipts` together to the verifier. Both count against the download limits.
+Save all returned files, including the verified home receipts. A fresh reader
+needs the signed recording time to check when a delayed change took effect.
 
 Reading the history with a passkey before admission (0.5.7, spec §13.4 "A device with a passkey"):
 `account_passkey_points(body, rp, authenticator_data, client_data, signature, key_id)` (the signing points a WebAuthn
@@ -285,7 +293,7 @@ protocol results.
 
 ## 3a. Threads and callbacks
 
-**The rule.** A host callback (`HostSource.read`, `HostSource.read_blob`) is
+**The rule.** A host callback (`HostSource.read`, `HostSource.read_many`, `HostSource.read_blob`) is
 synchronous. It must not call into the engine (or any object) that is calling it, and it must not block on
 anything that does. A callback may do its own I/O, and it may be slow.
 
@@ -528,7 +536,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `Changes` | `authority_from_seq: u64`, `authority_to_seq: u64`, `entries: list<EntryChange>`, `members_added: list<String>`, `members_revoked: list<String>`, `controllers_added: list<String>`, `controllers_removed: list<String>`, `vault_changed: bool`, `policy_changed: bool`, `reorganized: bool`, `namespaces: list<NamespaceRevision>`, `pending_added: list<String>`, `pending_gone: list<String>`, `pending_now: list<String>`, `heads_accepted: list<String>`, `heads_refused: list<RefusedHead>`, `foreign: u64`, `status: optional<Status>` | What a call changed in the account. |
 | `Written` | `stores: list<Store>`, `changes: Changes`, `artifact: optional<bytes>` | What a finished action produced: store these bytes at these paths, in order. `artifact` is the envelope of a link or a call (§12), which is not stored: for the host to use. |
 | `Controller` | `id: String`, `label: String`, `roles: list<ControllerRole>`, `roles_raw: list<String>`, `key: KeyDescriptorView`, `form: SignForm`, `verification: bool`, `holder: optional<String>`, `has_slot: bool`, `provisional: bool`, `suspended: bool`, `added_seq: u64`, `added_by: list<String>` | A controller of the verified keyring; `added_by` the controllers that signed the entry that added it (empty for the genesis or a recording entry), for the removal follow-up (§17.5). |
-| `AccountGrant` | `namespaces: list<String>`, `access: list<AccessKind>`, `expires: optional<String>`, `write_budget: optional<u64>`, `import: bool` | What a grant allows. |
+| `AccountGrant` | `namespaces: list<String>`, `declared_writable: list<String>`, `readable: list<String>`, `writable: list<String>`, `proposal_only: list<String>`, `expires: optional<String>`, `write_budget: optional<u64>`, `import: bool` | `namespaces` and `declared_writable` describe the signed terms before any later restriction. Show current access from `readable`, `writable` and `proposal_only`. The last lists namespaces where the member can suggest changes but cannot write directly. Individual tools can still require approval in a writable namespace. |
 | `AccountMember` | `id: String`, `label: String`, `kind: AccountMemberKind`, `kind_raw: optional<String>`, `grant: optional<AccountGrant>`, `since: u64`, `revoked_at: optional<u64>`, `writes: u64`, `expires_ms: optional<i64>`, `provisional: bool`, `home: bool`, `session: u64`, `granted_by: list<String>` | A member with its standing; `granted_by` the controllers that signed its grant (empty for a recording entry), for the removal follow-up (§17.5). |
 | `Standing` | `kind: StandingKind`, `controller: optional<Controller>`, `member: optional<AccountMember>`, `unknown_id: optional<String>` | What this session is. Exactly one of `controller`, `member`, `unknown_id` is set, by `kind`. |
 | `Home` | `id: String`, `label: String`, `status: HomeStatus`, `status_raw: optional<String>`, `endpoints: list<String>`, `primary: bool` | A home the account names. |

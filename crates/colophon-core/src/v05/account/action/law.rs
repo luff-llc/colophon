@@ -7,13 +7,18 @@
 //! usual [`PendingAction`] for [`Account::finish`]. An enact has no evidence: its proposal's
 //! signers are checked again, and the home records it.
 use super::{Account, PendingAction};
+use crate::v05::descriptor::Controller;
 use crate::v05::history::law as authority;
+use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
 use crate::v05::write::authority::prepare_law;
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
+use colophon_law::modules::{grants, named, places};
 use colophon_law::{evidence, file, model, Law};
-use serde_json::Value;
-use std::collections::BTreeMap;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod cosign;
 
 /// What a law entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,8 +31,33 @@ pub enum LawChange {
     ProposeRecovery(Law),
     /// Cancel every held change (the veto rule).
     Cancel,
+    /// Let members in, or give members more, without a change of law (`member.add` or
+    /// `member.access`), by keys the law lets do that act alone.
+    Admit(String),
     /// Record a named act, judged under the law in force when the home records it.
     Act(String),
+}
+
+/// What named acts come to: the law they leave, what the entry carries for them and the
+/// descriptors of the keys they bring in.
+pub(crate) struct Built {
+    pub law: Law,
+    pub carried: authority::Carried,
+    pub keys: Vec<Value>,
+}
+
+/// One seed for each of several acts in an entry. The first keeps the seed as given.
+fn act_seed(seed: Option<[u8; 32]>, index: usize) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    seed.map(|seed| match index {
+        0 => seed,
+        _ => Sha256::new()
+            .chain_update(b"colophon act seed")
+            .chain_update(seed)
+            .chain_update((index as u64).to_be_bytes())
+            .finalize()
+            .into(),
+    })
 }
 
 impl LawChange {
@@ -37,6 +67,7 @@ impl LawChange {
             LawChange::Propose(_) => "law.propose",
             LawChange::ProposeRecovery(_) => "law.proposeRecovery",
             LawChange::Cancel => "law.cancel",
+            LawChange::Admit(_) => "law.admit",
             LawChange::Act(_) => "law.act",
         }
     }
@@ -51,12 +82,113 @@ pub struct LawEvidence {
     signers: Vec<String>,
     issued_ms: i64,
     revision: u64,
+    carried: authority::Carried,
+    approved: bool,
+    copies: Vec<HeldRecord>,
+    library: String,
+    /// Whether the library asks a key the change brings in to prove it is held.
+    prove: bool,
+}
+
+/// A key a change brings in that has yet to prove it is held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnprovenKey {
+    /// The key's id.
+    pub id: String,
+    /// Its label, to name it to a person.
+    pub label: String,
+    /// The bytes it signs: a raw key directly, a passkey or security key under the challenge
+    /// that is their SHA-256. Presence is enough.
+    pub statement: Vec<u8>,
 }
 
 impl LawEvidence {
-    /// The exact bytes every signer signs with its raw key (`r ‖ s`), in [`Self::signers`] order.
+    /// Confirm the exact permissions shown to the owner before the final exchange.
+    /// A host that never requested this approval cannot silently close a writing interval.
+    pub fn approve_final_sync(mut self, approved: &[Value]) -> Result<Self> {
+        require(
+            self.carried.retained.is_empty() || !approved.is_empty(),
+            "approve a final sync before narrowing writing access",
+        )?;
+        require(
+            self.carried.retained.len() == approved.len()
+                && self
+                    .carried
+                    .retained
+                    .iter()
+                    .zip(approved)
+                    .all(|(row, scope)| {
+                        scope.as_object().is_some_and(|fields| fields.len() == 3)
+                            && ["member", "namespace", "level"]
+                                .iter()
+                                .all(|key| row[*key] == scope[*key])
+                    }),
+            "the writing permissions changed during sync: preview the change again",
+        )?;
+        self.approved = true;
+        Ok(self)
+    }
+
+    /// The keys the change brings in that must still prove they are held: those that do not sign
+    /// the change and whose descriptor came without a `proof`.
+    pub fn unproven_keys(&self) -> Result<Vec<UnprovenKey>> {
+        let mut out = Vec::new();
+        for value in self.keys.iter().filter(|_| self.prove) {
+            let c = Controller::parse(value.clone(), "keys[]")?;
+            let id = c.id();
+            if !self.signers.contains(&id) && !self.carried.proofs.contains_key(&id) {
+                out.push(UnprovenKey {
+                    label: value["label"].as_str().unwrap_or(&id).to_owned(),
+                    statement: authority::key_statement(&self.library, value)?,
+                    id,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Add one new key's own signature over its [`UnprovenKey::statement`].
+    pub fn prove_key(mut self, id: &str, signature: &SignatureResult) -> Result<Self> {
+        let mut found = None;
+        for value in &self.keys {
+            let c = Controller::parse(value.clone(), "keys[]")?;
+            if c.id() == id {
+                found = Some((c, value));
+            }
+        }
+        let (c, value) = found.ok_or_else(|| malformed("the change does not bring in that key"))?;
+        let proof = signature_proof(signature);
+        authority::check_key_proof(&self.library, value, &c, &proof, None)?;
+        if self.prove && !self.signers.contains(&c.id()) {
+            self.carried.proofs.insert(c.id(), proof);
+        }
+        Ok(self)
+    }
+
+    /// Records of this device the change makes durable. They stay here when the change goes to
+    /// another key to sign ([`Self::with_copies`] puts them back).
+    pub fn copies(&self) -> &[HeldRecord] {
+        &self.copies
+    }
+    /// The same change with this device's own records.
+    pub fn with_copies(mut self, copies: Vec<HeldRecord>) -> Self {
+        self.copies = copies;
+        self
+    }
+    /// The laws the change founds (an app's, a machine's), by account id.
+    pub(crate) fn founded(&self) -> &BTreeMap<String, Law> {
+        &self.carried.accounts
+    }
+
+    /// The exact bytes every signer signs, in [`Self::signers`] order: a raw key directly
+    /// (`r ‖ s`), a passkey or security key as an assertion whose challenge is
+    /// [`Self::challenge`], with user verification.
     pub fn statement_bytes(&self) -> Vec<u8> {
         evidence::statement_bytes(&self.statement)
+    }
+    /// The WebAuthn challenge a passkey or security key signs the statement under.
+    pub fn challenge(&self) -> String {
+        crate::v05::signature::challenge(&self.statement_bytes())
     }
     /// The statement as JSON, for a host to show what is being agreed to.
     pub fn statement_json(&self) -> Value {
@@ -72,14 +204,68 @@ impl LawEvidence {
     }
 }
 
+fn signature_proof(signature: &SignatureResult) -> Value {
+    authority::proof_json(
+        &signature.signature,
+        signature
+            .assertion
+            .as_ref()
+            .map(|(a, c)| (a.as_slice(), c.as_slice())),
+    )
+}
+
+/// The bytes a new key signs to prove it is held before `library` lets it in, and the descriptor
+/// with that proof: what a device or passkey hands over to be added in one step.
+/// `descriptor` is the key as the change will carry it (label, roles and key).
+pub fn new_key_statement(library: &str, descriptor: &Value) -> Result<Vec<u8>> {
+    Controller::parse(descriptor.clone(), "key")?;
+    authority::key_statement(library, descriptor)
+}
+
+/// `descriptor` with its own signature over [`new_key_statement`] as `proof`, checked. The acts
+/// and laws that bring in a key take it in this form.
+pub fn proven_key(library: &str, descriptor: &Value, signature: &SignatureResult) -> Result<Value> {
+    let c = Controller::parse(descriptor.clone(), "key")?;
+    let proof = signature_proof(signature);
+    authority::check_key_proof(library, descriptor, &c, &proof, None)?;
+    let mut offered = descriptor.clone();
+    offered["proof"] = proof;
+    Ok(offered)
+}
+
+/// The descriptor and the proof of a key offered as [`proven_key`] makes it, the proof checked.
+pub fn read_offered_key(library: &str, offered: &Value) -> Result<(Value, Option<Value>)> {
+    let mut descriptor = offered.clone();
+    let proof = descriptor
+        .as_object_mut()
+        .and_then(|key| key.remove("proof"));
+    let c = Controller::parse(descriptor.clone(), "key")?;
+    if let Some(proof) = &proof {
+        authority::check_key_proof(library, &descriptor, &c, proof, None)?;
+    }
+    Ok((descriptor, proof))
+}
+
 impl Account {
     /// Start a law entry: the statement `signers` sign as evidence. `keys` are descriptors for
-    /// keys the new law names that the account does not hold yet (each may also sign).
+    /// keys the new law names that the account does not hold yet (each may also sign), each with
+    /// its `proof` as [`proven_key`] makes it. A proof still missing is named by
+    /// [`LawEvidence::unproven_keys`].
     pub fn begin_law_evidence(
         &self,
         change: LawChange,
         keys: Vec<Value>,
         signers: &[String],
+    ) -> Result<LawEvidence> {
+        self.law_evidence(change, keys, signers, authority::Carried::default())
+    }
+
+    fn law_evidence(
+        &self,
+        change: LawChange,
+        keys: Vec<Value>,
+        signers: &[String],
+        mut carried: authority::Carried,
     ) -> Result<LawEvidence> {
         self.require_writable()?;
         require(!signers.is_empty(), "a law entry needs a signer")?;
@@ -88,27 +274,528 @@ impl Account {
         unique.dedup();
         require(unique.len() == signers.len(), "each signer signs once")?;
         let st = self.d.auth.state();
+        let library = st.account().as_str();
+        let prove = st.proves_new_keys();
+        let mut descriptors = Vec::new();
+        for offered in &keys {
+            let (descriptor, proof) = read_offered_key(library, offered)?;
+            let id = Controller::parse(descriptor.clone(), "keys[]")?.id();
+            if let Some(proof) = proof.filter(|_| prove && !signers.contains(&id)) {
+                carried.proofs.insert(id, proof);
+            }
+            descriptors.push(descriptor);
+        }
         let statement = match &change {
             LawChange::Amend(law) | LawChange::Propose(law) => authority::statement(st, law),
             LawChange::ProposeRecovery(law) => authority::recovery_statement(st, law),
             LawChange::Cancel => authority::cancel_statement(st),
+            LawChange::Admit(act) => {
+                require(keys.is_empty(), "admitting a member adds no keys")?;
+                authority::act_statement(st, act)
+            }
             LawChange::Act(name) => {
                 require(name != "cancel", "cancel is LawChange::Cancel")?;
                 require(keys.is_empty(), "an act cannot add keys")?;
                 authority::act_statement(st, name)
             }
         };
+        let issued_ms = self.now_ms.max(st.last_issued_ms());
+        let mut copies = Vec::new();
+        if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
+            &change
+        {
+            let scopes = self.writing_scopes(law, &carried.accounts);
+            if !scopes.is_empty() {
+                (carried.retained, copies) = self.final_writes(scopes)?;
+            }
+            // A member the change ends keeps what this device holds of its writing.
+            carried.removed = self.kept_of(&st.members_ended(law, &carried.accounts))?;
+            if !matches!(change, LawChange::Amend(_)) {
+                // Anyone who holds the entry could open them before it is in force. The member
+                // is owed them from then on.
+                for item in carried.members.iter_mut().chain(&mut carried.access) {
+                    item["shares"] = json!([]);
+                }
+            }
+        }
         Ok(LawEvidence {
             change,
             statement,
-            keys,
+            keys: descriptors,
             signers: signers.to_vec(),
-            issued_ms: self.now_ms.max(st.last_issued_ms()),
+            library: library.to_owned(),
+            prove,
+            issued_ms,
             revision: st.law_revision(),
+            approved: carried.retained.is_empty(),
+            copies,
+            carried,
         })
     }
 
-    /// Build the law entry from the evidence signatures (one per signer, in order, raw `r ‖ s`)
+    /// For each member, what is kept of its writing when it ends: all this device holds of it.
+    fn kept_of(&self, members: &[String]) -> Result<Vec<Value>> {
+        members
+            .iter()
+            .map(|member| {
+                crate::v05::write::records::removed_member(
+                    &self.writable_objects(),
+                    &self.records,
+                    self.now_ms,
+                    member,
+                )
+            })
+            .collect()
+    }
+
+    /// Take only records admitted by the verified local fold after the final
+    /// exchange. Refusals and reservations are not evidence. Earlier intervals already
+    /// have their own signed lists and must not grow on a later narrowing.
+    fn final_writes(
+        &self,
+        scopes: Vec<(String, String, bool)>,
+    ) -> Result<(Vec<Value>, Vec<HeldRecord>)> {
+        let mut rows = BTreeMap::new();
+        for (id, ns, proposal) in &scopes {
+            require(
+                self.scope.as_ref().is_none_or(|scope| scope.contains(ns))
+                    && self.may_read(ns)
+                    && self.is_namespace_open(ns),
+                "the owner must sync and open every affected namespace first",
+            )?;
+            rows.insert((id.as_str(), ns.as_str(), *proposal), BTreeSet::new());
+        }
+        let mut copies = Vec::new();
+        // Each record this device holds of the members concerned, for the chains' order.
+        let mut chains: BTreeMap<&str, &Judged> = BTreeMap::new();
+        let mut settled: BTreeSet<&str> = BTreeSet::new();
+        let issued_ms = self.now_ms.max(self.d.auth.state().last_issued_ms());
+        for r in &self.d.judgement.records {
+            let (Some(id), Some(ns), Some(level), Some(digest)) = (
+                r.author.as_deref(),
+                r.namespace.as_deref(),
+                r.level,
+                r.digest.as_deref(),
+            ) else {
+                continue; // malformed, unsigned or unreadable header
+            };
+            if !r.live && scopes.iter().any(|(m, n, _)| m == id && n == ns) {
+                chains.insert(digest, r);
+            }
+            let proposal = level == Level::Propose;
+            let Some(digests) = rows.get_mut(&(id, ns, proposal)) else {
+                continue;
+            };
+            // An earlier close of this permission already decides it.
+            if self
+                .d
+                .auth
+                .state()
+                .retained_write(id, ns, proposal, r.authority, r.created_ms, digest, |_| None)
+                .is_some()
+            {
+                settled.insert(digest);
+                continue;
+            }
+            match r.outcome {
+                Outcome::Admitted => {}
+                Outcome::Refused(_) | Outcome::Invalid(_) => continue,
+                Outcome::Held(_) | Outcome::NewerFormat => {
+                    return Err(malformed(
+                        "resolve pending records before reducing writing access",
+                    ));
+                }
+            }
+            require(
+                r.created_ms <= issued_ms,
+                "a record is dated after this sync: check the device clock and retry",
+            )?;
+            digests.insert(digest);
+        }
+        // Preserve the final verified position under ops/. A mutable slot
+        // itself cannot be an anchor once the writer has lost permission.
+        for head in self.live_heads() {
+            let Some(digests) =
+                rows.get_mut(&(head.author.as_str(), head.namespace.as_str(), false))
+            else {
+                continue;
+            };
+            if digests.insert(head.digest.as_str()) {
+                let (header, _) = OperationHeader::parse(&head.bytes)?;
+                require(
+                    header.created.1 <= issued_ms,
+                    "check the playback device clock before reducing access",
+                )?;
+                copies.push(HeldRecord {
+                    path: operation_path(&head.author, &head.namespace, head.generation, &head.id),
+                    bytes: head.bytes.clone(),
+                });
+            }
+        }
+        let mut named = Vec::new();
+        for ((id, ns, proposal), digests) in &mut rows {
+            named.push(if self.d.auth.state().is_v1() {
+                name_chains(&chains, &settled, id, ns, *proposal, digests)
+            } else {
+                Vec::new()
+            });
+        }
+        require(
+            rows.values().map(BTreeSet::len).sum::<usize>()
+                <= crate::v05::write::records::MAX_KEPT_DIGESTS,
+            "too many records for one change of access: narrow fewer permissions at once",
+        )?;
+        let snapshot = rows
+            .into_iter()
+            .zip(named)
+            .map(|(((id, ns, proposal), digests), heads)| {
+                let mut scope = Self::writing_scope(id, ns, proposal);
+                scope["digests"] = json!(digests);
+                if self.d.auth.state().is_v1() {
+                    scope["heads"] = json!(heads);
+                }
+                scope
+            })
+            .collect();
+        Ok((snapshot, copies))
+    }
+
+    /// Start one named act (`device.add`, `app.add`, `home.main` …) with its arguments: the
+    /// change the act's module builds against the law in force, as a statement to sign. It is
+    /// installed at once, or held for the law's delay when the law has one. `keys` are
+    /// descriptors for keys the act brings in.
+    ///
+    /// `member.add` admits a key: its arguments are the key's signed `request` (base64) and
+    /// the `terms` it is given. The entry carries both, with every existing epoch of the
+    /// granted namespaces sealed to the key when `seed` is given.
+    pub fn begin_act(
+        &self,
+        act: &str,
+        args: &Value,
+        keys: Vec<Value>,
+        signers: &[String],
+        seed: Option<[u8; 32]>,
+    ) -> Result<LawEvidence> {
+        self.begin_acts(&[(act.to_owned(), args.clone())], keys, signers, seed)
+    }
+
+    /// [`Self::begin_acts`] signed by the library's recovery keys: held under the recovery
+    /// rule for its delay, whoever may change or veto the law can cancel it meanwhile.
+    pub fn begin_recovery_acts(
+        &self,
+        acts: &[(String, Value)],
+        keys: Vec<Value>,
+        signers: &[String],
+        seed: Option<[u8; 32]>,
+    ) -> Result<LawEvidence> {
+        self.acts_evidence(acts, keys, signers, seed, true)
+    }
+
+    /// Several named acts as one change of law, in order: each is built against the law the
+    /// one before leaves, and they are signed and installed together or not at all.
+    pub fn begin_acts(
+        &self,
+        acts: &[(String, Value)],
+        keys: Vec<Value>,
+        signers: &[String],
+        seed: Option<[u8; 32]>,
+    ) -> Result<LawEvidence> {
+        self.acts_evidence(acts, keys, signers, seed, false)
+    }
+
+    fn acts_evidence(
+        &self,
+        acts: &[(String, Value)],
+        keys: Vec<Value>,
+        signers: &[String],
+        seed: Option<[u8; 32]>,
+        recovery: bool,
+    ) -> Result<LawEvidence> {
+        let st = self.d.auth.state();
+        let mut built = self.build_acts(acts, seed)?;
+        if acts.iter().any(|(act, _)| {
+            matches!(act.as_str(), "device.remove" | "key.remove" | "owner.remove")
+        }) {
+            st.check_key_removal(&built.law, self.now_ms)?;
+        }
+        built.keys.splice(0..0, keys);
+        let change = if recovery {
+            LawChange::ProposeRecovery(built.law)
+        } else if st.law_in_force().amend_delay > 0 {
+            LawChange::Propose(built.law)
+        } else {
+            LawChange::Amend(built.law)
+        };
+        self.law_evidence(change, built.keys, signers, built.carried)
+    }
+
+    /// Let a member in (`member.add`) or give one more (`member.access`), whichever way the
+    /// signers may: keys that may change the law do it as a change of law, and others that the
+    /// law lets do this one act record it without one.
+    pub fn begin_admit(
+        &self,
+        act: &str,
+        args: &Value,
+        signers: &[String],
+        seed: Option<[u8; 32]>,
+    ) -> Result<LawEvidence> {
+        require(
+            matches!(act, "member.add" | "member.access"),
+            "only member.add and member.access admit",
+        )?;
+        let st = self.d.auth.state();
+        let amend = &st.law_in_force().amend;
+        // An owner who decides with others starts the change, and they complete it.
+        let shares = !st.permits_at(signers, act, self.now_ms)
+            && amend.keys().iter().any(|key| signers.contains(key));
+        if shares || model::speaks(&st.world(), signers, amend) {
+            return self.begin_act(act, args, Vec::new(), signers, seed);
+        }
+        let (_, carried) = self.act_members(act, args, seed, &mut Vec::new())?;
+        st.check_admit(act, &carried, signers, self.now_ms.max(st.last_issued_ms()))?;
+        self.law_evidence(
+            LawChange::Admit(act.to_owned()),
+            Vec::new(),
+            signers,
+            carried,
+        )
+    }
+
+    /// What named acts come to against the law in force: the one place an act is built, for
+    /// signing, for a draft and for a preview.
+    pub(crate) fn build_acts(
+        &self,
+        acts: &[(String, Value)],
+        seed: Option<[u8; 32]>,
+    ) -> Result<Built> {
+        require(!acts.is_empty(), "name an act")?;
+        let st = self.d.auth.state();
+        let mut built = Built {
+            law: st.law_in_force().clone(),
+            carried: authority::Carried::default(),
+            keys: Vec::new(),
+        };
+        for (index, (act, args)) in acts.iter().enumerate() {
+            let refused = |r: colophon_law::modules::Refused| malformed(r.0);
+            let (args, mut carried) =
+                self.act_members(act, args, act_seed(seed, index), &mut built.keys)?;
+            // A law that names no places is served by the homes the library has. Naming one
+            // would leave the others out, so the first change of a home names them all.
+            if act.starts_with("home.") && places::homes(&built.law).is_empty() {
+                built.law =
+                    places::homes_named(&built.law, &st.homes_in_order()).map_err(refused)?;
+                let named = args["home"]
+                    .as_str()
+                    .is_some_and(|home| places::homes(&built.law).iter().any(|h| h == home));
+                if (act == "home.add" && named)
+                    || (act == "home.main"
+                        && places::main_home(&built.law).as_deref() == args["home"].as_str())
+                {
+                    continue;
+                }
+            }
+            let change =
+                named::build(&built.law, st.account().as_str(), act, &args).map_err(refused)?;
+            built.law = change.law;
+            built.carried.accounts.extend(change.created);
+            built.carried.founded.extend(change.nonces);
+            built.carried.members.append(&mut carried.members);
+            built.carried.access.append(&mut carried.access);
+            built.carried.links.append(&mut carried.links);
+        }
+        Ok(built)
+    }
+
+    /// The arguments a named act's module takes, and what the entry carries for it.
+    /// `member.add` admits a key: its `request` and `terms` become the member the entry
+    /// carries, and the module is told the key and whether it may start sessions. So does
+    /// `home.add` with a home's `request` and `terms`. `member.access` gives a member more: its
+    /// `records` travel with the shares, and `expires` is a later end. `member.link` carries
+    /// the `proof` a person's key signed.
+    fn act_members(
+        &self,
+        act: &str,
+        args: &Value,
+        seed: Option<[u8; 32]>,
+        carried_keys: &mut Vec<Value>,
+    ) -> Result<(Value, authority::Carried)> {
+        let mut carried = authority::Carried::default();
+        match act {
+            "member.add" => {
+                let (id, pass_on, _) = self.act_member(act, args, seed, &mut carried)?;
+                Ok((json!({"member": id, "passOn": pass_on}), carried))
+            }
+            "home.add" if args.get("request").is_some() => {
+                let (id, _, home) = self.act_member(act, args, seed, &mut carried)?;
+                require(home, "home.add: the terms do not serve as a home")?;
+                Ok((json!({"home": id, "admit": true}), carried))
+            }
+            "member.access" => {
+                let known =
+                    |name: &String| ["member", "records", "expires"].contains(&name.as_str());
+                require(
+                    args.as_object().is_some_and(|o| o.keys().all(known)),
+                    "member.access takes \"member\", \"records\" and \"expires\"",
+                )?;
+                let member = args["member"]
+                    .as_str()
+                    .ok_or_else(|| malformed("member.access: \"member\" is a key"))?;
+                let records = match args.get("records") {
+                    None => &[][..],
+                    Some(records) => records
+                        .as_array()
+                        .ok_or_else(|| malformed("member.access: \"records\" is a list"))?,
+                };
+                let expires = match args.get("expires") {
+                    None => None,
+                    Some(expires) => Some(
+                        expires
+                            .as_str()
+                            .ok_or_else(|| malformed("member.access: \"expires\" is a date"))?,
+                    ),
+                };
+                carried
+                    .access
+                    .push(crate::v05::write::records::member_access(
+                        &self.writable_objects(),
+                        self.now_ms,
+                        member,
+                        records,
+                        expires,
+                        &self.d.keys,
+                        seed,
+                    )?);
+                // A member the law holds to less, or lets in for less long, is let up to what
+                // it is given here.
+                let mut module = json!({ "member": member, "scope": {} });
+                for r in records {
+                    if let (Some(ns), Some(level)) = (r["namespace"].as_str(), r["access"].as_str())
+                    {
+                        module["scope"][ns] = json!(level);
+                    }
+                }
+                if let Some(expires) = expires {
+                    let ends = crate::v05::encoding::date(expires, "expires")?;
+                    module["expires"] = json!(u64::try_from(ends).unwrap_or(0).div_ceil(1000));
+                }
+                Ok((module, carried))
+            }
+            "member.link" => {
+                require(
+                    args.as_object().is_some_and(|o| o.len() == 1),
+                    "member.link takes \"proof\"",
+                )?;
+                let link = self
+                    .d
+                    .auth
+                    .state()
+                    .check_member_link(&args["proof"], self.now_ms)?;
+                carried.links.push(args["proof"].clone());
+                Ok((json!({ "member": link.member }), carried))
+            }
+            // Holding a member to less is for a member the library let in itself: an app's or
+            // a machine's key changes with app.access, which its own account's law decides.
+            "member.limit" => {
+                let member = args["member"].as_str().unwrap_or_default();
+                require(
+                    !self.d.auth.state().runs_owned(member),
+                    "that key runs an app of this library: change its access with app.access",
+                )?;
+                Ok((args.clone(), carried))
+            }
+            // A key the law does not know yet comes as its descriptor: the entry carries it,
+            // and the module is told its id.
+            "device.add" | "passkey.add" | "securityKey.add" | "approver.add" | "owner.add"
+                if args["key"].is_object() =>
+            {
+                let (descriptor, _) =
+                    read_offered_key(self.d.auth.state().account().as_str(), &args["key"])?;
+                let c = Controller::parse(descriptor, "key")?;
+                let mut module = args.clone();
+                module["key"] = json!(c.id());
+                carried_keys.push(args["key"].clone());
+                Ok((module, carried))
+            }
+            _ => Ok((args.clone(), carried)),
+        }
+    }
+
+    /// The member an act's `request` and `terms` let in: its ID, whether it may start
+    /// sessions, and whether it is a home.
+    fn act_member(
+        &self,
+        act: &str,
+        args: &Value,
+        seed: Option<[u8; 32]>,
+        carried: &mut authority::Carried,
+    ) -> Result<(String, bool, bool)> {
+        require(
+            args.as_object().is_some_and(|o| o.len() == 2) && args.get("terms").is_some(),
+            &format!("{act} takes \"request\" and \"terms\""),
+        )?;
+        let request = args["request"]
+            .as_str()
+            .and_then(|text| crate::v05::encoding::decode_base64(text, 1 << 20).ok())
+            .ok_or_else(|| malformed(format!("{act}: \"request\" is the key's signed request")))?;
+        let (id, parsed, member) = crate::v05::write::records::admitted_member(
+            &self.writable_objects(),
+            self.now_ms,
+            &request,
+            args["terms"].clone(),
+            &self.d.keys,
+            seed,
+        )?;
+        let home = parsed.serves_home();
+        require(!home || act == "home.add", "a home is let in with home.add")?;
+        carried.members.push(member);
+        Ok((id, parsed.depth() > 0, home))
+    }
+
+    /// The law a named act would leave in force, for a preview before anyone signs.
+    pub fn act_draft(&self, act: &str, args: &Value) -> Result<Law> {
+        Ok(self
+            .build_acts(&[(act.to_owned(), args.clone())], None)?
+            .law)
+    }
+
+    /// The namespaces a named act takes a reader away from. Each needs a new key epoch once
+    /// the act is in force ([`Account::begin_rekey`]), so the reader that left cannot open
+    /// what is written next: the new epoch is sealed only to those the law still lets read.
+    pub fn act_ends_reading(&self, act: &str, args: &Value) -> Result<Vec<String>> {
+        self.acts_end_reading(&[(act.to_owned(), args.clone())])
+    }
+
+    /// [`Self::act_ends_reading`] for several acts signed as one change.
+    pub fn acts_end_reading(&self, acts: &[(String, Value)]) -> Result<Vec<String>> {
+        let built = self.build_acts(acts, None)?;
+        Ok(self.ended_readers(&built.law, &built.carried.accounts))
+    }
+
+    /// Namespaces requiring a new epoch after installing a draft directly.
+    pub fn law_ends_reading(&self, draft: &Law) -> Vec<String> {
+        self.ended_readers(draft, &BTreeMap::new())
+    }
+
+    /// Namespaces to rekey on enactment and whether to check for new writing first.
+    pub fn proposal_effects(&self, id: &str) -> Result<(Vec<String>, bool)> {
+        let (law, effects) = self.d.auth.state().proposed_law(id)?;
+        Ok((
+            self.ended_readers(&law, &effects.accounts),
+            !effects.retained.is_empty() || !effects.removed.is_empty(),
+        ))
+    }
+
+    pub(crate) fn ended_readers(&self, law: &Law, owned: &BTreeMap<String, Law>) -> Vec<String> {
+        let st = self.d.auth.state();
+        let mut namespaces = st.readers_lost(law, owned, self.now_ms);
+        namespaces.extend(grants::readers_changed(st.law_in_force(), law));
+        namespaces
+            .into_iter()
+            .filter(|ns| st.namespaces().contains(ns))
+            .collect()
+    }
+
+    /// Build the law entry from the evidence signatures (one per signer, in order)
     /// and return the action whose steps sign the body. Each evidence signature is checked
     /// against its signer's key before anything is built.
     pub fn begin_law(
@@ -119,6 +806,10 @@ impl Account {
         self.require_writable()?;
         let st = self.d.auth.state();
         require(
+            evidence_for.approved,
+            "approve a final sync before narrowing writing access",
+        )?;
+        require(
             st.law_revision() == evidence_for.revision,
             "the law changed since the statement was made: start again",
         )?;
@@ -126,39 +817,56 @@ impl Account {
             signatures.len() == evidence_for.signers.len(),
             "one evidence signature per signer",
         )?;
+        if let Some(key) = evidence_for.unproven_keys()?.first() {
+            return Err(crate::v05::bad_signature(format!(
+                "the new key \"{}\" has not proved it is held: it must sign its own statement",
+                key.label
+            )));
+        }
         let mut added = BTreeMap::new();
         for value in &evidence_for.keys {
-            let c = crate::v05::descriptor::Controller::parse(value.clone(), "keys[]")?;
+            let c = Controller::parse(value.clone(), "keys[]")?;
             added.insert(c.id(), c);
         }
+        let statement_bytes = evidence_for.statement_bytes();
         let mut proofs = BTreeMap::new();
         for (id, sig) in evidence_for.signers.iter().zip(signatures) {
-            require(
-                sig.assertion.is_none(),
-                "law evidence requires a raw P-256 signer",
-            )?;
             let c = st
                 .signer_directory()
                 .get(id)
                 .or_else(|| added.get(id))
                 .ok_or_else(|| malformed("a law signer is not in the law's directory"))?;
-            let public = crate::v05::encoding::encode_base64(c.key().signing());
-            let proof = crate::v05::encoding::encode_base64(&sig.signature);
-            if !evidence::verify(&public, &evidence_for.statement, &proof) {
+            let assertion =
+                sig.assertion
+                    .as_ref()
+                    .map(|(a, c)| crate::v05::signature::AssertionBytes {
+                        authenticator_data: a,
+                        client_data: c,
+                    });
+            let checked = crate::v05::signature::verify_authority_signature(
+                c,
+                &statement_bytes,
+                &sig.signature,
+                assertion,
+                crate::v05::signature::AuthorityRule::Control,
+            );
+            if !matches!(checked, Ok(crate::v05::signature::Checked::Verified)) {
                 return Err(crate::v05::bad_signature("invalid law statement signature"));
             }
-            proofs.insert(id.clone(), proof);
+            proofs.insert(id.clone(), signature_proof(&sig));
         }
         let change = match &evidence_for.change {
             LawChange::Amend(law) => authority::Change::Amend(law),
             LawChange::Propose(law) => authority::Change::Propose(law),
             LawChange::ProposeRecovery(law) => authority::Change::ProposeRecovery(law),
             LawChange::Cancel => authority::Change::Cancel,
+            LawChange::Admit(_) => authority::Change::Admit,
             LawChange::Act(_) => authority::Change::Act,
         };
-        let body = authority::signed_body(
+        let body = authority::signed_body_with(
             st,
             change,
+            &evidence_for.carried,
             &evidence_for.statement,
             &evidence_for.keys,
             &proofs,
@@ -171,15 +879,114 @@ impl Account {
             body,
             &evidence_for.signers,
         )?;
-        Ok(self.batch_action(evidence_for.change.name(), batch))
+        Ok(self.batch_with_records(evidence_for.change.name(), batch, evidence_for.copies))
     }
 
     /// Enact a held change whose delay has passed: a body the home records, with no signature.
+    /// It is refused when someone who loses access wrote during the delay, because the change
+    /// says what is kept and leaves that out: cancel it and propose again, or lose it with
+    /// [`Account::begin_law_enact_as_signed`].
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
+        let st = self.d.auth.state();
+        let effects = st.proposed_law(proposal)?.1;
+        let ended: Vec<String> = effects
+            .removed
+            .iter()
+            .filter_map(|row| row["member"].as_str().map(str::to_owned))
+            .collect();
+        require(
+            self.kept_of(&ended)? == effects.removed,
+            "a member this removes wrote during the delay: cancel and propose again to keep that",
+        )?;
+        let rows = effects.retained;
+        if !rows.is_empty() {
+            let scopes = rows
+                .iter()
+                .map(|row| {
+                    let id = row["member"]
+                        .as_str()
+                        .ok_or_else(|| malformed("missing member"))?;
+                    let ns = row["namespace"]
+                        .as_str()
+                        .ok_or_else(|| malformed("missing namespace"))?;
+                    Ok((id.to_owned(), ns.to_owned(), row["level"] == "propose"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let (current, copies) = self.final_writes(scopes)?;
+            require(
+                current == rows && copies.is_empty(),
+                "writing changed during the delay: cancel and propose again",
+            )?;
+        }
+        self.begin_law_enact_as_signed(proposal)
+    }
+
+    /// [`Account::begin_law_enact`], losing what was written since the change was signed by
+    /// whoever it takes access from. Otherwise someone being removed could put it off for ever
+    /// by writing.
+    pub fn begin_law_enact_as_signed(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;
         let st = self.d.auth.state();
         let body = authority::enact_body(st, proposal, self.now_ms.max(st.last_issued_ms()))?;
         let batch = prepare_law(&self.writable_objects(), self.now_ms, body, &[])?;
         Ok(self.batch_action("law.enact", batch))
     }
+}
+
+/// The heads that name `approved` records of one member by their chains, taking what they reach
+/// out of `approved`. `settled` records are decided by an earlier close, so reaching one says
+/// nothing. A chain is followed back from its newest record. A head never reaches a
+/// record of this permission that was not approved, or a header not held: what is newer than
+/// one stays listed.
+fn name_chains<'a>(
+    chains: &BTreeMap<&'a str, &'a Judged>,
+    settled: &BTreeSet<&str>,
+    id: &str,
+    ns: &str,
+    proposal: bool,
+    approved: &mut BTreeSet<&'a str>,
+) -> Vec<&'a str> {
+    let mine = |r: &Judged| r.author.as_deref() == Some(id) && r.namespace.as_deref() == Some(ns);
+    let named: BTreeSet<&str> = chains
+        .values()
+        .filter(|r| mine(r))
+        .filter_map(|r| r.previous.as_deref())
+        .collect();
+    let mut found: Vec<Vec<&'a str>> = Vec::new();
+    for (tip, _) in chains.iter().filter(|(d, r)| mine(r) && !named.contains(*d)) {
+        // The approved part of this chain, oldest reached last; emptied at anything else.
+        let mut run: Vec<&'a str> = Vec::new();
+        let mut at = Some(*tip);
+        for _ in 0..=chains.len() {
+            let Some(digest) = at else { break };
+            let Some(r) = chains.get(digest).filter(|r| mine(r)) else {
+                run.clear();
+                break;
+            };
+            let ours =
+                (r.level == Some(Level::Propose)) == proposal && !settled.contains(digest);
+            if ours && !approved.contains(digest) {
+                run.clear();
+            } else if ours {
+                run.push(digest);
+            }
+            at = r.previous.as_deref().and_then(|p| chains.get_key_value(p).map(|(d, _)| *d));
+            if at.is_none() && r.previous.is_some() {
+                run.clear();
+            }
+        }
+        // One record is as short listed as named.
+        if run.len() > 1 {
+            found.push(run);
+        }
+    }
+    found.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    found.truncate(crate::v05::history::law::MAX_RETAINED_HEADS);
+    let mut heads: Vec<&str> = found.iter().map(|run| run[0]).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    for digest in found.into_iter().flatten() {
+        approved.remove(digest);
+    }
+    heads
 }

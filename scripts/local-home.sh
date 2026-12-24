@@ -2,8 +2,9 @@
 # (gate "token"), as a staging or self-hosted home runs it. Source this file, then call `start_local_home DIR`, or run
 # it directly (below).
 #
-#   start_local_home DIR   builds the home module, starts `bun relay/server.js` on 127.0.0.1:8790 with its data, key
+#   start_local_home DIR [PORT]   builds the home module, starts `bun relay/server.js` on 127.0.0.1 (port 8790 by default, 0 chooses a free port) with its data, key
 #                          and config in DIR, waits until it listens, and sets:
+#                            local_home_port the actual listening port
 #                            local_home_pid    the relay's process ID (stop_local_home kills it)
 #                            local_home_token  the door's bearer token, new on every start
 #   stop_local_home        stops it
@@ -29,10 +30,17 @@ start_local_home() {
 {"dataDir": "$dir/data", "provision": {"enabled": true, "gate": "token", "tokenSha256": "$sha",
  "prefix": "https://home.test/v1/libraries/", "perAddressPerHour": 1000}}
 EOF
-  COLOPHON_RELAY_PORT=8790 COLOPHON_HOME_WASM="$wasm" COLOPHON_HOME_KEY_FILE="$dir/home-key.jwk" \
+  COLOPHON_RELAY_HOST=127.0.0.1 COLOPHON_RELAY_PORT="${2:-8790}" COLOPHON_HOME_WASM="$wasm" COLOPHON_HOME_KEY_FILE="$dir/home-key.jwk" \
     bun "$root/relay/server.js" --config "$dir/config.json" > "$dir/out" 2> "$dir/log" &
   local_home_pid=$!
-  for _ in $(seq 50); do grep -q listening "$dir/out" 2>/dev/null && return 0; sleep 0.2; done
+  for _ in $(seq 50); do
+    if grep -q listening "$dir/out" 2>/dev/null; then
+      local_home_port="$(bun -e 'console.log((await Bun.file(process.argv[1]).json()).listening.port)' "$dir/out")"
+      [[ "$local_home_port" =~ ^[1-9][0-9]*$ ]] && return 0
+      break
+    fi
+    sleep 0.2
+  done
   echo "local-home: the home did not start" >&2; cat "$dir/log" >&2
   return 1
 }

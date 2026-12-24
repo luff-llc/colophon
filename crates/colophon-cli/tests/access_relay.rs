@@ -61,6 +61,14 @@ fn a_member_is_given_more_in_place() {
     );
     assert_eq!(made["address"], format!("{account} {ORIGIN}"), "{made}");
 
+    // A library made here declares the shared catalog, as an app's first open does: an app
+    // reads `library` and joins asking for `library.purchases`.
+    let declared = run(&owner, p, &["namespaces"]).unwrap();
+    for ns in ["connections", "library", "library.purchases", "reading.projects"] {
+        assert!(declared.to_string().contains(&format!("\"{ns}\"")), "{ns} missing: {declared}");
+    }
+    assert!(!declared.to_string().contains("library.names"), "{declared}");
+
     // Its history is not public, but the home's operator (a checker verifying a membership
     // proof) reads its authority with the operator token.
     let get = |path: &str, token: bool| -> (String, String) {
@@ -165,12 +173,12 @@ fn a_member_is_given_more_in_place() {
         .find(|m| m["member"]["id"] == member.as_str() || m["id"] == member.as_str())
         .cloned()
         .unwrap_or_else(|| panic!("{members}"));
-    let text = row.to_string();
-    assert!(text.contains("reading.saved"), "{text}");
-    assert!(text.contains("write"), "{text}");
-    // No end reads as none, like a member that never had one.
-    assert!(!text.contains("9999"), "{text}");
-    assert!(row["expires_ms"].is_null(), "{text}");
+    assert_eq!(
+        row["member"]["grant"],
+        json!({"access":["read","write"],"namespaces":["reading.books","reading.saved"]})
+    );
+    // The end must be explicitly absent, regardless of digits in the member ID.
+    assert_eq!(row.get("expires_ms"), Some(&Value::Null));
 
     // One more namespace, with the ones it has listed again and no end again (the phone getting
     // collections, Sepia, 7 December): only the new one changes.
@@ -192,8 +200,38 @@ fn a_member_is_given_more_in_place() {
     let members = run(&owner, p, &["members"]).unwrap();
     assert!(members.to_string().contains("\"notes\""), "{members}");
     // The same again changes nothing, and says so.
-    let same = run(&owner, p, &["access", &member, "--write", "notes", "--yes"]);
-    assert!(same.is_err(), "{same:?}");
+    let same = run(&owner, p, &["access", &member, "--write", "notes", "--yes"]).unwrap();
+    assert_eq!(same["changed"], false, "{same}");
+
+    // Less, in place: notes only read, saved articles not at all, and an end in a day. The
+    // library's law holds it to that; its signed terms are unchanged.
+    let row = |members: &Value| {
+        members["members"].as_array().unwrap().iter()
+            .find(|m| m["member"]["id"] == member.as_str() || m["id"] == member.as_str())
+            .cloned()
+            .unwrap_or_else(|| panic!("{members}"))
+    };
+    let less = run(
+        &owner,
+        p,
+        &["access", &member, "--read", "notes", "--none", "reading.saved", "--until", "1d", "--yes"],
+    )
+    .unwrap();
+    assert_eq!(less["narrowed"], true, "{less}");
+    assert!(less["expires"].is_string(), "{less}");
+    let now = row(&run(&owner, p, &["members"]).unwrap());
+    let has = |field: &str, ns: &str| now[field].as_array().is_some_and(|a| a.iter().any(|v| v == ns));
+    assert!(has("readable", "notes") && !has("writable", "notes"), "{now}");
+    assert!(!has("readable", "reading.saved"), "{now}");
+    assert!(has("writable", "reading.books"), "{now}");
+    // More again, up to what its terms give: the hold lets up.
+    let again = run(&owner, p, &["access", &member, "--write", "notes", "--yes"]).unwrap();
+    assert_eq!(again["changed"], true, "{again}");
+    let now = row(&run(&owner, p, &["members"]).unwrap());
+    assert!(now["writable"].as_array().unwrap().iter().any(|v| v == "notes"), "{now}");
+    // Nothing left is a removal, said as one.
+    let nothing = run(&owner, p, &["access", &member, "--none", "reading.books,notes"]);
+    assert!(nothing.is_err(), "{nothing:?}");
 
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);
@@ -223,8 +261,29 @@ fn another_device_asks_to_become_a_key() {
                 "agreement": STANDARD.encode(&pk.agreement)},
         "label": "Phone", "roles": ["approve", "control", "recover"],
     });
-    let request = URL_SAFE_NO_PAD
+    let unsigned = URL_SAFE_NO_PAD
         .encode(json!({"keyRequest": 1, "account": account, "controller": controller}).to_string());
+    let proof_body = colophon_core::v05::account::new_key_statement(&account, &controller).unwrap();
+    let signed_by = |who: &colophon_core::v05::vault::SoftwareIdentity| {
+        URL_SAFE_NO_PAD.encode(
+            json!({"keyRequest": 1, "account": account, "controller": controller,
+                   "proof": STANDARD.encode(who.sign(&proof_body))})
+            .to_string(),
+        )
+    };
+    let request = signed_by(&phone);
+
+    // The library's law is in force: a request without the device's proof is refused, and so is a proof made
+    // with another key. Nothing changes either way.
+    let refused = run(&owner, p, &["keys", "add", &unsigned, "--yes"]).unwrap_err();
+    assert_eq!(refused.reason(), "notGranted", "{refused}");
+    assert!(refused.detail().contains("Update the app"), "{refused}");
+    let other = colophon_cli::host::identity_of(&colophon_cli::state::KeyFile::generate().unwrap()).unwrap();
+    let refused = run(&owner, p, &["keys", "add", &signed_by(&other), "--yes"]).unwrap_err();
+    assert_eq!(refused.reason(), "notGranted", "{refused}");
+    assert!(refused.detail().contains("isn't signed by the key"), "{refused}");
+    let keys = run(&owner, p, &["members"]).unwrap().to_string();
+    assert!(!keys.contains(phone.id().as_str()), "{keys}");
 
     // The phone reads the change, checks it adds itself to this library, and signs it.
     let said = Rc::new(RefCell::new(Vec::<String>::new()));
@@ -259,18 +318,21 @@ fn another_device_asks_to_become_a_key() {
             ),
         )
     }));
+    let preview = run(&owner, p, &["keys", "add", &request, "--dry-run"]).unwrap();
+    assert_eq!(preview["dryRun"], true);
     let added = colophon_cli::commands::run(
         &mut e,
         &args::parse(&strs(&["keys", "add", &request, "--yes"])).unwrap(),
     )
     .unwrap();
     assert_eq!(added.exit, 0, "{}", added.value);
-    // One key alone: the change waits the recovery delay.
-    assert_eq!(added.value["waiting"], true, "{}", added.value);
-    assert!(added.value["dueAt"].is_string(), "{}", added.value);
-    // Run again: it says it is waiting, and signs nothing more.
+    assert_eq!(added.value["waiting"], false, "{}", added.value);
+    // The same command gave the key its own way into the library: nothing is left to run.
+    assert_eq!(added.value["done"], true, "{}", added.value);
     let again = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();
-    assert_eq!(again["waiting"], true, "{again}");
+    assert_eq!(again["done"], true, "{again}");
+    let third = run(&owner, p, &["keys", "add", &request, "--yes"]).unwrap();
+    assert_eq!(third["done"], true, "{third}");
 
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);

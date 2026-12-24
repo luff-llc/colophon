@@ -83,6 +83,15 @@ export function retainedAt(at, now, retentionMs) {
 }
 
 const ROUTE_BODY_BYTES = 4096;
+/** The largest join request the inbox or a meeting takes (the module's bound, `inbox::INBOX_REQUEST_BYTES`). */
+export const JOIN_REQUEST_BYTES = 16 * 1024;
+
+/** The error for an inbox or meeting answer the module refused (`{allowed: false, status,
+ * result, error, retryAfter}`), with its `Retry-After` and result code. */
+export function inboxRefusal(HttpError, r) {
+  const headers = r.retryAfter ? { 'retry-after': String(r.retryAfter) } : {};
+  return new HttpError(r.status ?? 404, r.error ?? 'Not found', headers, r.result ? { result: r.result } : undefined);
+}
 /** The directories the history's own files (§13.4) lie in, by the module's path grammar
  * (authority, pending and receipt files): a read under one is judged and selected
  * under the slot's lock, as the history pages are. A path there that is not a history file is
@@ -281,7 +290,7 @@ export class HomeKey {
 
 /** Per-address request counting (a host's defence against floods; §12.4 replay shares are the
  * module's). Rows whose minute has passed are dropped, never the whole table. */
-class RateLimit {
+export class RateLimit {
   constructor(perMinute) { this.perMinute = perMinute; this.rows = new Map(); }
   take(address, now) {
     if (!this.perMinute) return true;
@@ -381,6 +390,7 @@ export class HomeSlot {
     await this.slot.open();
     if (fresh) await this.writeJson('home-state.json', this.state);
     await this.loadRoutes();
+    this.inbox = (await this.readOptionalJson('inbox.json'))?.inbox ?? null;
     this.noticeCommit = await this.readOptionalJson(NOTICE_COMMIT);
     await this.flushNotices();
     this.noticeSeq = await this.lastNoticeSeq();
@@ -519,7 +529,10 @@ export class HomeSlot {
 
   /** `{seq, digest}` of the head this home last stored, for the stream's hello. */
   async ownHeadMark() {
-    const head = await this.headEnvelope().catch(() => null);
+    return this.headMark(await this.headEnvelope().catch(() => null));
+  }
+
+  headMark(head) {
     if (!head) return null;
     try {
       const { seq, digest } = JSON.parse(unb64(head.body)).authority;
@@ -1048,6 +1061,11 @@ export class HomeSlot {
       throw new HttpError(400, 'Noncanonical home path');
     }
     await this.rateGate(req, section, rest);
+    if (section === 'requests') {
+      if (req.url.includes('?')) throw new HttpError(400, 'Join request URLs take no query');
+      await this.handleRequests(req, res, rest);
+      return true;
+    }
     if (section === 'routes') {
       if (req.url.includes('?')) {
         throw new HttpError(400, 'Invalid notice route URL');
@@ -1180,7 +1198,10 @@ export class HomeSlot {
         let page;
         try { page = this.wasm.call({ op: 'authority_page', state: this.state, now: this.clock(), after: after(), limit: limit() }); }
         catch (error) { if (error instanceof ModuleError) throw new HttpError(503, 'The home cannot serve its history now'); throw error; }
-        send(res, 200, { entries: page.entries.map((e) => JSON.parse(unb64(e))), receipts: (page.receipts ?? []).map((r) => JSON.parse(unb64(r))), more: page.more });
+        const envelopes = (list) => list.map((e) => JSON.parse(unb64(e)));
+        const body = { entries: envelopes(page.entries), receipts: envelopes(page.receipts ?? []), more: page.more };
+        if (page.displaced) body.displaced = envelopes(page.displaced);
+        send(res, 200, body);
         return;
       }
       if (rest === undefined || rest === null) {
@@ -1278,6 +1299,46 @@ export class HomeSlot {
         if (posting) send(res, r.created ? 201 : 200, { id: r.id });
         else { res.writeHead(204); res.end(); }
       } finally { await this.complete(key, 'completed'); }
+    });
+  }
+
+  /**
+   * The inbox of devices asking to join this library (`colophon_core::v05::inbox`): `POST
+   * /requests` (a device's own signed request, open), `GET /requests/<id>` (its answer, open),
+   * `GET /requests` and `POST /requests/<id>/decline` (the library's own keys and devices, with a
+   * call). Who may do what, and every bound, is the module's; the inbox is kept in `inbox.json`.
+   */
+  async handleRequests(req, res, rest) {
+    const { HttpError, send, readBody, isJsonType } = this.deps;
+    const posting = req.method === 'POST' && rest === undefined;
+    const declining = typeof rest === 'string' && rest.endsWith('/decline');
+    let body = Buffer.alloc(0);
+    if (posting) {
+      if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
+      body = await readBody(req, JOIN_REQUEST_BYTES);
+    } else if (!await carriesNoBody(req)) {
+      throw new HttpError(400, 'This request takes no body', { connection: 'close' });
+    }
+    await this.lock(async () => {
+      const allowed = await this.access(req, 'requests', rest ?? null, null, body);
+      const key = allowed.reserve?.key;
+      try {
+        const action = posting ? 'post' : declining ? 'decline' : rest === undefined ? 'list' : 'status';
+        const id = rest === undefined ? undefined : declining ? rest.slice(0, -'/decline'.length) : rest;
+        const r = this.wasm.call({
+          op: 'inbox', action, state: this.state, inbox: this.inbox, now: this.clock(),
+          ...(posting ? { body: b64(body) } : {}), ...(id ? { id } : {}),
+        });
+        if (typeof r.inbox === 'string') {
+          await this.writeJson('inbox.json', { inbox: r.inbox });
+          this.inbox = r.inbox;
+        }
+        if (!r.allowed) throw inboxRefusal(HttpError, r);
+        const nostore = { 'cache-control': 'no-store' };
+        if (action === 'list') send(res, 200, { requests: r.requests }, nostore);
+        else if (action === 'post') send(res, r.created ? 201 : 200, { id: r.id, ...r.status }, nostore);
+        else send(res, 200, r.status, nostore);
+      } finally { if (key) await this.complete(key, 'completed'); }
     });
   }
 
@@ -1526,6 +1587,7 @@ export class HomeSlot {
     const snapshot = this.lock(async () => JSON.parse(JSON.stringify(this.forward)));
     this.saving = (this.saving ?? Promise.resolve()).then(async () => this.writeJson('forward.json', await snapshot)).catch((error) => {
       this.note('forward.json', `the forwarding state could not be saved: ${error.message}`);
+      return false;
     });
     return this.saving;
   }
@@ -1646,17 +1708,17 @@ export class HomeSlot {
       return sendBatch(fwd.from, fwd.entries.map((e) => JSON.parse(unb64(e))));
     };
     const receipts = (fwd.receipts ?? []).map((r) => JSON.parse(unb64(r)));
-    const sendBatch = async (from, entries) => {
-      const body = JSON.stringify({ from, entries, receipts });
+    const sendBatch = async (from, entries, attached = receipts) => {
+      const body = JSON.stringify({ from, entries, receipts: attached });
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return 0;
       const r = await this.fetchPeer(`${base}/authority`, { signal: this.peerSignal(timeout), method: 'POST', headers: { 'content-type': 'application/json' }, body });
       if (r.status === 413 && entries.length > 1) {
         await r.body?.cancel().catch(() => {});
         const half = Math.floor(entries.length / 2);
-        const first = await sendBatch(from, entries.slice(0, half));
+        const first = await sendBatch(from, entries.slice(0, half), attached);
         if (!(first >= 200 && first < 300) && !(fwd.exchange && first === 409)) return first;
-        return sendBatch(from + half, entries.slice(half));
+        return sendBatch(from + half, entries.slice(half), attached);
       }
       const said = r.status === 200 ? '' : await noteText(r);
       if (r.status === 200) await r.body?.cancel().catch(() => {});
@@ -1669,6 +1731,32 @@ export class HomeSlot {
       if (!head) return;
       const text = JSON.stringify(head);
       if (sha(text) === row.head) return;
+      // A peer can take our head but miss its entry. Once both branches
+      // converge, the normal suffix no longer contains that evidence.
+      // Offer only the exact displaced body verified by the module.
+      const next = this.headMark(head);
+      const old = row.offered;
+      if (next && old?.digest !== next.digest) {
+        if (old) {
+          const page = await this.lock(async () => this.wasm.call({
+            op: 'authority_page', state: this.state, now: this.clock(), after: old.seq - 1, limit: 1,
+          }));
+          const entry = page.displaced?.map((e) => JSON.parse(unb64(e)))
+            .find((e) => sha(unb64(e.body)) === old.digest);
+          if (entry) {
+            const status = await sendBatch(old.seq, [entry], []);
+            // §13.1 answers 409 even when retaining a losing candidate.
+            if (status !== 200 && status !== 409) return;
+          }
+        }
+        // Remember the offer before PUT: the peer may commit it even
+        // when we time out. A failed re-offer above leaves it due.
+        row.offered = next;
+        if (await this.saveForward() === false) {
+          row.offered = old;
+          return;
+        }
+      }
       const timeout = Math.min(PEER_TIMEOUT_MS, deadline - Date.now());
       if (timeout <= 0) return;
       const r = await this.fetchPeer(`${base}/records/heads/${this.key.memberId}.json`, { signal: this.peerSignal(timeout), method: 'PUT', headers: { 'content-type': 'application/json' }, body: text });

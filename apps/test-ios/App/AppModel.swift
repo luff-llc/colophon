@@ -106,7 +106,7 @@ struct SyncOutcome: Sendable {
     private func logChanges() {
         guard let session else { return }
         let now = ("\(session.phase)", session.lastError, "\(session.syncState)", session.homeFaults.count, session.homeIssues.count,
-                   session.notices.pending.count, session.members.count, session.requests.count)
+                   session.notices.waiting.count, session.members.count, session.requests.count)
         let before = seen
         seen = now
         if before?.phase != now.0 { record("phase \(now.0)") }
@@ -135,6 +135,18 @@ struct SyncOutcome: Sendable {
     enum Words {
         static let stopped = "This account was moved to a newer format; update the app. What this device holds is still readable here."
         static let waitingForApproval = "Waiting for approval: this device asked to join and is not approved yet (the home answers refused:revoked until then)."
+    }
+    /// What a waiting change would do, by the parts it has.
+    static func describe(_ change: WaitingChange) -> String {
+        var parts: [String] = []
+        if change.recovery { parts.append("recovery") }
+        if !change.admits.isEmpty { parts.append("lets in \(change.admits.map(\.label).joined(separator: ", "))") }
+        if !change.removes.isEmpty { parts.append("removes \(change.removes.count) member(s)") }
+        if !change.widens.isEmpty { parts.append("gives \(change.widens.count) member(s) more") }
+        if !change.addsKeys.isEmpty { parts.append("adds key \(change.addsKeys.map(\.label).joined(separator: ", "))") }
+        if !change.dropsKeys.isEmpty { parts.append("removes \(change.dropsKeys.count) key(s)") }
+        if change.homes { parts.append("changes the homes") }
+        return parts.isEmpty ? "changes the rules" : parts.joined(separator: ", ")
     }
     static func describe(_ fault: HomeFault) -> String {
         let f = fault.fault
@@ -200,10 +212,7 @@ struct SyncOutcome: Sendable {
 
     func updateHome(prefix: String, reach: String, provisioner: String, token: String) {
         guard session == nil, waiting == nil else { return }
-        settings.provisionerToken = token.trimmingCharacters(in: .whitespaces)
-        settings.homePrefix = prefix.trimmingCharacters(in: .whitespaces)
-        settings.reachPrefix = reach.trimmingCharacters(in: .whitespaces)
-        settings.provisioner = provisioner.trimmingCharacters(in: .whitespaces)
+        settings.setHome(prefix: prefix, reach: reach, provisioner: provisioner, token: token)
         try? Paths.save(settings)
     }
 
@@ -235,22 +244,29 @@ struct SyncOutcome: Sendable {
     struct PendingInvite: Equatable {
         let text: String
         let invite: PairingPayload.Invite
+        /// The setup form as it stood, when it was on screen: joining starts from it, cancelling stores none of it.
+        var form: Settings?
         /// The home's host, and the account ID in short form, as the confirmation screen shows them.
         var host: String { URL(string: invite.homePrefix)?.host ?? invite.homePrefix }
         var accountShort: String { String(invite.account.prefix(8)) + "…" + String(invite.account.suffix(4)) }
     }
     private(set) var pendingInvite: PendingInvite?
+    /// What the setup screen shows, saved or not, so that a link, a scan and a paste all join from the same settings.
+    @ObservationIgnored var form: Settings?
+    /// One join at a time: an older one that fails late would save its settings over the newer one's.
+    @ObservationIgnored private var joining = false
     /// A request scanned from the joining device's screen, with the confirmed pairing the scan made (spec §7.3, §9.1),
     /// shown in Devices until the person approves or rejects it. Nothing is stored for it.
     private(set) var scanned: ScannedRequest?
 
     /// Decodes an invite (bounded) and shows it for confirmation. Stores nothing.
     func prepareJoin(_ text: String) async {
+        guard !joining else { actionError = "A join is still running: try the invite again when it has finished."; return }
         await perform("Read invite") {
             try checkAttempts()
             do {
                 let invite = try PairingPayload.decodeInvite(text)
-                pendingInvite = PendingInvite(text: text, invite: invite)
+                pendingInvite = PendingInvite(text: text, invite: invite, form: form)
                 record("invite read: home \(pendingInvite?.host ?? "-"), account \(pendingInvite?.accountShort ?? "-"); waiting for confirmation")
             } catch { countFailure(); throw error }
         }
@@ -259,7 +275,9 @@ struct SyncOutcome: Sendable {
 
     /// Verify the test invite in memory, then join using its account and home.
     func confirmJoin() async {
-        guard let pending = pendingInvite else { return }
+        guard let pending = pendingInvite, !joining else { return }
+        joining = true
+        defer { joining = false }
         await perform("Join account") {
             try checkAttempts()
             let invite = pending.invite
@@ -274,10 +292,15 @@ struct SyncOutcome: Sendable {
                 countFailure()
                 throw Provisioner.Failure(text: "the invite's history does not verify as account \(pending.accountShort); nothing was stored")
             }
-            var next = settings
-            next.homePrefix = invite.homePrefix; next.slot = invite.slot; next.owner = OwnerChoice.none
+            var next = pending.form ?? settings
+            next.failures = settings.failures
+            next.join(homePrefix: invite.homePrefix, slot: invite.slot)
             guard let base = next.homeBase, let home = URL(string: base + "/") else { throw SessionError.invalidCommand }
             let app = try deviceApp(next)
+            // A join that failed part way opens again at the home it was asked at, whatever the new invite names.
+            if let begun = try app.keychain.account(), begun.account == invite.account, begun.home != home {
+                throw Provisioner.Failure(text: "this device already asked to join this account at \(begun.home?.host() ?? "no home"); reset it to ask at another home")
+            }
             do {
                 accept(try await ColophonDevice.join(app, account: invite.account, home: home, homeLabel: "Test home"))
             } catch {
@@ -381,11 +404,11 @@ struct SyncOutcome: Sendable {
         }
     }
 
-    func veto(_ pending: Pending) async {
-        await perform("Veto") {
+    func cancelChanges() async {
+        await perform("Cancel changes") {
             guard let session else { throw SessionError.notReady }
-            try await session.veto(pending.digest)
-            record("vetoed \(pending.digest)")
+            try await session.cancelChanges()
+            record("cancelled the waiting changes")
         }
     }
 

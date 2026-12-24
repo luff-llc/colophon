@@ -63,7 +63,8 @@ pub trait DomainModule: Send + Sync {
     fn write_phrase(&self, kind: &str) -> Option<&'static str>;
     /// Singular and plural names for a preserved contribution, grouped by payload ID.
     fn contribution_names(&self, kind: &str) -> (&'static str, &'static str);
-    /// Supported operations and their input contracts.
+    /// Supported operations and their input contracts. Read once per module type and namespace and kept for the
+    /// process (`cached_operations`): the list must depend on nothing else.
     fn operations(&self) -> Vec<Spec>;
     /// Read-only queries.
     fn queries(&self) -> Vec<Spec>;
@@ -77,6 +78,12 @@ pub trait DomainModule: Send + Sync {
     /// Validate the input against a published operation or query schema.
     fn validate_input(&self, schema: &Value, input: &Value) -> bool {
         validate_input(schema, input)
+    }
+
+    /// Names the module's type for the contracts cache. Leave the default.
+    #[doc(hidden)]
+    fn contracts_type(&self) -> &'static str {
+        std::any::type_name::<Self>()
     }
 
     /// Whether a create tool can generate the payload ID when omitted.
@@ -99,12 +106,11 @@ pub trait DomainModule: Send + Sync {
         Ok(())
     }
 
-    /// Remap domain-specific references to imported revisions.
-    fn translate_import_revisions(
-        &self,
-        _payload: &mut Value,
-        _revisions: &BTreeMap<String, String>,
-    ) {
+    /// Point an imported payload's references to earlier operations at their imports. An
+    /// operation ID is a random 128-bit value, so a string that equals one names it, whatever
+    /// field holds it; a module overrides this only to keep a field as it was signed.
+    fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
+        crate::imports::translate_revisions(payload, &[], revisions);
     }
 
     /// The slot for an operation whose payload qualifies for replaceable live state.
@@ -256,6 +262,43 @@ impl std::fmt::Debug for ModuleRegistry {
     }
 }
 
+impl dyn DomainModule + '_ {
+    /// This module's operation contracts, built once per process for each module type and namespace.
+    ///
+    /// A module's contracts never change, but building them (JSON schemas for every
+    /// operation) can cost far more than the check that reads them: bringing in a few
+    /// thousand saved links spent most of its time rebuilding the list once per link.
+    /// Every per-operation lookup goes through here.
+    pub fn cached_operations(&self) -> &'static [Spec] {
+        use std::sync::{Mutex, OnceLock};
+        type Cache = BTreeMap<(&'static str, &'static str), &'static [Spec]>;
+        static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+        // Not the address: the built-in modules are zero-sized, so every one of them sits at the same address, and a
+        // second module of one namespace (a newer version, a test double) would read the first one's contracts.
+        let key = (self.contracts_type(), self.namespace());
+        let cache = CACHE.get_or_init(Default::default);
+        if let Some(specs) = cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
+            return specs;
+        }
+        // Built outside the lock: a module's builder may itself read the registry.
+        let built: &'static [Spec] = Box::leak(self.operations().into_boxed_slice());
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(key)
+            .or_insert(built)
+    }
+
+    /// The contract of one operation kind, if this module has it.
+    pub fn operation_spec(&self, kind: &str) -> Option<&'static Spec> {
+        self.cached_operations().iter().find(|s| s.name == kind)
+    }
+}
+
 impl ModuleRegistry {
     /// Add a module. Duplicate namespaces are a host configuration error.
     pub fn with(mut self, module: &'static dyn DomainModule) -> Self {
@@ -291,6 +334,27 @@ impl ModuleRegistry {
         role_allows(self.module(namespace), kind, member)
     }
 
+    /// Operations offered to agents by default at this access level (agent access §6).
+    /// Read access and unknown namespaces offer no operations. This describes a request,
+    /// never a substitute for checking what the signed grant actually permits.
+    pub fn default_agent_kinds(&self, namespace: &str, access: &str) -> Vec<String> {
+        if !matches!(access, "write" | "propose") {
+            return Vec::new();
+        }
+        self.module(namespace)
+            .into_iter()
+            .flat_map(|module| module.cached_operations())
+            .filter(|op| {
+                match self.agent_policy(namespace, &op.name, crate::model::MemberKind::Agent) {
+                    AgentPolicy::Allowed => true,
+                    AgentPolicy::ProposeOnly => access == "propose",
+                    AgentPolicy::Withheld => false,
+                }
+            })
+            .map(|op| op.name.clone())
+            .collect()
+    }
+
     /// How a module offers a kind to this member on the tool surface.
     pub fn agent_policy(
         &self,
@@ -323,11 +387,27 @@ pub trait ModuleState: Send + Sync {
     /// Whether the projection already holds this identity, including tombstones.
     fn identity_exists(&self, category: &str, id: &str) -> bool;
 
-    /// Encode the projection for a device-local checkpoint.
-    fn checkpoint(&self) -> crate::Result<Value>;
+    /// How many conflicts the projection holds: what a bring-in's preview compares before and after it replays the
+    /// incoming records. Counts the `read` query's `conflicts` unless the module knows it without building its read.
+    fn conflict_count(&self) -> usize {
+        conflicts_in(
+            &self
+                .query("read", &Value::Object(Default::default()))
+                .unwrap_or(Value::Null),
+        )
+    }
+
+    /// Encode the projection for a device-local checkpoint, as JSON text written straight from the state.
+    fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>>;
 
     /// Check a write against the current state before signing.
     fn check_write(&self, _kind: &str, _payload: &Value) -> crate::Result<()> {
+        Ok(())
+    }
+
+    /// Check the pending proposals a person is about to accept, before signing. Each is the
+    /// authenticated (kind, payload) the judgement holds. Other signing checks still apply.
+    fn check_acceptance(&self, _proposals: &[(&str, &Value)]) -> crate::Result<()> {
         Ok(())
     }
 
@@ -353,7 +433,7 @@ pub(crate) enum ProjectionState {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 enum ProjectionCheckpoint<'a> {
     Module {
         namespace: String,
@@ -362,6 +442,20 @@ enum ProjectionCheckpoint<'a> {
     Kinds {
         state: Cow<'a, KindState>,
         invalid_operations: Cow<'a, [Value]>,
+    },
+    Unknown,
+}
+
+/// [`ProjectionCheckpoint`] as a checkpoint writes it: a module's state is its own JSON text.
+#[derive(Serialize)]
+enum ProjectionOut<'a> {
+    Module {
+        namespace: &'a str,
+        state: Box<serde_json::value::RawValue>,
+    },
+    Kinds {
+        state: &'a KindState,
+        invalid_operations: &'a [Value],
     },
     Unknown,
 }
@@ -386,6 +480,18 @@ impl ProjectionState {
         }
     }
 
+    /// How many conflicts the projection holds (see [`ModuleState::conflict_count`]).
+    pub fn conflict_count(&self) -> usize {
+        match self {
+            Self::Module(state) => state.conflict_count(),
+            _ => conflicts_in(
+                &self
+                    .query("read", &Value::Object(Default::default()))
+                    .unwrap_or(Value::Null),
+            ),
+        }
+    }
+
     pub fn query(&self, name: &str, args: &Value) -> crate::Result<Value> {
         match self {
             Self::Module(state) => state.query(name, args),
@@ -401,6 +507,19 @@ impl ProjectionState {
             Self::Kinds { state, .. } => state.query(name, args),
             Self::Unknown => Ok(json!({})),
         }
+    }
+}
+
+/// The conflicts a projection's `read` answer lists: one array, or arrays grouped by object.
+pub fn conflicts_in(read: &Value) -> usize {
+    match &read["conflicts"] {
+        Value::Array(rows) => rows.len(),
+        Value::Object(groups) => groups
+            .values()
+            .filter_map(Value::as_array)
+            .map(Vec::len)
+            .sum(),
+        _ => 0,
     }
 }
 
@@ -435,10 +554,17 @@ pub(crate) fn role_allows(
     !module.is_some_and(|m| m.role_fenced(kind))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct StateCheckpoint<'a> {
     projection: ProjectionCheckpoint<'a>,
     sidecar: Cow<'a, crate::imports::ImportState>,
+}
+
+/// [`StateCheckpoint`] as a checkpoint writes it.
+#[derive(Serialize)]
+struct StateOut<'a> {
+    projection: ProjectionOut<'a>,
+    sidecar: &'a crate::imports::ImportState,
 }
 
 #[derive(Clone)]
@@ -451,6 +577,14 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
         self.sidecar.publication_digest(key)
+    }
+    /// Admitted operations this namespace refused to apply: engine commands and kind rules.
+    pub(crate) fn refused(&self) -> std::collections::BTreeSet<String> {
+        let mut out = self.sidecar.refused().clone();
+        if let ProjectionState::Kinds { invalid_operations, .. } = &self.projection {
+            out.extend(invalid_operations.iter().filter_map(|row| Some(row["operation"].as_str()?.to_owned())));
+        }
+        out
     }
     pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {
         self.sidecar.blob_descriptor(digest)
@@ -492,29 +626,33 @@ impl State {
         }
     }
 
-    pub fn checkpoint(&self) -> crate::Result<Value> {
+    /// The state as JSON text, written straight from it: no value tree is built (what saves and rewind points keep).
+    pub fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>> {
+        Ok(serde_json::value::to_raw_value(&self.checkpoint_view()?)?)
+    }
+
+    fn checkpoint_view(&self) -> crate::Result<StateOut<'_>> {
         let projection = match &self.projection {
-            ProjectionState::Module(state) => ProjectionCheckpoint::Module {
+            ProjectionState::Module(state) => ProjectionOut::Module {
                 namespace: self
                     .module
                     .expect("module projection has a module")
-                    .namespace()
-                    .into(),
+                    .namespace(),
                 state: state.checkpoint()?,
             },
             ProjectionState::Kinds {
                 state,
                 invalid_operations,
-            } => ProjectionCheckpoint::Kinds {
-                state: Cow::Borrowed(state),
-                invalid_operations: Cow::Borrowed(invalid_operations),
+            } => ProjectionOut::Kinds {
+                state,
+                invalid_operations,
             },
-            ProjectionState::Unknown => ProjectionCheckpoint::Unknown,
+            ProjectionState::Unknown => ProjectionOut::Unknown,
         };
-        Ok(serde_json::to_value(StateCheckpoint {
+        Ok(StateOut {
             projection,
-            sidecar: Cow::Borrowed(&self.sidecar),
-        })?)
+            sidecar: &self.sidecar,
+        })
     }
 
     pub fn restore(
@@ -662,8 +800,8 @@ mod checkpoint_tests {
         fn identity_exists(&self, _: &str, _: &str) -> bool {
             false
         }
-        fn checkpoint(&self) -> crate::Result<Value> {
-            Ok(Value::Null)
+        fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>> {
+            Ok(serde_json::value::to_raw_value(&Value::Null)?)
         }
     }
 
@@ -676,10 +814,12 @@ mod checkpoint_tests {
             .with(&Example("example.second"));
         let empty = ModuleRegistry::default();
         let checkpoint = State::new(ns, None, &modules).checkpoint()?;
+        let checkpoint: Value = serde_json::from_str(checkpoint.get())?;
         assert!(State::restore(ns, None, &modules, checkpoint.clone()).is_ok());
         assert!(State::restore(other, None, &modules, checkpoint.clone()).is_err());
         assert!(State::restore(ns, None, &empty, checkpoint).is_err());
-        let unknown = State::new(ns, None, &empty).checkpoint()?;
+        let unknown: Value =
+            serde_json::from_str(State::new(ns, None, &empty).checkpoint()?.get())?;
         assert!(State::restore(ns, None, &modules, unknown).is_err());
         Ok(())
     }
@@ -794,5 +934,46 @@ mod agent_policy_tests {
                 }
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod operation_cache_tests {
+    use super::*;
+
+    /// Two modules of one namespace with different kinds, as a newer module beside an older one (or a test double)
+    /// in one process. Both are zero-sized, like every built-in module, so their addresses say nothing.
+    macro_rules! module {
+        ($name:ident, $kind:literal) => {
+            struct $name;
+            impl DomainModule for $name {
+                fn namespace(&self) -> &'static str { "example.cache" }
+                fn display_name(&self) -> &'static str { "Example" }
+                fn write_phrase(&self, _: &str) -> Option<&'static str> { None }
+                fn contribution_names(&self, _: &str) -> (&'static str, &'static str) { ("item", "items") }
+                fn operations(&self) -> Vec<Spec> {
+                    vec![Spec { name: $kind.into(), description: String::new(), input_schema: serde_json::json!({"type": "object"}), effect: None }]
+                }
+                fn queries(&self) -> Vec<Spec> { Vec::new() }
+                fn fold(&self, _: &[OperationView]) -> Value { Value::Null }
+                fn new_state(&self) -> Box<dyn ModuleState> { unimplemented!() }
+                fn restore_state(&self, _: Value) -> crate::Result<Box<dyn ModuleState>> { unimplemented!() }
+            }
+        };
+    }
+    module!(Older, "add");
+    module!(Newer, "addWithTags");
+
+    #[test]
+    fn each_module_reads_its_own_contracts() {
+        let older: &dyn DomainModule = &Older;
+        let newer: &dyn DomainModule = &Newer;
+        assert!(older.operation_spec("add").is_some());
+        assert!(
+            newer.operation_spec("addWithTags").is_some(),
+            "the newer module got the older one's contracts"
+        );
+        assert!(newer.operation_spec("add").is_none());
+        assert!(older.operation_spec("addWithTags").is_none());
     }
 }

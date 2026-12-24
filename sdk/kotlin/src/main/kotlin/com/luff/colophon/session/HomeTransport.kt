@@ -151,16 +151,15 @@ sealed class HomeProblem {
      * `refused:subscriptionLapsed`
      * included, is shown as received. It refuses only that request: an unverified remote claim, never a verified state of
      * the account (`refused:closed` is not evidence that anything was deleted; `refused:revoked` is not proof of
-     * revocation). A refused call (401/403) ends the pass; any other refusal lets it go on. [retryAfterSeconds] is the
+     * revocation). The engine distinguishes denial of a signed call from a refused upload or batch. [retryAfterSeconds] is the
      * home's `Retry-After`, honoured: the home is not contacted again before then.
      */
     data class RemoteCallRefused(val code: String, val retryAfterSeconds: Int? = null) : HomeProblem()
     /** The home needs an upgrade to take this authority entry. The rest of sync continues. */
     data class AuthorityDeferred(val warning: String) : HomeProblem()
-    /**
-     * The home answered `503 {"result":"unavailable"}`: the home is not available (a stopped home answers so, §13.6). It
-     * says nothing about this device or the account; the exchange is retried with backoff.
-     */
+    /** A connection failed while contacting this home, possibly for its public head during another home's pass. */
+    object Offline : HomeProblem() { override fun toString() = "Offline" }
+    /** The home reported unavailability or sent a retry delay without a named refusal. */
     data class HomeUnavailable(val retryAfterSeconds: Int?) : HomeProblem()
     /**
      * This device asked to join and holds no grant for itself, and a home (or its own check) answered `refused:revoked`:
@@ -212,7 +211,7 @@ data class HomeRefusal(val status: Int, val code: String?, val retryAfterSeconds
 
 /** Words a host may show for a home's state. */
 object HomeWords {
-    /** [HomeProblem.HomeUnavailable]: the home answered `503 {"result":"unavailable"}`. */
+    /** A connection failed or the home asked the session to retry later. */
     const val UNAVAILABLE = "The home is not available right now. This app will try again."
 }
 

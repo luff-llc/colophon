@@ -9,7 +9,8 @@ import {
   type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
-import { decodeSaved, encodeSaved, SessionJournal } from '../src/session/private.js';
+import { libraryAddress, parseAddress } from '../src/session/address.js';
+import { decodeSaved, encodeSaved, SavedStateCache, SessionJournal } from '../src/session/private.js';
 import { raceAbort } from '../src/session/errors.js';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, Device, note, pairByCode, RelayHome, sleep } from './support.ts';
@@ -222,14 +223,17 @@ describe('stores are all or none', () => {
   }, 60_000);
 
   test('a committed batch that cannot be completed is kept, never dropped, and the store says so', async () => {
-    const root = temporary();
-    const crashing = new FileMedium(root, { onStep: step => { if (step === 'committed') throw new Error('crash'); } });
-    await expect(crashing.write(batch)).rejects.toThrow();
-    const journal = join(root, '.colophon.nosync');
-    const commit = readdirSync(journal).find(n => n.startsWith('commit-'))!;
-    rmSync(join(journal, commit, '1.bin'));
-    expect(() => new FileMedium(root)).toThrow(/cannot be completed/);
-    expect(existsSync(join(journal, commit))).toBe(true);
+    for (const missing of ['1.bin', '2.bin']) {
+      const root = temporary();
+      await new FileMedium(root).write([{ path: 'state/x.json', bytes: bytes('old') }]);
+      const crashing = new FileMedium(root, { onStep: step => { if (step === 'committed') throw new Error('crash'); } });
+      await expect(crashing.write(batch)).rejects.toThrow();
+      const journal = join(root, '.colophon.nosync');
+      const commit = readdirSync(journal).find(n => n.startsWith('commit-'))!;
+      rmSync(join(journal, commit, missing));
+      expect(() => new FileMedium(root)).toThrow(/cannot be completed/);
+      expect(existsSync(join(journal, commit))).toBe(true);
+    }
   });
 
   test('a reader never sees a file batch half applied: while one is being published it waits or fails, never part', async () => {
@@ -267,13 +271,23 @@ describe('stores are all or none', () => {
     expect(() => medium.listing()).toThrow(/in use by another process/);
     expect(new TextDecoder().decode(readFileSync(lock))).toBe(`${process.pid}:another-live-holder`);
     rmSync(lock);
-    // A fresh lock that names no process is waited for (its holder may still be writing); an old one is taken over.
+    // An empty lock becomes stale after five seconds. Drive its age explicitly:
+    // on a slow disk the real retries alone can take longer than that.
     writeFileSync(lock, '');
-    expect(() => medium.listing()).toThrow(/in use by another process/);
+    const created = Math.floor(Date.now() / 1000) * 1000;
+    utimesSync(lock, new Date(created), new Date(created));
+    const now = Date.now;
+    try {
+      Date.now = () => created + 4_000;
+      expect(() => medium.listing()).toThrow(/in use by another process/);
+      expect(existsSync(lock)).toBe(true);
+      Date.now = () => created + 6_000;
+      expect(medium.listing().map(e => e.path)).toEqual(['ops/a.json']);
+      expect(existsSync(lock)).toBe(false);
+    } finally {
+      Date.now = now;
+    }
     const old = new Date(Date.now() - 60_000);
-    utimesSync(lock, old, old);
-    expect(medium.listing().map(e => e.path)).toEqual(['ops/a.json']);
-    expect(existsSync(lock)).toBe(false);
     writeFileSync(lock, 'garbled');
     utimesSync(lock, old, old);
     await medium.write([{ path: 'ops/c.json', bytes: bytes('c') }]);
@@ -299,17 +313,24 @@ describe('stores are all or none', () => {
 });
 
 describe('private state', () => {
-  test('the journal and the saved state round trip, and garbage is refused or ignored', () => {
+  test('the journal and the saved state round trip, and garbage is refused or ignored', async () => {
     const j = new SessionJournal();
     j.account = 'a'.repeat(64); j.shownSeq = 18446744073709551615n; j.seenActivations.add(9007199254740993n); j.routes.set('h', true);
-    j.signedChanges.set('d', '{"policy":{}}'); j.answeredRemovals.add(4n); j.shownTransitions = ['t'];
+    j.answeredRemovals.add(4n); j.shownTransitions = ['t'];
     const back = SessionJournal.decode(j.encode());
-    expect([back.account, back.shownSeq, [...back.seenActivations], back.routes.get('h'), back.signedChanges.get('d'), [...back.answeredRemovals], back.shownTransitions])
-      .toEqual([j.account, j.shownSeq, [9007199254740993n], true, '{"policy":{}}', [4n], ['t']]);
+    expect([back.account, back.shownSeq, [...back.seenActivations], back.routes.get('h'), [...back.answeredRemovals], back.shownTransitions])
+      .toEqual([j.account, j.shownSeq, [9007199254740993n], true, [4n], ['t']]);
     expect(() => SessionJournal.decode(bytes('[1]'))).toThrow(StorageError);
     const saved = { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', bytes: bytes('p') }] };
     expect(decodeSaved(encodeSaved(saved))).toEqual(saved);
     expect(() => decodeSaved(encodeSaved(saved).slice(0, 9))).toThrow();
+    const cache = new SavedStateCache(new MemoryPrivateStore());
+    const books = { namespace: 'reading.books', bytes: bytes('books') };
+    const discarded = { namespace: 'reading.saved', bytes: bytes('old') };
+    await cache.save(j.account, { ...saved, parts: [...saved.parts, books, discarded], kept: [] });
+    const updated = { namespace: 'notes', bytes: bytes('updated') };
+    await cache.save(j.account, { ...saved, checkpoint: bytes('next'), parts: [updated], kept: ['notes', 'reading.books'] });
+    expect(await cache.load(j.account)).toEqual({ ...saved, checkpoint: bytes('next'), parts: [updated, books] });
   });
 });
 
@@ -327,17 +348,45 @@ describe('the engine boundary', () => {
   });
 });
 
+describe('a library address', () => {
+  const id = 'ab'.repeat(32);
+  test('an origin names the library by its ID, as Swift and the CLI read it', () => {
+    expect(parseAddress(`${id.toUpperCase()}  https://home.example/`)).toEqual({ libraryId: id, home: `https://home.example/v1/libraries/${id}` });
+    expect(parseAddress(`${id} https://home.example/named/place`)).toEqual({ libraryId: id, home: 'https://home.example/named/place' });
+    expect(libraryAddress(id, `https://home.example/v1/libraries/${id}`)).toBe(`${id} https://home.example`);
+  });
+  test('anything else is refused', () => {
+    for (const text of [id, `${id} http://home.example`, `${id} https://home.example/?a`, `${id} https://home.example#x`, `${id.slice(1)} https://home.example`]) {
+      expect(parseAddress(text)).toBeUndefined();
+    }
+  });
+});
+
 describe('the gate', () => {
   test('content is shown only while usable; every other phase is a screen', () => {
     expect(gateContent({ phase: { kind: 'ready' } }, true)).toEqual({ kind: 'content', actions: [] });
     expect(gateContent({ phase: { kind: 'ready' } }, false).kind).toBe('screen');
-    expect(gateContent({ phase: { kind: 'retry' } }, true)).toMatchObject({ kind: 'content', status: 'Refresh failed' });
+    const retry = gateContent({ phase: { kind: 'retry' } }, true);
+    expect(retry.kind).toBe('content');
+    expect(retry.kind === 'content' && retry.status).toContain('Not syncing');
     expect(gateContent({ phase: { kind: 'locked' } }, true)).toMatchObject({ kind: 'screen', id: 'library.locked', actions: ['unlock'] });
     expect(gateContent({ phase: { kind: 'denied' } }, true)).toMatchObject({ kind: 'screen', id: 'library.denied' });
     expect(gateContent({ phase: { kind: 'waitingForApproval' } }, false)).toMatchObject({ kind: 'screen', id: 'library.waiting' });
-    // The joining device shows no code of its own (spec §9.1): the six digits appear only while it pairs.
-    expect((gateContent({ phase: { kind: 'waitingForApproval' } }, false) as { message: string }).message).toContain('same code');
+    // The waiting screen says where to approve; it promises no code of its own (spec §9.1).
+    expect((gateContent({ phase: { kind: 'waitingForApproval' } }, false) as { message: string }).message).toContain('Let a Device In');
+    // An engine's reason is detail, never the message a person reads.
+    expect(gateContent({ phase: { kind: 'unavailable', reason: 'refused:revoked' } }, false)).toMatchObject({ detail: 'refused:revoked', actions: ['retry', 'rejoin'] });
+    expect((gateContent({ phase: { kind: 'unavailable', reason: 'refused:revoked' } }, false) as { message: string }).message).not.toContain('refused');
     expect(gateContent({ phase: { kind: 'updateRequired' } }, false)).toMatchObject({ id: 'library.updateRequired', actions: [] });
+  });
+  test('a test library past its signed end says so and offers Start Over; before it, the library shows', () => {
+    const ends = Date.UTC(2026, 11, 14, 18);
+    expect(gateContent({ phase: { kind: 'ready' }, testLibraryEndsMs: ends }, true, ends - 1)).toEqual({ kind: 'content', actions: [] });
+    const ended = gateContent({ phase: { kind: 'ready' }, testLibraryEndsMs: ends }, true, ends);
+    expect(ended).toMatchObject({ kind: 'screen', id: 'library.testEnded', actions: ['cancelPairing'] });
+    expect((ended as { title: string }).title).toContain('This test library ended on');
+    // A locked library stays locked: unlocking comes first.
+    expect(gateContent({ phase: { kind: 'locked' }, testLibraryEndsMs: ends }, false, ends + 1)).toMatchObject({ id: 'library.locked' });
   });
 });
 
@@ -705,18 +754,19 @@ describe('bounded sync', () => {
     }
   }, 60_000);
 
-  test('the limit is per home and a later transport failure keeps the earlier home’s more result', async () => {
+  test('the limit is per home and a transport failure keeps the other home’s more result', async () => {
     const tag = crypto.randomUUID().slice(0, 8);
     const first = await RelayHome.make(host, `https://first.test/v1/accounts/pass-limit-${tag}`);
     const second = await RelayHome.make(host, `https://second.test/v1/accounts/pass-limit-${tag}`);
     const pulls: string[] = [];
     let offline: string | undefined;
+    let reason: 'offline' | 'timeout' = 'offline';
     const homes = [first, second].map((relay, index, peers): HomeConfiguration => {
       const inner = relay.transport();
       return {
         endpoint: `${relay.base}/`,
         transport: { send: async (request, signal) => {
-          if (offline === relay.id) throw new HomeTransportError('offline', 'second home went offline');
+          if (offline === relay.id) throw new HomeTransportError(reason, 'one home did not respond');
           if (request.url.startsWith(`${relay.base}/changes?`) && request.headers.some(h => h.name.toLowerCase() === 'authorization')) {
             pulls.push(relay.id);
           }
@@ -725,7 +775,8 @@ describe('bounded sync', () => {
         request: async account => { await relay.start(account, peers.filter((_, i) => i !== index)); return relay.memberRequest(account); },
       };
     });
-    const device = await Device.make({ homes, history: 'members' });
+    const device = await Device.make({ homes, history: 'members', headQuorum: 1 });
+    let writer: Device | undefined;
     try {
       await device.session.create();
       device.session.stopSync();
@@ -737,14 +788,43 @@ describe('bounded sync', () => {
       expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: true });
       expect(pulls).toEqual(homeIds);
 
+      for (const missing of [...homeIds].reverse()) {
+        offline = undefined;
+        expect(await settle(device)).toBe(true);
+        const last = device.session.state.lastSyncedMs;
+        await note(device.session, `one-home-${missing}`);
+        offline = missing;
+        pulls.length = 0;
+        expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: false, more: true });
+        expect(pulls).toEqual(homeIds.filter(id => id !== missing));
+        expect(device.session.homeIssues).toEqual([{ home: missing, problem: { kind: 'offline' } }]);
+        expect(device.session.state.syncState.kind).toBe('offline');
+        expect(device.session.state.lastSyncedMs).toBe(last);
+      }
+
+      // A timeout on the first home still lets us publish a note fetched from the second.
+      offline = undefined;
+      writer = await Device.make({
+        medium: authorityOnly(device.medium as MemoryMedium),
+        homes: [first, second].map(relay => ({ endpoint: relay.base + '/', transport: relay.transport() })),
+      });
+      await writer.session.restore();
+      writer.session.stopSync();
+      await approveByScan(writer.session, device.session);
       expect(await settle(device)).toBe(true);
-      await note(device.session, 'first-home');
-      offline = homeIds[1];
-      pulls.length = 0;
-      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: false, more: true });
-      expect(pulls).toEqual(homeIds.slice(0, 1));
+      await untilApproved(writer);
+      await note(writer.session, 'through-the-other-home');
+      expect(await settle(writer)).toBe(true);
+      const before = await admitted(device.session);
+      const last = device.session.state.lastSyncedMs;
+      offline = homeIds[0];
+      reason = 'timeout';
+      expect(await device.session.syncNow()).toBe(false);
+      expect(device.session.homeIssues.map(i => [i.home, i.problem.kind])).toEqual([[offline, 'tooSlow']]);
       expect(device.session.state.syncState.kind).toBe('offline');
-    } finally { device.close(); }
+      expect(device.session.state.lastSyncedMs).toBe(last);
+      expect(await admitted(device.session)).toBe(before + 1);
+    } finally { writer?.close(); device.close(); }
   }, 60_000);
 
   test('a stopped exchange keeps more already reported by the worker', async () => {
@@ -857,10 +937,12 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
       mode.value = failure;
       const controller = new AbortController(); stop.push(controller);
       if (failure === 'hang') setTimeout(() => controller.abort(), 150);
-      const ok = await device.session.syncNow(controller.signal);
-      expect([failure, ok && device.session.homeIssues.length === 0]).toEqual([failure, false]);
+      const last = device.session.state.lastSyncedMs;
+      expect(await device.session.syncNow(controller.signal)).toBe(false);
+      expect(device.session.state.lastSyncedMs).toBe(last);
       if (failure === 'hangDeaf') expect(device.session.homeIssues.map(i => i.problem.kind)).toEqual(['tooSlow']);
-      if (failure === 'offline') expect(device.session.state.syncState.kind).toBe('offline');
+      if (failure === 'offline' || failure === 'hangDeaf') expect(device.session.state.syncState.kind).toBe('offline');
+      else expect(device.session.state.syncState.kind).toBe('idle');
       // The engine is not left waiting for an answer nobody will give: the very next step is a fresh request.
       expect([failure, waiting(device, home)]).toEqual([failure, false]);
       device.session.worker.engineForTests()!.run(e => e.exchange_abort(home)).free();

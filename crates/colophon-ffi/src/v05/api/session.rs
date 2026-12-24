@@ -1,12 +1,13 @@
 //! Account lifecycle, pairing transfer, links and calls.
 use super::action::AccountAction;
 use super::convert as cv;
-use super::fault::AccountError;
-use super::pairing::{AccountPairing, PairingTransferKey};
-use super::types::*;
-use super::guard;
 use super::engine::{seeds32, AccountEngine};
-use colophon_core::v05::account::CallTarget as CoreTarget;
+use super::fault::AccountError;
+use super::guard;
+use super::pairing::{AccountPairing, PairingTransferKey};
+use super::tools::ToolProposal;
+use super::types::*;
+use colophon_core::v05::account::{CallTarget as CoreTarget, ToolCall};
 use colophon_core::v05::vault::SealedBox;
 #[cfg(feature = "native05")]
 use std::sync::Arc;
@@ -127,6 +128,29 @@ macro_rules! object_methods {
 }
 
 object_methods! {
+    /// Finish a paired suggestion once, with the engine that prepared it.
+    fn finish_tool_proposal(self; objs [proposal: ToolProposal]; args [signatures: Vec<Signature>]) -> Written {
+        guard(|| {
+            if proposal.owner != self.owner {
+                return Err(AccountError::wrong_object("a proposal belongs to its original session"));
+            }
+            let signatures = cv::signatures(signatures)?;
+            self.run(|e| {
+                if e.is_locked() { return Err(AccountError::locked()); }
+                let mut call = proposal.call.lock()?;
+                let pending = match call.take() {
+                    Some(ToolCall::Sign(p)) => p,
+                    other => {
+                        *call = other;
+                        return Err(AccountError::consumed("proposal already finished"));
+                    }
+                };
+                let (written, result) = e.finish_tool_call(pending, signatures)?;
+                *call = Some(ToolCall::Done(result));
+                Ok(self.written(written))
+            })
+        })
+    }
     /// Seal the opened vault seed to the confirmed pairing's device.
     fn transfer_seed(self; objs [pairing: AccountPairing]; args [entropy: Vec<u8>]) -> SealedSeed {
         let mut entropy = entropy;
@@ -239,7 +263,8 @@ impl AccountEngine {
         key: Vec<u8>,
         entropy: Vec<u8>,
     ) -> Result<Arc<AccountAction>, AccountError> {
-        self.exchange_call_inner(home, ticket, key, entropy).map(Arc::new)
+        self.exchange_call_inner(home, ticket, key, entropy)
+            .map(Arc::new)
     }
     /// Prepare a link (§12): `prior` the chain so far, `to_signing` the next key, `terms_json`
     /// the narrowed terms. No entropy. `finish` returns the link envelope as `artifact`.

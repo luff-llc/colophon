@@ -12,6 +12,14 @@ pub trait CombineSessionHost: Send + Sync {
         steps: Vec<AccountSigningStep>,
     ) -> Result<Vec<Signature>, AccountError>;
     fn sign_law(&self, kept: bool, body: Vec<u8>) -> Result<Vec<u8>, AccountError>;
+    /// The signature of a key of the closing library that the kept one takes over, by that key
+    /// itself, over `statement`: it proves the key is held.
+    fn prove_key(
+        &self,
+        key: String,
+        label: String,
+        statement: Vec<u8>,
+    ) -> Result<Signature, AccountError>;
     fn import_batches(&self, batches_json: String) -> Result<(), AccountError>;
     fn store(&self, kept: bool, stores: Vec<Store>) -> Result<(), AccountError>;
     fn publish(&self, kept: bool) -> Result<(), AccountError>;
@@ -27,7 +35,11 @@ struct NativeCombine<'a> {
 
 impl NativeCombine<'_> {
     fn signer(&self, kept: bool) -> &AccountEngine {
-        if kept { self.into_owner } else { self.from }
+        if kept {
+            self.into_owner
+        } else {
+            self.from
+        }
     }
 
     fn write(&self, kept: bool, action: PendingAction) -> R<()> {
@@ -72,6 +84,16 @@ impl CombineHost for NativeCombine<'_> {
         )
     }
 
+    fn prove(
+        &mut self,
+        key: &colophon_core::v05::account::UnprovenKey,
+    ) -> R<colophon_core::v05::write::SignatureResult> {
+        let signature =
+            self.host
+                .prove_key(key.id.clone(), key.label.clone(), key.statement.clone())?;
+        Ok(cv::signatures(vec![signature])?.remove(0))
+    }
+
     fn adopt(&mut self, evidence: LawEvidence) -> R<()> {
         self.law(true, evidence)
     }
@@ -113,7 +135,11 @@ impl AccountEngine {
                 into_owner,
                 host,
             };
-            let expires = self.acct(|from| Ok(expires.map(|expiry| expiry.checked(from.now_ms())).transpose()?))?;
+            let expires = self.acct(|from| {
+                Ok(expires
+                    .map(|expiry| expiry.checked(from.now_ms()))
+                    .transpose()?)
+            })?;
             Account::combine_run_at_home(&mut run, &keep_keys, expires.as_ref())?;
             self.acct(|from| {
                 let successor = from
@@ -124,6 +150,77 @@ impl AccountEngine {
                     })?;
                 serde_json::to_string(successor).map_err(|e| AccountError::internal(&e.to_string()))
             })
+        })
+    }
+}
+
+/// The source device signs using the keys selected by the source library's amend rule.
+#[uniffi::export(callback_interface)]
+pub trait CloseAsideSessionHost: Send + Sync {
+    fn sign(&self, steps: Vec<AccountSigningStep>) -> Result<Vec<Signature>, AccountError>;
+    fn sign_law(&self, signers: Vec<String>, body: Vec<u8>)
+        -> Result<Vec<Signature>, AccountError>;
+    fn store(&self, stores: Vec<Store>) -> Result<(), AccountError>;
+    fn publish(&self) -> Result<(), AccountError>;
+}
+
+struct NativeClose<'a> {
+    from: &'a AccountEngine,
+    into: &'a AccountEngine,
+    host: Box<dyn CloseAsideSessionHost>,
+}
+
+impl colophon_core::v05::account::CloseAsideHost for NativeClose<'_> {
+    type Error = AccountError;
+
+    fn libraries<T>(
+        &self,
+        read: impl FnOnce(&Account, &Account) -> colophon_core::v05::Result<T>,
+    ) -> R<T> {
+        self.from
+            .with_destination(self.into, |from, into| Ok(read(from, into)?))
+    }
+
+    fn successor(&mut self, action: PendingAction) -> R<()> {
+        let signatures = cv::signatures(self.host.sign(cv::steps(action.steps()))?)?;
+        let written = self.from.run(|e| Ok(e.finish_write(action, signatures)?))?;
+        self.host.store(cv::store_list(&written.stores))
+    }
+
+    fn freeze_source(&mut self, evidence: LawEvidence) -> R<()> {
+        let signatures = self
+            .host
+            .sign_law(evidence.signers().to_vec(), evidence.statement_bytes())?;
+        let proofs = cv::signatures(signatures)?;
+        let action = self.from.acct(|a| Ok(a.begin_law(evidence, proofs)?))?;
+        self.successor(action)
+    }
+
+    fn publish_close(&mut self) -> R<()> {
+        self.host.publish()
+    }
+}
+
+#[cfg_attr(feature = "native05", uniffi::export)]
+impl AccountEngine {
+    /// Freeze this source separately from bringing in its records.
+    pub fn close_aside_run(
+        &self,
+        into: &AccountEngine,
+        held: Vec<String>,
+        host: Box<dyn CloseAsideSessionHost>,
+    ) -> Result<(), AccountError> {
+        guard(|| {
+            self.run(|e| Ok(e.check_final_sync_reads()?))?;
+            into.run(|e| Ok(e.check_final_sync_reads()?))?;
+            Account::close_aside_run(
+                &mut NativeClose {
+                    from: self,
+                    into,
+                    host,
+                },
+                &held,
+            )
         })
     }
 }

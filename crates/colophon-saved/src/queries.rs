@@ -129,6 +129,7 @@ fn source_status(s: &SavedState, evidence: &Value) -> &'static str {
 }
 
 pub(super) fn query(s: &SavedState, name: &str, args: &Value) -> Result<Value> {
+    let shelf = s.shelf();
     let specs = specs::queries();
     let spec = specs
         .iter()
@@ -169,7 +170,7 @@ pub(super) fn query(s: &SavedState, name: &str, args: &Value) -> Result<Value> {
             if args.get("query").is_none() {
                 let mut counts = BTreeMap::new();
                 for (k, _) in count_row(&json!({})) {
-                    counts.insert(k, *s.counts.get(k).unwrap_or(&0));
+                    counts.insert(k, *shelf.counts.get(k).unwrap_or(&0));
                 }
                 json!(counts)
             } else {
@@ -180,11 +181,11 @@ pub(super) fn query(s: &SavedState, name: &str, args: &Value) -> Result<Value> {
                     .map(|(k, _)| (k.into(), 0))
                     .collect();
                 if filters <= 1 {
-                    if let Some(c) = s.bucket_counts.get(&bucket) {
+                    if let Some(c) = shelf.bucket_counts.get(&bucket) {
                         counts.extend(c.clone());
                     }
                 } else {
-                    for (_, id) in s
+                    for (_, id) in shelf
                         .item_order
                         .get(&bucket)
                         .and_then(|indexes| indexes.get("added"))
@@ -192,7 +193,7 @@ pub(super) fn query(s: &SavedState, name: &str, args: &Value) -> Result<Value> {
                         .flatten()
                         .map(Arc::as_ref)
                     {
-                        let row = &s.rows[id];
+                        let row = &shelf.rows[id];
                         if filtered(row, q) {
                             for (k, n) in count_row(row) {
                                 *counts.entry(k.into()).or_default() += n;
@@ -517,6 +518,7 @@ pub(super) fn query(s: &SavedState, name: &str, args: &Value) -> Result<Value> {
 // Keyset paging reads the selected maintained order index. Common unfiltered and single-filter
 // shelf pages are O(log n + page); compound filters scan only their smallest indexed bucket.
 fn item_bucket(s: &SavedState, q: &Value, sort: &str) -> (String, usize) {
+    let shelf = s.shelf();
     let visibility = if q["includeDeleted"] == true {
         "all"
     } else {
@@ -544,7 +546,7 @@ fn item_bucket(s: &SavedState, q: &Value, sort: &str) -> (String, usize) {
         .into_iter()
         .map(|f| index_key(visibility, &f))
         .min_by_key(|b| {
-            s.item_order
+            shelf.item_order
                 .get(b)
                 .and_then(|indexes| indexes.get(sort))
                 .map(BTreeSet::len)
@@ -554,6 +556,7 @@ fn item_bucket(s: &SavedState, q: &Value, sort: &str) -> (String, usize) {
     (bucket, count)
 }
 fn item_page(s: &SavedState, args: &Value) -> Result<Value> {
+    let shelf = s.shelf();
     use std::ops::Bound::{Excluded, Unbounded};
     let mut q = args.get("query").cloned().unwrap_or_else(|| json!({}));
     let requested_sort = q["sort"].as_str().unwrap_or("newest");
@@ -598,7 +601,7 @@ fn item_page(s: &SavedState, args: &Value) -> Result<Value> {
     }
     let (bucket, filters) = item_bucket(s, &q, &sort);
     let empty = BTreeSet::new();
-    let index = s
+    let index = shelf
         .item_order
         .get(&bucket)
         .and_then(|indexes| indexes.get(&sort))
@@ -608,7 +611,7 @@ fn item_page(s: &SavedState, args: &Value) -> Result<Value> {
     } else {
         index
             .iter()
-            .filter(|key| s.rows.get(&key.1).is_some_and(|r| filtered(r, &q)))
+            .filter(|key| shelf.rows.get(&key.1).is_some_and(|r| filtered(r, &q)))
             .count()
     };
     let range = if descending {
@@ -627,14 +630,14 @@ fn item_page(s: &SavedState, args: &Value) -> Result<Value> {
     let mut last = None;
     let mut more = false;
     for key in iter
-        .filter(|(_, id)| s.rows.get(id).is_some_and(|r| filtered(r, &q)))
+        .filter(|(_, id)| shelf.rows.get(id).is_some_and(|r| filtered(r, &q)))
         .skip(args["offset"].as_u64().unwrap_or(0) as usize)
     {
         if rows.len() == limit {
             more = true;
             break;
         }
-        let mut row = s.rows[&key.1].clone();
+        let mut row = shelf.rows[&key.1].clone();
         if let Some(o) = row.as_object_mut() {
             o.remove("tags");
             o.remove("collection");

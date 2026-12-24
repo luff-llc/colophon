@@ -138,6 +138,7 @@ testHome('stream tickets: minted by a stream call, single use, short-lived, neve
 
     const missing = await rejectedUpgrade(host());
     assert.deepEqual([missing.status, missing.body], [401, { result: 'refused:ticket' }]);
+    assert.equal(missing.headers['colophon-result'], 'refused:ticket');
     assert.deepEqual((await rejectedUpgrade(host(), `?ticket=${randomBytes(32).toString('base64url')}`)).body, { result: 'refused:ticket' });
     // A W2-style call on the upgrade is not a ticket.
     assert.equal((await rejectedUpgrade(host(), '', { authorization: await call('GET', '/stream') })).status, 401);
@@ -186,6 +187,7 @@ testHome('a ticket whose member lost access before redeeming it is refused', asy
   assert.equal(response.status, 200, await response.text());
   const refused = await rejectedUpgrade(host(), `?ticket=${t}`);
   assert.deepEqual([refused.status, refused.body], [403, { result: 'refused:revoked' }]);
+  assert.equal(refused.headers['colophon-result'], 'refused:revoked');
 });
 
 testHome('outstanding tickets are capped per principal', async ({ signed, ticket }) => {
@@ -257,7 +259,7 @@ async function revoke(issued) {
 }
 
 for (const makeEntry of [endSessions, revoke]) {
-  testHome(`${makeEntry.name} closes an open member stream (1008) before pushing the new head`, async ({ request, open, advance, slot }) => {
+  testHome(`${makeEntry.name} closes an open member stream (1008) before pushing the new head`, async ({ request, signed, open, advance, slot }) => {
     const ws = await open('member');
     const controller = await open('controller');
     advance();
@@ -270,6 +272,11 @@ for (const makeEntry of [endSessions, revoke]) {
     assert.equal((await ws.closed).code, 1008);
     assert.deepEqual(ws.all('head'), []);
     assert.equal((await slot()).home.stream.conns.size, 1);
+    if (makeEntry === revoke) {
+      // A browser sees the ticket response even when its WebSocket hides the upgrade.
+      const denied = await signed('/stream/ticket', 'POST', undefined, { signer: 'member' });
+      assert.deepEqual([denied.status, await denied.json()], [403, { result: 'refused:revoked' }]);
+    }
   });
 }
 
@@ -456,6 +463,8 @@ testHome('connections are capped per principal and per account', async ({ open, 
   await open('member');
   const third = await rejectedUpgrade(host(), `?ticket=${await ticket('member')}`);
   assert.equal(third.status, 429);
+  assert.equal(third.headers['colophon-result'], 'refused:window');
+  assert.equal(third.headers['retry-after'], '30');
   await open('controller');
   const fourth = await rejectedUpgrade(host(), `?ticket=${await ticket('secondController')}`);
   assert.equal(fourth.status, 429);

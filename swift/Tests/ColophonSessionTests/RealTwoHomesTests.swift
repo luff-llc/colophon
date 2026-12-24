@@ -8,8 +8,8 @@ import ColophonKit
 /// `COLOPHON_REAL_HOME_A` and `COLOPHON_REAL_HOME_B` name two `https://` home origins. A home whose door asks for a setup
 /// code reads it from `COLOPHON_REAL_HOME_A_CODE` / `COLOPHON_REAL_HOME_B_CODE` (the environment only; never a file).
 ///
-/// What it checks, in order: the library gets home A with its passkey at once (no home before); home B is added with the
-/// device's owner key and the passkey (a full set, spec §8.7) without waiting out the library's delay; a record written
+/// What it checks, in order: the library gets home A with its passkey at once (no home before); home B is added by
+/// the device's owner key at once; a record written
 /// afterwards reaches both homes; B becomes the main home; A is removed at once; and the library keeps syncing with B alone.
 ///
 /// Real homes sign heads on their own clock, so between passes it waits for a home's `Retry-After` (at most 2 s a pass,
@@ -67,13 +67,13 @@ private let realHomesConfigured = ProcessInfo.processInfo.environment["COLOPHON_
         try #require(first == .done, "\(describe(session))")
         try await settle(session)
 
-        // Home B, with every key that can change the library.
+        // Home B.
         let started = Date()
-        let second = try await session.appointHomes([Self.home(b, account: account, label: "B")], cosigners: [passkey])
-        #expect(second == .done, "a full set is appointed without the library's delay: \(describe(session))")
+        let second = try await session.appointHomes([Self.home(b, account: account, label: "B")])
+        #expect(second == .done, "in at once: \(describe(session))")
         try await settle(session) { current($0).count == 2 }
         try #require(current(session).count == 2, "\(describe(session))")
-        #expect(Date().timeIntervalSince(started) < 600, "minutes, not the library's delay")
+        #expect(Date().timeIntervalSince(started) < 600, "minutes, not a delay")
 
         // A record written now is receipted by both homes.
         try await session.perform(try .saveLink(id: "two-homes", url: URL(string: "https://example.org/two-homes")!, title: "Two homes"),
@@ -83,13 +83,13 @@ private let realHomesConfigured = ProcessInfo.processInfo.environment["COLOPHON_
 
         // B becomes the main home, then A is removed at once.
         let bID = try #require(id(session, at: b)), aID = try #require(id(session, at: a))
-        try await session.proposeTransition(try #require(SessionWorker.canonicalJSON(["policy": ["primaryHome": bID]])), cosigners: [passkey])
+        try await session.performAct("home.main", arguments: try JSONEncoder().encode(["home": bID]))
         try await settle(session) { s in s.homes.contains { $0.id == bID && $0.primary } }
         #expect(session.homes.contains { $0.id == bID && $0.primary }, "B is the main home: \(describe(session))")
-        try await session.proposeTransition(try #require(SessionWorker.canonicalJSON(["homes": ["revoke": [aID]]])), cosigners: [passkey])
+        try await session.performAct("home.remove", arguments: try JSONEncoder().encode(["home": aID]))
         try await settle(session) { s in !current(s).contains { $0.id == aID } }
         #expect(current(session).map(\.id) == [bID], "only B is left: \(describe(session))")
-        #expect(session.notices.pending.isEmpty, "nothing waits out the delay")
+        #expect(session.notices.waiting.isEmpty && session.notices.pending.isEmpty, "nothing waits")
 
         // The library keeps syncing with B alone.
         try await session.perform(try .saveLink(id: "after-move", url: URL(string: "https://example.org/after-move")!, title: "After the move"),

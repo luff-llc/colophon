@@ -107,6 +107,10 @@ fn independent_heads_conflicts_tombstones_and_extensions() {
     assert_eq!(e["extensions"]["extensions"]["seconds"], 9);
     assert_eq!(e["extensions"]["seconds"], 0);
     assert_eq!(q(&s, "conflicts", json!({"object":"e"}))["total"], 2);
+    // A bring-in's preview counts without building the read view: the same number.
+    let listed = colophon_core::domain::conflicts_in(&full(&s));
+    assert_eq!(colophon_core::domain::ModuleState::conflict_count(&s), listed);
+    assert!(listed >= 2);
     apply(
         &mut s,
         8,

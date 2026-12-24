@@ -181,11 +181,48 @@ export interface ApprovalStart { pairing: glue.AccountPairing; nonce: Uint8Array
 /** A request scanned from the joining device's screen, with the confirmed pairing that scan made (§7.3, §9.1). Nothing is stored for it. */
 export interface ScannedRequest { request: AccessRequest; pairing: glue.AccountPairing }
 
+/** A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect (`cancelChanges`). */
+export interface WaitingChange {
+  /** What `enactChange` takes once `dueMs` has passed. */
+  id: string;
+  /** The key that signed it. */
+  by: string;
+  issuedMs: bigint;
+  /** The earliest it can take effect. The delay counts from the home's recording, so it may be a little later. */
+  dueMs: bigint;
+  /** A recovery: it waits the recovery delay. */
+  recovery: boolean;
+  /** The members it lets in. */
+  admits: { id: string; label: string }[];
+  /** The members whose access it ends. */
+  removes: string[];
+  /** The members it gives more. */
+  widens: string[];
+  /** The library's own keys it adds. */
+  addsKeys: { id: string; label: string }[];
+  /** The library's own keys it removes. */
+  dropsKeys: string[];
+  /** It changes which homes keep the library, or which one orders it. */
+  homes: boolean;
+  /** The addresses of the homes it lets in. */
+  homeEndpoints: string[];
+}
+/** `law_waiting_json`'s rows. */
+export interface WaitingRow {
+  id: string; by: string; issued_ms: number; due_ms: number; recovery: boolean; admits: [string, string][];
+  removes: string[]; widens: string[]; adds_keys: [string, string][]; drops_keys: string[]; homes: boolean; home_endpoints: string[];
+}
+const named = (rows: [string, string][]): { id: string; label: string }[] => rows.map(([id, label]) => ({ id, label }));
+export const waitingChange = (r: WaitingRow): WaitingChange => ({ id: r.id, by: r.by, issuedMs: BigInt(r.issued_ms), dueMs: BigInt(r.due_ms),
+  recovery: r.recovery, admits: named(r.admits), removes: r.removes, widens: r.widens, addsKeys: named(r.adds_keys), dropsKeys: r.drops_keys, homes: r.homes, homeEndpoints: r.home_endpoints });
+
 /** What a person may be shown about this account that is not content (§17.5, §18). */
 export interface SessionNotices {
   /** Transitions still pending, with signers, first-seen seq, deadline and `vetoable`. */
   pending: Pending[];
-  /** Activations no key on this device signed that the person has not seen. */
+  /** Changes of law waiting out the library's delay. */
+  waiting: WaitingChange[];
+  /** Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen. */
   unseenActivations: SeenActivation[];
   /** The account names no home: warn (spec §18). */
   noHome: boolean;
@@ -193,14 +230,12 @@ export interface SessionNotices {
   controllersWithoutSlot: string[];
   vaultRetiring: boolean;
 }
-export const emptyNotices: SessionNotices = { pending: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false };
-export const noticesFrom = (n: Notices): SessionNotices => ({ pending: n.pending, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring });
+export const emptyNotices: SessionNotices = { pending: [], waiting: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false };
+export const noticesFrom = (n: Notices, waiting: WaitingChange[]): SessionNotices => ({ pending: n.pending, waiting, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring });
 
 export interface RouteState { home: string; label: string; registered: boolean; detail: string }
-/** The outcome of submitting a transition, veto or `suspend` to every current home (§17.5). */
-export interface Submission { object: string; kind: 'transition' | 'veto' | 'suspend'; receipted: number; homes: number; finished: boolean }
-/** A transition fewer than `headQuorum` homes receipted within 300 s of its `issued`: dead (§17.5). */
-export interface DeadTransition { digest: string; receipted: number; quorum: number; canResign: boolean }
+/** The outcome of submitting a veto to every current home (§17.5). */
+export interface Submission { object: string; kind: 'veto'; receipted: number; homes: number; finished: boolean }
 /** The removal follow-up of one activation that removed controllers (§17.5), as the person is shown it. */
 export interface RemovalCard { seq: bigint; removed: string[]; members: { id: string; label: string }[]; controllers: { id: string; label: string }[] }
 
@@ -210,13 +245,12 @@ export interface HostDuties {
   soleDevice: boolean;
   routes: RouteState[];
   submissions: Submission[];
-  deadTransitions: DeadTransition[];
   removals: RemovalCard[];
   homeLabels: Record<string, string>;
   /** How often the session polls the homes: `recoveryDelay` / 6, or 15 s while something is pending. */
   pollIntervalMs: number;
 }
-export const noDuties: HostDuties = { soleDevice: false, routes: [], submissions: [], deadTransitions: [], removals: [], homeLabels: {}, pollIntervalMs: 600_000 };
+export const noDuties: HostDuties = { soleDevice: false, routes: [], submissions: [], removals: [], homeLabels: {}, pollIntervalMs: 600_000 };
 
 /** A fault a home raised that the engine did not follow, for the person (or the log) to see. */
 export interface HomeFault { home: string; fault: ExchangeFault }
@@ -257,12 +291,18 @@ export interface SessionState {
   homeIssues: HomeIssue[];
   /** This device created the account and its first setup was interrupted: `retry()` finishes it. */
   setupPending: boolean;
+  /**
+   * The signed end of a test library (`colophon create --expires`, a rehearsal copy), in milliseconds since the epoch;
+   * absent for a lasting library. From the history this device verified, never from a home's word.
+   */
+  testLibraryEndsMs?: number;
 }
 
 /** What the worker hands the facade after each operation. */
 export interface SessionSnapshot {
   phase: SessionPhase; revision: number; namespaceRevisions: Record<string, bigint>; libraryId?: string; memberId?: string;
   members: AccountMember[]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
+  testLibraryEndsMs?: number;
 }
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
 export class SessionRefusal extends Error {

@@ -13,4 +13,13 @@ export COLOPHON_SOFTWARE_KEYS=1
 target="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo build --locked --quiet --target wasm32-unknown-unknown --release -p colophon-home-wasm
 export COLOPHON_HOME_WASM="${COLOPHON_HOME_WASM:-$target/wasm32-unknown-unknown/release/colophon_home_wasm.wasm}"
+# The full CI run must exercise the CLI-backed journeys and a populated library.
+# Copy the test transport into this checkout and leave a normal CLI in the shared target.
+if [[ -n "${CI:-}" ]]; then
+  cargo build --locked --quiet -p colophon-cli --features test-hooks
+  export KEYS_E2E_CLI="$PWD/.build/colophon-test-cli"
+  cp "$target/debug/colophon" "$KEYS_E2E_CLI"
+  cargo build --locked --quiet -p colophon-cli
+  export OPEN_SPEED_SIZES="${OPEN_SPEED_SIZES:-1000}"
+fi
 swift test --disable-sandbox "$@"

@@ -8,8 +8,9 @@ name: Home image
 #   tag vX.Y.Z-rc.N     its version only
 #   pull request        builds both architectures, starts the image, publishes nothing
 #
-# Nothing is published until Colophon CI has passed on the same commit, and a version tag must
-# sit on its release line (release/X.Y). Deploy by commit or version, not by :main, so a
+# Nothing is published until Colophon CI's Rust, web and home jobs have passed on the same commit
+# (the image holds no Swift, so it does not wait for swift-apple), and a version tag must sit on
+# its release line (release/X.Y). Deploy by commit or version, not by :main, so a
 # restart never changes what runs.
 
 'on':
@@ -19,7 +20,7 @@ name: Home image
     paths-ignore: ['docs/**', '**/*.md']
   pull_request:
     branches: [main, 'release/**']
-    paths: ['relay/**', 'crates/**', 'Cargo.toml', 'Cargo.lock', '.dockerignore', '.github/workflows/home-image.yml']
+    paths: ['relay/**', 'crates/**', 'kinds/*.kinds.json', 'Cargo.toml', 'Cargo.lock', '.dockerignore', '.github/workflows/home-image.yml']
   workflow_dispatch:
 
 permissions:
@@ -48,6 +49,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # These checks pull only public images. Keep the runner's Docker Hub
+      # login out of both the BuildKit bootstrap and the two base image pulls.
+      - name: Use a clean Docker configuration for public pulls
+        run: |
+          config=$(mktemp -d "$RUNNER_TEMP/docker.XXXXXXXX")
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Build
         id: build
@@ -67,8 +74,8 @@ jobs:
           docker logs home; exit 1
 
   # Decides what may be published, with a read-only token: the ref must be main or a
-  # well-formed version tag on its release line, and Colophon CI must have passed on this
-  # commit. Everything that publishes needs this job.
+  # well-formed version tag on its release line, and the Colophon CI jobs that cover the image
+  # must have passed on this commit. Everything that publishes needs this job.
   gate:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
@@ -115,27 +122,10 @@ jobs:
               echo "::error::images are published from main and from version tags only"; exit 1 ;;
           esac
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
-      - name: Wait for Colophon CI on this commit
+      - name: Wait for the Colophon CI jobs that cover the image
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # A run for this commit from a branch push or a manual run; a pull request's run tests
-          # a merge that is not this commit.
-          query='[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")]
-                 | sort_by(.created_at) | last
-                 | if . == null then "none none" else "\(.status) \(.conclusion // "none")" end'
-          for _ in $(seq 1 180); do
-            read -r status conclusion < <(gh api \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=50" \
-              --jq "$query")
-            if [[ "$status" == completed ]]; then
-              if [[ "$conclusion" == success ]]; then exit 0; fi
-              echo "::error::Colophon CI ended with $conclusion on this commit"; exit 1
-            fi
-            sleep 30
-          done
-          echo "::error::Colophon CI did not finish on this commit in time"; exit 1
+        run: scripts/home-image-gate.sh
 
   build:
     needs: gate
@@ -174,7 +164,7 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha,scope=home-${{ matrix.arch }}
           cache-to: type=gha,scope=home-${{ matrix.arch }},mode=max
-          # Published by digest; the manifest job gives the two digests their tags.
+          # Pushed by digest with no tag, which publishes nothing yet: the manifest job asks CI again, then sets the tags.
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Keep the digest
         env:
@@ -194,11 +184,13 @@ jobs:
   manifest:
     needs: [gate, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 105
     permissions:
       contents: read
+      actions: read
       packages: write
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: ${{ runner.temp }}/digests
@@ -210,6 +202,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Ask again, since CI may have been re-run after the gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/home-image-gate.sh
       - name: Publish the multi-architecture image
         working-directory: ${{ runner.temp }}/digests
         env:

@@ -70,10 +70,7 @@ impl SessionAccount {
                 signing: signing.to_vec(),
                 session,
                 expires_ms,
-                records: records
-                    .iter()
-                    .map(|(n, a)| ((*n).to_owned(), *a))
-                    .collect(),
+                records: records.iter().map(|(n, a)| ((*n).to_owned(), *a)).collect(),
             },
         );
         self
@@ -300,12 +297,19 @@ impl Delegation {
         let b = &self.body;
         b.account == view.account()
             && view.access(&b.member, &b.namespace, wall_ms).is_some()
-            && view.member(&b.member).is_some_and(|m| m.session == b.session)
+            && view
+                .member(&b.member)
+                .is_some_and(|m| m.session == b.session)
     }
     /// §S2 acceptance for a frame in `namespace` at `wall_ms`: the envelope verifies under the
     /// member's key in `view`, the member is current with a `records` entry for `namespace`,
     /// `session` equals its session number, and the clock is within the window ± 60 s.
-    pub fn verify(&self, view: &SessionAccount, namespace: &str, wall_ms: i64) -> Result<(), String> {
+    pub fn verify(
+        &self,
+        view: &SessionAccount,
+        namespace: &str,
+        wall_ms: i64,
+    ) -> Result<(), String> {
         let b = &self.body;
         if b.account != view.account() {
             return Err("another account".into());
@@ -325,8 +329,7 @@ impl Delegation {
         if !b.in_window(wall_ms) {
             return Err("outside its window".into());
         }
-        verify_raw(&member.signing, &self.body_bytes, &self.signature)
-            .map_err(|e| e.to_string())
+        verify_raw(&member.signing, &self.body_bytes, &self.signature).map_err(|e| e.to_string())
     }
 }
 

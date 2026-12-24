@@ -108,7 +108,12 @@ struct Carrier {
 enum Ev {
     /// `src` is the member that sent it (the forwarder for evidence); `n` 0 marks a
     /// forwarded frame, whose original `n` this model does not track (window bypassed).
-    Deliver { to: usize, n: u64, frame: Frame, src: usize },
+    Deliver {
+        to: usize,
+        n: u64,
+        frame: Frame,
+        src: usize,
+    },
     Tick(usize),
 }
 
@@ -259,7 +264,12 @@ impl Sim {
             _ => None,
         };
         let label = match &input {
-            Input::Frame { frame, .. } => format!("recv {}<-{} {}", self.m[i].id, frame.from, show_body(&frame.body)),
+            Input::Frame { frame, .. } => format!(
+                "recv {}<-{} {}",
+                self.m[i].id,
+                frame.from,
+                show_body(&frame.body)
+            ),
             other => format!("{} {other:?}", self.m[i].id),
         };
         let outs = self.m[i].s.handle(input, now);
@@ -276,10 +286,26 @@ impl Sim {
                 self.note(format!("    {}", show_output(o)));
             }
         }
-        check_step_input(&mut self.ghost, &self.m[i].id.clone(), &before, &self.m[i].s, &outs, delivered.as_ref())?;
+        check_step_input(
+            &mut self.ghost,
+            &self.m[i].id.clone(),
+            &before,
+            &self.m[i].s,
+            &outs,
+            delivered.as_ref(),
+        )?;
         // Revision 15 §S4 rule 1: no claim of the reader is ever accepted.
-        if self.fixes.writer_claims && self.m[i].s.accepted().is_some_and(|c| c.holder == READER || c.via.as_deref() == Some(READER)) {
-            return Err(format!("§S4: {} accepted the reader's claim {:?}", self.m[i].id, self.m[i].s.accepted()));
+        if self.fixes.writer_claims
+            && self.m[i]
+                .s
+                .accepted()
+                .is_some_and(|c| c.holder == READER || c.via.as_deref() == Some(READER))
+        {
+            return Err(format!(
+                "§S4: {} accepted the reader's claim {:?}",
+                self.m[i].id,
+                self.m[i].s.accepted()
+            ));
         }
         if let Some(f) = delivered.filter(|f| f.from != READER) {
             check_g6(&f, &self.m[i].s)?;
@@ -335,10 +361,26 @@ impl Sim {
                 continue;
             }
             let delay = c.base + self.rng.below(c.jitter + 1);
-            self.push(self.g + delay, Ev::Deliver { to: j, n, frame: frame.clone(), src: i });
+            self.push(
+                self.g + delay,
+                Ev::Deliver {
+                    to: j,
+                    n,
+                    frame: frame.clone(),
+                    src: i,
+                },
+            );
             if !self.lossless && self.rng.chance(c.dup) {
                 let d2 = delay + self.rng.below(c.jitter + 50);
-                self.push(self.g + d2, Ev::Deliver { to: j, n, frame: frame.clone(), src: i });
+                self.push(
+                    self.g + d2,
+                    Ev::Deliver {
+                        to: j,
+                        n,
+                        frame: frame.clone(),
+                        src: i,
+                    },
+                );
             }
         }
     }
@@ -379,9 +421,19 @@ impl Sim {
             }
         }
         let input = if forwarded {
-            Input::LegacyEvidence { frame, writer: true, via: self.m[src].id.clone(), windowed }
+            Input::LegacyEvidence {
+                frame,
+                writer: true,
+                via: self.m[src].id.clone(),
+                windowed,
+            }
         } else {
-            Input::Frame { frame, writer: true, key: None, n: None }
+            Input::Frame {
+                frame,
+                writer: true,
+                key: None,
+                n: None,
+            }
         };
         self.input(to, input)
     }
@@ -397,16 +449,29 @@ impl Sim {
         self.m[i].known = Some((a, self.m[i].id.clone()));
         let id = Id::from_label(&format!("{}-{}", self.m[i].id, self.seq));
         self.seq += 1;
-        self.input(i, Input::App { command: Command::Publish { id, payload: a.encode() } })
+        self.input(
+            i,
+            Input::App {
+                command: Command::Publish {
+                    id,
+                    payload: a.encode(),
+                },
+            },
+        )
     }
 
     fn app_event(&mut self, i: usize, e: Event) -> Result<(), String> {
         match e {
-            Event::BecameHolder { claim, snapshot, via } => {
+            Event::BecameHolder {
+                claim,
+                snapshot,
+                via,
+            } => {
                 let now = self.clock(i) as i64;
                 match via {
                     Via::Pass => {
-                        let a = Anchor::decode(&snapshot).ok_or("pass snapshot is not an anchor")?;
+                        let a =
+                            Anchor::decode(&snapshot).ok_or("pass snapshot is not an anchor")?;
                         let expected = self.pass_positions.get(&claim).copied();
                         if a.playing || expected != Some(a.pos) {
                             return Err(format!(
@@ -415,13 +480,25 @@ impl Sim {
                             ));
                         }
                         self.stats.passes += 1;
-                        self.publish(i, Anchor { pos: a.pos, rate: RATE, playing: true, at: now })?;
+                        self.publish(
+                            i,
+                            Anchor {
+                                pos: a.pos,
+                                rate: RATE,
+                                playing: true,
+                                at: now,
+                            },
+                        )?;
                     }
                     Via::Take => {
                         let start = match self.m[i].known.clone() {
                             Some((a, from)) => {
                                 let off = if from == self.m[i].id {
-                                    Some(Sample { rtt: 0, offset: 0, error: 0 })
+                                    Some(Sample {
+                                        rtt: 0,
+                                        offset: 0,
+                                        error: 0,
+                                    })
                                 } else {
                                     self.m[i].s.offset_to(&from)
                                 };
@@ -436,7 +513,15 @@ impl Sim {
                             }
                             None => 0,
                         };
-                        self.publish(i, Anchor { pos: start, rate: RATE, playing: true, at: now })?;
+                        self.publish(
+                            i,
+                            Anchor {
+                                pos: start,
+                                rate: RATE,
+                                playing: true,
+                                at: now,
+                            },
+                        )?;
                     }
                     Via::Renew => {}
                 }
@@ -451,7 +536,9 @@ impl Sim {
                     self.m[i].known = Some((a, claim.holder.clone()));
                 }
             }
-            Event::Snapshot { snapshot, claim, .. } => {
+            Event::Snapshot {
+                snapshot, claim, ..
+            } => {
                 if let Some(a) = Anchor::decode(&snapshot) {
                     self.m[i].known = Some((a, claim.holder.clone()));
                 }
@@ -462,13 +549,32 @@ impl Sim {
                     let now = self.clock(i) as i64;
                     let pos = self.position_of(i).unwrap_or(0);
                     self.m[i].playing = None;
-                    let stopped = Anchor { pos, rate: RATE, playing: false, at: now };
+                    let stopped = Anchor {
+                        pos,
+                        rate: RATE,
+                        playing: false,
+                        at: now,
+                    };
                     if let Some(c) = self.m[i].s.accepted().cloned() {
-                        self.pass_positions.insert(Claim::passed(c.term + 1, &from, &self.m[i].id.clone()), pos);
+                        self.pass_positions
+                            .insert(Claim::passed(c.term + 1, &from, &self.m[i].id.clone()), pos);
                     }
-                    self.input(i, Input::App { command: Command::Pass { to: from, snapshot: stopped.encode() } })?;
+                    self.input(
+                        i,
+                        Input::App {
+                            command: Command::Pass {
+                                to: from,
+                                snapshot: stopped.encode(),
+                            },
+                        },
+                    )?;
                 } else {
-                    self.input(i, Input::App { command: Command::Decline { to: from } })?;
+                    self.input(
+                        i,
+                        Input::App {
+                            command: Command::Decline { to: from },
+                        },
+                    )?;
                 }
             }
             Event::OffsetChanged { .. } => {}
@@ -490,7 +596,11 @@ impl Sim {
         if self.m[h].playing != Some(a) {
             return;
         }
-        let oldest = self.m[i].pongs.get(from).and_then(|q| q.front().copied()).unwrap_or(0);
+        let oldest = self.m[i]
+            .pongs
+            .get(from)
+            .and_then(|q| q.front().copied())
+            .unwrap_or(0);
         let age = self.g.saturating_sub(oldest) as i64;
         if self.m[i].stall.is_some() || self.m[h].stall.is_some() {
             // A stalled clock makes no promise about positions (§S0), only about safety.
@@ -515,7 +625,6 @@ impl Sim {
         }
     }
 }
-
 
 // ---------------------------------------------------------------------------------------------
 // Driving.
@@ -558,22 +667,63 @@ impl Sim {
         let id = Id::from_label(&format!("r{}", self.rng.next()));
         let b = Bytes(b"reader".to_vec());
         match self.rng.below(16) {
-            0 => Body::Hello { fresh: id, echo: vec![], seen: Some(Seen { claim: c, seq: Some(1) }), heard: None, lapsed: self.rng.chance(500) },
-            1 => Body::State { claim: c, seq: 1, snapshot: b },
+            0 => Body::Hello {
+                fresh: id,
+                echo: vec![],
+                seen: Some(Seen {
+                    claim: c,
+                    seq: Some(1),
+                }),
+                heard: None,
+                lapsed: self.rng.chance(500),
+            },
+            1 => Body::State {
+                claim: c,
+                seq: 1,
+                snapshot: b,
+            },
             2 => Body::Beat { claim: c, seq: 1 },
-            3 => Body::Msg { claim: c, seq: 1, origin: READER.into(), id, payload: b },
+            3 => Body::Msg {
+                claim: c,
+                seq: 1,
+                origin: READER.into(),
+                id,
+                payload: b,
+            },
             4 => Body::Submit { id, payload: b },
-            5 => Body::Refuse { id, reason: "no".into() },
+            5 => Body::Refuse {
+                id,
+                reason: "no".into(),
+            },
             6 => Body::Presence { payload: b },
             7 => Body::Ask { claim: c },
-            8 => Body::Pass { claim: c, next: passed, seq: 1, snapshot: b },
+            8 => Body::Pass {
+                claim: c,
+                next: passed,
+                seq: 1,
+                snapshot: b,
+            },
             9 => Body::Decline { claim: c },
             10 => Body::Take { claim: c },
             11 => Body::Ping { t: 1 },
-            12 => Body::Pong { t: 1, echo: 1, hold: 0 },
-            13 => Body::Yielded { claim: c, seq: 1, snapshot: b },
-            14 => Body::Ack { yielded: Some(c), passed: None },
-            _ => Body::Bye { claim: Some(c), leaving: self.rng.chance(500) },
+            12 => Body::Pong {
+                t: 1,
+                echo: 1,
+                hold: 0,
+            },
+            13 => Body::Yielded {
+                claim: c,
+                seq: 1,
+                snapshot: b,
+            },
+            14 => Body::Ack {
+                yielded: Some(c),
+                passed: None,
+            },
+            _ => Body::Bye {
+                claim: Some(c),
+                leaving: self.rng.chance(500),
+            },
         }
     }
 
@@ -584,8 +734,18 @@ impl Sim {
     fn act(&mut self, a: Act) -> Result<(), String> {
         self.note(format!("ACT {a:?}"));
         match a {
-            Act::Ask(i) => self.input(i, Input::App { command: Command::Ask })?,
-            Act::Take(i) => self.input(i, Input::App { command: Command::Take { state: None } })?,
+            Act::Ask(i) => self.input(
+                i,
+                Input::App {
+                    command: Command::Ask,
+                },
+            )?,
+            Act::Take(i) => self.input(
+                i,
+                Input::App {
+                    command: Command::Take { state: None },
+                },
+            )?,
             Act::Isolate(i) => {
                 if self.m[i].up {
                     self.m[i].up = false;
@@ -601,8 +761,14 @@ impl Sim {
             Act::Restart(i) => {
                 let p = self.m[i].persisted.clone();
                 let before = self.m[i].s.accepted().cloned();
-                self.m[i].s =
-                    Session::with_fixes(&self.m[i].id.clone(), true, self.policy.clone(), p, self.fixes).with_entitled(IDS);
+                self.m[i].s = Session::with_fixes(
+                    &self.m[i].id.clone(),
+                    true,
+                    self.policy.clone(),
+                    p,
+                    self.fixes,
+                )
+                .with_entitled(IDS);
                 if before.as_ref() > self.m[i].s.accepted() {
                     return Err("G1: claim lost across restart".into());
                 }
@@ -617,13 +783,26 @@ impl Sim {
                 }
                 // §S12: the device kept its last anchor and supplies it.
                 let state = self.m[i].known.as_ref().map(|(a, _)| a.encode());
-                self.input(i, Input::App { command: Command::Join { state } })?;
+                self.input(
+                    i,
+                    Input::App {
+                        command: Command::Join { state },
+                    },
+                )?;
             }
             Act::Seek(i) => {
                 if self.m[i].s.is_holder() {
                     let now = self.clock(i) as i64;
                     let pos = self.rng.range(0, 3_600_000) as i64;
-                    self.publish(i, Anchor { pos, rate: RATE, playing: true, at: now })?;
+                    self.publish(
+                        i,
+                        Anchor {
+                            pos,
+                            rate: RATE,
+                            playing: true,
+                            at: now,
+                        },
+                    )?;
                 }
             }
             Act::Burst(i) => {
@@ -634,18 +813,33 @@ impl Sim {
             Act::Release(i) => {
                 if self.m[i].s.is_holder() {
                     self.m[i].playing = None;
-                    self.input(i, Input::App { command: Command::Release })?;
+                    self.input(
+                        i,
+                        Input::App {
+                            command: Command::Release,
+                        },
+                    )?;
                 }
             }
             Act::Leave(i) => {
                 if self.m[i].s.joined() {
                     self.m[i].playing = None;
-                    self.input(i, Input::App { command: Command::Leave })?;
+                    self.input(
+                        i,
+                        Input::App {
+                            command: Command::Leave,
+                        },
+                    )?;
                 }
             }
             Act::Join(i) => {
                 if !self.m[i].s.joined() {
-                    self.input(i, Input::App { command: Command::Join { state: None } })?;
+                    self.input(
+                        i,
+                        Input::App {
+                            command: Command::Join { state: None },
+                        },
+                    )?;
                 }
             }
             Act::Inject(i) => {
@@ -658,9 +852,22 @@ impl Sim {
                     // The host may even (wrongly) flag it as a writer: the entitled set still
                     // says no.
                     let writer = self.rng.chance(500);
-                    let frame = Frame { from: READER.into(), to: None, retain: false, body };
+                    let frame = Frame {
+                        from: READER.into(),
+                        to: None,
+                        retain: false,
+                        body,
+                    };
                     self.stats.injected += 1;
-                    self.input(i, Input::Frame { frame, writer, key: None, n: None })?;
+                    self.input(
+                        i,
+                        Input::Frame {
+                            frame,
+                            writer,
+                            key: None,
+                            n: None,
+                        },
+                    )?;
                 }
             }
         }
@@ -705,12 +912,25 @@ impl Sim {
                             let now = self.clock(i) as i64;
                             if now - a.at >= 60_000 {
                                 let pos = a.project(now);
-                                self.publish(i, Anchor { pos, rate: RATE, playing: true, at: now })?;
+                                self.publish(
+                                    i,
+                                    Anchor {
+                                        pos,
+                                        rate: RATE,
+                                        playing: true,
+                                        at: now,
+                                    },
+                                )?;
                             }
                         }
                     } else if self.g % 1000 < TICK_MS {
                         if let Some(h) = self.m[i].s.holder().map(str::to_owned) {
-                            self.input(i, Input::App { command: Command::Ping { to: h } })?;
+                            self.input(
+                                i,
+                                Input::App {
+                                    command: Command::Ping { to: h },
+                                },
+                            )?;
                         }
                     }
                 }
@@ -727,10 +947,20 @@ impl Sim {
         for i in 0..self.m.len() {
             let jitter = self.rng.below(TICK_MS);
             self.push(jitter, Ev::Tick(i));
-            self.input(i, Input::App { command: Command::Join { state: None } })?;
+            self.input(
+                i,
+                Input::App {
+                    command: Command::Join { state: None },
+                },
+            )?;
         }
         // Member 0 starts playing.
-        self.input(0, Input::App { command: Command::Take { state: None } })?;
+        self.input(
+            0,
+            Input::App {
+                command: Command::Take { state: None },
+            },
+        )?;
         Ok(())
     }
 
@@ -741,7 +971,10 @@ impl Sim {
         self.lossless = true;
         self.quiet = true;
         // Frames already in flight may still be lost; then two holder timeouts and beats.
-        self.run(t + 3 * self.policy.holder_timeout_ms + 2 * self.policy.beat_ms, heal)?;
+        self.run(
+            t + 3 * self.policy.holder_timeout_ms + 2 * self.policy.beat_ms,
+            heal,
+        )?;
         check_converged(&self.m.iter().map(|m| m.s.clone()).collect::<Vec<_>>())?;
         // G11: every displaced holder's state reached the member that took over.
         if self.fixes.state_reports {
@@ -774,9 +1007,19 @@ impl Sim {
 
 fn random_carrier(rng: &mut Rng, fast: bool) -> Carrier {
     if fast {
-        Carrier { base: rng.range(2, 20), jitter: rng.range(0, 20), loss: rng.range(0, 50), dup: rng.range(0, 30) }
+        Carrier {
+            base: rng.range(2, 20),
+            jitter: rng.range(0, 20),
+            loss: rng.range(0, 50),
+            dup: rng.range(0, 30),
+        }
     } else {
-        Carrier { base: rng.range(30, 150), jitter: rng.range(0, 200), loss: rng.range(0, 200), dup: rng.range(0, 50) }
+        Carrier {
+            base: rng.range(30, 150),
+            jitter: rng.range(0, 200),
+            loss: rng.range(0, 200),
+            dup: rng.range(0, 50),
+        }
     }
 }
 
@@ -828,7 +1071,10 @@ fn random_run_with(seed: u64, fixes: Fixes) -> Result<Stats, (String, Vec<String
         };
         script.push((t, a));
     }
-    let r = sim.start().and_then(|_| sim.run(duration, script)).and_then(|_| sim.settle());
+    let r = sim
+        .start()
+        .and_then(|_| sim.run(duration, script))
+        .and_then(|_| sim.settle());
     match r {
         Ok(()) => Ok(sim.stats),
         Err(e) => Err((e, sim.trace.clone())),
@@ -837,20 +1083,41 @@ fn random_run_with(seed: u64, fixes: Fixes) -> Result<Stats, (String, Vec<String
 
 /// The trace lines worth reading: actions, claim changes, roles.
 fn key_lines(trace: &[String]) -> String {
-    let keys = ["ACT", "persist", "BecameHolder", "Yielded", "HolderChanged", "Lapsed", "send", "Declined", "Rejected"];
+    let keys = [
+        "ACT",
+        "persist",
+        "BecameHolder",
+        "Yielded",
+        "HolderChanged",
+        "Lapsed",
+        "send",
+        "Declined",
+        "Rejected",
+    ];
     trace
         .iter()
-        .filter(|l| keys.iter().any(|k| l.contains(k)) && !l.contains(" beat ") && !l.contains("ping") && !l.contains("pong"))
+        .filter(|l| {
+            keys.iter().any(|k| l.contains(k))
+                && !l.contains(" beat ")
+                && !l.contains("ping")
+                && !l.contains("pong")
+        })
         .cloned()
         .collect::<Vec<_>>()
         .join("\n")
 }
 
 fn seeds() -> Vec<u64> {
-    if let Some(s) = std::env::var("COLOPHON_SIM_SEED").ok().and_then(|v| v.parse().ok()) {
+    if let Some(s) = std::env::var("COLOPHON_SIM_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
         return vec![s];
     }
-    let n = std::env::var("COLOPHON_SIM_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let n = std::env::var("COLOPHON_SIM_SEEDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
     (1..=n).collect()
 }
 
@@ -875,16 +1142,23 @@ fn random_seeds_hold_the_guarantees() {
                 n += 1;
             }
             Err((e, trace)) => {
-                panic!("seed {seed}: {e}\nrerun: COLOPHON_SIM_SEED={seed}\n{}", key_lines(&trace));
+                panic!(
+                    "seed {seed}: {e}\nrerun: COLOPHON_SIM_SEED={seed}\n{}",
+                    key_lines(&trace)
+                );
             }
         }
     }
-    println!(
-        "sim: {n} seeds passed; {total:?}"
-    );
+    println!("sim: {n} seeds passed; {total:?}");
     // With the revision 2 window, reordered bursts are delivered and early hold applies them.
-    assert!(n < 50 || total.early_applied > 0, "early hold never applied a message");
-    assert!(n < 50 || total.injected > 0, "the reader never injected a frame");
+    assert!(
+        n < 50 || total.early_applied > 0,
+        "early hold never applied a message"
+    );
+    assert!(
+        n < 50 || total.injected > 0,
+        "the reader never injected a frame"
+    );
 }
 
 /// §S12 scripted, over seeds for clocks and links: an ask is passed and the new holder starts
@@ -907,7 +1181,10 @@ fn playback_run(seed: u64, fixes: Fixes) -> Result<Stats, (String, Vec<String>)>
         sim.run(30_000, vec![])?;
         sim.run(60_000, vec![(30_000, Act::Ask(1))])?;
         if sim.holder_index() != Some(1) {
-            return Err(format!("1b asked and is not holder (holder {:?})", sim.holder_index()));
+            return Err(format!(
+                "1b asked and is not holder (holder {:?})",
+                sim.holder_index()
+            ));
         }
         sim.run(100_000, vec![(90_000, Act::Isolate(1))])?;
         // G5 (revision 12): askTimeoutMs on the asker's own clock (±500 ppm of virtual time)
@@ -937,7 +1214,9 @@ fn playback_run(seed: u64, fixes: Fixes) -> Result<Stats, (String, Vec<String>)>
         let deadline = cut + on_clock(sim.policy.holder_timeout_ms) + 250;
         sim.run(deadline, vec![(cut, Act::Isolate(2))])?;
         if !sim.m[0].s.sends_as_holder() {
-            return Err("G5: 0a wants the role with the holder lapsed and does not hold in time".into());
+            return Err(
+                "G5: 0a wants the role with the holder lapsed and does not hold in time".into(),
+            );
         }
         sim.settle()
     })();
@@ -960,10 +1239,16 @@ fn playback_handoff() {
                 worst.0 = worst.0.max(st.max_take_error);
                 worst.1 = worst.1.max(st.max_take_bound);
             }
-            Err((e, trace)) => panic!("seed {seed}: {e}\nrerun: COLOPHON_SIM_SEED={seed}\n{}", key_lines(&trace)),
+            Err((e, trace)) => panic!(
+                "seed {seed}: {e}\nrerun: COLOPHON_SIM_SEED={seed}\n{}",
+                key_lines(&trace)
+            ),
         }
     }
-    println!("playback: {n} seeds, {passes} exact passes; take error max {} ms (bound max {} ms)", worst.0, worst.1);
+    println!(
+        "playback: {n} seeds, {passes} exact passes; take error max {} ms (bound max {} ms)",
+        worst.0, worst.1
+    );
 }
 
 /// G9: the state depends only on the frames delivered and their order. (1) Replaying each
@@ -973,9 +1258,24 @@ fn playback_handoff() {
 #[test]
 fn carrier_independence() {
     for seed in seeds().into_iter().take(50) {
-        let mut sim = Sim::new(seed, 3, vec![Carrier { base: 80, jitter: 120, loss: 100, dup: 20 }], false);
+        let mut sim = Sim::new(
+            seed,
+            3,
+            vec![Carrier {
+                base: 80,
+                jitter: 120,
+                loss: 100,
+                dup: 20,
+            }],
+            false,
+        );
         sim.record = true;
-        let script = vec![(20_000, Act::Ask(1)), (50_000, Act::Seek(1)), (70_000, Act::Isolate(0)), (75_000, Act::Heal(0))];
+        let script = vec![
+            (20_000, Act::Ask(1)),
+            (50_000, Act::Seek(1)),
+            (70_000, Act::Isolate(0)),
+            (75_000, Act::Heal(0)),
+        ];
         sim.start().and_then(|_| sim.run(100_000, script)).unwrap();
         for m in &sim.m {
             let mut fresh = Session::new(&m.id, true, Policy::default(), None).with_entitled(IDS);
@@ -988,18 +1288,41 @@ fn carrier_independence() {
     }
     for seed in seeds().into_iter().take(50) {
         let mut ends = Vec::new();
-        for c in [Carrier { base: 120, jitter: 150, loss: 0, dup: 0 }, Carrier { base: 3, jitter: 5, loss: 0, dup: 0 }] {
+        for c in [
+            Carrier {
+                base: 120,
+                jitter: 150,
+                loss: 0,
+                dup: 0,
+            },
+            Carrier {
+                base: 3,
+                jitter: 5,
+                loss: 0,
+                dup: 0,
+            },
+        ] {
             let mut sim = Sim::new(seed, 3, vec![c], true);
             sim.lossless = true;
             let mut script = Vec::new();
             for k in 0..10u64 {
                 script.push((5_000 + k * 3_000, Act::Seek(0)));
             }
-            sim.start().and_then(|_| sim.run(60_000, script)).and_then(|_| sim.settle()).unwrap();
-            let views: Vec<(Option<Claim>, u64)> = sim.m.iter().map(|m| (m.s.accepted().cloned(), m.s.seq())).collect();
+            sim.start()
+                .and_then(|_| sim.run(60_000, script))
+                .and_then(|_| sim.settle())
+                .unwrap();
+            let views: Vec<(Option<Claim>, u64)> = sim
+                .m
+                .iter()
+                .map(|m| (m.s.accepted().cloned(), m.s.seq()))
+                .collect();
             ends.push(views);
         }
-        assert_eq!(ends[0], ends[1], "seed {seed}: carriers led to different ordered state");
+        assert_eq!(
+            ends[0], ends[1],
+            "seed {seed}: carriers led to different ordered state"
+        );
     }
 }
 
@@ -1017,21 +1340,83 @@ fn fix_ablation() {
         ("revision 4 (REV4)", Fixes::REV4),
         ("revision 5 (REV5)", Fixes::REV5),
         ("revision 6 (REV6)", Fixes::REV6),
-        ("F1 rank1_from_holder", Fixes { rank1_from_holder: false, ..all }),
-        ("F2 seen_unsynced", Fixes { seen_unsynced: false, ..all }),
-        ("F9 ask_resend", Fixes { ask_resend: false, ..all }),
-        ("F10 renew_needs_contact", Fixes { renew_needs_contact: false, ..all }),
-        ("R2 state_reports", Fixes { state_reports: false, ..all }),
-        ("R2c persist_release", Fixes { persist_release: false, ..all }),
-        ("R5 submit_retry", Fixes { submit_retry: false, ..all }),
-        ("R2d/R2f yielded_ack", Fixes { yielded_ack: false, ..all }),
-        ("rev7 hello_correction", Fixes { hello_correction: false, ..all }),
-        ("rev7 sender_checks", Fixes { sender_checks: false, ..all }),
+        (
+            "F1 rank1_from_holder",
+            Fixes {
+                rank1_from_holder: false,
+                ..all
+            },
+        ),
+        (
+            "F2 seen_unsynced",
+            Fixes {
+                seen_unsynced: false,
+                ..all
+            },
+        ),
+        (
+            "F9 ask_resend",
+            Fixes {
+                ask_resend: false,
+                ..all
+            },
+        ),
+        (
+            "F10 renew_needs_contact",
+            Fixes {
+                renew_needs_contact: false,
+                ..all
+            },
+        ),
+        (
+            "R2 state_reports",
+            Fixes {
+                state_reports: false,
+                ..all
+            },
+        ),
+        (
+            "R2c persist_release",
+            Fixes {
+                persist_release: false,
+                ..all
+            },
+        ),
+        (
+            "R5 submit_retry",
+            Fixes {
+                submit_retry: false,
+                ..all
+            },
+        ),
+        (
+            "R2d/R2f yielded_ack",
+            Fixes {
+                yielded_ack: false,
+                ..all
+            },
+        ),
+        (
+            "rev7 hello_correction",
+            Fixes {
+                hello_correction: false,
+                ..all
+            },
+        ),
+        (
+            "rev7 sender_checks",
+            Fixes {
+                sender_checks: false,
+                ..all
+            },
+        ),
     ];
 
-
     for (name, fixes) in cases {
-        for (kind, run) in [("random", random_run_with as fn(u64, Fixes) -> _), ("playback", playback_run)] {
+        for (kind, run) in [
+            ("random", random_run_with as fn(u64, Fixes) -> _),
+            ("playback", playback_run),
+        ] {
             let mut fails = 0;
             let mut first: Option<(u64, String)> = None;
             let seeds = seeds();
@@ -1043,7 +1428,10 @@ fn fix_ablation() {
                     }
                 }
             }
-            println!("ablation [{name}] {kind}: {fails}/{} seeds fail; first {first:?}", seeds.len());
+            println!(
+                "ablation [{name}] {kind}: {fails}/{} seeds fail; first {first:?}",
+                seeds.len()
+            );
         }
     }
 }

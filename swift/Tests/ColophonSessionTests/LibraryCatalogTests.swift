@@ -28,6 +28,20 @@ import Testing
         }
     }
 
+    @Test func anApprovalDropsOnlyAnUndeclaredDeviceRecordsNamespace() throws {
+        let asked = #"{"records":[{"access":"write","namespace":"library.devices"},{"access":"write","namespace":"reading.saved"}]}"#
+        let narrowed = try SessionWorker.droppingUndeclaredDeviceRecords(asked, declared: ["reading.saved"])
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(narrowed.utf8)) as? [String: Any])
+        let records = try #require(object["records"] as? [[String: Any]])
+        let names = records.compactMap { $0["namespace"] as? String }
+        #expect(names == ["reading.saved"])
+        let declared = try SessionWorker.droppingUndeclaredDeviceRecords(asked, declared: ["reading.saved", "library.devices"])
+        #expect(declared == asked)
+        let only = #"{"records":[{"access":"write","namespace":"library.devices"}]}"#
+        let emptied = try SessionWorker.droppingUndeclaredDeviceRecords(only, declared: [])
+        #expect(emptied == "{}")
+    }
+
     @Test func theOwnersDeviceDeclaresTheCatalogAndCanWriteItOnce() async throws {
         let device = Device(namespaces: ["reading.saved"])
         await device.session.create()
@@ -38,7 +52,7 @@ import Testing
         let grant = try #require(device.session.members.first { $0.id == member }?.grant)
         #expect(grant.namespaces.contains("connections"))
         #expect(grant.namespaces.contains("library"))
-        #expect(grant.access.contains(.write))
+        #expect(Set(LibraryCatalog.defaultNamespaces.map(\.namespace)).isSubset(of: grant.writable))
         let entries = device.medium.snapshot().count
 
         // Opening again writes nothing.
@@ -46,6 +60,20 @@ import Testing
         #expect(device.medium.snapshot().count == entries)
         // A refresh may still be running here (phase .refreshing), so check for an error, not the phase.
         #expect(device.session.lastError == nil, "\(device.session.lastError ?? "")")
+
+        // A new collection appears after the owner has restricted this device.
+        // Keep every current write but exclude future collections. Terms and effective access still look identical.
+        let scope = Dictionary(uniqueKeysWithValues: grant.writable.map { ($0, "write") })
+        let args = try JSONSerialization.data(withJSONObject: ["member": member, "scope": scope])
+        try await device.session.performAct("member.limit", arguments: args) { _ in true }
+        let restricted = try #require(device.session.members.first { $0.id == member }?.grant)
+        #expect(restricted.limited)
+        #expect(restricted.writable == grant.writable)
+        let before = device.medium.snapshot().count
+        try await device.session.ensureCatalog()
+        try await device.session.ensureCatalog([LibraryCatalog.displayNames])
+        #expect(device.medium.snapshot().count == before)
+        #expect(device.session.members.first { $0.id == member }?.grant == restricted)
     }
 
     @Test func aPasskeyOwnerIsNeverAsked() async throws {
@@ -73,8 +101,13 @@ import Testing
 
         let other = LibraryApp(id: "org.example.podcasts", name: "Podcasts", publisher: "Example",
                                link: "examplepodcasts://record/{namespace}/{kind}/{id}?anchor={anchor}")
-        try await device.session.perform(try .libraryApp(other), observed: device.session.observedRevision)
+        // The choice can arrive before the corresponding app description.
         try await device.session.perform(try .libraryDefault(for: "listening.podcasts", app: other.id), observed: device.session.observedRevision)
+        await #expect(throws: SessionError.notReady) {
+            try await device.session.defaultApp(for: "listening.podcasts")
+        }
+        #expect(try await device.session.isDefault(appID: "org.luff.taupe", for: "listening.podcasts") == false)
+        try await device.session.perform(try .libraryApp(other), observed: device.session.observedRevision)
         #expect(try await device.session.defaultApp(for: "listening.podcasts") == other)
         #expect(try await device.session.isDefault(appID: "org.luff.taupe", for: "listening.podcasts") == false)
         #expect(try await device.session.isDefault(appID: other.id, for: "listening.podcasts"))

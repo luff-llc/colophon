@@ -10,6 +10,8 @@ public struct DeviceApp: Sendable {
     public var keychain: DeviceKeychain
     public var now: @Sendable () -> Date
     public var homeTransport: (any HomeTransport)?
+    /// Every session opened for this app runs its background work here (`LibraryScheduler`).
+    public var scheduler = LibraryScheduler()
 
     public init(deviceLabel: String, namespaces: [String], deviceNamespaces: [String], libraryNamespaces: [String],
                 records: StorageLocation, privateContainer: URL, keychain: DeviceKeychain,
@@ -21,10 +23,12 @@ public struct DeviceApp: Sendable {
 
     func configuration(home: HomeConfiguration?, owner: any AsyncKeyProvider = NoOwnerHere(),
                                    recoveryKeys: (any AsyncKeyProvider)? = nil, additionalControllers: [AdditionalController] = []) -> SessionConfiguration {
-        SessionConfiguration(memberLabel: deviceLabel, memberKind: .device, namespaces: namespaces, requestNamespaces: deviceNamespaces,
+        var configuration = SessionConfiguration(memberLabel: deviceLabel, memberKind: .device, namespaces: namespaces, requestNamespaces: deviceNamespaces,
             libraryNamespaces: libraryNamespaces, location: records, privateContainer: privateContainer, keys: keychain.keys,
             ownerController: owner, recoveryKeys: recoveryKeys, homes: home.map { [$0] } ?? [], createWithoutHome: home == nil, additionalControllers: additionalControllers,
             deviceSecrets: keychain.secrets, now: now)
+        configuration.scheduler = scheduler
+        return configuration
     }
 }
 
@@ -46,6 +50,11 @@ public struct DeviceRequest: Sendable {
 
     /// Opens with a controller the app supplies independently of the shared device identity.
     public static func open(_ app: DeviceApp, owner: any AsyncKeyProvider) async throws -> DeviceOpening {
+        try await open(app, owner: owner, listing: nil)
+    }
+
+    /// `listing`: the app's records as the launch just listed them, when nothing has touched them since.
+    static func open(_ app: DeviceApp, owner: any AsyncKeyProvider, listing: [MediumEntry]?) async throws -> DeviceOpening {
         guard let note = try app.keychain.account() else { return .noAccount }
         let configuration = app.configuration(home: note.home.map { HomeConfiguration(endpoint: $0, label: note.homeLabel, transport: app.homeTransport) }, owner: owner)
         let medium = try app.records.resolve()
@@ -67,13 +76,21 @@ public struct DeviceRequest: Sendable {
                 guard try app.keychain.account() == note else { throw SessionError.destinationChanged }
                 try await ColophonJoin.store(history.files, request: history.request, member: member, medium: medium)
             }
+            return try await restore(app, note: note, configuration: configuration)
         }
-        return try await restore(app, note: note, configuration: configuration)
+        return try await restore(app, note: note, configuration: configuration, listing: listing)
     }
 
-    private static func restore(_ app: DeviceApp, note: DeviceAccount, configuration: SessionConfiguration) async throws -> DeviceOpening {
+    private static func restore(_ app: DeviceApp, note: DeviceAccount, configuration: SessionConfiguration,
+                                listing: [MediumEntry]? = nil) async throws -> DeviceOpening {
         let session = ColophonSession(configuration: configuration, expectedAccount: note.account, deviceKeychain: app.keychain)
+        session.openingListing = listing
         await session.restore()
+        // A sibling history import can leave its folder notification queued
+        // or refreshing. Flush that batch before handing the library to the app.
+        if note.home == nil, session.hasUsableContent, session.batchTask != nil {
+            await session.flushExternalChanges()
+        }
         guard try app.keychain.account()?.account == note.account else {
             session.stopSync()
             throw SessionError.destinationChanged

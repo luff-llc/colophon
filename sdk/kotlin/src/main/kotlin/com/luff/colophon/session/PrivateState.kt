@@ -68,14 +68,12 @@ internal class SessionJournal(
     var seenActivations: Set<ULong> = setOf(),
     /** Homes that hold this host's delivery routes (true), or said they offer no registration (false). */
     var routes: Map<String, Boolean> = mapOf(),
-    /** The change of each transition this device signed, by digest, so a dead one can be signed again. */
-    var signedChanges: Map<String, String> = mapOf(),
     /** Removal follow-ups the person answered, by activation seq. */
     var answeredRemovals: Set<ULong> = setOf(),
 ) {
     fun encode(): ByteArray = Json.write(mapOf(
         "account" to account, "left" to left, "shownSeq" to shownSeq.toString(), "shownTransitions" to shownTransitions,
-        "seenActivations" to seenActivations.map { it.toString() }, "routes" to routes, "signedChanges" to signedChanges,
+        "seenActivations" to seenActivations.map { it.toString() }, "routes" to routes,
         "answeredRemovals" to answeredRemovals.map { it.toString() },
     )).toByteArray(Charsets.UTF_8)
 
@@ -90,7 +88,6 @@ internal class SessionJournal(
                 shownTransitions = (m.list("shownTransitions") ?: listOf()).filterIsInstance<String>(),
                 seenActivations = (m.list("seenActivations") ?: listOf()).mapNotNull { (it as? String)?.toULongOrNull() }.toSet(),
                 routes = (m.obj("routes") ?: mapOf()).mapNotNull { (k, v) -> (v as? Boolean)?.let { k to it } }.toMap(),
-                signedChanges = (m.obj("signedChanges") ?: mapOf()).mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap(),
                 answeredRemovals = (m.list("answeredRemovals") ?: listOf()).mapNotNull { (it as? String)?.toULongOrNull() }.toSet(),
             )
         }
@@ -112,7 +109,13 @@ internal class SavedStateCache(private val directory: File) {
     } catch (_: Exception) {
         null
     }
-    fun save(account: String, state: SavedState) = AtomicFile.write(file(account), encode(state))
+    /** A save hands only the parts it made and names the earlier ones it still uses (`kept`): this one file holds them all. */
+    fun save(account: String, state: SavedState) {
+        val made = state.parts.map { it.namespace }.toSet()
+        val keep = state.kept.toSet()
+        val earlier = if (keep.isEmpty()) emptyList() else load(account)?.parts.orEmpty().filter { it.namespace in keep && it.namespace !in made }
+        AtomicFile.write(file(account), encode(SavedState(state.verifier, state.checkpoint, state.parts + earlier, listOf())))
+    }
 
     private fun encode(s: SavedState): ByteArray {
         val out = ByteArrayOutputStream()
@@ -135,6 +138,6 @@ internal class SavedStateCache(private val directory: File) {
         val verifier = field(); val checkpoint = field()
         val count = d.readInt(); require(count in 0..4096)
         val parts = (0 until count).map { SavedPart(field().toString(Charsets.UTF_8), field()) }
-        return SavedState(verifier, checkpoint, parts)
+        return SavedState(verifier, checkpoint, parts, listOf())
     }
 }

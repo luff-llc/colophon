@@ -15,9 +15,13 @@ public struct MediumWrite: Equatable, Sendable {
 }
 
 public enum StorageError: Error, Equatable, Sendable {
-    /// The medium cannot answer now (iCloud download pending, a container that is inaccessible, a read
-    /// that failed). Never read as "empty".
+    /// The medium cannot answer now (a container that is inaccessible, a read that failed). Never read as "empty".
     case unavailable(String)
+    /// iCloud holds this many of the library's files (at least) and this device doesn't: they were asked for. Never
+    /// read as "empty", and nothing is written while files are missing.
+    case downloading(Int)
+    /// The folder lock stayed busy. A write returning this error has not started its batch.
+    case busy
     case invalidPath(String)
     /// Immutable bytes already exist at the path and differ.
     case conflict(String)
@@ -27,6 +31,8 @@ extension StorageError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unavailable(let reason): reason
+        case .downloading(let files): "iCloud download pending: \(files) files"
+        case .busy: "The library is busy. Try again."
         case .invalidPath(let path): "Invalid record path: \(path)"
         case .conflict(let path): "Immutable record conflict: \(path)"
         case .limitExceeded: "Storage limit exceeded"
@@ -45,6 +51,9 @@ public protocol RecordMedium: Sendable {
     func listing(prefix: String) throws -> [MediumEntry]
     /// The exact bytes at `path`. Missing or unreadable throws `StorageError.unavailable`.
     func read(_ path: String) throws -> Data
+    /// The bytes at each of `paths` that can be read now, in one pass where the medium can (one lock, one check of
+    /// the folder): a path missing or unreadable is left out, and reading it alone gives its error.
+    func read(_ paths: [String]) throws -> [String: Data]
     /// A blob chunk's ciphertext; empty means "not held here" (the engine fetches it from a home).
     func readBlob(_ path: String) throws -> Data
     /// Stores every write, in order, or none: a failure removes what this call created and restores
@@ -54,11 +63,20 @@ public protocol RecordMedium: Sendable {
     /// Wake-up hints when something changes (including this process's own writes). A hint carries
     /// nothing: the consumer lists again.
     func changes() -> AsyncStream<Void>
+    /// Whether this process is packing the medium's records now. While it is, a single read can wait on the pack's
+    /// lock, so optional reads (the rolling audit) wait for their next turn.
+    var isPacking: Bool { get }
 }
 
 public extension RecordMedium {
+    var isPacking: Bool { false }
     func listing(prefix: String) throws -> [MediumEntry] {
         try listing().filter { $0.path.hasPrefix(prefix) }
+    }
+    func read(_ paths: [String]) throws -> [String: Data] {
+        var found: [String: Data] = [:]
+        for path in paths { if let bytes = try? read(path) { found[path] = bytes } }
+        return found
     }
 }
 

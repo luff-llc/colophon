@@ -122,7 +122,24 @@ pub struct Request {
     /// Unknown content in the request (fields, kind, custody, terms).
     pub unknown: Unknown,
 }
+/// How long a device's request to join can be allowed after it was made (its `created`): seven days. Every host
+/// that lets a device in keeps this rule (the `colophon` CLI here, the Swift flow's `requestLifetime`), and the
+/// waiting device shows the end and asks again after it, so a request is never waited on forever.
+pub const JOIN_REQUEST_LIFETIME_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 impl Request {
+    /// When this request stops being one a device allows (`created` + [`JOIN_REQUEST_LIFETIME_MS`]), for a
+    /// device's request; `None` for an app's, agent's or server's, which keep no such end.
+    pub fn join_ends_ms(&self) -> Option<i64> {
+        matches!(self.kind, MemberKind::Device)
+            .then(|| self.created_ms.saturating_add(JOIN_REQUEST_LIFETIME_MS))
+    }
+
+    /// Whether this is a device's request whose end has passed at `now_ms`.
+    pub fn join_ended(&self, now_ms: i64) -> bool {
+        self.join_ends_ms().is_some_and(|end| now_ms >= end)
+    }
+
     /// The member ID.
     pub fn member_id(&self) -> String {
         key_id(&self.signing)
@@ -449,13 +466,18 @@ pub(crate) fn parse_transition_grant(
     fields.finish_closed()?;
     check_granted(&request, &terms, namespaces, known_keys, issued_ms)?;
     if home {
-        require(terms.serves_home(), "an appointed home must serve home")?;
-        require(
-            terms.records().is_none() && terms.services().is_none() && !terms.import(),
-            "an appointed home cannot receive records, services or import",
-        )?;
+        check_home_terms(&terms)?;
     }
     Ok((request, terms, unknown))
+}
+
+/// A home carries the account's state and nothing else.
+pub(crate) fn check_home_terms(terms: &Terms) -> Result<()> {
+    require(terms.serves_home(), "an appointed home must serve home")?;
+    require(
+        terms.records().is_none() && terms.services().is_none() && !terms.import(),
+        "an appointed home cannot receive records, services or import",
+    )
 }
 
 impl Grant {
@@ -583,13 +605,57 @@ impl Widen {
         let records = Self::parse_records(fields.value("records")?)?;
         let shares = parse_epochs(fields.array("shares")?, "shares", &mut Unknown::default())?;
         fields.finish_closed()?;
-        Ok(Self { member, records, shares })
+        Ok(Self {
+            member,
+            records,
+            shares,
+        })
     }
 
     pub fn parse_records(value: Value) -> Result<Vec<super::terms::RecordsEntry>> {
         let terms = Terms::parse(serde_json::json!({"records": value}), TermsKind::Member)?;
         terms.unknown().check()?;
-        Ok(terms.records().ok_or_else(|| malformed("widen needs records"))?.to_vec())
+        Ok(terms
+            .records()
+            .ok_or_else(|| malformed("widen needs records"))?
+            .to_vec())
+    }
+}
+
+/// More for a member already in: a later end, wider record access, or both.
+pub(crate) struct AccessChange {
+    pub member: String,
+    pub expires_ms: Option<i64>,
+    pub records: Vec<super::terms::RecordsEntry>,
+    /// Every epoch of a newly readable namespace, and epochs made while the member had ended.
+    pub shares: Vec<EpochSeals>,
+}
+
+impl AccessChange {
+    pub fn parse(mut fields: Obj) -> Result<Self> {
+        let member = fields.key_id("member")?;
+        let expires_ms = match fields.opt_string("expires")? {
+            Some(s) => Some(crate::v05::encoding::date(&s, "expires")?),
+            None => None,
+        };
+        let records = match fields.opt_value("records")? {
+            Some(records) => Widen::parse_records(records)?,
+            None => Vec::new(),
+        };
+        let mut unknown = Unknown::default();
+        let shares = parse_epochs(fields.array("shares")?, "shares", &mut unknown)?;
+        unknown.check()?;
+        fields.finish_closed()?;
+        require(
+            !records.is_empty() || expires_ms.is_some(),
+            "a change of access gives records or a later end",
+        )?;
+        Ok(Self {
+            member,
+            expires_ms,
+            records,
+            shares,
+        })
     }
 }
 

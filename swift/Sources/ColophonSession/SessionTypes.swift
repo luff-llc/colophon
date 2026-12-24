@@ -49,14 +49,14 @@ public enum SessionFailure: Equatable, Sendable {
 public enum HomesAppointment: Sendable, Equatable {
     /// The homes are current, the added controller (if any) is current with its own slot, and the session syncs with them.
     case done
-    /// Not done yet: a home was already current, so the transitions have a delay and a veto window (or an activation waits
-    /// to be final). `transitions` are the digests of the pending transitions of this owner that carry what was asked, sorted
-    /// (empty when only finality is awaited). Call `appointHomes` again with the same arguments later to finish.
-    case pending(transitions: [String])
+    /// Not done yet: the library's law makes changes wait. `changes` are the waiting changes of this owner that carry what
+    /// was asked, sorted (`SessionNotices.waiting` says until when). Call `appointHomes` again with the same arguments once
+    /// they are due to finish.
+    case pending(changes: [String])
 }
 
 public enum SessionError: Error, Equatable, Sendable {
-    case notReady, staleRevision, destinationChanged, publicationUncertain
+    case notReady, staleRevision, destinationChanged, syncRequired, publicationUncertain, finalSyncDeclined
     case invalidCommand(String)
     public static var invalidCommand: Self { .invalidCommand("This command or extension envelope is invalid.") }
     /// New in 0.5: the account was created without a home and the host did not opt out (spec §18).
@@ -128,8 +128,9 @@ public struct HomeConfiguration: Sendable {
                 registerRoutes: (@Sendable (_ account: String, _ routes: [DeliveryRoute]) async throws -> Bool)? = nil) {
         self.endpoint = endpoint; self.label = label; self.request = request
         self.deliveryRoutes = deliveryRoutes; self.registerRoutes = registerRoutes
-        self.transport = transport ?? URLSessionHomeTransport(allowingLoopbackHTTP: allowsLoopbackHTTP)
-        self.allowsLoopbackHTTP = allowsLoopbackHTTP
+        let loopback = allowsLoopbackHTTP || transport?.allowsLoopbackHTTP == true
+        self.transport = transport ?? URLSessionHomeTransport(allowingLoopbackHTTP: loopback)
+        self.allowsLoopbackHTTP = loopback
     }
     /// Whether this endpoint may be used (`https`, or loopback `http` with the testing option).
     public var isAllowed: Bool { HomeLimits.isAllowed(endpoint, allowingLoopbackHTTP: allowsLoopbackHTTP) }
@@ -186,6 +187,11 @@ public enum HistoryAccess: String, Sendable {
 }
 
 public struct SessionConfiguration: Sendable {
+    /// Use the member alone when the device has no owner credential for this library.
+    public static var noOwner: any AsyncKeyProvider { NoOwnerHere() }
+
+    /// Inspect an existing local library without creating a request if its key has lost access.
+    var combineSourceOnly = false
     #if DEBUG
     var rehearsal = false
     #endif
@@ -232,6 +238,9 @@ public struct SessionConfiguration: Sendable {
     public let history: HistoryAccess?
     /// `policy.headQuorum` for a new account (spec §12.3): how many homes' fresh heads a call needs. Nil: the default.
     public let headQuorum: Int?
+    /// The process's one owner of background work (`Library` hands its own to every session it opens). A session made
+    /// alone gets one of its own.
+    public var scheduler = LibraryScheduler()
     /// Every namespace this member opens and reads: the ones it reads or writes, then the ones it proposes in.
     public var openedNamespaces: [String] { namespaces + proposeNamespaces }
     /// Whether the owner key alone is enough to sign the controller's own steps (no other control key).
@@ -336,12 +345,12 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
         self.id = id; self.label = label; self.kind = kind; self.termsJSON = termsJSON; self.record = record
     }
     /// The namespaces the request asks for, read from its terms.
-    public var namespaces: [String] { records.map(\.0) }
+    public var namespaces: [String] { records.map(\.namespace) }
     /// The access it asks for: read, plus write when any record entry asks for it.
     public var access: [AccessKind] { writeNamespaces.isEmpty ? [.read] : [.read, .write] }
-    var writeNamespaces: [String] { records.filter { $0.1 == "write" }.map(\.0) }
+    var writeNamespaces: [String] { records.filter { $0.access == "write" }.map(\.namespace) }
     /// The namespaces it asks to suggest changes to (`propose` access, spec §11.6): its changes wait for a person.
-    var proposeNamespaces: [String] { records.filter { $0.1 == "propose" }.map(\.0) }
+    var proposeNamespaces: [String] { records.filter { $0.access == "propose" }.map(\.namespace) }
     /// The end the request itself asks for (`terms.expires`), if any.
     var requestedEnd: Date? {
         guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
@@ -350,10 +359,17 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
-    private var records: [(String, String)] {
-        guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
-              let list = object["records"] as? [[String: Any]] else { return [] }
-        return list.compactMap { entry in (entry["namespace"] as? String).map { ($0, (entry["access"] as? String) ?? "read") } }
+    struct Record: Decodable, Sendable {
+        let namespace: String
+        let access: String
+        let kinds: [String]?
+    }
+    private struct Terms: Decodable {
+        let records: [Record]?
+    }
+    private var records: [Record] { (try? readRecords()) ?? [] }
+    func readRecords() throws -> [Record] {
+        try JSONDecoder().decode(Terms.self, from: Data(termsJSON.utf8)).records ?? []
     }
 }
 
@@ -372,13 +388,68 @@ public struct ScannedRequest: @unchecked Sendable {
     public let pairing: AccountPairing
 }
 
+/// A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect
+/// (`ColophonSession.cancelChanges()`).
+public struct WaitingChange: Equatable, Sendable, Decodable {
+    public struct Key: Equatable, Sendable, Decodable {
+        public let id: String
+        public let label: String
+        public init(id: String, label: String) { self.id = id; self.label = label }
+        public init(from decoder: any Decoder) throws {
+            var pair = try decoder.unkeyedContainer()
+            id = try pair.decode(String.self); label = try pair.decode(String.self)
+        }
+    }
+    /// What `enactChange` takes once `dueMs` has passed.
+    public let id: String
+    /// The key that signed it.
+    public let by: String
+    public let issuedMs: Int64
+    /// The earliest it can take effect. The delay counts from the home's recording, so it may be a little later.
+    public let dueMs: Int64
+    /// A recovery: it waits the recovery delay.
+    public let recovery: Bool
+    /// The members it lets in.
+    public let admits: [Key]
+    /// The members whose access it ends.
+    public let removes: [String]
+    /// The members it gives more.
+    public let widens: [String]
+    /// The library's own keys it adds.
+    public let addsKeys: [Key]
+    /// The library's own keys it removes.
+    public let dropsKeys: [String]
+    /// It changes which homes keep the library, or which one orders it.
+    public let homes: Bool
+    /// The addresses of the homes it lets in.
+    public let homeEndpoints: [String]
+    public init(id: String, by: String, issuedMs: Int64, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [],
+                widens: [String] = [], addsKeys: [Key] = [], dropsKeys: [String] = [], homes: Bool = false, homeEndpoints: [String] = []) {
+        self.id = id; self.by = by; self.issuedMs = issuedMs; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
+        self.removes = removes; self.widens = widens; self.addsKeys = addsKeys; self.dropsKeys = dropsKeys; self.homes = homes
+        self.homeEndpoints = homeEndpoints
+    }
+    /// `lawWaitingJson`'s rows.
+    static func list(_ json: String) throws -> [WaitingChange] {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode([WaitingChange].self, from: Data(json.utf8))
+    }
+}
+
 /// What a person may be shown about this account that is not content (§17.5, §18).
 public struct SessionNotices: Equatable, Sendable {
     public let notices: Notices
-    public init(notices: Notices) { self.notices = notices }
+    /// Changes of law waiting out the library's delay.
+    public let waiting: [WaitingChange]
+    /// This device holds a key that may call them off.
+    public let mayCancelWaiting: Bool
+    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false) {
+        self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting
+    }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }
-    /// Activations no key on this device signed that the person has not seen.
+    /// Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen.
     public var unseenActivations: [SeenActivation] { notices.activations }
     /// The account names no home: warn (spec §18, guide §5). Without a home there is no witness of time or order.
     public var noHome: Bool { notices.noHome }
@@ -389,6 +460,8 @@ public struct SessionNotices: Equatable, Sendable {
 extension SessionError: LocalizedError {
     public var errorDescription: String? {
         switch self {
+        case .syncRequired: "Sync with all of this library’s homes before changing access."
+        case .finalSyncDeclined: "The owner declined the final sync. Access is unchanged."
         case .publicationUncertain: "Publication needs review. Refresh and inspect the ledger before retrying this action."
         case .notReady: "The library is not ready. Restore access and retry."
         case .staleRevision: "The library changed while this action was open. Review the current values and try again."

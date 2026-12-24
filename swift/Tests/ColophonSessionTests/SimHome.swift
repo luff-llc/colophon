@@ -59,6 +59,21 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         if account == nil, let a = inner["account"] as? String { account = a }
         return (inner["seq"] as? NSNumber)?.uint64Value
     }
+    /// Like the relay, a signed receipt for each change of law and act, by sequence: a waiting change's delay counts from it.
+    private var lawReceipts: [UInt64: Any] = [:]
+    private func recordLaw(_ entry: Data, seq: UInt64) {
+        guard let account, let object = try? JSONSerialization.jsonObject(with: entry) as? [String: Any], let text = object["body"] as? String,
+              let body = Data(base64Encoded: text), let inner = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              inner["kind"] as? String == "law", ["propose", "proposeRecovery", "act"].contains(inner["operation"] as? String ?? "") else { return }
+        let received = max(now(), Self.parseDate((inner["issued"] as? String) ?? "") ?? now())
+        let receiptBody = Self.canonical(["protocol": "colophon/receipt/5", "account": account, "object": Self.hex(body),
+                                          "received": (try? accountFormatDate(ms: received)) ?? "", "by": id])
+        guard let signature = try? key.signature(for: receiptBody).rawRepresentation else { return }
+        lawReceipts[seq] = ["body": receiptBody.base64EncodedString(), "signature": signature.base64EncodedString()]
+    }
+    // Like the relay, serve the stored signature. Two witnesses of the same
+    // head must embed identical evidence when they independently record final.
+    private var signedHead: (body: Data, envelope: Data)?
     private func headEnvelope() -> Data? {
         guard let seq = entries.keys.max(), let entry = entries[seq], let account,
               let object = try? JSONSerialization.jsonObject(with: entry) as? [String: Any], let body = object["body"] as? String,
@@ -66,8 +81,11 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         let head: [String: Any] = ["protocol": "colophon/head/5", "account": account, "authority": ["seq": seq, "digest": Self.hex(decoded)],
                                    "by": id, "issued": (try? accountFormatDate(ms: now())) ?? ""]
         let headBody = Self.canonical(head)
+        if let signedHead, signedHead.body == headBody { return signedHead.envelope }
         guard let signature = try? key.signature(for: headBody).rawRepresentation else { return nil }
-        return Self.canonical(["body": headBody.base64EncodedString(), "signature": signature.base64EncodedString()])
+        let envelope = Self.canonical(["body": headBody.base64EncodedString(), "signature": signature.base64EncodedString()])
+        signedHead = (headBody, envelope)
+        return envelope
     }
     private func response(_ status: Int, _ value: Any = [String: Any]()) -> HttpAnswer {
         HttpAnswer(status: UInt32(status), headers: [], body: Self.canonical(value))
@@ -111,7 +129,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                 let limit = min(64, Int(query(queryText, "limit") ?? "64") ?? 64)
                 let all = entries.keys.sorted().filter { $0 > after }
                 let page = all.prefix(limit).compactMap { entries[$0] }.compactMap { try? JSONSerialization.jsonObject(with: $0) }
-                return response(200, ["entries": page, "receipts": [Any](), "more": all.count > limit])
+                return response(200, ["entries": page, "receipts": all.prefix(limit).compactMap { lawReceipts[$0] }, "more": all.count > limit])
             case ("POST", "/authority"):
                 guard let object = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any], let incoming = object["entries"] as? [Any] else { return response(422) }
                 // Admission: the history these entries extend must verify.
@@ -126,16 +144,18 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                    report.account == nil {
                     return response(422, ["result": report.code])
                 }
+                var taken: [UInt64] = []
                 for entry in incoming {
                     let bytes = Self.canonical(entry)
                     guard let seq = entrySeq(bytes) else { return response(422, ["result": "malformed"]) }
+                    taken.append(seq)
                     if let existing = entries[seq], existing != bytes {
                         return HttpAnswer(status: 409, headers: [], body: headEnvelope() ?? Self.canonical([String: Any]()))
                     }
-                    if entries[seq] == nil { entries[seq] = bytes; store("authority/" + String(format: "%08llu", seq) + ".json", bytes) }
+                    if entries[seq] == nil { entries[seq] = bytes; recordLaw(bytes, seq: seq); store("authority/" + String(format: "%08llu", seq) + ".json", bytes) }
                 }
                 let head = headEnvelope().flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? NSNull()
-                return response(200, ["head": head, "receipts": [Any]()])
+                return response(200, ["head": head, "receipts": taken.compactMap { lawReceipts[$0] }])
             case ("GET", "/pending"):
                 let after = Int(query(queryText, "after") ?? "0") ?? 0
                 let page = pendingList.filter { ($0["seq"] as? Int ?? 0) > after }
@@ -149,6 +169,8 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                               let inner = try? JSONSerialization.jsonObject(with: body) as? [String: Any], let account,
                               let proto = inner["protocol"] as? String, proto.hasSuffix("/transition/5") || proto.hasSuffix("/veto/5") else { continue }
                         let digest = Self.hex(body)
+                        // Like the relay, keep the first envelope and sign only newly admitted objects.
+                        if pendingList.contains(where: { $0["digest"] as? String == digest }) { continue }
                         let issuedMs = Self.parseDate((inner["issued"] as? String) ?? "") ?? now()
                         let receiptBody = Self.canonical(["protocol": "colophon/receipt/5", "account": account, "object": digest,
                                                           "received": (try? accountFormatDate(ms: max(now(), issuedMs))) ?? "", "by": id])
@@ -226,7 +248,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         let listing = held.keys.sorted().map { ListedPath(path: $0, version: nil) }
         guard let engine = try? withEntropy(32, { key in
             try AccountEngine.open(source: source, listing: listing, identity: AccountIdentity(kind: .member, id: id), account: account,
-                                   namespaces: [], batch: 0, saved: SavedState(verifier: Data(), checkpoint: Data(), parts: []), key: key, nowMs: now())
+                                   namespaces: [], batch: 0, saved: SavedState(verifier: Data(), checkpoint: Data(), parts: [], kept: []), key: key, nowMs: now())
         }), let list = try? engine.members() else { return [:] }
         let result = Dictionary(list.map { ($0.id, $0.revokedAt == nil) }, uniquingKeysWith: { $1 })
         membersCache = (entries.count, result)
@@ -253,6 +275,12 @@ private final class HeldSource: HostSource, @unchecked Sendable {
     func read(path: String) throws -> Data {
         guard let bytes = files[path] else { throw StorageError.unavailable("Missing record: " + path) }
         return bytes
+    }
+    func readMany(paths: [String]) throws -> [HostRead] {
+        paths.map { path in
+            do { return HostRead(bytes: try read(path: path), error: nil) }
+            catch { return HostRead(bytes: Data(), error: String(describing: error)) }
+        }
     }
     func readBlob(path: String) throws -> Data { Data() }
 }

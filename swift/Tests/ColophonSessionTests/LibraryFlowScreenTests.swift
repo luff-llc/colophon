@@ -42,29 +42,36 @@ import Testing
         #expect(unknown.lines.last == "Some books written here may not have been sent. Setting them aside keeps them on this iPhone.")
         #expect(unknown.secondary?.action == .setAside(unsent: nil), "no number when the count is not known")
         #expect(words.setAsideConfirmation(unsent: nil).title == "Set aside books that may not have been sent?")
-        let otherUnknown = try message(.otherLibrary(OtherLibrary(unsentItems: 0, unsentItemsKnown: false)))
-        #expect(otherUnknown.lines.first == "Some books here may never have been sent." && otherUnknown.primary?.action == .setAside(unsent: nil))
-
-        let other = try message(.otherLibrary(OtherLibrary(unsentItems: 12)))
-        #expect(other.title == "Tawny has books from another library")
-        #expect(other.lines.first == "12 books here were never sent.", "the count comes before anything is set aside")
-        #expect(other.primary?.action == .setAside(unsent: 12))
+        // Another library's records are the journey's: no full screen of controls of its own.
+        #expect(LibraryFlowScreen.decide(.otherLibrary(OtherLibrary(unsentItems: 12)), words: words) == .journey)
 
         let day = try #require(Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 3)))
         let removed = try message(.removed(RemovedDevice(since: day, canStillRead: true)))
-        #expect(removed.title.hasPrefix("This iPhone was removed from the library on "))
+        #expect(removed.title.hasPrefix("This iPhone was removed from your library on "))
         #expect(removed.primary?.action == .askAnotherDevice && removed.secondary?.action == .leave)
+        #expect(removed.secondary?.title == "Start a New Library Here", "leaving opens a new, empty library: the button says so")
+        // A library with a passkey lets the removed device come back with a fresh key of its own.
+        let comeBack = try message(.removed(RemovedDevice(since: day, canStillRead: true, canUsePasskey: true)))
+        #expect(comeBack.primary?.action == .usePasskey && comeBack.primary?.title == "Use Passkey to Come Back")
+        #expect(comeBack.secondary?.action == .leave && comeBack.lines.count == 2)
 
         let unreachable = try message(.unreachable)
         #expect(unreachable.title == "Can’t reach your library yet" && unreachable.primary?.action == .tryAgain)
+
+        // A library that can't open for another reason says why, and offers a way out where waiting won't help.
+        let gone = try message(.cannotOpen(.homeGone))
+        #expect(gone.primary?.action == .leave && gone.secondary?.action == .tryAgain)
+        let update = try message(.cannotOpen(.updateRequired))
+        #expect(update.primary?.action == .update && !update.controls.contains { $0.action == .leave })
     }
 
     /// Each full screen is a title, one or two sentences and a primary button: never an error with Retry.
     @Test func everyFullScreenIsAFewSentencesAndAButton() throws {
         let states: [LibraryState] = [.foundRecords(FoundLibrary(canUsePasskey: false, unsentItems: 0)),
                                       .foundRecords(FoundLibrary(canUsePasskey: true, unsentItems: 5)),
-                                      .otherLibrary(OtherLibrary(unsentItems: 0)), .otherLibrary(OtherLibrary(unsentItems: 2)),
-                                      .removed(RemovedDevice(since: nil, canStillRead: false)), .unreachable]
+                                      .removed(RemovedDevice(since: nil, canStillRead: false)), .unreachable,
+                                      .cannotOpen(.updateRequired), .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull),
+                                      .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other)]
         for state in states {
             let screen = try message(state)
             #expect(!screen.title.isEmpty && (1...2).contains(screen.lines.count), "\(state)")
@@ -154,14 +161,14 @@ import Testing
 
     @Test func noticesSayWhenAndDeviceNounsFollowThePlatform() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        #expect(words.notice(.homeBusy(retryAt: nil), now: now) == "Your home is busy. Tawny will try again in a moment.")
+        #expect(words.notice(.homeBusy(retryAt: nil), now: now) == "Your home is busy. Try again in a few minutes.")
         #expect(words.notice(.homeBusy(retryAt: now.addingTimeInterval(600)), now: now).hasPrefix("Your home is busy. Tawny will try again at "))
         #expect(words.notice(.passkeyNotHere) == "No passkey for a library is on this iPhone.")
         let mac = LibraryFlowWords(appName: "Sepia", collection: "notes", items: "notes", device: "Mac")
         #expect(mac.nudgeTitle == "Your library lives on this Mac only")
-        #expect(mac.rowStatus(protection: .thisDeviceOnly, home: nil, offline: false) == "On this Mac only")
+        #expect(mac.rowStatus(.deviceOnly, home: nil) == "On this Mac only")
         #expect(mac.removeDeviceConfirmation("Sam’s iPhone").message
-                == "It will stop syncing straight away and cannot open your library again. What it already downloaded stays on it until it is erased.")
+                == "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
     }
 
     /// The copy generated at runtime uses the library’s vocabulary.
@@ -184,11 +191,10 @@ import Testing
         sentences += [words.welcomeBack(itemsOnTheirWay: 2).title, words.welcomeBack(itemsOnTheirWay: 2).line, words.nudgeTitle, words.nudgeLine,
                       words.noPasskeyHere, words.codeLabel, words.waitingFor([]), words.waitingFor(["iPad"]), words.stopped, words.homeNone,
                       words.keyLine(key), words.deviceLine(device), words.letInDone("iPad"),
-                      words.rowStatus(protection: .passkey, home: LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true), offline: false)]
+                      words.rowStatus(.synced(at: nil), home: LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true))]
         for found in [FoundLibrary(canUsePasskey: true, unsentItems: 2), FoundLibrary(canUsePasskey: false, unsentItems: 0)] {
             sentences += [words.foundRecords(found).title] + words.foundRecords(found).lines
         }
-        sentences += [words.otherLibrary(OtherLibrary(unsentItems: 4)).title] + words.otherLibrary(OtherLibrary(unsentItems: 4)).lines
         sentences += [words.removed(RemovedDevice(since: Date(), canStillRead: true)).title] + words.removed(RemovedDevice(since: nil, canStillRead: false)).lines
         sentences += [words.unreachable.title] + words.unreachable.lines + [words.waiting(waiting).title] + words.waiting(waiting).lines
         sentences += words.accessLines(access) + [words.letIn(asking).title] + words.letIn(asking).lines
@@ -197,9 +203,32 @@ import Testing
                       words.leaveConfirmation.title, words.leaveConfirmation.message, words.leaveConfirmation(unsent: 2).message,
                       words.removeKeyConfirmation("Passkey").message, words.removeAccessConfirmation("Agent").message]
         for kind: LibraryNotice.Kind in [.notSyncing, .passkeyNotHere, .passkeyCancelled, .homeBusy(retryAt: nil), .couldNotFinish,
-                                         .needsHomeFirst, .notAvailableYet, .keyPending] {
+                                         .needsHomeFirst, .notAvailableYet, .keyPending, .passkeyCancelledMadeLibrary,
+                                         .passkeyLibraryNotReached, .homeRefusedChanges(.homeFull),
+                                         .homeRefusedChanges(.notPaidFor), .homeRefusedChanges(.accessEnded),
+                                         .homeRefusedChanges(.other), .homeNeedsAccess, .homeAccessEnded, .purchaseUsedElsewhere,
+                                         .homeFull, .notALibraryAddress,
+                                         .joinFailed(.offline, restored: true), .joinFailed(.homeUnreachable, restored: false),
+                                         .joinStopped(restored: true), .joinStopped(restored: false),
+                                         .letInNotSent(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
+                                         .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
+                                         .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
+                                         .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
+                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey] {
             sentences.append(words.notice(kind))
         }
+        for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other] {
+            sentences += [words.cannotOpen(problem).title] + words.cannotOpen(problem).lines
+        }
+        for phase: SessionPhase in [.updateRequired, .failed(error: .keysUnavailable(detail: "x")), .unavailable(reason: "namespace x"),
+                                    .retry, .denied, .stopped(seq: 1, layout: nil)] {
+            sentences += [words.phaseLine(phase)].compactMap { $0 }
+        }
+        let status: [LibrarySyncStatus] = [.synced(at: Date()), .offline(lastSynced: Date()), .refused(.homeFull, lastSynced: nil),
+                                           .notAccepted(lastSynced: Date())]
+        sentences += status.compactMap { words.syncLine($0) } + [words.testLibraryEnds(Date()), words.waitingChecked(Date()) ?? ""]
+        sentences += [LibraryFlowWords.homeNeedsUpdate(LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true)),
+                      LibraryFlowWords.homeUnreachable(lastSynced: Date())]
         for sentence in sentences { #expect(offending(sentence).isEmpty, "\(sentence)") }
     }
 }

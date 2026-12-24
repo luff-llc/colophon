@@ -303,6 +303,31 @@ pub fn relay_origin(v: &str) -> GatewayResult<String> {
     Ok(t.to_string())
 }
 
+/// Where a checker takes a membership proof, relative to its origin.
+pub const MEMBERSHIP_PATH: &str = "/api/paid/v1/membership";
+
+/// A membership proof's body, exactly: `{"library","tunnel"}` with sorted keys. The proof is a
+/// call signed by a member key with purpose `colophon.membership`, audience the checker's origin,
+/// and args `{"body": <SHA-256 of this body, hex>, "method": "POST", "path": MEMBERSHIP_PATH}`.
+pub fn membership_body(library: &str, tunnel: &str) -> String {
+    format!(
+        r#"{{"library":{},"tunnel":{}}}"#,
+        json!(library),
+        json!(tunnel)
+    )
+}
+
+/// The args a membership proof signs for `body`.
+pub fn membership_args(body: &str) -> Value {
+    json!({"body": sha256_hex(body), "method": "POST", "path": MEMBERSHIP_PATH})
+}
+
+/// The frame that hands the relay a membership proof (`authorization` is `Colophon <call>`).
+pub fn membership_frame(authorization: &str, body: &str) -> String {
+    json!({"type": "entitlement", "membership": {"headers": {"authorization": authorization}, "body": body}})
+        .to_string()
+}
+
 fn read_json(store: &dyn GatewayStore, name: &str) -> Option<Value> {
     let bytes = store.read(name)?;
     if bytes.len() > MAX_ENTRY {
@@ -378,6 +403,9 @@ impl<'s> Pairings<'s> {
                     json!({"id": id, "name": p["name"], "client": p["client"], "state": state});
                 if state == "pending" {
                     v["code"] = p["code"].clone();
+                    v["expires"] = p["expires"]
+                        .as_i64()
+                        .map_or(Value::Null, |e| json!(format_date(e)));
                 } else {
                     v["propose"] = json!(d["propose"] == true);
                     v["ends"] = d["ends"]
@@ -504,8 +532,49 @@ impl<'s> Pairings<'s> {
                 GatewayError::new("pairingNotFound", "no approved pairing has that ID")
             })?;
         self.store.insert_new(&format!("revoked-{id}"), b"true")?;
-        self.store.remove(&format!("key-{id}"));
+        // The key keeps only its hash, with no scopes, so it reads nothing but a call with it can
+        // still be told that the person removed it.
+        match self.read(&format!("key-{id}")) {
+            Some(key) => self.store.replace(
+                &format!("key-{id}"),
+                json!({"hash": key["hash"], "revoked": true})
+                    .to_string()
+                    .as_bytes(),
+            )?,
+            None => self.store.remove(&format!("key-{id}")),
+        }
         Ok(json!({"id": id, "name": p["name"], "state": "revoked"}))
+    }
+
+    /// Moves an approved pairing's end to `ends` (the person keeps it for longer, or for less).
+    /// The host keeps `ends` within the device's own access, as for an approval. Its key, if
+    /// collected, ends with it.
+    pub fn extend(&self, id: &str, ends: i64, now: i64) -> GatewayResult<Value> {
+        let p = valid_id(id)
+            .then(|| self.read(&format!("request-{id}")))
+            .flatten()
+            .filter(|p| self.state(p, now) == "approved")
+            .ok_or_else(|| {
+                GatewayError::new("pairingNotFound", "no approved pairing has that ID")
+            })?;
+        if ends <= now {
+            return Err(GatewayError::new(
+                "usage",
+                "the new end must be later than now",
+            ));
+        }
+        let mut d = self
+            .read(&format!("decision-{id}"))
+            .unwrap_or_else(|| json!({"state": "approved"}));
+        d["ends"] = json!(ends);
+        self.store
+            .replace(&format!("decision-{id}"), d.to_string().as_bytes())?;
+        if let Some(mut key) = self.read(&format!("key-{id}")) {
+            key["ends"] = json!(ends);
+            self.store
+                .replace(&format!("key-{id}"), key.to_string().as_bytes())?;
+        }
+        Ok(json!({"id": id, "name": p["name"], "state": "approved", "ends": format_date(ends)}))
     }
 
     /// Ends every approved pairing whose end is later than `ends` at `ends` (the device's own
@@ -614,6 +683,27 @@ impl<'s> Pairings<'s> {
             }
         }
         None
+    }
+
+    /// Why a bearer token no longer reads: `revoked` (the person removed it), or `ended` with the
+    /// end it had (its time ran out). None for a token this device never gave.
+    pub fn refusal(&self, token: &str, now: i64) -> Option<(&'static str, Option<i64>)> {
+        let hash = sha256_hex(token);
+        self.store.names().into_iter().find_map(|name| {
+            let id = name.strip_prefix("key-").filter(|id| valid_id(id))?;
+            let key = self.read(&name)?;
+            if !same(&hash, key["hash"].as_str().unwrap_or_default()) {
+                return None;
+            }
+            let ends = key["ends"].as_i64();
+            if self.read(&format!("revoked-{id}")).is_some() {
+                Some(("revoked", None))
+            } else if ends.is_none_or(|e| e <= now) {
+                Some(("ended", ends))
+            } else {
+                None
+            }
+        })
     }
 
     fn mark_used(&self, id: &str, now: i64) {
@@ -732,6 +822,102 @@ pub enum GatewayEvent {
         /// The pairing's ID.
         id: String,
     },
+    /// The relay asked for a selection code and could not give one yet; the device asks again.
+    CodeUnavailable,
+    /// The relay's word on whether chat apps may reach this library through it (paid access).
+    Access(ChatAccess),
+}
+
+/// Whether the relay serves chat apps for this library, as it said last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessState {
+    /// Paid access covers what this app serves.
+    Covered,
+    /// Nothing pays for chat apps in this library.
+    NotCovered,
+    /// Paid access covers other kinds of data (`ChatAccess::kinds`), not this app's.
+    OtherKind,
+    /// The relay could not check paid access now; chat apps may be refused until it can.
+    Unchecked,
+    /// The device has not told the relay which library it opens.
+    Unnamed,
+    /// The relay could not read the proof the device sent.
+    BadProof,
+    /// The relay does not charge (a development relay).
+    Free,
+}
+
+impl AccessState {
+    /// The relay's code for the state (`covered`, `notCovered`, ...).
+    pub fn parse(code: &str) -> Option<Self> {
+        Some(match code {
+            "covered" => Self::Covered,
+            "notCovered" => Self::NotCovered,
+            "otherKind" => Self::OtherKind,
+            "unchecked" => Self::Unchecked,
+            "unnamed" => Self::Unnamed,
+            "badProof" => Self::BadProof,
+            "free" => Self::Free,
+            _ => return None,
+        })
+    }
+
+    /// Whether chat apps may read now.
+    pub fn serves(self) -> bool {
+        matches!(self, Self::Covered | Self::Free)
+    }
+}
+
+/// The relay's word on paid access (its `entitlement` frame).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatAccess {
+    /// Covered, or why not.
+    pub state: AccessState,
+    /// What pays: `app` (a purchase) or `home` (a rented home).
+    pub by: Option<String>,
+    /// Until when it is paid (ms), when known.
+    pub until: Option<i64>,
+    /// The kinds of data paid for (`podcasts`, `books`, `saved`, `notes`); empty when none or unknown.
+    pub kinds: Vec<String>,
+    /// The origin a membership proof is signed for, when the relay asks for one.
+    pub checker: Option<String>,
+}
+
+impl ChatAccess {
+    /// The relay's `entitlement` frame, read leniently: an unknown code is `Unchecked` unless
+    /// the frame says `active`.
+    pub fn from_frame(m: &Value) -> Self {
+        let state =
+            m["code"]
+                .as_str()
+                .and_then(AccessState::parse)
+                .unwrap_or(if m["active"] == true {
+                    AccessState::Covered
+                } else {
+                    AccessState::Unchecked
+                });
+        let text = |k: &str| {
+            m[k].as_str()
+                .filter(|v| !v.is_empty() && v.len() <= 256)
+                .map(str::to_string)
+        };
+        Self {
+            state,
+            by: text("by").filter(|b| b == "app" || b == "home"),
+            until: m["until"].as_i64(),
+            kinds: m["kinds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|k| k.len() <= 32)
+                .take(16)
+                .map(str::to_string)
+                .collect(),
+            checker: text("checker")
+                .filter(|c| relay_origin(c).is_ok_and(|o| o.starts_with("https://"))),
+        }
+    }
 }
 
 /// Frames to send (text, in order) and what happened.
@@ -896,7 +1082,14 @@ impl GatewayDevice {
                 if let Some(c) = m["code"].as_str().filter(|c| (6..=7).contains(&c.len())) {
                     out.events.push(GatewayEvent::SelectionCode(c.to_string()));
                     self.code_asked = None;
+                } else {
+                    out.events.push(GatewayEvent::CodeUnavailable);
                 }
+            }
+            // A device's own entitlement frames carry `jws` or `membership`; the relay's carry neither.
+            Some("entitlement") if m.get("jws").is_none() && m.get("membership").is_none() => {
+                out.events
+                    .push(GatewayEvent::Access(ChatAccess::from_frame(&m)));
             }
             _ => {}
         }
@@ -1128,11 +1321,16 @@ impl GatewayDevice {
                 .and_then(|a| a.strip_prefix("Bearer "))
                 .filter(|t| t.len() == 68 && t.starts_with("mrg_"));
             let Some((id, propose)) = token.and_then(|t| pairings.authorized(t, now)) else {
-                return Routed::Reply(error_reply(
-                    401,
-                    "unauthorized",
-                    "A valid agent key is required.",
-                ));
+                // Say why, so the relay can tell the chat app whether its time ran out or the
+                // person removed it (and when).
+                return Routed::Reply(match token.and_then(|t| pairings.refusal(t, now)) {
+                    Some((code, ends)) => reply(
+                        401,
+                        &json!({"error": {"code": code, "message": "This connection no longer reads the library.",
+                                          "ends": ends}}),
+                    ),
+                    None => error_reply(401, "unauthorized", "A valid agent key is required."),
+                });
             };
             if method != "POST" {
                 return Routed::Reply(error_reply(405, "methodNotAllowed", "MCP requires POST."));
@@ -1317,6 +1515,110 @@ mod tests {
         let out = device.receive(&call(7), 5_000, &store, &mut tools, [6; 32]);
         assert_eq!(body_of(&out.frames[0]).0, 401, "ended");
         assert_eq!(tools.0.len(), 1);
+    }
+
+    #[test]
+    fn the_relays_access_word_becomes_an_event_and_a_device_frame_does_not() {
+        let store = Memory::default();
+        let mut rng = Drbg::new([4; 32]);
+        let identity = Identity::load_or_create(&store, "https://relay.example", &mut rng).unwrap();
+        let mut device = GatewayDevice::new(&identity, Some("sepia"));
+        let mut tools = Echo(Vec::new());
+        let frame = json!({"type": "entitlement", "active": false, "code": "otherKind", "by": "app",
+                           "until": 99, "kinds": ["podcasts"], "checker": "https://checker.example"});
+        let out = device.receive(&frame.to_string(), 1, &store, &mut tools, [1; 32]);
+        assert_eq!(
+            out.events,
+            vec![GatewayEvent::Access(ChatAccess {
+                state: AccessState::OtherKind,
+                by: Some("app".into()),
+                until: Some(99),
+                kinds: vec!["podcasts".into()],
+                checker: Some("https://checker.example".into()),
+            })]
+        );
+        let old = json!({"type": "entitlement", "active": true, "by": "home"}).to_string();
+        let out = device.receive(&old, 1, &store, &mut tools, [2; 32]);
+        assert!(
+            matches!(&out.events[0], GatewayEvent::Access(a) if a.state == AccessState::Covered)
+        );
+        let mine = json!({"type": "entitlement", "jws": "x"}).to_string();
+        assert!(device
+            .receive(&mine, 1, &store, &mut tools, [3; 32])
+            .events
+            .is_empty());
+        let none = json!({"type": "pairing-code", "reason": "still connecting"}).to_string();
+        assert_eq!(
+            device.receive(&none, 1, &store, &mut tools, [4; 32]).events,
+            vec![GatewayEvent::CodeUnavailable]
+        );
+    }
+
+    #[test]
+    fn a_refused_key_says_whether_it_ended_or_was_removed_and_an_end_can_move() {
+        let store = Memory::default();
+        let mut rng = Drbg::new([13; 32]);
+        let identity = Identity::load_or_create(&store, "https://relay.example", &mut rng).unwrap();
+        let pairings = Pairings::new(&store);
+        let mut tokens = Vec::new();
+        for name in ["a", "b"] {
+            let p = pairings
+                .request(name, "c", &[READ.to_string()], 0, &mut rng)
+                .unwrap();
+            pairings
+                .decide(p["code"].as_str().unwrap(), true, false, 1_000, 0)
+                .unwrap();
+            let got = pairings
+                .collect(
+                    p["id"].as_str().unwrap(),
+                    p["secret"].as_str().unwrap(),
+                    1,
+                    &mut rng,
+                )
+                .unwrap()
+                .unwrap();
+            tokens.push((
+                p["id"].as_str().unwrap().to_string(),
+                got["token"].as_str().unwrap().to_string(),
+            ));
+        }
+        // Keeping "a" moves its end; its collected key follows.
+        pairings.extend(&tokens[0].0, 5_000, 2).unwrap();
+        assert!(pairings.authorized(&tokens[0].1, 2_000).is_some());
+        assert!(
+            pairings.extend(&tokens[0].0, 1, 2).is_err(),
+            "an end in the past"
+        );
+        pairings.revoke(&tokens[1].0, 3).unwrap();
+        assert_eq!(pairings.refusal(&tokens[1].1, 4), Some(("revoked", None)));
+        assert_eq!(
+            pairings.refusal(&tokens[0].1, 6_000),
+            Some(("ended", Some(5_000)))
+        );
+        assert_eq!(pairings.refusal(&tokens[0].1, 4), None, "still live");
+
+        let mut device = GatewayDevice::new(&identity, None);
+        let call = frame(
+            1,
+            "POST",
+            "/mcp",
+            json!({"Authorization": format!("Bearer {}", tokens[0].1)}),
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        );
+        let out = device.receive(&call, 6_000, &store, &mut Echo(Vec::new()), [5; 32]);
+        let (status, body) = body_of(&out.frames[0]);
+        assert_eq!(status, 401);
+        assert_eq!(body["error"]["code"], "ended");
+        assert_eq!(body["error"]["ends"], 5_000);
+    }
+
+    #[test]
+    fn a_membership_body_is_canonical() {
+        assert_eq!(
+            membership_body("lib", "t1"),
+            r#"{"library":"lib","tunnel":"t1"}"#
+        );
+        assert_eq!(membership_args("x")["path"], MEMBERSHIP_PATH);
     }
 
     #[test]

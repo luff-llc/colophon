@@ -4,6 +4,7 @@
 // back offers the suffix again at once instead of holding it back.
 import assert from 'node:assert/strict';
 import https from 'node:https';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, test } from 'node:test';
@@ -131,19 +132,59 @@ describe('offering entries to a peer', () => {
     });
   }
 
-  test('a fork exchange sends its covering head before the expected 409', async () => {
+  test('a fork exchange resends the displaced entry before correcting its head, even after convergence', async () => {
     const h = slot();
     now = 1_000;
-    h.headIfFresh = async () => ({ seq: 5 });
+    const original = JSON.parse(Buffer.from(ENTRY, 'base64'));
+    const digest = createHash('sha256').update(Buffer.from(original.body, 'base64')).digest('hex');
+    const signed = (digest) => ({ body: Buffer.from(JSON.stringify({ authority: { seq: 5, digest } })).toString('base64') });
+    let head = signed(digest);
+    h.headIfFresh = async () => head;
     const call = h.wasm.call;
-    h.wasm.call = (req) => req.op === 'forward_entries' ? { ...call(req), exchange: true } : call(req);
+    let converged = false;
+    h.wasm.call = (req) => {
+      if (req.op === 'authority_page') {
+        assert.equal(req.after, 4);
+        assert.equal(req.limit, 1);
+        // Another correction arrived while the peer was unavailable.
+        // The first displaced entry is not the one this peer needs.
+        const other = Buffer.from(JSON.stringify({ body: 'W10=' })).toString('base64');
+        return { displaced: [other, ENTRY] };
+      }
+      if (req.op !== 'forward_entries') return call(req);
+      return converged ? { entries: [] } : { ...call(req), exchange: true };
+    };
     const requests = [];
+    let status = 503;
     globalThis.fetch = async (url, init) => {
       requests.push(init.method);
-      return { status: init.method === 'POST' ? 409 : 200, text: async () => '' };
+      if (init.method === 'PUT') {
+        const offered = h.writes.at(-1).value.peers[PEER].offered;
+        assert.deepEqual(offered, JSON.parse(Buffer.from(JSON.parse(init.body).body, 'base64')).authority);
+      }
+      if (init.method === 'POST') {
+        const { from, entries } = JSON.parse(init.body);
+        assert.equal(from, 5);
+        assert.deepEqual(entries, [original]);
+      }
+      return { status: init.method === 'POST' ? status : 200, text: async () => '' };
     };
-    await h.forwardTo('http://peer.test', { after: 0, retry: [], head: '' }, PEER);
-    assert.deepEqual(requests, ['PUT', 'POST']);
+    const base = 'http://peer.test';
+    const row = h.forward.peers[PEER] = { after: 0, retry: [], head: '' };
+    await h.forwardTo(base, row, PEER);
+    assert.deepEqual(requests.splice(0), ['PUT', 'POST']);
+    // Both homes learned the winner before the next pass. The peer still
+    // needs our old entry to distinguish a valid correction from a fork.
+    converged = true;
+    head = signed('c'.repeat(64));
+    const restored = h.forward.peers[PEER] = h.writes.at(-1).value.peers[PEER];
+    await h.forwardTo(base, restored, PEER);
+    assert.deepEqual(requests.splice(0), ['POST'], 'a second failure keeps the old offer due');
+    status = 409; // a non-standing candidate keeps its conflict response
+    await h.forwardTo(base, restored, PEER);
+    assert.deepEqual(requests.splice(0), ['POST', 'PUT']);
+    await h.forwardTo(base, restored, PEER);
+    assert.deepEqual(requests, []);
   });
 
   test('a head can be sent when there are no entries to upload', async () => {

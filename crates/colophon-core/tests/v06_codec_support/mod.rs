@@ -42,7 +42,11 @@ pub struct Member {
 }
 pub fn member(seed: u8) -> Member {
     let key = SigningKey::from_slice(&[seed; 32]).unwrap();
-    let point = key.verifying_key().to_encoded_point(false).as_bytes().to_vec();
+    let point = key
+        .verifying_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
     let id = key_id(&point);
     Member { key, point, id }
 }
@@ -114,7 +118,8 @@ pub fn endpoint_window(
     )
     .unwrap();
     let body = e.begin_delegation(not_before, expires).unwrap();
-    e.finish_delegation(&body, &host_sign(m, &body), clock(0)).unwrap();
+    e.finish_delegation(&body, &host_sign(m, &body), clock(0))
+        .unwrap();
     e
 }
 

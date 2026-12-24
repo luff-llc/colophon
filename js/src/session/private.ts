@@ -70,8 +70,6 @@ export class SessionJournal {
   seenActivations = new Set<bigint>();
   /** Homes that hold this host's delivery routes (true), or said they offer no registration (false). */
   routes = new Map<string, boolean>();
-  /** The change of each transition this device signed, by digest, so a dead one can be signed again. */
-  signedChanges = new Map<string, string>();
   /** Removal follow-ups the person answered, by activation seq. */
   answeredRemovals = new Set<bigint>();
 
@@ -79,7 +77,7 @@ export class SessionJournal {
     return text.encode(JSON.stringify({
       account: this.account ?? null, left: this.left, setupPending: this.setupPending, shownSeq: this.shownSeq.toString(), shownTransitions: this.shownTransitions,
       seenActivations: [...this.seenActivations].map(String), routes: Object.fromEntries(this.routes),
-      signedChanges: Object.fromEntries(this.signedChanges), answeredRemovals: [...this.answeredRemovals].map(String),
+      answeredRemovals: [...this.answeredRemovals].map(String),
     }));
   }
 
@@ -103,7 +101,6 @@ export class SessionJournal {
     j.shownTransitions = strings(m.shownTransitions);
     j.seenActivations = new Set(seqs(m.seenActivations));
     j.routes = new Map(entries(m.routes).filter((e): e is [string, boolean] => typeof e[1] === 'boolean'));
-    j.signedChanges = new Map(entries(m.signedChanges).filter((e): e is [string, string] => typeof e[1] === 'string'));
     j.answeredRemovals = new Set(seqs(m.answeredRemovals));
     return j;
   }
@@ -111,6 +108,8 @@ export class SessionJournal {
 
 /** The sealed state an engine saves between sessions, as plain values. */
 export interface SavedStateData { verifier: Uint8Array; checkpoint: Uint8Array; parts: { namespace: string; bytes: Uint8Array }[] }
+
+export interface SavedUpdate extends SavedStateData { kept: string[] }
 
 /**
  * The engine's sealed saved state per account, in the private store. It is sealed under the device key by the core; a
@@ -129,7 +128,14 @@ export class SavedStateCache {
       return bytes ? decodeSaved(bytes) : undefined;
     } catch { return undefined; }
   }
-  async save(account: string, state: SavedStateData): Promise<void> { await this.store.write(this.name(account), encodeSaved(state)); }
+  async save(account: string, state: SavedUpdate): Promise<void> {
+    // The engine emits changed parts only. Store one complete snapshot for the next open.
+    const keep = new Set(state.kept);
+    for (const part of state.parts) keep.delete(part.namespace);
+    const previous = keep.size ? await this.load(account) : undefined;
+    const retained = previous?.parts.filter(part => keep.has(part.namespace)) ?? [];
+    await this.store.write(this.name(account), encodeSaved({ ...state, parts: [...state.parts, ...retained] }));
+  }
 }
 
 export function encodeSaved(s: SavedStateData): Uint8Array {

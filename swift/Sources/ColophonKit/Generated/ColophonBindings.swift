@@ -1269,10 +1269,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func applyPaths(paths: [ListedPath]) throws  -> Changes
     
     /**
-     * Add a controller (typed): at once for `approve`/`sign` roles, or as a pending
-     * transition under `rule` for `control`/`recover`. No entropy.
+     * The bytes each signer of `begin_approve` signs first.
      */
-    func beginAddController(controller: ControllerSpec, mode: AddMode, signers: [String], rule: RuleKind, entropy: Data) throws  -> AccountAction
+    func approveStatement(request: Data, termsJson: String, signers: [String]) throws  -> Data
     
     /**
      * Declare namespaces with their kinds and optional grants to existing members.
@@ -1293,13 +1292,15 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginAddSlotWithSigners(entrySigners: [String], plan: SlotPlan, prfSalt: Data?, prfChallenge: Data?, entropy: Data) throws  -> AccountAction
     
     /**
-     * Approve a request (a `grant`), spending `pairing`: confirmed on this device, for this
-     * account and exactly the request's `member.signing` (§9.1). Another account or key, or a
-     * pairing confirmed on the joining device, is `refused:outOfScope`; an expired one
-     * `refused:expired`; one that is not confirmed (or already spent) is refused and left as
-     * it was. A confirmed pairing is spent whatever the answer. 32 bytes of entropy.
+     * Let in the key that signed `request`, with `terms_json`, spending `pairing`: confirmed on
+     * this device, for this account and exactly the request's `member.signing` (§9.1). Another
+     * account or key, or a pairing confirmed on the joining device, is `refused:outOfScope`; an
+     * expired one `refused:expired`; one that is not confirmed (or already spent) is refused
+     * and left as it was. A confirmed pairing is spent whatever the answer. `evidence` is each
+     * signer's signature over `approve_statement`, as for `begin_law`. Under a law with a delay
+     * the change waits. 32 bytes of entropy.
      */
-    func beginApprove(request: Data, termsJson: String, signers: [String], pairing: AccountPairing, entropy: Data) throws  -> AccountAction
+    func beginApprove(request: Data, termsJson: String, signers: [String], evidence: [Signature], pairing: AccountPairing, entropy: Data) throws  -> AccountAction
     
     /**
      * Start a streaming blob upload (32 fresh bytes).
@@ -1317,27 +1318,16 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginEndSessions(member: String, signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
-     * A pending transition whose `change_json` carries a `grant` component (an import grant,
-     * §9.3), spending `pairing` as `begin_approve` does. `begin_transition` refuses a change
-     * with a `grant`. No entropy.
-     */
-    func beginGrantTransition(changeJson: String, signers: [String], rule: RuleKind, pairing: AccountPairing, entropy: Data) throws  -> AccountAction
-    
-    /**
      * An import batch (the 0.4 batch JSON) under a grant that carries `import`. 32 bytes.
      */
     func beginImport(namespace: String, batchJson: String, entropy: Data) throws  -> AccountAction
     
     /**
-     * An immediate additive `keyring` entry: controllers (typed), already-built slots (JSON
-     * each, at most 1 MiB in all) and policy fields (JSON, or empty). No entropy.
-     */
-    func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String], policyJson: String, signers: [String], entropy: Data) throws  -> AccountAction
-    
-    /**
-     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
-     * signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
-     * for keys the new law adds. The steps then sign the body. No entropy.
+     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
+     * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
+     * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
+     * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
+     * acts that let a member or a home in or give one more.
      */
     func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data) throws  -> AccountAction
     
@@ -1347,9 +1337,10 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginLawEnact(proposal: String, entropy: Data) throws  -> AccountAction
     
     /**
-     * Store a member-link proof in the project under its control rule. No entropy.
+     * Enact a held change exactly as it was signed, without anything a member it removes wrote
+     * since: such a member cannot hold off its removal by writing. No entropy.
      */
-    func beginLinkMember(proofJson: String, signers: [String], entropy: Data) throws  -> AccountAction
+    func beginLawEnactAsSigned(proposal: String, entropy: Data) throws  -> AccountAction
     
     /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
@@ -1372,17 +1363,6 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginRekey(namespaces: [String], signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
-     * Remove controllers, keeping some a removed key planted; with `rotate`, 64 bytes of
-     * entropy (new seed, seal entropy), else none.
-     */
-    func beginRemoveController(remove: [String], keep: [String], signers: [String], rule: RuleKind, rotate: Bool, entropy: Data) throws  -> AccountAction
-    
-    /**
-     * Renew a member's expiry. 32 bytes of entropy.
-     */
-    func beginRenew(member: String, expiresMs: Int64, signers: [String], entropy: Data) throws  -> AccountAction
-    
-    /**
      * Seal the shares a member is owed (§9.4). 32 bytes of entropy.
      */
     func beginRenewShares(member: String, signers: [String], entropy: Data) throws  -> AccountAction
@@ -1398,26 +1378,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginResolve(anchorSeq: UInt64, anchorDigest: String, keptSeq: UInt64, keptDigest: String, signers: [String], rule: RuleKind, entropy: Data) throws  -> AccountAction
     
     /**
-     * Revoke a member, keeping what `keep` says (§9.5). 32 bytes of entropy.
-     */
-    func beginRevoke(member: String, keep: RevokeKeep, signers: [String], entropy: Data) throws  -> AccountAction
-    
-    /**
      * A `vault` entry from a new seed. 64 bytes: the new seed, then the entropy.
      */
     func beginRotateVault(signer: String, hasPlans: Bool, plans: [SlotPlan], entropy: Data) throws  -> AccountAction
     
     /**
-     * Suspend a controller while a transition is pending. No entropy.
+     * Retract verified publications from one source library. 32 bytes of entropy.
      */
-    func beginSuspend(key: String, transition: String, signer: String, entropy: Data) throws  -> AccountAction
-    
-    /**
-     * A pending transition; `change_json` is the §8.7 `change` object. A change with a `grant`
-     * component is `refused:outOfScope` here: it spends a confirmed pairing through
-     * `begin_grant_transition` (§9.1). No entropy.
-     */
-    func beginTransition(changeJson: String, signers: [String], rule: RuleKind, entropy: Data) throws  -> AccountAction
+    func beginTakeBack(namespace: String, sourceLibrary: String, entropy: Data) throws  -> AccountAction
     
     /**
      * The ECDH work a member's host does to open its shares.
@@ -1435,17 +1403,16 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginUpdateKind(namespace: String, documentJson: String, signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
+     * The next thing a library's own key should do unasked, or none: a new epoch where someone
+     * who may no longer read still holds the latest, or the epochs a member is owed. Call it
+     * after each sync as an owner until there is none. 32 bytes of entropy.
+     */
+    func beginUpkeep(signers: [String], entropy: Data) throws  -> AccountAction?
+    
+    /**
      * A veto of a pending transition. No entropy.
      */
     func beginVeto(transition: String, signers: [String], entropy: Data) throws  -> AccountAction
-    
-    /**
-     * Give a current member access to more of the library (`widen`): `records_json` is an array
-     * of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
-     * raising access in one; never lowering. Seals every epoch of each newly readable namespace
-     * to the member. Same signers as a grant. 32 bytes of entropy.
-     */
-    func beginWiden(member: String, recordsJson: String, signers: [String], entropy: Data) throws  -> AccountAction
     
     /**
      * A record write; `payload_json` is the domain payload. The engine retains the live heads
@@ -1478,9 +1445,24 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func blobManifestJson(namespace: String, digest: String) throws  -> String
     
     /**
+     * The ordinary import batches the kept reader can publish under existing access.
+     */
+    func bringInBatchesJson(into: AccountEngine, spaces: [String]) throws  -> String
+    
+    /**
+     * Preview a source-only bring-in within this app's record scope.
+     */
+    func bringInPlanJson(into: AccountEngine, spaces: [String]) throws  -> String
+    
+    /**
      * Namespaces whose budget cannot be judged until more is read.
      */
     func budgetScopeUnavailable() throws  -> [String]
+    
+    /**
+     * The local keys selected for closing this source, or the reason it needs more authority.
+     */
+    func closeAsideKeysJson(held: [String]) throws  -> String
     
     /**
      * Whether access for this signed request is waiting to take effect.
@@ -1501,6 +1483,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Preview a combine with this engine as source signer and other engines as source readers.
      */
     func combinePlanJson(readers: [AccountEngine], into: AccountEngine, keepKeys: [String]) throws  -> String
+    
+    /**
+     * [`save`](Self::save), with the record memo rewritten as one chunk per kind and every fold sealed where it
+     * stands: a background job, run when [`wants_compaction`](Self::wants_compaction) says so.
+     */
+    func compact(nonceSeed: Data) throws  -> SavedState
     
     /**
      * The controllers of the verified keyring.
@@ -1610,6 +1598,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func identity() throws  -> AccountIdentity
     
     /**
+     * Whether the load waits (after `unlock_epochs_before_load`, before anything needed the records).
+     */
+    func isLoadDeferred() throws  -> Bool
+    
+    /**
      * Whether the vault seed is held.
      */
     func isUnlocked() throws  -> Bool
@@ -1641,9 +1634,17 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func lawShowJson() throws  -> String
     
     /**
-     * The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
     func lawStatement(changeJson: String, keysJson: [String], signers: [String]) throws  -> Data
+    
+    /**
+     * The changes of law still waiting out their delay (JSON array): each one's `id` for
+     * `begin_law_enact`, who signed it, `due_ms`, and whom, which keys and whether homes it
+     * touches.
+     */
+    func lawWaitingJson() throws  -> String
     
     /**
      * The ledger (JSON array, the 0.4 ledger shape).
@@ -1662,6 +1663,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * Read every listed record not yet read and judge them (the unlock calls do this too).
+     * Read the records. After `unlock_epochs_before_load` this runs the deferred load (or answers what a call that
+     * needed the records already loaded, once).
      */
     func load() throws  -> Changes
     
@@ -1743,6 +1746,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func queryJson(namespace: String, name: String, argsJson: String) throws  -> String
     
     /**
+     * [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
+     * records load); after `load` it is `query_json`. `unavailable` when no saved fold fits the standing held now.
+     */
+    func querySavedJson(namespace: String, name: String, argsJson: String) throws  -> String
+    
+    /**
      * The whole blob's authenticated plaintext.
      */
     func readBlob(namespace: String, digest: String) throws  -> Data
@@ -1776,6 +1785,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func removalFollowUp() throws  -> [RemovalFollowUp]
     
     /**
+     * Terms a date-only renewal would restore, separate from the current member's access.
+     * Include the library and grant sequence so a review cannot travel to a different grant.
+     */
+    func renewalScopeJson(member: String) throws  -> String?
+    
+    /**
      * Chunk paths of required blobs this device does not hold.
      */
     func requiredBlobFetches(namespace: String) throws  -> [String]
@@ -1795,6 +1810,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * `nonce_seed` is 32 fresh bytes, wiped.
      */
     func save(nonceSeed: Data) throws  -> SavedState
+    
+    /**
+     * [`save`](Self::save), sealing every fold that is behind, so the next open shows its first rows from the saved
+     * folds (`query_saved_json`). Run it when the app leaves the foreground or locks.
+     */
+    func saveForNextOpen(nonceSeed: Data) throws  -> SavedState
     
     /**
      * The slots of the current vault.
@@ -1822,6 +1843,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func suggestSigners(available: [String], need: SignerNeed) throws  -> [String]
     
     /**
+     * Number of import publications that take-back will retract, by collection.
+     */
+    func takeBackPlanJson(sourceLibrary: String) throws  -> String
+    
+    /**
      * The signed deadline of a temporary library, if it has one.
      */
     func testCopyExpiryMs() throws  -> UInt64?
@@ -1835,6 +1861,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * The tools this session can call (JSON array).
      */
     func toolsJson() throws  -> String
+    
+    /**
+     * [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
+     * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
+     */
+    func unlockEpochsBeforeLoad(answers: [EpochAnswer]) throws  -> Changes
     
     /**
      * The verdict the engine would give `bytes` at `path`, without holding them.
@@ -1853,9 +1885,20 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func viewJson(namespace: String) throws  -> String
     
     /**
+     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays. Never
+     * forces a deferred load (before it, no: nothing is folded past the saved state).
+     */
+    func wantsCompaction() throws  -> Bool
+    
+    /**
      * Why this session may not write `namespace` now, or none.
      */
     func writeDenial(namespace: String) throws  -> AccountDenial?
+    
+    /**
+     * Freeze this source separately from bringing in its records.
+     */
+    func closeAsideRun(into: AccountEngine, held: [String], host: CloseAsideSessionHost) throws 
     
     /**
      * Run the shared combine using the host's signing, import and publication sessions.
@@ -1894,6 +1937,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * `exchange_provide_call`.
      */
     func exchangeBeginCall(home: String, ticket: UInt64, key: Data, entropy: Data) throws  -> AccountAction
+    
+    /**
+     * Finish a paired suggestion once, with the engine that prepared it.
+     */
+    func finishToolProposal(proposal: ToolProposal, signatures: [Signature]) throws  -> Written
     
     /**
      * Whether `lock` was called.
@@ -1954,6 +2002,23 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * client starts at the verified history's seq.
      */
     func streamClient(home: String, config: StreamConfig, cursor: String?) throws  -> HomeStream
+    
+    /**
+     * Prepare a proposal for the authenticated pairing, or replay its receipt.
+     */
+    func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data) throws  -> ToolProposal
+    
+    /**
+     * Restore this member's private ledger after loading records. A reservation
+     * whose record the engine now holds becomes a receipt.
+     */
+    func restoreToolLedger(ledger: Data) throws 
+    
+    /**
+     * Store privately per account and member. Persist before signing and again
+     * after the finished proposal's stores are durable, before publishing.
+     */
+    func toolLedger() throws  -> Data
     
 }
 /**
@@ -2090,19 +2155,16 @@ open func applyPaths(paths: [ListedPath])throws  -> Changes  {
 }
     
     /**
-     * Add a controller (typed): at once for `approve`/`sign` roles, or as a pending
-     * transition under `rule` for `control`/`recover`. No entropy.
+     * The bytes each signer of `begin_approve` signs first.
      */
-open func beginAddController(controller: ControllerSpec, mode: AddMode, signers: [String], rule: RuleKind, entropy: Data)throws  -> AccountAction  {
-    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+open func approveStatement(request: Data, termsJson: String, signers: [String])throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_begin_add_controller(
+    uniffi_colophon_ffi_fn_method_accountengine_approve_statement(
             self.uniffiCloneHandle(),
-        FfiConverterTypeControllerSpec_lower(controller),
-        FfiConverterTypeAddMode_lower(mode),
-        FfiConverterSequenceString.lower(signers),
-        FfiConverterTypeRuleKind_lower(rule),
-        FfiConverterData.lower(entropy),uniffiCallStatus
+        FfiConverterData.lower(request),
+        FfiConverterString.lower(termsJson),
+        FfiConverterSequenceString.lower(signers),uniffiCallStatus
     )
 })
 }
@@ -2158,13 +2220,15 @@ open func beginAddSlotWithSigners(entrySigners: [String], plan: SlotPlan, prfSal
 }
     
     /**
-     * Approve a request (a `grant`), spending `pairing`: confirmed on this device, for this
-     * account and exactly the request's `member.signing` (§9.1). Another account or key, or a
-     * pairing confirmed on the joining device, is `refused:outOfScope`; an expired one
-     * `refused:expired`; one that is not confirmed (or already spent) is refused and left as
-     * it was. A confirmed pairing is spent whatever the answer. 32 bytes of entropy.
+     * Let in the key that signed `request`, with `terms_json`, spending `pairing`: confirmed on
+     * this device, for this account and exactly the request's `member.signing` (§9.1). Another
+     * account or key, or a pairing confirmed on the joining device, is `refused:outOfScope`; an
+     * expired one `refused:expired`; one that is not confirmed (or already spent) is refused
+     * and left as it was. A confirmed pairing is spent whatever the answer. `evidence` is each
+     * signer's signature over `approve_statement`, as for `begin_law`. Under a law with a delay
+     * the change waits. 32 bytes of entropy.
      */
-open func beginApprove(request: Data, termsJson: String, signers: [String], pairing: AccountPairing, entropy: Data)throws  -> AccountAction  {
+open func beginApprove(request: Data, termsJson: String, signers: [String], evidence: [Signature], pairing: AccountPairing, entropy: Data)throws  -> AccountAction  {
     return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_begin_approve(
@@ -2172,6 +2236,7 @@ open func beginApprove(request: Data, termsJson: String, signers: [String], pair
         FfiConverterData.lower(request),
         FfiConverterString.lower(termsJson),
         FfiConverterSequenceString.lower(signers),
+        FfiConverterSequenceTypeSignature.lower(evidence),
         FfiConverterTypeAccountPairing_lower(pairing),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
@@ -2222,25 +2287,6 @@ open func beginEndSessions(member: String, signers: [String], entropy: Data)thro
 }
     
     /**
-     * A pending transition whose `change_json` carries a `grant` component (an import grant,
-     * §9.3), spending `pairing` as `begin_approve` does. `begin_transition` refuses a change
-     * with a `grant`. No entropy.
-     */
-open func beginGrantTransition(changeJson: String, signers: [String], rule: RuleKind, pairing: AccountPairing, entropy: Data)throws  -> AccountAction  {
-    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_begin_grant_transition(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(changeJson),
-        FfiConverterSequenceString.lower(signers),
-        FfiConverterTypeRuleKind_lower(rule),
-        FfiConverterTypeAccountPairing_lower(pairing),
-        FfiConverterData.lower(entropy),uniffiCallStatus
-    )
-})
-}
-    
-    /**
      * An import batch (the 0.4 batch JSON) under a grant that carries `import`. 32 bytes.
      */
 open func beginImport(namespace: String, batchJson: String, entropy: Data)throws  -> AccountAction  {
@@ -2256,27 +2302,11 @@ open func beginImport(namespace: String, batchJson: String, entropy: Data)throws
 }
     
     /**
-     * An immediate additive `keyring` entry: controllers (typed), already-built slots (JSON
-     * each, at most 1 MiB in all) and policy fields (JSON, or empty). No entropy.
-     */
-open func beginKeyring(addControllers: [ControllerSpec], addSlotsJson: [String], policyJson: String, signers: [String], entropy: Data)throws  -> AccountAction  {
-    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_begin_keyring(
-            self.uniffiCloneHandle(),
-        FfiConverterSequenceTypeControllerSpec.lower(addControllers),
-        FfiConverterSequenceString.lower(addSlotsJson),
-        FfiConverterString.lower(policyJson),
-        FfiConverterSequenceString.lower(signers),
-        FfiConverterData.lower(entropy),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's raw
-     * signature (no assertion) over `law_statement`'s bytes, in `signers` order. `keys_json` are descriptors
-     * for keys the new law adds. The steps then sign the body. No entropy.
+     * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
+     * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
+     * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
+     * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
+     * acts that let a member or a home in or give one more.
      */
 open func beginLaw(changeJson: String, keysJson: [String], signers: [String], evidence: [Signature], entropy: Data)throws  -> AccountAction  {
     return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -2307,15 +2337,15 @@ open func beginLawEnact(proposal: String, entropy: Data)throws  -> AccountAction
 }
     
     /**
-     * Store a member-link proof in the project under its control rule. No entropy.
+     * Enact a held change exactly as it was signed, without anything a member it removes wrote
+     * since: such a member cannot hold off its removal by writing. No entropy.
      */
-open func beginLinkMember(proofJson: String, signers: [String], entropy: Data)throws  -> AccountAction  {
+open func beginLawEnactAsSigned(proposal: String, entropy: Data)throws  -> AccountAction  {
     return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_begin_link_member(
+    uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact_as_signed(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(proofJson),
-        FfiConverterSequenceString.lower(signers),
+        FfiConverterString.lower(proposal),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -2385,41 +2415,6 @@ open func beginRekey(namespaces: [String], signers: [String], entropy: Data)thro
 }
     
     /**
-     * Remove controllers, keeping some a removed key planted; with `rotate`, 64 bytes of
-     * entropy (new seed, seal entropy), else none.
-     */
-open func beginRemoveController(remove: [String], keep: [String], signers: [String], rule: RuleKind, rotate: Bool, entropy: Data)throws  -> AccountAction  {
-    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_begin_remove_controller(
-            self.uniffiCloneHandle(),
-        FfiConverterSequenceString.lower(remove),
-        FfiConverterSequenceString.lower(keep),
-        FfiConverterSequenceString.lower(signers),
-        FfiConverterTypeRuleKind_lower(rule),
-        FfiConverterBool.lower(rotate),
-        FfiConverterData.lower(entropy),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Renew a member's expiry. 32 bytes of entropy.
-     */
-open func beginRenew(member: String, expiresMs: Int64, signers: [String], entropy: Data)throws  -> AccountAction  {
-    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_begin_renew(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(member),
-        FfiConverterInt64.lower(expiresMs),
-        FfiConverterSequenceString.lower(signers),
-        FfiConverterData.lower(entropy),uniffiCallStatus
-    )
-})
-}
-    
-    /**
      * Seal the shares a member is owed (§9.4). 32 bytes of entropy.
      */
 open func beginRenewShares(member: String, signers: [String], entropy: Data)throws  -> AccountAction  {
@@ -2470,22 +2465,6 @@ open func beginResolve(anchorSeq: UInt64, anchorDigest: String, keptSeq: UInt64,
 }
     
     /**
-     * Revoke a member, keeping what `keep` says (§9.5). 32 bytes of entropy.
-     */
-open func beginRevoke(member: String, keep: RevokeKeep, signers: [String], entropy: Data)throws  -> AccountAction  {
-    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_begin_revoke(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(member),
-        FfiConverterTypeRevokeKeep_lower(keep),
-        FfiConverterSequenceString.lower(signers),
-        FfiConverterData.lower(entropy),uniffiCallStatus
-    )
-})
-}
-    
-    /**
      * A `vault` entry from a new seed. 64 bytes: the new seed, then the entropy.
      */
 open func beginRotateVault(signer: String, hasPlans: Bool, plans: [SlotPlan], entropy: Data)throws  -> AccountAction  {
@@ -2502,34 +2481,15 @@ open func beginRotateVault(signer: String, hasPlans: Bool, plans: [SlotPlan], en
 }
     
     /**
-     * Suspend a controller while a transition is pending. No entropy.
+     * Retract verified publications from one source library. 32 bytes of entropy.
      */
-open func beginSuspend(key: String, transition: String, signer: String, entropy: Data)throws  -> AccountAction  {
+open func beginTakeBack(namespace: String, sourceLibrary: String, entropy: Data)throws  -> AccountAction  {
     return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_begin_suspend(
+    uniffi_colophon_ffi_fn_method_accountengine_begin_take_back(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(key),
-        FfiConverterString.lower(transition),
-        FfiConverterString.lower(signer),
-        FfiConverterData.lower(entropy),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * A pending transition; `change_json` is the §8.7 `change` object. A change with a `grant`
-     * component is `refused:outOfScope` here: it spends a confirmed pairing through
-     * `begin_grant_transition` (§9.1). No entropy.
-     */
-open func beginTransition(changeJson: String, signers: [String], rule: RuleKind, entropy: Data)throws  -> AccountAction  {
-    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_begin_transition(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(changeJson),
-        FfiConverterSequenceString.lower(signers),
-        FfiConverterTypeRuleKind_lower(rule),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(sourceLibrary),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -2577,6 +2537,22 @@ open func beginUpdateKind(namespace: String, documentJson: String, signers: [Str
 }
     
     /**
+     * The next thing a library's own key should do unasked, or none: a new epoch where someone
+     * who may no longer read still holds the latest, or the epochs a member is owed. Call it
+     * after each sync as an owner until there is none. 32 bytes of entropy.
+     */
+open func beginUpkeep(signers: [String], entropy: Data)throws  -> AccountAction?  {
+    return try  FfiConverterOptionTypeAccountAction.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_upkeep(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(signers),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * A veto of a pending transition. No entropy.
      */
 open func beginVeto(transition: String, signers: [String], entropy: Data)throws  -> AccountAction  {
@@ -2585,25 +2561,6 @@ open func beginVeto(transition: String, signers: [String], entropy: Data)throws 
     uniffi_colophon_ffi_fn_method_accountengine_begin_veto(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(transition),
-        FfiConverterSequenceString.lower(signers),
-        FfiConverterData.lower(entropy),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Give a current member access to more of the library (`widen`): `records_json` is an array
-     * of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
-     * raising access in one; never lowering. Seals every epoch of each newly readable namespace
-     * to the member. Same signers as a grant. 32 bytes of entropy.
-     */
-open func beginWiden(member: String, recordsJson: String, signers: [String], entropy: Data)throws  -> AccountAction  {
-    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_begin_widen(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(member),
-        FfiConverterString.lower(recordsJson),
         FfiConverterSequenceString.lower(signers),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
@@ -2692,6 +2649,34 @@ open func blobManifestJson(namespace: String, digest: String)throws  -> String  
 }
     
     /**
+     * The ordinary import batches the kept reader can publish under existing access.
+     */
+open func bringInBatchesJson(into: AccountEngine, spaces: [String])throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_bring_in_batches_json(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountEngine_lower(into),
+        FfiConverterSequenceString.lower(spaces),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Preview a source-only bring-in within this app's record scope.
+     */
+open func bringInPlanJson(into: AccountEngine, spaces: [String])throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_bring_in_plan_json(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountEngine_lower(into),
+        FfiConverterSequenceString.lower(spaces),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Namespaces whose budget cannot be judged until more is read.
      */
 open func budgetScopeUnavailable()throws  -> [String]  {
@@ -2699,6 +2684,19 @@ open func budgetScopeUnavailable()throws  -> [String]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_budget_scope_unavailable(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The local keys selected for closing this source, or the reason it needs more authority.
+     */
+open func closeAsideKeysJson(held: [String])throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_close_aside_keys_json(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(held),uniffiCallStatus
     )
 })
 }
@@ -2753,6 +2751,20 @@ open func combinePlanJson(readers: [AccountEngine], into: AccountEngine, keepKey
         FfiConverterSequenceTypeAccountEngine.lower(readers),
         FfiConverterTypeAccountEngine_lower(into),
         FfiConverterSequenceString.lower(keepKeys),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`save`](Self::save), with the record memo rewritten as one chunk per kind and every fold sealed where it
+     * stands: a background job, run when [`wants_compaction`](Self::wants_compaction) says so.
+     */
+open func compact(nonceSeed: Data)throws  -> SavedState  {
+    return try  FfiConverterTypeSavedState_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_compact(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(nonceSeed),uniffiCallStatus
     )
 })
 }
@@ -3027,6 +3039,18 @@ open func identity()throws  -> AccountIdentity  {
 }
     
     /**
+     * Whether the load waits (after `unlock_epochs_before_load`, before anything needed the records).
+     */
+open func isLoadDeferred()throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_is_load_deferred(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Whether the vault seed is held.
      */
 open func isUnlocked()throws  -> Bool  {
@@ -3103,7 +3127,8 @@ open func lawShowJson()throws  -> String  {
 }
     
     /**
-     * The bytes each signer of a law entry signs first, with its raw key (see `begin_law`).
+     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
 open func lawStatement(changeJson: String, keysJson: [String], signers: [String])throws  -> Data  {
     return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -3113,6 +3138,20 @@ open func lawStatement(changeJson: String, keysJson: [String], signers: [String]
         FfiConverterString.lower(changeJson),
         FfiConverterSequenceString.lower(keysJson),
         FfiConverterSequenceString.lower(signers),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The changes of law still waiting out their delay (JSON array): each one's `id` for
+     * `begin_law_enact`, who signed it, `due_ms`, and whom, which keys and whether homes it
+     * touches.
+     */
+open func lawWaitingJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_law_waiting_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -3155,6 +3194,8 @@ open func liveVerdicts()throws  -> [LiveVerdict]  {
     
     /**
      * Read every listed record not yet read and judge them (the unlock calls do this too).
+     * Read the records. After `unlock_epochs_before_load` this runs the deferred load (or answers what a call that
+     * needed the records already loaded, once).
      */
 open func load()throws  -> Changes  {
     return try  FfiConverterTypeChanges_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -3363,6 +3404,22 @@ open func queryJson(namespace: String, name: String, argsJson: String)throws  ->
 }
     
     /**
+     * [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
+     * records load); after `load` it is `query_json`. `unavailable` when no saved fold fits the standing held now.
+     */
+open func querySavedJson(namespace: String, name: String, argsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_query_saved_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(argsJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The whole blob's authenticated plaintext.
      */
 open func readBlob(namespace: String, digest: String)throws  -> Data  {
@@ -3443,6 +3500,20 @@ open func removalFollowUp()throws  -> [RemovalFollowUp]  {
 }
     
     /**
+     * Terms a date-only renewal would restore, separate from the current member's access.
+     * Include the library and grant sequence so a review cannot travel to a different grant.
+     */
+open func renewalScopeJson(member: String)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_renewal_scope_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(member),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Chunk paths of required blobs this device does not hold.
      */
 open func requiredBlobFetches(namespace: String)throws  -> [String]  {
@@ -3488,6 +3559,20 @@ open func save(nonceSeed: Data)throws  -> SavedState  {
     return try  FfiConverterTypeSavedState_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_save(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(nonceSeed),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`save`](Self::save), sealing every fold that is behind, so the next open shows its first rows from the saved
+     * folds (`query_saved_json`). Run it when the app leaves the foreground or locks.
+     */
+open func saveForNextOpen(nonceSeed: Data)throws  -> SavedState  {
+    return try  FfiConverterTypeSavedState_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_save_for_next_open(
             self.uniffiCloneHandle(),
         FfiConverterData.lower(nonceSeed),uniffiCallStatus
     )
@@ -3557,6 +3642,19 @@ open func suggestSigners(available: [String], need: SignerNeed)throws  -> [Strin
 }
     
     /**
+     * Number of import publications that take-back will retract, by collection.
+     */
+open func takeBackPlanJson(sourceLibrary: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_take_back_plan_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(sourceLibrary),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The signed deadline of a temporary library, if it has one.
      */
 open func testCopyExpiryMs()throws  -> UInt64?  {
@@ -3589,6 +3687,20 @@ open func toolsJson()throws  -> String  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_tools_json(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
+     * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
+     */
+open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
+    return try  FfiConverterTypeChanges_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeEpochAnswer.lower(answers),uniffiCallStatus
     )
 })
 }
@@ -3635,6 +3747,19 @@ open func viewJson(namespace: String)throws  -> String  {
 }
     
     /**
+     * Whether the saved state has grown enough tiers or a long enough unsealed fold tail that a compaction pays. Never
+     * forces a deferred load (before it, no: nothing is folded past the saved state).
+     */
+open func wantsCompaction()throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_wants_compaction(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Why this session may not write `namespace` now, or none.
      */
 open func writeDenial(namespace: String)throws  -> AccountDenial?  {
@@ -3645,6 +3770,20 @@ open func writeDenial(namespace: String)throws  -> AccountDenial?  {
         FfiConverterString.lower(namespace),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Freeze this source separately from bringing in its records.
+     */
+open func closeAsideRun(into: AccountEngine, held: [String], host: CloseAsideSessionHost)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_close_aside_run(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountEngine_lower(into),
+        FfiConverterSequenceString.lower(held),
+        FfiConverterCallbackInterfaceCloseAsideSessionHost_lower(host),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -3749,6 +3888,20 @@ open func exchangeBeginCall(home: String, ticket: UInt64, key: Data, entropy: Da
         FfiConverterUInt64.lower(ticket),
         FfiConverterData.lower(key),
         FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Finish a paired suggestion once, with the engine that prepared it.
+     */
+open func finishToolProposal(proposal: ToolProposal, signatures: [Signature])throws  -> Written  {
+    return try  FfiConverterTypeWritten_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_finish_tool_proposal(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeToolProposal_lower(proposal),
+        FfiConverterSequenceTypeSignature.lower(signatures),uniffiCallStatus
     )
 })
 }
@@ -3891,6 +4044,49 @@ open func streamClient(home: String, config: StreamConfig, cursor: String?)throw
         FfiConverterString.lower(home),
         FfiConverterTypeStreamConfig_lower(config),
         FfiConverterOptionString.lower(cursor),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Prepare a proposal for the authenticated pairing, or replay its receipt.
+     */
+open func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data)throws  -> ToolProposal  {
+    return try  FfiConverterTypeToolProposal_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_tool_proposal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(tool),
+        FfiConverterString.lower(inputJson),
+        FfiConverterString.lower(pairing),
+        FfiConverterOptionString.lower(requestId),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Restore this member's private ledger after loading records. A reservation
+     * whose record the engine now holds becomes a receipt.
+     */
+open func restoreToolLedger(ledger: Data)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_restore_tool_ledger(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(ledger),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Store privately per account and member. Persist before signing and again
+     * after the finished proposal's stores are durable, before publishing.
+     */
+open func toolLedger()throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_tool_ledger(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -5391,6 +5587,12 @@ public protocol LibraryGatewayProtocol: AnyObject, Sendable {
     func entries() throws  -> [GatewayEntry]
     
     /**
+     * Moves an approved pairing's end to `ends_ms` (never past the device's own access: the host
+     * passes the earlier of the two). Save `entries` after.
+     */
+    func extend(id: String, endsMs: Int64, nowMs: Int64) throws  -> String
+    
+    /**
      * The socket opened: frames to send now.
      */
     func opened(nowMs: Int64) throws  -> [String]
@@ -5618,6 +5820,22 @@ open func entries()throws  -> [GatewayEntry]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_librarygateway_entries(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Moves an approved pairing's end to `ends_ms` (never past the device's own access: the host
+     * passes the earlier of the two). Save `entries` after.
+     */
+open func extend(id: String, endsMs: Int64, nowMs: Int64)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_librarygateway_extend(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(id),
+        FfiConverterInt64.lower(endsMs),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
     )
 })
 }
@@ -7546,6 +7764,147 @@ public func FfiConverterTypeSessionEndpoint_lower(_ value: SessionEndpoint) -> U
 
 
 
+public protocol ToolProposalProtocol: AnyObject, Sendable {
+    
+    /**
+     * Answer this message from the core receipt, whether just signed or replayed.
+     */
+    func answer(callIdJson: String) throws  -> String
+    
+    /**
+     * Empty on replay. Otherwise persist the tool ledger before signing.
+     */
+    func steps() throws  -> [AccountSigningStep]
+    
+}
+open class ToolProposal: ToolProposalProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_colophon_ffi_fn_clone_toolproposal(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_colophon_ffi_fn_free_toolproposal(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Answer this message from the core receipt, whether just signed or replayed.
+     */
+open func answer(callIdJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_toolproposal_answer(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(callIdJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Empty on replay. Otherwise persist the tool ledger before signing.
+     */
+open func steps()throws  -> [AccountSigningStep]  {
+    return try  FfiConverterSequenceTypeAccountSigningStep.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_toolproposal_steps(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeToolProposal: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = ToolProposal
+
+    public static func lift(_ handle: UInt64) throws -> ToolProposal {
+        return ToolProposal(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: ToolProposal) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolProposal {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: ToolProposal, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolProposal_lift(_ handle: UInt64) throws -> ToolProposal {
+    return try FfiConverterTypeToolProposal.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolProposal_lower(_ value: ToolProposal) -> UInt64 {
+    return FfiConverterTypeToolProposal.lower(value)
+}
+
+
+
+
+
+
 /**
  * One client connection's protocol. Calls are serialized: a second thread waits for the first.
  */
@@ -7927,20 +8286,28 @@ public func FfiConverterTypeAccountDenial_lower(_ value: AccountDenial) -> RustB
 
 
 /**
- * What a grant allows (the 0.4 shape).
+ * Declared namespaces and the permissions in force under the current law.
  */
 public struct AccountGrant: Equatable, Hashable {
     public let namespaces: [String]
-    public let access: [AccessKind]
+    public let declaredWritable: [String]
+    public let limited: Bool
+    public let readable: [String]
+    public let writable: [String]
+    public let proposalOnly: [String]
     public let expires: String?
     public let writeBudget: UInt64?
     public let `import`: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(namespaces: [String], access: [AccessKind], expires: String?, writeBudget: UInt64?, `import`: Bool) {
+    public init(namespaces: [String], declaredWritable: [String], limited: Bool, readable: [String], writable: [String], proposalOnly: [String], expires: String?, writeBudget: UInt64?, `import`: Bool) {
         self.namespaces = namespaces
-        self.access = access
+        self.declaredWritable = declaredWritable
+        self.limited = limited
+        self.readable = readable
+        self.writable = writable
+        self.proposalOnly = proposalOnly
         self.expires = expires
         self.writeBudget = writeBudget
         self.`import` = `import`
@@ -7963,7 +8330,11 @@ public struct FfiConverterTypeAccountGrant: FfiConverterRustBuffer {
         return
             try AccountGrant(
                 namespaces: FfiConverterSequenceString.read(from: &buf), 
-                access: FfiConverterSequenceTypeAccessKind.read(from: &buf), 
+                declaredWritable: FfiConverterSequenceString.read(from: &buf), 
+                limited: FfiConverterBool.read(from: &buf), 
+                readable: FfiConverterSequenceString.read(from: &buf), 
+                writable: FfiConverterSequenceString.read(from: &buf), 
+                proposalOnly: FfiConverterSequenceString.read(from: &buf), 
                 expires: FfiConverterOptionString.read(from: &buf), 
                 writeBudget: FfiConverterOptionUInt64.read(from: &buf), 
                 import: FfiConverterBool.read(from: &buf)
@@ -7972,7 +8343,11 @@ public struct FfiConverterTypeAccountGrant: FfiConverterRustBuffer {
 
     public static func write(_ value: AccountGrant, into buf: inout [UInt8]) {
         FfiConverterSequenceString.write(value.namespaces, into: &buf)
-        FfiConverterSequenceTypeAccessKind.write(value.access, into: &buf)
+        FfiConverterSequenceString.write(value.declaredWritable, into: &buf)
+        FfiConverterBool.write(value.limited, into: &buf)
+        FfiConverterSequenceString.write(value.readable, into: &buf)
+        FfiConverterSequenceString.write(value.writable, into: &buf)
+        FfiConverterSequenceString.write(value.proposalOnly, into: &buf)
         FfiConverterOptionString.write(value.expires, into: &buf)
         FfiConverterOptionUInt64.write(value.writeBudget, into: &buf)
         FfiConverterBool.write(value.`import`, into: &buf)
@@ -9348,6 +9723,7 @@ public func FfiConverterTypeCreated_lower(_ value: Created) -> RustBuffer {
  */
 public struct EngineStats: Equatable, Hashable {
     public let recordsRead: UInt64
+    public let skippedReads: UInt64
     public let signaturesVerified: UInt64
     public let payloadsDecrypted: UInt64
     public let walkedLast: UInt64
@@ -9355,11 +9731,19 @@ public struct EngineStats: Equatable, Hashable {
     public let ignoredPaths: UInt64
     public let heldPaths: UInt64
     public let unreadPaths: UInt64
+    /**
+     * Saved parts the open refused (failed their seal or did not parse): log it, what they covered opened cold.
+     */
+    public let refusedParts: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(recordsRead: UInt64, signaturesVerified: UInt64, payloadsDecrypted: UInt64, walkedLast: UInt64, foldsAppliedLast: UInt64, ignoredPaths: UInt64, heldPaths: UInt64, unreadPaths: UInt64) {
+    public init(recordsRead: UInt64, skippedReads: UInt64, signaturesVerified: UInt64, payloadsDecrypted: UInt64, walkedLast: UInt64, foldsAppliedLast: UInt64, ignoredPaths: UInt64, heldPaths: UInt64, unreadPaths: UInt64, 
+        /**
+         * Saved parts the open refused (failed their seal or did not parse): log it, what they covered opened cold.
+         */refusedParts: UInt64) {
         self.recordsRead = recordsRead
+        self.skippedReads = skippedReads
         self.signaturesVerified = signaturesVerified
         self.payloadsDecrypted = payloadsDecrypted
         self.walkedLast = walkedLast
@@ -9367,6 +9751,7 @@ public struct EngineStats: Equatable, Hashable {
         self.ignoredPaths = ignoredPaths
         self.heldPaths = heldPaths
         self.unreadPaths = unreadPaths
+        self.refusedParts = refusedParts
     }
 
     
@@ -9386,18 +9771,21 @@ public struct FfiConverterTypeEngineStats: FfiConverterRustBuffer {
         return
             try EngineStats(
                 recordsRead: FfiConverterUInt64.read(from: &buf), 
+                skippedReads: FfiConverterUInt64.read(from: &buf), 
                 signaturesVerified: FfiConverterUInt64.read(from: &buf), 
                 payloadsDecrypted: FfiConverterUInt64.read(from: &buf), 
                 walkedLast: FfiConverterUInt64.read(from: &buf), 
                 foldsAppliedLast: FfiConverterUInt64.read(from: &buf), 
                 ignoredPaths: FfiConverterUInt64.read(from: &buf), 
                 heldPaths: FfiConverterUInt64.read(from: &buf), 
-                unreadPaths: FfiConverterUInt64.read(from: &buf)
+                unreadPaths: FfiConverterUInt64.read(from: &buf), 
+                refusedParts: FfiConverterUInt64.read(from: &buf)
         )
     }
 
     public static func write(_ value: EngineStats, into buf: inout [UInt8]) {
         FfiConverterUInt64.write(value.recordsRead, into: &buf)
+        FfiConverterUInt64.write(value.skippedReads, into: &buf)
         FfiConverterUInt64.write(value.signaturesVerified, into: &buf)
         FfiConverterUInt64.write(value.payloadsDecrypted, into: &buf)
         FfiConverterUInt64.write(value.walkedLast, into: &buf)
@@ -9405,6 +9793,7 @@ public struct FfiConverterTypeEngineStats: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.ignoredPaths, into: &buf)
         FfiConverterUInt64.write(value.heldPaths, into: &buf)
         FfiConverterUInt64.write(value.unreadPaths, into: &buf)
+        FfiConverterUInt64.write(value.refusedParts, into: &buf)
     }
 }
 
@@ -9946,7 +10335,10 @@ public func FfiConverterTypeGatewayHeader_lower(_ value: GatewayHeader) -> RustB
 /**
  * Something the host shows or logs: the relay's selection code (`code`); a chat app asking
  * to pair (`name`, `client` and the `code` the person matches); a pairing that called the
- * library (`pairing`).
+ * library (`pairing`); the relay could not give a code yet (`CodeUnavailable`); the relay's
+ * word on paid access (`Access`: `access`, what pays in `by` — "app" or "home" —, until when
+ * in `until_ms`, the kinds of data paid for in `kinds`, and the origin to sign a membership
+ * proof for in `checker`).
  */
 public struct GatewayNotice: Equatable, Hashable {
     public let kind: GatewayNoticeKind
@@ -9954,15 +10346,25 @@ public struct GatewayNotice: Equatable, Hashable {
     public let name: String?
     public let client: String?
     public let pairing: String?
+    public let access: GatewayAccessState?
+    public let by: String?
+    public let untilMs: Int64?
+    public let kinds: [String]
+    public let checker: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(kind: GatewayNoticeKind, code: String?, name: String?, client: String?, pairing: String?) {
+    public init(kind: GatewayNoticeKind, code: String?, name: String?, client: String?, pairing: String?, access: GatewayAccessState?, by: String?, untilMs: Int64?, kinds: [String], checker: String?) {
         self.kind = kind
         self.code = code
         self.name = name
         self.client = client
         self.pairing = pairing
+        self.access = access
+        self.by = by
+        self.untilMs = untilMs
+        self.kinds = kinds
+        self.checker = checker
     }
 
     
@@ -9985,7 +10387,12 @@ public struct FfiConverterTypeGatewayNotice: FfiConverterRustBuffer {
                 code: FfiConverterOptionString.read(from: &buf), 
                 name: FfiConverterOptionString.read(from: &buf), 
                 client: FfiConverterOptionString.read(from: &buf), 
-                pairing: FfiConverterOptionString.read(from: &buf)
+                pairing: FfiConverterOptionString.read(from: &buf), 
+                access: FfiConverterOptionTypeGatewayAccessState.read(from: &buf), 
+                by: FfiConverterOptionString.read(from: &buf), 
+                untilMs: FfiConverterOptionInt64.read(from: &buf), 
+                kinds: FfiConverterSequenceString.read(from: &buf), 
+                checker: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -9995,6 +10402,11 @@ public struct FfiConverterTypeGatewayNotice: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.client, into: &buf)
         FfiConverterOptionString.write(value.pairing, into: &buf)
+        FfiConverterOptionTypeGatewayAccessState.write(value.access, into: &buf)
+        FfiConverterOptionString.write(value.by, into: &buf)
+        FfiConverterOptionInt64.write(value.untilMs, into: &buf)
+        FfiConverterSequenceString.write(value.kinds, into: &buf)
+        FfiConverterOptionString.write(value.checker, into: &buf)
     }
 }
 
@@ -10261,16 +10673,18 @@ public func FfiConverterTypeHeader_lower(_ value: Header) -> RustBuffer {
 
 
 /**
- * One page of a home's history: entries as canonical bytes, and whether more follow.
+ * Advance by entries only. Include both arrays in the bounded history for verification.
  */
 public struct HistoryPage: Equatable, Hashable {
     public let entries: [ByteString]
+    public let receipts: [ByteString]
     public let more: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(entries: [ByteString], more: Bool) {
+    public init(entries: [ByteString], receipts: [ByteString], more: Bool) {
         self.entries = entries
+        self.receipts = receipts
         self.more = more
     }
 
@@ -10291,12 +10705,14 @@ public struct FfiConverterTypeHistoryPage: FfiConverterRustBuffer {
         return
             try HistoryPage(
                 entries: FfiConverterSequenceTypeByteString.read(from: &buf), 
+                receipts: FfiConverterSequenceTypeByteString.read(from: &buf), 
                 more: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: HistoryPage, into buf: inout [UInt8]) {
         FfiConverterSequenceTypeByteString.write(value.entries, into: &buf)
+        FfiConverterSequenceTypeByteString.write(value.receipts, into: &buf)
         FfiConverterBool.write(value.more, into: &buf)
     }
 }
@@ -10622,6 +11038,64 @@ public func FfiConverterTypeHome_lift(_ buf: RustBuffer) throws -> Home {
 #endif
 public func FfiConverterTypeHome_lower(_ value: Home) -> RustBuffer {
     return FfiConverterTypeHome.lower(value)
+}
+
+
+/**
+ * One path's answer to `HostSource::read_many`: its bytes, or why it cannot be read now (it reaches the caller as
+ * `Host`). `bytes` is empty when `error` is set.
+ */
+public struct HostRead: Equatable, Hashable {
+    public let bytes: Data
+    public let error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(bytes: Data, error: String?) {
+        self.bytes = bytes
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HostRead: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHostRead: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HostRead {
+        return
+            try HostRead(
+                bytes: FfiConverterData.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HostRead, into buf: inout [UInt8]) {
+        FfiConverterData.write(value.bytes, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHostRead_lift(_ buf: RustBuffer) throws -> HostRead {
+    return try FfiConverterTypeHostRead.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHostRead_lower(_ value: HostRead) -> RustBuffer {
+    return FfiConverterTypeHostRead.lower(value)
 }
 
 
@@ -13097,67 +13571,6 @@ public func FfiConverterTypeRequestSpec_lower(_ value: RequestSpec) -> RustBuffe
 
 
 /**
- * Which of a revoked member's records a revocation keeps (§9.5).
- */
-public struct RevokeKeep: Equatable, Hashable {
-    public let mode: KeepMode
-    public let kept: [String]
-    public let heads: [HeadRef]
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(mode: KeepMode, kept: [String], heads: [HeadRef]) {
-        self.mode = mode
-        self.kept = kept
-        self.heads = heads
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension RevokeKeep: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeRevokeKeep: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RevokeKeep {
-        return
-            try RevokeKeep(
-                mode: FfiConverterTypeKeepMode.read(from: &buf), 
-                kept: FfiConverterSequenceString.read(from: &buf), 
-                heads: FfiConverterSequenceTypeHeadRef.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: RevokeKeep, into buf: inout [UInt8]) {
-        FfiConverterTypeKeepMode.write(value.mode, into: &buf)
-        FfiConverterSequenceString.write(value.kept, into: &buf)
-        FfiConverterSequenceTypeHeadRef.write(value.heads, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeRevokeKeep_lift(_ buf: RustBuffer) throws -> RevokeKeep {
-    return try FfiConverterTypeRevokeKeep.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeRevokeKeep_lower(_ value: RevokeKeep) -> RustBuffer {
-    return FfiConverterTypeRevokeKeep.lower(value)
-}
-
-
-/**
  * One sealed part of saved state.
  */
 public struct SavedPart: Equatable, Hashable {
@@ -13221,14 +13634,30 @@ public func FfiConverterTypeSavedPart_lower(_ value: SavedPart) -> RustBuffer {
 public struct SavedState: Equatable, Hashable {
     public let verifier: Data
     public let checkpoint: Data
+    /**
+     * From a save: only the parts it made. To an open: every part the host holds.
+     */
     public let parts: [SavedPart]
+    /**
+     * From a save: the parts from before that it still names. Keep those files; write `parts`, then the
+     * checkpoint, and only then delete the part files named in neither. Ignored on an open.
+     */
+    public let kept: [String]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(verifier: Data, checkpoint: Data, parts: [SavedPart]) {
+    public init(verifier: Data, checkpoint: Data, 
+        /**
+         * From a save: only the parts it made. To an open: every part the host holds.
+         */parts: [SavedPart], 
+        /**
+         * From a save: the parts from before that it still names. Keep those files; write `parts`, then the
+         * checkpoint, and only then delete the part files named in neither. Ignored on an open.
+         */kept: [String]) {
         self.verifier = verifier
         self.checkpoint = checkpoint
         self.parts = parts
+        self.kept = kept
     }
 
     
@@ -13249,7 +13678,8 @@ public struct FfiConverterTypeSavedState: FfiConverterRustBuffer {
             try SavedState(
                 verifier: FfiConverterData.read(from: &buf), 
                 checkpoint: FfiConverterData.read(from: &buf), 
-                parts: FfiConverterSequenceTypeSavedPart.read(from: &buf)
+                parts: FfiConverterSequenceTypeSavedPart.read(from: &buf), 
+                kept: FfiConverterSequenceString.read(from: &buf)
         )
     }
 
@@ -13257,6 +13687,7 @@ public struct FfiConverterTypeSavedState: FfiConverterRustBuffer {
         FfiConverterData.write(value.verifier, into: &buf)
         FfiConverterData.write(value.checkpoint, into: &buf)
         FfiConverterSequenceTypeSavedPart.write(value.parts, into: &buf)
+        FfiConverterSequenceString.write(value.kept, into: &buf)
     }
 }
 
@@ -14736,7 +15167,7 @@ public func FfiConverterTypeStreamStep_lower(_ value: StreamStep) -> RustBuffer 
  * notification) and stop. Otherwise make the call: a read (`propose` false) is the query
  * `name` in `namespace` with `input_json` as its arguments (`read` is the namespace's view);
  * an operation (`propose` true) is a proposal of kind `name` in `namespace` with
- * `input_json` as its payload. Then pass `call_id_json` and `tool` to a finish function.
+ * `input_json` as its payload. Use `call_id_json` for this message’s answer.
  */
 public struct ToolsStep: Equatable, Hashable {
     public let answered: Bool
@@ -16053,20 +16484,13 @@ public func FfiConverterTypeAccountMemberKind_lower(_ value: AccountMemberKind) 
 public enum ActionKind: Equatable, Hashable {
     
     case approve
-    case renew
     case renewShares
-    case revoke
     case endSessions
     case endMySessions
     case rekey
-    case keyring
-    case addController
     case addSlot
     case rotateVault
-    case removeController
-    case transition
     case veto
-    case suspend
     case resolve
     case write
     case propose
@@ -16075,11 +16499,10 @@ public enum ActionKind: Equatable, Hashable {
     case link
     case call
     case addNamespaces
-    case widen
     case updateKind
     case memberLinkProof
-    case linkMember
     case law
+    case upkeep
 
 
 
@@ -16103,59 +16526,43 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
         
         case 1: return .approve
         
-        case 2: return .renew
+        case 2: return .renewShares
         
-        case 3: return .renewShares
+        case 3: return .endSessions
         
-        case 4: return .revoke
+        case 4: return .endMySessions
         
-        case 5: return .endSessions
+        case 5: return .rekey
         
-        case 6: return .endMySessions
+        case 6: return .addSlot
         
-        case 7: return .rekey
+        case 7: return .rotateVault
         
-        case 8: return .keyring
+        case 8: return .veto
         
-        case 9: return .addController
+        case 9: return .resolve
         
-        case 10: return .addSlot
+        case 10: return .write
         
-        case 11: return .rotateVault
+        case 11: return .propose
         
-        case 12: return .removeController
+        case 12: return .resolution
         
-        case 13: return .transition
+        case 13: return .`import`
         
-        case 14: return .veto
+        case 14: return .link
         
-        case 15: return .suspend
+        case 15: return .call
         
-        case 16: return .resolve
+        case 16: return .addNamespaces
         
-        case 17: return .write
+        case 17: return .updateKind
         
-        case 18: return .propose
+        case 18: return .memberLinkProof
         
-        case 19: return .resolution
+        case 19: return .law
         
-        case 20: return .`import`
-        
-        case 21: return .link
-        
-        case 22: return .call
-        
-        case 23: return .addNamespaces
-        
-        case 24: return .widen
-        
-        case 25: return .updateKind
-        
-        case 26: return .memberLinkProof
-        
-        case 27: return .linkMember
-        
-        case 28: return .law
+        case 20: return .upkeep
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -16169,112 +16576,80 @@ public struct FfiConverterTypeActionKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(1))
         
         
-        case .renew:
+        case .renewShares:
             writeInt(&buf, Int32(2))
         
         
-        case .renewShares:
+        case .endSessions:
             writeInt(&buf, Int32(3))
         
         
-        case .revoke:
+        case .endMySessions:
             writeInt(&buf, Int32(4))
         
         
-        case .endSessions:
+        case .rekey:
             writeInt(&buf, Int32(5))
         
         
-        case .endMySessions:
+        case .addSlot:
             writeInt(&buf, Int32(6))
         
         
-        case .rekey:
+        case .rotateVault:
             writeInt(&buf, Int32(7))
         
         
-        case .keyring:
+        case .veto:
             writeInt(&buf, Int32(8))
         
         
-        case .addController:
+        case .resolve:
             writeInt(&buf, Int32(9))
         
         
-        case .addSlot:
+        case .write:
             writeInt(&buf, Int32(10))
         
         
-        case .rotateVault:
+        case .propose:
             writeInt(&buf, Int32(11))
         
         
-        case .removeController:
+        case .resolution:
             writeInt(&buf, Int32(12))
         
         
-        case .transition:
+        case .`import`:
             writeInt(&buf, Int32(13))
         
         
-        case .veto:
+        case .link:
             writeInt(&buf, Int32(14))
         
         
-        case .suspend:
+        case .call:
             writeInt(&buf, Int32(15))
         
         
-        case .resolve:
+        case .addNamespaces:
             writeInt(&buf, Int32(16))
         
         
-        case .write:
+        case .updateKind:
             writeInt(&buf, Int32(17))
         
         
-        case .propose:
+        case .memberLinkProof:
             writeInt(&buf, Int32(18))
         
         
-        case .resolution:
+        case .law:
             writeInt(&buf, Int32(19))
         
         
-        case .`import`:
+        case .upkeep:
             writeInt(&buf, Int32(20))
-        
-        
-        case .link:
-            writeInt(&buf, Int32(21))
-        
-        
-        case .call:
-            writeInt(&buf, Int32(22))
-        
-        
-        case .addNamespaces:
-            writeInt(&buf, Int32(23))
-        
-        
-        case .widen:
-            writeInt(&buf, Int32(24))
-        
-        
-        case .updateKind:
-            writeInt(&buf, Int32(25))
-        
-        
-        case .memberLinkProof:
-            writeInt(&buf, Int32(26))
-        
-        
-        case .linkMember:
-            writeInt(&buf, Int32(27))
-        
-        
-        case .law:
-            writeInt(&buf, Int32(28))
         
         }
     }
@@ -16293,75 +16668,6 @@ public func FfiConverterTypeActionKind_lift(_ buf: RustBuffer) throws -> ActionK
 #endif
 public func FfiConverterTypeActionKind_lower(_ value: ActionKind) -> RustBuffer {
     return FfiConverterTypeActionKind.lower(value)
-}
-
-
-
-/**
- * How a controller is added.
- */
-
-public enum AddMode: Equatable, Hashable {
-    
-    case immediate
-    case transition
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension AddMode: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAddMode: FfiConverterRustBuffer {
-    typealias SwiftType = AddMode
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AddMode {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .immediate
-        
-        case 2: return .transition
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: AddMode, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .immediate:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .transition:
-            writeInt(&buf, Int32(2))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAddMode_lift(_ buf: RustBuffer) throws -> AddMode {
-    return try FfiConverterTypeAddMode.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAddMode_lower(_ value: AddMode) -> RustBuffer {
-    return FfiConverterTypeAddMode.lower(value)
 }
 
 
@@ -17067,6 +17373,111 @@ public func FfiConverterTypeExchangeStepKind_lower(_ value: ExchangeStepKind) ->
 
 
 /**
+ * Whether the relay serves chat apps for this library (`GatewayNotice.access`): covered (or a
+ * relay that does not charge, `Free`), or why not.
+ */
+
+public enum GatewayAccessState: Equatable, Hashable {
+    
+    case covered
+    case notCovered
+    case otherKind
+    case unchecked
+    case unnamed
+    case badProof
+    case free
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GatewayAccessState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGatewayAccessState: FfiConverterRustBuffer {
+    typealias SwiftType = GatewayAccessState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GatewayAccessState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .covered
+        
+        case 2: return .notCovered
+        
+        case 3: return .otherKind
+        
+        case 4: return .unchecked
+        
+        case 5: return .unnamed
+        
+        case 6: return .badProof
+        
+        case 7: return .free
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GatewayAccessState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .covered:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .notCovered:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .otherKind:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .unchecked:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .unnamed:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .badProof:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .free:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGatewayAccessState_lift(_ buf: RustBuffer) throws -> GatewayAccessState {
+    return try FfiConverterTypeGatewayAccessState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGatewayAccessState_lower(_ value: GatewayAccessState) -> RustBuffer {
+    return FfiConverterTypeGatewayAccessState.lower(value)
+}
+
+
+
+/**
  * What a `GatewayNotice` reports.
  */
 
@@ -17075,6 +17486,8 @@ public enum GatewayNoticeKind: Equatable, Hashable {
     case selectionCode
     case pairingRequested
     case used
+    case codeUnavailable
+    case access
 
 
 
@@ -17102,6 +17515,10 @@ public struct FfiConverterTypeGatewayNoticeKind: FfiConverterRustBuffer {
         
         case 3: return .used
         
+        case 4: return .codeUnavailable
+        
+        case 5: return .access
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -17120,6 +17537,14 @@ public struct FfiConverterTypeGatewayNoticeKind: FfiConverterRustBuffer {
         
         case .used:
             writeInt(&buf, Int32(3))
+        
+        
+        case .codeUnavailable:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .access:
+            writeInt(&buf, Int32(5))
         
         }
     }
@@ -17290,82 +17715,6 @@ public func FfiConverterTypeHttpMethod_lift(_ buf: RustBuffer) throws -> HttpMet
 #endif
 public func FfiConverterTypeHttpMethod_lower(_ value: HttpMethod) -> RustBuffer {
     return FfiConverterTypeHttpMethod.lower(value)
-}
-
-
-
-/**
- * Which of a revoked member's records a revocation keeps.
- */
-
-public enum KeepMode: Equatable, Hashable {
-    
-    case everything
-    case nothing
-    case explicit
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension KeepMode: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeKeepMode: FfiConverterRustBuffer {
-    typealias SwiftType = KeepMode
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> KeepMode {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .everything
-        
-        case 2: return .nothing
-        
-        case 3: return .explicit
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: KeepMode, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case .everything:
-            writeInt(&buf, Int32(1))
-        
-        
-        case .nothing:
-            writeInt(&buf, Int32(2))
-        
-        
-        case .explicit:
-            writeInt(&buf, Int32(3))
-        
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeKeepMode_lift(_ buf: RustBuffer) throws -> KeepMode {
-    return try FfiConverterTypeKeepMode.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeKeepMode_lower(_ value: KeepMode) -> RustBuffer {
-    return FfiConverterTypeKeepMode.lower(value)
 }
 
 
@@ -19473,6 +19822,226 @@ public func FfiConverterTypeWriteLevel_lower(_ value: WriteLevel) -> RustBuffer 
 
 
 /**
+ * The source device signs using the keys selected by the source library's amend rule.
+ */
+public protocol CloseAsideSessionHost: AnyObject, Sendable {
+    
+    func sign(steps: [AccountSigningStep]) throws  -> [Signature]
+    
+    func signLaw(signers: [String], body: Data) throws  -> [Signature]
+    
+    func store(stores: [Store]) throws 
+    
+    func publish() throws 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceCloseAsideSessionHost {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceCloseAsideSessionHost = UniffiVTableCallbackInterfaceCloseAsideSessionHost(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface CloseAsideSessionHost: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface CloseAsideSessionHost: handle missing in uniffiClone")
+            }
+        },
+        sign: { (
+            uniffiHandle: UInt64,
+            steps: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> [Signature] in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.sign(
+                     steps: try FfiConverterSequenceTypeAccountSigningStep.lift(steps)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterSequenceTypeSignature.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        signLaw: { (
+            uniffiHandle: UInt64,
+            signers: RustBuffer,
+            body: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> [Signature] in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.signLaw(
+                     signers: try FfiConverterSequenceString.lift(signers),
+                     body: try FfiConverterData.lift(body)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterSequenceTypeSignature.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        store: { (
+            uniffiHandle: UInt64,
+            stores: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.store(
+                     stores: try FfiConverterSequenceTypeStore.lift(stores)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        publish: { (
+            uniffiHandle: UInt64,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.publish(
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceCloseAsideSessionHost> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceCloseAsideSessionHost>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitCloseAsideSessionHost() {
+    uniffi_colophon_ffi_fn_init_callback_vtable_closeasidesessionhost(UniffiCallbackInterfaceCloseAsideSessionHost.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceCloseAsideSessionHost {
+    fileprivate static let handleMap = UniffiHandleMap<CloseAsideSessionHost>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceCloseAsideSessionHost : FfiConverter {
+    typealias SwiftType = CloseAsideSessionHost
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceCloseAsideSessionHost_lift(_ handle: UInt64) throws -> CloseAsideSessionHost {
+    return try FfiConverterCallbackInterfaceCloseAsideSessionHost.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceCloseAsideSessionHost_lower(_ v: CloseAsideSessionHost) -> UInt64 {
+    return FfiConverterCallbackInterfaceCloseAsideSessionHost.lower(v)
+}
+
+
+
+
+/**
  * The host supplies the two libraries' keys, storage and home exchanges. Calls are made
  * without holding any engine locks so the host can use the ordinary session operations.
  */
@@ -19481,6 +20050,12 @@ public protocol CombineSessionHost: AnyObject, Sendable {
     func sign(kept: Bool, steps: [AccountSigningStep]) throws  -> [Signature]
     
     func signLaw(kept: Bool, body: Data) throws  -> Data
+    
+    /**
+     * The signature of a key of the closing library that the kept one takes over, by that key
+     * itself, over `statement`: it proves the key is held.
+     */
+    func proveKey(key: String, label: String, statement: Data) throws  -> Signature
     
     func importBatches(batchesJson: String) throws 
     
@@ -19560,6 +20135,35 @@ fileprivate struct UniffiCallbackInterfaceCombineSessionHost {
 
             
             let writeReturn = { uniffiOutReturn.pointee = FfiConverterData.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        proveKey: { (
+            uniffiHandle: UInt64,
+            key: RustBuffer,
+            label: RustBuffer,
+            statement: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> Signature in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCombineSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.proveKey(
+                     key: try FfiConverterString.lift(key),
+                     label: try FfiConverterString.lift(label),
+                     statement: try FfiConverterData.lift(statement)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeSignature_lower($0) }
             uniffiTraitInterfaceCallWithError(
                 callStatus: uniffiCallStatus,
                 makeCall: makeCall,
@@ -19741,6 +20345,14 @@ public protocol HostSource: AnyObject, Sendable {
     func read(path: String) throws  -> Data
     
     /**
+     * The exact stored bytes at each of `paths`, one answer per path in the same order: the engine names every path
+     * it reads next (an open's records, a refresh's new ones, an audit's batch) so the host can read them under one
+     * lock and one look at its storage. A path that cannot be read now answers with its `error`; an error for the
+     * whole call fails every path.
+     */
+    func readMany(paths: [String]) throws  -> [HostRead]
+    
+    /**
      * A blob chunk's stored bytes: an empty vector means not held here (missing); an error
      * means inaccessible.
      */
@@ -19789,6 +20401,31 @@ fileprivate struct UniffiCallbackInterfaceHostSource {
 
             
             let writeReturn = { uniffiOutReturn.pointee = FfiConverterData.lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        readMany: { (
+            uniffiHandle: UInt64,
+            paths: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> [HostRead] in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceHostSource.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.readMany(
+                     paths: try FfiConverterSequenceString.lift(paths)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterSequenceTypeHostRead.lower($0) }
             uniffiTraitInterfaceCallWithError(
                 callStatus: uniffiCallStatus,
                 makeCall: makeCall,
@@ -20039,6 +20676,30 @@ fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterData.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeAccountAction: FfiConverterRustBuffer {
+    typealias SwiftType = AccountAction?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeAccountAction.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeAccountAction.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -20399,6 +21060,30 @@ fileprivate struct FfiConverterOptionTypeStatus: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeStatus.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeGatewayAccessState: FfiConverterRustBuffer {
+    typealias SwiftType = GatewayAccessState?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeGatewayAccessState.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeGatewayAccessState.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -20997,6 +21682,31 @@ fileprivate struct FfiConverterSequenceTypeHome: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeHome.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeHostRead: FfiConverterRustBuffer {
+    typealias SwiftType = [HostRead]
+
+    public static func write(_ value: [HostRead], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHostRead.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HostRead] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HostRead]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHostRead.read(from: &buf))
         }
         return seq
     }
@@ -21755,31 +22465,6 @@ fileprivate struct FfiConverterSequenceTypeWritten: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeAccessKind: FfiConverterRustBuffer {
-    typealias SwiftType = [AccessKind]
-
-    public static func write(_ value: [AccessKind], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeAccessKind.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AccessKind] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [AccessKind]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeAccessKind.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer {
     typealias SwiftType = [ControllerRole]
 
@@ -21813,9 +22498,8 @@ public func accountCheckLibraryExpiry(expires: LibraryExpirySpec, nowMs: Int64)t
 }
 }
 /**
- * A typed controller as its protocol JSON (§6.1), for a host that puts it in the `keyring.add` of
- * a `change` it builds itself (§8.7), for example beside `homes.appoint` in one transition. The
- * same JSON `begin_add_controller` and creation use; the core validates it again when it signs.
+ * A typed controller as its protocol JSON (§6.1): what a new key's statement is over, and what an
+ * act that adds the key takes. The core validates it again when it signs.
  */
 public func accountControllerJson(controller: ControllerSpec)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -21836,6 +22520,95 @@ public func accountDefaultPolicy()throws  -> String  {
 })
 }
 /**
+ * The bytes a new key signs to prove it is held before the library `account` lets it in.
+ * `controller_json` is the key as the change will carry it (`account_controller_json`); the
+ * proof is for exactly these fields. A raw key signs the bytes; a passkey or security key signs
+ * them as an assertion whose challenge is their SHA-256, with its user present.
+ */
+public func accountNewKeyStatement(account: String, controllerJson: String)throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_new_key_statement(
+        FfiConverterString.lower(account),
+        FfiConverterString.lower(controllerJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * `controller_json` with its proof, checked: what `device.add`, `passkey.add` and
+ * `securityKey.add` take as their `key`, and `law_statement` and `begin_law` in `keys_json`.
+ * `signature` is the key's own over `account_new_key_statement`.
+ */
+public func accountProvenKeyJson(account: String, controllerJson: String, signature: Signature)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_proven_key_json(
+        FfiConverterString.lower(account),
+        FfiConverterString.lower(controllerJson),
+        FfiConverterTypeSignature_lower(signature),uniffiCallStatus
+    )
+})
+}
+/**
+ * This device's decisions for a pair, read only from records it signed: `{member, earlier, kept,
+ * records: [{id, author, fields}]}` in, `{choice?, bringing, broughtIn}` out.
+ */
+public func deviceDecisions(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_decisions(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * A home's refusal code (`refused:historyQuota`) to the refusal every platform shows: `"full"`,
+ * `"accessEnded"`, `"needsAccess"`, or `null` when the code isn't a refusal of the device's changes.
+ */
+public func deviceHomeRefusal(code: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_home_refusal(
+        FfiConverterString.lower(code),uniffiCallStatus
+    )
+})
+}
+/**
+ * The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
+ * `{kind, id, fields}` out.
+ */
+public func devicePairWrite(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_pair_write(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * What every platform shows for a reason: a `Reason` JSON in, `{stillWorks, wayOn, quiet, bug}` out.
+ */
+public func deviceReasonInfo(reasonJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_reason_info(
+        FfiConverterString.lower(reasonJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * One step of the device machine: `{machine?, event, nowMs}` in, `{machine, state, notice,
+ * effects}` out. The host keeps `machine` as an opaque value and performs `effects` in order.
+ */
+public func deviceStep(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_step(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
  * The descriptor (`rp`, credential, origins) of controller `id` in a verified history, when
  * it is a current WebAuthn controller; none for a removed, provisional, suspended or raw
  * controller or an unknown ID. The history must verify (`ok`), else its failure.
@@ -21851,7 +22624,7 @@ public func accountCurrentWebauthnController(entries: [ByteString], id: String, 
 })
 }
 /**
- * One page of `GET {base}/authority`: its entries as canonical bytes (at most 64) and
+ * One page of `GET {base}/authority`: up to 64 entries, their recording receipts and
  * whether more follow. `malformed` for anything else.
  */
 public func accountHistoryPage(body: Data)throws  -> HistoryPage  {
@@ -22108,8 +22881,8 @@ public func booksImportPreviewFiles(names: [String], lengths: [UInt32], data: Da
 /**
  * The writes for the candidates the person kept (`chosen_ids_json`: an array of candidate
  * IDs, or `null` for all), in order: a JSON array of `{"tool", "input", "request"}`. Send
- * each through the session with its request ID, in batches; if one is refused because the
- * request ledger is full, prune finished receipts and send it once more.
+ * each through the session with its request ID in batches. Only retire finished receipts
+ * from this batch. Preserve earlier receipts and unfinished requests.
  */
 public func booksImportWrites(data: Data, libraryRowsJson: String, chosenIdsJson: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -22198,20 +22971,6 @@ public func libraryToolsFailed(callIdJson: String, tool: String, reason: String,
 })
 }
 /**
- * The answer to a proposal made in `namespace`: `proposal` is its operation ID.
- */
-public func libraryToolsProposed(callIdJson: String, tool: String, namespace: String, proposal: String)throws  -> String  {
-    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_func_library_tools_proposed(
-        FfiConverterString.lower(callIdJson),
-        FfiConverterString.lower(tool),
-        FfiConverterString.lower(namespace),
-        FfiConverterString.lower(proposal),uniffiCallStatus
-    )
-})
-}
-/**
  * The answer to a read: `value_json` is the query's value.
  */
 public func libraryToolsRead(callIdJson: String, tool: String, valueJson: String)throws  -> String  {
@@ -22221,6 +22980,19 @@ public func libraryToolsRead(callIdJson: String, tool: String, valueJson: String
         FfiConverterString.lower(callIdJson),
         FfiConverterString.lower(tool),
         FfiConverterString.lower(valueJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * Default operations for comparing an agent's requested write or proposal access.
+ * An empty list means none are offered by default, never unrestricted access.
+ */
+public func accountAgentDefaultKinds(namespace: String, access: String)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_agent_default_kinds(
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(access),uniffiCallStatus
     )
 })
 }
@@ -22366,16 +23138,37 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_check_library_expiry() != 39096) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_account_controller_json() != 6465) {
+    if (uniffi_colophon_ffi_checksum_func_account_controller_json() != 2757) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_default_policy() != 14553) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_account_new_key_statement() != 33292) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_proven_key_json() != 59029) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_decisions() != 24072) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_home_refusal() != 58809) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_pair_write() != 19408) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_reason_info() != 24114) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_step() != 26101) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() != 989) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_account_history_page() != 41750) {
+    if (uniffi_colophon_ffi_checksum_func_account_history_page() != 58681) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_history_page_path() != 51785) {
@@ -22426,7 +23219,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_books_import_preview_files() != 54789) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_books_import_writes() != 29256) {
+    if (uniffi_colophon_ffi_checksum_func_books_import_writes() != 15016) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_books_import_writes_files() != 23726) {
@@ -22444,10 +23237,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_library_tools_failed() != 20880) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_library_tools_proposed() != 31880) {
+    if (uniffi_colophon_ffi_checksum_func_library_tools_read() != 53839) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_library_tools_read() != 53839) {
+    if (uniffi_colophon_ffi_checksum_func_account_agent_default_kinds() != 15884) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_format_date() != 57652) {
@@ -22537,7 +23330,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_apply_paths() != 11232) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller() != 49895) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_approve_statement() != 65106) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() != 54885) {
@@ -22549,7 +23342,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot_with_signers() != 62323) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_approve() != 12821) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_approve() != 12796) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_blob() != 26001) {
@@ -22561,22 +23354,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_end_sessions() != 46090) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_grant_transition() != 63919) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_import() != 64191) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() != 44477) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 60236) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law() != 26259) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() != 18120) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member() != 37001) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact_as_signed() != 42753) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() != 36796) {
@@ -22591,12 +23378,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_rekey() != 64014) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_remove_controller() != 43746) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_renew() != 47914) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_renew_shares() != 26223) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22606,16 +23387,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_resolve() != 30314) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_revoke() != 12449) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_rotate_vault() != 10635) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_suspend() != 12346) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_transition() != 1156) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_take_back() != 22381) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_epochs() != 60825) {
@@ -22627,10 +23402,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind() != 23029) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_veto() != 32511) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_upkeep() != 11393) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_widen() != 43773) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_veto() != 32511) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write() != 50503) {
@@ -22648,7 +23423,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_blob_manifest_json() != 64054) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_bring_in_batches_json() != 57600) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_bring_in_plan_json() != 33451) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable() != 8162) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_close_aside_keys_json() != 25478) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_combine_import_pending() != 58006) {
@@ -22661,6 +23445,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_combine_plan_json() != 55587) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_compact() != 52343) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_controllers() != 46747) {
@@ -22723,6 +23510,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_identity() != 32999) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_is_load_deferred() != 5376) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked() != 9517) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22741,7 +23531,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_show_json() != 57146) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_law_statement() != 39951) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_statement() != 36467) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_waiting_json() != 65507) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_ledger_json() != 46252) {
@@ -22753,7 +23546,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_live_verdicts() != 34126) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_load() != 38612) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_load() != 36821) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_me() != 55437) {
@@ -22801,6 +23594,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_query_json() != 13438) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_query_saved_json() != 42594) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_read_blob() != 64929) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22819,6 +23615,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() != 53938) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_renewal_scope_json() != 5313) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches() != 25336) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22829,6 +23628,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_save() != 36982) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_save_for_next_open() != 52725) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_slots() != 4053) {
@@ -22846,6 +23648,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_suggest_signers() != 58391) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_take_back_plan_json() != 1465) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_test_copy_expiry_ms() != 8245) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22853,6 +23658,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_tools_json() != 21819) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() != 13329) {
@@ -22864,7 +23672,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_view_json() != 37856) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_wants_compaction() != 27277) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_write_denial() != 3368) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_close_aside_run() != 6918) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_combine_run() != 51454) {
@@ -22883,6 +23697,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_begin_call() != 45599) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal() != 60281) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_is_locked() != 8153) {
@@ -22913,6 +23730,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_stream_client() != 28099) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() != 63693) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_restore_tool_ledger() != 20310) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_tool_ledger() != 9281) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountlivewrite_generation() != 21994) {
@@ -22949,6 +23775,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_librarygateway_entries() != 7134) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_librarygateway_extend() != 20160) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_librarygateway_opened() != 58649) {
@@ -23239,6 +24068,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_homestream_unsubscribe() != 16884) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_toolproposal_answer() != 27118) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_toolproposal_steps() != 29019) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountrequest_finish() != 17624) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23332,7 +24167,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_hostsource_read() != 18026) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_hostsource_read_blob() != 9297) {
+    if (uniffi_colophon_ffi_checksum_method_hostsource_read_many() != 11497) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_hostsource_read_blob() != 4082) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_sign() != 28498) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_sign_law() != 23820) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_store() != 24528) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_publish() != 47569) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_combinesessionhost_sign() != 36131) {
@@ -23341,16 +24191,20 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_combinesessionhost_sign_law() != 50019) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_import_batches() != 52301) {
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_prove_key() != 32849) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_store() != 10532) {
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_import_batches() != 45234) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() != 190) {
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_store() != 49686) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() != 35896) {
         return InitializationResult.apiChecksumMismatch
     }
 
+    uniffiCallbackInitCloseAsideSessionHost()
     uniffiCallbackInitCombineSessionHost()
     uniffiCallbackInitHostSource()
     return InitializationResult.ok

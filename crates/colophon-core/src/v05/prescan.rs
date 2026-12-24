@@ -148,11 +148,7 @@ fn predicate(v: &Value, depth: usize, out: &mut Unknown) {
 }
 
 fn records(value: Option<&Value>, out: &mut Unknown) {
-    for r in value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for r in value.and_then(Value::as_array).into_iter().flatten() {
         if let Some(e) = r.as_object() {
             extra(e, &["namespace", "access", "kinds"], "terms.records[]", out);
             value_in(

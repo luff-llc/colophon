@@ -3,7 +3,9 @@
 #![deny(missing_docs)]
 
 pub mod blobs;
+pub mod catalog;
 pub mod crypto;
+pub mod device;
 pub mod domain;
 pub mod engine;
 pub mod gateway;
@@ -13,6 +15,7 @@ pub mod keys;
 pub mod marks;
 pub mod model;
 pub mod protocol;
+pub mod tier;
 pub mod v05;
 pub mod v06;
 pub mod verification;
@@ -28,7 +31,10 @@ pub mod records {
     pub mod bytes {
         use super::*;
         /// Encode bytes as standard padded base64.
-        pub fn serialize<S: serde::Serializer>(v: &[u8], s: S) -> std::result::Result<S::Ok, S::Error> {
+        pub fn serialize<S: serde::Serializer>(
+            v: &[u8],
+            s: S,
+        ) -> std::result::Result<S::Ok, S::Error> {
             s.serialize_str(&STANDARD.encode(v))
         }
         /// Decode a standard padded base64 wire string.

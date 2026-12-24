@@ -1,0 +1,99 @@
+// Runs the JavaScript reader over the law's reference answers and the signed law cases.
+//   node conformance/1.0/verifier/run.mjs
+import { readFileSync, readdirSync } from "node:fs";
+import * as law from "./law.mjs";
+import { memberGranted, readWritten, sha, verify } from "./history.mjs";
+
+const at = (path) => new URL(path, import.meta.url);
+const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
+const wrong = [];
+const expectSame = (name, got, want) => {
+  if (!law.same(got, want)) wrong.push(`${name}\n    is  ${law.canonical(got)}\n    not ${law.canonical(want)}`);
+};
+
+// ---- the meaning of a law ---------------------------------------------------------------------
+const model = "../../../crates/colophon-law/conformance/";
+const worlds = Object.fromEntries(Object.entries(json(`${model}worlds.json`).worlds)
+  .map(([name, w]) => [name, Object.fromEntries(Object.entries(w).map(([id, l]) => [id, law.readLaw(l)]))]));
+const answers = {
+  permit: (v, w) => law.permits(w, v.keys, v.target, v.act),
+  permitAt: (v, w) => law.permits(w, v.keys, v.target, v.act, v.now),
+  propose: (v, w) => !!w[v.target] && law.speaks(w, v.keys, w[v.target].amend),
+  proposeRecovery: (v, w) => !!w[v.target] && law.speaks(w, v.keys, w[v.target].recovery),
+  cancel: (v, w) => !!w[v.target] && ["amend", "veto"].some((r) => law.speaks(w, v.keys, w[v.target][r])),
+  install: (v, w) => law.install(w[v.target], law.readLaw(v.law)),
+};
+let judged = 0;
+let passed = 0;
+for (const line of readFileSync(at(`${model}vectors.jsonl`), "utf8").split("\n")) {
+  if (!line) continue;
+  const v = JSON.parse(line);
+  if (!answers[v.kind]) {
+    passed += 1;
+    continue;
+  }
+  judged += 1;
+  expectSame(line.slice(0, 200), answers[v.kind](v, worlds[v.world]), v.expect);
+}
+if (judged === 0) wrong.push("no law vector was judged");
+console.log(`law: ${judged} reference answers judged; ${passed} of kinds this reader does not answer`);
+
+// ---- the signed cases -------------------------------------------------------------------------
+const cases = readdirSync(at("../law/")).filter((f) => f.endsWith(".json")).sort();
+let entries = 0;
+for (const file of cases) {
+  const c = json(`../law/${file}`);
+  entries += c.entries.length;
+  let got;
+  try {
+    const v = verify(c);
+    const { state: s } = v;
+    got = {
+      result: v.result,
+      library: s.library,
+      branch: s.branch,
+      setAside: v.setAside,
+      law: s.law,
+      lawDigest: sha(law.canonical(s.law)),
+      waiting: [...s.proposals.keys()].sort(),
+      owned: s.owned,
+      members: [...s.members.keys()].filter((id) => memberGranted(s, v.world, id, s.issued)).sort(),
+      answers: c.expect.answers.map((q) => ({
+        ...q, allowed: law.permits(v.world, q.keys, s.library, q.act, Math.floor(Date.parse(q.at) / 1000)),
+      })),
+    };
+  } catch (error) {
+    wrong.push(`${file}: ${error.stack}`);
+    continue;
+  }
+  for (const field of new Set([...Object.keys(got), ...Object.keys(c.expect)]))
+    if (field === "setAside")
+      c.entries.forEach((e, i) => {
+        const id = sha(law.canonical(e));
+        expectSame(`${file}: entry ${i} set aside`, got.setAside[id] ?? null, c.expect.setAside[id] ?? null);
+      });
+    else expectSame(`${file}: ${field}`, got[field] ?? null, c.expect[field] ?? null);
+}
+if (cases.length === 0) wrong.push("no signed case was found");
+console.log(`signed: ${cases.length} cases, ${entries} entries`);
+
+// ---- imported records --------------------------------------------------------------------------
+const imported = json("../import/written.json").cases;
+for (const c of imported) {
+  let got = "ok";
+  try {
+    readWritten(c.written);
+  } catch (error) {
+    if (!(error instanceof law.Refused)) throw error;
+    got = error.code;
+  }
+  expectSame(`written: ${c.why}`, got, c.expect);
+}
+if (imported.length === 0) wrong.push("no import case was found");
+console.log(`imported: ${imported.length} cases`);
+
+if (wrong.length > 0) {
+  console.log(`${wrong.length} wrong:\n${wrong.slice(0, 40).join("\n")}`);
+  process.exit(1);
+}
+console.log("all match");

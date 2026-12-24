@@ -38,6 +38,57 @@ pub fn default_root() -> CliResult<PathBuf> {
     Ok(PathBuf::from(home).join(".colophon"))
 }
 
+/// The folders on this computer that hold the owner key of `account`: the default root, and the
+/// per-library folders people keep under `~/.config/colophon/projects/<name>/` (one level down
+/// too, for an owner folder such as `<name>/owner-rust`). A folder qualifies when
+/// `<folder>/<account>/owner/key.json` exists. Read only; nothing is opened for writing.
+pub fn roots_holding(account: &str) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    roots_holding_in(default_root().ok(), home, account)
+}
+
+fn roots_holding_in(default: Option<PathBuf>, home: Option<PathBuf>, account: &str) -> Vec<PathBuf> {
+    if !valid_account_dir(account) {
+        return Vec::new();
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    candidates.extend(default);
+    if let Some(home) = home {
+        let projects = home.join(".config/colophon/projects");
+        for entry in sorted_dirs(&projects) {
+            candidates.push(entry.clone());
+            candidates.extend(sorted_dirs(&entry));
+        }
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for root in candidates {
+        let key = root.join(account).join("owner").join("key.json");
+        if std::fs::symlink_metadata(&key).is_ok_and(|m| m.is_file()) && !found.contains(&root) {
+            found.push(root);
+        }
+    }
+    found
+}
+
+fn valid_account_dir(account: &str) -> bool {
+    !account.is_empty()
+        && account.len() <= 128
+        && account
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn sorted_dirs(path: &Path) -> Vec<PathBuf> {
+    let Ok(read) = std::fs::read_dir(path) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = read
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
 /// A member name: what `--as` takes, and the directory's name.
 pub fn valid_name(s: &str) -> bool {
     let b = s.as_bytes();
@@ -528,18 +579,75 @@ pub struct MemberLock {
 /// refused rather than queued behind the first.
 pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
     let d = dir.open(true)?;
-    let file = d.lock("lock")?;
+    let mut file = d.lock("lock")?;
     match file.try_lock() {
         Ok(()) => {
             d.sweep_staged()?;
+            // Who holds it, for the next process to name: pid, since when (ms), the command.
+            use std::io::{Seek, Write};
+            let since = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            let _ = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| {
+                write!(file, "{} {since} {}", std::process::id(), running_command())
+            });
             Ok(MemberLock { _file: file })
         }
-        Err(std::fs::TryLockError::WouldBlock) => Err(CliError::local(format!(
-            "member `{}` is in use by another colophon process",
-            dir.name
-        ))),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            use std::io::Read;
+            let mut held = String::new();
+            let _ = (&file).take(256).read_to_string(&mut held);
+            Err(CliError::local(in_use(&dir.name, &held)))
+        }
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
+}
+
+/// The command this process runs (`mcp`, `sync` …), for a lock's holder note.
+fn running_command() -> String {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--as" | "--dir" => {
+                args.next();
+            }
+            s if s.starts_with('-') => {}
+            s => return s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(32).collect(),
+        }
+    }
+    String::new()
+}
+
+/// Why a member can't be opened while another process holds it, with what to do.
+fn in_use(name: &str, held: &str) -> String {
+    let mut parts = held.split_whitespace();
+    let pid = parts.next();
+    let since = parts.next().and_then(|s| s.parse::<i64>().ok());
+    let command = parts.next();
+    let mut who = match command {
+        Some(c) => format!("`colophon {c}`"),
+        None => "Another colophon command".to_string(),
+    };
+    let mut about = Vec::new();
+    if let Some(p) = pid {
+        about.push(format!("process {p}"));
+    }
+    if let Some(t) = since {
+        about.push(format!("since {}", crate::words::when(t)));
+    }
+    if !about.is_empty() {
+        who.push_str(&format!(" ({})", about.join(", ")));
+    }
+    let mut text = format!("{who} is using `{name}` right now, and only one command at a time can.");
+    if command == Some("mcp") {
+        text.push_str(
+            " Use the tools it serves, or stop it and run this again (when it runs as a \
+             background service: `launchctl bootout` it on a Mac, `systemctl --user stop` it on Linux).",
+        );
+    } else {
+        text.push_str(" Wait for it to finish, then run this again.");
+    }
+    text
 }
 
 /// The library's owner-command lock (`run-lock` in the owner's directory), held for a whole owner
@@ -761,7 +869,7 @@ mod tests {
         let d = MemberDir::new(&root, ACCT, "one").unwrap();
         let held = lock(&d).unwrap();
         let again = lock(&d).unwrap_err();
-        assert!(again.detail().contains("in use"), "{again}");
+        assert!(again.detail().contains("is using `one` right now"), "{again}");
         drop(held);
         lock(&d).unwrap();
         let mode = std::fs::metadata(&d.path).unwrap().permissions().mode() & 0o777;
@@ -905,5 +1013,34 @@ mod tests {
         assert_eq!(select_member(&root, Some("c")).unwrap_err().exit_code(), 3);
         assert_eq!(list_members(&root).unwrap().len(), 3);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod roots_tests {
+    use super::*;
+
+    fn key(at: &Path) {
+        std::fs::create_dir_all(at).expect("create fixture key directory");
+        std::fs::write(at.join("key.json"), b"{}").expect("write fixture key");
+    }
+
+    #[test]
+    fn finds_the_project_folder_that_holds_the_librarys_owner_key() {
+        let home = std::env::temp_dir().join(format!("colophon-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let default = home.join(".colophon");
+        key(&default.join("other").join("owner"));
+        let owner = home.join(".config/colophon/projects/mine/owner-rust");
+        key(&owner.join("lib1").join("owner"));
+        let found = roots_holding_in(Some(default.clone()), Some(home.clone()), "lib1");
+        assert_eq!(found, vec![owner.clone()]);
+        assert!(roots_holding_in(Some(default.clone()), Some(home.clone()), "nothing").is_empty());
+        // A second folder with the same library's key: both listed, nobody guesses.
+        key(&default.join("lib1").join("owner"));
+        let both = roots_holding_in(Some(default.clone()), Some(home.clone()), "lib1");
+        assert_eq!(both, vec![default, owner]);
+        assert!(roots_holding_in(None, Some(home.clone()), "../x").is_empty());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

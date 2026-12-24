@@ -238,8 +238,9 @@ export class SessionCellHost implements StreamCell {
   private readonly jobs: (() => void)[] = [];
   private readonly outbox: CellHostEvent[] = [];
   private draining = false;
-  /** The carrier's link as last reported, applied to every new endpoint. */
-  private carrierUp = false;
+  // The endpoint starts linked and sends its first hello on join. After a link-down,
+  // the stream can be live again before this cell receives its subscription ack.
+  private carrierUp: boolean | undefined;
   private attached = false;
   private stopPassListener: (() => void) | undefined;
   /** Statistics for tests and diagnostics. */
@@ -597,7 +598,7 @@ export class SessionCellHost implements StreamCell {
           const frame = frameText(effect.bytes);
           const kind = effect.frameKind ?? '';
           let sent = false;
-          try { sent = this.carrier.sendSession(frame); } catch { sent = false; }
+          try { sent = this.carrierUp !== false && this.carrier.sendSession(frame); } catch { sent = false; }
           this.emit(sent ? { type: 'sent', kind, frame } : { type: 'unsent', kind, reason: 'carrier', frame });
           break;
         }
@@ -969,7 +970,8 @@ export class SessionCellHost implements StreamCell {
         // An acknowledgement kept for the endpoint that was discarded is void: what waited behind it runs now.
         if (this.pendingAck) this.deliverAck();
         this.replayDeferred();
-        if (this.carrierUp) this.run('linkUp', (e, engine, clock) => e.link_up(engine, clock), 'link');
+        if (this.carrierUp === false) this.run('linkDown', (e, engine, clock) => e.link_down(engine, clock), 'link');
+        if (this.carrierUp === true) this.run('linkUp', (e, engine, clock) => e.link_up(engine, clock), 'link');
         this.drainCommands();
       });
     })();

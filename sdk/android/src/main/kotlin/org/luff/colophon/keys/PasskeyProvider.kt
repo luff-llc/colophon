@@ -54,8 +54,11 @@ class PasskeyProvider private constructor(descriptor: ByteArray, private val cre
          * ([userID] below), so a passkey names the library it opens, as on Apple. No registration-time PRF output is kept.
          */
         suspend fun register(rp: String, rpName: String, userID: ByteArray, name: String, credentials: CredentialClient,
-                             challenge: ByteArray = ByteArray(32).also(java.security.SecureRandom()::nextBytes)): PasskeyProvider {
-            val request = """{"rp":{"id":${keyQuote(rp)},"name":${keyQuote(rpName)}},"user":{"id":"${url(userID)}","name":${keyQuote(name)},"displayName":${keyQuote(name)}},"challenge":"${url(challenge)}","pubKeyCredParams":[{"type":"public-key","alg":-7}],"attestation":"none","authenticatorSelection":{"userVerification":"required","residentKey":"required","requireResidentKey":true},"extensions":{"prf":{}}}"""
+                             challenge: ByteArray = ByteArray(32).also(java.security.SecureRandom()::nextBytes),
+                             /** A hardware security key (USB or NFC) rather than a passkey kept by a password manager. */
+                             securityKey: Boolean = false): PasskeyProvider {
+            val attachment = if (securityKey) ""","authenticatorAttachment":"cross-platform"""" else ""
+            val request = """{"rp":{"id":${keyQuote(rp)},"name":${keyQuote(rpName)}},"user":{"id":"${url(userID)}","name":${keyQuote(name)},"displayName":${keyQuote(name)}},"challenge":"${url(challenge)}","pubKeyCredParams":[{"type":"public-key","alg":-7}],"attestation":"none","authenticatorSelection":{"userVerification":"required","residentKey":"required","requireResidentKey":true$attachment},"extensions":{"prf":{}}}"""
             val result = keyObject(keyCall { credentials.create(request) }.toByteArray())
             val attestation = decode(required(obj(result, "response"), "attestationObject"))
             val descriptor = try { com.luff.colophon.parseRegistration(attestation, rp).toByteArray() } catch (e: com.luff.colophon.AccountException) {

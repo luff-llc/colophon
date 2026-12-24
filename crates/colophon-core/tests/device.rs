@@ -1,0 +1,860 @@
+//! The device machine: launch paths, journey steps and the closed list of reasons
+//! (Concordance `foundation.reasons`, `foundation.device-state`).
+use colophon_core::device::*;
+
+const NOW: u64 = 1_800_000_000_000;
+
+fn note(library: &str, home: bool) -> DeviceNote {
+    DeviceNote {
+        library: library.into(),
+        member: Some("k1".into()),
+        has_home: home,
+        joining_kept_from: None,
+        owner_passkey: false,
+    }
+}
+
+fn facts(records: Option<&str>, note: Option<DeviceNote>) -> DeviceFacts {
+    DeviceFacts {
+        records: RecordsOnDevice {
+            present: records.is_some(),
+            library: records.map(Into::into),
+        },
+        member_key: note.as_ref().map(|_| "k1".into()),
+        note,
+        has_owner_key: true,
+        test_library: false,
+        unfinished_library: false,
+        other_apps: OtherApps::default(),
+        quiet_passkey_check: true,
+    }
+}
+
+fn opened(library: &str) -> OpenedLibrary {
+    OpenedLibrary {
+        library: library.into(),
+        member: Some("k1".into()),
+        usable: true,
+        phase: OpenPhase::Ready,
+        removed: None,
+        combined_into: false,
+        test_ends_ms: None,
+        sync: SyncResult {
+            finished: true,
+            ..Default::default()
+        },
+        other_apps: vec![],
+        first_open_here: false,
+    }
+}
+
+fn launch(machine: &mut Device, facts: DeviceFacts) -> Step {
+    machine.step(DeviceEvent::Launch { facts }, NOW)
+}
+
+#[test]
+fn first_open_tries_a_passkey_once_then_always_makes_a_library() {
+    let mut m = Device::default();
+    let s = launch(&mut m, facts(None, None));
+    assert_eq!(s.state, DeviceState::SigningIn);
+    assert_eq!(s.effects, vec![Effect::TryQuietPasskey]);
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::Cancelled,
+        },
+        NOW,
+    );
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+    assert_eq!(s.notice, Some(Reason::PasskeyCancelledMadeLibrary));
+    let s = m.step(
+        DeviceEvent::Created {
+            library: "L".into(),
+        },
+        NOW,
+    );
+    assert_eq!(
+        s.state,
+        DeviceState::Open {
+            library: "L".into(),
+            arrival: Arrival::Created
+        }
+    );
+    // Try Again never raises the sheet again.
+    let s = launch(&mut m, facts(None, None));
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+}
+
+#[test]
+fn a_known_library_opens_with_a_short_sync_only_when_it_has_a_home() {
+    let mut m = Device::default();
+    let s = launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    assert_eq!(
+        s.effects,
+        vec![Effect::OpenLibrary {
+            library: "L".into(),
+            owner: Owner::OwnerKey,
+            sync_briefly_ms: Some(2_000),
+            switching_from: None
+        }]
+    );
+    let mut behind = opened("L");
+    behind.sync = SyncResult {
+        behind: true,
+        ..Default::default()
+    };
+    let s = m.step(DeviceEvent::Opened { opened: behind }, NOW);
+    assert!(matches!(s.state, DeviceState::Open { .. }));
+    assert_eq!(s.notice, Some(Reason::NotSyncing));
+    let s = m.step(
+        DeviceEvent::LaunchSyncFinished {
+            sync: SyncResult {
+                finished: true,
+                ..Default::default()
+            },
+            removed: None,
+        },
+        NOW,
+    );
+    assert_eq!(s.notice, None);
+
+    let mut m = Device::default();
+    let s = launch(&mut m, facts(Some("L"), Some(note("L", false))));
+    assert!(matches!(
+        &s.effects[0],
+        Effect::OpenLibrary {
+            sync_briefly_ms: None,
+            ..
+        }
+    ));
+    let mut unsynced = opened("L");
+    unsynced.sync = SyncResult::default();
+    let s = m.step(DeviceEvent::Opened { opened: unsynced }, NOW);
+    assert_eq!(
+        s.notice, None,
+        "a library with no home is never Not Syncing"
+    );
+}
+
+#[test]
+fn another_librarys_records_start_the_journey() {
+    let mut m = Device::default();
+    let s = launch(&mut m, facts(Some("E"), Some(note("K", true))));
+    assert_eq!(
+        s.state,
+        DeviceState::OtherLibrary {
+            earlier: "E".into(),
+            kept: "K".into()
+        }
+    );
+    assert_eq!(
+        s.effects,
+        vec![Effect::ArriveAtPair {
+            earlier: "E".into(),
+            kept: "K".into()
+        }]
+    );
+}
+
+#[test]
+fn records_without_a_key_are_found_records() {
+    let mut m = Device::default();
+    let s = launch(&mut m, facts(Some("L"), None));
+    assert_eq!(s.state, DeviceState::FoundRecords);
+}
+
+#[test]
+fn offline_waits_by_itself_with_a_backoff_and_retries_on_return() {
+    let mut m = Device::default();
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    let s = m.step(
+        DeviceEvent::Failed {
+            fault: Fault::Offline,
+        },
+        NOW,
+    );
+    assert_eq!(
+        s.state,
+        DeviceState::CannotOpen {
+            reason: Reason::Offline {
+                retry_at_ms: Some(NOW + 30_000)
+            }
+        }
+    );
+    assert_eq!(
+        s.effects,
+        vec![Effect::Wake {
+            trigger: Trigger::AtOrNetwork {
+                at_ms: NOW + 30_000
+            }
+        }]
+    );
+    let s = m.step(DeviceEvent::Foreground, NOW);
+    assert_eq!(s.effects, vec![Effect::GatherFacts]);
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    let s = m.step(
+        DeviceEvent::Failed {
+            fault: Fault::Offline,
+        },
+        NOW,
+    );
+    assert!(
+        matches!(s.effects[0], Effect::Wake { trigger: Trigger::AtOrNetwork { at_ms } } if at_ms == NOW + 60_000)
+    );
+}
+
+#[test]
+fn removal_locks_and_says_so() {
+    let mut m = Device::default();
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    let mut gone = opened("L");
+    gone.removed = Some(Removal {
+        since_ms: Some(NOW - 1),
+    });
+    let s = m.step(DeviceEvent::Opened { opened: gone }, NOW);
+    assert_eq!(
+        s.state,
+        DeviceState::Removed {
+            since_ms: Some(NOW - 1),
+            can_still_read: true
+        }
+    );
+    assert_eq!(s.effects, vec![Effect::Lock]);
+}
+
+#[test]
+fn a_failure_behind_an_open_library_is_a_notice_not_a_screen() {
+    let mut m = Device::default();
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    m.step(
+        DeviceEvent::Opened {
+            opened: opened("L"),
+        },
+        NOW,
+    );
+    let s = m.step(
+        DeviceEvent::Failed {
+            fault: Fault::HomeRefused {
+                refusal: HomeRefusal::Full,
+            },
+        },
+        NOW,
+    );
+    assert!(matches!(s.state, DeviceState::Open { .. }));
+    assert_eq!(
+        s.notice,
+        Some(Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::Full
+        })
+    );
+}
+
+#[test]
+fn an_unnamed_error_is_shown_honestly_and_logged_as_a_bug() {
+    let mut m = Device::default();
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    let s = m.step(
+        DeviceEvent::Failed {
+            fault: Fault::Unexpected {
+                type_name: "Foo".into(),
+            },
+        },
+        NOW,
+    );
+    assert_eq!(
+        s.effects,
+        vec![Effect::LogBug {
+            type_name: "Foo".into()
+        }]
+    );
+    let DeviceState::CannotOpen { reason } = s.state else {
+        panic!("{:?}", s.state)
+    };
+    assert!(reason.is_sdk_bug());
+    assert_eq!(reason.way_on(), WayOn::TryAgain);
+}
+
+#[test]
+fn a_test_library_past_its_end_cannot_open() {
+    let mut m = Device::default();
+    launch(&mut m, facts(Some("L"), Some(note("L", true))));
+    let mut ended = opened("L");
+    ended.test_ends_ms = Some(NOW - 5);
+    let s = m.step(DeviceEvent::Opened { opened: ended }, NOW);
+    assert_eq!(
+        s.state,
+        DeviceState::CannotOpen {
+            reason: Reason::TestLibraryEnded { ended_ms: NOW - 5 }
+        }
+    );
+}
+
+#[test]
+fn every_reason_has_what_still_works_and_a_way_on() {
+    let all = [
+        Reason::Offline { retry_at_ms: None },
+        Reason::HomeBusy {
+            retry_at_ms: Some(1),
+        },
+        Reason::NotSyncing,
+        Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::Unnamed,
+        },
+        Reason::UpdateRequired,
+        Reason::KeysUnavailable,
+        Reason::DeviceFull,
+        Reason::StorageUnavailable,
+        Reason::HomeGone,
+        Reason::TestLibraryEnded { ended_ms: 1 },
+        Reason::Removed {
+            since_ms: None,
+            can_still_read: false,
+        },
+        Reason::LibraryChanged,
+        Reason::PasskeyCancelledMadeLibrary,
+        Reason::PasskeyLibraryNotReached,
+        Reason::PasskeyNotForLibrary,
+        Reason::PasskeyForAnotherLibrary,
+        Reason::EarlierHomeUnreachable,
+        Reason::KeptHomeUnreachable,
+        Reason::BringInStopped,
+        Reason::Unexpected {
+            type_name: "T".into(),
+        },
+    ];
+    for reason in &all {
+        let json = serde_json::to_value(reason).expect("encodes");
+        assert!(json["code"].is_string(), "{reason:?} has a code");
+        let _ = (reason.still_works(), reason.way_on());
+    }
+    // Only Not Syncing is a pill.
+    assert_eq!(all.iter().filter(|r| r.is_quiet()).count(), 1);
+}
+
+#[test]
+fn journey_follows_the_librarys_decisions_not_app_files() {
+    let keys = JourneyFacts {
+        key_devices: vec!["MacBook".into()],
+        ..Default::default()
+    };
+    let none = Decisions::default();
+    assert_eq!(
+        journey_step(&none, &PlanFacts::default(), &keys, NOW),
+        JourneyStep::Found
+    );
+    let bring = Decisions {
+        choice: Some(PairChoice::BringIn),
+        ..Default::default()
+    };
+    let waiting = PlanFacts {
+        import_request: Some(ImportRequest {
+            state: ImportRequestState::Pending,
+            due_ms: Some(NOW + 10),
+        }),
+        ..Default::default()
+    };
+    let step = journey_step(&bring, &waiting, &keys, NOW);
+    assert_eq!(
+        step,
+        JourneyStep::Waiting {
+            due_ms: NOW + 10,
+            finish_on: vec!["MacBook".into()]
+        }
+    );
+    assert_eq!(
+        step.next_check(),
+        Some(Trigger::AtOrNetwork { at_ms: NOW + 10 }),
+        "no 30 s poll"
+    );
+    let due = journey_step(&bring, &waiting, &keys, NOW + 11);
+    assert!(matches!(due, JourneyStep::Approval { expired: false, .. }));
+    let done = PlanFacts {
+        already_imported: 3,
+        everything_in: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        journey_step(&bring, &done, &keys, NOW),
+        JourneyStep::BroughtIn
+    );
+    let finished = Decisions {
+        brought_in: true,
+        ..bring
+    };
+    assert_eq!(
+        journey_step(&finished, &PlanFacts::default(), &keys, NOW),
+        JourneyStep::BroughtIn
+    );
+    assert_eq!(JourneyStep::BroughtIn.next_check(), None);
+}
+
+#[test]
+fn the_json_surface_round_trips_the_machine() {
+    let input = serde_json::json!({"event": {"kind": "launch", "facts": {"records": {"present": false}}}, "nowMs": NOW});
+    let out = step_json(&serde_json::to_vec(&input).expect("json")).expect("steps");
+    let step: serde_json::Value = serde_json::from_slice(&out).expect("json");
+    assert_eq!(step["state"]["kind"], "signingIn");
+    let again = serde_json::json!({"machine": step["machine"], "event": {"kind": "passkeyDone", "outcome": {"kind": "noPasskey"}}, "nowMs": NOW});
+    let out = step_json(&serde_json::to_vec(&again).expect("json")).expect("steps");
+    let step: serde_json::Value = serde_json::from_slice(&out).expect("json");
+    assert_eq!(step["effects"][0]["kind"], "makeLibrary");
+}
+
+/// `conformance/device/reasons.json`: every reason with what still works and its way on, for the
+/// Swift and Kotlin acceptance tests (each must give words for every code). `UPDATE_VECTORS=1`
+/// rewrites it from the core.
+#[test]
+fn the_reason_vectors_match_the_core() {
+    let reasons = [
+        Reason::Offline {
+            retry_at_ms: Some(NOW),
+        },
+        Reason::HomeBusy {
+            retry_at_ms: Some(NOW),
+        },
+        Reason::NotSyncing,
+        Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::Full,
+        },
+        Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::AccessEnded,
+        },
+        Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::NeedsAccess,
+        },
+        Reason::HomeRefusedChanges {
+            refusal: HomeRefusal::Unnamed,
+        },
+        Reason::UpdateRequired,
+        Reason::KeysUnavailable,
+        Reason::DeviceFull,
+        Reason::StorageUnavailable,
+        Reason::HomeGone,
+        Reason::TestLibraryEnded { ended_ms: NOW },
+        Reason::Removed {
+            since_ms: Some(NOW),
+            can_still_read: true,
+        },
+        Reason::Removed {
+            since_ms: None,
+            can_still_read: false,
+        },
+        Reason::LibraryChanged,
+        Reason::PasskeyCancelledMadeLibrary,
+        Reason::PasskeyLibraryNotReached,
+        Reason::PasskeyNotForLibrary,
+        Reason::PasskeyForAnotherLibrary,
+        Reason::EarlierHomeUnreachable,
+        Reason::KeptHomeUnreachable,
+        Reason::BringInStopped,
+        Reason::WriteRefused,
+        Reason::ChangedSinceSeen,
+        Reason::ForAnotherLibrary,
+        Reason::InvalidChange,
+        Reason::TooManyWaiting,
+        Reason::Unexpected {
+            type_name: "SomeError".into(),
+        },
+    ];
+    let vectors: Vec<serde_json::Value> = reasons
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "reason": r,
+                "stillWorks": r.still_works(),
+                "wayOn": r.way_on(),
+                "quiet": r.is_quiet(),
+                "bug": r.is_bug(),
+            })
+        })
+        .collect();
+    let text = serde_json::to_string_pretty(&vectors).expect("json") + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/device/reasons.json");
+    if std::env::var("UPDATE_VECTORS").is_ok() {
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        std::fs::write(&path, &text).expect("write");
+        return;
+    }
+    let held = std::fs::read_to_string(&path).expect("conformance/device/reasons.json exists");
+    assert_eq!(
+        held, text,
+        "reasons changed: run with UPDATE_VECTORS=1 and give every platform words for them"
+    );
+}
+
+#[test]
+fn decisions_are_read_only_from_records_this_device_signed() {
+    use colophon_core::device::records::*;
+    let mine = Decisions {
+        choice: Some(PairChoice::Separate),
+        bringing: false,
+        brought_in: false,
+        working: Some(LibrarySide::Earlier),
+        closed: None,
+    };
+    let write = pair_write("me", "E", "K", &mine);
+    assert_eq!(write.kind, "pair");
+    let held = DeviceRecord {
+        id: write.id.clone(),
+        author: "me".into(),
+        fields: write.fields.clone(),
+    };
+    assert_eq!(decisions(std::slice::from_ref(&held), "me", "E", "K"), mine);
+    assert_eq!(
+        decisions(std::slice::from_ref(&held), "me", "E", "another"),
+        Decisions::default()
+    );
+    assert_eq!(
+        decisions(std::slice::from_ref(&held), "me", "K", "E"),
+        Decisions::default()
+    );
+    let forged = DeviceRecord {
+        author: "someone".into(),
+        ..held
+    };
+    assert_eq!(
+        decisions(&[forged], "me", "E", "K"),
+        Decisions::default(),
+        "another member's record is ignored"
+    );
+    let closed = Decisions {
+        brought_in: true,
+        working: Some(LibrarySide::Kept),
+        closed: Some("head".into()),
+        ..Decisions::default()
+    };
+    let write = pair_write("me", "E", "K", &closed);
+    let held = DeviceRecord {
+        id: write.id,
+        author: "me".into(),
+        fields: write.fields,
+    };
+    assert_eq!(
+        decisions(&[held], "me", "E", "K"),
+        closed,
+        "the published close's head is kept"
+    );
+    let n = nudge_write(
+        "me",
+        &Nudge {
+            count: 2,
+            last_ms: Some(NOW),
+        },
+    );
+    let n = DeviceRecord {
+        id: n.id,
+        author: "me".into(),
+        fields: n.fields,
+    };
+    assert_eq!(
+        nudge(&[n], "me"),
+        Nudge {
+            count: 2,
+            last_ms: Some(NOW)
+        }
+    );
+}
+
+#[test]
+fn the_device_decisions_kinds_are_in_the_catalog() {
+    let ns = colophon_core::catalog::namespace("library.devices").expect("declared");
+    let names: Vec<String> = ns
+        .kinds()
+        .iter()
+        .map(|k| k["name"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(names, vec!["nudge".to_owned(), "pair".to_owned()]);
+    assert!(colophon_core::catalog::default_namespaces().any(|n| n.namespace == "library.devices"));
+}
+
+#[test]
+fn a_waiting_device_keeps_its_code_up_when_the_home_is_away() {
+    let mut m = Device::default();
+    launch(&mut m, facts(None, Some(note("L", true))));
+    let s = m.step(DeviceEvent::WaitingForApproval, NOW);
+    assert_eq!(
+        s.state,
+        DeviceState::WaitingForDevice {
+            cannot_reach_home: false
+        }
+    );
+    let s = m.step(DeviceEvent::Wake, NOW);
+    assert_eq!(s.effects, vec![Effect::GatherFacts]);
+    launch(&mut m, facts(None, Some(note("L", true))));
+    let s = m.step(
+        DeviceEvent::Failed {
+            fault: Fault::Offline,
+        },
+        NOW,
+    );
+    assert_eq!(
+        s.state,
+        DeviceState::WaitingForDevice {
+            cannot_reach_home: true
+        }
+    );
+    assert!(matches!(s.effects[0], Effect::Wake { .. }));
+}
+
+#[test]
+fn a_new_library_declares_the_catalog_and_a_passkey_open_welcomes_back() {
+    let mut m = Device::default();
+    launch(&mut m, facts(None, None));
+    m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::NoPasskey,
+        },
+        NOW,
+    );
+    let s = m.step(
+        DeviceEvent::Created {
+            library: "L".into(),
+        },
+        NOW,
+    );
+    assert!(s.effects.contains(&Effect::DeclareCatalog));
+
+    let mut m = Device::default();
+    launch(&mut m, facts(None, None));
+    m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::Opened,
+        },
+        NOW,
+    );
+    let mut found = opened("L");
+    found.member = None;
+    let s = m.step(DeviceEvent::Opened { opened: found }, NOW);
+    assert_eq!(
+        s.state,
+        DeviceState::Open {
+            library: "L".into(),
+            arrival: Arrival::WelcomedBack
+        }
+    );
+}
+
+#[test]
+fn removal_with_no_known_time_survives_json() {
+    let r = Some(Removal { since_ms: None });
+    let back: Option<Removal> =
+        serde_json::from_value(serde_json::to_value(r).expect("json")).expect("json");
+    assert_eq!(back, r, "removed with no date is still removed");
+}
+
+#[test]
+fn an_unfinished_first_open_finishes_its_note() {
+    let mut m = Device::default();
+    let mut f = facts(Some("L"), None);
+    f.unfinished_library = true;
+    let s = launch(&mut m, f);
+    assert_eq!(
+        s.effects,
+        vec![Effect::FinishNote {
+            library: "L".into()
+        }]
+    );
+}
+
+fn in_library(library: &str, apps: &[&str]) -> AppsInLibrary {
+    AppsInLibrary {
+        library: library.into(),
+        apps: apps.iter().map(|a| a.to_string()).collect(),
+    }
+}
+
+#[test]
+fn another_apps_note_is_not_stale_and_this_app_needs_its_passkey() {
+    // Android: Taupe's note names Taupe's own key; Sepia holds a different key.
+    let mut f = facts(None, Some(note("lib-a", true)));
+    f.member_key = Some("sepia-key".into());
+    f.other_apps.in_libraries = vec![in_library("lib-a", &["Taupe"])];
+    let mut m = Device::default();
+    let s = launch(&mut m, f);
+    assert!(
+        !s.effects.contains(&Effect::DiscardStaleNote),
+        "{:?}",
+        s.effects
+    );
+    assert_eq!(s.effects, vec![Effect::TryQuietPasskey]);
+    // No passkey here: the person decides, nothing is made behind their back.
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::NoPasskey,
+        },
+        NOW,
+    );
+    assert_eq!(
+        s.state,
+        DeviceState::NeedsPasskey {
+            library: "lib-a".into(),
+            apps: vec!["Taupe".into()]
+        }
+    );
+    assert!(s.effects.is_empty());
+    assert_eq!(s.notice, None);
+    // A cancelled sheet keeps the choice; a passkey for another library says so over it.
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::Cancelled,
+        },
+        NOW,
+    );
+    assert!(matches!(s.state, DeviceState::NeedsPasskey { .. }));
+    assert_eq!(s.notice, None);
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::ForAnotherLibrary,
+        },
+        NOW,
+    );
+    assert!(matches!(s.state, DeviceState::NeedsPasskey { .. }));
+    assert_eq!(s.notice, Some(Reason::PasskeyForAnotherLibrary));
+    // A separate library is the person's choice.
+    let s = m.step(DeviceEvent::StartSeparate, NOW);
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+}
+
+#[test]
+fn different_libraries_are_a_choice_that_leads_to_a_passkey() {
+    let mut f = facts(None, None);
+    f.other_apps.in_libraries = vec![
+        in_library("lib-a", &["Taupe"]),
+        in_library("lib-b", &["Tawny"]),
+    ];
+    let mut m = Device::default();
+    launch(&mut m, f);
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::NoPasskey,
+        },
+        NOW,
+    );
+    let DeviceState::ChooseLibrary { choices } = &s.state else {
+        panic!("{:?}", s.state)
+    };
+    assert_eq!(choices.len(), 2);
+    let s = m.step(
+        DeviceEvent::ChoseLibrary {
+            library: "lib-b".into(),
+        },
+        NOW,
+    );
+    assert_eq!(
+        s.state,
+        DeviceState::NeedsPasskey {
+            library: "lib-b".into(),
+            apps: vec!["Tawny".into()]
+        }
+    );
+    // A library that wasn't offered changes nothing.
+    let s = m.step(
+        DeviceEvent::ChoseLibrary {
+            library: "lib-z".into(),
+        },
+        NOW,
+    );
+    assert!(matches!(s.state, DeviceState::NeedsPasskey { .. }));
+}
+
+#[test]
+fn apps_not_answering_wait_and_look_again_on_return() {
+    let mut f = facts(None, None);
+    f.other_apps.not_answering = vec!["Fawn".into()];
+    let mut m = Device::default();
+    let s = launch(&mut m, f);
+    assert_eq!(
+        s.state,
+        DeviceState::AppsNotAnswering {
+            apps: vec!["Fawn".into()]
+        }
+    );
+    assert_eq!(
+        s.effects,
+        vec![Effect::Wake {
+            trigger: Trigger::Foreground
+        }]
+    );
+    let s = m.step(DeviceEvent::Foreground, NOW);
+    assert_eq!(s.effects, vec![Effect::GatherFacts]);
+    let s = m.step(DeviceEvent::StartSeparate, NOW);
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+}
+
+#[test]
+fn with_no_other_apps_the_first_open_is_silent_on_every_platform() {
+    let mut m = Device::default();
+    launch(&mut m, facts(None, None));
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::NoPasskey,
+        },
+        NOW,
+    );
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+    // Separate and choice events do nothing outside their states.
+    let s = m.step(DeviceEvent::StartSeparate, NOW);
+    assert!(s.effects.is_empty());
+}
+
+#[test]
+fn without_a_quiet_passkey_check_a_first_open_asks() {
+    let mut f = facts(None, None);
+    f.quiet_passkey_check = false;
+    let mut m = Device::default();
+    let s = launch(&mut m, f.clone());
+    assert_eq!(s.state, DeviceState::FirstOpen);
+    assert!(s.effects.is_empty(), "{:?}", s.effects);
+    // A passkey the person chose that isn't a library's keeps the question, with its words.
+    let s = m.step(
+        DeviceEvent::PasskeyDone {
+            outcome: PasskeyOutcome::NotForLibrary,
+        },
+        NOW,
+    );
+    assert_eq!(s.state, DeviceState::FirstOpen);
+    assert_eq!(s.notice, Some(Reason::PasskeyNotForLibrary));
+    let s = m.step(DeviceEvent::StartSeparate, NOW);
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: false }]);
+    // A test library is still made at once.
+    f.test_library = true;
+    let s = launch(&mut Device::default(), f);
+    assert_eq!(s.effects, vec![Effect::MakeLibrary { with_home: true }]);
+    // Facts from a host that doesn't send the field read as Apple's.
+    let json: DeviceFacts = serde_json::from_str("{}").expect("default device facts");
+    assert!(json.quiet_passkey_check);
+}
+
+#[test]
+fn a_full_home_is_one_refusal_on_every_platform() {
+    for code in ["refused:historyQuota", "overQuota"] {
+        assert_eq!(
+            HomeRefusal::from_code(code),
+            Some(HomeRefusal::Full),
+            "{code}"
+        );
+    }
+    assert_eq!(
+        HomeRefusal::from_code("refused:lapsed"),
+        Some(HomeRefusal::AccessEnded)
+    );
+    assert_eq!(
+        HomeRefusal::from_code("subscriptionLapsed"),
+        Some(HomeRefusal::AccessEnded)
+    );
+    assert_eq!(
+        HomeRefusal::from_code("refused:notSubscribed"),
+        Some(HomeRefusal::NeedsAccess)
+    );
+    assert_eq!(
+        HomeRefusal::from_code("noEntitlement"),
+        Some(HomeRefusal::NeedsAccess)
+    );
+    assert_eq!(HomeRefusal::from_code("refused:conflict"), None);
+    assert_eq!(home_refusal_json("refused:historyQuota"), "\"full\"");
+    let info = Reason::HomeRefusedChanges {
+        refusal: HomeRefusal::Full,
+    }
+    .info();
+    assert!(!info.quiet);
+}

@@ -38,6 +38,11 @@ fn header(account: &str, me: &Identity, scope: &[String]) -> Result<Vec<u8>> {
     }))
 }
 
+/// What a seal for `account`, `me` and `scope` binds (its header), for naming what it seals.
+pub fn binding(account: &str, me: &Identity, scope: &[String]) -> Result<Vec<u8>> {
+    header(account, me, scope)
+}
+
 /// Seal `plain` for `account`, `me` and the namespace `scope`.
 pub fn seal(
     plain: &[u8],
@@ -60,6 +65,16 @@ pub fn seal(
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&ct);
     Ok(out)
+}
+
+/// The authentication tag a seal ends with: names one sealing of one plaintext (it changes with every nonce), so a
+/// header can name a part exactly without hashing it again; only [`open`] says the part is genuine.
+pub fn tag(sealed: &[u8]) -> [u8; 16] {
+    let mut t = [0u8; 16];
+    if sealed.len() >= 16 {
+        t.copy_from_slice(&sealed[sealed.len() - 16..]);
+    }
+    t
 }
 
 /// The plaintext, when the tag verifies under `key` for exactly this `account`, `me` and

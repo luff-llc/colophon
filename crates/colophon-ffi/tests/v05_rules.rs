@@ -17,6 +17,7 @@ fn empty() -> SavedState {
         verifier: vec![],
         checkpoint: vec![],
         parts: vec![],
+        kept: vec![],
     }
 }
 fn open(src: &MemSource, account: &str, identity: &str) -> Arc<AccountEngine> {
@@ -97,9 +98,7 @@ fn world(host: &mut Host) -> (MemSource, String, String, String) {
     .unwrap();
     let step = req.step().unwrap();
     let info = req.finish(host.sign_one(&step.body, &m, false)).unwrap();
-    let a = ctl
-        .begin_approve(info.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&ctl, &info.raw, T0 + 3 * HOUR), host.fresh(32))
-        .unwrap();
+    let a = approve(&ctl, host, &info.raw, &terms, &d, T0 + 3 * HOUR).unwrap();
     let w = ctl
         .finish(a.clone(), host.sign(&a.steps().unwrap()))
         .unwrap();
@@ -136,6 +135,21 @@ fn a_callback_that_waits_on_a_thread_that_calls_the_engine_is_refused_not_deadlo
     }
     struct Shared(Arc<Waits>);
     impl HostSource for Shared {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            Ok(paths
+                .into_iter()
+                .map(|p| match self.read(p) {
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Err(e) => colophon_ffi::v05::HostRead {
+                        bytes: Vec::new(),
+                        error: Some(format!("{e:?}")),
+                    },
+                })
+                .collect())
+        }
         fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
             let first = std::mem::replace(&mut *self.0.armed.lock().unwrap(), false);
             if first {
@@ -156,6 +170,7 @@ fn a_callback_that_waits_on_a_thread_that_calls_the_engine_is_refused_not_deadlo
         outcome: Mutex::new(None),
         armed: Mutex::new(false),
     });
+    let _limit = CALLBACK_LIMIT.lock().unwrap();
     set_callback_wait_ms(300);
     let e = open_over(
         Box::new(Shared(w.clone())),
@@ -178,21 +193,50 @@ fn a_callback_that_waits_on_a_thread_that_calls_the_engine_is_refused_not_deadlo
 fn an_honest_slow_source_never_fails_a_waiting_thread_only_one_callback_past_the_limit_does() {
     let mut host = Host::new();
     let (src, account, d, _m) = world(&mut host);
-    // Many short callbacks (100 ms each), the whole call longer than the 250 ms limit: the
-    // waiter's clock is the CURRENT callback's, so it is never refused.
-    struct Slow(MemSource);
-    impl HostSource for Slow {
-        fn read(&self, p: String) -> Result<Vec<u8>, AccountError> {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            self.0.read(p)
-        }
-        fn read_blob(&self, p: String) -> Result<Vec<u8>, AccountError> {
-            self.0.read_blob(p)
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct Slow {
+        source: MemSource,
+        armed: Arc<AtomicBool>,
+        entered: mpsc::Sender<()>,
+    }
+    impl Slow {
+        fn pause(&self) {
+            if self.armed.load(Ordering::Acquire) {
+                self.entered.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+            }
         }
     }
+    impl HostSource for Slow {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            // One batch is one callback, however many files it reads.
+            self.pause();
+            self.source.read_many(paths)
+        }
+        fn read(&self, p: String) -> Result<Vec<u8>, AccountError> {
+            self.pause();
+            self.source.read(p)
+        }
+        fn read_blob(&self, p: String) -> Result<Vec<u8>, AccountError> {
+            self.source.read_blob(p)
+        }
+    }
+    let (entered, calls) = mpsc::channel();
+    let armed = Arc::new(AtomicBool::new(false));
+    let _limit = CALLBACK_LIMIT.lock().unwrap();
     set_callback_wait_ms(300);
     let e = open_over(
-        Box::new(Slow(src.clone())),
+        Box::new(Slow {
+            source: src.clone(),
+            armed: armed.clone(),
+            entered,
+        }),
         &src,
         &account,
         &format!("controller:{d}"),
@@ -200,14 +244,21 @@ fn an_honest_slow_source_never_fails_a_waiting_thread_only_one_callback_past_the
     let ins = e.begin_unlock_slot(0).unwrap();
     e.finish_unlock_slot(0, host.answer_slot(&ins)).unwrap();
     let e2 = e.clone();
+    // Apply the authority paths and the notebook batch under one engine lock. Start
+    // the waiter inside the first callback, without counting setup or thread startup.
+    let paths = src.listing();
+    armed.store(true, Ordering::Release);
+    let holder = std::thread::spawn(move || e2.apply_paths(paths).map(|_| ()));
+    calls.recv_timeout(Duration::from_secs(5)).unwrap();
     let started = std::time::Instant::now();
-    // `verify_batch` re-reads every held path from the source: several slow callbacks in a row.
-    let holder = std::thread::spawn(move || e2.verify_batch(1000).map(|_| ()));
-    std::thread::sleep(std::time::Duration::from_millis(60));
     let waited = e.status();
     let total = started.elapsed();
     holder.join().unwrap().unwrap();
     set_callback_wait_ms(30_000);
+    assert!(
+        1 + calls.try_iter().count() >= 3,
+        "expected several distinct callbacks"
+    );
     assert!(waited.is_ok(), "{:?}", waited.err());
     assert!(
         total > std::time::Duration::from_millis(300),
@@ -399,26 +450,20 @@ fn identity_kinds_verdicts_status_and_controllers_are_typed() {
     // A typed controller to add: a passkey is not a base64 JSON document the SDK writes.
     let d2 = host.identity(11);
     let mut spec = host.raw_controller(&d2, "Laptop", &["approve"]);
-    let a = e
-        .begin_add_controller(
-            spec.clone_spec(),
-            AddMode::Immediate,
-            vec![d.clone()],
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
-    assert_eq!(a.kind().unwrap(), ActionKind::AddController);
+    let (key, _) = new_key(&host, &account, spec.clone_spec(), &d2);
+    let a = act(
+        &e,
+        &mut host,
+        "device.add",
+        json!({"key": key, "standing": "approve"}),
+        &[&d],
+    )
+    .unwrap();
+    assert_eq!(a.kind().unwrap(), ActionKind::Law);
     // A role this surface does not create is refused before the core is asked.
     spec.roles = vec![ControllerRole::Unknown];
     assert!(matches!(
-        e.begin_add_controller(
-            spec,
-            AddMode::Immediate,
-            vec![d.clone()],
-            RuleKind::Control,
-            vec![]
-        ),
+        account_controller_json(spec),
         Err(AccountError::Malformed { .. })
     ));
 }

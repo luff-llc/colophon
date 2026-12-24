@@ -229,8 +229,9 @@ extension CellHostTests {
         let (first, _) = try await LocalAccount.pair()
         let clock = ManualClock()
         let store = TestStore(clock: clock)
-        store.set { $0.hang = 1 }
-        defer { store.releaseHung() }
+        let saveGate = OneShot<Void>()
+        defer { saveGate.resolve(()) }
+        store.set { $0.nextSaveGate = saveGate }
         var options = CellHostOptions(source: try first.account(), carrier: LoopCarrier().view(), namespace: listening, cell: nowPlaying, store: store)
         options.clock = clock
         let code = await openThrows(options, clock: clock, within: options.persistTimeoutMs + 2_000)

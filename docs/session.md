@@ -20,6 +20,18 @@ engine's; the session only chooses what to show and what to call next. The contr
 | `ColophonSession` | The session, the gate's source, blobs, the in-flight exchange loop, the owner operations. |
 | `ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit` | Typed commands and queries over `session.perform` and `session.query`. Unchanged by 0.5. |
 
+## Shared folders
+
+Each folder lock attempt waits up to one second. If the app or an extension still holds
+the lock, the medium throws `StorageError.busy`. Retry on a later refresh. A busy write did
+not start its batch. An unavailable write may already be recorded, so let the session
+reconcile it before repeating the command. The bound applies to lock acquisition only.
+
+Keep medium calls synchronous and short. The SDK holds an expiring process activity
+while locking and releases the lock before requesting an iCloud download. Finish work
+before suspension. Extensions should defer a busy operation to the next foreground
+refresh and leave the shared journal intact.
+
 ## Configuration
 
 Call from the main actor with the expanded Keychain access group named in each app's entitlement.
@@ -102,20 +114,24 @@ that arrive later are not admitted (the engine ignores them as well). The sessio
 state the moment it sees it, so a relaunch whose store has lost the raise is still stopped (see `docs/bindings-05.md`).
 The existing `updateRequired` remains for an account the engine cannot open at all.
 
-**A home's refusals.** A home's error answer is read for its `result` only, validated against the §1 grammar (a named
-result, or `refused:` and a reason of a lower-case letter then letters and digits, at most 48 characters) from a JSON body
-of at most 64 KiB; no other byte of the body is kept (`HomeRefusal`, JS `homeRefusal`). A `refused:<name>` the session does
-not know, the reserved `refused:overQuota`, `refused:noEntitlement`, `refused:closed`, `refused:notProvisioned` and
-`refused:subscriptionLapsed`
-included, is the existing home issue `remoteCallRefused`, now with the name as given and the home's `Retry-After`: it
-refuses only that request (the pass goes on), except a refusal of this device's signed call (403), which ends the pass as
-before; a 403 that names a refusal for a request that carried no call is not retried with a call. It is never a state of
-the account. A `Retry-After` (whole seconds, 1 to 86,400) is honoured, as session policy (0.5 specifies it only for 429 and a home that
-cannot sign a due head): the home is not
-contacted again before then, and its refusal stays shown meanwhile. `503 {"result":"unavailable"}`, which a stopped home
-answers (§13.6), is the issue `homeUnavailable`: the sync state is offline with "The home is not available right now"
-(`HomeWords`), the loop backs off, and the device is not stopped. The retry signal of a refusal body is deferred (§16 of
-the design), so `Retry-After` is the only signal honoured.
+**A home's refusals.** The session reads only a validated `result` from at most 64 KiB of JSON. A refusal has
+the prefix `refused:` and a reason of at most 48 characters beginning with a lower-case letter, followed by
+letters or digits. Unknown and reserved names appear as received in `remoteCallRefused`. A named 403 on a
+PUT or batch rejects that request alone. The engine distinguishes those refusals from a rejected signed
+read, which ends the pass.
+Only verified account history can revoke local access.
+
+**When to retry.** A 401 can request a signed call immediately unless the home supplies a valid `Retry-After`
+(1 through 86,400 whole seconds). During a delay the session preserves the reason and avoids contacting that
+home, including for a public head requested by a peer. An unsigned challenge with a delay leaves a joining
+device waiting for approval. A bare 429 with a delay, a 503 reporting `unavailable`, or a timed-out exchange
+leaves sync incomplete. Verified changes from other homes remain visible and the last successful sync time
+stays unchanged. The loop backs off and tries again.
+
+During ordinary sync an unavailable peer head contributes nothing to a quorum. Other homes can still
+exchange records when enough verified heads remain. An owner narrowing access needs a final exchange
+with every home. A home that requests a delay on an authority upload also pauses, except when it needs
+a newer format. In that case the engine defers only the upload and keeps independent reads and writes running.
 
 **Waiting for approval.** 0.5 keeps `refused:revoked` for a call by a member no grant names (`refused:notGranted` is
 reserved). A device that asked to join and holds no grant for itself (its standing is unknown) shows a home's or its own
@@ -153,35 +169,36 @@ that holds its own verified revocation is `denied`, as before.
     clock is corrected. **Residual limit:** a host or backup that restores the whole
     private container (the ledger and its recorded generation together) restores the budget; the device key in the Keychain
     is not a counter, so this cannot be detected.
-* **Adding a device by pairing and seed transfer** (a second controller): `addController(_:label:roles:immediate:)` names the new
+* **Adding a device by pairing and seed transfer** (a second controller): `addController(_:label:roles:)` names the new
   key; both screens run the ceremony (`AccountPairing`, six digits); the existing device calls `transferSeed(pairing:)`; the new
   device calls `acceptSeedTransfer(key:pairing:sealed:label:)`, which opens a controller engine from the seed and builds its own
   slot, so it unlocks alone afterwards.
-* **Appointing homes later, with a new controller** (`appointHomes(_:adding:)`): an account created with `createWithoutHome`
-  (its one controller the device's owner key) gets its homes, and optionally a second controller such as a passkey, in **one**
-  transition (spec §8.7): `try await session.appointHomes([home], adding: (key: passkey, label: "Passkey", roles: [.control, .recover]))`.
-  For each home not yet current it calls `HomeConfiguration.request(account)` and requires exactly `{"serves":["home"]}` as its terms, as at account creation, before signing the appointment; the
-  owner signs under the control rule, and the added key signs its own possession proof (one assertion for a passkey). With no
-  home in the state before it the transition is due at `issued` and recorded at once, final (§13.1); the added controller then
-  builds its own slot (a PRF slot for a passkey), so it unlocks alone, and the running session starts its exchange and sync
-  loop with the homes at once (no relaunch; pass the same homes in `SessionConfiguration.homes` from the next launch). The
-  answer is `HomesAppointment.done`.
-  * **With a home already current** the transition has a delay: the call submits it like `proposeTransition` and answers
-    `.pending(transitions:)` with the digests of every pending transition of this owner that carries what was asked
-    (sorted; each is submitted). Call it again with the same arguments after they activate to build the slot.
+* **Appointing homes later, with a new key** (`appointHomes(_:adding:)`): an account created with `createWithoutHome`
+  (its one key the device's owner key) gets its homes, and optionally a second key such as a passkey, in **one** change of
+  law: `try await session.appointHomes([home], adding: (key: passkey, label: "Passkey", roles: [.approve, .control]))`.
+  For each home not yet current it calls `HomeConfiguration.request(account)` and requires exactly `{"serves":["home"]}` as its
+  terms, as at account creation, before signing. The owner signs, and the added key signs its own possession proof (one
+  assertion for a passkey). Where the library's law makes no change wait, it takes effect at once: the added key builds its
+  own slot (a PRF slot for a passkey), so it unlocks alone, and the running session starts its exchange and sync loop with
+  the homes (no relaunch; pass the same homes in `SessionConfiguration.homes` from the next launch). The answer is
+  `HomesAppointment.done`.
+  * **Where the law makes changes wait** the call answers `.pending(changes:)` with the sorted IDs of this owner's waiting
+    changes that carry what was asked (`notices.waiting` says until when). The session that asked finishes by itself after a
+    sync once the change is due, slot included; after a relaunch, call it again with the same arguments.
   * **Idempotent, and bound to what was asked.** What is done is read from the account, never from local memory: a call
     after a crash between any two steps, or after `.pending`, finishes the rest and never signs any part twice. A home is
-    done when a current home, or an appointment in a pending transition of this owner, names its configured endpoint,
-    whatever member the home answers with later; its `request` is called only while none does, and a request that names
-    another account or does not name the configured endpoint is refused before anything is signed. The controller is done
-    when the keyring, or a pending transition of this owner, holds exactly the requested one: the same key with another
-    label or roles is refused, not skipped. The slot is done when a slot has exactly the new key as its holder (a combined
-    slot does not count). `insecureHome` for a home that is not `https`; `invalidCommand` for a home that is not current
-    and has no `request`, for a request bound elsewhere, and for a key already present with another label or roles.
-  * The controller JSON in the change comes from the export `accountControllerJson(controller:)`, the same JSON
-    `beginAddController` uses. The Kotlin session has the same call, taking an `AdditionalController`
-    (`appointHomes(homes, AdditionalController(passkey, "Passkey", listOf(CONTROL, RECOVER)))`) and answering
-    `HomesAppointment.Done` or `HomesAppointment.Pending(transitions)`. Not in the JS session yet.
+    done when a current home, or one a waiting change of this owner lets in, names its configured endpoint, whatever member
+    the home answers with later; its `request` is called only while none does, and a request that names another account or
+    does not name the configured endpoint is refused before anything is signed. The key is done when the library, or a
+    waiting change of this owner, has it: the same key with another label or standing is refused, not skipped. The slot is
+    done when a slot has exactly the new key as its holder (a combined slot does not count). `insecureHome` for a home that
+    is not `https`; `invalidCommand` for a home that is not current and has no `request`, for a request bound elsewhere, and
+    for a key already present with another label or standing.
+  * The Kotlin session has the same call, taking an `AdditionalController`
+    (`appointHomes(homes, AdditionalController(passkey, "Passkey", listOf(APPROVE, CONTROL)))`) and answering
+    `HomesAppointment.Done` or `HomesAppointment.Pending(changes)`.
+* **Every other change of keys, homes and access** is one signed change of law too: `performAct(_:arguments:)` takes an act of
+  the library's law and its arguments, such as `performAct("home.remove", arguments:)` with `{"home": id}`.
 
 ## Refresh and the exchange with each home
 
@@ -199,12 +216,15 @@ head (at `headQuorum` above 1 also the other homes' heads, each sent to the home
 the history from before its approval learns the approval through the home even under `policy.history: members`: its call is
 judged at what it holds, and the home decides. A brand-new device with nothing can fetch only the head under `members` (it
 cannot name an `asOf`): it needs the history from the shared folder or another source. `More` and every other fault are the engine's: faults are published as `homeFaults`.
-A transport failure aborts the pass (`exchange_abort`) and the loop backs off (capped, jittered); a local change or
-`requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four), because the engine plans the next
-stage from what the home just said.
+A connection failure aborts that pass (`exchange_abort`). Ordinary multi-home sync tries the other homes.
+An unreachable peer can still prevent a required quorum. Records verified during a partial sync remain
+available, but `syncNow()` returns false and `lastSynced` stays unchanged. An owner collecting the final
+edits before changing access needs every home. The loop backs off after failure with a capped, randomized delay. A local change or
+`requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four).
 
-`record_due` runs on every refresh and on a 60-second schedule. The background loop polls every 20 s on success (spec §17.5:
-at least every `recoveryDelay / 6`).
+`record_due` runs on every refresh and whenever the next waiting change comes due. A device whose owner key signed a waiting change
+puts it in force itself once it is due. The background loop polls every `recoveryDelay / 6` (at least a minute apart) and every
+15 s while a change waits (spec §17.5).
 
 ## Writes, reads, blobs
 
@@ -283,19 +303,23 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 
 `session.notices` (`SessionNotices`):
 
-* `pending`: each transition not yet shown, with its signers' labels and key IDs, first-seen seq, veto deadline, and
-  `vetoable` (this device holds an owner key that may veto and the engine's deadline has not passed). `veto(_:)` is the one call:
-  the owner signs, the veto is stored, and the session submits it to every home, retrying until each has receipted it or 300 s
+* `waiting`: each change of law waiting out the library's delay (`WaitingChange`): the key that signed it, when it is due, whom
+  it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges()` calls
+  off every waiting change, and `mayCancelWaiting` says whether this device holds a key that may. `enactChange(_:)` puts one in
+  force once it is due; the device that signed it does so by itself. A change is not shown here on the device whose own
+  bring-in it allows.
+* `pending`: transitions of a library from before changes of law, still waiting, with their signers, veto deadline and
+  `vetoable`. `veto(_:)` signs a veto, stores it and submits it to every home, retrying until each has receipted it or 300 s
   have passed.
 * `unseenActivations`: every activation since this host last showed the history that no key on this device signed, with when
-  each home receipted it. `acknowledgeActivation(seq:)` records that the person saw that one activation (kept in the private journal); it never dismisses a pending transition, which stays until it is vetoed, activates or is dead.
+  each home receipted it. `acknowledgeActivation(seq:)` records that the person saw that one activation (kept in the private journal); it never dismisses a waiting change, which stays until it is cancelled or takes effect.
 * `noHome`: the warning of guide §5. `NoticeWords` holds the words the specification asks for.
-* `duties.removals` (§17.5 removal follow-up): when a controller's removal activates, what it admitted since the transition's
+* `duties.removals` (§17.5 removal follow-up): when a controller's removal activates, what it admitted since the change's
   anchor and the removal did not remove (members whose grant it signed, `approve`/`sign` keys it added by immediate entries),
   from the core's `removal_follow_up`. `removeFollowUp(seq:)` revokes and removes them in one action (signed by the owner);
   `keepFollowUp(seq:)` keeps them. Either is remembered in the private journal and the card goes.
-* `pending` carries `dueMs`: the session rebuilds `notices` after every sync, so each pending change is shown with its
-  due time on every sync (spec §17.5 "Showing on sync"). 0.5 defines no notice delivery.
+* The session rebuilds `notices` after every sync, so each waiting change is shown with its due time on every sync (spec §17.5
+  "Showing on sync"). 0.5 defines no notice delivery.
 
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
 
@@ -336,8 +360,8 @@ operation (nothing cached).
 temporary data directory, on loopback, the home module in WebAssembly) as one home, and as two homes at `headQuorum` 2, and run
 two devices of one person through it under `policy.history: members` and `public`: creation with the home, a second device
 approved and syncing, writes and reads through `ColophonSavedKit` with a required and an optional blob, a third device
-approved then revoked and refused, and a pending change shown on the other device and vetoed. The relay requires a call for
+approved then revoked and refused, and a waiting change shown on the other device and cancelled. The relay requires a call for
 everything §13.4 and §14 say needs one. `scripts/test-swift.sh` builds the home module first; without Bun or the module these
 tests fail. `SimHome` remains only for unit tests that need a home the test controls (offline, over its bound, not `https`,
-route registration, a change that goes dead). The same journey through the Rust exports is
+route registration). The same journey through the Rust exports is
 `crates/colophon-ffi/tests/v05_relay_journey.rs`.

@@ -138,7 +138,7 @@ final class CountingKeys: AsyncKeyProvider, @unchecked Sendable {
 
     @Test func aRigGrantedByTheOperatorProvisionsAFreshAccount() async throws {
         let clock = TestClock(Self.t0)
-        let relay = RelayHome(base: "https://door.test/v1/accounts/operator-swift", port: RelayHome.freePort(), clock: { clock.now })
+        let relay = RelayHome(base: "https://door.test/v1/accounts/operator-swift", clock: { clock.now })
         defer { relay.stop() }
         // The operator account lives on the relay's own slot `home`, which the door names as its operator slot.
         let operatorHome = HomeConfiguration(endpoint: URL(string: relay.base + "/")!, request: { account in

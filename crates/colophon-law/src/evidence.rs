@@ -46,10 +46,18 @@ fn sign_bytes(key: &SigningKey, bytes: &[u8]) -> String {
 }
 
 fn verify_bytes(public_b64: &str, bytes: &[u8], sig_b64: &str) -> bool {
-    let Ok(pk) = B64.decode(public_b64) else { return false };
-    let Ok(vk) = VerifyingKey::from_sec1_bytes(&pk) else { return false };
-    let Ok(sig) = B64.decode(sig_b64) else { return false };
-    let Ok(sig) = Signature::from_slice(&sig) else { return false };
+    let Ok(pk) = B64.decode(public_b64) else {
+        return false;
+    };
+    let Ok(vk) = VerifyingKey::from_sec1_bytes(&pk) else {
+        return false;
+    };
+    let Ok(sig) = B64.decode(sig_b64) else {
+        return false;
+    };
+    let Ok(sig) = Signature::from_slice(&sig) else {
+        return false;
+    };
     vk.verify(bytes, &sig).is_ok()
 }
 
@@ -129,7 +137,13 @@ impl Entry {
     pub fn to_json(&self, entry_sigs: &[(KeyId, String)]) -> Value {
         let mut j = self.body();
         if let Some(m) = j.as_object_mut() {
-            m.insert("entrySignatures".into(), entry_sigs.iter().map(|(k, s)| json!({"key": k, "sig": s})).collect());
+            m.insert(
+                "entrySignatures".into(),
+                entry_sigs
+                    .iter()
+                    .map(|(k, s)| json!({"key": k, "sig": s}))
+                    .collect(),
+            );
         }
         j
     }
@@ -143,6 +157,23 @@ pub fn line_digest(line: &Value) -> String {
 /// Lean `amendStatement` with the digest taken from the law itself, as the model does: a
 /// caller cannot pair a statement with a law it does not name.
 #[allow(clippy::too_many_arguments)]
-pub fn amend_statement_law(w: &crate::model::World, now: u64, made_at: u64, domain: &str, ev: &[crate::model::Signed], s: &Statement, new_law: &Law) -> Option<crate::model::World> {
-    crate::model::amend_statement_at(w, now, made_at, domain, ev, s, new_law, &law_digest(new_law))
+pub fn amend_statement_law(
+    w: &crate::model::World,
+    now: u64,
+    made_at: u64,
+    domain: &str,
+    ev: &[crate::model::Signed],
+    s: &Statement,
+    new_law: &Law,
+) -> Option<crate::model::World> {
+    crate::model::amend_statement_at(
+        w,
+        now,
+        made_at,
+        domain,
+        ev,
+        s,
+        new_law,
+        &law_digest(new_law),
+    )
 }

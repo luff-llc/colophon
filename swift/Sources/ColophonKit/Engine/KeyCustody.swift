@@ -45,25 +45,31 @@ public struct KeyCustody: Sendable {
         var out: [Signature] = []
         for step in steps {
             try Task.checkCancellation()
-            let provider = try provider(for: step.signer)
-            switch step.form {
-            case .raw:
-                out.append(Signature(signature: try await provider.sign(body: step.body), authenticatorData: nil, clientData: nil))
-            case .webauthn:
-                guard let challenge = step.challenge else { throw KeyCustodyError.missingChallenge }
-                let result: KeyAssertion?
-                if let possessionPRF, step.role == .possession, step.signer == possessionPRF.controller {
-                    result = try await possessionPRF.sign(challenge: challenge, with: provider)
-                } else {
-                    result = try await provider.assert(challenge: challenge, prfSalt: nil)
-                }
-                guard let result else { throw KeyCustodyError.unsupported }
-                out.append(result.signatureValue)
-            case .unknown:
-                throw KeyCustodyError.unsupported
-            }
+            out.append(try await sign(step.body, by: step.signer, form: step.form,
+                                      challenge: step.challenge, possession: step.role == .possession))
         }
         return out
+    }
+
+    package func sign(_ body: Data, by signer: String, form: SignForm, challenge: String?,
+                      possession: Bool = false) async throws -> Signature {
+        let provider = try provider(for: signer)
+        switch form {
+        case .raw:
+            return Signature(signature: try await provider.sign(body: body), authenticatorData: nil, clientData: nil)
+        case .webauthn:
+            guard let challenge else { throw KeyCustodyError.missingChallenge }
+            let result: KeyAssertion?
+            if let possessionPRF, possession, signer == possessionPRF.controller {
+                result = try await possessionPRF.sign(challenge: challenge, with: provider)
+            } else {
+                result = try await provider.assert(challenge: challenge, prfSalt: nil)
+            }
+            guard let result else { throw KeyCustodyError.unsupported }
+            return result.signatureValue
+        case .unknown:
+            throw KeyCustodyError.unsupported
+        }
     }
 
     /// One assertion per request, evaluating the request's salt: `results.first` is the PRF output.

@@ -63,9 +63,25 @@ record! {
 }
 
 fn config_in(c: WebSocketConfig) -> R<cw::WsConfig> {
-    let positive = [c.upgrade_ms, c.idle_ms, c.write_ms, c.close_ms, c.message_ms].iter().all(|v| *v > 0);
-    if !positive || c.max_message == 0 || c.max_message > 1 << 20 || c.max_refusal_body > 1 << 20 || c.max_pending_writes == 0 || c.max_pending_writes > 4_096 {
-        return Err(AccountError::bound("a WebSocket configuration has a limit out of range"));
+    let positive = [
+        c.upgrade_ms,
+        c.idle_ms,
+        c.write_ms,
+        c.close_ms,
+        c.message_ms,
+    ]
+    .iter()
+    .all(|v| *v > 0);
+    if !positive
+        || c.max_message == 0
+        || c.max_message > 1 << 20
+        || c.max_refusal_body > 1 << 20
+        || c.max_pending_writes == 0
+        || c.max_pending_writes > 4_096
+    {
+        return Err(AccountError::bound(
+            "a WebSocket configuration has a limit out of range",
+        ));
     }
     Ok(cw::WsConfig {
         max_message: c.max_message as usize,
@@ -80,19 +96,39 @@ fn config_in(c: WebSocketConfig) -> R<cw::WsConfig> {
 }
 
 fn effect(kind: WebSocketEffectKind) -> WebSocketEffect {
-    WebSocketEffect { kind, id: None, bytes: None, text: None, answer: None, code: None, failure: None, ok: false }
+    WebSocketEffect {
+        kind,
+        id: None,
+        bytes: None,
+        text: None,
+        answer: None,
+        code: None,
+        failure: None,
+        ok: false,
+    }
 }
 
 fn effects_out(v: Vec<cw::WsEffect>) -> Vec<WebSocketEffect> {
     v.into_iter()
         .map(|e| match e {
-            cw::WsEffect::Write { id, bytes } => WebSocketEffect { id: Some(id), bytes: Some(bytes), ..effect(WebSocketEffectKind::Write) },
+            cw::WsEffect::Write { id, bytes } => WebSocketEffect {
+                id: Some(id),
+                bytes: Some(bytes),
+                ..effect(WebSocketEffectKind::Write)
+            },
             cw::WsEffect::Opened => effect(WebSocketEffectKind::Opened),
-            cw::WsEffect::Message(text) => WebSocketEffect { text: Some(text), ..effect(WebSocketEffectKind::Message) },
+            cw::WsEffect::Message(text) => WebSocketEffect {
+                text: Some(text),
+                ..effect(WebSocketEffectKind::Message)
+            },
             cw::WsEffect::Refused(r) => WebSocketEffect {
                 answer: Some(HttpAnswer {
                     status: u32::from(r.status),
-                    headers: r.headers.into_iter().map(|(name, value)| Header { name, value }).collect(),
+                    headers: r
+                        .headers
+                        .into_iter()
+                        .map(|(name, value)| Header { name, value })
+                        .collect(),
                     body: r.body,
                 }),
                 ..effect(WebSocketEffectKind::Refused)
@@ -102,7 +138,11 @@ fn effects_out(v: Vec<cw::WsEffect>) -> Vec<WebSocketEffect> {
                 failure: failure.map(|f| f.describe()),
                 ..effect(WebSocketEffectKind::Ended)
             },
-            cw::WsEffect::Sent { id, ok } => WebSocketEffect { id: Some(id), ok, ..effect(WebSocketEffectKind::Sent) },
+            cw::WsEffect::Sent { id, ok } => WebSocketEffect {
+                id: Some(id),
+                ok,
+                ..effect(WebSocketEffectKind::Sent)
+            },
             cw::WsEffect::CloseSocket => effect(WebSocketEffectKind::CloseSocket),
         })
         .collect()
@@ -154,9 +194,13 @@ impl WebSocketClient {
     /// target it sends are the parse of the same URL the host connects to (`websocket_target`).
     fn new_inner(url: String, random: Vec<u8>, now_ms: i64, config: WebSocketConfig) -> R<Self> {
         guard(|| {
-            let seed: [u8; 32] = random.as_slice().try_into().map_err(|_| AccountError::bound("a WebSocket client takes exactly 32 random bytes"))?;
+            let seed: [u8; 32] = random.as_slice().try_into().map_err(|_| {
+                AccountError::bound("a WebSocket client takes exactly 32 random bytes")
+            })?;
             let target = cw::WsTarget::parse(&url).map_err(|e| AccountError::bad(e.0))?;
-            Ok(Self { c: Cell::new(cw::WsClient::new(&target, seed, now_ms, config_in(config)?)) })
+            Ok(Self {
+                c: Cell::new(cw::WsClient::new(&target, seed, now_ms, config_in(config)?)),
+            })
         })
     }
 }
@@ -167,14 +211,23 @@ impl WebSocketClient {
     /// Adds a header to the upgrade request, before `connected` (a relay's device connection
     /// signs in with headers). Names the client writes itself, and control characters, are refused.
     pub fn add_header(&self, name: String, value: String) -> Result<(), AccountError> {
-        guard(|| self.c.lock()?.add_header(&name, &value).map_err(|e| AccountError::bad(e.0)))
+        guard(|| {
+            self.c
+                .lock()?
+                .add_header(&name, &value)
+                .map_err(|e| AccountError::bad(e.0))
+        })
     }
     /// The host connected (TCP, and TLS for a secure target): the upgrade request is written.
     pub fn connected(&self, now_ms: i64) -> Result<Vec<WebSocketEffect>, AccountError> {
         guard(|| Ok(effects_out(self.c.lock()?.connected(now_ms))))
     }
     /// Bytes arrived (any chunk, at most 64 KiB).
-    pub fn received(&self, bytes: Vec<u8>, now_ms: i64) -> Result<Vec<WebSocketEffect>, AccountError> {
+    pub fn received(
+        &self,
+        bytes: Vec<u8>,
+        now_ms: i64,
+    ) -> Result<Vec<WebSocketEffect>, AccountError> {
         guard(|| {
             bytes_ok(&bytes, MAX_CHUNK, "a received chunk")?;
             Ok(effects_out(self.c.lock()?.received(&bytes, now_ms)))
@@ -203,12 +256,20 @@ impl WebSocketClient {
     /// Sends one text message: the effects start with its `Write`, whose `id` names the send; its
     /// outcome comes later as one `Sent`. Refused (an error, nothing queued) when the connection
     /// is not open, the message is larger than the limit, or too many writes are outstanding.
-    pub fn send_text(&self, text: String, now_ms: i64) -> Result<Vec<WebSocketEffect>, AccountError> {
+    pub fn send_text(
+        &self,
+        text: String,
+        now_ms: i64,
+    ) -> Result<Vec<WebSocketEffect>, AccountError> {
         guard(|| match self.c.lock()?.send_text(&text, now_ms) {
             Ok((_, e)) => Ok(effects_out(e)),
             Err(cw::WsSendError::NotOpen) => Err(AccountError::bad("the WebSocket is not open")),
-            Err(cw::WsSendError::TooLarge) => Err(AccountError::bound("the message is larger than the stream allows")),
-            Err(cw::WsSendError::QueueFull) => Err(AccountError::bound("too many writes are outstanding")),
+            Err(cw::WsSendError::TooLarge) => Err(AccountError::bound(
+                "the message is larger than the stream allows",
+            )),
+            Err(cw::WsSendError::QueueFull) => {
+                Err(AccountError::bound("too many writes are outstanding"))
+            }
         })
     }
     /// The application closes with `code` (one a client may not send is sent as 1000); nothing is
@@ -227,7 +288,12 @@ impl WebSocketClient {
     /// A client for the stream URL `url` (the host connects to `websocket_target(url)`), opened at `now_ms`,
     /// with 32 bytes from the host's CSPRNG.
     #[uniffi::constructor]
-    pub fn new(url: String, random: Vec<u8>, now_ms: i64, config: WebSocketConfig) -> Result<std::sync::Arc<Self>, AccountError> {
+    pub fn new(
+        url: String,
+        random: Vec<u8>,
+        now_ms: i64,
+        config: WebSocketConfig,
+    ) -> Result<std::sync::Arc<Self>, AccountError> {
         Self::new_inner(url, random, now_ms, config).map(std::sync::Arc::new)
     }
 }
@@ -236,7 +302,12 @@ impl WebSocketClient {
 impl WebSocketClient {
     /// A client for the stream URL `url`, opened at `now_ms`, with 32 random bytes.
     #[wasm_bindgen::prelude::wasm_bindgen(constructor)]
-    pub fn new(url: String, random: Vec<u8>, now_ms: i64, config: WebSocketConfig) -> Result<WebSocketClient, AccountError> {
+    pub fn new(
+        url: String,
+        random: Vec<u8>,
+        now_ms: i64,
+        config: WebSocketConfig,
+    ) -> Result<WebSocketClient, AccountError> {
         Self::new_inner(url, random, now_ms, config)
     }
 }

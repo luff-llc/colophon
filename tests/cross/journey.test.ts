@@ -113,23 +113,20 @@ async function readBlobs(b: Awaited<ReturnType<typeof blobs>>) {
   expect(await b.reader.call("availability", { digest: b.b })).toBe("available");
   expect(unb64(await b.reader.call("blob", { digest: b.b }))).toEqual(b.optional);
 }
-async function veto(proposer: Device, vetoer: Device, change: number) {
-  const vetoesBefore = (await proposer.call("ledger")).filter((e: any) => e.event === "vetoed").length;
-  const digest = await proposer.call("propose", { change: JSON.stringify({ policy: { headMaxAge: change } }) });
-  await settle(proposer); const shown = await settle(vetoer);
-  expect(shown.pending.find((p: any) => p.digest === digest)?.vetoable).toBe(true);
-  await vetoer.call("veto", { digest }); await settle(vetoer);
+/** Sets the library's delay. The first time it takes effect at once; after that a change of it waits. */
+const setDelay = (device: Device, seconds: number) =>
+  device.call("act", { act: "delay.set", args: JSON.stringify({ seconds, veto: "nobody" }) });
+/** One device's change of law waits out the delay, and the other calls it off. */
+async function callOff(proposer: Device, other: Device, seconds: number) {
+  await setDelay(proposer, seconds); const mine = await settle(proposer);
+  expect(mine.waiting.length).toBe(1);
+  expect((await settle(other)).waiting).toEqual(mine.waiting);
+  await other.call("cancel"); expect((await settle(other)).waiting).toEqual([]);
   for (let n = 0; n < 60; n++) {
-    const state = await proposer.call("sync");
-    if (!state.pending.some((p: any) => p.digest === digest)) {
-      // The verified ledger must record vetoed; disappearance alone could mean activation.
-      const recorded = await proposer.call("ledger");
-      expect(recorded.filter((e: any) => e.event === "vetoed").length).toBeGreaterThan(vetoesBefore);
-      return;
-    }
+    if ((await proposer.call("sync")).waiting.length === 0) return;
     await delay(100);
   }
-  throw new Error("veto did not reach proposer");
+  throw new Error("the cancellation did not reach the proposer");
 }
 
 for (const creator of ["swift", "kotlin"] as const) {
@@ -200,6 +197,9 @@ for (const creator of ["swift", "kotlin"] as const) {
         await approve(first, second); await settle(first);
         const secondReady = await settle(second);
         expect(secondReady.account).toBe(account);
+        // The pass that learned approval started without epoch keys. Refresh opens the
+        // namespace, then its first unlocked exchange must fetch the required chunks.
+        await settle(second);
         await assertItems(second, ["a"]); await readBlobs(firstBlobs);
         await write(second, "b"); const secondBlobs = await blobs(second, first, "b");
         await settle(second); await settle(first); await readBlobs(secondBlobs);
@@ -243,13 +243,15 @@ for (const creator of ["swift", "kotlin"] as const) {
           await expect(third.call("read")).rejects.toThrow(creator === "swift" ? "notReady" : "NotReady");
         }
         await settle(second); await assertItems(second, ["a", "b", "c"]);
-        await veto(first, second, 600); await veto(second, first, 900);
+        await setDelay(first, 3_600); await settle(first); await settle(second);
+        await callOff(first, second, 600); await callOff(second, first, 900);
 
         for (const device of [first, second, third]) {
           const identity = await device.call("state");
           expect((await device.call("lock")).phase).toBe("locked");
           await expect(device.call("read")).rejects.toThrow(device.platform === "swift" ? "notReady" : "NotReady");
-          const saved = (await files(join(device.root, "private"))).filter(f => f.endsWith(".checkpoint") || (f.startsWith("saved-") && f.endsWith(".bin")));
+          // The sealed saved state: Swift keeps a folder for each library, Kotlin one file.
+          const saved = (await files(join(device.root, "private"))).filter(f => f === `Checkpoints/${account}/checkpoint` || f === `saved-${account}.bin`);
           expect(saved.length).toBe(1); expect((await stat(join(device.root, "private", saved[0]))).size).toBeGreaterThan(0);
           const reopened = await device.reopen();
           expect(reopened.account).toBe(account); expect(reopened.member).toBe(identity.member);
@@ -267,7 +269,7 @@ for (const creator of ["swift", "kotlin"] as const) {
         expect([...new Set(reopenedThird.issues)], JSON.stringify(reopenedThird)).toEqual(["refused:revoked"]);
         if (history === "members") await assertItems(third, ["a", "b"]);
         else await expect(third.call("read")).rejects.toThrow(creator === "swift" ? "notReady" : "NotReady");
-        console.log(`cross ${creator}->${other(creator)} ${history}/${count}: 7 identical record files; 220000 blob bytes; 2 cross vetoes; revoked=${codes.join(",")}; 3 cold reopens; approval passes=${secondReady.passes}`);
+        console.log(`cross ${creator}->${other(creator)} ${history}/${count}: 7 identical record files; 220000 blob bytes; 2 waiting changes called off; revoked=${codes.join(",")}; 3 cold reopens; approval passes=${secondReady.passes}`);
       } finally { await world.close(); }
     }, 240_000);
   }

@@ -4141,7 +4141,6 @@ pub fn part3(o: &mut Out) {
          "Only the greatest-digest candidate has a quorum head. It beats each other candidate even though their mutual comparison is undecided.",
          &["8.6"], vec![("head-winner", head5(&win_cs[2], &h1k, R0 + 30, None))], Some(ver(R0 + 60)),
          ["0", "1", "2"].iter().zip(win_cs.iter()).map(|(i, wc_)| (*i, vec![(3, wc_.envs[2].clone())])).collect());
-
 }
 
 fn statuses(id: &str, status: &str) -> Value {

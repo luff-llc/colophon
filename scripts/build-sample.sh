@@ -7,7 +7,7 @@ if [[ "${1:-}" == --restricted ]]; then
   # Avoid nested sandbox-exec for manifest/macro subprocesses. The enclosing sandbox remains.
   python3 examples/ColophonSample/generate-project.py --standalone
   project=.build/sample-project/ColophonSample.xcodeproj
-  flags+=(OTHER_SWIFT_FLAGS=-disable-sandbox)
+  flags+=('OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox')
   mkdir -p .build/xcode-home
   export CFFIXED_USER_HOME="$PWD/.build/xcode-home"
 else
