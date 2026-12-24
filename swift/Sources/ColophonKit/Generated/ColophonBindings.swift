@@ -23060,8 +23060,8 @@ public func accountRequestCheck(request: Data)throws  -> String  {
 })
 }
 /**
- * Whether a membership request can be read and its label and terms are plain lines of text, as it
- * was signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
+ * Whether a membership request can be read and every text in it is one plain line, as it was
+ * signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
  */
 public func accountRequestIsPlain(request: Data) -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
@@ -23498,7 +23498,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_request_check() != 21044) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_account_request_is_plain() != 64170) {
+    if (uniffi_colophon_ffi_checksum_func_account_request_is_plain() != 21704) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_shown_name() != 40092) {

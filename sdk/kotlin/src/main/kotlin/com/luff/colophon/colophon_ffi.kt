@@ -2533,7 +2533,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_request_check() and 0xFFFF) != 21044) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_account_request_is_plain() and 0xFFFF) != 64170) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_request_is_plain() and 0xFFFF) != 21704) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_shown_name() and 0xFFFF) != 40092) {
@@ -26919,8 +26919,8 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
-         * Whether a membership request can be read and its label and terms are plain lines of text, as it
-         * was signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
+         * Whether a membership request can be read and every text in it is one plain line, as it was
+         * signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
          */ fun `accountRequestIsPlain`(`request`: kotlin.ByteArray): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
