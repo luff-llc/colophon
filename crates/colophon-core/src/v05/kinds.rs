@@ -237,6 +237,11 @@ impl Kind {
         self.rules.basis()
     }
 
+    /// Whether an answer to a proposal counts: nobody else has to write what it holds.
+    pub(crate) fn may_settle(&self, payload: &Value, by: Writer<'_>) -> bool {
+        self.rules.may_settle(payload, self.merge, by)
+    }
+
     pub(crate) fn has_writers(&self) -> bool {
         self.rules.has_writers()
     }

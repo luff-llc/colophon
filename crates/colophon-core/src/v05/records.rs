@@ -3043,6 +3043,28 @@ pub(crate) fn judge_extend(
     Some(Extended { proposals_refolded })
 }
 
+/// Whether this answer to a proposal counts. Where only some may write a field it holds, only
+/// they settle it: a member picks its own clock, so anyone else's no could come before their yes.
+pub(crate) fn may_settle(
+    auth: &RecordAuthority,
+    p: &ProposalStatus,
+    resolver: &str,
+    accept: bool,
+    authority: u64,
+) -> bool {
+    let state = auth.state();
+    let by = super::kinds::Writer {
+        // Who may write it needs only a yes; a no is the answer of whoever gives it.
+        author: if accept { &p.proposer } else { resolver },
+        accepter: Some(resolver),
+        controller: state.member_is_controller_at(resolver, authority),
+        unsettled: false,
+    };
+    state
+        .kind_at(&p.namespace, &p.kind, authority)
+        .is_none_or(|kind| kind.may_settle(&p.payload, by))
+}
+
 /// The §11.6 fold over the admitted, authenticated records.
 fn fold_proposals(
     auth: &RecordAuthority,
@@ -3092,6 +3114,7 @@ fn fold_proposals(
         }
     }
     let mut held_res = Vec::new();
+    let mut withdrawn = BTreeSet::new();
     for r in &live {
         if r.level != Some(Level::Write) {
             continue;
@@ -3125,11 +3148,21 @@ fn fold_proposals(
                         && e.kinds.as_ref().is_none_or(|k| k.contains(&p.kind))
                 })
             });
-            if !may_write || r.clock <= p.clock {
+            let settles = may_settle(auth, p, resolver, accept, r.authority);
+            // Its proposer may take it back, which holds until someone who may says yes.
+            let takes_back = !settles
+                && !accept
+                && *resolver == p.proposer
+                && p.state == ProposalState::Pending;
+            if !may_write || !(settles || takes_back) || r.clock <= p.clock {
                 p.ignored.push(rid.clone());
                 continue;
             }
-            if p.state == ProposalState::Pending {
+            if takes_back {
+                withdrawn.insert((ns.clone(), p.id.clone()));
+            }
+            let taken_back = accept && withdrawn.remove(&(ns.clone(), p.id.clone()));
+            if p.state == ProposalState::Pending || taken_back {
                 p.state = if accept {
                     ProposalState::Accepted {
                         resolution: rid.clone(),

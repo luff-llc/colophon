@@ -5307,8 +5307,8 @@ fn what_opens_a_library_is_the_owners_to_say() {
     let library = colophon_core::catalog::namespace("library").unwrap().declaration();
     let action = f.account.begin_add_namespaces(&[library], &[f.d.clone()], f.host.fresh()).unwrap();
     run(&mut f.account, &f.host, action);
-    let (app, phone) = (f.host.identity(30), f.host.identity(31));
-    for (member, label) in [(&app, "App"), (&phone, "Phone")] {
+    let (app, phone, other) = (f.host.identity(30), f.host.identity(31), f.host.identity(32));
+    for (member, label) in [(&app, "App"), (&phone, "Phone"), (&other, "Other")] {
         admit(&mut f, member, label, "device", ns_terms("library", "write"), ns_terms("library", "write"));
     }
     let registration = json!({"id": "app", "name": "App", "publisher": "P", "link": "app://{id}"});
@@ -5333,9 +5333,9 @@ fn what_opens_a_library_is_the_owners_to_say() {
     // The phone is not yet the owner's by the library's word, and neither is the app.
     let asked: Vec<String> = writer.proposals("library").into_iter().map(|p| p.id).collect();
     for member in [&app, &phone] {
-        let mut other = member_session(&f, member);
-        arrive(&mut other, &records);
-        let refused = other.begin_resolution("library", true, &asked, f.host.fresh());
+        let mut asker = member_session(&f, member);
+        arrive(&mut asker, &records);
+        let refused = asker.begin_resolution("library", true, &asked, f.host.fresh());
         assert!(matches!(refused, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{refused:?}");
     }
 
@@ -5352,6 +5352,23 @@ fn what_opens_a_library_is_the_owners_to_say() {
     assert_eq!(read["records"]["default"][0]["value"], json!({"app": "app"}));
     assert_eq!(read["records"]["app"][0]["value"]["link"], "app://{id}");
     assert_eq!(read["records"]["app"][0]["updated"]["author"], json!(app));
+
+    // Only its proposer may take a suggestion back, and nobody else says no for the owner.
+    let mut early = member_session(&f, &other);
+    arrive(&mut early, &records[..2]);
+    let no = early.begin_resolution("library", false, &asked, f.host.fresh());
+    assert!(matches!(no, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{no:?}");
+    let mut early = member_session(&f, &app);
+    arrive(&mut early, &records[..2]);
+    let mine = early.begin_resolution("library", false, &asked, f.host.fresh()).unwrap();
+    let mine = run(&mut early, &f.host, mine).records;
+    assert!(early.proposals("library").iter().all(|p| p.state != "pending"));
+    // Whatever clock it wrote, it does not undo the owner's yes.
+    for order in [[&mine, &records], [&records, &mine]] {
+        let mut reader = member_session(&f, &app);
+        order.iter().for_each(|some| arrive(&mut reader, some));
+        assert_eq!(shown(&reader), read);
+    }
 
     // Every reader says the same, however the records arrive.
     for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {

@@ -179,7 +179,7 @@ fn a_day_while_changes_wait(out: &mut Out) {
 /// First entries, and whether a library may start with each.
 pub fn founding(format: &Value) -> Vec<u8> {
     let now = 86_400;
-    let rule = "A library starts with one entry its first key signs. What it says of the library's policy stays for good, each number within its range. A field or a word this version does not have asks for a newer reader, and one dated more than 60 seconds ahead of the reader's clock is held.";
+    let rule = "A library starts with one entry its first key signs. What it says of the library's policy stays for good, each number within its range. A field or a word this version does not have asks for a newer reader, and so does the marker of a later format, whatever else the entry holds. One dated more than 60 seconds ahead of the reader's clock is held.";
     let mut chain = Chain::new();
     let mut ring = keyring(vec![ctrl(&*A, &["approve", "control"], Some("Owner"), json!({}))], Kr::default());
     ring["slots"][0]["controllers"] = json!([A.id]);
@@ -241,6 +241,12 @@ pub fn founding(format: &Value) -> Vec<u8> {
         ("/keyring/vault/agreement", good["keyring"]["vault"]["signing"].clone(), "malformed"),
         ("/keyring/vault/signing", A.descriptor()["signing"].clone(), "malformed"),
         ("/by", json!(B.id), "badSignature"),
+        ("/protocol", json!("colophon/authority/7"), "newerFormat"),
+        ("/protocol", json!("colophon/authority/10"), "newerFormat"),
+        ("/protocol", json!("colophon/authority/07"), "malformed"),
+        ("/protocol", json!("colophon/authority/4"), "malformed"),
+        ("/protocol", json!("colophon/authority/seven"), "malformed"),
+        ("/protocol", json!(7), "malformed"),
     ] {
         add(&format!("{at} is {v}").chars().take(80).collect::<String>(), &edit(at, v), &*A, expect);
     }
@@ -274,6 +280,8 @@ pub fn founding(format: &Value) -> Vec<u8> {
     add("a raw key has a passkey's field", &body, &*A, "malformed");
     let body = with(&good, json!({"label": "", "note": "more"}));
     add("no label, and a field more", &body, &*A, "newerFormat");
+    let later = json!({"protocol": "colophon/authority/7", "seq": 1, "starts": "otherwise"});
+    add("a later format that starts otherwise", &later, &*A, "newerFormat");
     pretty(&json!({"rule": rule, "now": ts(now), "cases": cases}))
 }
 

@@ -271,6 +271,7 @@ fn the_bounds_listed_are_the_bounds_read() {
     let rule = &format()["rule"];
     assert_eq!(rule["format"], rules::RULE_FORMAT);
     assert_eq!(rule["documentBytes"], rules::MAX_DOCUMENT);
+    assert_eq!(rule["mostInOneLaw"], colophon_core::v05::history::law::RULES);
     assert_eq!(rule["engines"].as_object().unwrap().keys().collect::<Vec<_>>(), [rules::CEDAR]);
     let operations: serde_json::Map<String, Value> = OPERATIONS
         .iter()

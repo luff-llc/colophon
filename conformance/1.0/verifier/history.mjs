@@ -29,6 +29,7 @@ const RETIRED = ["grant", "widen", "revoke", "member.link", "namespace.add.v2", 
 const DOMAIN = "colophon-law/v1";
 const KEY_DOMAIN = "colophon-law/key/v1";
 const MARKER = "colophon/authority/6";
+const LATER = /^colophon\/authority\/([7-9]|[1-9][0-9]{1,8})$/;
 const EARLIER = "colophon/authority/5";
 /** Text of this form: a list with such a text in it is none. */
 const textLike = (form) => ({ test: (v) => typeof v === "string" && form.test(v) });
@@ -217,6 +218,8 @@ export const HEADER = ["protocol", "seq", "previous", "issued", "by", "kind"];
 function readEntry(env) {
   const e = readEnvelope(env);
   const b = e.body;
+  // Nothing else of a library that starts in a later format is this reader's to judge.
+  need(!(b?.seq === 1 && LATER.test(b.protocol)), "the library's format", "newerFormat");
   for (const f of HEADER) need(Object.hasOwn(b, f), `${f} is missing`);
   // An entry of an earlier library is refused where it stands.
   need(b.protocol === MARKER || (b.protocol === EARLIER && b.kind !== "law"), "marker");
@@ -815,7 +818,7 @@ function checkLink(s, { raw, body, signature, assertion }, at) {
 
 /** The same whichever way the rules this reader cannot run would answer, or nobody can tell. */
 function handed(s, world, signers, act, terms, issued) {
-  const rules = [...new Map(rulesIn(lawOf(s)).map((r) => [voiceOf(r), r])).values()];
+  const rules = [...new Map(Object.values(world).flatMap(rulesIn).map((r) => [voiceOf(r), r])).values()];
   const under = (list) => {
     try {
       return { via: handedUnder(s, world, [...signers, ...list.map(voiceOf)], act, terms, issued) };
@@ -868,7 +871,7 @@ function handedUnder(s, world, signers, act, terms, issued) {
 /** A rule's document, by what every place can check: its size, and that it says what it is. */
 export const RULE = {
   required: ["format", "engine"], format: "colophon/rule/1",
-  engines: { "cedar/4": ["format", "engine", "source"] }, documentBytes: 65_536,
+  engines: { "cedar/4": ["format", "engine", "source"] }, documentBytes: 65_536, mostInOneLaw: 64,
   /** What a rule in the law's own rules is asked about a change of law. */
   asked: { amend: "law.amend", recovery: "law.recover", veto: "law.veto" }, answers: ["yes", "no", "cannot tell"],
 };
@@ -884,6 +887,7 @@ function readRule(document, digest) {
 
 /** The rules an entry brings: only what its laws name, and all of it that was not carried before. */
 function carriedRules(s, given, laws) {
+  need(laws.every((law) => new Set(rulesIn(law).map(voiceOf)).size <= RULE.mostInOneLaw), "a law asks too many rules");
   const named = new Set(laws.flatMap(rulesIn).map((r) => r.rule));
   const carried = {};
   if (given !== undefined) {

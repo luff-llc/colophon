@@ -1,6 +1,7 @@
 //! The law in force, in words and as data, for the drafting tools: the CLI's `colophon law` and
 //! the apps' Access page show the same thing. Nothing here signs or changes the account.
 use super::Account;
+use crate::v05::history::law::ruled_open;
 use colophon_law::file::law_json;
 use colophon_law::show::{mermaid, validator_text, Names};
 use colophon_law::{law_keys, preview_all, warnings, Law, Level, Warning, World};
@@ -229,11 +230,53 @@ fn warning_text(w: &Warning, n: &Labels) -> String {
     }
 }
 
+/// The model's warnings, and what it does not count as open: a door that an installed rule opens
+/// by itself, to anyone, whenever it says yes.
+fn warned(after: &World, me: &str, n: &Labels) -> Vec<String> {
+    let mut found: Vec<String> = warnings(after, me).iter().map(|w| warning_text(w, n)).collect();
+    let Some(law) = after.law(me) else {
+        return found;
+    };
+    let grants = law.grants.iter().map(|g| (format!("use grant {} ({})", g.id, g.acts.join(", ")), &g.holder));
+    let doors = [
+        ("do what the rules ask \"use\" for", &law.use_),
+        ("do what the rules ask \"sensitive\" for", &law.sensitive),
+        ("change these rules", &law.amend),
+        ("cancel a waiting change", &law.veto),
+        ("recover these rules", &law.recovery),
+    ];
+    let doors = doors.into_iter().map(|(what, door)| (what.to_owned(), door));
+    for (what, door) in doors.chain(grants) {
+        if !door.open() && ruled_open(door) {
+            found.push(format!("anyone at all could {what} whenever an installed rule says yes"));
+        }
+    }
+    found
+}
+
+/// What each door of these rules asks for, where the draft asks for something else.
+fn doors_moved(law: &Law, draft: &Law, n: &Labels) -> Vec<Value> {
+    let of = |l: &Law| {
+        [
+            ("use", l.use_.clone()),
+            ("sensitive", l.sensitive.clone()),
+            ("amend", l.amend.clone()),
+            ("veto", l.veto.clone()),
+            ("recovery", l.recovery.clone()),
+        ]
+    };
+    of(law)
+        .into_iter()
+        .zip(of(draft))
+        .filter(|((_, was), (_, now))| was != now)
+        .map(|((door, was), (_, now))| {
+            json!({"door": door, "was": validator_text(&was, n), "now": validator_text(&now, n)})
+        })
+        .collect()
+}
+
 fn check(after: &World, me: &str, n: &Labels) -> LawView {
-    let found: Vec<String> = warnings(after, me)
-        .iter()
-        .map(|w| warning_text(w, n))
-        .collect();
+    let found = warned(after, me, n);
     let text = if found.is_empty() {
         "No warnings.".to_owned()
     } else {
@@ -299,17 +342,19 @@ fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &
             changes.push(json!({"key": k, "label": n.key(k), "account": account, "allowed": allowed, "onRule": on_rule, "refused": refused}));
         }
     }
+    let doors = doors_moved(law, draft, n);
+    for door in &doors {
+        let of = |field: &str| door[field].as_str().unwrap_or_default().to_owned();
+        text.push_str(&format!("{} asked for {}, and will ask for {}.\n", of("door"), of("was"), of("now")));
+    }
     let asks = validator_text(&law.amend, n);
     text.push_str(&format!("Adopting it needs {asks}."));
-    let warned: Vec<String> = warnings(after, me)
-        .iter()
-        .map(|w| warning_text(w, n))
-        .collect();
+    let warned = warned(after, me, n);
     for w in &warned {
         text.push_str(&format!("\nWarning: {w}"));
     }
     ok(
-        json!({"changes": changes, "adoptionNeeds": asks, "warnings": warned}),
+        json!({"changes": changes, "doors": doors, "adoptionNeeds": asks, "warnings": warned}),
         text,
     )
 }
@@ -354,5 +399,31 @@ mod tests {
             let found = ["allowed", "onRule", "refused"].map(|k| changes[0][k].as_array().unwrap().len());
             assert_eq!(found, expect, "{from} to {to}: {}", view.text);
         }
+    }
+
+    #[test]
+    fn a_door_that_a_rule_opens_by_itself_is_warned_about() {
+        let names = Labels { keys: BTreeMap::new(), me: "library".into() };
+        let rule = json!({"rule": "ab".repeat(32), "with": {}});
+        let warned = |holder: Value| {
+            let found = check(&world(&holder), "library", &names).value["warnings"].clone();
+            found.as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains("installed rule")).count()
+        };
+        assert_eq!(warned(rule.clone()), 1);
+        assert_eq!(warned(json!({"either": [{"key": "agent"}, rule]})), 1);
+        assert_eq!(warned(json!({"both": [{"key": "agent"}, rule]})), 0);
+        assert_eq!(warned(json!({"key": "agent"})), 0);
+
+        // Nobody gains anything by name, and the preview still says who may change the rules.
+        let before = world(&json!("nobody"));
+        let mut after = before.clone();
+        let amend = &mut after.accounts.get_mut("library").unwrap().amend;
+        *amend = world(&json!({"either": [{"key": "owner"}, rule]})).accounts["library"].grants[0].holder.clone();
+        let (law, draft) = (&before.accounts["library"], &after.accounts["library"]);
+        let view = preview(&before, &after, law, draft, "library", &names);
+        assert_eq!(view.value["doors"][0]["door"], "amend");
+        assert_eq!(view.value["doors"].as_array().unwrap().len(), 1);
+        let warnings = view.value["warnings"].to_string();
+        assert!(warnings.contains("anyone at all could change these rules whenever"), "{warnings}");
     }
 }

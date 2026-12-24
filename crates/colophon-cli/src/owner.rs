@@ -694,10 +694,14 @@ fn create(
         .filter(|r| r["kinds"].as_array().is_some_and(|k| !k.is_empty())
             && r["namespace"].as_str().is_some_and(|ns| spaces.iter().any(|s| s == ns)))
         .map(
-            |r| colophon_core::v05::write::records::NamespaceDeclaration {
-                namespace: r["namespace"].as_str().unwrap_or_default().to_owned(),
-                kinds: r["kinds"].as_array().cloned().unwrap_or_default(),
-                members: vec![],
+            |r| {
+                let namespace = r["namespace"].as_str().unwrap_or_default();
+                let had = r["kinds"].as_array().map(Vec::as_slice).unwrap_or_default();
+                colophon_core::v05::write::records::NamespaceDeclaration {
+                    namespace: namespace.to_owned(),
+                    kinds: colophon_core::catalog::caught_up(namespace, had),
+                    members: vec![],
+                }
             },
         )
         .collect();
