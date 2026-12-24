@@ -6569,7 +6569,9 @@ fn writing_is_kept_when_a_change_leaves_a_grant_that_holds_nothing() {
     let changes: [(&str, Change); 4] = [
         ("held by nobody", |law, id, _| grant_of(law, id).holder = Validator::Nobody),
         ("held by another", |law, id, owner| grant_of(law, id).holder = Validator::Key(owner.into())),
-        ("only for owners", |law, _, _| drop(law.levels.insert("member".into(), Level::Amend))),
+        ("only for owners", |law, _, _| {
+            law.levels.insert("member".into(), Level::Amend);
+        }),
         ("out of reach", |law, id, _| {
             law.levels.insert("member".into(), Level::Sensitive);
             grant_of(law, id).reach = Level::Use;
