@@ -6945,7 +6945,14 @@ impl Handed {
         let terms = json!({"records": [{"namespace": "notes", "access": "read"}], "expires": self.date(10)});
         let now = self.f.account.now_ms();
         let request = request_for(&self.f, &self.f.host, id, "Agent", "agent", terms.clone(), now);
-        self.hand("member.add", &json!({"request": b64(&request.raw), "terms": terms}));
+        let (seed, paired) = (self.f.host.fresh(), scanned(&self.f, &request.raw));
+        let evidence = self
+            .f
+            .account
+            .begin_approve(&request.raw, terms, std::slice::from_ref(&self.approver), seed, paired)
+            .unwrap();
+        assert!(matches!(evidence.change(), LawChange::Admit(_)));
+        sign_law(&mut self.f, evidence);
     }
     /// The agent held to reading `scope`, for `days` more when given.
     fn limit(&self, scope: &[&str], days: Option<i64>) -> Value {

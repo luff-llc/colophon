@@ -955,6 +955,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact_as_signed(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_law_with_homes(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof(
@@ -1619,6 +1621,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact(`ptr`: Long,`proposal`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact_as_signed(`ptr`: Long,`proposal`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_law_with_homes(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`homeAddresses`: RustBuffer.ByValue,`keysJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`evidence`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_live_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -2641,13 +2645,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_import() and 0xFFFF) != 64191) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 26259) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 14107) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() and 0xFFFF) != 18120) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact_as_signed() and 0xFFFF) != 42753) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_with_homes() and 0xFFFF) != 38644) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() and 0xFFFF) != 36796) {
@@ -2818,7 +2825,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_show_json() and 0xFFFF) != 57146) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_statement() and 0xFFFF) != 36467) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_statement() and 0xFFFF) != 4213) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_waiting_json() and 0xFFFF) != 65507) {
@@ -5141,7 +5148,9 @@ public interface AccountEngineInterface {
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-     * acts that let a member or a home in or give one more.
+     * acts that give a member more. It lets nobody in: `begin_approve` lets in a key whose
+     * pairing is confirmed, `begin_law_with_homes` a home; an act with a `request` here is
+     * `refused:outOfScope`.
      */
     fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction
     
@@ -5155,6 +5164,15 @@ public interface AccountEngineInterface {
      * since: such a member cannot hold off its removal by writing. No entropy.
      */
     fun `beginLawEnactAsSigned`(`proposal`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
+     * `begin_law` for acts that let homes in (`home.add` with the home's `request` and `terms`),
+     * beside any others. `home_addresses` says where each of those requests was fetched, in the
+     * order of the acts: pass only an address the owner gave, whose home itself answered with that
+     * request over TLS. The request must be a home's, ask only to serve as one and name that
+     * address or a place under it. It lets in no device, app or agent. 32 bytes of entropy.
+     */
+    fun `beginLawWithHomes`(`changeJson`: kotlin.String, `homeAddresses`: List<kotlin.String>, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
@@ -5456,7 +5474,7 @@ public interface AccountEngineInterface {
     fun `lawShowJson`(): kotlin.String
     
     /**
-     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * The bytes each signer of a law entry signs first (see `begin_law` and `begin_law_with_homes`). `change_json` is a
      * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
     fun `lawStatement`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>): kotlin.ByteArray
@@ -6219,7 +6237,9 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-     * acts that let a member or a home in or give one more.
+     * acts that give a member more. It lets nobody in: `begin_approve` lets in a key whose
+     * pairing is confirmed, `begin_law_with_homes` a home; an act with a `request` here is
+     * `refused:outOfScope`.
      */
     @Throws(AccountException::class)override fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction {
             return FfiConverterTypeAccountAction.lift(
@@ -6271,6 +6291,33 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`proposal`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * `begin_law` for acts that let homes in (`home.add` with the home's `request` and `terms`),
+     * beside any others. `home_addresses` says where each of those requests was fetched, in the
+     * order of the acts: pass only an address the owner gave, whose home itself answered with that
+     * request over TLS. The request must be a home's, ask only to serve as one and name that
+     * address or a place under it. It lets in no device, app or agent. 32 bytes of entropy.
+     */
+    @Throws(AccountException::class)override fun `beginLawWithHomes`(`changeJson`: kotlin.String, `homeAddresses`: List<kotlin.String>, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_law_with_homes(
+        it,
+        
+        FfiConverterString.lower(`changeJson`),
+        FfiConverterSequenceString.lower(`homeAddresses`),
+        FfiConverterSequenceString.lower(`keysJson`),
+        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterSequenceTypeSignature.lower(`evidence`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -7352,7 +7399,7 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+     * The bytes each signer of a law entry signs first (see `begin_law` and `begin_law_with_homes`). `change_json` is a
      * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
     @Throws(AccountException::class)override fun `lawStatement`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>): kotlin.ByteArray {
