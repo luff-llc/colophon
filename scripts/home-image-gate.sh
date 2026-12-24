@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # May this commit's home image be published? Waits until the Colophon CI jobs that cover the image (Rust, web and home;
 # the image holds no Swift) have settled in the newest CI run of GITHUB_SHA, and succeeds only when all of them passed.
-# .github/workflows/home-image.yml asks before every write to the registry, so a job re-run on its own is judged by
-# what CI says now, not by an earlier answer. Tested by scripts/test-home-image-gate.py.
+# .github/workflows/home-image.yml asks before it pushes or tags this commit's image, so a job re-run on its own is
+# judged by what CI says now, not by an earlier answer. (:latest only re-points at a version already published.) Tested by scripts/test-home-image-gate.py.
 set -euo pipefail
 
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
