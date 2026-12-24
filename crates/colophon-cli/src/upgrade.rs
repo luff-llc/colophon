@@ -472,6 +472,37 @@ pub(crate) fn only_for_good(held: &std::collections::BTreeMap<String, usize>) ->
     held.keys().all(|why| why == "held:revokedBackdated")
 }
 
+/// Refuse a copy with a file on disk that could not be read, or a live value older than one this
+/// computer has seen: what it held is unknown.
+pub(crate) fn check_reads(key: &Session) -> CliResult<()> {
+    key.engine.check_final_sync_reads()?;
+    if !key.engine.stale_live().is_empty() {
+        return Err(CliError::refused("unavailable", &format!(
+            "a value kept here by {} is older than one it had before: sync, then preview again", key.dir.name,
+        )));
+    }
+    Ok(())
+}
+
+/// The kinds of a library whose rules name a key's ID as a writer. Keys have other IDs in a new library.
+fn kinds_naming_keys(declared: &Value) -> Vec<Value> {
+    let named = |who: &Value| {
+        let who: Vec<_> = who.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        !who.contains(&"any") && who.iter().any(|id| is_lower_hex(id, 32))
+    };
+    let mut out = Vec::new();
+    for row in declared.as_array().into_iter().flatten() {
+        for kind in row["kinds"].as_array().into_iter().flatten() {
+            let fields: Vec<_> = kind["rules"]["writers"].as_object().into_iter().flatten()
+                .filter(|(_, who)| named(who)).map(|(field, _)| field).collect();
+            if !fields.is_empty() {
+                out.push(json!({"namespace": row["namespace"], "kind": kind["name"], "fields": fields}));
+            }
+        }
+    }
+    out
+}
+
 /// When the new library's importing key stops, if it is still kept here.
 fn importer_end(env: &Env, library: &str) -> CliResult<Option<i64>> {
     let importer = Session::open_snapshot(env, MemberDir::new(&env.root, library, COMBINE_IMPORTER)?)?;
@@ -510,18 +541,8 @@ impl Old {
         self.account().held_back(&self.readers(), &self.copies(), &self.unread())
     }
 
-    /// Refuse a copy with a file on disk that could not be read, or a live value older than one this
-    /// computer has seen: what it held is unknown.
     fn check_reads(&self) -> CliResult<()> {
-        for key in &self.keys {
-            key.engine.check_final_sync_reads()?;
-            if !key.engine.stale_live().is_empty() {
-                return Err(CliError::refused("unavailable", &format!(
-                    "a value kept here by {} is older than one it had before: sync, then preview again", key.dir.name,
-                )));
-            }
-        }
-        Ok(())
+        self.keys.iter().try_for_each(check_reads)
     }
 
     /// Refuse while something of the library that is stored here, or on a key kept here, would
@@ -573,8 +594,12 @@ impl Old {
             .map(|(s, why)| (&s.dir.name, why)).collect::<std::collections::BTreeMap<_, _>>());
         result["held"] = json!(self.held());
         result["unansweredSuggestions"] = json!(account.unanswered_proposals(&self.readers()));
-        let here: BTreeSet<&str> = self.keys.iter().map(Session::id).collect();
+        // The new library has these made for it. Any other key kept here, as an agent's, has to join it again.
+        let here: BTreeSet<&str> = self.keys.iter()
+            .filter(|s| [OWNER, DEVICE, COMBINE_IMPORTER].contains(&s.dir.name.as_str()))
+            .map(Session::id).collect();
         let policy = account.policy();
+        let declared = account.declared_namespaces();
         result["toDoAgain"] = json!({
             "members": account.members().into_iter()
                 .filter(|m| m.member.revoked_at.is_none() && !m.home && !here.contains(m.member.id.as_str()))
@@ -589,6 +614,10 @@ impl Old {
             "otherHomes": account.homes().len().saturating_sub(1),
             "thresholds": {"control": policy.threshold, "recover": policy.recover_threshold, "add": policy.add_threshold},
             "law": account.law_installed(),
+            "kinds": kinds_naming_keys(&declared),
+            "podcastJobs": account.waiting_jobs(&self.readers())?,
+            "deviceDecisions": declared.as_array().is_some_and(|rows| rows.iter()
+                .any(|row| row["namespace"] == colophon_core::catalog::DEVICE_DECISIONS.namespace)),
         });
         Ok(result)
     }
@@ -842,6 +871,35 @@ fn text(v: &Value) -> String {
     let owned = again["ownedAccounts"].as_array().map_or(0, Vec::len);
     if owned != 0 {
         out.push_str(&format!("\n{owned} accounts of apps or machines are made again."));
+    }
+    if count(&again["otherHomes"]) != 0 {
+        out.push_str(&format!("\n{} other homes are added again.", again["otherHomes"]));
+    }
+    let must = &again["thresholds"];
+    if ["control", "recover", "add"].iter().any(|what| count(&must[what]) > 1) {
+        out.push_str(&format!(
+            "\nHow many keys must agree is set again: {} to change the library, {} to recover it, {} to add a key.",
+            must["control"], must["recover"], must["add"],
+        ));
+    }
+    if again["law"] == true {
+        out.push_str("\nThe library's own rules for changes (`colophon law`) are set again.");
+    }
+    for row in again["kinds"].as_array().into_iter().flatten() {
+        let fields: Vec<_> = row["fields"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        out.push_str(&format!(
+            "\n{}: the kind {} names the keys that may write {}. Keys have other IDs in the new library, so add \
+             those (`colophon kinds update`).",
+            row["namespace"].as_str().unwrap_or_default(), row["kind"].as_str().unwrap_or_default(), fields.join(", "),
+        ));
+    }
+    let jobs = again["podcastJobs"].as_array().map_or(0, Vec::len);
+    if jobs != 0 {
+        out.push_str(&format!(
+            "\n{jobs} podcast requests wait for a worker that has another ID in the new library: ask again there."));
+    }
+    if again["deviceDecisions"] == true {
+        out.push_str("\nEach device asks again for what it decided for itself (library.devices).");
     }
     if let Some(spaces) = v["check"]["namespaces"].as_object() {
         for (ns, c) in spaces.iter().filter(|(_, c)| count(&c["missing"]) + count(&c["differences"]) != 0) {

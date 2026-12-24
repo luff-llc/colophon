@@ -3,7 +3,7 @@ use crate::commands::Reply;
 use crate::dir::{list_members, select_member, unusable_members, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
-use crate::upgrade::{behind_text, file_digest, file_here, merge_text, note_merge, only_for_good, try_merge};
+use crate::upgrade::{behind_text, check_reads, file_digest, file_here, merge_text, note_merge, only_for_good, try_merge};
 use crate::owner::{
     create_import_destination, library_expiry, split_home, COMBINE_IMPORTER, DEVICE,
 };
@@ -299,14 +299,20 @@ pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<
     Ok(Sources { keys: source, left_out, ended })
 }
 
-/// The other copies of a key's library kept here, as they are, and the names of those that can't be read.
+/// The other copies of a key's library kept here, as they are, and the names of those that can't be read whole.
 pub(crate) fn other_copies(env: &Env, key: &MemberDir) -> CliResult<(Vec<Session>, Vec<String>)> {
     let mut left_out = unusable_members(&env.root, &key.account)?;
     let mut copies = Vec::new();
     for dir in list_members(&env.root)?.into_iter().filter(|dir| dir.account == key.account && dir.name != key.name) {
         let name = dir.name.clone();
         match Session::open_snapshot(env, dir) {
-            Ok(session) => copies.push(session),
+            Ok(session) => {
+                // What of it can be read still counts.
+                if check_reads(&session).is_err() {
+                    left_out.push(name);
+                }
+                copies.push(session);
+            }
             // It was never let in, so it has written nothing.
             Err(CliError::Standing { .. }) => {}
             Err(_) => left_out.push(name),
@@ -407,7 +413,7 @@ fn bring_in(
     let mut source = if review.is_some() {
         let mut reader = crate::join::open(env, dir)?;
         reader.sync_import(env)?;
-        reader.engine.check_final_sync_reads()?;
+        check_reads(&reader)?;
         reader
     } else {
         Session::open_snapshot(env, dir)?
@@ -437,6 +443,10 @@ fn bring_in(
     })?;
     if !left_out.is_empty() {
         result["keysLeftOut"] = json!(left_out);
+    }
+    // A preview names what an approval refuses.
+    if let (Err(error), Some(blockers)) = (check_reads(&source), result["blockers"].as_array_mut()) {
+        blockers.push(json!(error.detail()));
     }
     result["from"] = json!(source.dir.account);
     result["into"] = json!(into.dir.account);
