@@ -254,7 +254,8 @@ pub fn owner_remove(law: &Law, id: &str) -> Result<Law, Refused> {
 
 /// `device.remove` and `key.remove`: take a key out everywhere it speaks: every level, veto,
 /// recovery, and every grant it holds. A grant left with nobody to hold it is dropped. If no
-/// key could then change the rules, the law is still built: `model::warnings` says `LawFrozen`.
+/// key could then change the rules, the law is still built: `model::warnings` says `LawFrozen`,
+/// and the core signs no such act.
 pub fn key_remove(law: &Law, id: &str) -> Result<Law, Refused> {
     let k = key(id)?;
     let named = [

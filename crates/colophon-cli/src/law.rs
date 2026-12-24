@@ -371,6 +371,7 @@ fn sync_before_change(
         }
         crate::owner::agree(
             env,
+            owner,
             yes,
             "Sync this device and sign the change with the work received so far? [y/N] ",
             "nothing changed",
@@ -482,10 +483,14 @@ pub fn write(
                 let since = if newcomers.contains(&id) { " It was let in after this change was signed." } else { "" };
                 env.say(&format!("\"{name}\" loses access.{since}"));
             }
+            for id in s.engine.account().newer_access_cut(proposal)?.iter().filter(|id| !newcomers.contains(id)) {
+                let name = names.get(id).unwrap_or(id);
+                env.say(&format!("\"{name}\" was given access after this change was signed, and loses some of it."));
+            }
             // Always asked: what it leaves out may be work of someone whose access has ended meanwhile, who is not named.
             if drop_late {
                 env.say("Where this change ends someone's writing, work it does not list can be left out, even what was written before it was signed.");
-                crate::owner::agree(env, yes, "Sync this device if needed, and put it in force exactly as it was signed? [y/N] ", "proposal remains pending")?;
+                crate::owner::agree(env, &mut s, yes, "Sync this device if needed, and put it in force exactly as it was signed? [y/N] ", "proposal remains pending")?;
             }
             // The proposal already fixes the approved records. Check this device
             // for any later writing before installing that decision.
@@ -493,6 +498,7 @@ pub fn write(
                 if !drop_late {
                     crate::owner::agree(
                         env,
+                        &mut s,
                         yes,
                         "Sync this device before enacting? New writing requires a new proposal. [y/N] ",
                         "proposal remains pending",

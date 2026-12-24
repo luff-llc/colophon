@@ -6846,23 +6846,200 @@ fn a_waiting_removal_says_whether_it_does_more() {
     assert_eq!((waiting.drops_keys, waiting.removes_key_only), (vec![id], false));
 }
 
-/// Nor is it that key alone when the rules could never be changed again.
-#[test]
-fn a_removal_that_leaves_nobody_to_change_the_rules_is_not_the_key_alone() {
+/// Owners who decide together: `f.d` and the key this returns.
+fn with_joint_owner(delay: u64) -> (Fixture, String) {
+    use colophon_law::Validator::{self, Key};
     let mut f = create(&["notes"]);
     appoint_home(&mut f);
     let id = f.host.identity(61);
     let descriptor = f.host.raw_controller(&id, "Tablet", &["approve"]);
     assert!(!do_act(&mut f, "device.add", json!({"key": descriptor, "standing": "owner"})));
-    let both = colophon_law::Validator::both(colophon_law::Validator::Key(f.d.clone()), colophon_law::Validator::Key(id.clone()));
     let mut law = law_in_force(&f);
-    law.amend = both;
-    law.amend_delay = 3_600;
+    law.amend = Validator::both(Key(f.d.clone()), Key(id.clone()));
+    law.amend_delay = delay;
     change_law(&mut f, LawChange::Amend(law));
-    let evidence = f.account.begin_act("key.remove", &json!({"key": id}), vec![], &[f.d.clone(), id.clone()], None).unwrap();
+    (f, id)
+}
+
+/// A named act never leaves rules nobody can change: not signed, not drafted and not shown as if it could be.
+#[test]
+fn a_joint_owners_key_is_not_removed_without_the_others_say() {
+    let (mut f, id) = with_joint_owner(0);
+    let both = [f.d.clone(), id.clone()];
+    let args = json!({"key": id});
+    for act in ["key.remove", "device.remove"] {
+        for refused in [
+            f.account.begin_act(act, &args, vec![], &both, None).map(drop),
+            f.account.act_preview(act, &args).map(drop),
+            f.account.act_draft(act, &args).map(drop),
+        ] {
+            assert!(refused.unwrap_err().detail().contains("owner.remove"), "{act}");
+        }
+    }
+    // Only what the acts come to together counts.
+    let more = f.host.identity(62);
+    let descriptor = f.host.raw_controller(&more, "Desk", &["approve"]);
+    let acts = [
+        ("key.remove".to_owned(), args.clone()),
+        ("device.add".to_owned(), json!({"key": descriptor, "standing": "owner"})),
+    ];
+    f.account.begin_acts(&acts, vec![], &both, None).unwrap();
+
+    // The act it names leaves the other owner in charge, who is then the last and can't go.
+    let evidence = f.account.begin_act("owner.remove", &args, vec![], &both, None).unwrap();
+    sign_law(&mut f, evidence);
+    assert_eq!(law_in_force(&f).amend, colophon_law::Validator::Key(f.d.clone()));
+    let refused = f.account.act_preview("key.remove", &json!({"key": f.d})).unwrap_err();
+    assert!(refused.detail().contains("add another owner first"), "{refused:?}");
+}
+
+/// Rules someone wrote themselves may do that, with a warning. A waiting one is not told as that key's removal.
+#[test]
+fn a_removal_that_leaves_nobody_to_change_the_rules_is_not_the_key_alone() {
+    let (mut f, id) = with_joint_owner(3_600);
+    let law = colophon_law::modules::validators::key_remove(&law_in_force(&f), &id).unwrap();
+    assert!(f.account.law_check(&law).unwrap().text.contains("nobody could ever change these rules again"));
+    let evidence =
+        f.account.begin_law_evidence(LawChange::Propose(law), vec![], &[f.d.clone(), id.clone()]).unwrap();
     sign_law(&mut f, evidence);
     let waiting = f.account.law_waiting().pop().unwrap();
     assert_eq!((waiting.drops_keys, waiting.removes_key_only), (vec![id], false), "nobody could change the rules");
+}
+
+/// A library whose changes wait, with a key that lets others in, and the agent it let in to read the notes for ten days.
+struct Handed {
+    f: Fixture,
+    home: String,
+    approver: String,
+    agent: String,
+}
+
+impl Handed {
+    fn new(delay: u64) -> Self {
+        let mut f = create(&["notes"]);
+        declare(&mut f, "board");
+        let home = appoint_home(&mut f);
+        let approver = f.host.identity(54);
+        let ends = f.account.now_ms() / 1000 + 90 * 86_400;
+        let key = f.host.raw_controller(&approver, "CI", &["approve"]);
+        do_act(&mut f, "approver.add", json!({"key": key, "scope": {"notes": "write", "board": "read"}, "expires": ends}));
+        let agent = f.host.identity(55);
+        let mut handed = Self { f, home, approver, agent: agent.clone() };
+        handed.let_in(&agent);
+        delay_changes(&mut handed.f, delay);
+        handed
+    }
+    fn date(&self, days: i64) -> String {
+        colophon_core::v05::write::format_date((self.f.account.now_ms() / 1000 + days * 86_400) * 1000)
+    }
+    fn hand(&mut self, act: &str, args: &Value) {
+        let seed = self.f.host.fresh();
+        let evidence =
+            self.f.account.begin_admit(act, args, std::slice::from_ref(&self.approver), Some(seed)).unwrap();
+        assert!(matches!(evidence.change(), LawChange::Admit(_)));
+        sign_law(&mut self.f, evidence);
+    }
+    fn let_in(&mut self, id: &str) {
+        let terms = json!({"records": [{"namespace": "notes", "access": "read"}], "expires": self.date(10)});
+        let now = self.f.account.now_ms();
+        let request = request_for(&self.f, &self.f.host, id, "Agent", "agent", terms.clone(), now);
+        self.hand("member.add", &json!({"request": b64(&request.raw), "terms": terms}));
+    }
+    /// The agent held to reading `scope`, for `days` more when given.
+    fn limit(&self, scope: &[&str], days: Option<i64>) -> Value {
+        let scope: serde_json::Map<String, Value> = scope.iter().map(|ns| ((*ns).to_owned(), json!("read"))).collect();
+        let mut args = json!({"member": self.agent, "scope": scope});
+        if let Some(days) = days {
+            args["expires"] = json!(self.f.account.now_ms() / 1000 + days * 86_400);
+        }
+        args
+    }
+    fn waits(&mut self, act: &str, args: Value) -> String {
+        assert!(do_act(&mut self.f, act, args));
+        record_head(&mut self.f, &self.home)
+    }
+    /// It stays waiting and names whom it takes from, until it is put in force as it was signed.
+    fn held_back(&mut self, proposal: &str, whom: &str) {
+        let f = &mut self.f;
+        f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+        assert_eq!(f.account.newer_access_cut(proposal).unwrap(), [whom.to_owned()]);
+        assert!(f.account.law_waiting()[0].ends_writing);
+        let refused = f.account.begin_law_enact(proposal).unwrap_err();
+        assert!(refused.detail().contains("\"Agent") && refused.detail().contains("while it waited"), "{refused:?}");
+        let enact = f.account.begin_law_enact_as_signed(proposal).unwrap();
+        run(&mut f.account, &f.host, enact);
+        assert!(f.account.law_waiting().is_empty());
+    }
+    fn goes_on(&mut self, proposal: &str) {
+        let f = &mut self.f;
+        f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+        assert_eq!(f.account.newer_access_cut(proposal).unwrap(), Vec::<String>::new());
+        assert!(!f.account.law_waiting()[0].ends_writing);
+        let enact = f.account.begin_law_enact(proposal).unwrap();
+        run(&mut f.account, &f.host, enact);
+    }
+}
+
+#[test]
+fn a_held_change_does_not_narrow_what_was_given_since_unsaid() {
+    let more = |h: &Handed, records: Value, days: Option<i64>| {
+        let mut args = json!({"member": h.agent, "records": records});
+        if let Some(days) = days {
+            args["expires"] = json!(h.date(days));
+        }
+        args
+    };
+    let board = json!([{"namespace": "board", "access": "read"}]);
+
+    // A part it was given since, to read only: no writing of theirs would say it.
+    let mut h = Handed::new(3_600);
+    let proposal = h.waits("member.limit", h.limit(&["notes"], None));
+    h.hand("member.access", &more(&h, board.clone(), None));
+    h.held_back(&proposal, &h.agent.clone());
+
+    // Longer access given since, cut short again.
+    let mut h = Handed::new(3_600);
+    let proposal = h.waits("member.limit", h.limit(&["notes"], Some(5)));
+    h.hand("member.access", &more(&h, json!([]), Some(20)));
+    h.held_back(&proposal, &h.agent.clone());
+
+    // More given since that the change leaves alone.
+    let mut h = Handed::new(3_600);
+    let proposal = h.waits("member.limit", h.limit(&["notes", "board"], Some(30)));
+    h.hand("member.access", &more(&h, board, Some(20)));
+    h.goes_on(&proposal);
+}
+
+#[test]
+fn a_held_change_narrows_or_ends_who_was_in_with_the_same_access_as_it_was_meant_to() {
+    let mut h = Handed::new(3_600);
+    let proposal = h.waits("member.limit", h.limit(&["notes"], Some(5)));
+    h.goes_on(&proposal);
+    // Whoever is taken out goes, whatever they were given meanwhile.
+    let mut h = Handed::new(3_600);
+    let proposal = h.waits("device.remove", json!({"key": h.agent}));
+    h.hand("member.access", &json!({"member": h.agent, "records": [], "expires": h.date(20)}));
+    let f = &mut h.f;
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    assert_eq!(f.account.newer_access_cut(&proposal).unwrap(), Vec::<String>::new());
+    f.account.begin_law_enact(&proposal).unwrap();
+}
+
+/// A law file may name a key before it is let in, and hold it to less than it is then given.
+#[test]
+fn a_held_law_that_holds_someone_let_in_since_to_less_says_so() {
+    let mut h = Handed::new(0);
+    let later = h.f.host.identity(56);
+    let mut law = law_in_force(&h.f);
+    let mut grant = law.grants.iter().find(|g| g.id == h.agent).unwrap().clone();
+    (grant.id, grant.holder) = (later.clone(), colophon_law::Validator::Key(later.clone()));
+    grant.expires = Some((h.f.account.now_ms() / 1000 + 5 * 86_400) as u64);
+    law.grants.push(grant);
+    change_law(&mut h.f, LawChange::Propose(law));
+    let proposal = record_head(&mut h.f, &h.home);
+    h.let_in(&later);
+    assert!(h.f.account.newcomers_ended(&proposal).unwrap().is_empty(), "it stays in, for less long");
+    h.held_back(&proposal, &later);
 }
 
 /// Ending a member names what it wrote in every part it could write. One this device does not hold would be lost.

@@ -64,7 +64,7 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | `device.remove` | Removes the key everywhere it speaks. Starts a new epoch for every namespace it could read | yes, by adding it again | "Remove this device" |
 | `passkey.add` | Adds a passkey as a key in the amend validator. Where it alone can change the rules it also opens the library on a new device | yes | "Add a passkey" |
 | `securityKey.add` | Adds a security key as a key in the amend validator | yes | "Add a security key" |
-| `key.remove` | Removes a passkey or security key. Refuses to retire the vault without a surviving slot that can rotate it | yes | "Remove this key" |
+| `key.remove` | Removes a passkey or security key. Refuses to retire the vault without a surviving slot that can rotate it, and to leave nobody who can change the rules: an owner who decides with others goes with `owner.remove` | yes | "Remove this key" |
 | `app.add` | Creates an app account owned by the library (its amend validator is the library), whose law names this device's key, and grants it record acts | yes, by `app.remove` | "Let Sepia use your books" |
 | `app.access` | Changes the record acts an app's grant lists | yes | "Change what Sepia can use" |
 | `app.remove` | Drops the app account's grant. New epoch for what it could read | yes | "Remove Sepia's access" |

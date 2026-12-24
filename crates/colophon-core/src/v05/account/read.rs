@@ -179,7 +179,7 @@ pub struct WaitingLaw {
     pub removes: Vec<String>,
     /// It ends someone's writing, and names what is kept of it. What they wrote since is lost
     /// unless the device that enacts it takes the last records in first. Also when it would
-    /// put out someone let in since it was signed.
+    /// take away access given since it was signed.
     pub ends_writing: bool,
     /// The keys it gives more record access.
     pub widens: Vec<String>,
@@ -192,7 +192,7 @@ pub struct WaitingLaw {
     /// The library's own keys it removes.
     pub drops_keys: Vec<String>,
     /// It takes that one key out as `key.remove` would now, and does nothing beside it: it ends or narrows no one,
-    /// and the keys left can still change the rules.
+    /// and the keys left can still change the rules, or `key.remove` would be refused.
     pub removes_key_only: bool,
     /// It changes which homes keep the library, or which one orders it.
     pub homes: bool,
@@ -1835,11 +1835,7 @@ impl Account {
                 let removes_key_only = match drops_keys.as_slice() {
                     [key] => self
                         .begin_act("key.remove", &serde_json::json!({ "key": key }), Vec::new(), std::slice::from_ref(&by), None)
-                        .is_ok_and(|would| self.waiting_is(&id, &would, None))
-                        && proposed.as_ref().is_some_and(|next| {
-                            let left: Vec<_> = own_keys(next).into_iter().collect();
-                            colophon_law::model::speaks(&st.preview_law(next, &accounts).world(), &left, &next.amend)
-                        }),
+                        .is_ok_and(|would| self.waiting_is(&id, &would, None)),
                     _ => false,
                 };
                 let next_law = proposed.map(|next| *next);
@@ -1847,7 +1843,7 @@ impl Account {
                 // Also what it takes from someone let in, or given more, since it was signed.
                 let ends_writing = !list("removed").is_empty()
                     || !list("retained").is_empty()
-                    || st.newcomers_ended(&id, self.now_ms).is_ok_and(|ended| !ended.is_empty())
+                    || st.newer_access_cut(&id, self.now_ms).is_ok_and(|cut| !cut.is_empty())
                     || next_law.as_ref().is_some_and(|next| !self.writing_scopes(next, &accounts).is_empty());
                 // Given more by the entry, or let up by the law to what its terms already give.
                 let mut widens: Vec<String> = ids("access");

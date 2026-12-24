@@ -208,7 +208,8 @@ colophon cosign "$answer"               # yours: completes it
 
 `colophon cosign` alone lists what still waits. Robin's first change is their own device, so it
 starts with one line for you. The change is read against each computer's own copy of the library; if
-the library changed in between, make it again.
+the library changed in between, make it again. Complete it within five minutes: it carries the date of the first signature,
+and a home takes no change that is older.
 
 Alone, each owner still reads and writes, and ends an agent's or a device's access with `colophon revoke`. `keys request` without `--owner` adds another computer of the owner who runs
 `keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
@@ -264,7 +265,8 @@ the signed proposal ends writing, the CLI asks to sync this device again
 new work in the affected permissions requires cancelling, syncing and proposing
 again, or `law enact <proposal> --drop-late-writes`, which takes the change as it was signed:
 where it ends someone's writing, work it doesn't list can be left out, even work written before it was signed that
-arrived later. It asks first. The same goes for a change that would put out someone let in since it was signed. Edits still offline elsewhere stay excluded even if access returns.
+arrived later. It asks first. The same goes for a change that would put
+out someone let in since it was signed, or take back some of what someone was given since: `changes` names them. Edits still offline elsewhere stay excluded even if access returns.
 
 A single change can name up to 15,405 record digests. The whole authority body
 must also fit in 1 MiB. Narrow fewer permissions at once if the change is too

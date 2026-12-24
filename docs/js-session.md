@@ -290,7 +290,7 @@ session that signed it puts it in force once it is due, `enactChange(id)` does s
 where a key is removed `enactChange(id, keeping)` and `performAct(act, args, keeping)` take the library's other passkeys.
 A change that needs one of those, or gives what this device's key can't open, stays waiting until then.
 Each syncs with every home first, so it waits while a home can't be heard, and is refused if it would take back what
-someone wrote while it waited, or put out someone let in since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, [], true)`)
+someone wrote while it waited, or access given to someone since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, [], true)`)
 to leave it out, or when a home is gone for good. `endsWriting` says when that is likely, as far as this device can tell.
 `cancelChanges()` calls off everything that waits. `acknowledgeActivation` marks one change seen and never calls it off.
 A library from before 1.0 may still hold a pending transition: `notices.pending` lists it and `veto` stops it.

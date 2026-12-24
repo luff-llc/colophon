@@ -126,9 +126,19 @@ pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Report, u
         if let Some(f) = sentence.get(..1) {
             sentence = f.to_uppercase() + &sentence[1..];
         }
+        let cut = account.newer_access_cut(&w.id).unwrap_or_default();
+        let newer = if cut.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " It stays waiting: it would take away access given to {} since it was signed. Call it off and make it \
+                 again to keep that, or finish it with `--drop-late-writes`.",
+                named(&names, &cut)
+            )
+        };
         lines.push(format!(
             "- {sentence}, signed by {}, waits until {}{}. Then `colophon law enact {}` finishes it; \
-             `colophon law cancel` calls it off before then.",
+             `colophon law cancel` calls it off before then.{newer}",
             named(&names, std::slice::from_ref(&w.by)),
             when(w.due_ms),
             if w.recorded { "" } else { " or shortly after, once a home has recorded it" },
@@ -137,7 +147,7 @@ pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Report, u
         rules.push(json!({
             "proposal": w.id, "by": w.by, "dueAt": format_date(w.due_ms), "recorded": w.recorded,
             "admits": w.admits.iter().map(|(id, label)| json!({"id": id, "label": label})).collect::<Vec<_>>(),
-            "removes": w.removes, "widens": w.widens, "recovery": w.recovery,
+            "removes": w.removes, "widens": w.widens, "cutsNewer": cut, "recovery": w.recovery,
         }));
     }
     let mut text = if lines.is_empty() {

@@ -732,6 +732,7 @@ impl Account {
             built.carried.access.append(&mut carried.access);
             built.carried.links.append(&mut carried.links);
         }
+        st.check_still_changeable(acts, &built.law, &built.carried.accounts)?;
         Ok(built)
     }
 
@@ -990,6 +991,12 @@ impl Account {
         self.d.auth.state().newcomers_ended(id, self.now_ms)
     }
 
+    /// The members let in, or given more, while the change `id` waited, from whom it would take any of that, those of
+    /// [`Account::newcomers_ended`] among them: [`Account::begin_law_enact`] refuses it.
+    pub fn newer_access_cut(&self, id: &str) -> Result<Vec<String>> {
+        self.d.auth.state().newer_access_cut(id, self.now_ms)
+    }
+
     /// Every member the waiting change `id` would end now, those let in since it was signed too.
     pub fn members_it_ends(&self, id: &str) -> Result<Vec<String>> {
         self.d.auth.state().ended_by_waiting(id, self.now_ms)
@@ -1112,9 +1119,9 @@ impl Account {
     }
 
     /// Enact a held change whose delay has passed: a body the home records, with no signature.
-    /// It is refused when it would take back something written while it waited, or end a member
-    /// let in since, because whoever signed it could not know of that: cancel it and propose
-    /// again, or lose it with
+    /// It is refused when it would take back something written while it waited, or access given
+    /// since to a member it doesn't end or did not know of, because whoever signed it could not
+    /// know of that: cancel it and propose again, or lose it with
     /// [`Account::begin_law_enact_as_signed`].
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;
@@ -1122,15 +1129,30 @@ impl Account {
             !self.takes_back(self.enactment(proposal)?)?,
             "someone this takes access from wrote during the delay: cancel and propose again to keep that",
         )?;
-        require(
-            self.d.auth.state().newcomers_ended(proposal, self.now_ms)?.is_empty(),
-            "this would put out someone let in while it waited: cancel and propose again to keep them",
-        )?;
+        let cut = self.newer_access_cut(proposal)?;
+        if !cut.is_empty() {
+            let out = self.newcomers_ended(proposal)?;
+            let names = self.key_names();
+            let named = |ids: &mut dyn Iterator<Item = &String>| -> String {
+                let named: Vec<String> = ids.map(|id| format!("\"{}\"", names.get(id).unwrap_or(id))).collect();
+                named.join(", ")
+            };
+            let (gone, less) =
+                (named(&mut cut.iter().filter(|id| out.contains(id))), named(&mut cut.iter().filter(|id| !out.contains(id))));
+            let mut why = Vec::new();
+            if !gone.is_empty() {
+                why.push(format!("put out {gone}, let in while it waited"));
+            }
+            if !less.is_empty() {
+                why.push(format!("take back some of what was given to {less} while it waited"));
+            }
+            return Err(malformed(format!("this would {}: cancel and propose again to keep that", why.join(", and "))));
+        }
         self.begin_law_enact_as_signed(proposal)
     }
 
     /// [`Account::begin_law_enact`], losing what was written since the change was signed by
-    /// whoever it takes access from, and whoever was let in since. Otherwise someone being
+    /// whoever it takes access from, and what was given since. Otherwise someone being
     /// removed could put it off for ever by writing, or an approver by letting people in.
     pub fn begin_law_enact_as_signed(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;

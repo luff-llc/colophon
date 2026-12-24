@@ -972,6 +972,67 @@ impl State {
         Ok(ended)
     }
 
+    /// The members let in, or given more, while the change `id` waited, from whom it would take some of that: all of it,
+    /// its last days or a part of the library. Whoever signed it could not know. A member who was in by then and whom
+    /// it ends is not named, whatever they were given since: they were meant to go.
+    pub(crate) fn newer_access_cut(&self, id: &str, now_ms: i64) -> Result<Vec<String>> {
+        let signed = self.waiting_proposal(id)?.seq;
+        let since: Vec<&MemberRecord> = self
+            .members
+            .iter()
+            .filter(|m| m.revoked_seq.is_none() && m.home == state::HomeStatus::NotHome && m.given_since(signed))
+            .collect();
+        if since.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (law, effects) = self.proposed_law(id)?;
+        let next = self.preview_law(&law, &effects.accounts);
+        let carried = next.standing_law().into_owned();
+        // Access only changes by itself where something ends, so the last moment before each end, and one after them
+        // all, stand for every moment from now on.
+        let laws = [self.world(), next.world()];
+        let ends = laws.iter().flat_map(|w| w.accounts.values()).flat_map(|law| &law.grants);
+        let ends: BTreeSet<i64> = ends.filter_map(|g| g.expires).map(last_ms).collect();
+        let cut = since.into_iter().filter(|m| {
+            let id = m.request.member_id();
+            let was_in = m.granted_seq <= signed;
+            if was_in && !carries_member(&carried, &id) {
+                return false;
+            }
+            let until = m.expires_ms_at(signed);
+            let mut times: BTreeSet<i64> = ends.iter().copied().chain(m.expires_ms).chain(until).collect();
+            times.retain(|at| *at >= now_ms);
+            times.insert(times.last().map_or(now_ms, |last| last.saturating_add(1)));
+            times.into_iter().any(|at| {
+                if m.expires_ms.is_some_and(|end| at > end) {
+                    return false;
+                }
+                let had = was_in && until.is_none_or(|end| at <= end);
+                let taken = |delegate: bool| {
+                    self.member_has_law_grant_at(&id, delegate, at)
+                        && !had
+                        && !next.member_has_law_grant_at(&id, delegate, at)
+                };
+                taken(false)
+                    || taken(true)
+                    || m.terms.records().unwrap_or_default().iter().any(|entry| {
+                        let then = m.record_entry_at(&entry.namespace, signed).filter(|_| had);
+                        [Access::Read, Access::Propose, Access::Write].into_iter().any(|need| {
+                            let lets = |state: &Self| {
+                                state.member_has_law_grant_at(&id, false, at)
+                                    && state.law_allows_records_at(&id, &entry.namespace, need, at)
+                            };
+                            let known = then.is_some_and(|then| {
+                                then.access >= need && (need == Access::Read || then.kinds == entry.kinds)
+                            });
+                            entry.access >= need && !known && lets(self) && !lets(&next)
+                        })
+                    })
+            })
+        });
+        Ok(cut.map(|m| m.request.member_id()).collect())
+    }
+
     /// The members the waiting change `id` ends if it takes effect at `now_ms`. One whose time is up loses nothing.
     pub(crate) fn ended_by_waiting(&self, id: &str, now_ms: i64) -> Result<Vec<String>> {
         let (law, effects) = self.proposed_law(id)?;
@@ -1032,6 +1093,43 @@ impl State {
             }),
             "add another owner with a vault slot who can rotate the vault before removing this key",
         )
+    }
+
+    /// Whether the library's own keys, all of them together, may change its rules.
+    fn own_keys_may_amend(&self) -> bool {
+        let law = self.law_in_force();
+        let own: Vec<String> =
+            [&law.use_, &law.sensitive, &law.amend, &law.recovery].into_iter().flat_map(Validator::keys).collect();
+        model::speaks(&self.world(), &own, &law.amend)
+    }
+
+    /// A named act never leaves rules that the library's own keys can no longer change. A law someone wrote themselves
+    /// may: the drafting tools warn of it.
+    pub(crate) fn check_still_changeable(
+        &self,
+        acts: &[(String, Value)],
+        law: &Law,
+        founded: &BTreeMap<String, Law>,
+    ) -> Result<()> {
+        let now = self.law_in_force();
+        if (law.amend == now.amend && law.amend.accounts().is_empty())
+            || !self.own_keys_may_amend()
+            || self.preview_law(law, founded).own_keys_may_amend()
+        {
+            return Ok(());
+        }
+        // An owner who decides with others is taken out by the act that keeps the others' say.
+        let leaves = acts.iter().any(|(act, args)| {
+            matches!(act.as_str(), "key.remove" | "device.remove")
+                && args["key"]
+                    .as_str()
+                    .is_some_and(|key| colophon_law::modules::validators::owner_remove(now, key).is_ok())
+        });
+        Err(malformed(if leaves {
+            "nobody could change this library's rules any more: its owners decide together. Take an owner out with owner.remove, which leaves the others their say"
+        } else {
+            "nobody could change this library's rules any more: add another owner first"
+        }))
     }
 
     // Preview the same account and grant changes that installation makes, including

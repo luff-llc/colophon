@@ -73,8 +73,9 @@ const ANSWER_MS: i64 = 4 * 60_000;
 
 /// The answer to a preview: `--yes` goes ahead; otherwise the person is asked on the terminal,
 /// and with no terminal nothing happens, so a script never applies what it printed unasked. An answer after more than
-/// `ANSWER_MS` does nothing either: a home refuses an entry dated five minutes back, and what the person read is old.
-pub(crate) fn agree(env: &mut Env, yes: bool, question: &str, refused: &str) -> CliResult<()> {
+/// `ANSWER_MS` does nothing either: what the person read is old. For a question before any session is open: what is
+/// signed after it must be read anew. [`agree`] is for the rest.
+pub(crate) fn ask(env: &mut Env, yes: bool, question: &str, refused: &str) -> CliResult<()> {
     if yes {
         return Ok(());
     }
@@ -93,6 +94,28 @@ pub(crate) fn agree(env: &mut Env, yes: bool, question: &str, refused: &str) -> 
             "nothing changed: there is no terminal to ask on. Pass --yes to go ahead",
         )),
     }
+}
+
+/// [`ask`] about what session `s` is about to sign. The answer may have taken a while, so the library is read again: what
+/// is signed next is dated now, since a home refuses an entry dated five minutes back, and never follows a change that
+/// came after what the person read.
+pub(crate) fn agree(env: &mut Env, s: &mut Session, yes: bool, question: &str, refused: &str) -> CliResult<()> {
+    let seen = s.engine.account().head();
+    ask(env, yes, question, refused)?;
+    if yes {
+        // Nobody was waited for.
+        s.engine.advance(env.now())?;
+        return Ok(());
+    }
+    s.sync(env)
+        .map_err(|e| e.with_detail(|d| format!("{d}. Nothing was signed: the library could not be read again after your answer")))?;
+    if s.engine.account().head() != seen {
+        return Err(CliError::refused(
+            "conflict",
+            "the library changed while you were asked, and nothing was done: run the command again to see it as it is now",
+        ));
+    }
+    Ok(())
 }
 
 /// What `--dry-run` answers after the preview: nothing was signed or sent.
@@ -1045,6 +1068,7 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
     }
     agree(
         env,
+        &mut s,
         o.yes(),
         if main { "Make it the main home? [y/N] " } else { "Remove this home? [y/N] " },
         "nothing changed",
@@ -2029,7 +2053,7 @@ fn approve_bring_in(
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, o.yes(), "Let it bring them in? [y/N] ", "nothing changed")?;
+    ask(env, o.yes(), "Let it bring them in? [y/N] ", "nothing changed")?;
     let confirm = |env: &mut Env, preview: &Reply| {
         let review = preview.value["review"]
             .as_str()
@@ -2335,7 +2359,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, o.yes(), "Let it in? [y/N] ", "not let in")?;
+    agree(env, &mut s, o.yes(), "Let it in? [y/N] ", "not let in")?;
     let waiting = approve_request(&mut s, &raw, terms.clone())?;
     s.sync(env)?;
     if let Some(id) = waiting {
@@ -3454,7 +3478,8 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let account = s.engine.account();
     let done = if crate::cosign::together(account) && account.keys_may("member.remove", &me) {
         // Owners decide together who comes in; each may end a member's access alone.
-        let evidence = crate::law::send_last_positions(env, &mut s, None, |s| {
+        let seen = account.head();
+        let evidence = crate::law::send_last_positions(env, &mut s, Some(&seen), |s| {
             Ok(s.engine.account().begin_end_member(&m.member.id, &me)?)
         })?;
         s.adopt(evidence)?;
@@ -3780,7 +3805,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, o.yes(), "Change its access? [y/N] ", "nothing changed")?;
+    agree(env, &mut s, o.yes(), "Change its access? [y/N] ", "nothing changed")?;
     // More access, or access for longer, carries the new terms. With a limit beside it, both are
     // one change: apart, the second would be judged without the first while changes wait.
     let mut acts = Vec::new();
@@ -4029,7 +4054,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         if o.has("--dry-run") {
             return Ok(dry_run());
         }
-        agree(env, o.yes(), "Give this key access now? [y/N] ", "nothing changed")?;
+        agree(env, &mut s, o.yes(), "Give this key access now? [y/N] ", "nothing changed")?;
         return give_key_slot(env, &mut s, &me, &id, &c.label);
     }
     let shared = crate::cosign::together(s.engine.account());
@@ -4063,7 +4088,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         if o.has("--dry-run") {
             return Ok(dry_run());
         }
-        agree(env, o.yes(), "Its wait is over. Make it a key of this library now? [y/N] ", "nothing changed")?;
+        agree(env, &mut s, o.yes(), "Its wait is over. Make it a key of this library now? [y/N] ", "nothing changed")?;
         s.enact(&w.id, &mut crate::law::Done::default())?;
         crate::law::publish_law(env, &mut s)?;
         return give_key_slot(env, &mut s, &me, &id, &label);
@@ -4114,6 +4139,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     }
     agree(
         env,
+        &mut s,
         o.yes(),
         "Make it a key of this library? [y/N] ",
         "nothing changed",
@@ -4341,16 +4367,7 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
                 env.say(&goes_with(account, &grant).1);
             }
             if !o.has("--dry-run") {
-                agree(env, o.yes(), "Its wait is over. Let it approve that much now? [y/N] ", "nothing changed")?;
-                // Answering takes a while: the clock and the library may have moved on.
-                let seen = s.engine.account().head();
-                s.sync_required(env)?;
-                if s.engine.account().head() != seen {
-                    return Err(CliError::refused(
-                        "conflict",
-                        "the library changed while you were asked, and nothing was done: run the command again to see it as it is now",
-                    ));
-                }
+                agree(env, s, o.yes(), "Its wait is over. Let it approve that much now? [y/N] ", "nothing changed")?;
             }
             if ends.is_some_and(|at| at < s.engine.account().issue_ms().div_euclid(1_000)) {
                 return Err(CliError::refused(
@@ -4387,7 +4404,7 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, o.yes(), "Let it approve that much? [y/N] ", "nothing changed")?;
+    agree(env, s, o.yes(), "Let it approve that much? [y/N] ", "nothing changed")?;
     if end <= env.now() {
         return Err(usage("nothing changed: its time ended before the answer. Ask for a later end"));
     }
@@ -4591,7 +4608,7 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
+    agree(env, &mut s, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
     // Where owners decide together, one who leaves takes their voice along: the others
     // decide without them, instead of waiting for a signature nobody can give.
     let act = if crate::cosign::together(s.engine.account()) { "owner.remove" } else { "key.remove" };
@@ -4627,7 +4644,7 @@ fn remove_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &s
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
+    agree(env, s, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
     let done = crate::law::do_act(env, s, "approver.remove", &json!({"key": id}))?;
     let value = json!({"ok": true, "key": id, "label": label, "removed": done.proposal.is_none(), "losesAccess": gone});
     if let Some(proposal) = done.proposal {

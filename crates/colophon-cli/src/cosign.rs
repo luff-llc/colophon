@@ -228,7 +228,7 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let read = URL_SAFE_NO_PAD.decode(text.trim().trim_end_matches('=')).map_err(|_| bad())?;
     let v: Value = serde_json::from_slice(&read).map_err(|_| bad())?;
     if v["cosign"] == json!(1) {
-        answer(env, &s, &v, yes, dry)
+        answer(env, &mut s, &v, yes, dry)
     } else if v["cosigned"] == json!(1) && !dry {
         complete(env, &mut s, &v)
     } else {
@@ -243,8 +243,23 @@ fn signature(v: &Value) -> CliResult<Vec<u8>> {
         .ok_or_else(|| usage("that line has no whole signature: copy it again"))
 }
 
+/// How old a change may be when it is signed: a home refuses an entry dated five minutes back, and it has to get there.
+const IN_TIME_MS: i64 = 5 * 60_000 - 10_000;
+
+/// Both owners sign the date the first gave the change, so it can't be moved: too old, it would be signed for nothing.
+fn in_time(env: &Env, change: &Value) -> CliResult<()> {
+    match change["issued"].as_i64() {
+        Some(issued) if env.now().saturating_sub(issued) <= IN_TIME_MS => Ok(()),
+        _ => Err(CliError::refused(
+            "expired",
+            "that change was made more than five minutes ago, and a home takes none that old. Nothing was signed: make it \
+             again, and complete it within five minutes",
+        )),
+    }
+}
+
 /// The other owner's half: read the change here, show it, and sign it.
-fn answer(env: &mut Env, s: &Session, v: &Value, yes: bool, dry: bool) -> CliResult<Reply> {
+fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> CliResult<Reply> {
     let account = s.engine.account();
     let evidence = account.law_change_from(&v["change"], s.id())?;
     if !account.law_votes_suffice(evidence.change(), evidence.signers()) {
@@ -252,6 +267,9 @@ fn answer(env: &mut Env, s: &Session, v: &Value, yes: bool, dry: bool) -> CliRes
     }
     let (shows, text) = words(s, &evidence)?;
     let by = labels(account, &evidence.signers()[..1]).remove(0);
+    if !dry {
+        in_time(env, &v["change"])?;
+    }
     // The first signature is checked before the change is shown as theirs.
     let mine = s.sign_raw(&evidence.statement_bytes());
     let action = account.begin_law(evidence, vec![raw(&signature(&v["signature"])?), raw(&mine)])?;
@@ -259,7 +277,8 @@ fn answer(env: &mut Env, s: &Session, v: &Value, yes: bool, dry: bool) -> CliRes
     if dry {
         return Ok(ok(json!({"ok": true, "dryRun": true, "by": by, "shows": shows}), "Nothing signed.".into()));
     }
-    crate::owner::agree(env, yes, "Sign it? [y/N] ", "nothing signed")?;
+    crate::owner::agree(env, s, yes, "Sign it? [y/N] ", "nothing signed")?;
+    in_time(env, &v["change"])?;
     let body = action
         .steps()
         .iter()
@@ -282,6 +301,7 @@ fn complete(env: &mut Env, s: &mut Session, v: &Value) -> CliResult<Reply> {
             "no change made here waits for that answer: it was completed already, or belongs to another computer",
         ));
     };
+    in_time(env, &row["change"])?;
     let me = s.id().to_owned();
     let copies = row["copies"]
         .as_array()

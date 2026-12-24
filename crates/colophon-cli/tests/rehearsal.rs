@@ -1868,3 +1868,144 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     let law = rig.owner_ok(&["law", "show"])["law"].clone();
     assert!(law["levels"].get("notes:wipe").is_none(), "{law}");
 }
+
+/// What a person was shown is what is signed, dated when they answered: a question may stay open for minutes, and
+/// another owner's computer may change the library meanwhile.
+#[test]
+fn an_answer_signs_what_was_shown_and_is_dated_when_it_came() {
+    const HOUR: i64 = 3_600 * SEC;
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
+    let address = format!("{} {LOOPBACK_ORIGIN}", made["account"].as_str().unwrap());
+    let asked = rig.agent_ok(&["keys", "request", &address, "--label", "Second"]);
+    rig.owner_ok(&["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
+    rig.agent_ok(&["status"]);
+    let agent = |name: &str| {
+        let asked = rig.ok(&rig.agent_root.join(name), &[
+            "request", "--account", made["account"].as_str().unwrap(), "--home", made["home"].as_str().unwrap(),
+            "--label", name, "--read", "notes",
+        ]);
+        asked["request"].as_str().unwrap().to_owned()
+    };
+    let (first, second) = (agent("First"), agent("Second agent"));
+    rig.owner_ok(&["approve", &first, "--yes"]);
+    let slow = |argv: &[&str], minutes: i64, meanwhile: Option<&[&str]>| {
+        let mut env = rig.env(&rig.owner_root);
+        let mut other = rig.env(&rig.agent_root);
+        let meanwhile = meanwhile.map(strs);
+        let clock = rig.clock.clone();
+        env.confirm = Some(Box::new(move |_| {
+            clock.set(clock.get() + minutes * 60 * SEC);
+            if let Some(argv) = &meanwhile {
+                colophon_cli::commands::run(&mut other, &args::parse(argv).unwrap()).unwrap();
+            }
+            true
+        }));
+        colophon_cli::commands::run(&mut env, &args::parse(&strs(argv)).unwrap())
+    };
+    let revision = || rig.owner_ok(&["law", "show"])["law"]["revision"].clone();
+
+    // The other computer changes the rules while this one is asked: nothing more is signed.
+    let key = rig.agent_ok(&["keys"])["keys"].as_array().unwrap().iter()
+        .find(|k| k["label"] == "Second").unwrap()["key"].as_str().unwrap().to_owned();
+    let delay = |seconds: u64| json!({"seconds": seconds, "veto": "nobody"}).to_string();
+    let lines: [&[&str]; 3] = [
+        &["approve", &second],
+        &["access", "First", "--until", "5d"],
+        &["keys", "remove", &key],
+    ];
+    for (n, argv) in lines.into_iter().enumerate() {
+        let before = revision().as_u64().unwrap();
+        let other = delay(60 * (n as u64 + 1));
+        let refused = slow(argv, 1, Some(&["law", "do", "delay.set", &other, "--yes"])).unwrap_err();
+        assert_eq!(refused.reason(), "conflict", "{argv:?}: {refused}");
+        let now = revision().as_u64().unwrap();
+        // The first change is at once; the ones after it wait for the delay it set.
+        assert_eq!(now, before + u64::from(n == 0), "{argv:?} signed nothing");
+        let waiting = rig.owner_ok(&["changes"])["rules"].as_array().unwrap().len();
+        assert_eq!(waiting, n, "{argv:?} signed nothing");
+    }
+    rig.owner_ok(&["law", "cancel"]);
+
+    // The entry is dated by the answer, not by when the question was prepared.
+    let asked_at = rig.clock.get();
+    let held = slow(&["approve", &second], 3, None).unwrap().value;
+    assert_eq!(held["held"], true, "{held}");
+    let due = colophon_core::v05::encoding::parse_date(held["dueAt"].as_str().unwrap()).unwrap();
+    assert!(due >= asked_at + 3 * 60 * SEC + 60 * SEC, "{held}");
+    assert!(due < asked_at + HOUR, "{held}");
+}
+
+/// A change that two owners sign carries the first one's date, and a home takes none that is five minutes old.
+#[test]
+fn a_change_two_owners_sign_is_completed_in_time_or_made_again() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
+    let address = format!("{} {LOOPBACK_ORIGIN}", made["account"].as_str().unwrap());
+    let asked = rig.agent_ok(&["keys", "request", &address, "--label", "Robin", "--owner"]);
+    rig.owner_ok(&["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
+    rig.agent_ok(&["status"]);
+    let agent = rig.ok(&rig.agent_root.join("agent"), &[
+        "request", "--account", made["account"].as_str().unwrap(), "--home", made["home"].as_str().unwrap(),
+        "--label", "Agent", "--read", "notes",
+    ]);
+    let request = agent["request"].as_str().unwrap();
+    let half = |rig: &Rig| rig.owner(&["approve", request, "--yes"]).map(|r| r.value["cosign"].clone()).unwrap();
+    let line = half(&rig);
+    let line = line.as_str().unwrap();
+    let answer = rig.agent_ok(&["cosign", line, "--yes"]);
+    let answer = answer["answer"].as_str().unwrap();
+    rig.clock.set(rig.clock.get() + 6 * 60 * SEC);
+    for late in [rig.agent(&["cosign", line, "--yes"]), rig.owner(&["cosign", answer])] {
+        let late = late.unwrap_err();
+        assert!(late.reason() == "expired" && late.detail().contains("five minutes"), "{late}");
+    }
+    // Nothing was kept of it: made again, it goes through.
+    let line = half(&rig);
+    let answer = rig.agent_ok(&["cosign", line.as_str().unwrap(), "--yes"]);
+    assert_eq!(rig.owner_ok(&["cosign", answer["answer"].as_str().unwrap()])["done"], true);
+}
+
+/// Access given after a waiting change was signed is not taken back unsaid: `changes` and `law enact` say whose.
+#[test]
+fn a_waiting_change_names_whom_it_takes_newer_access_from() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
+    let address = format!("{} {LOOPBACK_ORIGIN}", made["account"].as_str().unwrap());
+    let service = ["--service", "https://relay.example", "--purposes", "chat"];
+    let asked = rig.agent_ok(&["keys", "request", &address, "--label", "Lead", "--approver"]);
+    rig.owner_ok(&[&["keys", "add", asked["request"].as_str().unwrap()], &service[..], &["--expires", "60d", "--yes"]].concat());
+    rig.agent_ok(&["status"]);
+    let agent = rig.ok(&rig.agent_root.join("agent"), &[&[
+        "request", "--account", made["account"].as_str().unwrap(), "--home", made["home"].as_str().unwrap(),
+        "--label", "Helper",
+    ], &service[..]].concat());
+    let kept = rig.agent_root.join("agent").join(made["account"].as_str().unwrap())
+        .join(agent["member"].as_str().unwrap()).join("member.json");
+    let kept: Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
+    let id = kept["member"].as_str().unwrap().to_owned();
+
+    // A law file that holds the helper to five days, signed before it is let in for twenty.
+    let mut law = rig.owner_ok(&["law", "show"])["law"].clone();
+    let mut grant = law["grants"].as_array().unwrap().iter()
+        .find(|g| g["id"] == g["holder"]["key"]).unwrap_or_else(|| panic!("{law}")).clone();
+    grant["id"] = json!(id);
+    grant["holder"] = json!({"key": id});
+    grant["expires"] = json!(rig.clock.get() / SEC + 5 * 86_400);
+    law["grants"].as_array_mut().unwrap().push(grant);
+    let file = rig.owner_root.join("law.json");
+    std::fs::write(&file, law.to_string()).unwrap();
+    let held = rig.owner_ok(&["law", "propose", file.to_str().unwrap(), "--yes"]);
+    let proposal = held["proposal"].as_str().unwrap();
+    rig.agent_ok(&[&["approve", agent["request"].as_str().unwrap()], &service[..], &["--expires", "20d", "--yes"]].concat());
+
+    let told = rig.owner(&["changes"]).unwrap();
+    assert_eq!(told.value["rules"][0]["cutsNewer"], json!([id]), "{}", told.value);
+    assert!(told.text.unwrap().contains("access given to \"Helper\" since it was signed"));
+    let refused = rig.owner(&["law", "enact", proposal, "--yes"]).unwrap_err();
+    assert!(refused.detail().contains("Helper") && refused.detail().contains("while it waited"), "{refused}");
+    assert_eq!(rig.owner_ok(&["changes"])["rules"].as_array().unwrap().len(), 1, "it stays waiting");
+    rig.diag.borrow_mut().clear();
+    rig.owner_ok(&["law", "enact", proposal, "--drop-late-writes", "--yes"]);
+    assert!(rig.diag.borrow().iter().any(|l| l.contains("\"Helper\" was given access after this change was signed")));
+}
