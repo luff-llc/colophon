@@ -126,6 +126,32 @@ pub struct PolicyInfo {
 }
 pub use PolicyInfo as Policy;
 
+/// One change of law on the verified branch.
+struct LawStep {
+    /// The seq of the entry that put it in force.
+    seq: u64,
+    /// The signed change: the entry's digest, or the waiting proposal's.
+    digest: String,
+    signers: Vec<String>,
+    before: colophon_law::Law,
+    after: colophon_law::Law,
+}
+
+/// The library's own keys: whoever may use, approve, change or recover it.
+fn own_keys(law: &colophon_law::Law) -> BTreeSet<String> {
+    [&law.use_, &law.sensitive, &law.amend, &law.recovery]
+        .iter()
+        .flat_map(|rule| rule.keys())
+        .collect()
+}
+
+/// Whether two laws keep the library at different homes, or let another one order it.
+fn moves_homes(before: &colophon_law::Law, after: &colophon_law::Law) -> bool {
+    use colophon_law::modules::places;
+    places::homes(before) != places::homes(after)
+        || places::main_home(before) != places::main_home(after)
+}
+
 /// A signed change of law waiting out the law's delay. `law enact <id>` records it once
 /// `due_ms` has passed; until then whoever may cancel a waiting change can (`law cancel`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -153,6 +179,8 @@ pub struct WaitingLaw {
     pub drops_keys: Vec<String>,
     /// It changes which homes keep the library, or which one orders it.
     pub homes: bool,
+    /// The addresses of the homes it lets in.
+    pub home_endpoints: Vec<String>,
 }
 
 /// A pending transition, as §17.5 says it must be shown.
@@ -192,15 +220,16 @@ pub struct PendingTransition {
 /// An activation the person has not seen (§17.5 "Missed notices are visible afterwards").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeenActivation {
-    /// The `activate` entry's seq.
+    /// The seq of the entry that put it in force.
     pub seq: u64,
-    /// The transition's digest.
+    /// The digest of the signed change: the transition, the waiting proposal or the entry.
     pub transition: String,
-    /// The transition's signers.
+    /// Who signed it.
     pub signers: Vec<String>,
-    /// The components of its change.
+    /// What it changed: a transition's components, or for a change of law those of `keyring`
+    /// (the library's own keys), `homes` and `recovery` it touched.
     pub components: Vec<String>,
-    /// When each home receipted it: `(home ID, received ms)`.
+    /// When each home receipted a transition: `(home ID, received ms)`.
     pub receipted: Vec<(String, i64)>,
 }
 
@@ -226,7 +255,8 @@ pub struct RemovalFollowUp {
 pub struct Notices {
     /// Pending transitions the host has not shown.
     pub pending: Vec<PendingTransition>,
-    /// Activations since the host last showed the history that no key on this device signed.
+    /// Changes to the library's keys, homes and recovery since the host last showed the history
+    /// that no key on this device signed.
     pub activations: Vec<SeenActivation>,
     /// Members and namespaces owed shares (a `renew` carries them, §9.4).
     pub owed: Vec<OwedInfo>,
@@ -518,6 +548,66 @@ impl Account {
                     .unwrap_or_default(),
             })
             .collect()
+    }
+
+    /// The changes of law on the verified branch, in order.
+    fn law_steps(&self) -> Vec<LawStep> {
+        let verified: BTreeMap<&String, u64> = self
+            .d
+            .verdict
+            .branch
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d, i as u64 + 1))
+            .collect();
+        let mut entries: BTreeMap<u64, AuthEnvelope> = BTreeMap::new();
+        for b in &self.objects.entries {
+            let parsed = AuthEnvelope::parse(
+                b,
+                bounds::AUTHORITY_BODY,
+                bounds::AUTHORITY_BODY.saturating_mul(2),
+                false,
+            );
+            let Ok(env) = parsed else { continue };
+            if let Some(&seq) = verified.get(&env.digest) {
+                if seq == 1 || env.value["kind"] == "law" {
+                    entries.insert(seq, env);
+                }
+            }
+        }
+        let st = self.d.auth.state();
+        // A library from before 1.0 took its first law from the keyring of that day, which the
+        // entries do not say: its steps start at the second one.
+        let mut law = entries
+            .get(&1)
+            .filter(|_| st.is_v1())
+            .and_then(|genesis| {
+                crate::v05::history::keyring::Keyring::parse(genesis.value["keyring"].clone(), 1).ok()
+            })
+            .map(|keyring| crate::v05::history::law::derived_law(&keyring, true));
+        let mut out = Vec::new();
+        for (&seq, entry) in &entries {
+            let signed = match entry.value["operation"].as_str() {
+                None | Some("propose" | "proposeRecovery" | "cancel") => continue,
+                Some("enact") => {
+                    let id = entry.value["proposal"].as_str().unwrap_or_default();
+                    entries.values().find(|e| e.digest == id)
+                }
+                Some(_) => Some(entry),
+            };
+            let Some(signed) = signed else { continue };
+            let Ok(after) = colophon_law::file::parse_law(&signed.value["law"]) else { continue };
+            if let Some(before) = law.replace(after.clone()) {
+                out.push(LawStep {
+                    seq,
+                    digest: signed.digest.clone(),
+                    signers: signed.signer_ids(),
+                    before,
+                    after,
+                });
+            }
+        }
+        out
     }
 
     /// The removal follow-up (§17.5 "Removal follow-up"): for each activation on the verified
@@ -1018,7 +1108,8 @@ impl Account {
     }
 
     /// Everything §17.5 says a host MUST show: each pending transition not yet shown, and every
-    /// activation after `shown_seq` that no key in `local_keys` signed. `shown_transitions` are
+    /// change to the library's keys, homes or recovery after `shown_seq` that no key in
+    /// `local_keys` signed. `shown_transitions` are
     /// the transitions the host already showed. The host keeps both markers.
     pub fn notices(
         &self,
@@ -1138,6 +1229,33 @@ impl Account {
                     .unwrap_or_default(),
                 receipted,
             });
+        }
+        for step in self.law_steps() {
+            if step.seq <= shown_seq || step.signers.iter().any(|s| local_keys.contains(s)) {
+                continue;
+            }
+            let (before, after) = (&step.before, &step.after);
+            let components: Vec<String> = [
+                ("keyring", own_keys(before) != own_keys(after)),
+                ("homes", moves_homes(before, after)),
+                (
+                    "recovery",
+                    before.recovery != after.recovery || before.recovery_delay != after.recovery_delay,
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, changed)| *changed)
+            .map(|(name, _)| name.to_owned())
+            .collect();
+            if !components.is_empty() {
+                activations.push(SeenActivation {
+                    seq: step.seq,
+                    transition: step.digest,
+                    signers: step.signers,
+                    components,
+                    receipted: Vec::new(),
+                });
+            }
         }
         activations.sort_by_key(|a| a.seq);
         Notices {
@@ -1540,14 +1658,14 @@ impl Account {
                 let recovery = v["operation"] == "proposeRecovery";
                 let delay = if recovery { law.recovery_delay } else { law.amend_delay };
                 let list = |name: &str| v[name].as_array().cloned().unwrap_or_default();
-                let admits = list("members")
+                let requests: Vec<_> = list("members")
                     .iter()
                     .filter_map(|m| {
                         let raw = decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2 + 4_096).ok()?;
-                        let req = crate::v05::members::Request::parse(&raw, false).ok()?;
-                        Some((req.member_id(), req.label.clone()))
+                        crate::v05::members::Request::parse(&raw, false).ok()
                     })
                     .collect();
+                let admits = requests.iter().map(|r| (r.member_id(), r.label.clone())).collect();
                 let ids = |name: &str| {
                     list(name)
                         .iter()
@@ -1565,19 +1683,9 @@ impl Account {
                     })
                     .collect();
                 let drops_keys = proposed.as_ref().map_or_else(Vec::new, |next| {
-                    let own = |law: &colophon_law::Law| -> BTreeSet<String> {
-                        [&law.use_, &law.sensitive, &law.amend, &law.recovery]
-                            .iter()
-                            .flat_map(|rule| rule.keys())
-                            .collect()
-                    };
-                    own(law).difference(&own(next)).cloned().collect()
+                    own_keys(law).difference(&own_keys(next)).cloned().collect()
                 });
-                let homes = proposed.is_some_and(|next| {
-                    use colophon_law::modules::places;
-                    places::homes(law) != places::homes(&next)
-                        || places::main_home(law) != places::main_home(&next)
-                });
+                let homes = proposed.is_some_and(|next| moves_homes(law, &next));
                 WaitingLaw {
                     id,
                     by,
@@ -1590,6 +1698,7 @@ impl Account {
                     adds_keys,
                     drops_keys,
                     homes,
+                    home_endpoints: requests.iter().filter_map(|r| r.endpoints.clone()).flatten().collect(),
                 }
             })
             .collect()

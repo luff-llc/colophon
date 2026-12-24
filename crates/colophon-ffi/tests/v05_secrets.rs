@@ -172,7 +172,8 @@ fn empty() -> SavedState {
     SavedState {
         verifier: vec![],
         checkpoint: vec![],
-        parts: vec![], kept: vec![],
+        parts: vec![],
+        kept: vec![],
     }
 }
 fn open(src: &MemSource, account: &str, identity: &str) -> Arc<AccountEngine> {
@@ -356,12 +357,18 @@ fn every_rust_api_path_leaves_no_copy_in_a_freed_block_and_the_scaffolding_copy_
         result: Arc<Mutex<Option<String>>>,
     }
     impl HostSource for Reenter {
-        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
             Ok(paths
                 .into_iter()
                 .map(|p| match self.read(p) {
                     Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
-                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                    Err(e) => colophon_ffi::v05::HostRead {
+                        bytes: Vec::new(),
+                        error: Some(format!("{e:?}")),
+                    },
                 })
                 .collect())
         }
@@ -706,14 +713,26 @@ fn json_lists_are_bounded_in_total_before_any_item_is_parsed_and_the_worst_accep
     // Keys for a change of law: eight 4 MiB items are refused on the total, before parsing, and
     // one is over the 1 MiB bound.
     for count in [8, 1] {
-        let mut items = Some((0..count).map(|_| dense_array(4 << 20)).collect::<Vec<String>>());
+        let mut items = Some(
+            (0..count)
+                .map(|_| dense_array(4 << 20))
+                .collect::<Vec<String>>(),
+        );
         let mut r = None;
         let extra = peak_of(&mut || {
             let change = json!({"operation": "cancel"}).to_string();
-            r = Some(ctl.begin_law(change, items.take().unwrap(), vec![d.clone()], vec![], vec![]));
+            r = Some(ctl.begin_law(
+                change,
+                items.take().unwrap(),
+                vec![d.clone()],
+                vec![],
+                vec![],
+            ));
         });
         assert!(matches!(r.unwrap(), Err(AccountError::Bound { .. })));
-        println!("begin_law, {count} 4 MiB keys: refused Bound; peak above the arguments: {extra} bytes");
+        println!(
+            "begin_law, {count} 4 MiB keys: refused Bound; peak above the arguments: {extra} bytes"
+        );
         assert!(extra < (1 << 20), "{extra}");
     }
     // Values the app writes, taken to completion (prepared, signed, finished): small numbers

@@ -14,8 +14,12 @@ pub trait CombineSessionHost: Send + Sync {
     fn sign_law(&self, kept: bool, body: Vec<u8>) -> Result<Vec<u8>, AccountError>;
     /// The signature of a key of the closing library that the kept one takes over, by that key
     /// itself, over `statement`: it proves the key is held.
-    fn prove_key(&self, key: String, label: String, statement: Vec<u8>)
-        -> Result<Signature, AccountError>;
+    fn prove_key(
+        &self,
+        key: String,
+        label: String,
+        statement: Vec<u8>,
+    ) -> Result<Signature, AccountError>;
     fn import_batches(&self, batches_json: String) -> Result<(), AccountError>;
     fn store(&self, kept: bool, stores: Vec<Store>) -> Result<(), AccountError>;
     fn publish(&self, kept: bool) -> Result<(), AccountError>;
@@ -31,7 +35,11 @@ struct NativeCombine<'a> {
 
 impl NativeCombine<'_> {
     fn signer(&self, kept: bool) -> &AccountEngine {
-        if kept { self.into_owner } else { self.from }
+        if kept {
+            self.into_owner
+        } else {
+            self.from
+        }
     }
 
     fn write(&self, kept: bool, action: PendingAction) -> R<()> {
@@ -81,7 +89,8 @@ impl CombineHost for NativeCombine<'_> {
         key: &colophon_core::v05::account::UnprovenKey,
     ) -> R<colophon_core::v05::write::SignatureResult> {
         let signature =
-            self.host.prove_key(key.id.clone(), key.label.clone(), key.statement.clone())?;
+            self.host
+                .prove_key(key.id.clone(), key.label.clone(), key.statement.clone())?;
         Ok(cv::signatures(vec![signature])?.remove(0))
     }
 
@@ -126,7 +135,11 @@ impl AccountEngine {
                 into_owner,
                 host,
             };
-            let expires = self.acct(|from| Ok(expires.map(|expiry| expiry.checked(from.now_ms())).transpose()?))?;
+            let expires = self.acct(|from| {
+                Ok(expires
+                    .map(|expiry| expiry.checked(from.now_ms()))
+                    .transpose()?)
+            })?;
             Account::combine_run_at_home(&mut run, &keep_keys, expires.as_ref())?;
             self.acct(|from| {
                 let successor = from

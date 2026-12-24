@@ -39,12 +39,6 @@ import Observation
         return !spaces.isEmpty && Set(spaces).isSubset(of: everydayNamespaces)
     }
     private(set) var libraryKeys: [Controller] = []
-    /// The library's current passkeys that can change its keys, as verified history names them: cosigners for
-    /// `addController(cosigners:)` (`PasskeyProvider(descriptor: KeyDescriptor(passkey:))`).
-    public var controlPasskeys: [OwnerPasskey] { controlKeys.compactMap { OwnerPasskey(view: $0.key) } }
-    /// The IDs of every key that can change the library now. Signing with all of them (at least two) is a full set.
-    public var controlKeyIDs: [String] { controlKeys.map(\.id) }
-    private var controlKeys: [Controller] { libraryKeys.filter { $0.roles.contains(.control) && !$0.suspended && !$0.provisional } }
     private(set) var libraryOwnerSlots: [Set<String>] = []
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
@@ -600,11 +594,6 @@ import Observation
             throw error
         }
     }
-    /// When the first waiting change of the library's rules takes effect; nil when none waits.
-    func lawWaitingDue() async -> Date? {
-        await restore()
-        return try? await worker.lawWaitingDue()
-    }
     /// How long this library's rules make a change wait before it takes effect; zero when changes take effect at once.
     public func changeDelay() async -> TimeInterval {
         await restore()
@@ -656,11 +645,10 @@ import Observation
         guard let snapshot = try await worker.ensureCatalog(catalog) else { return }
         if lease == context { apply(snapshot) }
     }
-    func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = [],
-                          forBringIn: Bool = false) async throws {
+    func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
         await restore()
         let lease = context
-        let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys, forBringIn: forBringIn)
+        let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys)
         guard lease == context else { throw SessionError.destinationChanged }
         apply(snapshot)
     }
@@ -797,72 +785,55 @@ import Observation
 
     // MARK: Adding a device, pending changes
 
-    /// Adds a controller key (a second device's owner key, a passkey, a security key). The owner confirms.
-    /// Use `immediate: false` for control or recovery roles: the change is a transition, and once it is final this session
-    /// builds the key's own slot by itself after a sync pass (see `appointHomes`). That waiting request lives in memory
-    /// only: after a relaunch, repeat the call to finish the slot (it signs nothing twice).
-    /// `cosigners`: other keys of the library this device can ask for (a passkey). When the owner and they are every key
-    /// that can change the library (at least two), the transition is a full set and due at once rather than after the
-    /// library's delay (spec §8.7).
-    public func addController(_ key: any AsyncKeyProvider, label: String, roles: [ControllerRole] = [.approve], immediate: Bool = true,
-                              cosigners: [any AsyncKeyProvider] = []) async throws {
-        if !immediate, roles.contains(.control) || roles.contains(.recover) {
-            _ = try await appointHomes([], adding: (key, label, roles), cosigners: cosigners)
+    /// Adds one of the library's own keys (a second device's owner key, a passkey, a security key). The owner confirms, and
+    /// the new key proves it is held. With `control` it may change the library's rules and gets its own slot as soon as it
+    /// is in (see `appointHomes`); without, it only lets others in.
+    public func addController(_ key: any AsyncKeyProvider, label: String, roles: [ControllerRole] = [.approve]) async throws {
+        if roles.contains(.control) {
+            _ = try await appointHomes([], adding: (key, label, roles))
             return
         }
         await restore()
         let descriptor = try await key.keyDescriptor()
         let spec = ControllerSpec(key: descriptor, label: label, roles: roles, verification: descriptor.form == .webauthn, holder: nil, audiences: [])
-        do { apply(try await worker.addController(spec, mode: immediate ? .immediate : .transition, possession: key, cosigners: cosigners)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.addController(spec, possession: key)) } catch { handleCommandError(error); throw error }
     }
-    /// Appoints `homes` to an account that has none yet (one created with `createWithoutHome`), and with `adding` adds that
-    /// controller (a passkey, say, with roles `[.control, .recover]`), in ONE transition (spec §8.7) the owner signs with the
-    /// new key's possession proof. With no home before it, it is recorded at once and final (§13.1): the new controller then
-    /// builds its own slot, so it unlocks alone, and this session starts syncing with the homes at once (no relaunch; pass
-    /// the same homes in `SessionConfiguration.homes` on the next launch). With a home already current the transition waits
-    /// out its delay: the call submits each transition it waits on like `proposeTransition` and answers `.pending(transitions:)`.
-    /// While it waits, this session keeps the request in memory (never the key's secrets, which stay with its provider)
-    /// and, after a sync pass that finds the new key current with no slot of its own, finishes that slot itself; nothing is
-    /// signed again. A key that leaves the history (its transition vetoed or refused) drops the request.
+    /// Lets in `homes`, and with `adding` adds that key (a passkey, say, with roles `[.approve, .control]`), in ONE change of
+    /// law the owner signs with the new key's own proof. It takes effect at once: the new key then builds its own slot, so
+    /// it unlocks alone, and this session starts syncing with the homes (no relaunch; pass the same homes in
+    /// `SessionConfiguration.homes` on the next launch). Where the library's law makes changes wait it answers
+    /// `.pending(changes:)`; this session then keeps the request in memory (never the key's secrets, which stay with its
+    /// provider) and finishes it after a sync pass once the change is due. A key whose change was called off drops it.
     ///
     /// Idempotent: called again after a crash or a `.pending`, it finishes what the account shows is not done, and never
-    /// adds the controller or appoints a home twice. A home's `request` is called only while no current or pending
-    /// appointment names its endpoint; a request that names another account or not that endpoint, or a key already present
-    /// with another label or roles, is `invalidCommand` before anything is signed.
+    /// adds the key or lets in a home twice. A home's `request` is called only while no current or waiting home names its
+    /// endpoint; a request that names another account or not that endpoint, or a key already present with another label or
+    /// standing, is `invalidCommand` before anything is signed.
     @discardableResult
-    public func appointHomes(_ homes: [HomeConfiguration], adding: (key: any AsyncKeyProvider, label: String, roles: [ControllerRole])? = nil,
-                             cosigners: [any AsyncKeyProvider] = []) async throws -> HomesAppointment {
+    public func appointHomes(_ homes: [HomeConfiguration], adding: (key: any AsyncKeyProvider, label: String, roles: [ControllerRole])? = nil)
+        async throws -> HomesAppointment {
         await restore()
         var added: (spec: ControllerSpec, key: any AsyncKeyProvider)?
         if let adding {
             let d = try await adding.key.keyDescriptor()
             added = (ControllerSpec(key: d, label: adding.label, roles: adding.roles, verification: d.form == .webauthn, holder: nil, audiences: []), adding.key)
         }
-        var outcome: HomesAppointment
-        do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added, cosigners: cosigners); outcome = o; apply(snapshot) }
+        let outcome: HomesAppointment
+        do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added); outcome = o; apply(snapshot) }
         catch { handleCommandError(error); throw error }
         if !homes.isEmpty, !homesConfigured { homesConfigured = true; syncState = .idle }
         startSyncLoop()
-        if case .pending(let digests) = outcome {
-            for digest in digests { await submitUntilReceipted(digest, kind: .transition) }
-            // A full set (spec §8.7) is recorded as soon as the homes receipt it. One more pass stores the recording on
-            // this device, and the same call then finishes the rest (the new key's slot) and answers `.done`; it signs
-            // nothing again. A change waiting out the library's delay answers the same `.pending`.
-            _ = await syncNow()
-            do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added, cosigners: cosigners); outcome = o; apply(snapshot) }
-            catch { handleCommandError(error); throw error }
-        }
         if let added, let id = try? KeyCustody.keyID(of: added.spec) {
-            if case .pending = outcome { waitingSlots[id] = WaitingSlot(key: added.key, spec: added.spec, cosigners: cosigners) }
+            if case .pending = outcome { waitingSlots[id] = WaitingSlot(key: added.key, spec: added.spec) }
             else { waitingSlots[id] = nil }
         }
         if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         return outcome
     }
     /// A key `appointHomes` added whose own slot waits for the key to be current. In memory only: a relaunch drops it.
-    private struct WaitingSlot { let key: any AsyncKeyProvider; let spec: ControllerSpec; let cosigners: [any AsyncKeyProvider] }
+    private struct WaitingSlot { let key: any AsyncKeyProvider; let spec: ControllerSpec }
     @ObservationIgnored private var waitingSlots: [String: WaitingSlot] = [:]
-    /// After a sync pass: one attempt for each waiting key that is now current with no slot of its own (step 5 of
+    /// After a sync pass: one attempt for each waiting key that is now current with no slot of its own (step 3 of
     /// `appointHomes`, which signs nothing twice). A failure keeps the request for the next pass, with the error shown.
     private func finishWaitingSlots() async {
         guard !waitingSlots.isEmpty, phase == .ready else { return }
@@ -872,7 +843,7 @@ import Observation
                 case .waiting: continue
                 case .slotted, .gone: waitingSlots[id] = nil
                 case .current:
-                    let (outcome, snapshot) = try await worker.appointHomes([], adding: (waiting.spec, waiting.key), cosigners: waiting.cosigners)
+                    let (outcome, snapshot) = try await worker.appointHomes([], adding: (waiting.spec, waiting.key))
                     apply(snapshot)
                     if outcome == .done { waitingSlots[id] = nil }
                 }
@@ -918,32 +889,17 @@ import Observation
         }
         await submitUntilReceipted(digest, kind: .veto, vetoOf: transition)
     }
-    /// Proposes a change to the account (spec §8.7: homes, keyring, policy), signed with the owner's keys, and submits it
-    /// to every current home, retrying until each has receipted it or 300 s have passed (`duties.submissions`).
-    /// `cosigners`: other keys of the library this device can ask for (a passkey, a security key). Signed by the owner and
-    /// all of them; when those are every key that can change the library, the change is a full set and takes effect as
-    /// soon as the homes receipt it (spec §8.7).
-    @discardableResult public func proposeTransition(_ changeJSON: String, cosigners: [any AsyncKeyProvider] = []) async throws -> String {
+    /// Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by itself.
+    public func enactChange(_ id: String) async throws {
         await restore()
-        let digest: String
-        do { let (d, snapshot) = try await worker.submitTransition(changeJSON, cosigners: cosigners); digest = d; apply(snapshot) } catch { handleCommandError(error); throw error }
-        await submitUntilReceipted(digest, kind: .transition)
-        return digest
+        do { apply(try await worker.enactChange(id)) } catch { handleCommandError(error); throw error }
+        await syncNow()
     }
-    /// Signs a dead transition this device signed again (§17.5 quorum rule) and submits the new one.
-    @discardableResult public func resign(_ transition: String) async throws -> String {
+    /// Calls off every waiting change of law.
+    public func cancelChanges() async throws {
         await restore()
-        let digest: String
-        do { let (d, snapshot) = try await worker.resign(transition); digest = d; apply(snapshot) } catch { handleCommandError(error); throw error }
-        await submitUntilReceipted(digest, kind: .transition)
-        return digest
-    }
-    /// Suspends `key` while `transition` is pending (§8.7), and submits it to every home like a veto.
-    public func suspend(key: String, while transition: String) async throws {
-        await restore()
-        let digest: String
-        do { let (d, snapshot) = try await worker.suspend(key: key, transition: transition); digest = d; apply(snapshot) } catch { handleCommandError(error); throw error }
-        await submitUntilReceipted(digest, kind: .suspend)
+        do { apply(try await worker.cancelChanges()) } catch { handleCommandError(error); throw error }
+        await syncNow()
     }
     /// Records that the person has seen one activation (`notices.unseenActivations`). It marks that activation only:
     /// a pending transition stays in `notices.pending` until it is vetoed, activates or is dead.
@@ -955,7 +911,7 @@ import Observation
 
     /// §17.5 submission: an exchange with every home (which submits pending objects to each directly), repeated until
     /// all homes acknowledge it, the change settles or the deadline passes. The outcome is published in `duties.submissions`.
-    func submitUntilReceipted(_ object: String, kind: Submission.Kind, vetoOf transition: String? = nil,
+    func submitUntilReceipted(_ object: String, kind: Submission.Kind, vetoOf transition: String,
                               deadline: Duration = .seconds(300)) async {
         guard homesConfigured, !object.isEmpty else { return }
         let lease = context, generation = lockGeneration
@@ -967,8 +923,7 @@ import Observation
             _ = await syncNow()
             if let counts = try? await worker.receipts(for: object, vetoOf: transition) {
                 guard canPublish(lease, generation) else { return }
-                // Once recorded, the other homes may have nothing left to receipt.
-                let settled = !counts.pending && (transition != nil || (kind == .transition && counts.receipted > 0))
+                let settled = !counts.pending
                 last = Submission(object: object, kind: kind, receipted: counts.receipted, homes: counts.homes, finished: false)
                 record(last)
                 if counts.homes == 0 || last.complete || settled { break }
@@ -1290,7 +1245,7 @@ import Observation
         return nextDue()
     }
 
-    private var soonestDue: Int64? { notices.pending.compactMap(\.dueMs).min() }
+    private var soonestDue: Int64? { (notices.pending.compactMap(\.dueMs) + notices.waiting.map(\.dueMs)).min() }
 
     private func nextDue() -> JobNext {
         plannedDue = soonestDue

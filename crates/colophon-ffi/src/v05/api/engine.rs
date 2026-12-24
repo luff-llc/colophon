@@ -11,7 +11,6 @@ use super::fault::AccountError;
 use super::pairing::AccountPairing;
 use super::types::*;
 use super::{guard, Cell, HostFault, HostSource, Source, Versions};
-use colophon_core::v05::pairing::ConfirmedPairing;
 use colophon_core::blobs::{BlobRead, BlobWriter};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::Account;
@@ -20,6 +19,7 @@ use colophon_core::v05::engine::exchange::{Fault, Method, Report as CoreReport, 
 use colophon_core::v05::engine::live::PendingLive;
 use colophon_core::v05::engine::{Engine, EngineOptions, OpenMode as CoreOpen, Saved};
 use colophon_core::v05::live::LiveVerdict as CoreLive;
+use colophon_core::v05::pairing::ConfirmedPairing;
 use colophon_core::v05::records::{HeldRecord, Level};
 use colophon_core::v05::slots::PrfInput;
 use serde_json::Value;
@@ -252,7 +252,8 @@ fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
     use colophon_core::v05::account::LawChange;
     let v = auth_json(change_json, "the law change")?;
     let law = || -> R<colophon_law::Law> {
-        colophon_law::file::parse_law(&v["law"]).map_err(|e| AccountError::bad(format!("the law: {}", e.0)))
+        colophon_law::file::parse_law(&v["law"])
+            .map_err(|e| AccountError::bad(format!("the law: {}", e.0)))
     };
     match v["operation"].as_str() {
         Some("amend") => Ok(LawChange::Amend(law()?)),
@@ -281,7 +282,9 @@ fn law_evidence(
     let v = auth_json(change_json, "the law change")?;
     let account = engine.account();
     let act = |v: &Value| -> R<(String, Value)> {
-        let name = v["act"].as_str().ok_or_else(|| AccountError::bad("a named act names its act"))?;
+        let name = v["act"]
+            .as_str()
+            .ok_or_else(|| AccountError::bad("a named act names its act"))?;
         Ok((name.to_owned(), v["args"].clone()))
     };
     let acts = || -> R<Vec<(String, Value)>> {
@@ -294,7 +297,9 @@ fn law_evidence(
     let evidence = match v["operation"].as_str() {
         Some("do") => match acts()?.as_slice() {
             // Letting someone in is also open to a key that may do only that.
-            [(name, args)] if keys.is_empty() && matches!(name.as_str(), "member.add" | "member.access") => {
+            [(name, args)]
+                if keys.is_empty() && matches!(name.as_str(), "member.add" | "member.access") =>
+            {
                 account.begin_admit(name, args, signers, seed)?
             }
             acts => account.begin_acts(acts, keys, signers, seed)?,
@@ -307,7 +312,11 @@ fn law_evidence(
     let approved = match v.get("approvedFinalSync") {
         None => &[][..],
         Some(Value::Array(scopes)) => scopes.as_slice(),
-        Some(_) => return Err(AccountError::bad("approvedFinalSync must list the approved permissions")),
+        Some(_) => {
+            return Err(AccountError::bad(
+                "approvedFinalSync must list the approved permissions",
+            ))
+        }
     };
     if !approved.is_empty() {
         engine.check_final_sync_reads()?;
@@ -316,7 +325,10 @@ fn law_evidence(
 }
 /// A draft law to check or preview: a law file, or `{"act": name, "args": {…}}` for the law a
 /// named act would leave in force.
-fn law_draft_for(account: &colophon_core::v05::account::Account, draft_json: &str) -> R<colophon_law::Law> {
+fn law_draft_for(
+    account: &colophon_core::v05::account::Account,
+    draft_json: &str,
+) -> R<colophon_law::Law> {
     let v = auth_json(draft_json, "the draft law")?;
     match v["act"].as_str() {
         Some(act) => Ok(account.act_draft(act, &v["args"])?),
@@ -353,7 +365,12 @@ pub(crate) fn identity_of(i: &AccountIdentity) -> R<colophon_core::v05::account:
     })
 }
 impl AccountEngine {
-    fn save_with(&self, nonce_seed: Vec<u8>, compact: bool, folds: bool) -> Result<SavedState, AccountError> {
+    fn save_with(
+        &self,
+        nonce_seed: Vec<u8>,
+        compact: bool,
+        folds: bool,
+    ) -> Result<SavedState, AccountError> {
         let mut nonce_seed = nonce_seed;
         let r = self.run(|e| {
             let n = fixed::<32>(&nonce_seed, "the nonce seed")?;
@@ -429,7 +446,11 @@ impl AccountEngine {
                     poisoned.detail()
                 )));
             }
-            let r = match if load { g.ensure_loaded().map_err(AccountError::from) } else { Ok(()) } {
+            let r = match if load {
+                g.ensure_loaded().map_err(AccountError::from)
+            } else {
+                Ok(())
+            } {
                 Ok(()) => f(&mut g),
                 Err(e) => Err(e),
             };
@@ -470,7 +491,11 @@ impl AccountEngine {
         })
     }
     // Acquire the two engines in a stable order even when two apps request opposite combines.
-    fn with_destination<T>(&self, into: &AccountEngine, f: impl FnOnce(&Account, &Account) -> R<T>) -> R<T> {
+    fn with_destination<T>(
+        &self,
+        into: &AccountEngine,
+        f: impl FnOnce(&Account, &Account) -> R<T>,
+    ) -> R<T> {
         if self.owner == into.owner {
             return Err(AccountError::bad("choose two different libraries"));
         }
@@ -511,8 +536,16 @@ impl AccountEngine {
                     .expect("the combine account was selected before locking");
                 locked[index].account()
             };
-            let readers = readers.iter().map(|reader| account(reader.owner)).collect::<Vec<_>>();
-            f(account(self.owner), &readers, account(into.owner), account(into_owner.owner))
+            let readers = readers
+                .iter()
+                .map(|reader| account(reader.owner))
+                .collect::<Vec<_>>();
+            f(
+                account(self.owner),
+                &readers,
+                account(into.owner),
+                account(into_owner.owner),
+            )
         })
     }
 
@@ -534,10 +567,20 @@ impl AccountEngine {
     ) -> R<Self> {
         let saved = saved_in(saved);
         let identity = identity_of(&identity);
-        Self::open_with(host, listing, account, namespaces, batch, key, |src, paths, options| {
-            let saved = saved?;
-            Ok(Engine::open_owned(src, paths, identity?, options, saved, now_ms)?)
-        })
+        Self::open_with(
+            host,
+            listing,
+            account,
+            namespaces,
+            batch,
+            key,
+            |src, paths, options| {
+                let saved = saved?;
+                Ok(Engine::open_owned(
+                    src, paths, identity?, options, saved, now_ms,
+                )?)
+            },
+        )
     }
     /// An engine over the stores a creation returned, keeping the created account unlocked
     /// (`AccountCreation::open_engine`).
@@ -551,9 +594,15 @@ impl AccountEngine {
         now_ms: i64,
     ) -> R<Self> {
         let account = created.id().as_str().to_string();
-        Self::open_with(host, listing, account, namespaces, batch, key, |src, paths, options| {
-            Ok(Engine::open_created(src, paths, created, options, now_ms)?)
-        })
+        Self::open_with(
+            host,
+            listing,
+            account,
+            namespaces,
+            batch,
+            key,
+            |src, paths, options| Ok(Engine::open_created(src, paths, created, options, now_ms)?),
+        )
     }
     fn open_with(
         host: Box<dyn HostSource>,
@@ -807,7 +856,9 @@ impl AccountEngine {
             let terms = auth_json(&terms_json, "terms")?;
             let signers = names(signers, "signers")?;
             let evidence = cv::signatures(evidence)?;
-            let made = e.account().begin_approve(&request, terms, &signers, sd[0], token)?;
+            let made = e
+                .account()
+                .begin_approve(&request, terms, &signers, sd[0], token)?;
             done(e.account().begin_law(made, evidence))
         })
     }
@@ -846,7 +897,11 @@ impl AccountEngine {
     /// The next thing a library's own key should do unasked, or none: a new epoch where someone
     /// who may no longer read still holds the latest, or the epochs a member is owed. Call it
     /// after each sync as an owner until there is none. 32 bytes of entropy.
-    pub fn begin_upkeep(&self, signers: Vec<String>, entropy: Vec<u8>) -> Result<Option<Arc<AccountAction>>, AccountError> {
+    pub fn begin_upkeep(
+        &self,
+        signers: Vec<String>,
+        entropy: Vec<u8>,
+    ) -> Result<Option<Arc<AccountAction>>, AccountError> {
         Ok(self.upkeep_inner(signers, entropy)?.map(Arc::new))
     }
 }
@@ -874,7 +929,11 @@ impl AccountEngine {
     /// The next thing a library's own key should do unasked, or none: a new epoch where someone
     /// who may no longer read still holds the latest, or the epochs a member is owed. Call it
     /// after each sync as an owner until there is none. 32 bytes of entropy.
-    pub fn begin_upkeep(&self, signers: Vec<String>, entropy: Vec<u8>) -> Result<Option<AccountAction>, AccountError> {
+    pub fn begin_upkeep(
+        &self,
+        signers: Vec<String>,
+        entropy: Vec<u8>,
+    ) -> Result<Option<AccountAction>, AccountError> {
         self.upkeep_inner(signers, entropy)
     }
 }
@@ -1114,7 +1173,12 @@ impl AccountEngine {
     }
 
     /// Preview a combine with this engine as source signer and other engines as source readers.
-    pub fn combine_plan_json(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<String, AccountError> {
+    pub fn combine_plan_json(
+        &self,
+        readers: Vec<CombineReader>,
+        into: &AccountEngine,
+        keep_keys: Vec<String>,
+    ) -> Result<String, AccountError> {
         self.with_combine(into, &readers, into, |from, readers, kept, _| {
             let plan = Account::combine_plan(from, readers, kept, &keep_keys)?;
             serde_json::to_string(&plan).map_err(|e| AccountError::internal(&e.to_string()))
@@ -1122,10 +1186,18 @@ impl AccountEngine {
     }
 
     /// Preview a combine into a new library.
-    pub fn combine_new_plan_json(&self, readers: Vec<CombineReader>, expires: Option<LibraryExpirySpec>) -> Result<String, AccountError> {
+    pub fn combine_new_plan_json(
+        &self,
+        readers: Vec<CombineReader>,
+        expires: Option<LibraryExpirySpec>,
+    ) -> Result<String, AccountError> {
         self.with_combine(self, &readers, self, |from, readers, _, _| {
-            let expires = expires.map(|expiry| expiry.checked(from.now_ms())).transpose()?;
-            Ok(from.combine_new_preview(readers, expires.as_ref())?.to_string())
+            let expires = expires
+                .map(|expiry| expiry.checked(from.now_ms()))
+                .transpose()?;
+            Ok(from
+                .combine_new_preview(readers, expires.as_ref())?
+                .to_string())
         })
     }
 
@@ -1453,7 +1525,10 @@ impl AccountEngine {
     }
     /// [`finish_unlock_epochs`](Self::finish_unlock_epochs) without the load: `query_saved_json` answers from the
     /// saved folds at once, and the host calls `load` next. The shares are wiped on every path.
-    pub fn unlock_epochs_before_load(&self, answers: Vec<EpochAnswer>) -> Result<Changes, AccountError> {
+    pub fn unlock_epochs_before_load(
+        &self,
+        answers: Vec<EpochAnswer>,
+    ) -> Result<Changes, AccountError> {
         let mut answers = answers;
         let r = self.run(|e| {
             let want = e.begin_unlock_epochs();
@@ -1515,21 +1590,30 @@ impl AccountEngine {
     /// Include the library and grant sequence so a review cannot travel to a different grant.
     pub fn renewal_scope_json(&self, member: String) -> Result<Option<String>, AccountError> {
         self.acct(|a| {
-            let Some(scope) = a.renewal_scope(&member) else { return Ok(None) };
-            let Some(row) = a.members().into_iter().find(|m| m.member.id == member
-                && m.member.revoked_at.is_none() && !m.provisional && !m.home)
-                else { return Ok(None) };
+            let Some(scope) = a.renewal_scope(&member) else {
+                return Ok(None);
+            };
+            let Some(row) = a.members().into_iter().find(|m| {
+                m.member.id == member && m.member.revoked_at.is_none() && !m.provisional && !m.home
+            }) else {
+                return Ok(None);
+            };
             // This screen describes record and service grants, not conditional or delegated ones.
-            if scope.conditions().is_some() || scope.depth() != 0 { return Ok(None) }
-            Ok(Some(serde_json::json!({
-                "account": a.id().as_str(), "member": member, "since": row.member.since,
-                "name": row.member.label, "expires": row.expires_ms,
-                "limit": a.member_law_end_ms(&member),
-                "records": scope.records().unwrap_or_default(),
-                "agentOptions": a.agent_edit_options(&member),
-                "services": scope.services().unwrap_or_default(),
-                "remaining": scope.writes().map(|n| n.saturating_sub(row.member.writes))
-            }).to_string()))
+            if scope.conditions().is_some() || scope.depth() != 0 {
+                return Ok(None);
+            }
+            Ok(Some(
+                serde_json::json!({
+                    "account": a.id().as_str(), "member": member, "since": row.member.since,
+                    "name": row.member.label, "expires": row.expires_ms,
+                    "limit": a.member_law_end_ms(&member),
+                    "records": scope.records().unwrap_or_default(),
+                    "agentOptions": a.agent_edit_options(&member),
+                    "services": scope.services().unwrap_or_default(),
+                    "remaining": scope.writes().map(|n| n.saturating_sub(row.member.writes))
+                })
+                .to_string(),
+            ))
         })
     }
     /// The ledger (JSON array, the 0.4 ledger shape).
@@ -1543,16 +1627,30 @@ impl AccountEngine {
     }
     /// The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
     /// law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
-    pub fn law_statement(&self, change_json: String, keys_json: Vec<String>, signers: Vec<String>) -> Result<Vec<u8>, AccountError> {
+    pub fn law_statement(
+        &self,
+        change_json: String,
+        keys_json: Vec<String>,
+        signers: Vec<String>,
+    ) -> Result<Vec<u8>, AccountError> {
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
         self.run(|e| Ok(law_evidence(e, &change_json, keys, &signers, None)?.statement_bytes()))
     }
     /// The bytes each signer of `begin_approve` signs first.
-    pub fn approve_statement(&self, request: Vec<u8>, terms_json: String, signers: Vec<String>) -> Result<Vec<u8>, AccountError> {
+    pub fn approve_statement(
+        &self,
+        request: Vec<u8>,
+        terms_json: String,
+        signers: Vec<String>,
+    ) -> Result<Vec<u8>, AccountError> {
         let terms = auth_json(&terms_json, "terms")?;
         let signers = names(signers, "signers")?;
-        self.run(|e| Ok(e.account().approve_statement(&request, terms, &signers)?.statement_bytes()))
+        self.run(|e| {
+            Ok(e.account()
+                .approve_statement(&request, terms, &signers)?
+                .statement_bytes())
+        })
     }
     /// The changes of law still waiting out their delay (JSON array): each one's `id` for
     /// `begin_law_enact`, who signed it, `due_ms`, and whom, which keys and whether homes it
@@ -1570,7 +1668,12 @@ impl AccountEngine {
     }
     /// The warnings a draft law would raise: `{"warnings", "text"}`.
     pub fn law_check_json(&self, draft_json: String) -> Result<String, AccountError> {
-        self.run(|e| law_view(e.account().law_check(&law_draft_for(e.account(), &draft_json)?)))
+        self.run(|e| {
+            law_view(
+                e.account()
+                    .law_check(&law_draft_for(e.account(), &draft_json)?),
+            )
+        })
     }
     /// What a draft law would newly allow and refuse for every key, what adopting it needs and
     /// its warnings: `{"changes", "adoptionNeeds", "warnings", "text"}`.
@@ -1914,15 +2017,23 @@ impl AccountEngine {
 #[wasm_bindgen::prelude::wasm_bindgen]
 impl AccountEngine {
     /// Check whether this combine is already complete.
-    pub fn combine_run(&self, readers: Vec<CombineReader>, into: &AccountEngine, keep_keys: Vec<String>) -> Result<(), AccountError> {
+    pub fn combine_run(
+        &self,
+        readers: Vec<CombineReader>,
+        into: &AccountEngine,
+        keep_keys: Vec<String>,
+    ) -> Result<(), AccountError> {
         self.with_combine(into, &readers, into, |from, readers, kept, _| {
             let _ = Account::combine_plan(from, readers, kept, &keep_keys)?;
-            if from.is_combined_frozen() && from.combined_into().is_some_and(|s| &s.into == kept.id()) {
+            if from.is_combined_frozen()
+                && from.combined_into().is_some_and(|s| &s.into == kept.id())
+            {
                 return Ok(());
             }
             Err(colophon_core::v05::Failure::Unavailable(
                 "Combining needs signing sessions for both libraries.".into(),
-            ).into())
+            )
+            .into())
         })
     }
 }

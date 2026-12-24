@@ -117,8 +117,12 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
      * for access reasons throws `AccountException.Denied` (a value in the bindings). A failed finish changes nothing
      * and consumes the action. `then` runs with the finished stores inside the same uncancellable step.
      */
-    suspend fun execute(custody: KeyCustody, then: (suspend (Written) -> Unit)? = null, begin: (AccountEngine) -> AccountAction): Written {
-        val action = run(begin)
+    suspend fun execute(custody: KeyCustody, then: (suspend (Written) -> Unit)? = null, begin: (AccountEngine) -> AccountAction): Written =
+        execute(run(begin), custody, then)
+    /** The same for an action there may be none of: then nothing happens. */
+    suspend fun executeIfAny(custody: KeyCustody, then: (suspend (Written) -> Unit)? = null, begin: (AccountEngine) -> AccountAction?): Written? =
+        run(begin)?.let { execute(it, custody, then) }
+    private suspend fun execute(action: AccountAction, custody: KeyCustody, then: (suspend (Written) -> Unit)?): Written {
         try {
             run { action.denial() }?.let { d ->
                 throw AccountException.Denied("denied:" + (d.reasonRaw ?: d.reason.wire), d.reason, d.reasonRaw, d.detail)

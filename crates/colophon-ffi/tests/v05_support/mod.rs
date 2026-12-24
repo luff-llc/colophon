@@ -56,12 +56,18 @@ impl MemSource {
     }
 }
 impl HostSource for MemSource {
-    fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+    fn read_many(
+        &self,
+        paths: Vec<String>,
+    ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
         Ok(paths
             .into_iter()
             .map(|p| match self.read(p) {
                 Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
-                Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                Err(e) => colophon_ffi::v05::HostRead {
+                    bytes: Vec::new(),
+                    error: Some(format!("{e:?}")),
+                },
             })
             .collect())
     }
@@ -488,7 +494,14 @@ pub fn approve(
     let statement = engine.approve_statement(raw.to_vec(), terms.to_string(), signers.clone())?;
     let evidence = votes(host, &statement, &[signer]);
     let pairing = scanned(engine, raw, now_ms);
-    engine.begin_approve(raw.to_vec(), terms.to_string(), signers, evidence, pairing, host.fresh(32))
+    engine.begin_approve(
+        raw.to_vec(),
+        terms.to_string(),
+        signers,
+        evidence,
+        pairing,
+        host.fresh(32),
+    )
 }
 
 /// Named acts of the law that stand or fall together, voted for by `signers`.
@@ -505,7 +518,13 @@ pub fn acts(
     let change = json!({"operation": "do", "acts": acts}).to_string();
     let ids: Vec<String> = signers.iter().map(|id| (*id).to_string()).collect();
     let statement = engine.law_statement(change.clone(), vec![], ids.clone())?;
-    engine.begin_law(change, vec![], ids, votes(host, &statement, signers), host.fresh(32))
+    engine.begin_law(
+        change,
+        vec![],
+        ids,
+        votes(host, &statement, signers),
+        host.fresh(32),
+    )
 }
 
 /// One named act of the law, voted for by `signers`.

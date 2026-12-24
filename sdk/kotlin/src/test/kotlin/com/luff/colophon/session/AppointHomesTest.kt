@@ -8,6 +8,7 @@ import com.luff.colophon.ListedPath
 import com.luff.colophon.SignForm
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import java.util.Base64
 import java.security.MessageDigest
 import java.security.interfaces.ECPublicKey
 import java.time.Instant
@@ -46,7 +47,11 @@ class AppointHomesTest {
         }
         fail("did not settle: ${device.describe()}")
     }
-    private fun transitions(medium: MemoryMedium) = medium.snapshot().keys.count { it.startsWith("transitions/") }
+    /** The changes of law the library's owners have signed. */
+    private fun changes(medium: MemoryMedium) = medium.snapshot().count { (path, bytes) ->
+        path.startsWith("authority/") && Json.obj(bytes.decodeToString())?.string("body")
+            ?.let { Json.obj(Base64.getDecoder().decode(it).decodeToString()) }?.string("operation") in setOf("amend", "propose")
+    }
     private suspend fun controllerEngine(medium: MemoryMedium, id: String, account: String): ColophonEngine =
         ColophonEngine.open(label = "test-controller", source = MediumSource(medium), listing = medium.listing().map { ListedPath(it.path, it.version) },
             identity = AccountIdentity(AccountIdentityKind.CONTROLLER, id), account = account, deviceKey = SecretBytes.random(32), nowMs = now.get())
@@ -114,8 +119,8 @@ class AppointHomesTest {
     }
 
     /**
-     * (3) A call that stops after any one of its steps (the transition signed, then recorded, then the slot built) is
-     * finished by the same call on a relaunched session: one transition, one controller, one slot, one home.
+     * (3) A call that stops after any one of its steps (the change signed and recorded, then the slot built) is
+     * finished by the same call on a relaunched session: one change, one controller, one slot, one home.
      */
     @Test fun aCallStoppedBetweenStepsIsFinishedByCallingAgain() = runBlocking<Unit> {
         for (step in SessionWorker.AppointStep.entries) {
@@ -132,7 +137,7 @@ class AppointHomesTest {
                 first.session.worker.appointStopForTests = step
                 assertFailsWith<SessionWorker.AppointStopped> { first.session.appointHomes(listOf(home), AdditionalController(passkey, "Passkey", passkeyRoles)) }
                 first.session.stopSync()
-                assertEquals(1, transitions(first.medium), "$step: one transition signed before the stop")
+                assertEquals(1, changes(first.medium), "$step: one change signed before the stop")
                 assertEquals(1, passkey.assertCount, "$step")
 
                 // A relaunch: a new session over the same store, private directory and device secrets.
@@ -143,7 +148,7 @@ class AppointHomesTest {
                 again.session.stopSync()
                 assertEquals(HomesAppointment.Done, outcome, "$step")
                 assertEquals(if (step == SessionWorker.AppointStep.SLOTTED) 1 else 2, passkey.assertCount, "$step")
-                assertEquals(1, transitions(first.medium), "$step: nothing was appointed or added twice")
+                assertEquals(1, changes(first.medium), "$step: nothing was appointed or added twice")
                 assertEquals(1, again.session.homes.size, "$step")
                 val passkeyId = KeyCustody.keyId(passkey)
                 val keyring = controllerEngine(first.medium, passkeyId, account)
@@ -163,10 +168,10 @@ class AppointHomesTest {
     }
 
     /**
-     * (4) With a home already current the same call is an ordinary pending transition: it answers `Pending`, and calling it
-     * again answers the same transition without signing another.
+     * (4) When the library's law makes changes wait, the call answers `Pending`; calling it again answers the same change
+     * without signing another, and once that is due it is done.
      */
-    @Test fun withAHomeAlreadyCurrentTheCallIsPending() = runBlocking<Unit> {
+    @Test fun whenTheLawMakesChangesWaitTheCallIsPending() = runBlocking<Unit> {
         val current = RelayHome("https://appoint.test/v1/accounts/kotlin-a", clockSource = clock)
         val next = RelayHome("https://appoint.test/v1/accounts/kotlin-b", clockSource = clock)
         val devices = ArrayList<Device>()
@@ -176,21 +181,28 @@ class AppointHomesTest {
             first.session.stopSync()
             assertEquals(SessionPhase.Ready, first.session.phase, first.describe())
             settle(first, current)
-            val before = transitions(first.medium)
+            first.session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"${KeyCustody.keyId(first.owner)}"}}""")
+            val before = changes(first.medium)
             val passkey = TestPasskey()
             val home = appointable(next)
             val outcome = first.session.appointHomes(listOf(home), AdditionalController(passkey, "Passkey", passkeyRoles))
             first.session.stopSync()
             val pending = assertIs<HomesAppointment.Pending>(outcome)
-            assertEquals(1, pending.transitions.size)
-            assertEquals(before + 1, transitions(first.medium))
+            assertEquals(1, pending.changes.size)
+            assertEquals(before + 1, changes(first.medium))
             assertEquals(1, first.session.homes.size, "not appointed before its delay")
-            assertTrue(first.session.notices.pending.any { it.digest == pending.transitions[0] })
+            assertTrue(first.session.notices.waiting.any { it.id == pending.changes[0] })
             now.addAndGet(1000)
             val repeated = first.session.appointHomes(listOf(home), AdditionalController(passkey, "Passkey", passkeyRoles))
             first.session.stopSync()
-            assertEquals(pending, repeated, "the same transition, not a second one")
-            assertEquals(before + 1, transitions(first.medium))
+            assertEquals(pending, repeated, "the same change, not a second one")
+            assertEquals(before + 1, changes(first.medium))
+            settle(first, current)
+            now.addAndGet(3_601_000)
+            assertEquals(HomesAppointment.Done, first.session.appointHomes(listOf(home), AdditionalController(passkey, "Passkey", passkeyRoles)))
+            first.session.stopSync()
+            assertEquals(2, first.session.homes.size)
+            assertEquals(before + 1, changes(first.medium), "nothing was signed twice")
         } finally {
             devices.forEach { it.close() }
             current.stop(); next.stop()
@@ -212,7 +224,7 @@ class AppointHomesTest {
             assertEquals(SessionPhase.Ready, first.session.phase, first.describe())
             val wrong = HomeConfiguration("${relay.base}/", request = { elsewhere.memberRequest(it) }, transport = relay.transport())
             assertFailsWith<SessionError.InvalidCommand> { first.session.appointHomes(listOf(wrong)) }
-            assertEquals(0, transitions(first.medium))
+            assertEquals(0, changes(first.medium))
             var started = false
             val rotating = HomeConfiguration("${relay.base}/", request = { account ->
                 if (!started) { relay.start(account); started = true; relay.memberRequest(account) } else impostor.memberRequest(account)
@@ -225,7 +237,7 @@ class AppointHomesTest {
             val outcome = again.session.appointHomes(listOf(rotating))
             again.session.stopSync()
             assertEquals(HomesAppointment.Done, outcome)
-            assertEquals(1, transitions(first.medium), "not appointed twice")
+            assertEquals(1, changes(first.medium), "not appointed twice")
             assertEquals(listOf(relay.id), again.session.homes.map { it.id }, "the home first appointed, not the impostor")
             again.session.shutdown()
         } finally {
@@ -242,13 +254,13 @@ class AppointHomesTest {
             val first = Device(createWithoutHome = true, now = clock).also { devices.add(it) }
             first.session.create()
             val key = SoftwareKeys()
-            first.session.addController(key, "Key", listOf(ControllerRole.APPROVE), immediate = true)
+            first.session.addController(key, "Key", listOf(ControllerRole.APPROVE))
             val before = first.medium.snapshot().size
             assertFailsWith<SessionError.InvalidCommand> {
                 first.session.appointHomes(listOf(appointable(relay)), AdditionalController(key, "Key", passkeyRoles))
             }
             assertEquals(before, first.medium.snapshot().size, "nothing signed")
-            assertEquals(0, transitions(first.medium))
+            assertEquals(0, changes(first.medium))
             assertTrue(first.session.homes.isEmpty())
         } finally {
             devices.forEach { it.close() }
@@ -265,7 +277,7 @@ class AppointHomesTest {
             first.session.create()
             val account = assertNotNull(first.session.libraryId)
             val key = SoftwareKeys()
-            first.session.addController(key, "Key", listOf(ControllerRole.APPROVE), immediate = true)
+            first.session.addController(key, "Key", listOf(ControllerRole.APPROVE))
             val ownerId = KeyCustody.keyId(first.owner); val keyId = KeyCustody.keyId(key)
             // The owner builds a slot both keys must open together.
             val owner = controllerEngine(first.medium, ownerId, account)

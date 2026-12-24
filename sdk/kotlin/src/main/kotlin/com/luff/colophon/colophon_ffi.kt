@@ -931,7 +931,7 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_apply_paths(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller(
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_approve_statement(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces(
     ): Int
@@ -947,17 +947,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_end_sessions(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_grant_transition(
-    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_import(
-    ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_law(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member(
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact_as_signed(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write(
     ): Int
@@ -967,25 +963,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_rekey(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_remove_controller(
-    ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_renew(
-    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_renew_shares(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_resolution(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_resolve(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_revoke(
-    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_rotate_vault(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_suspend(
-    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_take_back(
-    ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_transition(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_epochs(
     ): Int
@@ -993,9 +979,9 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_veto(
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_upkeep(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_widen(
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_veto(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_write(
     ): Int
@@ -1080,6 +1066,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_show_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_law_statement(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_law_waiting_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_ledger_json(
     ): Int
@@ -1606,15 +1594,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_apply_paths(`ptr`: Long,`paths`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_controller(`ptr`: Long,`controller`: RustBuffer.ByValue,`mode`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`rule`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_approve_statement(`ptr`: Long,`request`: RustBuffer.ByValue,`termsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_namespaces(`ptr`: Long,`declarationsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_slot(`ptr`: Long,`signer`: RustBuffer.ByValue,`plan`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_add_slot_with_signers(`ptr`: Long,`entrySigners`: RustBuffer.ByValue,`plan`: RustBuffer.ByValue,`prfSalt`: RustBuffer.ByValue,`prfChallenge`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_approve(`ptr`: Long,`request`: RustBuffer.ByValue,`termsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`pairing`: Long,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_approve(`ptr`: Long,`request`: RustBuffer.ByValue,`termsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`evidence`: RustBuffer.ByValue,`pairing`: Long,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_blob(`ptr`: Long,`namespace`: RustBuffer.ByValue,`mediaType`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -1622,17 +1610,13 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_end_sessions(`ptr`: Long,`member`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_grant_transition(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`rule`: RustBuffer.ByValue,`pairing`: Long,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_import(`ptr`: Long,`namespace`: RustBuffer.ByValue,`batchJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_keyring(`ptr`: Long,`addControllers`: RustBuffer.ByValue,`addSlotsJson`: RustBuffer.ByValue,`policyJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_law(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`keysJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`evidence`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact(`ptr`: Long,`proposal`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_link_member(`ptr`: Long,`proofJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact_as_signed(`ptr`: Long,`proposal`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_live_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -1642,25 +1626,15 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_rekey(`ptr`: Long,`namespaces`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_remove_controller(`ptr`: Long,`remove`: RustBuffer.ByValue,`keep`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`rule`: RustBuffer.ByValue,`rotate`: Byte,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_renew(`ptr`: Long,`member`: RustBuffer.ByValue,`expiresMs`: Long,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_renew_shares(`ptr`: Long,`member`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_resolution(`ptr`: Long,`namespace`: RustBuffer.ByValue,`accept`: Byte,`proposals`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_resolve(`ptr`: Long,`anchorSeq`: Long,`anchorDigest`: RustBuffer.ByValue,`keptSeq`: Long,`keptDigest`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`rule`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_revoke(`ptr`: Long,`member`: RustBuffer.ByValue,`keep`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_rotate_vault(`ptr`: Long,`signer`: RustBuffer.ByValue,`hasPlans`: Byte,`plans`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_suspend(`ptr`: Long,`key`: RustBuffer.ByValue,`transition`: RustBuffer.ByValue,`signer`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_take_back(`ptr`: Long,`namespace`: RustBuffer.ByValue,`sourceLibrary`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_transition(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`rule`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_unlock_epochs(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1668,9 +1642,9 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_update_kind(`ptr`: Long,`namespace`: RustBuffer.ByValue,`documentJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_upkeep(`ptr`: Long,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_veto(`ptr`: Long,`transition`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_widen(`ptr`: Long,`member`: RustBuffer.ByValue,`recordsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -1755,6 +1729,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_show_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_statement(`ptr`: Long,`changeJson`: RustBuffer.ByValue,`keysJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_law_waiting_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_ledger_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2442,7 +2418,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_check_library_expiry() and 0xFFFF) != 39096) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_account_controller_json() and 0xFFFF) != 6465) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_controller_json() and 0xFFFF) != 2757) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_default_policy() and 0xFFFF) != 14553) {
@@ -2634,7 +2610,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_apply_paths() and 0xFFFF) != 11232) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_controller() and 0xFFFF) != 49895) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_approve_statement() and 0xFFFF) != 65106) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_namespaces() and 0xFFFF) != 54885) {
@@ -2646,7 +2622,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_add_slot_with_signers() and 0xFFFF) != 62323) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_approve() and 0xFFFF) != 12821) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_approve() and 0xFFFF) != 12796) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_blob() and 0xFFFF) != 26001) {
@@ -2658,22 +2634,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_end_sessions() and 0xFFFF) != 46090) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_grant_transition() and 0xFFFF) != 63919) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_import() and 0xFFFF) != 64191) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_keyring() and 0xFFFF) != 44477) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 56777) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law() and 0xFFFF) != 26259) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact() and 0xFFFF) != 18120) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_link_member() and 0xFFFF) != 37001) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_law_enact_as_signed() and 0xFFFF) != 42753) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write() and 0xFFFF) != 36796) {
@@ -2688,12 +2658,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_rekey() and 0xFFFF) != 64014) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_remove_controller() and 0xFFFF) != 43746) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_renew() and 0xFFFF) != 47914) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_renew_shares() and 0xFFFF) != 26223) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2703,19 +2667,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_resolve() and 0xFFFF) != 30314) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_revoke() and 0xFFFF) != 12449) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_rotate_vault() and 0xFFFF) != 10635) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_suspend() and 0xFFFF) != 12346) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_take_back() and 0xFFFF) != 22381) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_transition() and 0xFFFF) != 1156) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_epochs() and 0xFFFF) != 60825) {
@@ -2727,10 +2682,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind() and 0xFFFF) != 23029) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_veto() and 0xFFFF) != 32511) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_upkeep() and 0xFFFF) != 11393) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_widen() and 0xFFFF) != 43773) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_veto() and 0xFFFF) != 32511) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_write() and 0xFFFF) != 50503) {
@@ -2857,6 +2812,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_statement() and 0xFFFF) != 36467) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_waiting_json() and 0xFFFF) != 65507) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_ledger_json() and 0xFFFF) != 46252) {
@@ -5118,10 +5076,9 @@ public interface AccountEngineInterface {
     fun `applyPaths`(`paths`: List<ListedPath>): Changes
     
     /**
-     * Add a controller (typed): at once for `approve`/`sign` roles, or as a pending
-     * transition under `rule` for `control`/`recover`. No entropy.
+     * The bytes each signer of `begin_approve` signs first.
      */
-    fun `beginAddController`(`controller`: ControllerSpec, `mode`: AddMode, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction
+    fun `approveStatement`(`request`: kotlin.ByteArray, `termsJson`: kotlin.String, `signers`: List<kotlin.String>): kotlin.ByteArray
     
     /**
      * Declare namespaces with their kinds and optional grants to existing members.
@@ -5142,13 +5099,15 @@ public interface AccountEngineInterface {
     fun `beginAddSlotWithSigners`(`entrySigners`: List<kotlin.String>, `plan`: SlotPlan, `prfSalt`: kotlin.ByteArray?, `prfChallenge`: kotlin.ByteArray?, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
-     * Approve a request (a `grant`), spending `pairing`: confirmed on this device, for this
-     * account and exactly the request's `member.signing` (§9.1). Another account or key, or a
-     * pairing confirmed on the joining device, is `refused:outOfScope`; an expired one
-     * `refused:expired`; one that is not confirmed (or already spent) is refused and left as
-     * it was. A confirmed pairing is spent whatever the answer. 32 bytes of entropy.
+     * Let in the key that signed `request`, with `terms_json`, spending `pairing`: confirmed on
+     * this device, for this account and exactly the request's `member.signing` (§9.1). Another
+     * account or key, or a pairing confirmed on the joining device, is `refused:outOfScope`; an
+     * expired one `refused:expired`; one that is not confirmed (or already spent) is refused
+     * and left as it was. A confirmed pairing is spent whatever the answer. `evidence` is each
+     * signer's signature over `approve_statement`, as for `begin_law`. Under a law with a delay
+     * the change waits. 32 bytes of entropy.
      */
-    fun `beginApprove`(`request`: kotlin.ByteArray, `termsJson`: kotlin.String, `signers`: List<kotlin.String>, `pairing`: AccountPairing, `entropy`: kotlin.ByteArray): AccountAction
+    fun `beginApprove`(`request`: kotlin.ByteArray, `termsJson`: kotlin.String, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `pairing`: AccountPairing, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * Start a streaming blob upload (32 fresh bytes).
@@ -5166,29 +5125,16 @@ public interface AccountEngineInterface {
     fun `beginEndSessions`(`member`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
-     * A pending transition whose `change_json` carries a `grant` component (an import grant,
-     * §9.3), spending `pairing` as `begin_approve` does. `begin_transition` refuses a change
-     * with a `grant`. No entropy.
-     */
-    fun `beginGrantTransition`(`changeJson`: kotlin.String, `signers`: List<kotlin.String>, `rule`: RuleKind, `pairing`: AccountPairing, `entropy`: kotlin.ByteArray): AccountAction
-    
-    /**
      * An import batch (the 0.4 batch JSON) under a grant that carries `import`. 32 bytes.
      */
     fun `beginImport`(`namespace`: kotlin.String, `batchJson`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
-    
-    /**
-     * An immediate additive `keyring` entry: controllers (typed), already-built slots (JSON
-     * each, at most 1 MiB in all) and policy fields (JSON, or empty). No entropy.
-     */
-    fun `beginKeyring`(`addControllers`: List<ControllerSpec>, `addSlotsJson`: List<kotlin.String>, `policyJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-     * `member.add`.
+     * acts that let a member or a home in or give one more.
      */
     fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction
     
@@ -5198,9 +5144,10 @@ public interface AccountEngineInterface {
     fun `beginLawEnact`(`proposal`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
-     * Store a member-link proof in the project under its control rule. No entropy.
+     * Enact a held change exactly as it was signed, without anything a member it removes wrote
+     * since: such a member cannot hold off its removal by writing. No entropy.
      */
-    fun `beginLinkMember`(`proofJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
+    fun `beginLawEnactAsSigned`(`proposal`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * Prepare a live write (a passive position sample). 32 fresh bytes.
@@ -5223,17 +5170,6 @@ public interface AccountEngineInterface {
     fun `beginRekey`(`namespaces`: List<kotlin.String>, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
-     * Remove controllers, keeping some a removed key planted; with `rotate`, 64 bytes of
-     * entropy (new seed, seal entropy), else none.
-     */
-    fun `beginRemoveController`(`remove`: List<kotlin.String>, `keep`: List<kotlin.String>, `signers`: List<kotlin.String>, `rule`: RuleKind, `rotate`: kotlin.Boolean, `entropy`: kotlin.ByteArray): AccountAction
-    
-    /**
-     * Renew a member's expiry. 32 bytes of entropy.
-     */
-    fun `beginRenew`(`member`: kotlin.String, `expiresMs`: kotlin.Long, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
-    
-    /**
      * Seal the shares a member is owed (§9.4). 32 bytes of entropy.
      */
     fun `beginRenewShares`(`member`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
@@ -5249,31 +5185,14 @@ public interface AccountEngineInterface {
     fun `beginResolve`(`anchorSeq`: kotlin.ULong, `anchorDigest`: kotlin.String, `keptSeq`: kotlin.ULong, `keptDigest`: kotlin.String, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
-     * Revoke a member, keeping what `keep` says (§9.5). 32 bytes of entropy.
-     */
-    fun `beginRevoke`(`member`: kotlin.String, `keep`: RevokeKeep, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
-    
-    /**
      * A `vault` entry from a new seed. 64 bytes: the new seed, then the entropy.
      */
     fun `beginRotateVault`(`signer`: kotlin.String, `hasPlans`: kotlin.Boolean, `plans`: List<SlotPlan>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
-     * Suspend a controller while a transition is pending. No entropy.
-     */
-    fun `beginSuspend`(`key`: kotlin.String, `transition`: kotlin.String, `signer`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
-    
-    /**
      * Retract verified publications from one source library. 32 bytes of entropy.
      */
     fun `beginTakeBack`(`namespace`: kotlin.String, `sourceLibrary`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
-    
-    /**
-     * A pending transition; `change_json` is the §8.7 `change` object. A change with a `grant`
-     * component is `refused:outOfScope` here: it spends a confirmed pairing through
-     * `begin_grant_transition` (§9.1). No entropy.
-     */
-    fun `beginTransition`(`changeJson`: kotlin.String, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * The ECDH work a member's host does to open its shares.
@@ -5291,17 +5210,16 @@ public interface AccountEngineInterface {
     fun `beginUpdateKind`(`namespace`: kotlin.String, `documentJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * The next thing a library's own key should do unasked, or none: a new epoch where someone
+     * who may no longer read still holds the latest, or the epochs a member is owed. Call it
+     * after each sync as an owner until there is none. 32 bytes of entropy.
+     */
+    fun `beginUpkeep`(`signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction?
+    
+    /**
      * A veto of a pending transition. No entropy.
      */
     fun `beginVeto`(`transition`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
-    
-    /**
-     * Give a current member access to more of the library (`widen`): `records_json` is an array
-     * of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
-     * raising access in one; never lowering. Seals every epoch of each newly readable namespace
-     * to the member. Same signers as a grant. 32 bytes of entropy.
-     */
-    fun `beginWiden`(`member`: kotlin.String, `recordsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
      * A record write; `payload_json` is the domain payload. The engine retains the live heads
@@ -5527,6 +5445,13 @@ public interface AccountEngineInterface {
      * law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
      */
     fun `lawStatement`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>): kotlin.ByteArray
+    
+    /**
+     * The changes of law still waiting out their delay (JSON array): each one's `id` for
+     * `begin_law_enact`, who signed it, `due_ms`, and whom, which keys and whether homes it
+     * touches.
+     */
+    fun `lawWaitingJson`(): kotlin.String
     
     /**
      * The ledger (JSON array, the 0.4 ledger shape).
@@ -6083,21 +6008,18 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Add a controller (typed): at once for `approve`/`sign` roles, or as a pending
-     * transition under `rule` for `control`/`recover`. No entropy.
+     * The bytes each signer of `begin_approve` signs first.
      */
-    @Throws(AccountException::class)override fun `beginAddController`(`controller`: ControllerSpec, `mode`: AddMode, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction {
-            return FfiConverterTypeAccountAction.lift(
+    @Throws(AccountException::class)override fun `approveStatement`(`request`: kotlin.ByteArray, `termsJson`: kotlin.String, `signers`: List<kotlin.String>): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_add_controller(
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_approve_statement(
         it,
         
-        FfiConverterTypeControllerSpec.lower(`controller`),
-        FfiConverterTypeAddMode.lower(`mode`),
-        FfiConverterSequenceString.lower(`signers`),
-        FfiConverterTypeRuleKind.lower(`rule`),
-        FfiConverterByteArray.lower(`entropy`),_status)
+        FfiConverterByteArray.lower(`request`),
+        FfiConverterString.lower(`termsJson`),
+        FfiConverterSequenceString.lower(`signers`),_status)
 }
     }
     )
@@ -6171,13 +6093,15 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Approve a request (a `grant`), spending `pairing`: confirmed on this device, for this
-     * account and exactly the request's `member.signing` (§9.1). Another account or key, or a
-     * pairing confirmed on the joining device, is `refused:outOfScope`; an expired one
-     * `refused:expired`; one that is not confirmed (or already spent) is refused and left as
-     * it was. A confirmed pairing is spent whatever the answer. 32 bytes of entropy.
+     * Let in the key that signed `request`, with `terms_json`, spending `pairing`: confirmed on
+     * this device, for this account and exactly the request's `member.signing` (§9.1). Another
+     * account or key, or a pairing confirmed on the joining device, is `refused:outOfScope`; an
+     * expired one `refused:expired`; one that is not confirmed (or already spent) is refused
+     * and left as it was. A confirmed pairing is spent whatever the answer. `evidence` is each
+     * signer's signature over `approve_statement`, as for `begin_law`. Under a law with a delay
+     * the change waits. 32 bytes of entropy.
      */
-    @Throws(AccountException::class)override fun `beginApprove`(`request`: kotlin.ByteArray, `termsJson`: kotlin.String, `signers`: List<kotlin.String>, `pairing`: AccountPairing, `entropy`: kotlin.ByteArray): AccountAction {
+    @Throws(AccountException::class)override fun `beginApprove`(`request`: kotlin.ByteArray, `termsJson`: kotlin.String, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `pairing`: AccountPairing, `entropy`: kotlin.ByteArray): AccountAction {
             return FfiConverterTypeAccountAction.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
@@ -6187,6 +6111,7 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterByteArray.lower(`request`),
         FfiConverterString.lower(`termsJson`),
         FfiConverterSequenceString.lower(`signers`),
+        FfiConverterSequenceTypeSignature.lower(`evidence`),
         FfiConverterTypeAccountPairing.lower(`pairing`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
@@ -6255,30 +6180,6 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * A pending transition whose `change_json` carries a `grant` component (an import grant,
-     * §9.3), spending `pairing` as `begin_approve` does. `begin_transition` refuses a change
-     * with a `grant`. No entropy.
-     */
-    @Throws(AccountException::class)override fun `beginGrantTransition`(`changeJson`: kotlin.String, `signers`: List<kotlin.String>, `rule`: RuleKind, `pairing`: AccountPairing, `entropy`: kotlin.ByteArray): AccountAction {
-            return FfiConverterTypeAccountAction.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_grant_transition(
-        it,
-        
-        FfiConverterString.lower(`changeJson`),
-        FfiConverterSequenceString.lower(`signers`),
-        FfiConverterTypeRuleKind.lower(`rule`),
-        FfiConverterTypeAccountPairing.lower(`pairing`),
-        FfiConverterByteArray.lower(`entropy`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    /**
      * An import batch (the 0.4 batch JSON) under a grant that carries `import`. 32 bytes.
      */
     @Throws(AccountException::class)override fun `beginImport`(`namespace`: kotlin.String, `batchJson`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction {
@@ -6299,34 +6200,11 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * An immediate additive `keyring` entry: controllers (typed), already-built slots (JSON
-     * each, at most 1 MiB in all) and policy fields (JSON, or empty). No entropy.
-     */
-    @Throws(AccountException::class)override fun `beginKeyring`(`addControllers`: List<ControllerSpec>, `addSlotsJson`: List<kotlin.String>, `policyJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
-            return FfiConverterTypeAccountAction.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_keyring(
-        it,
-        
-        FfiConverterSequenceTypeControllerSpec.lower(`addControllers`),
-        FfiConverterSequenceString.lower(`addSlotsJson`),
-        FfiConverterString.lower(`policyJson`),
-        FfiConverterSequenceString.lower(`signers`),
-        FfiConverterByteArray.lower(`entropy`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    /**
      * A law entry (`change_json`, see `law_statement`), with `evidence`: each signer's
      * signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
      * passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
      * for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-     * `member.add`.
+     * acts that let a member or a home in or give one more.
      */
     @Throws(AccountException::class)override fun `beginLaw`(`changeJson`: kotlin.String, `keysJson`: List<kotlin.String>, `signers`: List<kotlin.String>, `evidence`: List<Signature>, `entropy`: kotlin.ByteArray): AccountAction {
             return FfiConverterTypeAccountAction.lift(
@@ -6367,17 +6245,17 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Store a member-link proof in the project under its control rule. No entropy.
+     * Enact a held change exactly as it was signed, without anything a member it removes wrote
+     * since: such a member cannot hold off its removal by writing. No entropy.
      */
-    @Throws(AccountException::class)override fun `beginLinkMember`(`proofJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
+    @Throws(AccountException::class)override fun `beginLawEnactAsSigned`(`proposal`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction {
             return FfiConverterTypeAccountAction.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_link_member(
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_law_enact_as_signed(
         it,
         
-        FfiConverterString.lower(`proofJson`),
-        FfiConverterSequenceString.lower(`signers`),
+        FfiConverterString.lower(`proposal`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -6470,51 +6348,6 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Remove controllers, keeping some a removed key planted; with `rotate`, 64 bytes of
-     * entropy (new seed, seal entropy), else none.
-     */
-    @Throws(AccountException::class)override fun `beginRemoveController`(`remove`: List<kotlin.String>, `keep`: List<kotlin.String>, `signers`: List<kotlin.String>, `rule`: RuleKind, `rotate`: kotlin.Boolean, `entropy`: kotlin.ByteArray): AccountAction {
-            return FfiConverterTypeAccountAction.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_remove_controller(
-        it,
-        
-        FfiConverterSequenceString.lower(`remove`),
-        FfiConverterSequenceString.lower(`keep`),
-        FfiConverterSequenceString.lower(`signers`),
-        FfiConverterTypeRuleKind.lower(`rule`),
-        FfiConverterBoolean.lower(`rotate`),
-        FfiConverterByteArray.lower(`entropy`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    /**
-     * Renew a member's expiry. 32 bytes of entropy.
-     */
-    @Throws(AccountException::class)override fun `beginRenew`(`member`: kotlin.String, `expiresMs`: kotlin.Long, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
-            return FfiConverterTypeAccountAction.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_renew(
-        it,
-        
-        FfiConverterString.lower(`member`),
-        FfiConverterLong.lower(`expiresMs`),
-        FfiConverterSequenceString.lower(`signers`),
-        FfiConverterByteArray.lower(`entropy`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    /**
      * Seal the shares a member is owed (§9.4). 32 bytes of entropy.
      */
     @Throws(AccountException::class)override fun `beginRenewShares`(`member`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
@@ -6580,27 +6413,6 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Revoke a member, keeping what `keep` says (§9.5). 32 bytes of entropy.
-     */
-    @Throws(AccountException::class)override fun `beginRevoke`(`member`: kotlin.String, `keep`: RevokeKeep, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
-            return FfiConverterTypeAccountAction.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_revoke(
-        it,
-        
-        FfiConverterString.lower(`member`),
-        FfiConverterTypeRevokeKeep.lower(`keep`),
-        FfiConverterSequenceString.lower(`signers`),
-        FfiConverterByteArray.lower(`entropy`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    /**
      * A `vault` entry from a new seed. 64 bytes: the new seed, then the entropy.
      */
     @Throws(AccountException::class)override fun `beginRotateVault`(`signer`: kotlin.String, `hasPlans`: kotlin.Boolean, `plans`: List<SlotPlan>, `entropy`: kotlin.ByteArray): AccountAction {
@@ -6622,27 +6434,6 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Suspend a controller while a transition is pending. No entropy.
-     */
-    @Throws(AccountException::class)override fun `beginSuspend`(`key`: kotlin.String, `transition`: kotlin.String, `signer`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction {
-            return FfiConverterTypeAccountAction.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_suspend(
-        it,
-        
-        FfiConverterString.lower(`key`),
-        FfiConverterString.lower(`transition`),
-        FfiConverterString.lower(`signer`),
-        FfiConverterByteArray.lower(`entropy`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    /**
      * Retract verified publications from one source library. 32 bytes of entropy.
      */
     @Throws(AccountException::class)override fun `beginTakeBack`(`namespace`: kotlin.String, `sourceLibrary`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction {
@@ -6654,29 +6445,6 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         
         FfiConverterString.lower(`namespace`),
         FfiConverterString.lower(`sourceLibrary`),
-        FfiConverterByteArray.lower(`entropy`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    /**
-     * A pending transition; `change_json` is the §8.7 `change` object. A change with a `grant`
-     * component is `refused:outOfScope` here: it spends a confirmed pairing through
-     * `begin_grant_transition` (§9.1). No entropy.
-     */
-    @Throws(AccountException::class)override fun `beginTransition`(`changeJson`: kotlin.String, `signers`: List<kotlin.String>, `rule`: RuleKind, `entropy`: kotlin.ByteArray): AccountAction {
-            return FfiConverterTypeAccountAction.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_transition(
-        it,
-        
-        FfiConverterString.lower(`changeJson`),
-        FfiConverterSequenceString.lower(`signers`),
-        FfiConverterTypeRuleKind.lower(`rule`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -6742,16 +6510,17 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * A veto of a pending transition. No entropy.
+     * The next thing a library's own key should do unasked, or none: a new epoch where someone
+     * who may no longer read still holds the latest, or the epochs a member is owed. Call it
+     * after each sync as an owner until there is none. 32 bytes of entropy.
      */
-    @Throws(AccountException::class)override fun `beginVeto`(`transition`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
-            return FfiConverterTypeAccountAction.lift(
+    @Throws(AccountException::class)override fun `beginUpkeep`(`signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction? {
+            return FfiConverterOptionalTypeAccountAction.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_veto(
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_upkeep(
         it,
         
-        FfiConverterString.lower(`transition`),
         FfiConverterSequenceString.lower(`signers`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
@@ -6762,20 +6531,16 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Give a current member access to more of the library (`widen`): `records_json` is an array
-     * of `{"namespace", "access", "kinds"?}` entries, each adding a declared namespace or
-     * raising access in one; never lowering. Seals every epoch of each newly readable namespace
-     * to the member. Same signers as a grant. 32 bytes of entropy.
+     * A veto of a pending transition. No entropy.
      */
-    @Throws(AccountException::class)override fun `beginWiden`(`member`: kotlin.String, `recordsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
+    @Throws(AccountException::class)override fun `beginVeto`(`transition`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction {
             return FfiConverterTypeAccountAction.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_widen(
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_veto(
         it,
         
-        FfiConverterString.lower(`member`),
-        FfiConverterString.lower(`recordsJson`),
+        FfiConverterString.lower(`transition`),
         FfiConverterSequenceString.lower(`signers`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
@@ -7563,6 +7328,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`changeJson`),
         FfiConverterSequenceString.lower(`keysJson`),
         FfiConverterSequenceString.lower(`signers`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The changes of law still waiting out their delay (JSON array): each one's `id` for
+     * `begin_law_enact`, who signed it, `due_ms`, and whom, which keys and whether homes it
+     * touches.
+     */
+    @Throws(AccountException::class)override fun `lawWaitingJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_law_waiting_json(
+        it,
+        _status)
 }
     }
     )
@@ -19737,52 +19521,6 @@ public object FfiConverterTypeRequestSpec: FfiConverterRustBuffer<RequestSpec> {
 
 
 /**
- * Which of a revoked member's records a revocation keeps (§9.5).
- */
-data class RevokeKeep (
-    val `mode`: KeepMode
-    , 
-    val `kept`: List<kotlin.String>
-    , 
-    val `heads`: List<HeadRef>
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeRevokeKeep: FfiConverterRustBuffer<RevokeKeep> {
-    override fun read(buf: ByteBuffer): RevokeKeep {
-        return RevokeKeep(
-            FfiConverterTypeKeepMode.read(buf),
-            FfiConverterSequenceString.read(buf),
-            FfiConverterSequenceTypeHeadRef.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: RevokeKeep) = (
-            FfiConverterTypeKeepMode.allocationSize(value.`mode`) +
-            FfiConverterSequenceString.allocationSize(value.`kept`) +
-            FfiConverterSequenceTypeHeadRef.allocationSize(value.`heads`)
-    )
-
-    override fun write(value: RevokeKeep, buf: ByteBuffer) {
-            FfiConverterTypeKeepMode.write(value.`mode`, buf)
-            FfiConverterSequenceString.write(value.`kept`, buf)
-            FfiConverterSequenceTypeHeadRef.write(value.`heads`, buf)
-    }
-}
-
-
-
-/**
  * One sealed part of saved state.
  */
 data class SavedPart (
@@ -22250,20 +21988,13 @@ public object FfiConverterTypeAccountMemberKind: FfiConverterRustBuffer<AccountM
 enum class ActionKind {
     
     APPROVE,
-    RENEW,
     RENEW_SHARES,
-    REVOKE,
     END_SESSIONS,
     END_MY_SESSIONS,
     REKEY,
-    KEYRING,
-    ADD_CONTROLLER,
     ADD_SLOT,
     ROTATE_VAULT,
-    REMOVE_CONTROLLER,
-    TRANSITION,
     VETO,
-    SUSPEND,
     RESOLVE,
     WRITE,
     PROPOSE,
@@ -22272,11 +22003,10 @@ enum class ActionKind {
     LINK,
     CALL,
     ADD_NAMESPACES,
-    WIDEN,
     UPDATE_KIND,
     MEMBER_LINK_PROOF,
-    LINK_MEMBER,
-    LAW;
+    LAW,
+    UPKEEP;
 
     
 
@@ -22298,43 +22028,6 @@ public object FfiConverterTypeActionKind: FfiConverterRustBuffer<ActionKind> {
     override fun allocationSize(value: ActionKind) = 4UL
 
     override fun write(value: ActionKind, buf: ByteBuffer) {
-        buf.putInt(value.ordinal + 1)
-    }
-}
-
-
-
-
-
-/**
- * How a controller is added.
- */
-
-enum class AddMode {
-    
-    IMMEDIATE,
-    TRANSITION;
-
-    
-
-
-    companion object
-}
-
-
-/**
- * @suppress
- */
-public object FfiConverterTypeAddMode: FfiConverterRustBuffer<AddMode> {
-    override fun read(buf: ByteBuffer) = try {
-        AddMode.values()[buf.getInt() - 1]
-    } catch (e: IndexOutOfBoundsException) {
-        throw RuntimeException("invalid enum value, something is very wrong!!", e)
-    }
-
-    override fun allocationSize(value: AddMode) = 4UL
-
-    override fun write(value: AddMode, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -22784,44 +22477,6 @@ public object FfiConverterTypeHttpMethod: FfiConverterRustBuffer<HttpMethod> {
     override fun allocationSize(value: HttpMethod) = 4UL
 
     override fun write(value: HttpMethod, buf: ByteBuffer) {
-        buf.putInt(value.ordinal + 1)
-    }
-}
-
-
-
-
-
-/**
- * Which of a revoked member's records a revocation keeps.
- */
-
-enum class KeepMode {
-    
-    EVERYTHING,
-    NOTHING,
-    EXPLICIT;
-
-    
-
-
-    companion object
-}
-
-
-/**
- * @suppress
- */
-public object FfiConverterTypeKeepMode: FfiConverterRustBuffer<KeepMode> {
-    override fun read(buf: ByteBuffer) = try {
-        KeepMode.values()[buf.getInt() - 1]
-    } catch (e: IndexOutOfBoundsException) {
-        throw RuntimeException("invalid enum value, something is very wrong!!", e)
-    }
-
-    override fun allocationSize(value: KeepMode) = 4UL
-
-    override fun write(value: KeepMode, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -24345,6 +24000,38 @@ public object FfiConverterOptionalByteArray: FfiConverterRustBuffer<kotlin.ByteA
         } else {
             buf.put(1)
             FfiConverterByteArray.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeAccountAction: FfiConverterRustBuffer<AccountAction?> {
+    override fun read(buf: ByteBuffer): AccountAction? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAccountAction.read(buf)
+    }
+
+    override fun allocationSize(value: AccountAction?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAccountAction.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AccountAction?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAccountAction.write(value, buf)
         }
     }
 }
@@ -26452,9 +26139,8 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
-         * A typed controller as its protocol JSON (§6.1), for a host that puts it in the `keyring.add` of
-         * a `change` it builds itself (§8.7), for example beside `homes.appoint` in one transition. The
-         * same JSON `begin_add_controller` and creation use; the core validates it again when it signs.
+         * A typed controller as its protocol JSON (§6.1): what a new key's statement is over, and what an
+         * act that adds the key takes. The core validates it again when it signs.
          */
     @Throws(AccountException::class) fun `accountControllerJson`(`controller`: ControllerSpec): kotlin.String {
             return FfiConverterString.lift(

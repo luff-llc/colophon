@@ -49,10 +49,10 @@ public enum SessionFailure: Equatable, Sendable {
 public enum HomesAppointment: Sendable, Equatable {
     /// The homes are current, the added controller (if any) is current with its own slot, and the session syncs with them.
     case done
-    /// Not done yet: a home was already current, so the transitions have a delay and a veto window (or an activation waits
-    /// to be final). `transitions` are the digests of the pending transitions of this owner that carry what was asked, sorted
-    /// (empty when only finality is awaited). Call `appointHomes` again with the same arguments later to finish.
-    case pending(transitions: [String])
+    /// Not done yet: the library's law makes changes wait. `changes` are the waiting changes of this owner that carry what
+    /// was asked, sorted (`SessionNotices.waiting` says until when). Call `appointHomes` again with the same arguments once
+    /// they are due to finish.
+    case pending(changes: [String])
 }
 
 public enum SessionError: Error, Equatable, Sendable {
@@ -388,13 +388,68 @@ public struct ScannedRequest: @unchecked Sendable {
     public let pairing: AccountPairing
 }
 
+/// A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect
+/// (`ColophonSession.cancelChanges()`).
+public struct WaitingChange: Equatable, Sendable, Decodable {
+    public struct Key: Equatable, Sendable, Decodable {
+        public let id: String
+        public let label: String
+        public init(id: String, label: String) { self.id = id; self.label = label }
+        public init(from decoder: any Decoder) throws {
+            var pair = try decoder.unkeyedContainer()
+            id = try pair.decode(String.self); label = try pair.decode(String.self)
+        }
+    }
+    /// What `enactChange` takes once `dueMs` has passed.
+    public let id: String
+    /// The key that signed it.
+    public let by: String
+    public let issuedMs: Int64
+    /// The earliest it can take effect. The delay counts from the home's recording, so it may be a little later.
+    public let dueMs: Int64
+    /// A recovery: it waits the recovery delay.
+    public let recovery: Bool
+    /// The members it lets in.
+    public let admits: [Key]
+    /// The members whose access it ends.
+    public let removes: [String]
+    /// The members it gives more.
+    public let widens: [String]
+    /// The library's own keys it adds.
+    public let addsKeys: [Key]
+    /// The library's own keys it removes.
+    public let dropsKeys: [String]
+    /// It changes which homes keep the library, or which one orders it.
+    public let homes: Bool
+    /// The addresses of the homes it lets in.
+    public let homeEndpoints: [String]
+    public init(id: String, by: String, issuedMs: Int64, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [],
+                widens: [String] = [], addsKeys: [Key] = [], dropsKeys: [String] = [], homes: Bool = false, homeEndpoints: [String] = []) {
+        self.id = id; self.by = by; self.issuedMs = issuedMs; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
+        self.removes = removes; self.widens = widens; self.addsKeys = addsKeys; self.dropsKeys = dropsKeys; self.homes = homes
+        self.homeEndpoints = homeEndpoints
+    }
+    /// `lawWaitingJson`'s rows.
+    static func list(_ json: String) throws -> [WaitingChange] {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode([WaitingChange].self, from: Data(json.utf8))
+    }
+}
+
 /// What a person may be shown about this account that is not content (§17.5, §18).
 public struct SessionNotices: Equatable, Sendable {
     public let notices: Notices
-    public init(notices: Notices) { self.notices = notices }
+    /// Changes of law waiting out the library's delay.
+    public let waiting: [WaitingChange]
+    /// This device holds a key that may call them off.
+    public let mayCancelWaiting: Bool
+    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false) {
+        self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting
+    }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }
-    /// Activations no key on this device signed that the person has not seen.
+    /// Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen.
     public var unseenActivations: [SeenActivation] { notices.activations }
     /// The account names no home: warn (spec §18, guide §5). Without a home there is no witness of time or order.
     public var noHome: Bool { notices.noHome }

@@ -14,8 +14,8 @@ import Foundation
     func veto(_ transition: String) async throws
     /// The person saw one activation. Pending transitions are not affected.
     func acknowledgeActivation(seq: UInt64) async
-    /// Signs a dead transition this device signed again.
-    @discardableResult func resign(_ transition: String) async throws -> String
+    /// Calls off every waiting change of law.
+    func cancelChanges() async throws
     /// The removal follow-up's one action, and keeping what a removed key admitted (§17.5).
     func removeFollowUp(seq: UInt64) async throws
     func keepFollowUp(seq: UInt64) async throws

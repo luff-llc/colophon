@@ -334,14 +334,6 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case needsHomeFirst, notAvailableYet, keyPending
         /// This device was let in to use the library, not to change its keys: a key of the library adds passkeys.
         case ownerChangesKeys
-        /// The change pasted from the computer isn't one that only adds this device's key to this library.
-        case keyChangeNotForThisDevice
-        /// Sign on Both: the pasted code isn't the permission this device asked for (another request, other collections
-        /// or another library). Nothing was signed.
-        case signOnBothNotThisBringIn
-        /// The code pasted from the computer was made more than five minutes ago: the computer no longer takes an answer
-        /// to it. Run the command there again.
-        case signOnBothTooLate
         /// A second home needs a second key first (a passkey): with one key a lost home could never be removed.
         case homeNeedsSecondKey
         /// The address typed for a home is not one this app can reach (it must be `https://`).
@@ -797,8 +789,6 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func findHostedLibrary(setupCode: String?) async
     /// This device's request to become a key of the library, as one line; see `DeviceLibraryFlow.keyRequest(named:)`.
     func keyRequest(named name: String) async -> String?
-    /// Checks and signs the change the computer shows for that request; the answer line to paste back.
-    func signKeyChange(_ line: String) async -> String?
     /// "Keys for <library>": the open library's keys and the next step to offer (`LibraryKeySetup`). Nil without one.
     var keySetup: LibraryKeySetup? { get }
     /// The card for the computer that makes this device a key, after `makeThisDeviceAKey()`.
@@ -816,12 +806,7 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func checkBringInKeys() async
     /// A passkey for the kept library, made on this device once it is a key.
     func makePasskeyForBringIn() async
-    /// Way `.keysHere`: retires the computer's key, then this device and the passkey allow the bring-in together.
-    func bringInWithKeysHere() async
-    /// Way `.signOnBoth`: the command for the computer (`colophon approve <code>`); it shows a code to paste into
-    /// `signKeyChange(_:)`, whose answer goes back to the computer.
-    func signOnBothCommand() async -> String?
-    /// Way `.wait`: this device allows it alone; it takes effect after the library's delay.
+    /// This device allows it alone; it takes effect after the library's delay.
     func bringInAfterTheWait() async
     /// The person names a library once (`journey.keptNeedsName`). Kept on this device at once; written into the
     /// library's own names too when this device may write them (a key of that library), so every app sees it.
@@ -843,8 +828,6 @@ public extension LibraryFlow {
     func makeThisDeviceAKeyForBringIn() async {}
     func checkBringInKeys() async {}
     func makePasskeyForBringIn() async {}
-    func bringInWithKeysHere() async {}
-    func signOnBothCommand() async -> String? { nil }
     func bringInAfterTheWait() async {}
     var combinedInto: LibrarySuccessor? { nil }
     @discardableResult func openKeptLibrary() async -> LibraryState { state }
@@ -895,7 +878,6 @@ public extension LibraryFlow {
     func renewalReview(for access: LibraryAccess) async -> LibraryRenewal? { nil }
     func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result { .reviewAgain }
     func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?, reviewed: LibraryRenewal?) async {}
-    func signKeyChange(_ line: String) async -> String? { nil }
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}
 }
