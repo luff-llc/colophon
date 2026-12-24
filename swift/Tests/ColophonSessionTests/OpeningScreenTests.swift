@@ -18,7 +18,12 @@ import ColophonKitStorage
         OpeningScreen(bytes: rows, revisions: session.namespaceRevisions.filter { $0.key == "reading.saved" })
     }
     private func add(_ title: String, to session: ColophonSession) async throws {
-        _ = try await session.perform(try .saveLink(url: try #require(URL(string: "https://example.org/\(title)")), title: title), observed: session.observedRevision)
+        let link = try DomainCommand.saveLink(url: try #require(URL(string: "https://example.org/\(title)")), title: title)
+        // The library may write on its own between the read of its revision and this write: an app asks again then.
+        #expect(try await until {
+            do { _ = try await session.perform(link, observed: session.observedRevision); return true }
+            catch SessionError.staleRevision { return false }
+        })
     }
     /// The session saves on its own too: after a write, and when it sees its own files change. A test that needs one
     /// exact saving asks again when such a save came between.
