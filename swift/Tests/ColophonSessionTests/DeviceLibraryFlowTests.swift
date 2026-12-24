@@ -404,9 +404,19 @@ import ColophonHosts
         let ready = try await complete.previewCombineAside(pair)
         try #require(ready.canCloseSource)
         if interrupt {
-            // The signed close reaches disk, but cannot reach its home. A launch must
-            // neither publish it nor offer to undo the imported items.
+            // A home out of reach stops the close before anything is frozen: what other devices sent
+            // meanwhile could not be read. The app offers the same close again.
             await home.blockAuthority(at: leftPlace)
+            await #expect(throws: (any Error).self) { try await complete.closeAside(pair) }
+            #expect(complete.asideLibraries == pair)
+            #expect(complete.pendingClosePublication == nil)
+            await #expect(throws: SessionError.destinationChanged) { try await complete.removeImported(pair) }
+
+            // Once the home has read the start of the close, the signed freeze reaches disk but not its
+            // home. A launch must neither publish it nor offer to undo the imported items.
+            await home.blockAuthority(at: leftPlace, freezeOnly: true)
+            let again = try await complete.previewCombineAside(pair)
+            try #require(again.canCloseSource)
             await #expect(throws: (any Error).self) { try await complete.closeAside(pair) }
             #expect(complete.asideLibraries == nil)
             #expect(complete.importedLibraries == nil)
@@ -424,8 +434,6 @@ import ColophonHosts
             #expect(interrupted.asideLibraries == nil)
             #expect(interrupted.importedLibraries == nil)
             try #require(interrupted.pendingClosePublication == pair)
-            try #require(await otherSession.syncNow())
-            #expect(other.combinedInto == nil)
             await #expect(throws: SessionError.destinationChanged) { try await interrupted.retryClosePublication(reversed) }
             try await interrupted.retryClosePublication(pair)
             #expect(interrupted.pendingClosePublication == nil)
@@ -3742,13 +3750,29 @@ import ColophonHosts
         func blockUploads(at address: URL?) { blockedUploads = address?.absoluteString }
 
         private var blockedAuthority: String?
-        func blockAuthority(at address: URL?) { blockedAuthority = address?.appendingPathComponent("authority").absoluteString }
+        private var takesSuccessor = false
+        /// `freezeOnly`: the entry that starts a close, naming the kept library, still arrives.
+        func blockAuthority(at address: URL?, freezeOnly: Bool = false) {
+            blockedAuthority = address?.appendingPathComponent("authority").absoluteString
+            takesSuccessor = freezeOnly
+        }
+
+        private static func namesSuccessor(_ request: HttpRequest) throws -> Bool {
+            let sent = try JSONSerialization.jsonObject(with: request.body) as? [String: Any]
+            return (sent?["entries"] as? [[String: Any]] ?? []).contains { entry in
+                guard var text = entry["body"] as? String else { return false }
+                text = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                text += String(repeating: "=", count: (4 - text.count % 4) % 4)
+                return Data(base64Encoded: text)?.range(of: Data("library.combined".utf8)) != nil
+            }
+        }
 
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
             if request.method == .put, let blockedUploads, request.url.hasPrefix(blockedUploads + "/records/ops/") {
                 throw HomeTransportError.offline("")
             }
-            if request.method == .post, request.url == blockedAuthority { throw HomeTransportError.offline("") }
+            if request.method == .post, request.url == blockedAuthority,
+               try !(takesSuccessor && Self.namesSuccessor(request)) { throw HomeTransportError.offline("") }
             guard let home = homes.first(where: { request.url == $0.key || request.url.hasPrefix($0.key + "/") })?.value
             else { throw HomeTransportError.offline("") }
             return try await home.send(request)

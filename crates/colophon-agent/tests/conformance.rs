@@ -62,7 +62,7 @@ fn judging() {
 
 #[test]
 fn the_rest_of_the_rules() {
-    for name in ["apply", "stands", "undo", "outcome", "standing"] {
+    for name in ["covers", "serves", "take", "putBack", "apply", "stands", "undo", "outcome", "standing"] {
         each(name, |c| (rule(name, c).unwrap(), c["expect"].clone()));
     }
     assert!(rule("sudo", &json!({})).is_err());

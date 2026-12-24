@@ -460,8 +460,8 @@ import Testing
                                              nowMs: Int64(Date().timeIntervalSince1970 * 1000))
         let envelope = try #require(try JSONSerialization.jsonObject(with: made) as? [String: Any])
         let text = try #require(envelope["body"] as? String)
-        let signed = try #require(Data(base64Encoded: text))
-        var body = try #require(try JSONSerialization.jsonObject(with: signed) as? [String: Any])
+        let first = try #require(Data(base64Encoded: text))
+        var body = try #require(try JSONSerialization.jsonObject(with: first) as? [String: Any])
         body["label"] = name
         let canonical: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
         let signed = try JSONSerialization.data(withJSONObject: body, options: canonical)

@@ -192,6 +192,7 @@ fn set(
     // sync is found out here, before the library is changed for it.
     let mut s = Session::open(env, device_dir.clone())?;
     catch_up(&mut s, env)?;
+    s.require_open()?;
     if has_part {
         from = read(&s, ns)?;
     }
