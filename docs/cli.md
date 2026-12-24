@@ -739,7 +739,23 @@ example `reading.books__books`, `reading.saved__item`, and suggestions such as
 vocabulary for the CLI, the apps' gateways and the relay. To find a book, call
 `reading.books__books` with `search` (title, creator or ISBN) and `status` or `year`; read it
 with `reading.books__book` and its notes with `reading.books__bookNotes`, or search notes with
-`reading.books__searchNotes`; shelf counts are `reading.books__bookCounts`. Saved items are
+`reading.books__searchNotes`; shelf counts are `reading.books__bookCounts`. Questions about
+someone's reading are one read, `reading.books__findBooks`, whose filters combine: `statuses`
+(any of them: `["reading"]` for now, `["finished","doneEnough"]` for read, `["paused","abandoned"]`
+for set aside), `finishedYear`, `place` (`atHand`, `away` or a place's name, as stored) and
+`notes` (words in the book's live notes, any case). Its rows are compact book rows; with
+`notes`, each carries `matchedNotes`, the count and the newest matching note's preview:
+
+```sh
+colophon --dir .library-agent call reading.books__findBooks \
+  --input '{"statuses":["finished","doneEnough"],"finishedYear":2025}'
+colophon --dir .library-agent call reading.books__findBooks --input '{"notes":"lighthouse"}'
+# {"ok":true,"tool":"reading.books__findBooks","result":{"revision":…,"value":{"rows":[{"id":"b1",
+#   "title":"To the Lighthouse","creator":"Virginia Woolf","status":"finished","ownership":"owned",
+#   "place":"away","finished":"2025-03-01","finishedYear":2025,"noteCount":2,"heads":{…},
+#   "matchedNotes":{"count":2,"newest":{"id":"n2","textPreview":"lighthouse again"}}}],
+#   "total":1,"next":null}}}
+``` Saved items are
 `reading.saved__items` (its `query` filters and pages) and `reading.saved__item`, with counts in
 `reading.saved__readingCounts`. Messages are in `notes__notes`.
 

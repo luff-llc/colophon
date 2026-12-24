@@ -167,6 +167,101 @@
     ]
   },
   {
+    "id": "books.agent-questions",
+    "title": "Answer questions about a person's reading",
+    "summary": "One read-only query, `findBooks` (MCP `reading.books__findBooks`), answers an agent's questions about a person's reading: what they are reading now, what they have read (in a year), what is at hand or away, what is paused or set aside, and which book a remembered note is about. Filters combine: any of several statuses, the finish year, the holding's place and words in the book's live notes. Rows are compact book rows; a notes match adds the count and the newest matching note's preview. Mike, 24 Dec 2026: the gaps to fill before the reset expires.",
+    "surfaces": [
+      "books",
+      "agent"
+    ],
+    "interactions": [
+      {
+        "trigger": "An agent calls `reading.books__findBooks` with statuses, finishedYear, place or notes",
+        "result": "The matching books, newest added first, paged, with nothing changed"
+      }
+    ],
+    "states": [
+      "matches",
+      "no matches",
+      "invalid filter"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "books.place"
+    ],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-books/src/query.rs#find_books"
+        ],
+        "tests": [
+          "crates/colophon-books/tests/domain_books.rs#find_books_answers_questions_about_reading"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/LibraryTools.swift"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/mcp.rs"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A library with books reading, finished in 2025 and 2026, paused and abandoned",
+        "when": "An agent asks findBooks with statuses finished and doneEnough and finishedYear 2025",
+        "then": "Only the book finished in 2025 is returned"
+      },
+      {
+        "given": "Books whose holdings are at hand, away or a named place",
+        "when": "An agent asks findBooks with place atHand",
+        "then": "Only the books kept at hand are returned"
+      },
+      {
+        "given": "A book with two notes that mention a word",
+        "when": "An agent asks findBooks with notes set to that word in any case",
+        "then": "That book is returned with matchedNotes count 2 and the newest note's preview"
+      },
+      {
+        "given": "An empty statuses list, a repeated status, an unknown status or an empty place or notes",
+        "when": "An agent asks findBooks",
+        "then": "The query is refused with invalidArgument"
+      }
+    ]
+  },
+  {
     "id": "books.lookup",
     "title": "Find a book's edition and cover",
     "summary": "One lookup asks every catalogue source (Open Library; Google Books with a key; WeRead planned as a plug-in) with only the title, author and ISBN, merges results that share an ISBN and ranks them sure (ISBN), likely (same main title and a shared author, Chinese marks and roles folded) or unsure, after calibre's metadata sources. A person picks in Edit Book; an automatic fill takes only sure or likely matches, fills blanks only and lists every write. Keeping a chosen cover waits on a cover reference (a URL or blob) on editBook, proposed for 0.7. Mike, 7 Dec 2026.",
