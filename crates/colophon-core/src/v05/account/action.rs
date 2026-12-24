@@ -158,6 +158,8 @@ struct SignStage {
     keys: EpochKeys,
     /// A seed made by the action (a rotation), held after it is accepted.
     seed: Option<VaultSeed>,
+    /// The held change this enacts, as long as that loses nothing that came in since.
+    keep_all_for: Option<String>,
 }
 enum Work {
     Batch(PendingBatch, Vec<HeldRecord>),
@@ -252,6 +254,12 @@ impl std::fmt::Debug for PendingAction {
 }
 
 impl PendingAction {
+    /// Finish this enactment of `proposal` only where it still keeps everything held here.
+    pub(super) fn keep_all_for(&mut self, proposal: &str) {
+        if let Stage::Sign(stage) = &mut self.stage {
+            stage.keep_all_for = Some(proposal.to_owned());
+        }
+    }
     /// What the action is.
     pub fn info(&self) -> &ActionInfo {
         &self.info
@@ -364,6 +372,7 @@ impl Account {
                 steps,
                 keys: EpochKeys::new(),
                 seed: None,
+                keep_all_for: None,
             })),
         }
     }
@@ -557,15 +566,10 @@ impl Account {
         Ok(self.batch_action("renew", batch))
     }
 
-    /// Seal every epoch a member may read to it once more, for one that was given a wrong key
-    /// ([`Account::bad_shares`]). Its access and its end stay as they are.
-    pub fn begin_share_again(
-        &self,
-        member: &str,
-        signers: &[String],
-        seed: [u8; 32],
-    ) -> Result<PendingAction> {
-        self.require_writable()?;
+    /// Every epoch a member may read, to seal to it once more where it was given a wrong key
+    /// ([`Account::bad_shares`]): in parts, each an entry of its own that
+    /// [`Account::begin_share_again`] makes. Its access and its end stay as they are.
+    pub fn shares_again(&self, member: &str) -> Result<Vec<Vec<(String, u64)>>> {
         let auth = &self.d.auth;
         let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
         let epochs: Vec<(String, u64)> = m
@@ -582,13 +586,25 @@ impl Account {
             })
             .collect();
         require(!epochs.is_empty(), "the member reads nothing here")?;
+        Ok(epochs.chunks(crate::v05::write::records::SHARES_IN_AN_ENTRY).map(<[_]>::to_vec).collect())
+    }
+
+    /// Seal these epochs to a member once more: one part of [`Account::shares_again`].
+    pub fn begin_share_again(
+        &self,
+        member: &str,
+        epochs: &[(String, u64)],
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
         let batch = crate::v05::write::records::prepare_share_again(
             &self.writable_objects(),
             self.now_ms,
             signers,
             self.issue_ms(),
             member,
-            &epochs,
+            epochs,
             &self.d.keys,
             seed,
         )?;
@@ -1776,7 +1792,7 @@ impl Account {
             return Err(malformed("the PRF assertions have not been provided"));
         };
         let SignStage {
-            work, keys, seed, ..
+            work, keys, seed, keep_all_for, ..
         } = *stage;
         let mut finished = Finished {
             entries: Vec::new(),
@@ -1787,6 +1803,9 @@ impl Account {
             info,
         };
         let mut extra = Incoming::default();
+        if let Some(proposal) = &keep_all_for {
+            self.keeps_all(proposal)?;
+        }
         match work {
             Work::Batch(batch, records) => {
                 let r = batch.finish(signatures)?;

@@ -161,6 +161,15 @@ pub fn founding(format: &Value) -> Vec<u8> {
     ] {
         add(&format!("{at} is {v}").chars().take(80).collect::<String>(), &edit(at, v), &*A, expect);
     }
+    // What a newer version may have added is said first, whatever else is wrong.
+    let mut body = good.clone();
+    body["keyring"]["controllers"][0]["note"] = json!("more");
+    add("a controller has a field more", &body, &*A, "newerFormat");
+    let mut body = good.clone();
+    body["keyring"]["controllers"][0]["key"]["note"] = json!("more");
+    add("a controller's key has a field more", &body, &*A, "newerFormat");
+    let body = with(&good, json!({"label": "", "note": "more"}));
+    add("no label, and a field more", &body, &*A, "newerFormat");
     pretty(&json!({"rule": rule, "now": ts(now), "cases": cases}))
 }
 

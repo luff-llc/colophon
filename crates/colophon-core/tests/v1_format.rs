@@ -347,7 +347,7 @@ fn answer(case: &Value) -> Value {
         .map(|e| sha(&body_of(&serde_json::from_slice(e).unwrap())))
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter(|id| enact_body(state, id, now).is_ok())
+        .filter(|id| enact_body(state, id, now.max(state.last_issued_ms())).is_ok())
         .collect();
     let mut members: Vec<String> = state
         .members()

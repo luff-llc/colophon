@@ -470,7 +470,7 @@ impl State {
         self.combined_into.is_some() && self.frozen_law()
     }
 
-    fn frozen_law(&self) -> bool {
+    pub(super) fn frozen_law(&self) -> bool {
         let mut frozen = colophon_law::Law::single(colophon_law::Validator::Nobody);
         frozen.revision = self.law_revision();
         self.law_in_force() == &frozen
@@ -2595,14 +2595,18 @@ fn check_keyring_keys(s: &State, k: &Keyring) -> Result<()> {
     let known = |p: &[u8]| s.points.contains(p) || s.points.contains(key_id(p).as_bytes());
     for (principal, usage, p) in &uses {
         let own = match principal {
-            Principal::Controller(id) => s.ever.get(id).is_some_and(|list| {
-                list.iter()
-                    .filter_map(|(_, c)| c.as_ref())
-                    .any(|c| match usage {
-                        Usage::Signing => c.key().signing() == p.as_slice(),
-                        Usage::Agreement => c.key().agreement() == Some(p.as_slice()),
-                    })
-            }),
+            // One the law names for everyday acts alone is in the keyring, and was never more.
+            Principal::Controller(id) => s
+                .ever
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, c)| c.as_ref())
+                .chain(s.keyring.controllers.get(id))
+                .any(|c| match usage {
+                    Usage::Signing => c.key().signing() == p.as_slice(),
+                    Usage::Agreement => c.key().agreement() == Some(p.as_slice()),
+                }),
             _ => k.vault == s.keyring.vault,
         };
         crate::v05::require(

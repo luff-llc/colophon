@@ -9,6 +9,21 @@ pub fn cases(out: &mut Out) {
     named_like_code(out);
     waits_need_a_home(out);
     not_unicode(out);
+    nested(out);
+}
+
+fn nested(out: &mut Out) {
+    let mut c = Case::new(
+        "Rules inside rules",
+        "A body holds objects and lists at most 64 deep, the outermost counted.",
+        &A,
+    );
+    // The body and its law are two; each "both" adds an object and a list, and a key one more.
+    let deep = |inside: Value| (0..31).fold(inside, |rule, _| json!({"both": [rule, "anyone"]}));
+    let too_deep = c.next(json!({"use": deep(key(&*A))}));
+    c.refuse(c.sign(&c.change("amend", &too_deep, sg![A], 60)), "malformed");
+    c.amend(&c.next(json!({"use": deep(json!("anyone"))})), sg![A], 60);
+    c.write(out, "rules-nested-deep");
 }
 
 fn not_unicode(out: &mut Out) {

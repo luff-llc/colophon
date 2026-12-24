@@ -36,6 +36,9 @@ export function canonical(v) {
   need(fields.every((f) => f.isWellFormed()), "half a surrogate pair");
   return `{${fields.map((f) => `${JSON.stringify(f)}:${canonical(v[f])}`).join(",")}}`;
 }
+/** At most `left` objects and lists inside one another, the outermost counted. */
+export const isShallow = (v, left) => v === null || typeof v !== "object" ||
+  (left > 0 && Object.values(v).every((x) => isShallow(x, left - 1)));
 export const same = (a, b) => canonical(a) === canonical(b);
 
 function checkRule(v) {
