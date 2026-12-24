@@ -683,6 +683,44 @@ impl Account {
         Ok(self.batch_action("renew", batch))
     }
 
+    /// Seal every epoch a member may read to it once more, for one that was given a wrong key
+    /// ([`Account::bad_shares`]). Its access and its end stay as they are.
+    pub fn begin_share_again(
+        &self,
+        member: &str,
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
+        let auth = &self.d.auth;
+        let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
+        let epochs: Vec<(String, u64)> = m
+            .terms
+            .records()
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| {
+                let state = auth.state();
+                state.law_allows_records_at(member, &e.namespace, crate::v05::terms::Access::Read, self.now_ms)
+            })
+            .flat_map(|e| {
+                (1..=auth.latest_epoch(&e.namespace)).map(|no| (e.namespace.clone(), no))
+            })
+            .collect();
+        require(!epochs.is_empty(), "the member reads nothing here")?;
+        let batch = crate::v05::write::records::prepare_share_again(
+            &self.writable_objects(),
+            self.now_ms,
+            signers,
+            self.now_ms,
+            member,
+            &epochs,
+            &self.d.keys,
+            seed,
+        )?;
+        Ok(self.batch_action("renew", batch))
+    }
+
     /// Widen a current member's record access with the control rule.
     pub fn begin_widen(
         &self,
@@ -1918,7 +1956,10 @@ impl Account {
         {
             return Ok(Err(crate::model::Denial {
                 reason: "unavailable".into(),
-                detail: "Unlock the namespace epoch before writing".into(),
+                detail: self
+                    .wrong_share(namespace)
+                    .unwrap_or("Unlock the namespace epoch before writing")
+                    .into(),
             }));
         }
         if declared {
@@ -2070,6 +2111,37 @@ impl Account {
         Ok(self.pending_for("link", Work::Link(Box::new(prepared)), steps))
     }
 
+    /// Check a signed call as the service `audience` would, over the history this account
+    /// holds: possession, audience, window, the signer's and every link's standing now, and that
+    /// it is for `purpose` (another purpose is `refused:outOfScope`). `replay` is the service's
+    /// own store: a call it has seen is refused. A key of the library may call by its law.
+    pub fn check_call(
+        &self,
+        envelope: &[u8],
+        audience: &str,
+        purpose: &str,
+        replay: &mut dyn crate::v05::replay::ReplayStore,
+    ) -> Result<crate::v05::calls::VerifiedCall> {
+        use crate::v05::calls::{verify_call_parsed, CallConfig, ParsedCall};
+        self.refuse_call_if_stopped()?;
+        let parsed = ParsedCall::parse(envelope)?;
+        if parsed.call().audience != audience {
+            return Err(Failure::Refused(Reason::Audience));
+        }
+        if parsed.call().purpose != purpose {
+            return Err(Failure::Refused(Reason::OutOfScope));
+        }
+        let (audiences, purposes) = ([audience.to_owned()], [purpose.to_owned()]);
+        let config = CallConfig {
+            now_ms: self.now_ms,
+            audiences: &audiences,
+            call_origins: &Default::default(),
+            controller_purposes: &purposes,
+            home_endpoints: &[],
+        };
+        verify_call_parsed(parsed, &self.call_view()?, &config, replay)
+    }
+
     /// A call (§12.2) signed by this session's key (a member's, a link's key if `links` are
     /// given with `key`, or a controller's). `asOf` is the head of the verified history.
     #[allow(clippy::too_many_arguments)]
@@ -2098,8 +2170,7 @@ impl Account {
             super::Identity::Member(id) => (CallSignerSpec::Member(id.clone()), false),
             super::Identity::Controller(id) => {
                 let c = st
-                    .keyring()
-                    .controllers
+                    .signer_directory()
                     .get(id)
                     .ok_or(Failure::Refused(Reason::Revoked))?;
                 (
@@ -2214,8 +2285,7 @@ impl Account {
             super::Identity::Member(id) => (CallSignerSpec::Member(id.clone()), false),
             super::Identity::Controller(id) => {
                 let c = st
-                    .keyring()
-                    .controllers
+                    .signer_directory()
                     .get(id)
                     .ok_or(Failure::Refused(Reason::Revoked))?;
                 (

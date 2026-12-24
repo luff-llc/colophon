@@ -154,7 +154,8 @@ pub struct Persisted {
 /// 14: the constitution holds the laws of the accounts the library owns (its apps and
 /// machines). An earlier build would drop them, so its checkpoints are folded again.
 /// 15: replay law changes to retire vault slots belonging to removed controllers.
-const CHECKPOINT_VERSION: u32 = 18;
+/// 19: a member keeps the approver's grant it was let in under.
+const CHECKPOINT_VERSION: u32 = 19;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {

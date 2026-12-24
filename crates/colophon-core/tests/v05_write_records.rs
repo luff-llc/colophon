@@ -700,15 +700,15 @@ fn a_shares_only_renew_of_an_expired_member_is_refused() {
 }
 
 #[test]
-fn a_shares_only_renew_carrying_an_epoch_the_member_already_has_is_refused() {
+fn a_shares_only_renew_carries_an_epoch_once() {
     let mut w = World::new(T0 + 120 * SEC);
     let wr = person(10);
     w.grant(&wr, "device", terms("write"));
-    let shares = last_entry_shares(&w);
-    assert!(!shares.is_empty());
+    let mut shares = last_entry_shares(&w);
+    shares.extend(shares.clone());
     let issued = w.issued();
     let e = shares_only_refusal(&w, &wr.sign.id, shares, issued);
-    assert!(e.contains("already has"), "{e}");
+    assert!(e.contains("one share per epoch"), "{e}");
 }
 
 // ---------------------------------------------------------------------------------------------

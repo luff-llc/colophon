@@ -857,6 +857,40 @@ impl Account {
         options
     }
 
+    /// The members in now that came in through the law's grant `id` (a limited approver's), and
+    /// go when it does.
+    pub fn members_through(&self, id: &str) -> Vec<String> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .filter(|m| m.revoked_seq.is_none() && m.expires_ms.is_none_or(|end| self.now_ms <= end))
+            .filter(|m| m.via.as_ref().is_some_and(|via| via.grant == id))
+            .map(|m| m.request.member_id())
+            .collect()
+    }
+
+    /// The services a member was let in to: each audience and its purposes (`*` is any), as its
+    /// signed terms list them.
+    pub fn member_services(&self, id: &str) -> Vec<(String, Vec<String>)> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
+            .and_then(|m| m.terms.services())
+            .unwrap_or_default()
+            .iter()
+            .map(|s| {
+                let purposes = s.purposes.clone().unwrap_or_else(|| vec!["*".into()]);
+                (s.audience.clone(), purposes)
+            })
+            .collect()
+    }
+
     /// A member's signed record terms: each namespace and the most it was given there (0 read,
     /// 1 propose, 2 write), before any law holds it to less.
     pub fn member_terms(&self, id: &str) -> Vec<(String, u8)> {
@@ -1214,13 +1248,20 @@ impl Account {
         self.authorize(namespace, Access::Write)
     }
 
+    /// What to say when this member can't open `namespace` because of the share it was given.
+    pub(super) fn wrong_share(&self, namespace: &str) -> Option<&'static str> {
+        self.bad_shares().iter().any(|(ns, _)| ns == namespace).then_some(
+            "The key shared with this member is not this part's key: an owner needs to share it again",
+        )
+    }
+
     fn notreadable(&self, namespace: &str) -> Option<Denial> {
         if self.d.folded.contains_key(namespace) {
             None
         } else {
             Some(Denial::new(
                 "notReadable",
-                "The namespace key has not been unlocked",
+                self.wrong_share(namespace).unwrap_or("The namespace key has not been unlocked"),
             ))
         }
     }
@@ -1579,7 +1620,8 @@ impl Account {
             .iter()
             .map(|m| (m.request.member_id(), m.request.label.clone()))
             .collect();
-        for (id, c) in &st.keyring().controllers {
+        // Approvers too, which are keys of the law and not of the keyring.
+        for (id, c) in st.signer_directory() {
             out.insert(id.clone(), c.label().to_string());
         }
         out

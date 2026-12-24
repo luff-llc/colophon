@@ -59,6 +59,15 @@ fn seal_json(
     serde_json::to_value(&sealed).map_err(|e| malformed(e.to_string()))
 }
 
+/// The epoch object that introduces `key`. In a 1.0 library it says which key it is.
+fn epoch_json(auth: &RecordAuthority, key: &EpochKey, seals: serde_json::Map<String, Value>) -> Value {
+    let mut epoch = json!({"namespace": key.namespace(), "epoch": key.epoch(), "seals": seals});
+    if auth.state().is_v1() {
+        epoch["check"] = json!(key.check());
+    }
+    epoch
+}
+
 fn entropy_error(e: crate::Error) -> Failure {
     malformed(format!("entropy: {e}"))
 }
@@ -112,7 +121,7 @@ pub fn build_epochs(
                 seal_json(auth.account(), &key, &r.id, &r.agreement, &mut entropy)?,
             );
         }
-        epochs.push(json!({"namespace": ns, "epoch": epoch, "seals": seals}));
+        epochs.push(epoch_json(auth, &key, seals));
         keys.insert(key)?;
     }
     Ok((epochs, keys))
@@ -138,6 +147,10 @@ fn shares_for(
             let key = keys.get(auth.account(), &ns, epoch).ok_or_else(|| {
                 Failure::Unavailable(format!("the epoch key for {ns} epoch {epoch} is not held"))
             })?;
+            require(
+                auth.is_epoch_key(key),
+                &format!("the key held for {ns} epoch {epoch} is not that epoch's key"),
+            )?;
             let seal = seal_json(auth.account(), key, member_id, agreement, &mut entropy)?;
             out.push(json!({"namespace": ns, "epoch": epoch, "seals": {member_id: seal}}));
         }
@@ -258,7 +271,7 @@ pub fn prepare_add_namespaces(
             declaration["members"] = json!(members);
         }
         namespaces.push(declaration);
-        epochs.push(json!({"namespace": d.namespace, "epoch": 1, "seals": seals}));
+        epochs.push(epoch_json(&auth, &key, seals));
         keys.insert(key)?;
     }
     let kind = if v2 {
@@ -467,6 +480,34 @@ pub fn prepare_renew_shares(
         issued_ms,
         signers,
     )
+}
+
+/// Seal `epochs` to a member once more, where the share it was given does not hold the epoch's
+/// key. It keeps the shares it has and uses whichever holds the right one.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_share_again(
+    objects: &Objects,
+    now_ms: i64,
+    signers: &[String],
+    issued_ms: i64,
+    member: &str,
+    epochs: &[(String, u64)],
+    keys: &EpochKeys,
+    seed: [u8; 32],
+) -> Result<PendingBatch> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
+    let wanted: BTreeSet<_> = epochs.iter().cloned().collect();
+    require(
+        wanted.iter().all(|(ns, _)| {
+            auth.state().law_allows_records_at(member, ns, Access::Read, issued_ms)
+        }),
+        "the member may not read that part",
+    )?;
+    let shares = shares_for(&auth, keys, member, &m.request.agreement, &wanted, seed)?;
+    let kind = Kind::Renew { member: member.to_string(), expires: None, shares };
+    prepare_signed(objects, now_ms, kind, issued_ms, signers)
 }
 
 /// The wider record access a `member.access` change of law gives a member already in:

@@ -5,6 +5,7 @@
 use super::state::{self, HeadSet, Outcome, Pending, RECEIPT_WINDOW};
 use super::{keyring::Keyring, Entry, MemberRecord, Objects, Persisted, State};
 use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
+use crate::v05::calls::HOME_PURPOSES;
 use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::members::AuthorityHeader;
@@ -18,7 +19,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod handing;
 mod writing;
+
+pub use handing::Via;
 
 /// The longest nonce an owned account's id is derived with.
 pub const MAX_NONCE_BYTES: usize = 128;
@@ -662,7 +666,15 @@ impl State {
         if self.adopted() {
             let id = controller.id();
             self.signer_directory().get(&id) == Some(controller)
-                && self.permits_at(&[id], purpose, at_ms)
+                && (self.permits_at(std::slice::from_ref(&id), purpose, at_ms)
+                    // Letting someone in is judged on the history and lands at a home, so a key
+                    // that may do it may read and write there. What it wrote is judged as ever.
+                    || (HOME_PURPOSES.contains(&purpose)
+                        && (self.permits_at(std::slice::from_ref(&id), "grant", at_ms)
+                            // An owner who decides with others still syncs alone.
+                            // What it may read there is still the law's to say.
+                            || (self.controller_in_law(&id)
+                                && self.permits_at(&[id], "read", at_ms)))))
         } else {
             crate::v05::calls::controller_allows_call(controller, controller, audience, purpose)
         }
@@ -846,6 +858,7 @@ impl State {
     /// law no longer carries it, as when its key is removed or the app it ran is.
     pub fn members_ended(&self, law: &Law) -> Vec<String> {
         let named = named_accounts(law);
+        let orphaned = self.orphaned(&self.law_in_force().install(law));
         let gone: BTreeSet<String> = self
             .constitution
             .owned
@@ -867,6 +880,7 @@ impl State {
             .filter(|id| {
                 self.law_in_force().grants.iter().any(|g| &g.id == id && g.acts.iter().any(|a| a == MEMBER))
                     && (!law.grants.iter().any(|g| &g.id == id)
+                        || orphaned.contains(id)
                         || (gone.contains(id) && !still.contains(id)))
             })
             .collect()
@@ -937,6 +951,8 @@ impl State {
         for key in owned.values().flat_map(|law| law.0.use_.keys()) {
             ended.remove(&key);
         }
+        // Dropping or changing the grant a member was let in under ends the member.
+        ended.extend(self.orphaned(self.law_in_force()));
         self.constitution
             .law
             .0
@@ -985,6 +1001,7 @@ impl State {
     fn member_has_law_grant_at(&self, id: &str, delegate: bool, at_ms: i64) -> bool {
         let law = self.law_in_force();
         law.level_of(MEMBER) != Level::Amend
+            && self.admission_stands(id, at_ms)
             && law.grants.iter().any(|g| {
                 g.id == id
                     && g.live(model_time(at_ms))
@@ -1031,9 +1048,27 @@ impl State {
             }
         }
         if !self.permits_at(keys, act, at_ms) {
+            // More than one voice decides here: say so, for an owner who is one of them.
+            if self.adopted() && keys.iter().any(|id| self.controller_in_law(id)) {
+                return Err(bad_signature("the entry's rule is not met: other owners must sign this too"));
+            }
             return Err(bad_signature("the entry's rule is not met"));
         }
         Ok(())
+    }
+
+    /// The act a `renew` is judged as. One that gives no more time only seals what the law
+    /// already lets the member read, so whoever may start a new key there may do it.
+    pub(crate) fn renew_act(&self, gives_time: bool, keys: &[String], at_ms: i64) -> &'static str {
+        if !gives_time
+            && self.adopted()
+            && !self.permits_at(keys, "renew", at_ms)
+            && self.permits_at(keys, "rekey", at_ms)
+        {
+            "rekey"
+        } else {
+            "renew"
+        }
     }
 
     pub(super) fn update_law_after(&mut self, previous: &State, issued_ms: i64) -> Result<()> {

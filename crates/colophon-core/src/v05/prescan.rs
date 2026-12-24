@@ -215,7 +215,7 @@ pub fn terms(v: &Value, out: &mut Unknown) {
 fn epochs(v: Option<&Value>, path: &str, out: &mut Unknown) {
     for e in v.and_then(Value::as_array).into_iter().flatten() {
         if let Some(m) = e.as_object() {
-            extra(m, &["namespace", "epoch", "seals"], path, out);
+            extra(m, &["namespace", "epoch", "seals", "check"], path, out);
             for s in m
                 .get("seals")
                 .and_then(Value::as_object)
