@@ -41,11 +41,13 @@ import ColophonSession
     @Test func joiningAnotherHomeReachesItAsNamed() {
         var here = Settings()
         here.homePrefix = "https://home.test/v1/libraries/"; here.reachPrefix = "http://127.0.0.1:8790/v1/libraries/"
+        here.provisioner = "http://127.0.0.1:8790/v1/provision"; here.provisionerToken = "token"
         var other = here
         here.join(homePrefix: "https://home.test/v1/libraries", slot: "t1")
         #expect(here.reachPrefix == "http://127.0.0.1:8790/v1/libraries/")
         other.join(homePrefix: "https://other.test/v1/libraries/", slot: "t2")
-        #expect(other.reachPrefix.isEmpty)
+        #expect(here.provisionerToken == "token" && !here.provisioner.isEmpty)
+        #expect(other.reachPrefix.isEmpty && other.provisioner.isEmpty && other.provisionerToken.isEmpty)
         #expect(other.homeBase == "https://other.test/v1/libraries/t2")
     }
 

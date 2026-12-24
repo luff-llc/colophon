@@ -69,20 +69,23 @@ struct SetupView: View {
                 // The way out when an earlier build left records here that its keys can no longer open.
                 Button("Reset this device", role: .destructive) { confirmReset = true }.accessibilityIdentifier("resetSetup")
                     .confirmationDialog("Reset this device?", isPresented: $confirmReset) {
-                        Button("Reset", role: .destructive) { Task { await model.resetDevice() } }
+                        Button("Reset", role: .destructive) { Task { await model.resetDevice(); show(model.settings); invite = "" } }
                     } message: { Text("Its records, keys, settings and log are deleted.") }
             }
         }
         .navigationTitle("Colophon test")
         .disabled(model.busy != nil)
-        .onAppear { prefix = model.settings.homePrefix; reach = model.settings.reachPrefix; provisioner = model.settings.provisioner; token = model.settings.provisionerToken }
+        .onAppear { show(model.settings) }
         // Settings can change under the form (a reset, a test hand-off): show what is stored.
-        .onChange(of: model.settings) { _, s in prefix = s.homePrefix; reach = s.reachPrefix; provisioner = s.provisioner; token = s.provisionerToken }
+        .onChange(of: model.settings) { _, s in show(s) }
         .sheet(isPresented: $scanning) {
             ScannerView { text in scanning = false; invite = text; Task { await model.prepareJoin(text, form: form) } }
         }
     }
 
+    private func show(_ s: Settings) {
+        prefix = s.homePrefix; reach = s.reachPrefix; provisioner = s.provisioner; token = s.provisionerToken
+    }
     private var form: Settings {
         var form = model.settings
         form.setHome(prefix: prefix, reach: reach, provisioner: provisioner, token: token)

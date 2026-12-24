@@ -22,7 +22,11 @@ COLOPHON_TEAM_ID=ABCDE12345 scripts/build-test-ios.sh --device   # device build,
 
 The project (`ColophonTest.xcodeproj`) is checked in and small: the `App` and `UITests` folders are synchronised groups,
 so a new Swift file needs no project edit. It depends on the repository's root package (`ColophonSession`,
-`ColophonKeys`). No signing team, profile or entitlement is checked in.
+`ColophonKeys`). No signing team or profile is checked in.
+
+A build from before the app had its own Keychain group keeps its records here, but not the keys that open them. It is a
+test tool, so nothing is carried over: sync in the old build if you need its notes, install, then Reset from the setup screen (or delete the
+app) and join again.
 
 ## Point it at a home
 

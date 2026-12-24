@@ -77,10 +77,11 @@ struct Settings: Codable, Sendable, Equatable {
         provisionerToken = token.trimmingCharacters(in: .whitespaces)
     }
 
-    /// Take the home an invite names. "Reach over" belongs to the home it was set for, so another home is reached as named.
+    /// Take the home an invite names. "Reach over", the home service and its token belong to the home they were set for,
+    /// so another home is reached as named, and making an account there asks for its own service.
     mutating func join(homePrefix invited: String, slot: String) {
         func base(_ prefix: String) -> String { prefix.hasSuffix("/") ? prefix : prefix + "/" }
-        if base(invited) != base(homePrefix) { reachPrefix = "" }
+        if base(invited) != base(homePrefix) { reachPrefix = ""; provisioner = ""; provisionerToken = "" }
         homePrefix = invited
         self.slot = slot
         owner = OwnerChoice.none

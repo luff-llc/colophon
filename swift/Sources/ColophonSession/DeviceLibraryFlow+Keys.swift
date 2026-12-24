@@ -102,7 +102,8 @@ extension DeviceLibraryFlow {
                                        ends: Self.end($0.expiresMs))
             // Access that ran out stays listed, so the person sees when it ended and can give it again.
             access.hasEnded = access.ends.map { $0 < now } ?? false
-            access.services = session?.memberServices[$0.id]
+            // Read from what a renewal would give back: none of it holds once the access ended.
+            access.services = access.hasEnded ? [] : session?.memberServices[$0.id]
             access.isAgent = $0.kind == .agent
             access.account = session?.libraryID
             access.grantSequence = $0.since

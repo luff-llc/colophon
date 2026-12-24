@@ -2211,9 +2211,10 @@ import ColophonHosts
 
         let agent = fixture.app("Agent", items: MemoryKeychainItems())
         let base = agent.configuration(home: nil)
+        let service = ServiceTerms(audience: "https://service.test", purposes: ["photos.read"])
         let configuration = SessionConfiguration(memberLabel: "Claude Code", memberKind: .agent, namespaces: base.namespaces,
                                                  requestNamespaces: base.requestNamespaces, access: [.read, .write],
-                                                 proposeNamespaces: ["notes"], libraryNamespaces: app.libraryNamespaces,
+                                                 proposeNamespaces: ["notes"], services: [service], libraryNamespaces: app.libraryNamespaces,
                                                  location: base.location,
                                                  privateContainer: base.privateContainer, keys: base.keys,
                                                  ownerController: base.ownerController, createWithoutHome: true)
@@ -2238,6 +2239,7 @@ import ColophonHosts
         #expect(Set(entry.reads) == ["notes", "reading.saved"])
         #expect(entry.changes == ["reading.saved"])
         #expect(entry.suggests == ["notes"])
+        #expect(entry.services == [service])
         let ends = try #require(entry.ends)
         #expect(abs(ends.timeIntervalSince(end)) < 2)
         #expect(!flow.devices.contains { $0.id == asking.id })
@@ -2265,6 +2267,7 @@ import ColophonHosts
             await renewal.start()
             let expired = try #require(renewal.access.first { $0.id == asking.id })
             try #require(expired.hasEnded && expired.reads.isEmpty && expired.suggests.isEmpty && expired.changes.isEmpty)
+            #expect(expired.services == [])
             let preview = try #require(await renewal.renewalReview(for: expired))
             #expect(preview.records.first { $0.namespace == "notes" }?.access == .propose)
             #expect(preview.records.first { $0.namespace == "reading.saved" }?.access == .write)
