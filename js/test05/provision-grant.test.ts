@@ -51,6 +51,8 @@ test('default approval withholds requested services', () => {
   const records = [{ access: 'read', namespace: 'notes' }];
   const services = [{ audience: AUDIENCE, purposes: [PURPOSE] }];
   expect(JSON.parse(narrowedTerms(JSON.stringify({ records, services })))).toEqual({ records });
+  // Without services it may not start sessions either.
+  expect(JSON.parse(narrowedTerms(JSON.stringify({ depth: 1, records, services })))).toEqual({ records });
   expect(() => narrowedTerms(JSON.stringify({ services }))).toThrow();
 });
 

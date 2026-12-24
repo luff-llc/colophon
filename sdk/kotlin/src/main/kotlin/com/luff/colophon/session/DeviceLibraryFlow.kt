@@ -1,12 +1,17 @@
 package com.luff.colophon.session
 
 import com.luff.colophon.LibraryExpirySpec
+import com.luff.colophon.AccountException
 import com.luff.colophon.AccountMemberKind
+import com.luff.colophon.AccountPairing
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.HomeStatus
+import com.luff.colophon.PairingStage
 import com.luff.colophon.SignForm
 import com.luff.colophon.accountCheckLibraryExpiry
 import com.luff.colophon.accountFormatDate
+import com.luff.colophon.accountRequestCheck
+import com.luff.colophon.accountRequestInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -117,6 +122,8 @@ sealed class LibraryFlowState {
      * [DeviceLibraryFlow.stopAsking] goes back to [FirstOpen].
      */
     class Waiting(val code: String, val askedAtMs: Long, val address: LibraryAddress) : LibraryFlowState() {
+        /** This app's request's check: the device that lets it in shows the same. */
+        val check: String? = runCatching { accountRequestCheck(java.util.Base64.getUrlDecoder().decode(code)) }.getOrNull()
         /** When the request stops being one a device can allow ([DeviceLibraryFlow.REQUEST_LIFETIME_MS] after it was made). */
         val endsMs: Long get() = askedAtMs + DeviceLibraryFlow.REQUEST_LIFETIME_MS
         /** Whether the request ended unanswered at [nowMs]: show Ask Again and Start Over, not the code. */
@@ -193,7 +200,8 @@ class DeviceLibraryFlow(
     /** Why the last code read in Let a Device In can't be allowed; null after a request was read. */
     private val _letInProblem = MutableStateFlow<LetInProblem?>(null)
     val letInProblem: StateFlow<LetInProblem?> = _letInProblem.asStateFlow()
-    private var pendingApproval: Pair<DeviceAsking, ScannedRequest>? = null
+    private var pendingApproval: PendingApproval? = null
+    private class PendingApproval(val asking: DeviceAsking, val request: AccessRequest, val pairing: AccountPairing)
     /** The core's device machine: every launch decision is its (`colophon_core::device`); this flow performs and shows. */
     private val machine = DeviceMachine()
     /** The libraries other apps here are in, from the last launch's facts: what Needs Passkey and Choose Library name. */
@@ -661,7 +669,7 @@ class DeviceLibraryFlow(
             canChangeKeys = canChange,
             libraryAddress = sessionState.libraryId?.let { id -> note?.home?.let { LibraryAddress(id, it).toString() } },
             devicesAsking = if (!canChange) listOf() else sessionState.requests.filter { it.kind == AccountMemberKind.DEVICE }
-                .map { LibraryDeviceRequest(it.id, it.label, P256.base64url(it.record)) },
+                .map { LibraryDeviceRequest(it.id, AskersWords.name(it.label), P256.base64url(it.record)) },
             testLibraryEndsMs = _testLibraryEndsMs.value,
             unsentItemsIfLeft = session?.let(::unsentItems),
             accessParts = app.namespaces,
@@ -819,10 +827,14 @@ class DeviceLibraryFlow(
     /**
      * Reads a code another device showed (one base64url line, or the request's JSON). A request this device can allow
      * comes back for the person to check; otherwise [letInProblem] says why, and null comes back.
+     *
+     * [from]: how it got here. Unless this app's camera just read it from the other device's screen, whoever carried it
+     * could have put another request in its place: [allow] is then refused until the person says the other device shows
+     * the same [DeviceAsking.check] ([confirmCheck], or [checksDiffer]).
      */
-    suspend fun read(code: String): DeviceAsking? = lock.withLock {
+    suspend fun read(code: String, from: RequestSource): DeviceAsking? = lock.withLock {
         val session = session ?: return@withLock null
-        pendingApproval?.let { runCatching { session.abandonApproval(it.second.pairing) } }
+        pendingApproval?.let { runCatching { session.abandonApproval(it.pairing) } }
         pendingApproval = null
         _letInProblem.value = LetInProblem.NotARequest
         val envelope = requestEnvelope(code) ?: return@withLock null
@@ -831,8 +843,27 @@ class DeviceLibraryFlow(
         val named = OwnRequest.account(envelope)
         if (named != null && named != session.libraryId) { _letInProblem.value = LetInProblem.OtherLibrary; return@withLock null }
         requestEnd(envelope)?.let { if (it <= settings.now()) { _letInProblem.value = LetInProblem.Ended(it); return@withLock null } }
-        val scanned = try { session.scanRequest(envelope) } catch (e: CancellationException) { throw e } catch (_: Exception) { return@withLock null }
-        val r = scanned.request
+        // Everything that would be refused later is refused here, before the person compares anything.
+        val info = try { accountRequestInfo(envelope) } catch (_: AccountException) { return@withLock null }
+        val terms = Json.obj(info.termsJson) ?: return@withLock null
+        // The name as it was signed: `info` has it already made plain.
+        if (!AskersWords.isPlain(requestBody(envelope)?.get("label")) || !AskersWords.isPlain(terms)) { _letInProblem.value = LetInProblem.HiddenCharacters; return@withLock null }
+        if (!knowsTerms(terms)) { _letInProblem.value = LetInProblem.UnknownTerms; return@withLock null }
+        // Let In gives records only, so a request for nothing but services has nothing to allow here.
+        if ((terms["records"] as? List<*>).isNullOrEmpty()) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
+        val r: AccessRequest
+        val pairing: AccountPairing
+        val check: String
+        try {
+            if (from == RequestSource.CAMERA) session.scanRequest(envelope).let { r = it.request; pairing = it.pairing; check = accountRequestCheck(envelope) }
+            else session.relayedRequest(envelope).let { r = it.request; pairing = it.pairing; check = it.check }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            when ((e as? AccountException.Refused)?.code) {
+                "pairing:busy" -> _letInProblem.value = LetInProblem.AnotherBeingChecked
+                "pairing:limit" -> _letInProblem.value = LetInProblem.TooManyRequests
+            }
+            return@withLock null
+        }
         val kind = when (r.kind) {
             AccountMemberKind.DEVICE -> DeviceAsking.Kind.DEVICE
             AccountMemberKind.APP -> DeviceAsking.Kind.APP
@@ -841,13 +872,34 @@ class DeviceLibraryFlow(
         }
         if (kind == null || r.id == session.memberId) {
             if (r.id == session.memberId) _letInProblem.value = LetInProblem.ThisDevice
-            runCatching { session.abandonApproval(scanned.pairing) }
+            runCatching { session.abandonApproval(pairing) }
             return@withLock null
         }
         _letInProblem.value = null
-        val asking = DeviceAsking(r.id, r.label, kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs)
-        pendingApproval = asking to scanned
+        val asking = DeviceAsking(r.id, AskersWords.name(r.label), kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
+            request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)))
+        pendingApproval = PendingApproval(asking, r, pairing)
         asking
+    }
+
+    /**
+     * They Match: the person says the asking device shows the same [DeviceAsking.check], and [allow] may let it in.
+     * True when the answer was taken; false when this request is no longer the one being asked about ([notice] says so).
+     */
+    suspend fun confirmCheck(asking: DeviceAsking): Boolean {
+        var taken = false
+        act {
+            val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
+            if (approval.pairing.stage() == PairingStage.CODE) openSession().confirmPairing(approval.pairing)
+            taken = true
+        }
+        return taken
+    }
+
+    /** They Don't Match: the request is turned down and counts toward the five an hour; nothing is signed. */
+    suspend fun checksDiffer(asking: DeviceAsking) = act {
+        turnDown(asking)
+        _notice.value = LibraryFlowNotice.ChecksDiffered(asking.name, asking.kind)
     }
 
     /**
@@ -857,28 +909,41 @@ class DeviceLibraryFlow(
     suspend fun allow(asking: DeviceAsking) = act {
         val session = openSession()
         if (!facts(session.state.value).canChangeKeys) { _notice.value = LibraryFlowNotice.CannotLetIn; return@act }
-        val approval = pendingApproval?.takeIf { it.first.id == asking.id } ?: throw SessionError.DestinationChanged()
-        val asked = approval.first.askedEndMs
+        val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
+        if (approval.pairing.stage() == PairingStage.CODE) { _notice.value = LibraryFlowNotice.CompareCheckFirst(asking.name); return@act }
+        val asked = approval.asking.askedEndMs
         if (asked != null && (asking.endsMs == null || asking.endsMs > asked)) throw SessionError.InvalidCommand()
         pendingApproval = null
-        val terms = shownTerms(approval.second.request.termsJson)
+        val terms = shownTerms(approval.request.termsJson)
         asking.endsMs?.let { terms["expires"] = com.luff.colophon.accountFormatDate(it) }
-        session.approve(approval.second.request, approval.second.pairing, Json.write(terms))
+        session.approve(approval.request, approval.pairing, Json.write(terms))
         // The other device reads its admission from the home: until the change is there, it keeps waiting.
         if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.LetInNotSent(asking.name)
         refreshDates(session)
     }
 
-    /** What Let In gives of the terms a request asks for: its records and what limits them, nothing the screen doesn't list. */
-    internal fun shownTerms(requestTerms: String): MutableMap<String, Any?> =
-        (Json.obj(requestTerms) ?: throw SessionError.InvalidCommand()).filterKeys { it in setOf("records", "expires", "writes", "conditions") }.toMutableMap()
+    /**
+     * What Let In gives of the terms a request asks for: its records and what limits them, nothing the screen doesn't list.
+     * A term this version doesn't know may be a limit, so a request with one is refused rather than given without it.
+     */
+    internal fun shownTerms(requestTerms: String): MutableMap<String, Any?> {
+        val terms = Json.obj(requestTerms) ?: throw SessionError.InvalidCommand()
+        if (!knowsTerms(terms)) throw SessionError.InvalidCommand()
+        return terms.filterKeys { it in givenTerms }.toMutableMap()
+    }
+
+    private val givenTerms = setOf("records", "expires", "writes", "conditions")
+    private val withheldTerms = setOf("services", "depth", "serves", "import")
+    private fun knowsTerms(terms: Map<String, Any?>) = terms.keys.all { it in givenTerms || it in withheldTerms }
 
     /** Turns down the request [read] returned; nothing is signed. */
-    suspend fun refuse(asking: DeviceAsking) = act {
+    suspend fun refuse(asking: DeviceAsking) = act { turnDown(asking) }
+
+    private suspend fun turnDown(asking: DeviceAsking) {
         val session = openSession()
-        val approval = pendingApproval?.takeIf { it.first.id == asking.id } ?: throw SessionError.DestinationChanged()
+        val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
         pendingApproval = null
-        session.abandonApproval(approval.second.pairing)
+        session.rejectPairing(approval.pairing)
     }
 
     // Devices and access
@@ -1153,11 +1218,16 @@ class DeviceLibraryFlow(
 
         /** When a device's request (an envelope) stops being one a device allows: its `created` plus the lifetime. */
         fun requestEnd(raw: ByteArray): Long? = try {
-            val body = Json.obj(raw.toString(Charsets.UTF_8))?.string("body")
-            val value = body?.let { Json.obj(java.util.Base64.getDecoder().decode(it).toString(Charsets.UTF_8)) }
+            val value = requestBody(raw)
             if (value?.string("kind") != "device") null
             else value.string("created")?.let { Instant.parse(it).toEpochMilli() + REQUEST_LIFETIME_MS }
         } catch (_: IllegalArgumentException) { null } catch (_: java.time.format.DateTimeParseException) { null }
+
+        /** What a request's envelope signs, as it was signed. */
+        private fun requestBody(raw: ByteArray): Map<String, Any?>? {
+            val body = Json.obj(raw.toString(Charsets.UTF_8))?.string("body") ?: return null
+            return Json.obj(java.util.Base64.getDecoder().decode(body).toString(Charsets.UTF_8))
+        }
     }
 
     /**
