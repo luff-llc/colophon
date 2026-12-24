@@ -99,6 +99,21 @@ pub fn day_text(iso: &str) -> String {
     colophon_core::v05::encoding::parse_date(iso).map_or_else(|| iso.to_string(), day)
 }
 
+/// This version can't read what a newer one wrote: since when, how old the copy here is, and
+/// what to do about it.
+pub fn not_following(since_ms: Option<i64>, as_of_ms: Option<i64>) -> String {
+    let since = since_ms.map_or("Now".into(), |at| format!("Since {}", when(at)));
+    let copy = match as_of_ms {
+        Some(at) => format!("What this computer shows is the library as of {}.", when(at)),
+        None => "What this computer shows may be old.".into(),
+    };
+    format!(
+        "{since}, this version of colophon ({}) can't read what a newer version wrote to the library. \
+         {copy} Install the newest colophon on this computer, then run `colophon sync`.",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 /// How long a wait is: `3 days`, `2 hours`, `15 minutes`, `40 seconds`.
 pub fn span(secs: u64) -> String {
     let (n, unit) = match secs {

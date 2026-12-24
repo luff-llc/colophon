@@ -206,6 +206,7 @@ fn answer(env: &mut Env, s: &Session, v: &Value, yes: bool, dry: bool) -> CliRes
     let mine = s.sign_raw(&evidence.statement_bytes());
     let action = account.begin_law(evidence, vec![raw(&signature(&v["signature"])?), raw(&mine)])?;
     env.say(&format!("\"{by}\" asks you to sign this change:\n{text}"));
+    crate::behind::settle(&s.engine.left_behind(&action))?;
     if dry {
         return Ok(ok(json!({"ok": true, "dryRun": true, "by": by, "shows": shows}), "Nothing signed.".into()));
     }

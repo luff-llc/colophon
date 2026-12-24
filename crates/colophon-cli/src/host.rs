@@ -19,7 +19,9 @@ use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// Steps one exchange pass may take with a home.
 const MAX_STEPS: usize = 20_000;
@@ -55,8 +57,9 @@ pub fn fresh() -> CliResult<[u8; 32]> {
     Ok(b)
 }
 
-/// Asks the person a yes-or-no question and returns the answer.
-pub type Confirm = Box<dyn FnMut(&str) -> bool>;
+/// Asks the person a yes-or-no question and returns the answer. Shared: a change deep in a
+/// command asks too, when it would leave someone behind.
+pub type Confirm = Rc<RefCell<dyn FnMut(&str) -> bool>>;
 
 /// Asks the person for one line (pasted from another device) and returns it; none when there
 /// is no terminal or nothing was given.
@@ -114,12 +117,12 @@ impl Env {
             sleep: Box::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
             diag: Box::new(|line| eprintln!("{line}")),
             confirm: (interactive && terminal).then(|| -> Confirm {
-                Box::new(|question| {
+                Rc::new(RefCell::new(|question: &str| {
                     eprint!("{question}");
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).is_ok()
                         && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
-                })
+                }))
             }),
             answer: terminal.then(|| -> Answer {
                 Box::new(|prompt| {
@@ -160,6 +163,7 @@ pub fn identity_of(key: &KeyFile) -> CliResult<SoftwareIdentity> {
 
 thread_local! {
     static PREVIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// While it lives, this thread runs a preview (`--dry-run`): a sync reads nothing from a home
@@ -184,8 +188,33 @@ impl Drop for Preview {
     }
 }
 
-/// A dry run changes nothing in the library: no write, change of access or upkeep is signed.
-fn refuse_in_preview() -> CliResult<()> {
+/// While it lives, this thread runs a command that only reads: a sync catches up (and sends
+/// what an earlier command already saved here) without upkeep, no change to the library is
+/// signed, and a key that was just let in is not taken up. `sync` does those.
+pub struct Reading(bool);
+
+impl Reading {
+    /// Only read on this thread when `on`; the earlier state comes back when it drops.
+    pub fn begin(on: bool) -> Self {
+        Reading(READING.with(|r| r.replace(on)))
+    }
+    /// Whether this thread only reads.
+    pub fn active() -> bool {
+        READING.with(|r| r.get())
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.with(|r| r.set(self.0));
+    }
+}
+
+/// Nothing that changes the library is signed by a command that only reads, or by a dry run.
+fn refuse_unless_writing() -> CliResult<()> {
+    if Reading::active() {
+        return Err(CliError::local("this command only reads the library"));
+    }
     if Preview::active() {
         return Err(CliError::refused(
             "preview",
@@ -230,6 +259,8 @@ pub struct Synced {
     pub warnings: Vec<String>,
     /// The local stop's update message, when this account cannot run an exchange.
     pub stopped: Option<String>,
+    /// What upkeep did, or left out, in words.
+    pub upkeep: Vec<String>,
     /// The first of those that means the sync did not do its work: a sync with one fails.
     pub failure: Option<CliError>,
 }
@@ -247,8 +278,21 @@ pub struct Session {
     replica: Replica,
     identity: SoftwareIdentity,
     seal_nonce: [u8; 32],
+    /// What this program calls itself to a home that keeps readers.
+    app: &'static str,
+    /// When this session last said on standard error that it can't follow the library.
+    said_behind_ms: Option<i64>,
+    /// Upkeep that is due was named already.
+    said_upkeep: bool,
     _lock: MemberLock,
 }
+
+/// The name of this program run as a command, and as an MCP server.
+const APP: &str = "colophon CLI";
+/// See [`APP`]: it stays open, so a home sees it apart from the command that comes and goes.
+pub(crate) const MCP_APP: &str = "colophon MCP server";
+/// How often a server that can't follow the library repeats that on standard error.
+const SAY_BEHIND_MS: i64 = 3_600_000;
 
 /// The engine over a member's replica, unlocked for the parts its file names.
 fn open_engine(
@@ -257,6 +301,7 @@ fn open_engine(
     identity: &SoftwareIdentity,
     seal: [u8; 32],
     state: &StateFile,
+    app: &str,
     now: i64,
 ) -> CliResult<Engine<Replica>> {
     let mut options = EngineOptions::new(&member.account, seal);
@@ -270,6 +315,7 @@ fn open_engine(
     };
     let mut engine =
         Engine::open_owned(replica.clone(), replica.listing()?, me, options, saved, now)?;
+    engine.set_app(app, env!("CARGO_PKG_VERSION"));
     if member.controller {
         // A limited approver lets others in and opens nothing itself.
         if crate::second_key::approver_grant(engine.account(), &member.member).is_some() {
@@ -320,7 +366,7 @@ impl Session {
         } else {
             Replica::snapshot(&dir)?
         };
-        let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, env.now())?;
+        let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, APP, env.now())?;
         // The ledger is restored after the records are loaded, so a reservation whose record
         // the replica holds is settled at once.
         let settled = engine.restore_tool_ledger(state.ledger.clone())?;
@@ -332,12 +378,26 @@ impl Session {
             replica,
             identity,
             seal_nonce: fresh()?,
+            app: APP,
+            said_behind_ms: None,
+            said_upkeep: false,
             _lock: held,
         };
         if persist && !settled.is_empty() {
             s.commit_ledger()?;
         }
         Ok(s)
+    }
+
+    /// What this program calls itself to homes that keep readers.
+    pub(crate) fn app(&self) -> &'static str {
+        self.app
+    }
+
+    /// Call this program `app` to homes that keep readers.
+    pub(crate) fn name_app(&mut self, app: &'static str) {
+        self.app = app;
+        self.engine.set_app(app, env!("CARGO_PKG_VERSION"));
     }
 
     /// This member's ID.
@@ -365,6 +425,11 @@ impl Session {
             apply_law_end(self.engine.account(), info);
         }
         self.state.standing = standing_json(&standing);
+        self.state.not_following_ms = if self.engine.stopped().is_some() {
+            self.state.not_following_ms.or(Some(now))
+        } else {
+            self.engine.cannot_follow().map(|c| c.since_ms)
+        };
         state::commit(&self.dir, &self.state)
     }
 
@@ -463,7 +528,7 @@ impl Session {
             self.commit_ledger()?;
         }
         at(CallStep::Reserved)?;
-        refuse_in_preview()?;
+        refuse_unless_writing()?;
         let signatures = sign_steps(&self.identity, pending.steps())?;
         let (written, result) = self.engine.finish_tool_call(pending, signatures)?;
         at(CallStep::Signed)?;
@@ -513,7 +578,7 @@ impl Session {
         action: PendingAction,
         others: &[(String, Vec<u8>)],
     ) -> CliResult<Vec<(String, Vec<u8>)>> {
-        refuse_in_preview()?;
+        refuse_unless_writing()?;
         let me = self.identity.id();
         let signatures = action
             .steps()
@@ -546,16 +611,22 @@ impl Session {
     /// Prepare signed stores in this session without making a partial change durable.
     /// Drop the session on any failure before committing the batch.
     pub(crate) fn stage_action(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
-        refuse_in_preview()?;
+        refuse_unless_writing()?;
         let signatures = sign_steps(&self.identity, action.steps())?;
         self.finish_action(action, signatures)
     }
 
     fn finish_action(
         &mut self,
-        action: PendingAction,
+        mut action: PendingAction,
         signatures: Vec<SignatureResult>,
     ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        // Signed in memory only so far: a no here leaves nothing behind.
+        let left = self.engine.left_behind(&action);
+        if !left.is_empty() {
+            crate::behind::settle(&left)?;
+            action.leave_behind();
+        }
         let mut stores = self.engine.finish_write(action, signatures)?.stores;
         for written in self.engine.record_due()? {
             stores.extend(written.stores);
@@ -633,11 +704,12 @@ impl Session {
     }
 
     /// Sign and persist an action that returns an envelope, such as a proof or service call. A
-    /// dry run may still sign a call that reads (the requests waiting at a home), but keeps nothing.
+    /// dry run, or a command that only reads, may still sign a call that reads (the requests
+    /// waiting at a home), but keeps nothing.
     pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         let written = self.engine.finish_write(action, signatures)?;
-        if !Preview::active() {
+        if !Preview::active() && !Reading::active() {
             self.replica.store(&written.stores)?;
             self.persist()?;
         }
@@ -766,11 +838,11 @@ impl Session {
     /// A stopped replica can still serve local reads, but cannot confirm publication.
     /// A warning about one deferred entry does not stop the rest of the exchange.
     pub(crate) fn sync_active(&mut self, env: &mut Env) -> CliResult<Synced> {
-        let synced = self.sync(env)?;
-        if let Some(detail) = &synced.stopped {
-            return Err(CliError::refused("newerFormat", detail));
+        let synced = self.sync(env).map_err(|e| self.why_behind(e))?;
+        match self.not_following() {
+            Some(stopped) if synced.stopped.is_some() => Err(stopped),
+            _ => Ok(synced),
         }
-        Ok(synced)
     }
 
     /// Sync a step that must finish before a multi-library operation can continue.
@@ -800,7 +872,8 @@ impl Session {
 
     /// Catch up with every current home of the account and publish what this member holds
     /// that the home does not. Honours a home's `Retry-After`. A key of the library then does
-    /// what is due (`Account::begin_upkeep`) and publishes that too.
+    /// what is due (`Account::begin_upkeep`) and publishes that too, except in a command that
+    /// only reads ([`Reading`]), which says once that it is due.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
         // A preview neither catches up nor publishes: a catch-up would do what is due (a key
         // of the library renews keys, for one) and send it, which a dry run must never do.
@@ -814,13 +887,77 @@ impl Session {
         if out.stopped.is_none() && self.open_new_parts(env)? {
             out = self.exchange(env)?;
         }
-        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() && self.upkeep()? {
+        if !self.member.controller || out.stopped.is_some() || !out.faults.is_empty() {
+            return Ok(out);
+        }
+        if Reading::active() {
+            let me = [self.id().to_owned()];
+            let account = self.engine.account();
+            if !self.said_upkeep && account.begin_upkeep(&me, fresh()?)?.is_some() {
+                self.said_upkeep = true;
+                env.say("The library's keys need renewing. `colophon sync` does that; this command only reads.");
+            }
+            return Ok(out);
+        }
+        let (done, said) = self.upkeep()?;
+        for line in &said {
+            env.say(line);
+        }
+        out.upkeep = said;
+        if done {
             let after = self.exchange(env)?;
             out.stopped = after.stopped;
             out.faults.extend(after.faults);
             out.warnings.extend(after.warnings);
         }
         Ok(out)
+    }
+
+    /// A sync's failure, said as [`Session::not_following`] when the engine got no further with
+    /// what the home has. Any other failure, a home that wasn't reached above all, stays as it is.
+    pub(crate) fn why_behind(&self, e: CliError) -> CliError {
+        match e {
+            CliError::HeadAhead => self.not_following().unwrap_or(e),
+            e => e,
+        }
+    }
+
+    /// Why this computer reads an old copy, when a newer version wrote something to the library
+    /// that this one can't read. None while it follows, and for a home that merely wasn't reached.
+    pub fn not_following(&self) -> Option<CliError> {
+        let stopped = self.engine.stopped().is_some();
+        if !stopped && self.engine.cannot_follow().is_none() {
+            return None;
+        }
+        let since = self.state.not_following_ms;
+        let as_of = self.state.last_sync_ms;
+        let words = crate::words::not_following(since, as_of);
+        let update = self.engine.status().detail.filter(|_| stopped);
+        Some(CliError::CannotFollow {
+            reason: if stopped { "newerFormat" } else { "cannotFollow" },
+            detail: update.map_or(words.clone(), |update| format!("{update} {words}")),
+            since,
+            as_of,
+        })
+    }
+
+    /// [`Session::not_following`] for a server's answer, said on standard error too: when it is
+    /// first seen, and then once an hour while it lasts.
+    pub(crate) fn note_not_following(&mut self, env: &mut Env) -> Option<Value> {
+        let Some(e) = self.not_following() else {
+            self.said_behind_ms = None;
+            return None;
+        };
+        let now = env.now();
+        if self.said_behind_ms.is_none_or(|at| now.saturating_sub(at) >= SAY_BEHIND_MS) {
+            self.said_behind_ms = Some(now);
+            env.say(&format!("colophon mcp: {}", e.detail()));
+        }
+        let mut v = e.to_json();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("ok");
+        }
+        Some(v)
     }
 
     /// What a preview shows: this computer's copy, as of its last sync.
@@ -834,15 +971,79 @@ impl Session {
         }
     }
 
-    /// Whether anything was due.
-    fn upkeep(&mut self) -> CliResult<bool> {
+    /// Do what is due: whether anything was, and what in words. Nobody asked for it just now, so
+    /// what would leave someone behind waits.
+    fn upkeep(&mut self) -> CliResult<(bool, Vec<String>)> {
         let me = [self.id().to_owned()];
         let mut done = false;
+        let mut said = Vec::new();
         while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?)? {
+            let left = self.engine.left_behind(&action);
+            if !left.is_empty() {
+                said.push(format!(
+                    "Not done by itself: renewing the library's keys. {}",
+                    crate::behind::text(&left)
+                ));
+                break;
+            }
+            let account = self.engine.account();
+            let stale = account.namespaces_to_rekey();
+            let line = if stale.is_empty() {
+                let owed = account.owed_shares();
+                Upkeep::Shared(owed.into_iter().map(|o| (o.member, o.namespace)).collect())
+            } else {
+                Upkeep::Rekeyed(self.renewed_words(&stale))
+            };
             self.act(action)?;
             done = true;
+            said.push(match line {
+                Upkeep::Rekeyed(words) => words,
+                Upkeep::Shared(before) => {
+                    let after = self.engine.account().owed_shares();
+                    let given: Vec<_> = before
+                        .into_iter()
+                        .filter(|(m, ns)| !after.iter().any(|o| o.member == *m && o.namespace == *ns))
+                        .collect();
+                    self.shared_words(&given)
+                }
+            });
         }
-        Ok(done)
+        Ok((done, said))
+    }
+
+    /// "renewed the books key: 1 member whose access ended no longer reads new books".
+    fn renewed_words(&self, namespaces: &[String]) -> String {
+        let now = self.engine.account().now_ms();
+        let mut ended = 0;
+        for mut m in self.engine.members() {
+            apply_law_end(self.engine.account(), &mut m);
+            let over = m.member.revoked_at.is_some() || m.expires_ms.is_some_and(|end| end < now);
+            let read = m.member.grant.as_ref().is_some_and(|g| g.namespaces.iter().any(|n| namespaces.contains(n)));
+            ended += usize::from(over && read);
+        }
+        let parts = crate::words::parts(namespaces);
+        // With several, some may have been shut out by an earlier renewal: no number then.
+        let who = if ended == 1 { "1 member whose access ended" } else { "whoever's access ended" };
+        format!("Renewed the {parts} key: {who} no longer reads new {parts}.")
+    }
+
+    /// "Gave "Phone" the books key it was missing."
+    fn shared_words(&self, given: &[(String, String)]) -> String {
+        let members = self.engine.members();
+        let mut names: Vec<String> = given
+            .iter()
+            .filter_map(|(id, _)| members.iter().find(|m| m.member.id == *id))
+            .map(|m| format!("\"{}\"", m.member.label))
+            .collect();
+        names.dedup();
+        let mut parts: Vec<&String> = given.iter().map(|(_, ns)| ns).collect();
+        parts.sort();
+        parts.dedup();
+        format!(
+            "Gave {} the {} key it was missing.",
+            crate::words::and_list(&names),
+            crate::words::parts(&parts)
+        )
     }
 
     /// Open the parts of the library this key may use that it did not open yet: a member's from
@@ -880,7 +1081,7 @@ impl Session {
         self.persist()?;
         let seal = KeyFile::load(&self.dir)?.seal;
         let mut engine =
-            open_engine(&self.replica, &member, &self.identity, *seal, &self.state, env.now())?;
+            open_engine(&self.replica, &member, &self.identity, *seal, &self.state, self.app, env.now())?;
         engine.restore_tool_ledger(self.state.ledger.clone())?;
         // Kept only once they open, so a part that does not is tried again next time.
         member.store(&self.dir)?;
@@ -1140,6 +1341,12 @@ impl Session {
     }
 }
 
+/// One thing upkeep did: a new key in words, or the shares that were owed before it.
+enum Upkeep {
+    Rekeyed(String),
+    Shared(Vec<(String, String)>),
+}
+
 /// Answer only the verified shares the engine offers this member. A successful unlock
 /// also loads the records. With no shares, the initial open still needs to load them.
 fn unlock_member_epochs(
@@ -1292,6 +1499,8 @@ fn failure_of(f: &Fault) -> Option<CliError> {
             "The library's home already holds something else in the same place.",
         ),
         Fault::HeadAhead { .. } => Some(CliError::HeadAhead),
+        // The home has more of the library's history and this engine gets no further with it.
+        Fault::NoProgress { feed, .. } if feed == "authority" => Some(CliError::HeadAhead),
         Fault::Redirect { .. } => refused(
             "unavailable",
             "The library's home sent this computer somewhere else, which it doesn't follow.",
