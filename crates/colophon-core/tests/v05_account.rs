@@ -6047,6 +6047,72 @@ fn a_member_cannot_make_its_own_end_impossible_by_what_it_writes() {
     assert!(kept.contains("Plans") && (0..20).all(|n| kept.contains(&format!("Copy{n}!"))));
 }
 
+/// Headers `author` signs, made from one it wrote: each `(namespace, clock, previous)`.
+struct Forger {
+    body: Value,
+    n: u64,
+}
+
+impl Forger {
+    fn header(&mut self, f: &Fixture, author: &str, ns: &str, clock: u64, previous: Option<&str>) -> (String, HeldRecord) {
+        self.n += 1;
+        let id = format!("{:032x}", self.n);
+        self.body["namespace"] = json!(ns);
+        self.body["id"] = json!(id);
+        self.body["clock"] = json!(clock);
+        self.body["previous"] = json!(previous);
+        let body = canonical(&self.body).unwrap();
+        let signature = f.host.ids[author].sign(&body).to_vec();
+        let bytes = canonical(&json!({"body": b64(&body), "signature": b64(&signature)})).unwrap();
+        let path = format!("ops/{author}/{ns}/{clock:012}-{id}.json");
+        (digest(&body), HeldRecord { path, bytes })
+    }
+}
+
+/// Sixteen chains in each of many namespaces with long names, and more single records than an
+/// entry lists: together they fill the entry, whatever the member may write.
+#[test]
+fn a_member_that_fills_the_entry_with_chains_is_still_ended() {
+    let (mut f, writer) = with_writer();
+    let mut session = member_session(&f, &writer);
+    let real = write_note(&mut session, &mut f.host, "b9", "Real").records;
+    let header = real.iter().find(|r| r.path.starts_with("ops/")).unwrap();
+    let mut forger = Forger { body: body_of(&header.bytes), n: 1 << 40 };
+    let mut records = Vec::new();
+    for space in 0..30 {
+        let ns = format!("n{space:02}{}", "x".repeat(100));
+        for _ in 0..16 {
+            let (first, record) = forger.header(&f, &writer, &ns, 1, None);
+            records.push(record);
+            records.push(forger.header(&f, &writer, &ns, 2, Some(&first)).1);
+        }
+    }
+    for _ in 0..15_500 {
+        records.push(forger.header(&f, &writer, "notes", 9, None).1);
+    }
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records }, now).unwrap();
+    // By a change of law that takes its grant away.
+    let (me, world) = f.account.law_world();
+    let mut law = world.law(&me).unwrap().clone();
+    law.grants.retain(|g| g.id != writer);
+    let me = [f.d.clone()];
+    let evidence = f.account.begin_law_evidence(LawChange::Amend(law), vec![], &me).unwrap();
+    assert!(evidence.left_out() > 0);
+    let proofs = f.host.vote(&evidence);
+    f.account.begin_law(evidence, proofs).unwrap();
+
+    // And by the act that ends it.
+    let evidence = f.account.begin_end_member(&writer, &me).unwrap();
+    let entry = &sign_law(&mut f, evidence).entries[0].1;
+    let (body, size) = (body_of(entry), canonical(&body_of(entry)).unwrap().len());
+    assert!((900_000..=1_048_576).contains(&size), "{size}");
+    let row = &body["removed"][0];
+    assert_eq!(row["member"], json!(writer));
+    assert!(row["heads"].as_array().unwrap().len() >= 480 && !row["kept"].as_array().unwrap().is_empty());
+    assert!(notebooks(&f).contains("Plans"));
+}
+
 #[test]
 fn a_record_dated_far_ahead_does_not_hold_up_less_access() {
     let (mut f, writer) = with_writer();

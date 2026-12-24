@@ -246,7 +246,7 @@ pub(super) enum Keeps {
     /// What the waiting change says, now put in force.
     Proposal(String),
     /// The rows the change itself carries.
-    Listed { removed: Vec<Value>, retained: Vec<Value> },
+    Listed { removed: Vec<Value>, retained: Vec<Value>, laws: usize },
 }
 
 impl std::fmt::Debug for PendingAction {
@@ -1903,7 +1903,7 @@ impl Account {
         let mut extra = Incoming::default();
         match &keeps {
             Some(Keeps::Proposal(id)) => self.keeps_all(id)?,
-            Some(Keeps::Listed { removed, retained }) => self.keeps(removed, retained).map(drop)?,
+            Some(Keeps::Listed { removed, retained, laws }) => self.keeps(removed, retained, *laws).map(drop)?,
             None => {}
         }
         match work {
