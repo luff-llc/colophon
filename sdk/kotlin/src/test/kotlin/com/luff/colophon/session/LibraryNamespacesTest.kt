@@ -1,8 +1,6 @@
 package com.luff.colophon.session
 
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -23,9 +21,7 @@ class LibraryNamespacesTest {
         val d = Device(homes = homes, createWithoutHome = relay == null, namespaces = namespaces, libraryNamespaces = library)
         try {
             d.session.create()
-            // With a home, the session's own pass may be under way by now.
-            withTimeoutOrNull(20_000) { d.session.state.first { it.phase != SessionPhase.Refreshing } }
-            assertEquals(SessionPhase.Ready, d.session.phase, d.describe())
+            assertEquals(SessionPhase.Ready, d.settledPhase(), d.describe())
             assertTrue(d.session.state.value.members.any { it.grant?.namespaces == namespaces.sorted() }, "the member holds only its own namespaces")
         } finally { d.close(); relay?.stop() }
     }

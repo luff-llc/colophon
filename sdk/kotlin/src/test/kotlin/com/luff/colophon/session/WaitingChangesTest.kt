@@ -145,7 +145,7 @@ class WaitingChangesTest {
                 val refused = assertFailsWith<SessionError.InvalidCommand> { ask() }
                 assertTrue(refused.byCore)
                 assertTrue(!refused.message.isNullOrEmpty() && refused.message != SessionError.InvalidCommand().message, "in the core's words")
-                assertEquals(SessionPhase.Ready, owner.session.phase)
+                assertEquals(SessionPhase.Ready, owner.settledPhase())
             }
             note(owner.session, "after")
             assertEquals(1, admitted(owner.session))
