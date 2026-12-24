@@ -1,0 +1,332 @@
+//! Narrow, ending access and a second owner, against the reference relay.
+//!
+//! - A key that may only let others in to staging for a week does that and no more: an agent it
+//!   let in deploys to staging, production refuses the agent, and the key can hand out neither
+//!   production nor longer access. A helper gets a session from the agent and loses it.
+//! - A person's library has two computers, each with its own key: each changes it alone.
+//! - Two owners decide together: neither lets anyone in alone, both read, write and end access.
+//!
+//! It needs `bun` and the home module's wasm build, so it runs only when asked:
+//!
+//! ```text
+//! cargo build --target wasm32-unknown-unknown --release -p colophon-home-wasm
+//! COLOPHON_HOME_WASM=<target>/wasm32-unknown-unknown/release/colophon_home_wasm.wasm \
+//!   cargo test -p colophon-cli --test grants_relay -- --ignored
+//! ```
+#![allow(clippy::unwrap_used)]
+
+mod relay_support;
+use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
+
+use colophon_cli::args;
+use colophon_cli::error::{CliError, CliResult};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::Once;
+
+const STAGING: &str = "https://deploy.example/staging";
+const PRODUCTION: &str = "https://deploy.example/production";
+
+fn try_run(root: &Path, port: u16, argv: &[&str]) -> CliResult<Value> {
+    for _ in 0..10 {
+        match colophon_cli::commands::run(&mut env(root, port), &args::parse(&strs(argv))?) {
+            Err(CliError::Transport { retry_after: Some(s), .. }) => {
+                std::thread::sleep(std::time::Duration::from_secs(s))
+            }
+            r => return r.map(|r| r.value),
+        }
+    }
+    panic!("{argv:?}: the home kept asking to wait");
+}
+
+fn run(root: &Path, port: u16, argv: &[&str]) -> Value {
+    try_run(root, port, argv).unwrap_or_else(|e| panic!("{argv:?}: {e:?}"))
+}
+
+fn refused(root: &Path, port: u16, argv: &[&str]) -> String {
+    match try_run(root, port, argv) {
+        Ok(v) => panic!("{argv:?} was let through: {v}"),
+        Err(e) => format!("{}: {}", e.reason(), e.detail()),
+    }
+}
+
+fn library(name: &str) -> (Relay, PathBuf, String) {
+    static TOKEN_SET: Once = Once::new();
+    TOKEN_SET.call_once(|| std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN));
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-{name}-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let made = run(&tmp.join("owner"), relay.port, &["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    (relay, tmp, made["account"].as_str().unwrap().to_string())
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn an_agent_deploys_to_staging_and_is_refused_production() {
+    let (relay, tmp, account) = library("grants");
+    let p = relay.port;
+    let (owner, lead, agent, gate) =
+        (tmp.join("owner"), tmp.join("lead"), tmp.join("agent"), tmp.join("gate"));
+    let address = format!("{account} {ORIGIN}");
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+
+    // The lead asks for a key that only lets others in. It is not added without saying how far.
+    let asked = run(&lead, p, &["keys", "request", &address, "--label", "Lead agent", "--approver"]);
+    let line = asked["request"].as_str().unwrap();
+    assert!(refused(&owner, p, &["keys", "add", line, "--yes"]).contains("Say how far"));
+    let added = run(
+        &owner,
+        p,
+        &["keys", "add", line, "--service", STAGING, "--purposes", "deploy", "--expires", "7d", "--longest", "2d", "--yes"],
+    );
+    assert_eq!(added["approver"], true, "{added}");
+    let keys = run(&owner, p, &["keys"]).to_string();
+    assert!(keys.contains("Lead agent") && keys.contains(STAGING), "{keys}");
+
+    // An agent asks for both places; the lead can give it staging, for two days at most.
+    let ask = |label: &str, root: &Path, service: &str, purposes: &str| {
+        run(root, p, &[
+            "request", "--account", &account, "--home", &home, "--label", label, "--sessions",
+            "--service", service, "--purposes", purposes,
+        ])["request"].as_str().unwrap().to_string()
+    };
+    let wanted = ask("Deployer", &agent, STAGING, "deploy");
+    let give = |line: &str, more: &[&str]| {
+        let mut a = vec!["approve", line, "--yes"];
+        a.extend(more);
+        try_run(&lead, p, &a)
+    };
+    let staging = ["--service", STAGING, "--purposes", "deploy"];
+    let long = give(&wanted, &[&staging[..], &["--expires", "5d"]].concat()).unwrap_err();
+    assert!(long.detail().contains("longer than"), "{long:?}");
+    let endless = give(&wanted, &[&staging[..], &["--expires", "never"]].concat()).unwrap_err();
+    assert!(endless.detail().contains("needs an end"), "{endless:?}");
+    let let_in = give(&wanted, &staging).unwrap();
+    assert!(let_in["granted"]["expires"].is_string(), "an end by default: {let_in}");
+
+    let keys = run(&owner, p, &["keys"]);
+    let lead_row = keys["keys"].as_array().unwrap().iter().find(|k| k["label"] == "Lead agent").unwrap();
+    assert_eq!(lead_row["letIn"].as_array().unwrap().len(), 1, "the owner sees how many: {keys}");
+
+    // Production, another purpose and the library's records are not the lead's to give.
+    let prod = ask("Production", &tmp.join("a2"), PRODUCTION, "deploy");
+    let e = give(&prod, &["--service", PRODUCTION, "--purposes", "deploy"]).unwrap_err();
+    assert!(e.detail().contains("does not cover"), "{e:?}");
+    let wipe = ask("Wiper", &tmp.join("a3"), STAGING, "wipe");
+    let e = give(&wipe, &["--service", STAGING, "--purposes", "wipe"]).unwrap_err();
+    assert!(e.detail().contains("does not cover"), "{e:?}");
+    let reader = run(&tmp.join("a4"), p, &[
+        "request", "--account", &account, "--home", &home, "--label", "Reader", "--read", "notes",
+    ]);
+    let e = give(reader["request"].as_str().unwrap(), &[]).unwrap_err();
+    assert!(e.detail().contains("opens none"), "{e:?}");
+
+    // The deploy gate is a server the owner let in; it judges calls from the library's history.
+    let gate_ask = run(&gate, p, &[
+        "request", "--account", &account, "--home", &home, "--label", "Gate", "--role", "server", "--read", "notes",
+    ]);
+    let gate_in = run(&owner, p, &["approve", gate_ask["request"].as_str().unwrap(), "--yes"]);
+    assert!(gate_in["granted"]["expires"].is_string(), "a server ends by default: {gate_in}");
+    let check = |call: &str, audience: &str| {
+        try_run(&gate, p, &["check", call, "--audience", audience, "--purpose", "deploy"])
+    };
+
+    // Staging: yes, once.
+    let sign = ["sign", "--audience", STAGING, "--purpose", "deploy", "--args", r#"{"commit":"abc123"}"#];
+    let call = run(&agent, p, &sign)["call"].as_str().unwrap().to_string();
+    let yes = check(&call, STAGING).unwrap();
+    assert_eq!((&yes["allowed"], &yes["label"]), (&Value::from(true), &Value::from("Deployer")));
+    assert_eq!(yes["args"]["commit"], "abc123");
+    assert_eq!(check(&call, STAGING).unwrap_err().reason(), "replay");
+    // Production: no. Not with the staging call, and the agent's key signs no other.
+    assert_eq!(check(&call, PRODUCTION).unwrap_err().reason(), "audience");
+    let own = refused(&agent, p, &["sign", "--audience", PRODUCTION, "--purpose", "deploy"]);
+    assert!(own.starts_with("outOfScope") || own.starts_with("notGranted"), "{own}");
+
+    // A helper gets a session: the file alone signs, for staging only, and it can't be widened.
+    let file = tmp.join("helper.json");
+    let file = file.to_str().unwrap();
+    let wide = refused(&agent, p, &[
+        "session", "start", "--service", PRODUCTION, "--purposes", "deploy", "--out", file,
+    ]);
+    assert!(!Path::new(file).exists(), "{wide}");
+    run(&agent, p, &["session", "start", "--service", STAGING, "--purposes", "deploy", "--for", "30m", "--out", file]);
+    let nowhere = tmp.join("nowhere");
+    let by = |audience: &str| {
+        run(&nowhere, p, &["sign", "--session", file, "--audience", audience, "--purpose", "deploy"])["call"]
+            .as_str().unwrap().to_string()
+    };
+    let yes = check(&by(STAGING), STAGING).unwrap();
+    assert_eq!(yes["session"], true, "{yes}");
+    // The session signs a production call without anyone to stop it; production refuses it.
+    let no = check(&by(PRODUCTION), PRODUCTION).unwrap_err();
+    assert!(["outOfScope", "notGranted"].contains(&no.reason()), "{no:?}");
+    run(&agent, p, &["session", "end"]);
+    assert!(check(&by(STAGING), STAGING).is_err(), "an ended session is refused");
+
+    // The lead goes, and whoever it let in goes with it: a call signed just before is refused.
+    let members = run(&owner, p, &["members"]).to_string();
+    assert!(members.contains(STAGING), "members says what each may do: {members}");
+    let last = run(&agent, p, &sign)["call"].as_str().unwrap().to_string();
+    run(&owner, p, &["keys", "remove", "Lead agent", "--yes"]);
+    let gone = check(&last, STAGING).unwrap_err();
+    assert_eq!(gone.reason(), "revoked", "{gone:?}");
+    assert!(try_run(&agent, p, &sign).is_err(), "the agent the lead let in is out");
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_library_has_two_owners_on_two_computers() {
+    let (relay, tmp, account) = library("owners");
+    let p = relay.port;
+    let (one, two) = (tmp.join("owner"), tmp.join("second"));
+    let address = format!("{account} {ORIGIN}");
+
+    let asked = run(&two, p, &["keys", "request", &address, "--label", "Second owner"]);
+    let line = asked["request"].as_str().unwrap();
+    assert_eq!(run(&two, p, &["keys", "request", &address, "--label", "Second owner"])["request"], line);
+    assert!(refused(&two, p, &["members"]).starts_with("awaitingApproval"));
+    assert!(refused(&one, p, &["keys", "add", line, "--expires", "7d", "--yes"]).contains("no limits"));
+    let added = run(&one, p, &["keys", "add", line, "--yes"]);
+    assert_eq!(added["done"], true, "{added}");
+
+    // The second computer is an owner with a device of its own.
+    let members = run(&two, p, &["members"]).to_string();
+    assert!(members.contains("Second owner's device"), "{members}");
+    let keys = run(&two, p, &["keys"]);
+    assert_eq!(keys["keys"].as_array().unwrap().len(), 2, "{keys}");
+
+    // Each lets an agent in; each sees both.
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    for (owner, label) in [(&one, "Agent one"), (&two, "Agent two")] {
+        let asked = run(&tmp.join(label), p, &[
+            "request", "--account", &account, "--home", &home, "--label", label, "--read", "notes",
+        ]);
+        run(owner, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    }
+    for owner in [&one, &two] {
+        let seen = run(owner, p, &["members"]).to_string();
+        assert!(seen.contains("Agent one") && seen.contains("Agent two"), "{seen}");
+    }
+    // A record written on one is read on the other, both ways.
+    run(&one, p, &["say", "from the first"]);
+    run(&two, p, &["say", "from the second"]);
+    for owner in [&one, &two] {
+        let notes = run(owner, p, &["read", "notes"]).to_string();
+        assert!(notes.contains("from the first") && notes.contains("from the second"), "{notes}");
+    }
+    // An agent given another part of the library opens it where it is, without joining again.
+    run(&one, p, &["namespace", "add", "reading.books"]);
+    run(&one, p, &["access", "Agent two", "--write", "reading.books", "--yes"]);
+    let book = r#"{"id":"book","title":"Dune","creator":"Frank Herbert"}"#;
+    run(&tmp.join("Agent two"), p, &["write", "reading.books", "addBook", book]);
+    assert!(run(&one, p, &["read", "reading.books"]).to_string().contains("Dune"));
+    // Either ends what the other gave.
+    run(&two, p, &["revoke", "Agent one"]);
+    assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
+    // And the second may remove the first: no key is above the other.
+    let first = keys["keys"].as_array().unwrap().iter().find(|k| k["label"] != "Second owner").unwrap();
+    run(&two, p, &["keys", "remove", first["key"].as_str().unwrap(), "--yes"]);
+    assert!(refused(&one, p, &["keys", "remove", "Second owner", "--yes"]).len() > 1);
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn two_owners_decide_together() {
+    let (relay, tmp, account) = library("together");
+    let p = relay.port;
+    let (one, two) = (tmp.join("owner"), tmp.join("second"));
+    let address = format!("{account} {ORIGIN}");
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let line = |v: &Value, name: &str| v[name].as_str().unwrap_or_else(|| panic!("{v}")).to_string();
+    // The other owner reads and signs a change, and the first completes it.
+    let both = |change: &str, first: &Path, second: &Path| {
+        let answer = run(second, p, &["cosign", change, "--yes"]);
+        run(first, p, &["cosign", &line(&answer, "answer")])
+    };
+
+    let asked = run(&two, p, &["keys", "request", &address, "--label", "Robin", "--owner"]);
+    let request = line(&asked, "request");
+    // Nobody on the way can turn the request into one for a key that decides alone.
+    let mut v: Value = serde_json::from_slice(&decode(&request)).unwrap();
+    v.as_object_mut().unwrap().remove("together");
+    assert!(refused(&one, p, &["keys", "add", &encode(&v), "--yes"]).starts_with("notGranted"));
+    let added = run(&one, p, &["keys", "add", &request, "--yes"]);
+    assert_eq!(added["done"], true, "{added}");
+    assert_eq!(run(&two, p, &["keys"])["together"], true);
+
+    // Robin's own device comes in with both signatures; the line is kept until it does.
+    let kept = run(&two, p, &["cosign"]);
+    let device = line(&kept["waiting"][0], "cosign");
+    let shown = run(&one, p, &["cosign", &device, "--dry-run"]);
+    assert_eq!(shown["shows"]["carries"]["members"][0]["label"], "Robin's device", "{shown}");
+    assert!(refused(&two, p, &["cosign", &device, "--yes"]).contains("signed that change already"));
+    assert_eq!(both(&device, &two, &one)["done"], true);
+    run(&two, p, &["say", "from Robin"]);
+    run(&one, p, &["say", "from the first"]);
+    for owner in [&one, &two] {
+        let notes = run(owner, p, &["read", "notes"]).to_string();
+        assert!(notes.contains("from Robin") && notes.contains("from the first"), "{notes}");
+    }
+
+    // Neither lets an agent in alone, whichever asks; both together do.
+    for (label, first, second) in [("Agent one", &one, &two), ("Agent two", &two, &one)] {
+        let agent = tmp.join(label);
+        let asked = run(&agent, p, &[
+            "request", "--account", &account, "--home", &home, "--label", label, "--read", "notes",
+        ]);
+        let half = run(first, p, &["approve", &line(&asked, "request"), "--yes"]);
+        assert_eq!(half["waiting"], true, "{half}");
+        assert!(refused(&agent, p, &["read", "notes"]).starts_with("awaitingApproval"));
+        let change = line(&half, "cosign");
+        // A change that was altered on the way is not the one the first owner signed.
+        let mut v: Value = serde_json::from_slice(&decode(&change)).unwrap();
+        v["change"]["law"]["amendDelay"] = Value::from(9);
+        assert!(!refused(second, p, &["cosign", &encode(&v), "--yes"]).is_empty());
+        both(&change, first, second);
+        run(&agent, p, &["read", "notes"]);
+    }
+    // An answer is used once, and either owner ends an agent's access alone.
+    run(&two, p, &["revoke", "Agent one"]);
+    assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
+    run(&one, p, &["say", "after Agent one"]);
+    assert!(run(&tmp.join("Agent two"), p, &["read", "notes"]).to_string().contains("after Agent one"));
+
+    // Robin's second computer speaks for Robin: the two of them are still one owner.
+    let phone = tmp.join("robin-2");
+    let asked = run(&phone, p, &["keys", "request", &address, "--label", "Robin's laptop"]);
+    let half = run(&two, p, &["keys", "add", &line(&asked, "request"), "--yes"]);
+    both(&line(&half, "cosign"), &two, &one);
+    let half = line(&run(&phone, p, &["cosign"])["waiting"][0], "cosign");
+    assert!(refused(&two, p, &["cosign", &half, "--yes"]).contains("would not complete"));
+    both(&half, &phone, &one);
+
+    // A change made before the library moved on is refused, and nothing is left waiting.
+    let asked = run(&tmp.join("late"), p, &[
+        "request", "--account", &account, "--home", &home, "--label", "Late", "--read", "notes",
+    ]);
+    let late = line(&run(&one, p, &["approve", &line(&asked, "request"), "--yes"]), "cosign");
+    run(&two, p, &["revoke", "Agent two"]);
+    assert!(refused(&two, p, &["cosign", &late, "--yes"]).contains("make it again"));
+    assert_eq!(run(&one, p, &["cosign"])["waiting"].as_array().unwrap().len(), 0);
+
+    // Robin leaves, one key at a time; after the last, the first owner decides alone again.
+    for label in ["Robin's laptop", "Robin"] {
+        let half = run(&one, p, &["keys", "remove", label, "--yes"]);
+        both(&line(&half, "cosign"), &one, &two);
+    }
+    assert_eq!(run(&one, p, &["keys"])["together"], false);
+    let done = run(&one, p, &["approve", &line(&asked, "request"), "--yes"]);
+    assert!(done["waiting"].is_null() && done["granted"].is_object(), "{done}");
+    assert!(try_run(&two, p, &["read", "notes"]).is_ok(), "Robin's device is a member still, until it is ended");
+}
+
+fn decode(line: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(line).unwrap()
+}
+
+fn encode(v: &Value) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
+}

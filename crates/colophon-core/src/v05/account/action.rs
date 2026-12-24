@@ -2069,6 +2069,37 @@ impl Account {
         Ok(self.pending_for("link", Work::Link(Box::new(prepared)), steps))
     }
 
+    /// Check a signed call as the service `audience` would, over the history this account
+    /// holds: possession, audience, window, the signer's and every link's standing now, and that
+    /// it is for `purpose` (another purpose is `refused:outOfScope`). `replay` is the service's
+    /// own store: a call it has seen is refused. A key of the library may call by its law.
+    pub fn check_call(
+        &self,
+        envelope: &[u8],
+        audience: &str,
+        purpose: &str,
+        replay: &mut dyn crate::v05::replay::ReplayStore,
+    ) -> Result<crate::v05::calls::VerifiedCall> {
+        use crate::v05::calls::{verify_call_parsed, CallConfig, ParsedCall};
+        self.refuse_call_if_stopped()?;
+        let parsed = ParsedCall::parse(envelope)?;
+        if parsed.call().audience != audience {
+            return Err(Failure::Refused(Reason::Audience));
+        }
+        if parsed.call().purpose != purpose {
+            return Err(Failure::Refused(Reason::OutOfScope));
+        }
+        let (audiences, purposes) = ([audience.to_owned()], [purpose.to_owned()]);
+        let config = CallConfig {
+            now_ms: self.now_ms,
+            audiences: &audiences,
+            call_origins: &Default::default(),
+            controller_purposes: &purposes,
+            home_endpoints: &[],
+        };
+        verify_call_parsed(parsed, &self.call_view()?, &config, replay)
+    }
+
     /// A call (§12.2) signed by this session's key (a member's, a link's key if `links` are
     /// given with `key`, or a controller's). `asOf` is the head of the verified history.
     #[allow(clippy::too_many_arguments)]
@@ -2097,8 +2128,7 @@ impl Account {
             super::Identity::Member(id) => (CallSignerSpec::Member(id.clone()), false),
             super::Identity::Controller(id) => {
                 let c = st
-                    .keyring()
-                    .controllers
+                    .signer_directory()
                     .get(id)
                     .ok_or(Failure::Refused(Reason::Revoked))?;
                 (
@@ -2213,8 +2243,7 @@ impl Account {
             super::Identity::Member(id) => (CallSignerSpec::Member(id.clone()), false),
             super::Identity::Controller(id) => {
                 let c = st
-                    .keyring()
-                    .controllers
+                    .signer_directory()
                     .get(id)
                     .ok_or(Failure::Refused(Reason::Revoked))?;
                 (

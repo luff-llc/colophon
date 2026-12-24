@@ -26,6 +26,9 @@ make real changes. Run these journeys only with the disposable setup in the scri
 - **Decide suggestions.** Verify request replay, conflicting input, acceptance,
   rejection and the distinction between local departure and owner revocation.
 - **Save an article.** Read its title, location and retention through the library.
+- **Staging, not production.** A limited approver lets an agent deploy to staging, can give
+  neither production nor more time than it has, and takes the agent with it when it is removed.
+- **Two owners.** A second computer becomes an owner, writes, and the first reads it.
 - **Read across transports.** The same read-only controls query one temporary
   library through the CLI and a real stdio MCP server.
 

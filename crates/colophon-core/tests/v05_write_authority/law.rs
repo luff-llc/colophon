@@ -63,7 +63,8 @@ fn adopt(chain: &mut Chain, law: &Law, descriptors: &[Value], keys: &[&Key]) {
         .entries
         .push(entry(&before, law, descriptors, keys));
     let after = chain.state();
-    assert_eq!(after.law_revision(), before.law_revision() + 1);
+    let aside = chain.verdict().set_aside;
+    assert_eq!(after.law_revision(), before.law_revision() + 1, "{aside:?}");
     assert_eq!(after.law_in_force(), &before.law_in_force().install(law));
 }
 
@@ -1518,4 +1519,360 @@ fn the_laws_places_bind_which_homes_carry_and_which_orders() {
     assert_eq!(chain.state().main_home(), Some(lo.id.clone()));
     act(&mut chain, "home.remove", &hi);
     assert_eq!(ids(&chain.state()), BTreeSet::from([lo.id.clone()]));
+}
+
+/// Staging and production are two audiences. An approver holds a grant for one of them.
+const STAGING: &str = "https://deploy.example/staging";
+const PRODUCTION: &str = "https://deploy.example/production";
+
+fn deploy_terms(audience: &str, expires: Option<&str>) -> Value {
+    let mut terms = json!({"services": [{"audience": audience, "purposes": ["deploy"]}], "depth": 1});
+    if let Some(expires) = expires {
+        terms["expires"] = json!(expires);
+    }
+    terms
+}
+
+fn admit(account: &str, n: u8, audience: &str, expires: Option<&str>) -> Kind {
+    let terms = deploy_terms(audience, expires);
+    Kind::Grant {
+        request: request(account, &key(n), &key(n + 1), "Agent", "agent", terms.clone()),
+        terms,
+        shares: vec![],
+    }
+}
+
+/// The owner lets `approver` hand out staging deploys for at most an hour, for a day.
+fn with_approver() -> (Chain, Host, Key, Key) {
+    use colophon_law::modules::named;
+    let (owner, approver) = (key(1), key(41));
+    let mut chain = account("deploys", &owner);
+    let mut host = Host::default();
+    host.add(&owner);
+    host.add(&approver);
+    let st = chain.state();
+    let ends = u64::try_from(chain.now / 1000).unwrap() + 86_400;
+    let change = named::build(
+        st.law_in_force(),
+        st.account().as_str(),
+        "approver.add",
+        &json!({"key": approver.id, "services": {STAGING: ["deploy"]}, "expires": ends, "longest": 3_600}),
+    )
+    .unwrap();
+    let descriptor = raw_controller(&approver, &key(42), "CI approver", &["approve"]);
+    adopt(&mut chain, &change.law, &[descriptor], &[&owner]);
+    (chain, host, owner, approver)
+}
+
+#[test]
+fn an_approver_hands_out_only_what_its_grant_lists_and_only_for_a_while() {
+    let (mut chain, host, owner, approver) = with_approver();
+    let account = chain.account();
+    let at = chain.now;
+    let within = format_date(at + 3_600 * SEC);
+    let ids = [approver.id.clone()];
+
+    // Its own core refuses to build anything past the grant.
+    for (audience, expires, why) in [
+        (PRODUCTION, Some(within.clone()), "does not cover"),
+        (STAGING, None, "needs an end"),
+        (STAGING, Some(format_date(at + 3_601 * SEC)), "longer than"),
+        (STAGING, Some(format_date(at + 2 * 86_400 * SEC)), "outlast"),
+    ] {
+        let kind = admit(&account, 21, audience, expires.as_deref());
+        let refused = prepare_signed(&chain.objects, at, kind, at, &ids).unwrap_err();
+        assert!(refused.detail().contains(why), "{audience} {expires:?}: {}", refused.detail());
+    }
+
+    // Within it, the agent is in. Its record says which grant let it in.
+    let good = admit(&account, 21, STAGING, Some(&within));
+    chain.signed(&host, good, at, &[&approver]);
+    let st = chain.state();
+    let agent = key(21);
+    let member = st.members().iter().find(|m| m.request.member_id() == agent.id).unwrap();
+    assert_eq!(member.via.as_ref().unwrap().grant, format!("approver:{}", approver.id));
+    assert!(member.terms.allows(STAGING, "deploy") && !member.terms.allows(PRODUCTION, "deploy"));
+    assert!(st.member_granted(&agent.id, true));
+
+    // Every verifier refuses the same entries when they are written by hand.
+    let last = chain.objects.entries.pop().unwrap();
+    let envelope: Value = serde_json::from_slice(&last).unwrap();
+    let body: Value = serde_json::from_slice(&colophon_core::v05::encoding::decode_base64(envelope["body"].as_str().unwrap(), 1 << 20).unwrap()).unwrap();
+    for (terms, why) in [
+        (deploy_terms(PRODUCTION, Some(&within)), "does not cover"),
+        (deploy_terms(STAGING, None), "needs an end"),
+        (deploy_terms(STAGING, Some(&format_date(at + 3_601 * SEC))), "longer than"),
+    ] {
+        let mut forged = body.clone();
+        forged["request"] =
+            json!(b64(&request(&account, &agent, &key(22), "Agent", "agent", terms.clone())));
+        forged["terms"] = terms;
+        let forged = sign_body(&canonical(&forged).unwrap(), &[&approver]);
+        chain.objects.entries.push(forged.clone());
+        let verdict = chain.verdict();
+        let refused = format!("{:?}", verdict.stop);
+        assert!(refused.contains(why), "{refused}");
+        assert!(verdict.state.unwrap().members().is_empty());
+        chain.objects.entries.pop();
+    }
+    chain.objects.entries.push(last);
+
+    // The approver cannot lengthen what the owner gave, nor change the rules itself.
+    let theirs = admit(&account, 31, PRODUCTION, None);
+    chain.signed(&host, theirs, at, &[&owner]);
+    let renew = |member: &Key, ms: i64| Kind::Renew {
+        member: member.id.clone(),
+        expires: Some(format_date(ms)),
+        shares: vec![],
+    };
+    let refused = prepare_signed(&chain.objects, at, renew(&key(31), at + 60 * SEC), at, &ids);
+    assert!(refused.unwrap_err().detail().contains("gave itself"));
+    let open = entry(&chain.state(), &Law::single(Validator::Key(approver.id.clone())), &[], &[&approver]);
+    chain.objects.entries.push(open.clone());
+    assert!(chain.verdict().set_aside.contains_key(&digest(&open)));
+    chain.objects.entries.pop();
+    // Its own member it may renew, inside the same limits.
+    let refused = prepare_signed(&chain.objects, at, renew(&agent, at + 7_200 * SEC), at, &ids);
+    assert!(refused.unwrap_err().detail().contains("longer than"));
+}
+
+#[test]
+fn changing_or_dropping_an_approvers_grant_ends_whoever_it_let_in() {
+    use colophon_law::modules::named;
+    let (mut chain, host, owner, approver) = with_approver();
+    let (account, at) = (chain.account(), chain.now);
+    let within = format_date(at + 3_600 * SEC);
+    for n in [21, 23] {
+        chain.signed(&host, admit(&account, n, STAGING, Some(&within)), at, &[&approver]);
+    }
+    // The owner takes one of them over by renewing it: it no longer rests on the approver.
+    chain.signed(
+        &host,
+        Kind::Renew {
+            member: key(23).id,
+            expires: Some(format_date(at + 7 * 86_400 * SEC)),
+            shares: vec![],
+        },
+        at,
+        &[&owner],
+    );
+    for (act, args) in [
+        ("approver.remove", json!({"key": approver.id})),
+        ("device.remove", json!({"key": approver.id})),
+        (
+            "approver.add",
+            json!({"key": approver.id, "services": {STAGING: ["check"]}, "expires": at / 1000 + 60}),
+        ),
+    ] {
+        let st = chain.state();
+        assert!(st.member_granted(&key(21).id, true));
+        let change = named::build(st.law_in_force(), &account, act, &args).unwrap();
+        assert_eq!(st.members_ended(&change.law), [key(21).id], "{act}");
+        let mut after = Chain { objects: chain.objects.clone(), ..Chain::new(chain.now) };
+        after.objects.entries.push(act_entry(&st, &change, &owner));
+        let st = after.state();
+        assert_eq!(st.law_revision(), chain.state().law_revision() + 1, "{act}");
+        assert!(st.current_principal(&key(21).id, Claim::Member, at).is_err(), "{act}");
+        assert!(st.current_principal(&key(23).id, Claim::Member, at).is_ok(), "{act}");
+    }
+}
+
+/// A library with the part `notes` that keys 1 and 3 own together. Key 41 may let agents read
+/// `notes`, and let key 21 in. The host signs for all of them; the last is the part's key.
+fn owned_together() -> (Chain, Host, [Key; 4], EpochKeys) {
+    let (one, two, approver, agent) = (key(1), key(3), key(41), key(21));
+    let mut chain = Chain::new(T0 + SEC);
+    let mut host = Host::default();
+    for k in [&one, &two, &approver] {
+        host.add(k);
+    }
+    let first = vec![raw_controller(&one, &key(2), "One", &["approve", "control"])];
+    let ring = keyring(first, vec![slot_for(&one.id, "One")], 1, 0);
+    chain.genesis(&host, "Shared", &["notes"], ring, std::slice::from_ref(&one.id));
+    let at = chain.now;
+    let ids = [one.id.clone()];
+    let (batch, epochs) =
+        prepare_rekey(&chain.objects, at, &ids, at, &["notes".into()], [1; 32]).unwrap();
+    chain.run(&host, batch);
+    // The approver joins after the second owner: an owner alone could not have added it.
+    for (act, args, who, signers) in [
+        ("owner.add", json!({"key": two.id}), raw_controller(&two, &key(4), "Two", &["approve"]), vec![&one]),
+        (
+            "approver.add",
+            json!({"key": approver.id, "scope": {"notes": "read"}, "expires": at / 1000 + 86_400}),
+            raw_controller(&approver, &key(42), "Approver", &["approve"]),
+            vec![&one, &two],
+        ),
+    ] {
+        let law = law_act(&chain.state(), act, &args);
+        adopt(&mut chain, &law, &[who], &signers);
+    }
+    let terms = json!({
+        "records": [{"namespace": "notes", "access": "read"}],
+        "expires": format_date(at + 3_600 * SEC),
+    });
+    let asked = request(&chain.account(), &agent, &key(22), "Agent", "agent", terms.clone());
+    let ids = [approver.id.clone()];
+    let batch =
+        records::prepare_grant(&chain.objects, at, &ids, at, &asked, terms, &epochs, [2; 32]).unwrap();
+    chain.run(&host, batch);
+    (chain, host, [one, two, approver, agent], epochs)
+}
+
+fn law_act(st: &State, act: &str, args: &Value) -> Law {
+    colophon_law::modules::named::build(st.law_in_force(), st.account().as_str(), act, args)
+        .unwrap()
+        .law
+}
+
+/// `owned_together`, with the agent owed an epoch that was made while the law kept it out, and
+/// the renewal with which the first owner alone gives it that epoch.
+fn owed_a_share() -> (Chain, Host, [Key; 4], Kind) {
+    let (mut chain, host, keys, _) = owned_together();
+    let [one, two, _, agent] = &keys;
+    let limit = |chain: &mut Chain, scope: Value| {
+        let law = law_act(&chain.state(), "member.limit", &json!({"member": agent.id, "scope": scope}));
+        adopt(chain, &law, &[], &[one, two]);
+    };
+    limit(&mut chain, json!({"other": "read"}));
+    let ids = [one.id.clone()];
+    let at = chain.now;
+    let (batch, epochs) =
+        prepare_rekey(&chain.objects, at, &ids, at, &["notes".into()], [3; 32]).unwrap();
+    chain.run(&host, batch);
+    limit(&mut chain, json!({"notes": "read"}));
+    let auth = RecordAuthority::from_objects(&chain.objects, at).unwrap();
+    assert!(!auth.sealed_to("notes", 2).contains(&agent.id));
+    let batch =
+        prepare_renew_shares(&chain.objects, at, &ids, at, &agent.id, &epochs, [4; 32]).unwrap();
+    let body: Value = serde_json::from_slice(batch.steps()[0].body()).unwrap();
+    let renew = Kind::Renew {
+        member: agent.id.clone(),
+        expires: None,
+        shares: body["shares"].as_array().unwrap().clone(),
+    };
+    (chain, host, keys, renew)
+}
+
+/// Why the library refuses `kind` signed by these keys.
+fn refusal(chain: &Chain, host: &Host, kind: Kind, signers: &[&Key]) -> String {
+    let ids: Vec<String> = signers.iter().map(|k| k.id.clone()).collect();
+    prepare_signed(&chain.objects, chain.now, kind, chain.now, &ids)
+        .and_then(|batch| {
+            let signed = host.sign(batch.steps());
+            batch.finish(signed)
+        })
+        .map(|_| ())
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn one_owners_renewal_does_not_free_a_member_from_its_approver() {
+    let (mut chain, host, [one, two, approver, agent], renew) = owed_a_share();
+    let via = |st: &State| {
+        let m = st.members().iter().find(|m| m.request.member_id() == agent.id).unwrap();
+        m.via.clone().unwrap().grant
+    };
+    let before = via(&chain.state());
+    let at = chain.now;
+    chain.signed(&host, renew, at, &[&one]);
+    let st = chain.state();
+    assert_eq!(via(&st), before);
+    let auth = RecordAuthority::from_objects(&chain.objects, at).unwrap();
+    assert!(auth.sealed_to("notes", 2).contains(&agent.id));
+    assert!(st.current_principal(&agent.id, Claim::Member, at).is_ok());
+    let dropped = law_act(&st, "approver.remove", &json!({"key": approver.id}));
+    chain.objects.entries.push(entry(&st, &dropped, &[], &[&one, &two]));
+    let after = chain.state();
+    assert_eq!(after.law_revision(), st.law_revision() + 1);
+    assert!(after.current_principal(&agent.id, Claim::Member, at).is_err());
+}
+
+#[test]
+fn one_owner_seals_only_what_both_ends_may_read() {
+    // The agent may no longer read the part.
+    let (mut chain, host, [one, two, _, agent], renew) = owed_a_share();
+    let args = json!({"member": agent.id, "scope": {"other": "read"}});
+    let law = law_act(&chain.state(), "member.limit", &args);
+    adopt(&mut chain, &law, &[], &[&one, &two]);
+    let why = refusal(&chain, &host, renew, &[&one]);
+    assert!(why.contains("only what both may read"), "{why}");
+
+    // The owner alone may no longer read: that takes both.
+    let (mut chain, host, [one, two, _, _], renew) = owed_a_share();
+    let mut law = chain.state().law_in_force().clone();
+    law.levels.insert("read".into(), Level::Sensitive);
+    adopt(&mut chain, &law, &[], &[&one, &two]);
+    assert!(chain.state().permits_at(std::slice::from_ref(&one.id), "rekey", chain.now));
+    let why = refusal(&chain, &host, renew, &[&one]);
+    assert!(why.contains("only what both may read"), "{why}");
+}
+
+#[test]
+fn an_owner_reads_at_a_home_only_what_the_law_lets_it_read_alone() {
+    use colophon_core::v05::descriptor::Controller;
+    let (mut chain, _, [one, two, _, _], _) = owned_together();
+    let raw = raw_controller(&one, &key(2), "One", &["approve", "control"]);
+    let owner = Controller::parse(raw, "owner").unwrap();
+    let asks = |st: &State, purpose: &str| {
+        st.controller_allows_call(&owner, "https://home.example", purpose, T0 + SEC)
+    };
+    let purposes = colophon_core::v05::calls::HOME_PURPOSES;
+    assert!(purposes.iter().all(|p| asks(&chain.state(), p)));
+    let mut law = chain.state().law_in_force().clone();
+    law.levels.insert("read".into(), Level::Sensitive);
+    adopt(&mut chain, &law, &[], &[&one, &two]);
+    let st = chain.state();
+    assert!(!purposes.iter().any(|p| asks(&st, p)));
+    assert!(st.permits_at(&[one.id.clone(), two.id.clone()], "read", chain.now));
+}
+
+#[test]
+fn an_owner_who_left_neither_recovers_nor_calls_off() {
+    let (mut chain, _, [one, two, _, _], _) = owned_together();
+    let spare = key(61);
+    let mut law = chain.state().law_in_force().clone();
+    law.recovery = Validator::AtLeast(
+        1,
+        vec![Validator::Key(two.id.clone()), Validator::Key(spare.id.clone())],
+    );
+    law.recovery_delay = 40;
+    let who = raw_controller(&spare, &key(62), "Spare", &["recover"]);
+    adopt(&mut chain, &law, &[who], &[&one, &two]);
+
+    // Whether the entry takes: it is not set aside, and the history does not stop at it.
+    let takes = |chain: &Chain, entry: Vec<u8>| {
+        let mut objects = chain.objects.clone();
+        objects.entries.push(entry.clone());
+        let v = verify_history(&objects, &Persisted::default(), chain.now);
+        v.branch.last() == Some(&body_digest_of_env(&entry))
+    };
+    let recover = |st: &State, by: &Key| {
+        let mut wanted = st.law_in_force().clone();
+        wanted.amend = Validator::Key(by.id.clone());
+        let statement = authority::recovery_statement(st, &wanted);
+        vote(st, authority::Change::ProposeRecovery(&wanted), &statement, &[], by)
+    };
+    let cancel = |st: &State, by: &Key| {
+        vote(st, authority::Change::Cancel, &authority::cancel_statement(st), &[], by)
+    };
+    let with = |chain: &Chain, entry: Vec<u8>| {
+        let mut objects = chain.objects.clone();
+        objects.entries.push(entry);
+        Chain { objects, now: chain.now }
+    };
+    let st = chain.state();
+    assert!(takes(&chain, recover(&st, &two)));
+    let waiting = with(&chain, recover(&st, &spare));
+    assert!(takes(&waiting, cancel(&waiting.state(), &two)));
+
+    let left = law_act(&st, "owner.remove", &json!({"key": two.id}));
+    adopt(&mut chain, &left, &[], &[&one, &two]);
+    let st = chain.state();
+    assert!(!takes(&chain, recover(&st, &two)));
+    let waiting = with(&chain, recover(&st, &spare));
+    assert!(waiting.state().law_revision() == st.law_revision());
+    assert!(!takes(&waiting, cancel(&waiting.state(), &two)));
+    assert!(takes(&waiting, cancel(&waiting.state(), &one)));
 }
