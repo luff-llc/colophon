@@ -13,6 +13,7 @@ pub fn part(namespace: &str) -> String {
         "connections" => "connections",
         "library" => "app settings",
         "library.purchases" => "purchases",
+        "library.tiers" => "access tiers",
         other => other,
     }
     .to_string()

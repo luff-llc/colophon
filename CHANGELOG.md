@@ -2,6 +2,8 @@
 
 ## 0.8.0 (unreleased)
 
+- **Access tiers.** Each part of a library says from where its pages can be opened: `local`, `tailnet`, `tunnel` or `public`. The owner sets it with `colophon tier`, as a signed record in the new catalog namespace `library.tiers`; a part with no record is `local`. In `@colophon/core/server`, `tierGuard` refuses an HTML page that does not show its tier, one asked for from further away than its tier, and a request that a proxy carried in from beyond the listener's network. A tier gives no one access.
+- **`namespace add`** declares a catalog namespace with its own kinds, without `--kinds`. `members` no longer tries to check a proof that marks the owner's own device.
 - **`colophon upgrade` moves a whole library into a new one.** `--rehearse` does it in a temporary folder with no home and compares the two; `--with` also brings a second library in. The real move goes on after an interruption, compares the new library as its home returns it, and leaves the old one open.
 - **Moved records keep their writer and date.** An import now carries who first wrote a record, as what kind of member, and when (`written` in its evidence). Before, `combine` gave moved records the importer's name and the day of the move, and an agent's answers were refused as the importer's. `copy` still says nothing of the writers, so a test library stays detached from its source.
 - **Moved records keep every reference to an earlier change.** Podcast preferences, answers, accepted answers and context, and notes' runs and proposals named changes by IDs that only the old library had, so they were refused after a move.

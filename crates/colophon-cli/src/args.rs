@@ -108,6 +108,10 @@ keeping a library (in its own --dir):
                       a test library only: n items of the app that owns the part
                       (listening.podcasts: shows, episodes, progress, finished, queue;
                       reading.saved: articles), published once at the end
+  tier [<part> [local|tailnet|tunnel|public]] [--yes]
+                      from where a part's pages can be opened: this computer (every part starts
+                      there), your Tailscale network, a tunnel after signing in, or by anyone.
+                      It changes no one's access; reaching further asks first
   rename <id> <name>  a display name change; undo it by renaming again
   say <text> [--to <key>]   a short message in notes (anyone who reads notes reads it)
   inbox [--since <cursor>] [--watch]
@@ -539,7 +543,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "upgrade" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
-        | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "say" | "inbox" | "requests"
+        | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "tier" | "say" | "inbox" | "requests"
         | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {
             name: name.clone(),
