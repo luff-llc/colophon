@@ -272,6 +272,13 @@ impl Case {
         self.law = install(&self.law, law);
         self.waiting.clear();
     }
+    /// The entry joins the history and `member` is in. The law's revision and whatever waits stay.
+    fn admitted(&mut self, env: Value, member: &Key) {
+        self.accept(env);
+        let grant = with(&member_grant(member), json!({"since": self.revision()}));
+        self.law["grants"].as_array_mut().unwrap().push(grant);
+        self.members.push(member.id.clone());
+    }
     fn amend(&mut self, law: &Value, signers: &[&dyn Signer], at: i64) {
         self.amend_with(law, vec![], signers, at);
     }
@@ -382,6 +389,8 @@ pub fn build(format: &Value) -> Out {
     acts(&mut out);
     owned_accounts(&mut out);
     members(&mut out);
+    approvers(&mut out);
+    links(&mut out);
     fields(&mut out, format);
     out
 }
@@ -1347,6 +1356,205 @@ fn members(out: &mut Out) {
     gone.write(out, "member-removed");
 }
 
+/// `member` asks for every purpose at one service and one at another, and is given `terms`.
+fn asks(library: &str, member: &Key, agreement: &Key, terms: Value) -> Value {
+    let wide = json!({"services": [{"audience": AUD, "purposes": ["*"]},
+                                  {"audience": OTHER_AUD, "purposes": ["task.read"]}]});
+    json!({"request": request(library, member, agreement, "agent", wide, "Agent", None),
+           "terms": terms, "shares": []})
+}
+const OTHER_AUD: &str = "https://other.example";
+/// `T0` in seconds since the Unix epoch, as a grant's `expires` counts them.
+const T0_SECONDS: i64 = 1_794_384_000;
+
+fn approvers(out: &mut Out) {
+    let (a, b, ci) = (A.clone(), B.clone(), K1.clone());
+    let (late, late_agree) = (derived("v1/late"), derived("v1/late/agreement"));
+    let approver = json!({"id": format!("approver:{}", ci.id), "holder": key(&ci),
+        "acts": ["member.add", "member.access", format!("{AUD}#task.read")],
+        "passOn": true, "reach": "sensitive", "since": 0, "expires": T0_SECONDS + 7_200, "cap": 3_600});
+    // The owner amends, B recovers after 200 s, and `ci` lets agents in for an hour at most.
+    let setup = |title, rule| {
+        let mut c = Case::new(title, rule, &A);
+        let home = c.home(&A, 10);
+        let mut l = c.next(json!({
+            "use": key(&*A), "sensitive": key(&*A), "amend": key(&*A), "defaultLevel": "sensitive",
+            "recovery": key(&*B), "recoveryDelay": 200,
+        }));
+        l["grants"].as_array_mut().unwrap().push(approver.clone());
+        c.amend_with(&l, vec![descriptor(&*B, "Recovery"), descriptor(&*K1, "CI")], sg![A], 60);
+        (c, home)
+    };
+    let reads = |at: i64| json!({"services": [{"audience": AUD, "purposes": ["task.read"]}], "expires": ts(at)});
+    let lets_in = |c: &Case, by: &dyn Signer, item: Value, at: i64| {
+        let mut e = c.act("admit", "member.add", &[by], at);
+        e.fields["members"] = json!([item]);
+        c.sign(&e)
+    };
+
+    let (mut c, _) = setup(
+        "An approver lets a member in, inside its own grant",
+        "A key that may let members in only by a grant gives no more than that one grant: its services, an end no later than its own, and no longer than its cap. The member is in only while that grant stands unchanged.",
+    );
+    let agent = |c: &Case, terms: Value| asks(&c.id(), &AGENT_K, &AGENT_A, terms);
+    for (by, terms) in [
+        (&b, reads(300)),
+        (&ci, with(&reads(300), json!({"services": [{"audience": AUD, "purposes": ["task.write"]}]}))),
+        (&ci, with(&reads(300), json!({"services": [{"audience": AUD, "purposes": ["*"]}]}))),
+        (&ci, with(&reads(300), json!({"services": [{"audience": OTHER_AUD, "purposes": ["task.read"]}]}))),
+        (&ci, json!({"services": [{"audience": AUD, "purposes": ["task.read"]}]})),
+        (&ci, reads(120 + 3_601)),
+    ] {
+        let env = lets_in(&c, by, agent(&c, terms), 120);
+        c.refuse(env, "badSignature");
+    }
+    for services in [
+        json!([{"audience": AUD}]),
+        json!([{"audience": AUD, "purposes": []}]),
+        json!([{"audience": AUD, "purposes": ["*", "task.read"]}]),
+        // More than the member's own request asks for.
+        json!([{"audience": OTHER_AUD, "purposes": ["*"]}]),
+        json!([{"audience": "https://third.example", "purposes": ["task.read"]}]),
+    ] {
+        let env = lets_in(&c, &a, agent(&c, with(&reads(300), json!({"services": services}))), 120);
+        c.refuse(env, "malformed");
+    }
+    let env = lets_in(&c, &ci, agent(&c, reads(120 + 3_600)), 120);
+    c.admitted(env, &AGENT_K);
+    // Within its cap, and past the end of the grant.
+    let env = lets_in(&c, &ci, asks(&c.id(), &late, &late_agree, reads(7_201)), 3_700);
+    c.refuse(env, "badSignature");
+    // The owner stands for itself and gives what it likes.
+    let env = lets_in(&c, &a, asks(&c.id(), &late, &late_agree, reads(90_000)), 3_700);
+    c.admitted(env, &late);
+    c.write(out, "approver");
+
+    let (mut c, _) = setup(
+        "Dropping an approver's grant ends whoever it let in",
+        "A member let in under a grant ends when that grant is dropped or changed, though its own grant is still in the new law. removed names it.",
+    );
+    let env = lets_in(&c, &ci, agent(&c, reads(3_000)), 120);
+    c.admitted(env, &AGENT_K);
+    let env = lets_in(&c, &a, asks(&c.id(), &late, &late_agree, reads(90_000)), 130);
+    c.admitted(env, &late);
+    let mut next = c.law.clone();
+    for g in next["grants"].as_array_mut().unwrap() {
+        if g["id"] == approver["id"] {
+            g["cap"] = json!(1_800);
+        }
+    }
+    c.refuse(c.sign(&c.change("amend", &next, sg![a], 180)), "malformed");
+    let mut e = c.change("amend", &next, sg![a], 180);
+    e.fields["removed"] = json!([{"member": AGENT_K.id, "kept": [], "heads": []}]);
+    let env = c.sign(&e);
+    c.installed(env, &next);
+    c.law["grants"].as_array_mut().unwrap().retain(|g| g["id"] != json!(AGENT_K.id));
+    c.members.retain(|id| *id != AGENT_K.id);
+    c.write(out, "approver-changed");
+
+    let (mut c, home) = setup(
+        "Letting a member in does not touch a change that waits",
+        "An admission is not a change of law: the revision stays and what waits goes on waiting. It may not use a key that a waiting change brings in. Whoever came in after the change was signed ends when it takes effect, and removed cannot name them.",
+    );
+    let new_owner = derived("v1/session");
+    let mut wanted = c.next(json!({"use": key(&new_owner), "sensitive": key(&new_owner), "amend": key(&new_owner)}));
+    let grants = wanted["grants"].as_array_mut().unwrap();
+    grants.retain(|g| g["id"] != approver["id"]);
+    grants.push(member_grant(&late));
+    let mut e = c.change("proposeRecovery", &wanted, sg![b], 120);
+    e.keys = vec![descriptor(&new_owner, "New phone")];
+    e.fields["members"] = json!([asks(&c.id(), &late, &late_agree, reads(90_000))]);
+    let p = c.sign(&e);
+    c.accept(p.clone());
+    c.waiting.push(sha(&body_of(&p)));
+    c.receipts.push(c.receipt(&home, &p, 150));
+    // The request in the waiting change, taken by the approver first.
+    let env = lets_in(&c, &ci, asks(&c.id(), &late, &late_agree, reads(3_000)), 160);
+    c.refuse(env, "malformed");
+    // The new owner's key, put forward as an agent's agreement key, which signs nothing.
+    let env = lets_in(&c, &ci, asks(&c.id(), &AGENT_K, &new_owner, reads(3_000)), 160);
+    c.refuse(env, "malformed");
+    let env = lets_in(&c, &ci, agent(&c, reads(3_000)), 160);
+    c.admitted(env, &AGENT_K);
+    let mut done = Case {
+        title: "A recovery takes effect though a member came in meanwhile",
+        rule: c.rule,
+        chain: c.chain.clone(),
+        law: c.law.clone(),
+        receipts: c.receipts.clone(),
+        ..Case::new("", "", &a)
+    };
+    c.write(out, "admit-while-waiting");
+    let env = done.enact(&p, 350);
+    done.installed(env, &wanted);
+    done.members = vec![home.id.clone(), late.id.clone()];
+    done.write(out, "admit-then-recovery");
+}
+
+fn links(out: &mut Out) {
+    let (a, b, stranger) = (A.clone(), B.clone(), derived("v1/stranger"));
+    let mut c = Case::new(
+        "A change of law says which person a member is",
+        "links carries colophon/member.link/1 proofs, each signed by a controller of the person's library and naming a current member here that is not a home. A person's own library checks the signature, the key and the place in the history it cites; a link into another library is judged with that library.",
+        &a,
+    );
+    let home = c.home(&a, 10);
+    let mut l = c.next(json!({"use": at_least(1, &[key(&a), key(&b)]), "sensitive": key(&a),
+                              "amend": key(&a), "defaultLevel": "use"}));
+    l["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K));
+    let mut e = c.change("amend", &l, sg![a], 60);
+    e.keys = vec![descriptor(&b, "Reader")];
+    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(AGENT_K.id.clone());
+
+    let good = json!({"protocol": "colophon/member.link/1", "person": c.id(), "project": c.id(),
+        "member": AGENT_K.id, "home": "https://home.example/v1", "by": a.id,
+        "seq": c.chain.envs.len(), "head": sha(&c.chain.last())});
+    let same = c.law.clone();
+    let carry = |c: &Case, items: Value, at| {
+        let mut e = c.change("amend", &same, sg![A], at);
+        e.fields["links"] = items;
+        c.sign(&e)
+    };
+    let malformed = [
+        json!({"protocol": "colophon/member.link/2"}),
+        json!({"project": "0".repeat(64)}),
+        json!({"member": home.id}),
+        json!({"member": stranger.id}),
+        json!({"home": "http://home.example"}),
+        json!({"home": "https://home.example/"}),
+        json!({"home": "https://home.example/v1?x"}),
+        json!({"seq": 0}),
+        json!({"seq": 2}),
+        json!({"seq": 9}),
+        json!({"head": "0".repeat(64)}),
+        json!({"note": "more"}),
+    ];
+    for fields in malformed {
+        let env = carry(&c, json!([envelope(&with(&good, fields), &a)]), 120);
+        c.refuse(env, "malformed");
+    }
+    let env = carry(&c, json!([]), 120);
+    c.refuse(env, "malformed");
+    // Another key's signature, and a key that is no controller.
+    let env = carry(&c, json!([envelope(&good, &b)]), 120);
+    c.refuse(env, "badSignature");
+    let env = carry(&c, json!([envelope(&with(&good, json!({"by": b.id})), &b)]), 120);
+    c.refuse(env, "badSignature");
+    let env = carry(&c, json!([envelope(&good, &a)]), 120);
+    c.installed(env, &same);
+    // Another person's library is not here to ask.
+    let theirs = with(&good, json!({"person": "1".repeat(64), "by": stranger.id, "seq": 40}));
+    let next = c.law.clone();
+    let mut e = c.change("amend", &next, sg![a], 180);
+    e.fields["links"] = json!([envelope(&theirs, &stranger)]);
+    let env = c.sign(&e);
+    c.installed(env, &next);
+    c.write(out, "member-link");
+}
+
 /// For every operation: each required field left out, and every field that is not its own put in.
 /// Driven by `format.json`, so the list and the reader cannot part.
 fn fields(out: &mut Out, format: &Value) {
@@ -1437,10 +1645,7 @@ fn fields(out: &mut Out, format: &Value) {
                 c.accept(env);
             }
             "admit" => {
-                let mut law = c.law.clone();
-                law["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K));
-                c.installed(env, &law);
-                c.members.push(AGENT_K.id.clone());
+                c.admitted(env, &AGENT_K);
             }
             _ => {
                 c.waiting.push(sha(&body_of(&env)));

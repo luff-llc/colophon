@@ -89,11 +89,18 @@ impl State {
         changes
     }
 
+    /// Whether the member's terms came to allow this writing after entry `signed`.
+    fn gained_since(&self, index: usize, ns: &str, proposal: bool, signed: u64) -> bool {
+        let need = if proposal { Access::Propose } else { Access::Write };
+        self.members[index].record_entry_at(ns, signed).is_none_or(|entry| entry.access < need)
+    }
+
     pub(super) fn check_writing(
         &self,
         next: &Self,
         at_ms: i64,
         seq: u64,
+        signed: u64,
         retained: Option<Value>,
     ) -> Result<Vec<(usize, WriteChange)>> {
         let mut items = match retained {
@@ -107,6 +114,9 @@ impl State {
         for ((id, namespace, proposal), (index, opens)) in self.writing_changes(next, at_ms) {
             let (digests, heads) = if opens {
                 (None, Vec::new())
+            } else if self.gained_since(index, &namespace, proposal, signed) {
+                // Given while the change waited, so nobody who signed it could name it.
+                (Some(Vec::new()), Vec::new())
             } else {
                 let item = items
                     .next()

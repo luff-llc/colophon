@@ -144,7 +144,9 @@ impl State {
         if !self.permits_at(signers, act, issued_ms) {
             return Err(bad_signature("the signers may not let members in"));
         }
+        let waiting = self.waiting_members()?;
         for member in &carried.members {
+            waiting.check_brought(&super::embedded_request(member)?)?;
             let terms = Terms::parse(member["terms"].clone(), TermsKind::Member)?;
             require(
                 !terms.serves_home() && !terms.import(),
@@ -154,6 +156,7 @@ impl State {
         }
         for item in &carried.access {
             let change = AccessChange::parse(Obj::new(item.clone(), "access[]")?)?;
+            waiting.check_given(&change)?;
             let member = self
                 .members
                 .iter()

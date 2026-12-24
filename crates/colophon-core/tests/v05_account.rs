@@ -5780,3 +5780,136 @@ fn a_member_that_stops_writing_keeps_a_long_history_by_its_newest_record() {
     held.remove(9);
     assert_eq!(refused(&held), 0);
 }
+
+#[test]
+fn a_limited_approver_cannot_undo_or_block_a_waiting_recovery() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let approver = f.host.identity(54);
+    let ends = f.account.now_ms() / 1000 + 90 * 86_400;
+    let key = f.host.raw_controller(&approver, "CI", &["approve"]);
+    let args = json!({"key": key, "services": {"https://deploy.example": ["deploy"]},
+        "expires": ends, "longest": 7_200});
+    let evidence = f
+        .account
+        .begin_act("approver.add", &args, vec![], std::slice::from_ref(&f.d), None)
+        .unwrap();
+    let evidence = prove_keys(&f.host, evidence);
+    sign_law(&mut f, evidence);
+
+    let date = colophon_core::v05::write::format_date;
+    let ask = |f: &Fixture, agent: &str| {
+        let terms = json!({"services": [{"audience": "https://deploy.example", "purposes": ["deploy"]}],
+            "expires": date(f.account.now_ms() + HOUR / 2)});
+        let request =
+            request_for(f, &f.host, agent, "Deploy", "agent", terms.clone(), f.account.now_ms());
+        json!({"request": b64(&request.raw), "terms": terms})
+    };
+    let admit = |f: &mut Fixture, act: &str, args: &Value| {
+        let seed = f.host.fresh();
+        f.account.begin_admit(act, args, std::slice::from_ref(&approver), Some(seed))
+    };
+    let first = f.host.identity(55);
+    let args = ask(&f, &first);
+    let evidence = admit(&mut f, "member.add", &args).unwrap();
+    sign_law(&mut f, evidence);
+
+    // The recovery gives that member more time.
+    let longer = |f: &Fixture, ms: i64| json!({"member": first, "expires": date(f.account.now_ms() + ms)});
+    let evidence = f
+        .account
+        .begin_recovery_acts(
+            &[
+                ("device.remove".to_owned(), json!({"key": f.d})),
+                ("member.access".to_owned(), longer(&f, 40 * 24 * HOUR)),
+            ],
+            vec![],
+            std::slice::from_ref(&f.k),
+            None,
+        )
+        .unwrap();
+    assert!(matches!(evidence.change(), LawChange::ProposeRecovery(_)));
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+
+    let args = longer(&f, HOUR);
+    let refused = admit(&mut f, "member.access", &args).unwrap_err();
+    assert_eq!(refused.detail(), "a change that waits gives this member access");
+    let second = f.host.identity(56);
+    let args = ask(&f, &second);
+    let evidence = admit(&mut f, "member.add", &args).unwrap();
+    sign_law(&mut f, evidence);
+    let has = |f: &Fixture, id: &str| f.account.members().iter().any(|m| m.member.id == id);
+    assert!(has(&f, &second));
+
+    f.account.advance(f.account.now_ms() + 30 * 24 * HOUR).unwrap();
+    let enact = f.account.begin_law_enact(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    assert!(f.account.controllers().iter().all(|c| c.id != f.d));
+    let state = RecordAuthority::from_objects(f.account.objects(), f.account.now_ms()).unwrap();
+    let granted = |id: &str| state.state().member_granted_at(id, false, f.account.now_ms());
+    assert!(granted(&first) && !granted(&second));
+}
+
+#[test]
+fn writing_given_while_a_recovery_waits_does_not_block_it() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let approver = f.host.identity(54);
+    let ends = f.account.now_ms() / 1000 + 90 * 86_400;
+    let key = f.host.raw_controller(&approver, "CI", &["approve"]);
+    let args = json!({"key": key, "scope": {"notes": "write"}, "expires": ends});
+    let evidence = f
+        .account
+        .begin_act("approver.add", &args, vec![], std::slice::from_ref(&f.d), None)
+        .unwrap();
+    let evidence = prove_keys(&f.host, evidence);
+    sign_law(&mut f, evidence);
+
+    let agent = f.host.identity(55);
+    let until = |f: &Fixture, terms: Value| {
+        let mut terms = terms;
+        terms["expires"] =
+            json!(colophon_core::v05::write::format_date(f.account.now_ms() + 60 * 24 * HOUR));
+        terms
+    };
+    let (asked, given) = (until(&f, agent_terms("write")), until(&f, agent_terms("read")));
+    let request = request_for(&f, &f.host, &agent, "Agent", "agent", asked, f.account.now_ms());
+    let args = json!({"request": b64(&request.raw), "terms": given});
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_admit("member.add", &args, std::slice::from_ref(&approver), Some(seed))
+        .unwrap();
+    sign_law(&mut f, evidence);
+
+    let evidence = f
+        .account
+        .begin_recovery_acts(
+            &[
+                ("device.remove".to_owned(), json!({"key": f.d})),
+                ("member.limit".to_owned(), json!({"member": agent, "scope": {"notes": "read"}})),
+            ],
+            vec![],
+            std::slice::from_ref(&f.k),
+            None,
+        )
+        .unwrap();
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+
+    let args = json!({"member": agent, "records": [{"namespace": "notes", "access": "write"}]});
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_admit("member.access", &args, std::slice::from_ref(&approver), Some(seed))
+        .unwrap();
+    sign_law(&mut f, evidence);
+    member_writes(&mut f, &agent, "b1", "Plans");
+    assert!(notebooks(&f).contains("Plans"));
+
+    f.account.advance(f.account.now_ms() + 30 * 24 * HOUR).unwrap();
+    let enact = f.account.begin_law_enact(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    assert!(!notebooks(&f).contains("Plans"));
+}
