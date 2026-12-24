@@ -5,6 +5,7 @@ mod support;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::{
+    encoding::canonical,
     history::{home, law, resumes_unchanged, verify_history, Objects, Persisted},
     write::{calls, envelope, format_date, Header, Kind, Signature, SignatureResult},
 };
@@ -186,6 +187,44 @@ fn home_append_matches_a_reopened_home_and_an_act_needs_its_receipt() {
     let (_, accepted) = right.verified_history(now).unwrap();
     assert!(accepted.stop.is_none());
     assert_eq!(accepted.branch.len() as u64, seq + 2);
+}
+
+#[test]
+fn a_home_whose_member_grant_is_over_records_no_act() {
+    let mut f = support::create_v(&["reading.saved"], 3);
+    let home_id = support::appoint_home(&mut f);
+    let now = T0 + 3 * HOUR;
+    let home = home::HomeState::new(home_id.clone(), f.account.objects(), vec![], now).unwrap();
+    let state = |home: &home::HomeState, at| home.verified_history(at).unwrap().1.state.unwrap();
+    let entry = |st: &colophon_core::v05::history::State, change: law::Change<'_>, what: What, at| {
+        let me = st.account().as_str();
+        let seen = vec![(me.into(), st.law_revision())];
+        let statement = Statement { domain: evidence::DOMAIN.into(), target: me.into(), what, seen };
+        let proof = f.host.ids[&f.d].sign(&evidence::statement_bytes(&statement));
+        let proofs = BTreeMap::from([(f.d.clone(), support::b64(&proof))]);
+        sign(&f, &law::signed_body(st, change, &statement, &[], &proofs, &f.d, at).unwrap())
+    };
+    let st = state(&home, now);
+    let mut ends = st.law_in_force().clone();
+    let grant = ends.grants.iter_mut().find(|g| g.id == home_id).unwrap();
+    grant.expires = Some(now as u64 / 1000 + 10);
+    let text = canonical(&colophon_law::file::law_json(&ends)).unwrap();
+    let named = What::Amend(evidence::digest(&text));
+    let env = entry(&st, law::Change::Amend(&ends), named, now);
+    let changed = home::admit(&home, &env, &format_date(now));
+    changed.result.unwrap();
+
+    // Signed while the grant is live. The home may record it until then, and not after.
+    let st = state(&changed.state, now);
+    let act = entry(&st, law::Change::Act, What::Act("read".into()), now + 8_000);
+    let late = home::admit(&changed.state, &act, &format_date(now + 12_000));
+    let why = format!("{:?}", late.result.unwrap_err());
+    assert!(why.contains("no longer current"), "{why}");
+    assert!(late.receipts.is_empty());
+    assert_eq!(late.state.to_bytes().unwrap(), changed.state.to_bytes().unwrap());
+    let in_time = home::admit(&changed.state, &act, &format_date(now + 10_000));
+    in_time.result.unwrap();
+    assert_eq!(in_time.receipts.len(), 1);
 }
 
 #[test]

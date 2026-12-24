@@ -33,7 +33,7 @@ use colophon_core::v05::engine::paths::pending_path;
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::member_link::{verify_at_home, MemberLink};
 use colophon_core::v05::names;
-use colophon_core::v05::pairing::{scanned_request, FailureLimiter};
+use colophon_core::v05::pairing::{check_of_request, request_check, scanned_request, FailureLimiter};
 use colophon_core::v05::slots::SlotPlan;
 use colophon_core::v05::terms::valid_namespace;
 use colophon_core::v05::write::calls::RequestSpec;
@@ -75,7 +75,7 @@ pub(crate) fn agree(env: &mut Env, yes: bool, question: &str, refused: &str) -> 
     }
     match env.confirm.as_mut() {
         Some(ask) => {
-            if ask(question) {
+            if ask(&crate::words::plain(question)) {
                 Ok(())
             } else {
                 Err(usage(refused))
@@ -211,9 +211,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "read" => read_namespace(env, wanted, rest),
         "law" if changes_library(name, rest) => {
             let (owner, device) = dirs(env, wanted)?;
-            let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
+            let late = crate::cosign::LATE;
+            let o = Opts::parse(rest, &[], &["--yes", "-y", late])?;
             let s = Session::open(env, owner)?;
-            crate::law::write(env, s, device, &o.positionals, o.yes())
+            crate::law::write(env, s, device, &o.positionals, o.yes(), o.has(late))
         }
         "law" => {
             // A preview must not publish pending edits before the owner decides.
@@ -1373,6 +1374,10 @@ fn request(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             ""
         };
         env.say(&format!(
+            "Its check: {}. Whoever lets this in should see the same one.",
+            value["check"].as_str().unwrap_or_default()
+        ));
+        env.say(&format!(
             "{at_home}Give the line below to the person who keeps the library. {}\nThen run any command \
              here; it picks up the approval itself.",
             crate::join::where_to_approve(role, "<line>")
@@ -1926,8 +1931,7 @@ fn approve_bring_in(
     device: &str,
 ) -> CliResult<Reply> {
     let raw = read_request_line(request)?;
-    let info = request_info(&raw)
-        .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
+    let info = crate::requests::read(&raw)?;
     let account = colophon_core::v05::members::Request::parse(&raw, false)?
         .account
         .as_str()
@@ -2125,6 +2129,7 @@ pub fn approve_library(rest: &[String]) -> Option<String> {
             "--purposes",
             "--import-for",
             "--review",
+            "--check",
         ],
         &["--yes", "-y", "--dry-run"],
     )
@@ -2139,6 +2144,30 @@ pub fn approve_library(rest: &[String]) -> Option<String> {
     Some(parsed.account.as_str().to_string())
 }
 
+/// Whether a person typed this check: case, spaces and hyphens don't count.
+fn same_check(given: &str, check: &str) -> bool {
+    let plain = |s: &str| -> String {
+        s.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_uppercase()).collect()
+    };
+    plain(given) == plain(check)
+}
+
+fn check_differs() -> CliError {
+    CliError::refused(
+        "checkDiffers",
+        "that isn't the check of this request, so it may not be the one your device made. \
+         Nobody was let in. Read the check again on the device that asks; if it still differs, \
+         use the line that device shows instead",
+    )
+}
+
+fn needs_check() -> CliError {
+    usage(
+        "nothing changed: this request came through the library's home, so it needs the check the \
+         asking device shows. Pass it with --check \"XXXX XXXX XXXX\", or approve the line the device shows",
+    )
+}
+
 fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(
         rest,
@@ -2151,6 +2180,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             "--purposes",
             "--import-for",
             "--review",
+            "--check",
         ],
         &["--yes", "-y", "--dry-run"],
     )?;
@@ -2163,14 +2193,24 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         return approve_bring_in(env, wanted, &o, &request, &device);
     }
     // A member ID `colophon requests` listed: the request waiting at the library's home.
-    let raw = if colophon_core::v05::ids::is_key_id(line) {
+    let carried = colophon_core::v05::ids::is_key_id(line);
+    let raw = if carried {
         let mut s = requests_session(env, wanted)?;
         crate::requests::request_of(env, &mut s, line)?
     } else {
         read_request_line(line)?
     };
-    let info = request_info(&raw)
-        .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
+    let info = crate::requests::read(&raw)?;
+    let check = check_of_request(&raw)
+        .map_err(|e| CliError::refused("malformed", &format!("that request: {e:?}")))?;
+    if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
+        return Err(check_differs());
+    }
+    // The home chose which request answers an ID, so a person compares it with the device.
+    let unchecked = carried && o.get("--check").is_none();
+    if unchecked && o.get("--import-for").is_some() {
+        return Err(needs_check());
+    }
     if let Some(writer) = o.get("--import-for") {
         return approve_import(env, wanted, &o, writer, info);
     }
@@ -2269,8 +2309,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         _ => "a key",
     };
     let mut preview = format!(
-        "\"{}\" ({kind}) asks to {}.",
-        info.label,
+        "Its check: {check}\n\"{}\" ({kind}) asks to {}.",
+        crate::words::name(&info.label),
         describe(&info.terms)
     );
     if info.kind == "agent" {
@@ -2307,11 +2347,24 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         preview.push_str("\n  This has no end: it lasts until you `colophon revoke` it.");
     }
     preview.push_str(&format!("\n  Its key: {}", info.member));
+    if carried {
+        preview.push_str(
+            "\n  This request came through the library's home. Let it in only if the device that asks shows the same check.",
+        );
+    }
     env.say(&preview);
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(env, o.yes(), "Let it in? [y/N] ", "not let in")?;
+    if unchecked && (o.yes() || env.confirm.is_none()) {
+        return Err(needs_check());
+    }
+    let question = if unchecked {
+        format!("Does the device show {check}, and do you want to let it in? [y/N] ")
+    } else {
+        "Let it in? [y/N] ".to_string()
+    };
+    agree(env, o.yes(), &question, "not let in")?;
     let waiting = approve_request(&mut s, &raw, terms.clone())?;
     s.sync(env)?;
     if let Some(id) = waiting {
@@ -3426,7 +3479,17 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     }
     // Removing a member is a change of law: its key leaves every rule and grant, and the
     // namespaces it read get a new key. What it wrote before stays.
-    let done = crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
+    let me = [s.id().to_owned()];
+    let account = s.engine.account();
+    let done = if crate::cosign::together(account) && account.keys_may("member.remove", &me) {
+        // Owners decide together who comes in; each may end a member's access alone.
+        let evidence = account.begin_end_member(&m.member.id, &me)?;
+        s.adopt(evidence)?;
+        s.sync_required(env)?;
+        crate::law::Done::default()
+    } else {
+        crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?
+    };
     if let Some(id) = done.proposal {
         return Ok(held(
             &s,
@@ -3443,9 +3506,24 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             "the removal isn't confirmed yet: run `colophon sync`, then check `colophon members`",
         ));
     }
+    // What the key holds together with others is theirs too, so ending it alone leaves that.
+    let (id, world) = s.engine.account().law_world();
+    let shared: Vec<&str> = world.accounts.get(&id).map_or_else(Vec::new, |law| {
+        let holds = |g: &&colophon_law::Grant| g.holder.keys().contains(&m.member.id);
+        law.grants.iter().filter(holds).map(|g| g.id.as_str()).collect()
+    });
+    let mut text = format!("Removed \"{}\": its access has ended.", m.member.label);
+    if !shared.is_empty() {
+        text.push_str(&format!(
+            "\nIts key is still named in what it holds together with others: {}. Taking it out changes the \
+             library's rules: `colophon law do device.remove '{}'`.",
+            crate::words::and_list(&shared.iter().map(|g| format!("\"{g}\"")).collect::<Vec<_>>()),
+            json!({"key": m.member.id}),
+        ));
+    }
     Ok(ok(
-        json!({"ok": true, "revoked": m.member.id, "label": m.member.label}),
-        format!("Removed \"{}\": its access has ended.", m.member.label),
+        json!({"ok": true, "revoked": m.member.id, "label": m.member.label, "sharedGrants": shared}),
+        text,
     ))
 }
 
@@ -3480,6 +3558,77 @@ pub(crate) fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> Str
     }
 }
 
+/// An epoch of a part of the library: its namespace and number.
+type Epoch = (String, u64);
+
+/// `notes:2001`: the epoch `--from` names.
+fn epoch_named(text: &str) -> CliResult<Epoch> {
+    text.split_once(':')
+        .filter(|(ns, _)| valid_namespace(ns))
+        .and_then(|(ns, no)| Some((ns.to_owned(), no.parse::<u64>().ok().filter(|no| *no > 0)?)))
+        .ok_or_else(|| usage("--from is a part and the number of its key, as notes:2001"))
+}
+
+/// The epochs from `from` on, sorted by namespace and number, in parts as long as those given.
+fn epochs_from(parts: Vec<Vec<Epoch>>, from: Option<&Epoch>) -> Vec<Vec<Epoch>> {
+    let most = parts.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let epochs: std::collections::BTreeSet<Epoch> = parts.into_iter().flatten().collect();
+    let left: Vec<Epoch> = epochs.into_iter().filter(|e| from.is_none_or(|from| e >= from)).collect();
+    left.chunks(most).map(<[_]>::to_vec).collect()
+}
+
+/// Why giving the keys stopped at this epoch, and how to go on. `unsent` is the failure of the sync that
+/// would have sent the ones before it.
+fn stopped_at(why: CliError, (ns, no): &Epoch, unsent: Option<&CliError>) -> CliError {
+    why.with_detail(|d| {
+        let mut text = format!("{d}. Go on from here with --share-again --from {ns}:{no}");
+        if let Some(e) = unsent {
+            text.push_str(&format!(
+                ". The keys before that are saved here but may not be sent yet: {}",
+                e.detail()
+            ));
+        }
+        text
+    })
+}
+
+/// `access <who> --share-again [--from <part>:<number>]`: the library's keys once more, for a
+/// member that was given a wrong one. What it may do stays as it is, so there is nothing to agree
+/// to. Where a day's limit stops them, the next day goes on from the key it names.
+fn share_again(env: &mut Env, wanted: Option<&str>, o: &Opts, target: &str) -> CliResult<Reply> {
+    let from = o.get("--from").map(epoch_named).transpose()?;
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync_required(env)?;
+    let m = member_with_access(&s, target)?;
+    let (id, label) = (m.member.id.clone(), m.member.label.clone());
+    let parts = epochs_from(s.engine.account().shares_again(&id)?, from.as_ref());
+    if parts.is_empty() {
+        return Err(usage("--from is past the last key there is to give"));
+    }
+    if o.has("--dry-run") {
+        return Ok(dry_run());
+    }
+    let me = s.id().to_string();
+    for (n, part) in parts.iter().enumerate() {
+        let shared = s
+            .engine
+            .account()
+            .begin_share_again(&id, part, std::slice::from_ref(&me), fresh()?)
+            .map_err(CliError::from)
+            .and_then(|action| s.act(action));
+        if let Err(e) = shared {
+            let unsent = if n > 0 { s.sync_required(env).err() } else { None };
+            return Err(stopped_at(e, &part[0], unsent.as_ref()));
+        }
+    }
+    s.sync_required(env)?;
+    Ok(ok(
+        json!({"ok": true, "member": id, "label": label, "shared": true}),
+        format!("\"{label}\" was given the library's keys again. It opens them when it next syncs."),
+    ))
+}
+
 /// `access <key> [--read a,b] [--propose a,b] [--write a,b] [--none a,b]
 /// [--until|--expires <duration>|never]`: change what a device, app or agent already in may do,
 /// in place (no new key). Each part named gets that level, more or less than it has; `--none`
@@ -3492,8 +3641,8 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     use std::collections::BTreeMap;
     let o = Opts::parse(
         rest,
-        &["--read", "--propose", "--write", "--none", "--expires", "--until"],
-        &["--yes", "-y", "--dry-run"],
+        &["--read", "--propose", "--write", "--none", "--expires", "--until", "--from"],
+        &["--yes", "-y", "--dry-run", "--share-again"],
     )?;
     let [target] = o.positionals.as_slice() else {
         return Err(usage(
@@ -3507,7 +3656,17 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     ];
     let none = o.list("--none")?.unwrap_or_default();
     let expires = o.get("--until").or(o.get("--expires"));
-    if lists.iter().all(|(l, _)| l.is_empty()) && none.is_empty() && expires.is_none() {
+    let unchanged = lists.iter().all(|(l, _)| l.is_empty()) && none.is_empty() && expires.is_none();
+    if o.has("--share-again") {
+        if !unchanged {
+            return Err(usage("--share-again changes no access: use it alone"));
+        }
+        return share_again(env, wanted, &o, target);
+    }
+    if o.get("--from").is_some() {
+        return Err(usage("--from goes with --share-again"));
+    }
+    if unchanged {
         return Err(usage(
             "access needs --read, --propose, --write, --none or --until: what it may do from now on",
         ));
@@ -3826,14 +3985,15 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     use colophon_core::v05::descriptor::Controller;
     let o = Opts::parse(
         rest,
-        &["--service", "--purposes", "--expires", "--longest", "--label"],
+        &["--service", "--purposes", "--expires", "--longest", "--label", "--check"],
         &["--yes", "-y", "--dry-run", "--unlimited", "--approver", "--owner"],
     )?;
     let limited = ["--service", "--purposes", "--expires", "--longest"].iter().any(|k| o.get(k).is_some());
+    let given = limited || o.get("--check").is_some();
     let adding = o.positionals.first().is_some_and(|v| v == "add");
     let asking = o.positionals.first().is_some_and(|v| v == "request");
-    if (!adding && (limited || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver") || o.has("--owner"))) {
-        return Err(usage("--service, --purposes, --expires, --longest and --unlimited go with `keys add`; --label, --owner and --approver with `keys request`"));
+    if (!adding && (given || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver") || o.has("--owner"))) {
+        return Err(usage("--service, --purposes, --expires, --longest, --unlimited and --check go with `keys add`; --label, --owner and --approver with `keys request`"));
     }
     let line = match o.positionals.as_slice() {
         [verb, address @ ..] if verb == "request" && !address.is_empty() => {
@@ -3875,6 +4035,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     // Checked before anything else: a proof that is there must be the key's own.
     let proven = key_request_proven(line)?;
     let id = parsed.id();
+    if !crate::words::is_plain(&controller) {
+        return Err(CliError::refused(
+            "malformed",
+            "that key request holds characters that change what a terminal shows: nothing changed",
+        ));
+    }
     let label = controller["label"].as_str().unwrap_or("Device").to_string();
     let roles: Vec<String> = controller["roles"]
         .as_array()
@@ -3897,6 +4063,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if asked_account != account {
         return Err(usage("that key request is for another library"));
     }
+    let check = request_check(s.engine.account().id(), parsed.key().signing())
+        .map_err(|e| CliError::refused("malformed", &format!("that key request: {e:?}")))?;
+    if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
+        return Err(check_differs());
+    }
+    env.say(&format!("Its check: {check}. The device that asks shows the same one."));
     let me = s.id().to_string();
 
     // Nothing else in the change shows the device holds the key.
@@ -3968,7 +4140,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         (true, _) => format!(
             "\"{label}\" asks to be an owner of library {account} beside you.\n  Its key: {id}\nFrom then on the \
              owners decide together: letting anyone in, changing or ending access and changing the rules need \
-             each owner's signature. Each still reads and writes alone. \
+             each owner's signature. Each still reads and writes, and can end an agent's or a device's access, alone. \
              If an owner loses their only key, nobody can ever change these things again{}: give each \
              owner a second key.",
             if recovers { ", unless the library is recovered" } else { "" }
@@ -4510,6 +4682,32 @@ mod tests {
         assert_eq!(read_request_line(&STANDARD.encode(env)).unwrap(), env);
         assert_eq!(read_request_line(r#" {"protocol":"x"} "#).unwrap(), env);
         assert!(read_request_line("bm90IGpzb24").is_err());
+    }
+
+    #[test]
+    fn keys_given_again_go_on_from_the_one_named() {
+        let e = |ns: &str, no: u64| (ns.to_owned(), no);
+        assert_eq!(epoch_named("reading.books:2001").unwrap(), e("reading.books", 2001));
+        for bad in ["2", "notes", "notes:", "notes:0", "notes:x", ":3", "Notes:3"] {
+            assert_eq!(epoch_named(bad).unwrap_err().reason(), "usage", "{bad}");
+        }
+        let parts = vec![vec![e("notes", 1), e("notes", 2)], vec![e("books", 1), e("books", 2)], vec![e("books", 3)]];
+        assert_eq!(
+            epochs_from(parts.clone(), None),
+            [vec![e("books", 1), e("books", 2)], vec![e("books", 3), e("notes", 1)], vec![e("notes", 2)]]
+        );
+        assert_eq!(epochs_from(parts.clone(), Some(&e("books", 3))), [vec![e("books", 3), e("notes", 1)], vec![e("notes", 2)]]);
+        // A part that is gone since goes on with the next one.
+        assert_eq!(epochs_from(parts.clone(), Some(&e("listening", 9))), [vec![e("notes", 1), e("notes", 2)]]);
+        assert!(epochs_from(parts, Some(&e("notes", 3))).is_empty());
+
+        let limit = || CliError::refused("malformed", "rate: the limit");
+        let stopped = stopped_at(limit(), &e("notes", 2), None);
+        assert_eq!(stopped.reason(), "malformed");
+        assert_eq!(stopped.detail(), "rate: the limit. Go on from here with --share-again --from notes:2");
+        let unsent = stopped_at(limit(), &e("notes", 2), Some(&CliError::transport("no network")));
+        assert_eq!(unsent.reason(), "malformed");
+        assert!(unsent.detail().contains("--from notes:2") && unsent.detail().contains("no network"), "{unsent}");
     }
 
     #[test]

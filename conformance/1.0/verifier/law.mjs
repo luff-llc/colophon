@@ -12,7 +12,7 @@ export const need = (ok, why, code = "malformed") => {
 };
 
 export const LEVELS = ["use", "sensitive", "amend"];
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+export const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isNat = (v) => Number.isSafeInteger(v) && v >= 0;
 
 /** An object with every `required` field, and no field outside `required` and `optional`. */
@@ -28,10 +28,17 @@ export function byCodePoint(a, b) {
 }
 export function canonical(v) {
   if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  if (!isObject(v)) return JSON.stringify(v);
+  if (!isObject(v)) {
+    need(typeof v !== "string" || v.isWellFormed(), "half a surrogate pair");
+    return JSON.stringify(v);
+  }
   const fields = Object.keys(v).sort(byCodePoint);
+  need(fields.every((f) => f.isWellFormed()), "half a surrogate pair");
   return `{${fields.map((f) => `${JSON.stringify(f)}:${canonical(v[f])}`).join(",")}}`;
 }
+/** At most `left` objects and lists inside one another, the outermost counted. */
+export const isShallow = (v, left) => v === null || typeof v !== "object" ||
+  (left > 0 && Object.values(v).every((x) => isShallow(x, left - 1)));
 export const same = (a, b) => canonical(a) === canonical(b);
 
 function checkRule(v) {
@@ -43,7 +50,7 @@ function checkRule(v) {
     need(typeof v.account === "string" && LEVELS.includes(v.level), "an account at a level");
   } else if ("atLeast" in v) {
     closed(v, ["atLeast", "of"]);
-    need(isNat(v.atLeast) && Array.isArray(v.of), "a count of a list");
+    need(isNat(v.atLeast) && v.atLeast <= 0xffff_ffff && Array.isArray(v.of), "a count of a list");
     v.of.forEach(checkRule);
   } else {
     const op = "both" in v ? "both" : "either";
@@ -55,12 +62,17 @@ function checkRule(v) {
 
 export const RULES = ["use", "sensitive", "amend", "veto", "recovery"];
 
+/** In a law of any version numbers are whole and none is negative, and no field's name needs an escape. */
+const isPlain = (v) => typeof v === "number" ? isNat(v) : v === null || typeof v !== "object" ||
+  Object.entries(v).every(([name, x]) => JSON.stringify(name).length === name.length + 2 && isPlain(x));
+
 /**
  * A law file with its defaults written in: the normal form. Throws `newerFormat` for a later
  * version of the language and `malformed` for anything else that is not a law.
  */
 export function readLaw(file) {
   need(isObject(file), "a law is an object");
+  need(isPlain(file), "a number that is not whole, or a name that needs an escape");
   if ("version" in file) {
     need(isNat(file.version) && file.version > 0, "version");
     need(file.version === 1, `law version ${file.version}`, "newerFormat");
@@ -92,7 +104,12 @@ export function readLaw(file) {
 
 const parts = (rule) => rule.of ?? rule.both ?? rule.either ?? [];
 export const keysOf = (rule) => (rule.key !== undefined ? [rule.key] : parts(rule).flatMap(keysOf));
-export const accountsOf = (rule) => (rule.account !== undefined ? [rule.account] : parts(rule).flatMap(accountsOf));
+/** The accounts a rule names, each at the level it asks for. */
+export const spokenFor = (rule) => (rule.account !== undefined ? [rule] : parts(rule).flatMap(spokenFor));
+export const accountsOf = (rule) => spokenFor(rule).map((r) => r.account);
+
+/** What `map` itself has under a name that came from a history, never what every object inherits. */
+export const own = (map, name) => (Object.hasOwn(map, name) ? map[name] : undefined);
 
 /** Do `keys` together meet `rule`? An account speaks when its own law, at that level, is met. */
 export function speaks(world, keys, rule) {
@@ -115,12 +132,12 @@ export function speaks(world, keys, rule) {
   return holds(rule);
 }
 
-export const levelOf = (law, act) => (Object.hasOwn(law.levels, act) ? law.levels[act] : law.defaultLevel);
+export const levelOf = (law, act) => own(law.levels, act) ?? law.defaultLevel;
 const live = (now) => (x) => now === undefined || x.expires === undefined || now <= x.expires;
 
 /** May `keys` do `act` in `target` at `now` (seconds)? */
 export function permits(world, keys, target, act, now) {
-  const law = world[target];
+  const law = own(world, target);
   if (!law) return false;
   const level = levelOf(law, act);
   if (speaks(world, keys, law[level])) return true;
@@ -139,20 +156,40 @@ export function install(old, next) {
   return { ...next, revision, grants };
 }
 
-export function readStatement(s) {
-  const what = isObject(s) && "act" in s ? "act" : "amend";
-  closed(s, ["domain", "target", what, "seen"]);
-  need([s.domain, s.target, s[what]].every((t) => typeof t === "string"), "statement text");
+/** The statements a law entry holds: the fields of each shape, and the operations it is for. */
+export const STATEMENTS = {
+  act: { fields: ["domain", "target", "seen", "act"], operations: ["act", "admit", "cancel", "end"] },
+  amend: { fields: ["domain", "target", "seen", "amend"], operations: ["amend", "propose", "proposeRecovery"] },
+  joint: { fields: ["domain", "parts", "seen"], part: ["target", "act"], operations: ["act"] },
+  leave: { fields: ["domain", "target", "seen", "leave"], leave: ["grant", "since"], operations: ["leave"] },
+};
+const text = (...all) => need(all.every((t) => typeof t === "string"), "statement text");
+
+/** A statement and its shape: exactly the fields of one shape, for this operation. */
+export function readStatement(s, operation) {
+  need(isObject(s), "a statement");
+  const shape = "parts" in s ? "joint" : ["act", "amend", "leave"].find((f) => f in s);
+  need(shape && STATEMENTS[shape].operations.includes(operation), "a statement of another operation");
+  closed(s, STATEMENTS[shape].fields);
+  text(s.domain);
+  if (shape === "joint") {
+    need(Array.isArray(s.parts), "parts");
+    for (const p of s.parts) text(...Object.values(closed(p, STATEMENTS.joint.part)));
+  } else text(s.target);
+  if (shape === "leave") {
+    text(closed(s.leave, STATEMENTS.leave.leave).grant);
+    need(isNat(s.leave.since), "since");
+  } else if (shape !== "joint") text(s[shape]);
   need(Array.isArray(s.seen), "seen");
   for (const p of s.seen) {
     closed(p, ["account", "revision"]);
     need(typeof p.account === "string" && isNat(p.revision), "seen");
   }
-  return s;
+  return { ...s, shape };
 }
 /** Every account seen is held, once, in rising order; and, unless `anyRevision`, is current. */
 export const seenHolds = (world, seen, anyRevision = false) =>
-  seen.every((p, i) => world[p.account] && (anyRevision || world[p.account].revision === p.revision) &&
+  seen.every((p, i) => own(world, p.account) && (anyRevision || own(world, p.account).revision === p.revision) &&
     (i === 0 || byCodePoint(seen[i - 1].account, p.account) < 0));
 /** Only the accounts the statement has seen may help its signers. */
 export const visible = (world, seen) =>

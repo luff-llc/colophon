@@ -828,6 +828,8 @@ import Observation
             let d = try await adding.key.keyDescriptor()
             added = (ControllerSpec(key: d, label: adding.label, roles: adding.roles, verification: d.form == .webauthn, holder: nil, audiences: []), adding.key)
         }
+        // One of these that is due takes effect in this call, once this device knows what others wrote meanwhile.
+        if (try? await worker.dueChangeAwaitsSync()) == true { await syncNow() }
         let outcome: HomesAppointment
         do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added); outcome = o; apply(snapshot) }
         catch { handleCommandError(error); throw error }
@@ -900,9 +902,12 @@ import Observation
         await submitUntilReceipted(digest, kind: .veto, vetoOf: transition)
     }
     /// Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by itself.
-    public func enactChange(_ id: String) async throws {
+    /// It is refused when someone who loses access by it wrote since it was signed, so it syncs first, and is refused
+    /// (`syncRequired`) where it can't. `withoutLateWrites` goes ahead without that, so that they can't hold it off by writing.
+    public func enactChange(_ id: String, withoutLateWrites: Bool = false) async throws {
         await restore()
-        do { apply(try await worker.enactChange(id)) } catch { handleCommandError(error); throw error }
+        if !withoutLateWrites, homesConfigured, await !syncNow() { throw SessionError.syncRequired }
+        do { apply(try await worker.enactChange(id, withoutLateWrites: withoutLateWrites)) } catch { handleCommandError(error); throw error }
         await syncNow()
     }
     /// Calls off every waiting change of law.
@@ -1297,6 +1302,8 @@ import Observation
     func duePass() async -> JobNext {
         guard dueOn, !suspended else { return .idle }
         if phase == .ready {
+            // A change of law that is due waits until this device knows what others wrote in the meantime.
+            if (try? await worker.dueChangeAwaitsSync()) == true { await syncNow() }
             let lease = context, generation = lockGeneration
             if let snapshot = try? await worker.recordDue(), canPublish(lease, generation) { apply(snapshot) }
         }

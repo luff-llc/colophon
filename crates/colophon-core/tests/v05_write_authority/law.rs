@@ -84,6 +84,12 @@ fn proven(st: &State, descriptors: &[Value], signers: &[&Key]) -> authority::Car
 }
 
 fn entry(st: &State, law: &Law, descriptors: &[Value], keys: &[&Key]) -> Vec<u8> {
+    entry_ending(st, law, descriptors, keys, &[])
+}
+
+/// [`entry`], with what is kept of each member it ends.
+fn entry_ending(st: &State, law: &Law, descriptors: &[Value], keys: &[&Key], removed: &[Value]) -> Vec<u8> {
+    let carried = authority::Carried { removed: removed.to_vec(), ..proven(st, descriptors, keys) };
     let statement = authority::statement(st, law);
     let proofs: BTreeMap<String, String> = keys
         .iter()
@@ -92,7 +98,7 @@ fn entry(st: &State, law: &Law, descriptors: &[Value], keys: &[&Key]) -> Vec<u8>
     let body = authority::signed_body_with(
         st,
         authority::Change::Amend(law),
-        &proven(st, descriptors, keys),
+        &carried,
         &statement,
         descriptors,
         &proofs,
@@ -1975,7 +1981,7 @@ fn owned_together() -> (Chain, Host, [Key; 4], EpochKeys) {
     }
     let first = vec![raw_controller(&one, &key(2), "One", &["approve", "control"])];
     let ring = keyring(first, vec![slot_for(&one.id, "One")], 1, 0);
-    chain.genesis(&host, "Shared", &["notes"], ring, std::slice::from_ref(&one.id));
+    chain.genesis_marked(AUTHORITY_PROTOCOL, &host, "Shared", &["notes"], ring, std::slice::from_ref(&one.id));
     let at = chain.now;
     let ids = [one.id.clone()];
     let (batch, epochs) =
@@ -2075,7 +2081,8 @@ fn one_owners_renewal_does_not_free_a_member_from_its_approver() {
     assert!(auth.sealed_to("notes", 2).contains(&agent.id));
     assert!(st.current_principal(&agent.id, Claim::Member, at).is_ok());
     let dropped = law_act(&st, "approver.remove", &json!({"key": approver.id}));
-    chain.objects.entries.push(entry(&st, &dropped, &[], &[&one, &two]));
+    let kept = records::removed_member(&chain.objects, &[], at, &agent.id, 1_000).unwrap().0;
+    chain.objects.entries.push(entry_ending(&st, &dropped, &[], &[&one, &two], &[kept]));
     let after = chain.state();
     assert_eq!(after.law_revision(), st.law_revision() + 1);
     assert!(after.current_principal(&agent.id, Claim::Member, at).is_err());
@@ -2158,6 +2165,14 @@ fn an_owner_who_left_neither_recovers_nor_calls_off() {
     assert!(takes(&chain, recover(&st, &two)));
     let waiting = with(&chain, recover(&st, &spare));
     assert!(takes(&waiting, cancel(&waiting.state(), &two)));
+    // Nobody signs an enactment. One that a stranger dates a year ahead keeps no owner from
+    // calling the recovery off, nor from writing anything else.
+    let id = body_digest_of_env(waiting.objects.entries.last().unwrap());
+    let body = authority::enact_body(&waiting.state(), &id, chain.now + 365 * 86_400 * SEC).unwrap();
+    let forged = with(&waiting, serde_json::to_vec(&json!({"body": STANDARD.encode(&body)})).unwrap());
+    assert!(takes(&forged, cancel(&waiting.state(), &two)));
+    let ids = [one.id.clone()];
+    prepare_rekey(&forged.objects, chain.now, &ids, chain.now, &["notes".into()], [8; 32]).unwrap();
 
     let left = law_act(&st, "owner.remove", &json!({"key": two.id}));
     adopt(&mut chain, &left, &[], &[&one, &two]);
@@ -2167,4 +2182,138 @@ fn an_owner_who_left_neither_recovers_nor_calls_off() {
     assert!(waiting.state().law_revision() == st.law_revision());
     assert!(!takes(&waiting, cancel(&waiting.state(), &two)));
     assert!(takes(&waiting, cancel(&waiting.state(), &one)));
+}
+
+/// What the agent of [`owned_together`] can open of `chain`.
+fn agents_library(chain: &Chain, agent: &Key) -> colophon_core::v05::account::Account {
+    use colophon_core::v05::account::{Account, EpochSecret, Identity};
+    let me = Identity::Member(agent.id.clone());
+    let mut a = Account::open(chain.objects.clone(), vec![], None, me, chain.now).unwrap();
+    let agreement = p256::SecretKey::from_slice(&[22; 32]).unwrap();
+    let answers = a
+        .begin_unlock_epochs()
+        .into_iter()
+        .map(|step| {
+            let peer = p256::PublicKey::from_sec1_bytes(&step.peer).unwrap();
+            let dh = p256::ecdh::diffie_hellman(agreement.to_nonzero_scalar(), peer.as_affine());
+            EpochSecret { shared: EcdhOutput::from_host(dh.raw_secret_bytes().as_slice()).unwrap(), step }
+        })
+        .collect();
+    a.finish_unlock_epochs(answers).unwrap();
+    // Neither a share that was opened nor one that holds another key is asked for again.
+    assert!(a.begin_unlock_epochs().is_empty());
+    a
+}
+
+#[test]
+fn a_member_never_uses_another_key_as_an_epochs_and_an_owner_can_share_it_again() {
+    let (chain, host, [one, _, approver, agent], epochs) = owned_together();
+    let (at, ids) = (chain.now, [one.id.clone()]);
+    let entry: Value = {
+        let env: Value = serde_json::from_slice(chain.objects.entries.last().unwrap()).unwrap();
+        let body = colophon_core::v05::encoding::decode_base64(env["body"].as_str().unwrap(), 1 << 20);
+        serde_json::from_slice(&body.unwrap()).unwrap()
+    };
+    let member = &entry["members"][0];
+    // The same library with another first key, and that key sealed to the agent as epoch 1's.
+    let mut other = Chain::new(at);
+    other.objects.entries.push(chain.objects.entries[0].clone());
+    let (batch, wrong) =
+        prepare_rekey(&other.objects, at, &ids, at, &["notes".into()], [9; 32]).unwrap();
+    other.run(&host, batch);
+    let asked = STANDARD.decode(member["request"].as_str().unwrap()).unwrap();
+    let terms = member["terms"].clone();
+    let (_, _, forged) =
+        records::admitted_member(&other.objects, at, &asked, terms, &wrong, Some([8; 32])).unwrap();
+    let epoch = [("notes".to_string(), 1)];
+
+    // Whoever holds the wrong key cannot pass it on by accident.
+    let refused = records::prepare_share_again(&chain.objects, at, &ids, at, &agent.id, &epoch, &wrong, [7; 32]);
+    let refused = refused.map(|_| ()).unwrap_err().to_string();
+    assert!(refused.contains("not that epoch's key"), "{refused}");
+
+    // Let in with the wrong key: the agent sets it aside, and one owner alone puts it right.
+    let mut misled = Chain { objects: chain.objects.clone(), now: at };
+    misled.objects.entries.pop();
+    let carried = authority::Carried { members: vec![forged.clone()], ..Default::default() };
+    misled.objects.entries.push(admission_at(&misled.state(), "member.add", &carried, &approver, at));
+    assert_eq!(agents_library(&misled, &agent).bad_shares(), epoch);
+    // A new key, sealed to it as it should be, does not make what it reads whole.
+    let (batch, _) = prepare_rekey(&misled.objects, at, &ids, at, &["notes".into()], [5; 32]).unwrap();
+    misled.run(&host, batch);
+    let agents = agents_library(&misled, &agent);
+    assert_eq!(agents.bad_shares(), epoch);
+    let denied = agents.access("notes").unwrap();
+    assert!(denied.detail.contains("share it again"), "{denied:?}");
+    let batch =
+        records::prepare_share_again(&misled.objects, at, &ids, at, &agent.id, &epoch, &epochs, [7; 32]).unwrap();
+    misled.run(&host, batch);
+    let agents = agents_library(&misled, &agent);
+    assert!(agents.bad_shares().is_empty());
+    assert_eq!(agents.access("notes"), None);
+
+    // A wrong share that comes later takes nothing from the right one.
+    let mut later = Chain { objects: chain.objects.clone(), now: at };
+    let renew = Kind::Renew { member: agent.id.clone(), expires: None, shares: forged["shares"].as_array().unwrap().clone() };
+    later.signed(&host, renew, at, &[&one]);
+    assert!(agents_library(&later, &agent).bad_shares().is_empty());
+}
+
+#[test]
+fn who_may_renew_and_rekey_by_a_grant_shares_an_epoch_as_who_may_only_rekey_does() {
+    for acts in [vec!["rekey", "read"], vec!["renew", "rekey", "read"]] {
+        let (mut chain, host, [one, two, _, agent], epochs) = owned_together();
+        let mut law = chain.state().law_in_force().clone();
+        law.sensitive = Validator::Key(two.id.clone());
+        law.grants.retain(|g| g.id != "colophon.rekey");
+        law.grants.push(colophon_law::model::Grant {
+            id: "shares".into(),
+            holder: Validator::Key(one.id.clone()),
+            acts: acts.iter().map(|act| (*act).to_owned()).collect(),
+            reach: Level::Sensitive,
+            ..law.grants[0].clone()
+        });
+        adopt(&mut chain, &law, &[], &[&one, &two]);
+        let (at, ids) = (chain.now, [one.id.clone()]);
+        assert!(!chain.state().permits_at(&ids, "member.add", at));
+        let epoch = [("notes".to_string(), 1)];
+        let batch =
+            records::prepare_share_again(&chain.objects, at, &ids, at, &agent.id, &epoch, &epochs, [7; 32]).unwrap();
+        chain.run(&host, batch);
+        assert!(agents_library(&chain, &agent).bad_shares().is_empty());
+    }
+}
+
+#[test]
+fn only_the_entry_that_introduces_an_epoch_names_its_key() {
+    let (chain, host, [one, _, _, agent], epochs) = owned_together();
+    let (at, ids) = (chain.now, [one.id.clone()]);
+    let (batch, _) =
+        prepare_rekey(&chain.objects, at, &ids, at, &["notes".into()], [3; 32]).unwrap();
+    let body: Value = serde_json::from_slice(batch.steps()[0].body()).unwrap();
+    let epoch = body["epochs"][0].clone();
+    assert!(epoch["check"].as_str().is_some_and(|c| c.len() == 64));
+    let without = |check: Option<Value>| {
+        let mut e = epoch.clone();
+        e.as_object_mut().unwrap().remove("check");
+        if let Some(check) = check {
+            e["check"] = check;
+        }
+        Kind::Rekey { epochs: vec![e] }
+    };
+    for check in [None, Some(json!("00")), Some(json!("F".repeat(64))), Some(json!(1))] {
+        let why = refusal(&chain, &host, without(check), &[&one]);
+        assert!(why.starts_with("malformed"), "{why}");
+    }
+    let batch = records::prepare_share_again(
+        &chain.objects, at, &ids, at, &agent.id, &[("notes".into(), 1)], &epochs, [7; 32],
+    )
+    .unwrap();
+    let body: Value = serde_json::from_slice(batch.steps()[0].body()).unwrap();
+    let mut share = body["shares"][0].clone();
+    assert!(share.get("check").is_none());
+    share["check"] = epoch["check"].clone();
+    let kind = Kind::Renew { member: agent.id.clone(), expires: None, shares: vec![share] };
+    let why = refusal(&chain, &host, kind, &[&one]);
+    assert!(why.contains("only the entry that introduces"), "{why}");
 }

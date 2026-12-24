@@ -1127,7 +1127,7 @@ impl<S: RecordSource> Engine<S> {
         let h = self.home_mut(home);
         if h.deferred_authority.as_ref().is_some_and(|deferred| {
             acked >= deferred.seq
-                || branch.get(deferred.seq.saturating_sub(1) as usize) != Some(&deferred.digest)
+                || crate::v05::encoding::nth(&branch, deferred.seq) != Some(&deferred.digest)
         }) {
             h.deferred_authority = None;
         }

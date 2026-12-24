@@ -426,6 +426,8 @@ impl Derived {
                 let have = extra
                     .and_then(|x| x.get(&account, ns, epoch))
                     .or_else(|| prior.and_then(|p| p.keys.get(&account, ns, epoch)))
+                    // A key made here for an entry that lost to another is not the epoch's.
+                    .filter(|k| auth.is_epoch_key(k))
                     .cloned();
                 if let Some(k) = have {
                     keys.insert(k)?;

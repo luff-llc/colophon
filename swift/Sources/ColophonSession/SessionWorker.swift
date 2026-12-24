@@ -1783,7 +1783,7 @@ actor SessionWorker {
     private func shareCombineAccess(with id: String, using owner: CombineSigningSession) async throws {
         let engine = owner.engine
         guard try await engine.run({ try $0.owedShares().contains(where: { $0.member == id && !$0.provisional }) }) else { return }
-        try await persist(try await upkeep(engine, custody: owner.custody, ownerID: owner.keyID), on: engine)
+        try await upkeep(engine, custody: owner.custody, ownerID: owner.keyID) { try await persist($0, on: engine) }
     }
 
     private static func combineBatches(_ json: String) throws -> [(space: String, json: String)] {
@@ -2077,27 +2077,34 @@ actor SessionWorker {
     private func doActs(_ acts: [[String: Any]], owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws {
         guard let change = Self.canonicalJSON(["operation": "do", "acts": acts]) else { throw SessionError.invalidCommand }
         try await persist(try await byLaw(change, owner: owner, custody: custody, ownerID: ownerID), on: owner)
-        try await persist(try await upkeep(owner, custody: custody, ownerID: ownerID), on: owner)
+        try await upkeep(owner, custody: custody, ownerID: ownerID) { try await persist($0, on: owner) }
     }
     /// The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and
-    /// the epochs a reader has not been given. Not persisted.
-    private func upkeep(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws -> [Store] {
-        var stores: [Store] = []
+    /// the epochs a reader has not been given. `then` keeps each as soon as it is made, so a later failure loses none.
+    private func upkeep(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String, then: (Written) async throws -> Void) async throws {
         while let written = try await owner.executeIfAny(custody: custody, { engine in
             try withEntropy(32) { try engine.beginUpkeep(signers: [ownerID], entropy: $0) }
-        }) { stores += written.stores }
-        return stores
+        }) { try await then(written) }
     }
     private nonisolated static func waitingChanges(_ engine: AccountEngine) throws -> [WaitingChange] {
         try WaitingChange.list(try engine.lawWaitingJson())
     }
     /// Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature.
-    func enactChange(_ id: String) async throws -> SessionSnapshot {
+    /// Refused (`syncRequired`) until this device has heard from every home since it was due: what others wrote meanwhile
+    /// may hold it off. `withoutLateWrites`: as it was signed, losing what someone who loses access by it wrote since, so that they can't
+    /// hold it off by writing.
+    func enactChange(_ id: String, withoutLateWrites: Bool = false) async throws -> SessionSnapshot {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             try await withOwner { owner, custody, ownerID in
-                try await persist(try await owner.execute(custody: custody) { try $0.beginLawEnact(proposal: id, entropy: Data()) }, on: owner)
-                try await persist(try await upkeep(owner, custody: custody, ownerID: ownerID), on: owner)
+                if !withoutLateWrites, let due = try await owner.run({ try Self.waitingChanges($0) }).first(where: { $0.id == id })?.dueMs,
+                   due <= nowMs, try await !heardSince(due, owner) { throw SessionError.syncRequired }
+                let written = try await owner.execute(custody: custody) { engine in
+                    try withoutLateWrites ? engine.beginLawEnactAsSigned(proposal: id, entropy: Data())
+                        : engine.beginLawEnact(proposal: id, entropy: Data())
+                }
+                try await persist(written, on: owner)
+                try await upkeep(owner, custody: custody, ownerID: ownerID) { try await persist($0, on: owner) }
             }
             return try await reconcile()
         }
@@ -2113,17 +2120,33 @@ actor SessionWorker {
         }
     }
     /// The changes this device's owner key signed take effect here once their delay has passed. One device does it, so
-    /// two never race to record the same change.
+    /// two never race to record the same change. Each waits for an exchange that began after it was due, so that what
+    /// others wrote meanwhile is held here and can hold it off.
     private func enactOwnDue(_ engine: ColophonEngine) async throws {
-        let due = try await engine.run { try Self.waitingChanges($0) }.filter { $0.dueMs <= nowMs }
-        guard !due.isEmpty, let ownerID = try? await KeyCustody.keyID(of: ownerController) else { return }
-        for change in due where change.by == ownerID {
+        for change in try await ownDue(engine) {
+            guard try await heardSince(change.dueMs, engine) else { continue }
             do {
                 try await persist(try await engine.execute(custody: KeyCustody(providers: [:])) { try $0.beginLawEnact(proposal: change.id, entropy: Data()) }, on: engine)
-            } catch let refused as AccountError {
+            } catch let refused as ColophonError {
                 // The delay counts from the home's recording, so it may not be over yet; or the change can't be made as signed.
                 NSLog("[colophon] a due change of the library's rules did not take effect: %@", String(reflecting: refused))
             }
+        }
+    }
+    /// The changes this device's owner key signed whose delay has passed.
+    private func ownDue(_ engine: ColophonEngine) async throws -> [WaitingChange] {
+        let due = try await engine.run { try Self.waitingChanges($0) }.filter { $0.dueMs <= nowMs }
+        guard !due.isEmpty, let ownerID = try? await KeyCustody.keyID(of: ownerController) else { return [] }
+        return due.filter { $0.by == ownerID }
+    }
+    /// Whether a change this device should put in force waits only for an exchange (`enactOwnDue`).
+    func dueChangeAwaitsSync() async throws -> Bool {
+        try await gated {
+            guard let engine, !locked, hasConfiguredHomes else { return false }
+            for change in try await ownDue(engine) {
+                if try await !heardSince(change.dueMs, engine) { return true }
+            }
+            return false
         }
     }
     /// One named act of the library's law (`device.add`, `app.add`, `agent.add`, `home.main` …) with its arguments, as
@@ -2240,7 +2263,8 @@ actor SessionWorker {
         if owns, spec.key.form == .webauthn { return ["act": "passkey.add", "args": ["key": key]] }
         return ["act": "device.add", "args": ["key": key, "standing": owns ? "owner" : "approve"]]
     }
-    /// The owner engine is temporary. Publish one batch only after every signature and slot succeeds.
+    /// The owner engine is temporary. Publish one batch only after every signature and slot succeeds. The keys owed
+    /// afterwards may be refused, as past the day's limit: the change is kept, and a later upkeep makes the rest.
     private func runAct(_ act: String, arguments: Data, owner: ColophonEngine, custody: KeyCustody, ownerID: String,
                         requireImmediate: Bool = false,
                         finalSync: (scopes: [[String: String]], inputs: Set<MediumEntry>)? = nil) async throws {
@@ -2283,7 +2307,11 @@ actor SessionWorker {
             }
             stores += rotated.stores
         }
-        stores += try await upkeep(owner, custody: custody, ownerID: ownerID)
+        do {
+            try await upkeep(owner, custody: custody, ownerID: ownerID) { stores += $0.stores }
+        } catch ColophonError.malformed(_, let detail), ColophonError.refused(_, _, let detail) {
+            NSLog("[colophon] some of the library's new keys wait for a later change: %@", detail)
+        }
         try checkInputs()
         try await persist(stores, on: owner)
     }
@@ -3648,6 +3676,9 @@ actor SessionWorker {
         var result = ExchangeResult()
         guard let engine = owner?.engine ?? engine else { throw SessionError.notReady }
         let homes = try await engine.run { try $0.exchangeHomes() }
+        let heardAt = nowMs
+        var quiet = Set<String>()
+        if owner == nil { heard = nil }
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
         let awaitingApproval = (try? await engine.run { try $0.me() }.kind) == .unknown
         for home in homes {
@@ -3734,6 +3765,7 @@ actor SessionWorker {
                 switch step.kind {
                 case .done:
                     if owner == nil, (try? await engine.run { try $0.exchangeHistoryRead(home: home.id) }) == true { aHomeWasRead = true }
+                    if !progress { quiet.insert(home.id) }
                     if let passInputs, !progress {
                         // Once two homes disagree, only a fresh sweep can establish agreement.
                         if result.settledHomes.isEmpty { result.signingInputs = passInputs }
@@ -3890,8 +3922,20 @@ actor SessionWorker {
         }
         faults = result.faults
         issues = result.issues
+        if owner == nil, result.clean, !result.deferred { heard = (at: heardAt, homes: quiet) }
         result.owesRefresh = deferredHint
         return result
+    }
+
+    /// The last exchange, if nothing went wrong in it: when it began, and the homes that had nothing more for this device.
+    private var heard: (at: Int64, homes: Set<String>)?
+    /// Whether the last exchange began at `since` or later and left nothing to fetch from any home this device is set to use.
+    private func heardSince(_ since: Int64, _ engine: ColophonEngine) async throws -> Bool {
+        let homes = try await engine.run { try $0.exchangeHomes() }
+        if homes.isEmpty { return true }
+        let used = homes.filter { transport(for: $0) != nil }
+        guard let heard, !used.isEmpty, heard.at >= since else { return false }
+        return used.allSatisfy { heard.homes.contains($0.id) }
     }
 
     /// Abandons the pass with `home` (`exchange_abort`) and persists what it took. It enters the gate without checking

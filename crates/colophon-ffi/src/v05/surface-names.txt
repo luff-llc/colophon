@@ -183,6 +183,7 @@ AccountPairing.qr_payload
 AccountPairing.receive_nonce
 AccountPairing.receive_reveal
 AccountPairing.reject
+AccountPairing.relayed_request
 AccountPairing.scan_request
 AccountPairing.send_nonce
 AccountPairing.stage
@@ -569,6 +570,7 @@ fn:account_member_link_claim
 fn:account_new_key_statement
 fn:account_passkey_points
 fn:account_proven_key_json
+fn:account_request_check
 fn:account_request_info
 fn:account_vault_public
 fn:account_verify_at_head

@@ -160,7 +160,15 @@ pub struct Persisted {
 /// 19: homes, importers and links come in by a change of law, and a derived law names the acts
 /// that let members in and its recovery keys.
 /// 20: writing kept from a member that stays names chains by their heads.
-const CHECKPOINT_VERSION: u32 = 20;
+/// 21: grants end without a change of law.
+/// 22: a member keeps every share it was given, and an epoch names its key.
+/// 23: who was ended without a change of law, until the next one.
+/// 24: writing whose time limit ran out before a change of law keeps what was written in time.
+const CHECKPOINT_VERSION: u32 = 24;
+
+fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
+    serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()
+}
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
@@ -441,14 +449,14 @@ impl Persisted {
     }
 
     /// Rebuild a checkpoint from retained objects. Recover local head marks and the stop floor
-    /// only from a checkpoint of the current format. Never call this with bytes from a peer.
+    /// only from a checkpoint of the current format; the laws of other libraries, which the
+    /// objects do not hold, from any. Never call this with bytes from a peer.
     pub fn rebuild(objects: &Objects, bytes: &[u8], now_ms: i64) -> Self {
-        let Some(saved) = serde_json::from_slice::<serde_json::Value>(bytes)
-            .ok()
-            .filter(|v| v["version"].as_u64() == Some(u64::from(CHECKPOINT_VERSION)))
-        else {
-            return Self::checkpoint(objects, &Self::default(), now_ms);
-        };
+        let saved: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+        if saved["version"].as_u64() != Some(u64::from(CHECKPOINT_VERSION)) {
+            let previous = Self { libraries: saved_libraries(&saved), ..Self::default() };
+            return Self::checkpoint(objects, &previous, now_ms);
+        }
         let marks = saved
             .get("head_marks")
             .cloned()
@@ -461,11 +469,7 @@ impl Persisted {
             .and_then(|f| serde_json::from_value::<Option<(u64, Option<u64>)>>(f).ok())
             .flatten();
         let previous = Self {
-            libraries: saved
-                .get("libraries")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            libraries: saved_libraries(&saved),
             head_marks: marks,
             stop_floor: floor,
             ..Self::default()
@@ -488,7 +492,8 @@ impl Persisted {
         let objects: Objects =
             serde_json::from_value(saved["objects"].clone()).map_err(|_| unknown())?;
         let now_ms = saved["now_ms"].as_i64().ok_or_else(unknown)?;
-        let initial = Self::default();
+        // The laws of other libraries its entries were judged by are held nowhere else either.
+        let initial = Self { libraries: saved_libraries(&saved), ..Self::default() };
         let verdict = verify_history(&objects, &initial, now_ms);
         // Check the accepted branch before rebuilding discards the old checkpoint.
         if !saved["state"].is_null() {
@@ -945,6 +950,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     let mut seen = std::collections::BTreeSet::new();
     let mut parse_failures: BTreeMap<u64, (String, Failure)> = BTreeMap::new();
     let mut set_aside = BTreeMap::new();
+    let mut unread = Vec::new();
     for (index, bytes) in objects.entries.iter().enumerate() {
         let parsed = parse_entry(bytes);
         // Merging appends new objects after the retained ones. A saved history
@@ -979,6 +985,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
                     set_aside.insert(d, f);
                     continue;
                 }
+                unread.push((d.clone(), f.clone()));
                 match parse_failures.get(&seq) {
                     Some((old, _)) if old <= &d => {}
                     _ => {
@@ -1058,6 +1065,9 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         now_ms,
     };
     let st = folder.run(st, &mut verdict, true);
+    if st.as_ref().is_some_and(State::is_v1) {
+        verdict.set_aside.extend(unread);
+    }
     finish_verdict(&mut verdict, st, persisted);
     if verdict.stopped.is_none() {
         verdict.required_version = None;
@@ -1109,7 +1119,8 @@ impl Folder<'_> {
                 .unwrap_or_default();
             let frozen = st.as_ref().is_some_and(State::combined_frozen);
             if candidates.is_empty() {
-                if frozen {
+                // A 1.0 library sets aside what nobody can read, like any refused entry.
+                if frozen || st.as_ref().is_some_and(State::is_v1) {
                     break;
                 }
                 if let Some((_, f)) = self.parse_failures.get(&seq) {
@@ -1139,6 +1150,7 @@ impl Folder<'_> {
             }
             for group in &groups {
                 let mut chosen_ok: Option<(&Entry, State)> = None;
+                let mut false_starts = Vec::new();
                 let mut first_result: Option<(&Entry, state::Outcome)> = None;
                 for e in group {
                     let r = match &mut st {
@@ -1152,8 +1164,27 @@ impl Folder<'_> {
                         }
                         Some(s) => state::apply(s, e, self.pending, self.heads, now_ms),
                     };
+                    // Anyone can write an enactment, for nobody signs it: one that this clock or the
+                    // recordings held here do not allow yet stops nothing. It is judged again later.
+                    let r = match r {
+                        Err(state::Outcome::Held(why))
+                            if e.is_enactment() && st.as_ref().is_some_and(State::is_v1) =>
+                        {
+                            if e.issued > now_ms {
+                                let sooner = verdict.held_until.map_or(e.issued, |h| h.min(e.issued));
+                                verdict.held_until = Some(sooner);
+                            }
+                            Err(state::Outcome::Fail(crate::v05::malformed(why)))
+                        }
+                        r => r,
+                    };
                     match r {
                         Ok(next) => {
+                            // Another envelope over the same genesis is set aside as one over any
+                            // other entry is.
+                            if st.is_none() && next.is_v1() {
+                                verdict.set_aside.append(&mut false_starts.drain(..).collect());
+                            }
                             chosen_ok = Some((*e, next));
                             break;
                         }
@@ -1161,6 +1192,11 @@ impl Folder<'_> {
                             if frozen
                                 || e.is_law()
                                 || e.kind == CombinedLibrary::KIND
+                                || st.as_ref().is_some_and(|s| {
+                                    s.is_v1()
+                                        && !(matches!(f, Failure::NewerFormat(_))
+                                            && state::permits_unknown_kind(s, e))
+                                })
                                 || st.as_ref().is_some_and(|s| {
                                     s.protocol() != e.protocol() || state::retired_in_v1(s, e)
                                 }) =>
@@ -1178,6 +1214,9 @@ impl Folder<'_> {
                             unverified.get_or_insert(Stop::Failed { seq, failure: f });
                         }
                         Err(o) => {
+                            if let (None, state::Outcome::Fail(f)) = (&st, &o) {
+                                false_starts.push((crate::v05::encoding::digest(&e.raw), f.clone()));
+                            }
                             if first_result.is_none()
                                 || matches!(&o, state::Outcome::Fail(Failure::NewerFormat(_)))
                             {
@@ -1672,6 +1711,33 @@ mod tests {
         let folded = Persisted::refold_other_format(&bytes).unwrap();
         let again = Persisted::from_bytes(&folded.to_bytes().unwrap()).unwrap();
         assert_eq!(again.to_bytes().unwrap(), saved.to_bytes().unwrap());
+    }
+
+    /// The laws of other libraries it was judged by are kept: nothing else holds them.
+    #[test]
+    fn a_checkpoint_folded_again_keeps_the_laws_of_other_libraries() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/1.0/law/other-library.json");
+        let case: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let entries = |list: &serde_json::Value| Objects {
+            entries: list.as_array().unwrap().iter().map(|e| serde_json::to_vec(e).unwrap()).collect(),
+            ..Objects::default()
+        };
+        let now = crate::v05::encoding::parse_date(case["now"].as_str().unwrap()).unwrap();
+        let mut others = law::VerifiedLibraries::default();
+        for theirs in case["libraries"].as_object().unwrap().values() {
+            others.include(&entries(theirs), &Persisted::default(), now).unwrap();
+        }
+        let objects = entries(&case["entries"]);
+        let saved = Persisted::checkpoint(&objects, &Persisted::from_libraries(&others), now);
+        let alone = verify_history(&objects, &Persisted::default(), now);
+        assert_ne!(alone.branch, verify_history(&Objects::default(), &saved, now).branch);
+        let mut old: serde_json::Value = serde_json::from_slice(&saved.to_bytes().unwrap()).unwrap();
+        old["version"] = serde_json::json!(CHECKPOINT_VERSION - 1);
+        let folded = Persisted::refold_other_format(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(folded.to_bytes().unwrap(), saved.to_bytes().unwrap());
+        // A device, which keeps its objects apart from the checkpoint.
+        let rebuilt = Persisted::rebuild(&objects, &serde_json::to_vec(&old).unwrap(), now);
+        assert_eq!(rebuilt.to_bytes().unwrap(), saved.to_bytes().unwrap());
     }
 
     /// §1 "A stop": a `newerFormat` authority entry stops the reader at its seq, and the

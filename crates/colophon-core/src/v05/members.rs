@@ -151,6 +151,10 @@ impl Request {
         let mut sink = Unknown::default();
         let unknown = &mut sink;
         let env = RawEnvelope::parse(envelope, bounds::REQUEST_BODY, embedded)?;
+        require(
+            crate::v05::encoding::numbers_are_whole(&env.value),
+            "a number that is not whole, or too large",
+        )?;
         let mut o = Obj::new(env.value.clone(), "request")?;
         require(
             o.string("protocol")? == "colophon/request/5",
@@ -257,6 +261,34 @@ pub struct EpochSeals {
     /// Recipient IDs sealed to.
     pub recipients: BTreeSet<String>,
 }
+/// The one line that names an epoch's key without giving it away: `check` on the epoch object
+/// that introduces it, in a 1.0 library. Lowercase hex.
+pub(crate) fn epoch_check(account: &AccountId, namespace: &str, epoch: u64, key: &[u8; 32]) -> String {
+    let mut h = <sha2::Sha256 as sha2::Digest>::new();
+    let named = format!("colophon/epoch-check/1\n{}\n{namespace}\n{epoch}\n", account.as_str());
+    sha2::Digest::update(&mut h, named.as_bytes());
+    sha2::Digest::update(&mut h, key);
+    crate::v05::encoding::hex(&sha2::Digest::finalize(h))
+}
+/// The epoch objects an entry introduces: in a 1.0 library each names its key by `check`, so
+/// nobody can later be handed another key as that epoch's. An earlier library has none.
+pub(crate) fn check_introduced(v1: bool, epochs: &Value) -> Result<()> {
+    for e in epochs.as_array().into_iter().flatten() {
+        let named = match e.get("check") {
+            None => false,
+            Some(c) => {
+                require(
+                    c.as_str().is_some_and(|c| crate::v05::encoding::is_lower_hex(c, 64)),
+                    "an epoch's check is 64 lowercase hex digits",
+                )?;
+                true
+            }
+        };
+        require(named || !v1, "a new epoch names its key by check")?;
+        require(!named || v1, "an epoch has a check only in a 1.0 library")?;
+    }
+    Ok(())
+}
 impl EpochSeals {
     pub(crate) fn check_share(
         &self,
@@ -316,6 +348,10 @@ pub(crate) fn parse_epochs(
                 s.finish(unknown);
                 recipients.insert(id);
             }
+            // Judged where the epoch is introduced ([`check_introduced`]); a share repeats nothing.
+            if e.opt_string("check")?.is_some() {
+                require(field == "epochs", "only the entry that introduces an epoch has its check")?;
+            }
             e.finish(unknown);
             Ok(EpochSeals {
                 namespace,
@@ -337,8 +373,10 @@ pub struct GrantContext<'a> {
     /// Every signing and agreement point and key ID used by any principal in the history so
     /// far (§3.3). A grant to any of them is `malformed`.
     pub known_keys: &'a BTreeSet<Vec<u8>>,
-    /// Latest epoch per namespace, when the caller can check `shares` completeness.
+    /// Latest epoch per namespace, when the caller can check the `shares`.
     pub epochs: Option<&'a BTreeMap<String, u64>>,
+    /// Whether every epoch must be shared. If not, the member is owed the ones left out.
+    pub complete: bool,
 }
 
 /// A validated grant (§9.2).
@@ -505,7 +543,7 @@ impl Grant {
         for share in &shares {
             share.check_share(&member, &terms, ctx.epochs)?;
         }
-        if let (Some(epochs), Some(records)) = (ctx.epochs, terms.records()) {
+        if let (true, Some(epochs), Some(records)) = (ctx.complete, ctx.epochs, terms.records()) {
             for r in records {
                 let latest = epochs.get(&r.namespace).copied().unwrap_or(0);
                 for e in 1..=latest {
@@ -821,4 +859,20 @@ pub fn check_members_never_controllers(
         uses.push((Principal::Member(id), Usage::Agreement, agreement.clone()));
     }
     check_principals(&uses)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod epoch_check_tests {
+    use super::*;
+
+    /// The value is from another implementation of SHA-256 over the text the format gives.
+    #[test]
+    fn an_epochs_check_is_the_hash_the_format_names() {
+        let account = AccountId::parse(&"ab".repeat(32)).unwrap();
+        assert_eq!(
+            epoch_check(&account, "notes", 7, &[42; 32]),
+            "39feb90980a73e5f5d46fae04260905ead161d2e04ebee64bdb266832987c293"
+        );
+    }
 }

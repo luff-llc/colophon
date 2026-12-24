@@ -187,7 +187,10 @@ fn a_library_has_two_owners_on_two_computers() {
     assert_eq!(run(&two, p, &["keys", "request", &address, "--label", "Second owner"])["request"], line);
     assert!(refused(&two, p, &["members"]).starts_with("awaitingApproval"));
     assert!(refused(&one, p, &["keys", "add", line, "--expires", "7d", "--yes"]).contains("no limits"));
-    let added = run(&one, p, &["keys", "add", line, "--yes"]);
+    // The computer that asks and the one that adds the key show the same check.
+    let check = asked["check"].as_str().unwrap();
+    assert!(refused(&one, p, &["keys", "add", line, "--check", "2222 2222 2222", "--yes"]).starts_with("checkDiffers"));
+    let added = run(&one, p, &["keys", "add", line, "--check", check, "--yes"]);
     assert_eq!(added["done"], true, "{added}");
 
     // The second computer is an owner with a device of its own.
@@ -221,6 +224,9 @@ fn a_library_has_two_owners_on_two_computers() {
     let book = r#"{"id":"book","title":"Dune","creator":"Frank Herbert"}"#;
     run(&tmp.join("Agent two"), p, &["write", "reading.books", "addBook", book]);
     assert!(run(&one, p, &["read", "reading.books"]).to_string().contains("Dune"));
+    // The library's keys once more, from either owner, change nothing for one that has them.
+    run(&two, p, &["access", "Agent two", "--share-again"]);
+    assert!(run(&tmp.join("Agent two"), p, &["read", "reading.books"]).to_string().contains("Dune"));
     // Either ends what the other gave.
     run(&two, p, &["revoke", "Agent one"]);
     assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
@@ -283,6 +289,10 @@ fn two_owners_decide_together() {
         assert_eq!(half["waiting"], true, "{half}");
         assert!(refused(&agent, p, &["read", "notes"]).starts_with("awaitingApproval"));
         let change = line(&half, "cosign");
+        // The line carries no keys. Completing the change gives them: the agent reads below.
+        let sent: Value = serde_json::from_slice(&decode(&change)).unwrap();
+        assert_eq!(sent["change"]["members"][0]["shares"], serde_json::json!([]), "{sent}");
+        assert!(refused(second, p, &["cosign", &change, "--drop-late-writes"]).starts_with("usage"));
         // A change that was altered on the way is not the one the first owner signed.
         let mut v: Value = serde_json::from_slice(&decode(&change)).unwrap();
         v["change"]["law"]["amendDelay"] = Value::from(9);
@@ -290,11 +300,30 @@ fn two_owners_decide_together() {
         both(&change, first, second);
         run(&agent, p, &["read", "notes"]);
     }
-    // Ending an agent's access is a change of law too: both owners sign it.
-    let half = run(&two, p, &["revoke", "Agent one"]);
-    assert_eq!(half["waiting"], true, "{half}");
-    run(&tmp.join("Agent one"), p, &["read", "notes"]);
+    // An answer is used once, and either owner ends an agent's access alone. What its key holds
+    // together with another is named, with the change that takes it out.
+    let members = run(&one, p, &["members"]);
+    let id = |label: &str| {
+        let row = members["members"].as_array().unwrap().iter().find(|m| m["member"]["label"] == label);
+        row.unwrap_or_else(|| panic!("{members}"))["member"]["id"].as_str().unwrap().to_string()
+    };
+    let mut law = run(&one, p, &["law", "show"])["law"].clone();
+    let mut hands = law["grants"].as_array().unwrap().iter().find(|g| g["id"] == id("Agent one").as_str()).unwrap().clone();
+    hands["id"] = "hands".into();
+    hands["acts"] = serde_json::json!(["publish"]);
+    hands["holder"] = serde_json::json!({"atLeast": 1, "of": [{"key": id("Agent one")}, {"key": id("Agent two")}]});
+    law["grants"].as_array_mut().unwrap().push(hands);
+    let draft = tmp.join("law.json");
+    std::fs::write(&draft, law.to_string()).unwrap();
+    let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
+    both(&line(&half, "cosign"), &one, &two);
+    let gone = run(&two, p, &["revoke", "Agent one"]);
+    assert_eq!(gone["sharedGrants"], serde_json::json!(["hands"]), "{gone}");
+    let out = serde_json::json!({"key": id("Agent one")}).to_string();
+    let half = run(&two, p, &["law", "do", "device.remove", &out, "--yes"]);
     both(&line(&half, "cosign"), &two, &one);
+    let law = run(&one, p, &["law", "show"])["law"].to_string();
+    assert!(law.contains("hands") && !law.contains(&id("Agent one")), "{law}");
     assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
     run(&one, p, &["say", "after Agent one"]);
     assert!(run(&tmp.join("Agent two"), p, &["read", "notes"]).to_string().contains("after Agent one"));
@@ -313,8 +342,7 @@ fn two_owners_decide_together() {
         "request", "--account", &account, "--home", &home, "--label", "Late", "--read", "notes",
     ]);
     let late = line(&run(&one, p, &["approve", &line(&asked, "request"), "--yes"]), "cosign");
-    let half = run(&two, p, &["revoke", "Agent two"]);
-    both(&line(&half, "cosign"), &two, &one);
+    run(&two, p, &["revoke", "Agent two"]);
     assert!(refused(&two, p, &["cosign", &late, "--yes"]).contains("make it again"));
     assert_eq!(run(&one, p, &["cosign"])["waiting"].as_array().unwrap().len(), 0);
 

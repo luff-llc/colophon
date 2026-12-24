@@ -10,21 +10,25 @@ use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::members::{AccessChange, AuthorityHeader};
 use crate::v05::signature::{AuthorityRule, PreparedKeys};
-use crate::v05::terms::Access;
+use crate::v05::terms::{Access, Terms, TermsKind};
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_law::modules::grants::{parse_record_act, record_act, RecordAct};
+use colophon_law::signed::Signable;
 use colophon_law::{evidence, file, model, Grant, Law, Level, Link, Validator, World};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod handing;
+mod leaving;
 mod writing;
 pub(crate) use writing::Retained;
 pub use writing::MAX_RETAINED_HEADS;
 
 pub use handing::Via;
+pub use leaving::{joint_statement, leave_statement, EndedGrant};
 
 /// The longest nonce an owned account's id is derived with.
 pub const MAX_NONCE_BYTES: usize = 128;
@@ -155,8 +159,12 @@ pub enum Change<'a> {
     /// Let members in, or give members more, at the act's own level: the law stays as it is
     /// but for the grants of who comes in.
     Admit,
-    /// Record a named act under the target's law.
+    /// End members at the act's own level: the law stays as it is.
+    End,
+    /// Record a named act under the target's law, or one act several accounts take together.
     Act,
+    /// End a grant by its holder's word alone.
+    Leave,
 }
 
 /// Prepare a signed authority body. Every envelope signer also signs exactly `statement`.
@@ -164,7 +172,7 @@ pub enum Change<'a> {
 pub fn signed_body(
     state: &State,
     change: Change<'_>,
-    statement: &model::Statement,
+    statement: impl Into<Signable>,
     keys: &[Value],
     proofs: &impl Serialize,
     by: &str,
@@ -218,7 +226,7 @@ pub fn signed_body_with(
     state: &State,
     change: Change<'_>,
     carried: &Carried,
-    statement: &model::Statement,
+    statement: impl Into<Signable>,
     keys: &[Value],
     proofs: &impl Serialize,
     by: &str,
@@ -232,7 +240,9 @@ pub fn signed_body_with(
         }
         Change::Cancel => json!({"operation":"cancel"}),
         Change::Admit => json!({"operation":"admit"}),
+        Change::End => json!({"operation":"end"}),
         Change::Act => json!({"operation":"act"}),
+        Change::Leave => json!({"operation":"leave"}),
     };
     if !carried.accounts.is_empty() {
         let laws: serde_json::Map<String, Value> = carried
@@ -261,7 +271,7 @@ pub fn signed_body_with(
     }
     fields["keys"] = json!(keys);
     fields["evidence"] = json!(proofs);
-    fields["statement"] = file::statement_json(statement);
+    fields["statement"] = statement.into().to_json();
     law_body(state, fields, by, issued_ms)
 }
 
@@ -305,6 +315,16 @@ pub fn proof_json(signature: &[u8], assertion: Option<(&[u8], &[u8])>) -> Value 
             "clientData": STANDARD.encode(client_data),
         }),
     }
+}
+
+/// Whether `law` gives `id` its membership.
+fn carries_member(law: &Law, id: &str) -> bool {
+    law.grants.iter().any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER))
+}
+
+/// The keys a law's own levels name.
+fn deciding(law: &Law) -> BTreeSet<String> {
+    [&law.use_, &law.sensitive, &law.amend].iter().flat_map(|v| v.keys()).collect()
 }
 
 /// The accounts a law names anywhere: in a level, a rule or a grant's holder.
@@ -355,6 +375,9 @@ fn parse_proof(value: &Value) -> Result<Proof> {
 
 /// A /5 membership grant carries the scoped terms of the member's verified request.
 pub const MEMBER: &str = "member";
+
+/// The act that ends a member. A law that leaves it out keeps it for whoever may change the law.
+pub const MEMBER_REMOVE: &str = "member.remove";
 
 /// A k-of-n over distinct control units. Keys with the same holder are alternatives.
 pub fn derived_law(keyring: &Keyring, v1: bool) -> Law {
@@ -465,6 +488,64 @@ pub(super) struct Constitution {
     // Each is amended only by this library, so it lives and changes here.
     #[serde(default)]
     owned: BTreeMap<String, LawFile>,
+    // The grants that ended without a change of law, for good.
+    #[serde(default)]
+    left: Vec<EndedGrant>,
+    /// Whoever went out without a change of law since the last one, and the entry that did it.
+    #[serde(default)]
+    put_out: BTreeMap<String, u64>,
+}
+
+const VOTE: &[&str] = &["keys", "evidence", "statement"];
+const CHANGE: &[&str] = &["law", "keys", "evidence", "statement"];
+const CARRIED: &[&str] =
+    &["accounts", "founded", "members", "access", "links", "removed", "retained", "proofs"];
+/// The operations of a law entry: the fields each has beside the header, and those it may have.
+pub const OPERATIONS: &[(&str, &[&str], &[&str])] = &[
+    ("amend", CHANGE, CARRIED),
+    ("propose", CHANGE, CARRIED),
+    ("proposeRecovery", CHANGE, CARRIED),
+    ("admit", VOTE, &["members", "access"]),
+    ("end", &["keys", "evidence", "statement", "removed"], &[]),
+    ("cancel", VOTE, &["proofs"]),
+    ("act", VOTE, &[]),
+    ("leave", VOTE, &["removed", "retained"]),
+    ("enact", &["proposal"], &[]),
+];
+
+/// How much of the library's day may be used once an entry of each operation is in, in eighths.
+/// What more keys may do has less, so that no key can fill the day and hold off what is done
+/// against it: an end, then a proposal, then a change of law and the end of a wait. A
+/// cancellation has all of it while a change waits ([`IDLE_CANCEL`]).
+pub const DAY_EIGHTHS: &[(&str, u64)] = &[
+    ("act", 4),
+    ("admit", 4),
+    ("leave", 4),
+    ("end", 5),
+    ("proposeRecovery", 5),
+    ("propose", 6),
+    ("amend", 8),
+    ("cancel", 8),
+    ("enact", 8),
+];
+/// The same for a cancellation while nothing waits.
+pub const IDLE_CANCEL: u64 = 4;
+/// How much of the day may be used once a `renew` is in, in eighths.
+pub const RENEW: u64 = 4;
+
+/// Whether a law entry has the fields of its operation, before anything in them is read.
+fn check_operation(body: &Value) -> Result<()> {
+    const HEADER: &[&str] = &["protocol", "seq", "previous", "issued", "by", "kind", "revision", "operation"];
+    let (_, required, optional) = OPERATIONS
+        .iter()
+        .find(|(name, ..)| body["operation"] == *name)
+        .ok_or_else(|| malformed("unreadable law operation"))?;
+    for field in *required {
+        require(body.get(field).is_some(), &format!("missing field: {field}"))?;
+    }
+    let has = |field: &str| HEADER.iter().chain(*required).chain(*optional).any(|known| *known == field);
+    let other = body.as_object().into_iter().flatten().find(|(field, _)| !has(field));
+    require(other.is_none(), &format!("unexpected field in a law entry: {other:?}"))
 }
 
 #[derive(Clone, Debug)]
@@ -472,6 +553,13 @@ pub(super) struct RecordingHome {
     pub(super) id: String,
     signing: Vec<u8>,
     expires_ms: Option<i64>,
+}
+
+impl RecordingHome {
+    /// Whether it records still at this time.
+    pub(super) fn records_at(&self, ms: i64) -> bool {
+        self.expires_ms.is_none_or(|end| ms <= end)
+    }
 }
 
 impl Constitution {
@@ -482,6 +570,8 @@ impl Constitution {
             proposal_homes: BTreeMap::new(),
             directory: None,
             owned: BTreeMap::new(),
+            left: Vec::new(),
+            put_out: BTreeMap::new(),
         }
     }
 }
@@ -529,14 +619,16 @@ impl VerifiedLibraries {
         let id = s.account().as_str();
         if let Some(old) = self.0.accounts.get(id) {
             let law = s.law_in_force();
+            // Letting a member in and ending a grant leave the revision as it is.
+            let rules = |law: &Law| Law { grants: Vec::new(), ..law.clone() };
             require(
-                law.revision > old.0.revision || law == &old.0,
+                law.revision > old.0.revision || rules(law) == rules(&old.0),
                 "conflicting or older library law",
             )?;
         }
         self.0
             .accounts
-            .insert(id.into(), LawFile(s.law_in_force().clone()));
+            .insert(id.into(), LawFile(s.standing_law().into_owned()));
         Ok(())
     }
 }
@@ -604,7 +696,7 @@ impl State {
             self.account().as_str().to_owned(),
             self.law_in_force().clone(),
         );
-        World { accounts }
+        self.without_ended(World { accounts })
     }
 
     /// The laws of the accounts this library owns (its apps and machines), by account id.
@@ -863,11 +955,11 @@ impl State {
         let world = self.world();
         let me = self.account().as_str();
         let granted: BTreeSet<String> = self
-            .law_in_force()
+            .standing_law()
             .grants
             .iter()
-            .flat_map(|g| g.acts.iter())
-            .filter_map(|act| match parse_record_act(act) {
+            .flat_map(|g| g.acts.clone())
+            .filter_map(|act| match parse_record_act(&act) {
                 Some((ns, RecordAct::Write)) => Some(ns.to_owned()),
                 _ => None,
             })
@@ -899,7 +991,7 @@ impl State {
         };
         // A member the law holds to less than its terms (`member.limit`): its grant's record
         // acts are the most it may do, in every namespace.
-        if let Some(g) = colophon_law::modules::grants::member_grant(self.law_in_force(), id) {
+        if let Some(g) = colophon_law::modules::grants::member_grant(&self.standing_law(), id) {
             if colophon_law::modules::grants::limited(g)
                 && !g.acts.contains(&record_act(namespace, act))
             {
@@ -930,11 +1022,8 @@ impl State {
             .filter(|m| m.revoked_seq.is_none() && m.home == super::state::HomeStatus::NotHome)
             .map(|m| m.request.member_id())
             .filter(|id| {
-                self.law_in_force()
-                    .grants
-                    .iter()
-                    .any(|g| &g.id == id && g.acts.iter().any(|a| a == MEMBER))
-                    && !next.law_in_force().grants.iter().any(|g| &g.id == id)
+                carries_member(self.law_in_force(), id)
+                    && !carries_member(next.law_in_force(), id)
             })
             .collect()
     }
@@ -960,6 +1049,44 @@ impl State {
             .into_iter()
             .filter(|id| self.keyring.controllers.contains_key(id) && !named.contains(id))
             .collect()
+    }
+
+    /// Make the keyring name the keys the law in force does: each that decides (`use`,
+    /// `sensitive` or `amend`), whenever its descriptor came, for only such a key can be given
+    /// a way into the vault; and none that is gone, so there is always room for the next. What
+    /// a key may do is the law's to say. Those the library was founded with stay, for they
+    /// carry the thresholds. A closed library keeps the keyring it had, as it keeps its slots.
+    fn settle_keyring(&mut self, seq: u64) -> Result<()> {
+        if self.frozen_law() {
+            return Ok(());
+        }
+        let law = self.law_in_force();
+        let named: BTreeSet<String> = model::law_keys(law).into_iter().collect();
+        let deciding = deciding(law);
+        let before = self.keyring.raw_controllers();
+        let mut controllers = before.clone();
+        controllers.retain(|id, _| named.contains(id) || self.controller_added_seq(id) == Some(1));
+        for id in deciding {
+            let Some(c) = self.signer_directory().get(&id) else {
+                continue; // a member, or a key of an account whose law is not here
+            };
+            if controllers.contains_key(&id) {
+                continue;
+            }
+            // Under a law the keyring's roles decide nothing, and its thresholds count them: the
+            // keyring holds the key with the one role that touches no threshold.
+            let mut value = c.value();
+            value["roles"] = json!(["approve"]);
+            controllers.insert(id.clone(), value);
+            let meta = super::state::CtrlMeta { added_seq: seq, planter: None, provisional: None };
+            self.meta.entry(id).or_insert(meta);
+        }
+        if controllers != before {
+            let raw = self.keyring.rebuild(&controllers, &serde_json::Map::new());
+            self.keyring = super::keyring::Keyring::parse_kept(raw, 0, true)
+                .map_err(|e| malformed(format!("the keys break the keyring: {}", e.detail())))?;
+        }
+        Ok(())
     }
 
     /// A named removal that retires the vault must leave a usable way to rotate it.
@@ -1065,7 +1192,7 @@ impl State {
     }
 
     fn member_has_law_grant_at(&self, id: &str, delegate: bool, at_ms: i64) -> bool {
-        let law = self.law_in_force();
+        let law = self.standing_law();
         law.level_of(MEMBER) != Level::Amend
             && self.admission_stands(id, at_ms)
             && law.grants.iter().any(|g| {
@@ -1313,6 +1440,18 @@ impl State {
             .collect()
     }
 
+    /// How much of the library's day may be used with this law entry in it, in eighths.
+    pub(super) fn day_eighths(&self, entry: &Entry) -> u64 {
+        let operation = &entry.env.value["operation"];
+        if !self.is_v1() {
+            8
+        } else if operation == "cancel" && self.constitution.proposals.is_empty() {
+            IDLE_CANCEL
+        } else {
+            DAY_EIGHTHS.iter().find(|(name, _)| operation == *name).map_or(4, |(_, share)| *share)
+        }
+    }
+
     fn waiting_proposal(&self, id: &str) -> Result<Entry> {
         let bytes = self
             .constitution
@@ -1328,10 +1467,14 @@ impl State {
             .current_homes()
             .into_iter()
             .find(|m| m.request.member_id() == id)?;
+        // It records until its terms or its grant end, whichever is first.
+        let law = self.standing_law();
+        let grant = colophon_law::modules::grants::member_grant(&law, &id).and_then(|g| g.expires);
+        let granted = grant.filter(|_| self.is_v1()).map(last_ms);
         Some(RecordingHome {
-            id,
             signing: member.request.signing.clone(),
-            expires_ms: member.expires_ms,
+            expires_ms: member.expires_ms.into_iter().chain(granted).min(),
+            id,
         })
     }
 
@@ -1346,10 +1489,7 @@ impl State {
                 require(by == home.id, "receipt not from the ordering home")?;
                 Ok(home.signing.clone())
             })?;
-        require(
-            home.expires_ms.is_none_or(|end| at <= end),
-            "recording home expired",
-        )?;
+        require(home.records_at(at), "recording home expired")?;
         Ok(at)
     }
 
@@ -1386,7 +1526,7 @@ impl State {
                     && h.seq >= entry.seq
                     && h.issued >= entry.issued
                     && h.issued <= entry.issued.saturating_add(RECEIPT_WINDOW)
-                    && home.expires_ms.is_none_or(|end| h.issued <= end)
+                    && home.records_at(h.issued)
                     && !self.members.iter().any(|m| {
                         m.request.member_id() == home.id
                             && m.revoked_seq.is_some_and(|seq| seq <= h.seq)
@@ -1410,8 +1550,29 @@ impl State {
         receipt.into_iter().chain(first_head).min().ok_or_else(held)
     }
 
+    /// When the ordering home recorded an act.
+    fn act_time(
+        &self,
+        entry: &Entry,
+        pending: &Pending,
+        heads: &HeadSet,
+        now_ms: i64,
+    ) -> std::result::Result<i64, Outcome> {
+        let received = match &pending.recording {
+            Some((digest, at)) if digest == &entry.env.digest => *at,
+            _ => self.recording_time(entry, self.law_recording_home().as_ref(), pending, heads)?,
+        };
+        if received > now_ms {
+            return Err(Outcome::Held("the act's recording is in the future".into()));
+        }
+        Ok(received)
+    }
+
     fn law_fields(&self, entry: &Entry) -> Result<(String, Obj)> {
         let (_, mut fields) = AuthorityHeader::split(entry.env.value.clone())?;
+        if entry.is_v1() {
+            check_operation(&entry.env.value)?;
+        }
         let revision = fields.uint("revision")?;
         require(
             entry.is_law_act() || revision == self.law_revision(),
@@ -1448,11 +1609,23 @@ impl State {
         };
         let law = match operation.as_str() {
             "amend" | "propose" | "proposeRecovery" => Some(fields.value("law")?),
-            "cancel" | "act" | "admit" => None,
+            "cancel" | "act" | "admit" | "end" | "leave" => None,
             _ => return Err(malformed("unreadable law operation").into()),
         };
-        let statement = file::parse_statement(&fields.value("statement")?)
+        let told = Signable::parse(&fields.value("statement")?)
             .map_err(|e| malformed(e.to_string()))?;
+        let statement = match (operation.as_str(), told) {
+            ("act", told @ Signable::Joint(_)) | ("leave", told @ Signable::Leave(_)) => {
+                return self.apply_together(entry, &told, fields, pending, heads, now_ms);
+            }
+            (operation, Signable::Single(statement))
+                if operation != "leave"
+                    && law.is_some() == matches!(statement.what, model::What::Amend(_)) =>
+            {
+                statement
+            }
+            _ => return Err(malformed("a statement of another operation").into()),
+        };
         let world = self.world();
         let target = self.account().as_str();
         require(
@@ -1477,6 +1650,10 @@ impl State {
             carried_keys.push(value.clone());
             let c = Controller::parse(value, "keys[]")?;
             require(c.unknown().is_empty(), "unreadable law key descriptor")?;
+            require(
+                !self.is_v1() || !c.has(&Role::Sign),
+                "a key that signs calls alone is no part of a law",
+            )?;
             let next = next.get_or_insert_with(|| self.clone());
             for point in std::iter::once(c.key().signing()).chain(c.key().agreement()) {
                 require(
@@ -1503,34 +1680,33 @@ impl State {
         } else {
             self.prepared.clone()
         };
-        let signed = self.verify_votes(
+        let keys = self.verify_votes(
             proposal,
             (!act).then_some(entry.issued),
-            &statement,
+            &evidence::statement_bytes(&statement),
             &directory,
             &proofs,
             &prepared,
         )?;
-        self.check_new_keys(
-            &new_keys,
-            &carried_keys,
-            &directory,
-            &proofs,
-            key_proofs,
-            &prepared,
-        )?;
-        let keys = model::keys_for(&signed, &statement);
+        self.check_new_keys(&new_keys, &carried_keys, &directory, &proofs, key_proofs, &prepared)?;
+        let signed: Vec<model::Signed> = keys
+            .iter()
+            .map(|key| model::Signed { key: key.clone(), statement: statement.clone() })
+            .collect();
         let (founded, _) = self.owned_laws(
             fields.opt_value("accounts")?,
             fields.opt_value("founded")?,
             law.is_some(),
         )?;
         let admits = operation == "admit";
+        let ends = operation == "end";
         let members = fields.opt_value("members")?;
         let given = fields.opt_value("access")?;
         let shares = shares_in(&members) || shares_in(&given);
-        let admitted = self.admitted_members(members, entry, law.is_some(), admits)?;
-        let removed = removed_members(fields.opt_value("removed")?, law.is_some())?;
+        // Against the keys the change itself brings too: it may wait, and could never take effect.
+        let points = next.as_ref().map_or(&self.points, |next| &next.points);
+        let admitted = self.admitted_members(members, entry, points, law.is_some(), admits)?;
+        let removed = removed_members(fields.opt_value("removed")?, law.is_some() || ends)?;
         let retained = fields.opt_value("retained")?;
         require(
             retained.is_none() || law.is_some(),
@@ -1551,6 +1727,10 @@ impl State {
                 "admitting a member adds no keys",
             )?;
             require(
+                matches!(&statement.what, model::What::Act(act) if ["member.add", "member.access"].contains(&act.as_str())),
+                "expected the act that lets members in",
+            )?;
+            require(
                 model::permits_statement(
                     &world,
                     model_time(entry.issued),
@@ -1562,6 +1742,24 @@ impl State {
             )
             .map_err(|refused| bad_signature(refused.detail()))?;
             return Ok(self.admit(entry, &statement, &keys, admitted, access)?);
+        }
+        if ends {
+            require(
+                directory.len() == self.signer_directory().len(),
+                "ending a member adds no keys",
+            )?;
+            require(
+                model::permits_statement(
+                    &world,
+                    model_time(entry.issued),
+                    evidence::DOMAIN,
+                    &signed,
+                    &statement,
+                ),
+                "the signers may not end members",
+            )
+            .map_err(|refused| bad_signature(refused.detail()))?;
+            return Ok(self.end_members(entry, &statement, &removed)?);
         }
         if act {
             let model::What::Act(name) = &statement.what else {
@@ -1577,15 +1775,7 @@ impl State {
                 directory.len() == self.signer_directory().len(),
                 "an act cannot add keys",
             )?;
-            let received = match &pending.recording {
-                Some((digest, at)) if digest == &entry.env.digest => *at,
-                _ => {
-                    self.recording_time(entry, self.law_recording_home().as_ref(), pending, heads)?
-                }
-            };
-            if received > now_ms {
-                return Err(Outcome::Held("the act's recording is in the future".into()));
-            }
+            let received = self.act_time(entry, pending, heads, now_ms)?;
             if keys.iter().any(|id| self.suspended(id, received))
                 || !model::permits_statement(
                     &world,
@@ -1616,15 +1806,14 @@ impl State {
                         require(
                             statement.what
                                 == model::What::Amend(evidence::digest(
-                                    canonical_law.to_string().as_bytes(),
+                                    evidence::canonical(&canonical_law).as_bytes(),
                                 )),
                             "the statement does not name the law",
                         )?;
                         Ok(law)
                     }
                     file::Reading::UpdateRequired(version) => {
-                        let text =
-                            serde_json::to_string(&value).map_err(|e| malformed(e.to_string()))?;
+                        let text = evidence::canonical(&value);
                         require(
                             statement.what == model::What::Amend(evidence::digest(text.as_bytes())),
                             "the statement does not name the law",
@@ -1656,7 +1845,15 @@ impl State {
                             !shares,
                             "a change that waits carries no shares: they are owed once it is in force",
                         )?;
+                        for proof in &links {
+                            let link = crate::v05::member_link::MemberLink::parse(proof)?;
+                            require(&link.project == self.account(), "member.link: proof names another project")?;
+                        }
                     }
+                    if self.is_v1() {
+                        preview.check_brought(&admitted, proposal.issued)?;
+                    }
+                    preview.check_wait_has_home(&admitted)?;
                     // Neither the proposal nor its descriptors confer rights until enactment.
                     let mut next = self.clone();
                     next.prepared = prepared;
@@ -1722,7 +1919,8 @@ impl State {
                 // the veto signature are not installed.
                 let mut cancelled = self.clone();
                 cancelled.prepared = prepared;
-                cancelled.constitution.law = LawFile(law);
+                // The law as written, with the grants that ended still in it.
+                cancelled.constitution.law.0.revision = law.revision;
                 cancelled.constitution.proposals.clear();
                 cancelled.constitution.proposal_homes.clear();
                 return Ok(cancelled);
@@ -1748,16 +1946,15 @@ impl State {
                 m.end_sessions.push(entry.seq);
             }
         }
-        // A key the change brings that the law itself names is a controller of the keyring
-        // too, so it can be given its own way into the library (a slot). What it may do is
-        // the law's to say; the directory keeps its descriptor as given. A key of another
-        // account the law relies on is not.
-        let own: BTreeSet<String> = [&law.use_, &law.sensitive, &law.amend]
-            .into_iter()
-            .flat_map(|v| v.keys())
-            .collect();
+        // A key the change brings that the law itself names is a controller of the keyring too,
+        // so it can be given its own way into the library (a slot): in a 1.0 library
+        // [`State::settle_keyring`] sees to it. What it may do is the law's to say; the
+        // directory keeps its descriptor as given. A key of another account the law relies on
+        // is not.
+        let own = deciding(&law);
         carried_keys.retain(|value| {
-            Controller::parse(value.clone(), "keys[]").is_ok_and(|c| own.contains(&c.id()))
+            !self.is_v1()
+                && Controller::parse(value.clone(), "keys[]").is_ok_and(|c| own.contains(&c.id()))
         });
         if !carried_keys.is_empty() {
             let mut controllers = next.keyring.raw_controllers();
@@ -1778,7 +1975,7 @@ impl State {
                 controllers.insert(c.id(), value);
             }
             let raw = next.keyring.rebuild(&controllers, &serde_json::Map::new());
-            next.keyring = super::keyring::Keyring::parse(raw, 0)
+            next.keyring = super::keyring::Keyring::parse_kept(raw, 0, false)
                 .map_err(|e| malformed(format!("the keys break the keyring: {}", e.detail())))?;
         }
         next.constitution = Constitution {
@@ -1787,25 +1984,29 @@ impl State {
             proposal_homes: BTreeMap::new(),
             directory: Some(directory),
             owned: std::mem::take(&mut next.constitution.owned),
+            left: std::mem::take(&mut next.constitution.left),
+            // A change signed from here on knows who is out.
+            put_out: BTreeMap::new(),
         };
         let ended = next.install_owned(&founded);
+        next.keep_ended(self, proposal.seq);
         for m in &mut next.members {
             if ended.contains(&m.request.member_id()) && m.end_sessions.last() != Some(&entry.seq) {
                 m.end_sessions.push(entry.seq);
             }
         }
         next.retire_law_slots(self, &self.removed_controllers(next.law_in_force()));
+        if self.is_v1() {
+            next.settle_keyring(entry.seq)?;
+        }
         // A member whose grant the change ends is revoked here: it is refused from this entry
         // on, and what it wrote before is kept as the entry says (`removed`).
         let mut ended_members = BTreeSet::new();
+        let (before, after) = (self.standing_law().into_owned(), next.standing_law().into_owned());
         for m in &mut next.members {
             let id = m.request.member_id();
-            let was = self
-                .law_in_force()
-                .grants
-                .iter()
-                .any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER));
-            let is = next.constitution.law.0.grants.iter().any(|g| g.id == id);
+            let was = carries_member(&before, &id);
+            let is = carries_member(&after, &id);
             if was && !is && m.revoked_seq.is_none() {
                 m.revoked_seq = Some(entry.seq);
                 if m.home == super::state::HomeStatus::NotHome {
@@ -1821,6 +2022,9 @@ impl State {
             }
         }
         let ended: Vec<String> = ended_members.into_iter().collect();
+        // Whoever ended while the change waited is out already, on its own entry's word.
+        let gone = self.members_ended_since(proposal.seq);
+        let removed: Vec<String> = removed.into_iter().filter(|id| !gone.contains(id)).collect();
         self.check_removed(&removed, &ended)?;
         // The voters signed the proposal's snapshot. Its boundary is the installation,
         // so a waiting or cancelled proposal never changes record admission.
@@ -1830,30 +2034,59 @@ impl State {
         // A key the change admits is a member from here on: the law's grant says it belongs,
         // its request and terms say who it is and what it may read and write. A home also
         // needs its place in the law.
-        let places = colophon_law::modules::places::homes(next.law_in_force());
+        next.check_brought(&admitted, entry.issued)?;
         for member in admitted {
-            let id = member.request.member_id();
-            require(
-                next.law_in_force()
-                    .grants
-                    .iter()
-                    .any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER)),
-                "an admitted member needs its grant in the same law",
-            )?;
-            require(
-                !member.terms.serves_home() || places.contains(&id),
-                "an admitted home needs its place in the same law",
-            )?;
             next.let_in(member)?;
         }
-        for change in access {
+        for change in access.into_iter().filter(|change| !gone.contains(&change.member)) {
             // Shares may miss epochs made while the change waited, which the member is owed.
-            next.give_more(entry, change, false, None)?;
+            next.give_more(entry, change, None)?;
         }
         for proof in links {
+            let link = crate::v05::member_link::MemberLink::parse(&proof)?;
+            if gone.contains(&link.member) {
+                continue;
+            }
             next.link_member(proof, entry.seq, entry.issued)?;
         }
+        next.check_wait_has_home(&[])?;
         Ok(next)
+    }
+
+    /// The same of a law nobody signed yet, with the members the change lets in.
+    pub(crate) fn check_wait(&self, law: &Law, members: &[Value]) -> Result<()> {
+        let brought = members
+            .iter()
+            .map(|item| {
+                let terms = Terms::parse(item["terms"].clone(), TermsKind::Member)?;
+                let home = terms.serves_home();
+                let mut member = state::member_record(embedded_request(item)?, terms, self.seq() + 1, home);
+                member.provisional = None;
+                Ok(member)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.preview_law(law, &BTreeMap::new()).check_wait_has_home(&brought)
+    }
+
+    /// A wait counts from when the ordering home recorded the change. With no home, or once that
+    /// home's access has ended, no change would ever come due, not even the one that brings a
+    /// home or ends the wait. `brought` are the members the change lets in once it is in force.
+    fn check_wait_has_home(&self, brought: &[MemberRecord]) -> Result<()> {
+        if !self.is_v1() || self.law_in_force().amend_delay == 0 {
+            return Ok(());
+        }
+        let mut then = Cow::Borrowed(self);
+        if !brought.is_empty() {
+            then.to_mut().members.extend(brought.iter().cloned());
+        }
+        let home = then.law_recording_home();
+        let home = home.ok_or_else(|| {
+            malformed("changes can wait only while a home records them: add a home first")
+        })?;
+        require(
+            home.expires_ms.is_none(),
+            "changes can wait only while a home records them: the home that orders changes may have no end date",
+        )
     }
 }
 
@@ -1917,11 +2150,11 @@ fn access_changes(value: Option<Value>, allowed: bool) -> Result<Vec<AccessChang
 
 /// The members an entry says it ends (`removed`), each with what is kept of what it wrote:
 /// the `kept` and `heads` of a `revoke` (§9.5). The record layer reads them from the entry.
-fn removed_members(value: Option<Value>, changes_law: bool) -> Result<Vec<String>> {
+fn removed_members(value: Option<Value>, ends: bool) -> Result<Vec<String>> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
-    require(changes_law, "only a change of law ends members")?;
+    require(ends, "this operation ends no members")?;
     let Value::Array(items) = value else {
         return Err(malformed("expected the removed members"));
     };
@@ -1936,7 +2169,7 @@ fn removed_members(value: Option<Value>, changes_law: bool) -> Result<Vec<String
             object.insert("epochs".into(), json!([]));
         }
         let parsed = crate::v05::members::Revoke::parse(Obj::new(item, "removed[]")?)?;
-        parsed.unknown.check()?;
+        require(parsed.unknown.is_empty(), "removed: unexpected field")?;
         require(!out.contains(&parsed.member), "a member is removed once")?;
         out.push(parsed.member);
     }
@@ -1968,7 +2201,7 @@ impl State {
                 for mut member in admitted {
                     waiting.check_brought(&member.request)?;
                     member.via =
-                        self.check_admission(act, signers, entry.issued, &member.terms)?;
+                        self.check_admission(act, signers, entry.issued, &member.terms, Some(&statement.seen))?;
                     // The member's grant joins the law when the entry is finished.
                     next.let_in(member)?;
                 }
@@ -1980,7 +2213,7 @@ impl State {
                 )?;
                 for change in access {
                     waiting.check_given(&change)?;
-                    next.give_more(entry, change, true, Some(signers))?;
+                    next.give_more(entry, change, Some((signers, &statement.seen)))?;
                 }
             }
             _ => return Err(malformed("only member.add and member.access admit")),
@@ -2011,6 +2244,28 @@ impl State {
         Ok(WaitingMembers { points, given })
     }
 
+    /// Each member a change lets in is one by its grant in the same law, and a home has its place.
+    fn check_brought(&self, brought: &[MemberRecord], at_ms: i64) -> Result<()> {
+        if brought.is_empty() {
+            return Ok(());
+        }
+        let places = colophon_law::modules::places::homes(self.law_in_force());
+        let mut then = self.clone();
+        then.members.extend(brought.iter().cloned());
+        for member in brought {
+            let id = member.request.member_id();
+            require(
+                then.member_has_law_grant_at(&id, false, at_ms),
+                "an admitted member needs its grant in the same law",
+            )?;
+            require(
+                !member.terms.serves_home() || places.contains(&id),
+                "an admitted home needs its place in the same law",
+            )?;
+        }
+        Ok(())
+    }
+
     /// A new member, whose keys nobody in the library's history has used.
     fn let_in(&mut self, member: MemberRecord) -> Result<()> {
         for point in [&member.request.signing, &member.request.agreement] {
@@ -2027,13 +2282,13 @@ impl State {
     }
 
     /// More for a member already in: a later end, wider record access, or both. `admitting` is
-    /// who signs when no change of law does.
+    /// who signs, and what they have seen, when no change of law does. The member is owed
+    /// whatever epoch the shares leave out.
     fn give_more(
         &mut self,
         entry: &Entry,
         change: AccessChange,
-        complete: bool,
-        admitting: Option<&[String]>,
+        admitting: Option<(&[String], &handing::Revisions)>,
     ) -> Result<()> {
         let AccessChange {
             member,
@@ -2052,13 +2307,14 @@ impl State {
             .ok_or_else(|| malformed("access for an unknown member"))?;
         let m = &self.members[index];
         let via = match admitting {
-            Some(signers) => self.check_extension(
+            Some((signers, seen)) => self.check_extension(
                 "member.access",
                 signers,
                 entry.issued,
                 m,
                 expires_ms,
                 &records,
+                Some(seen),
             )?,
             // Whoever may change the law takes a member it renews over from its approver.
             None => m.via.clone().filter(|_| expires_ms.is_none()),
@@ -2091,30 +2347,23 @@ impl State {
             )?;
             // One given while the change waited is not a fault of the change.
             require(
-                m.sealed.insert((share.namespace.clone(), share.epoch)) || !complete,
+                m.sealed.insert((share.namespace.clone(), share.epoch)) || admitting.is_none(),
                 "a share for an epoch the member already has",
             )?;
         }
-        require(
-            !complete
-                || added.iter().all(|ns| {
-                    let last = self.epochs.get(ns).copied().unwrap_or(0);
-                    (1..=last).all(|epoch| m.sealed.contains(&(ns.clone(), epoch)))
-                }),
-            "shares miss an epoch of a newly readable namespace",
-        )?;
         self.members[index] = m;
         Ok(())
     }
 
     /// The members an entry admits (`members`): each its signed request, its terms and the
     /// epoch shares sealed to it. Every rule of an admitted member holds (§9.2). A home or an
-    /// importer comes in only by a change of law. In a change of law the shares may miss
-    /// epochs made while it waited, which the member is then owed.
+    /// importer comes in only by a change of law. The shares may miss epochs, made while a
+    /// change waited or too many for one entry, which the member is then owed.
     fn admitted_members(
         &self,
         value: Option<Value>,
         entry: &Entry,
+        known_keys: &BTreeSet<Vec<u8>>,
         changes_law: bool,
         admits: bool,
     ) -> Result<Vec<MemberRecord>> {
@@ -2132,8 +2381,9 @@ impl State {
                 account: self.account(),
                 issued_ms: entry.issued,
                 namespaces: &self.namespaces,
-                known_keys: &self.points,
+                known_keys,
                 epochs: admits.then_some(&self.epochs),
+                complete: false,
             };
             let g = crate::v05::members::Grant::parse(Obj::new(item, "members[]")?, ctx)?;
             g.unknown.check()?;
@@ -2161,6 +2411,17 @@ impl State {
             }
             out.push(member);
         }
+        // A change may wait, and would never come into force with the same key brought in twice.
+        // Whether an `admit` may let each of them in is asked first.
+        let mut brought = BTreeSet::new();
+        require(
+            admits
+                || out
+                    .iter()
+                    .flat_map(|m| [&m.request.signing, &m.request.agreement])
+                    .all(|point| brought.insert(point)),
+            "a key is used twice",
+        )?;
         Ok(out)
     }
 
@@ -2294,11 +2555,11 @@ impl State {
         &self,
         proposal: &Entry,
         at_ms: Option<i64>,
-        statement: &model::Statement,
+        statement_bytes: &[u8],
         directory: &BTreeMap<String, Controller>,
         proofs: &BTreeMap<String, Value>,
         prepared: &PreparedKeys,
-    ) -> Result<Vec<model::Signed>> {
+    ) -> Result<Vec<String>> {
         let keys = proposal.env.signer_ids();
         require(
             proposal.env.primary.is_some()
@@ -2306,7 +2567,6 @@ impl State {
                 && proofs.keys().eq(keys.iter()),
             "law evidence and envelope signers differ",
         )?;
-        let statement_bytes = evidence::statement_bytes(statement);
         let mut signed = Vec::new();
         for item in proposal
             .env
@@ -2346,24 +2606,25 @@ impl State {
                 check(&proposal.env.body, &item.signature, item.assertion_bytes())? == verified,
                 "law signature from a key form this reader does not know",
             )?;
-            let statement_assertion =
-                proof_assertion
-                    .as_ref()
-                    .map(|(a, c)| crate::v05::signature::AssertionBytes {
-                        authenticator_data: a,
-                        client_data: c,
-                    });
-            if check(&statement_bytes, &proof, statement_assertion).ok() != Some(verified) {
+            let statement_assertion = proof_assertion.as_ref().map(|(a, c)| {
+                crate::v05::signature::AssertionBytes {
+                    authenticator_data: a,
+                    client_data: c,
+                }
+            });
+            if check(statement_bytes, &proof, statement_assertion).ok() != Some(verified) {
                 return Err(bad_signature("invalid law statement signature"));
             }
-            signed.push(model::Signed {
-                key: id.clone(),
-                statement: statement.clone(),
-            });
+            signed.push(id.clone());
         }
 
         Ok(signed)
     }
+}
+
+/// The last millisecond of a second of the law's clock: a grant is live through all of it.
+fn last_ms(end: u64) -> i64 {
+    i64::try_from(end).ok().and_then(|s| s.checked_mul(1000)?.checked_add(999)).unwrap_or(i64::MAX)
 }
 
 fn model_time(ms: i64) -> u64 {
