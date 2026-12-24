@@ -26,7 +26,7 @@ mod leaving;
 mod ruling;
 mod writing;
 
-pub(crate) use ruling::{LAW_AMEND, LAW_RECOVER, LAW_VETO};
+pub(crate) use ruling::{may_give_up, LAW_AMEND, LAW_RECOVER, LAW_VETO};
 use ruling::{decided, permitted, Rules};
 pub(crate) use writing::Retained;
 pub use writing::MAX_RETAINED_HEADS;
@@ -499,7 +499,7 @@ pub(super) struct Constitution {
     // The grants that ended without a change of law, for good.
     #[serde(default)]
     left: Vec<EndedGrant>,
-    /// The members ended without a change of law since the last one, and the entry that did it.
+    /// Whoever went out without a change of law since the last one, and the entry that did it.
     #[serde(default)]
     put_out: BTreeMap<String, u64>,
     /// Every rule the history carried, for good: what was judged by one is judged again.
@@ -1010,7 +1010,7 @@ impl State {
             .map(|m| m.request.member_id())
             .filter(|id| {
                 carries_member(self.law_in_force(), id)
-                    && !next.law_in_force().grants.iter().any(|g| &g.id == id)
+                    && !carries_member(next.law_in_force(), id)
             })
             .collect()
     }
@@ -1723,7 +1723,12 @@ impl State {
                             !shares,
                             "a change that waits carries no shares: they are owed once it is in force",
                         )?;
+                        for proof in &links {
+                            let link = crate::v05::member_link::MemberLink::parse(proof)?;
+                            require(&link.project == self.account(), "member.link: proof names another project")?;
+                        }
                     }
+                    preview.check_wait_has_home(admitted.iter().any(|m| m.terms.serves_home() && m.terms.expires_ms().is_none()))?;
                     // Neither the proposal nor its descriptors confer rights until enactment.
                     let mut next = self.clone();
                     next.prepared = prepared;
@@ -1874,7 +1879,7 @@ impl State {
         for m in &mut next.members {
             let id = m.request.member_id();
             let was = carries_member(&before, &id);
-            let is = after.grants.iter().any(|g| g.id == id);
+            let is = carries_member(&after, &id);
             if was && !is && m.revoked_seq.is_none() {
                 m.revoked_seq = Some(entry.seq);
                 if m.home == super::state::HomeStatus::NotHome {
@@ -1929,7 +1934,34 @@ impl State {
             }
             next.link_member(proof, entry.seq, entry.issued)?;
         }
+        next.check_wait_has_home(false)?;
         Ok(next)
+    }
+
+    /// The same of a law nobody signed yet, with the members the change lets in.
+    pub(crate) fn check_wait(&self, law: &Law, members: &[Value]) -> Result<()> {
+        let home = |m: &Value| {
+            m["terms"]["serves"].as_array().is_some_and(|s| s.iter().any(|x| x == "home"))
+                && m["terms"].get("expires").is_none_or(Value::is_null)
+        };
+        self.preview_law(law, &BTreeMap::new()).check_wait_has_home(members.iter().any(home))
+    }
+
+    /// A wait counts from when the ordering home recorded the change. With no home, or once that
+    /// home's access has ended, no change would ever come due, not even the one that brings a
+    /// home or ends the wait.
+    fn check_wait_has_home(&self, brings_one: bool) -> Result<()> {
+        if !self.is_v1() || self.law_in_force().amend_delay == 0 || brings_one {
+            return Ok(());
+        }
+        let home = self.law_recording_home();
+        let home = home.ok_or_else(|| {
+            malformed("changes can wait only while a home records them: add a home first")
+        })?;
+        require(
+            home.expires_ms.is_none() && self.member_has_law_grant_at(&home.id, false, i64::MAX),
+            "changes can wait only while a home records them: the home that orders changes may have no end date",
+        )
     }
 }
 
@@ -2012,7 +2044,7 @@ fn removed_members(value: Option<Value>, ends: bool) -> Result<Vec<String>> {
             object.insert("epochs".into(), json!([]));
         }
         let parsed = crate::v05::members::Revoke::parse(Obj::new(item, "removed[]")?)?;
-        parsed.unknown.check()?;
+        require(parsed.unknown.is_empty(), "removed: unexpected field")?;
         require(!out.contains(&parsed.member), "a member is removed once")?;
         out.push(parsed.member);
     }
@@ -2044,7 +2076,7 @@ impl State {
                 for mut member in admitted {
                     waiting.check_brought(&member.request)?;
                     member.via =
-                        self.check_admission(act, signers, entry.issued, &member.terms)?;
+                        self.check_admission(act, signers, entry.issued, &member.terms, Some(&statement.seen))?;
                     // The member's grant joins the law when the entry is finished.
                     next.let_in(member)?;
                 }
@@ -2056,7 +2088,7 @@ impl State {
                 )?;
                 for change in access {
                     waiting.check_given(&change)?;
-                    next.give_more(entry, change, true, Some(signers))?;
+                    next.give_more(entry, change, true, Some((signers, &statement.seen)))?;
                 }
             }
             _ => return Err(malformed("only member.add and member.access admit")),
@@ -2103,13 +2135,13 @@ impl State {
     }
 
     /// More for a member already in: a later end, wider record access, or both. `admitting` is
-    /// who signs when no change of law does.
+    /// who signs, and what they have seen, when no change of law does.
     fn give_more(
         &mut self,
         entry: &Entry,
         change: AccessChange,
         complete: bool,
-        admitting: Option<&[String]>,
+        admitting: Option<(&[String], &handing::Revisions)>,
     ) -> Result<()> {
         let AccessChange {
             member,
@@ -2128,13 +2160,14 @@ impl State {
             .ok_or_else(|| malformed("access for an unknown member"))?;
         let m = &self.members[index];
         let via = match admitting {
-            Some(signers) => self.check_extension(
+            Some((signers, seen)) => self.check_extension(
                 "member.access",
                 signers,
                 entry.issued,
                 m,
                 expires_ms,
                 &records,
+                Some(seen),
             )?,
             // Whoever may change the law takes a member it renews over from its approver.
             None => m.via.clone().filter(|_| expires_ms.is_none()),

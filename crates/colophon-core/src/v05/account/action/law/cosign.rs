@@ -11,7 +11,7 @@ use crate::v05::encoding::decode_base64;
 use crate::v05::encoding::bounds;
 use crate::v05::{malformed, require, Result};
 use colophon_law::rules::Answer;
-use colophon_law::{file, model};
+use colophon_law::file;
 use serde_json::{json, Map, Value};
 
 const FIELDS: [&str; 17] = [
@@ -62,16 +62,15 @@ impl Account {
                 parts.iter().all(|(id, act)| st.answer_in(id, keys, act, self.now_ms) == Answer::Yes)
             }
             LawChange::Leave { account, grant } => world.law(account).is_some_and(|law| {
-                law.grants
-                    .iter()
-                    .any(|g| &g.id == grant && model::speaks(&world, keys, &g.holder))
+                law.grants.iter().any(|g| &g.id == grant && crate::v05::history::law::may_give_up(&world, keys, &g.holder))
             }),
         }
     }
 
-    /// Whether these keys may sign an entry of this kind now (`keyring`, `rekey`, …).
-    pub fn keys_may(&self, act: &str, keys: &[String]) -> bool {
-        self.d.auth.state().permits_at(keys, act, self.now_ms)
+    /// Whether these keys may sign an entry of this kind now (`keyring`, `rekey`, …). Refused
+    /// when that turns on a rule this version cannot run.
+    pub fn keys_may(&self, act: &str, keys: &[String]) -> Result<bool> {
+        self.d.auth.state().decides_at(keys, act, self.now_ms)
     }
 
     /// The device keys any one of which completes this change, beside the keys that signed it.

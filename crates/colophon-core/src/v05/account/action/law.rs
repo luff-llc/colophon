@@ -343,6 +343,7 @@ impl Account {
         if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
             &change
         {
+            st.check_wait(law, &carried.members)?;
             let scopes = self.writing_scopes(law, &carried.accounts);
             if !scopes.is_empty() {
                 (carried.retained, copies) = self.final_writes(scopes)?;
@@ -440,7 +441,7 @@ impl Account {
                 .auth
                 .state()
                 .retained_write(id, ns, proposal, r.authority, r.created_ms, digest, |_| None)
-                .is_some()
+                .is_some_and(|decided| decided != authority::Retained::InTime)
             {
                 settled.insert(digest);
                 continue;
@@ -613,7 +614,7 @@ impl Account {
     /// decide together each may. All this device holds of its writing is kept.
     pub fn begin_end_member(&self, member: &str, signers: &[String]) -> Result<LawEvidence> {
         require(
-            self.keys_may(authority::MEMBER_REMOVE, signers),
+            self.keys_may(authority::MEMBER_REMOVE, signers)?,
             "these keys may not end a member alone",
         )?;
         let carried = authority::Carried {

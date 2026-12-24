@@ -3,7 +3,7 @@
 use super::epochs::{check, epoch, library, plain, NS};
 use super::*;
 
-const RULE: &str = "A namespace is declared with the documents of its kinds, sorted by name. A document may say the language it is written in: absent means 1, which is never written. A reader takes from a document in a later language only its name and its version. The namespace is declared all the same, its other kinds read as ever, and each record of that kind is newerFormat. Anything a reader does not know in a document of a language it does know is malformed, and stops the history.";
+const RULE: &str = "A namespace is declared with the documents of its kinds, sorted by name. A document may say the language it is written in: absent means 1, which is never written. A reader takes from a document in a later language only its name and its version. The namespace is declared all the same, its other kinds read as ever, and each record of that kind is newerFormat. Anything a reader does not know in a document of a language it does know is malformed, and the entry is set aside.";
 
 fn adds(c: &Case, kinds: Value) -> Value {
     json!({"namespaces": [{"namespace": NS, "kinds": kinds}], "epochs": [epoch(c, 1)]})
@@ -38,7 +38,7 @@ pub fn cases(out: &mut Out) {
     ] {
         let mut c = library(title, RULE);
         let env = plain(&c, "namespace.add", adds(&c, kinds), sg![A], 120);
-        c.stops = Some((env, "malformed"));
+        c.refuse(env, "malformed");
         c.write(out, name);
     }
 }

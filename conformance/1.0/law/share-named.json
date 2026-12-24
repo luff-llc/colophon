@@ -150,15 +150,16 @@
     ],
     "owned": {},
     "readers": [],
-    "result": "malformed",
+    "result": "ok",
     "setAside": {
       "26a56244c1b7f9f5033610bceb392886f700fe0bac7a997c02f707215ea5848d": "malformed",
+      "45be68db9726dd27de44c3011c22f14af0c479d5510ddb042d9a1d29817e4c4a": "malformed",
       "a6ae0249b4680a708a7a1bd322ea4d3da872bde8cbae8d2f2dd8c166315fcbc6": "malformed",
       "a894087d5ca4bd545f8ce351feb1eca0371786f325d92b09720b03ffb4ad3695": "malformed"
     },
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",
-  "rule": "A renew without expires seals more epochs to a member, at most one share of each. Signers without the act renew may do it by rekey, when one of them may read alone and the member may read. A member keeps every share it was sent, and uses the first that opens to the key the epoch's check names.",
+  "rule": "A renew without expires seals more epochs to a member, at most one share of each. Its signers need the act renew or rekey, one of them may read alone, and the law lets the member read what is sealed to it. A member keeps every share it was sent, and uses the first that opens to the key the epoch's check names.",
   "title": "Only the entry that makes an epoch has its check"
 }

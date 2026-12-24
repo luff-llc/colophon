@@ -3399,7 +3399,7 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     // namespaces it read get a new key. What it wrote before stays.
     let me = [s.id().to_owned()];
     let account = s.engine.account();
-    let done = if crate::cosign::together(account) && account.keys_may("member.remove", &me) {
+    let done = if crate::cosign::together(account) && account.keys_may("member.remove", &me)? {
         // Owners decide together who comes in; each may end a member's access alone.
         let evidence = account.begin_end_member(&m.member.id, &me)?;
         s.adopt(evidence)?;

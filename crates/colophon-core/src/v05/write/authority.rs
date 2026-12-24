@@ -2457,7 +2457,7 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
     match kind {
         Kind::Grant { terms, .. } => {
             let terms = Terms::parse(terms.clone(), TermsKind::Member)?;
-            state.check_admission("grant", signers, issued_ms, &terms)?;
+            state.check_admission("grant", signers, issued_ms, &terms, None)?;
         }
         Kind::Renew {
             member: id,
@@ -2469,7 +2469,7 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
                 .map(|e| crate::v05::encoding::date(e, "expires"))
                 .transpose()?;
             let act = state.renew_act(ends.is_some(), signers, issued_ms)?;
-            state.check_extension(act, signers, issued_ms, member(id)?, ends, &[])?;
+            state.check_extension(act, signers, issued_ms, member(id)?, ends, &[], None)?;
         }
         Kind::Widen {
             member: id,
@@ -2478,7 +2478,7 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
         } => {
             let terms = Terms::parse(serde_json::json!({ "records": records }), TermsKind::Member)?;
             let more = terms.records().unwrap_or_default();
-            state.check_extension("widen", signers, issued_ms, member(id)?, None, more)?;
+            state.check_extension("widen", signers, issued_ms, member(id)?, None, more, None)?;
         }
         _ => {}
     }

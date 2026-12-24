@@ -113,8 +113,10 @@
     "members": [],
     "owned": {},
     "readers": [],
-    "result": "malformed",
-    "setAside": {},
+    "result": "ok",
+    "setAside": {
+      "bc97d27a892450b51e5a99d2e0cf9714ddaf1e9b4eb4b6940df9787bf7ca6168": "malformed"
+    },
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",

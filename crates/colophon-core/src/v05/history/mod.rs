@@ -163,8 +163,9 @@ pub struct Persisted {
 /// 21: grants end without a change of law.
 /// 22: a member keeps every share it was given, and an epoch names its key.
 /// 23: who was ended without a change of law, until the next one.
-/// 24: the documents of the rules a law names, and records held by one.
-const CHECKPOINT_VERSION: u32 = 24;
+/// 24: writing whose time limit ran out before a change of law keeps what was written in time.
+/// 25: the documents of the rules a law names, and records held by one.
+const CHECKPOINT_VERSION: u32 = 25;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()
@@ -950,6 +951,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     let mut seen = std::collections::BTreeSet::new();
     let mut parse_failures: BTreeMap<u64, (String, Failure)> = BTreeMap::new();
     let mut set_aside = BTreeMap::new();
+    let mut unread = Vec::new();
     for (index, bytes) in objects.entries.iter().enumerate() {
         let parsed = parse_entry(bytes);
         // Merging appends new objects after the retained ones. A saved history
@@ -984,6 +986,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
                     set_aside.insert(d, f);
                     continue;
                 }
+                unread.push((d.clone(), f.clone()));
                 match parse_failures.get(&seq) {
                     Some((old, _)) if old <= &d => {}
                     _ => {
@@ -1063,6 +1066,9 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         now_ms,
     };
     let st = folder.run(st, &mut verdict, true);
+    if st.as_ref().is_some_and(State::is_v1) {
+        verdict.set_aside.extend(unread);
+    }
     finish_verdict(&mut verdict, st, persisted);
     if verdict.stopped.is_none() {
         verdict.required_version = None;
@@ -1114,7 +1120,8 @@ impl Folder<'_> {
                 .unwrap_or_default();
             let frozen = st.as_ref().is_some_and(State::combined_frozen);
             if candidates.is_empty() {
-                if frozen {
+                // A 1.0 library sets aside what nobody can read, like any refused entry.
+                if frozen || st.as_ref().is_some_and(State::is_v1) {
                     break;
                 }
                 if let Some((_, f)) = self.parse_failures.get(&seq) {
@@ -1168,6 +1175,10 @@ impl Folder<'_> {
                                 // this reader: past it the law here would not be the law.
                                 || (e.is_law() && !matches!(f, Failure::NewerFormat(_)))
                                 || e.kind == CombinedLibrary::KIND
+                                || (st.as_ref().is_some_and(State::is_v1)
+                                    && !e.is_law()
+                                    && (!matches!(f, Failure::NewerFormat(_))
+                                        || st.as_ref().is_some_and(|s| !state::authenticated_body(s, e))))
                                 || st.as_ref().is_some_and(|s| {
                                     s.protocol() != e.protocol() || state::retired_in_v1(s, e)
                                 }) =>

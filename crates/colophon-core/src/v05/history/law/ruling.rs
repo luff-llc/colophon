@@ -298,6 +298,14 @@ pub(super) fn ruled_open(v: &Validator) -> bool {
     v.speaks_with(&willing(v.rules()), &|_: &str, _: Level| false)
 }
 
+/// Whether these keys may give up a grant `holder` has: every rule is taken to say yes, so none
+/// keeps anyone in, and rules alone give up nothing. As the model's `ruledLeave`.
+pub(crate) fn may_give_up(world: &World, keys: &[String], holder: &Validator) -> bool {
+    let rules = willing(world.rules());
+    model::speaks(world, &[keys, &rules].concat(), holder)
+        && (model::speaks(world, keys, holder) || !model::speaks(world, &rules, holder))
+}
+
 /// `yes`, or the refusal, or that this reader cannot tell.
 pub(super) fn permitted(answer: Answer, refusal: &str) -> Result<()> {
     if decided(answer)? {

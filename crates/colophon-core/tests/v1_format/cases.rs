@@ -5,6 +5,7 @@
 mod ending;
 mod epochs;
 mod founding;
+mod going;
 mod kinds;
 mod rules;
 
@@ -411,17 +412,27 @@ impl Case {
     }
     /// A home that orders the library's entries: a member with its place in the law.
     fn home(&mut self, owner: &Key, at: i64) -> Key {
+        let (home, law, item) = self.homed(&self.law, json!({"serves": ["home"]}));
+        let mut e = self.change("amend", &law, &[owner], at);
+        e.fields["members"] = json!([item]);
+        let env = self.sign(&e);
+        self.installed(env, &law);
+        self.members.push(home.id.clone());
+        home
+    }
+    /// The library's home, `law` with its two grants, and its item with these terms.
+    fn homed(&self, law: &Value, terms: Value) -> (Key, Value, Value) {
         let (home, agree) = (derived("v1/home"), derived("v1/home/agreement"));
         let request = request(
             &self.id(),
             &home,
             &agree,
             "server",
-            json!({"serves": ["home"]}),
+            terms.clone(),
             "Home",
             Some(json!({"endpoints": [format!("https://home.example/v1/accounts/{}", self.id())]})),
         );
-        let mut law = self.law.clone();
+        let mut law = law.clone();
         let grants = law["grants"].as_array_mut().unwrap();
         grants.push(grant(
             &format!("home:{}", home.id),
@@ -429,13 +440,7 @@ impl Case {
             &["home.carry", "home.order"],
         ));
         grants.push(member_grant(&home));
-        let mut e = self.change("amend", &law, &[owner], at);
-        e.fields["members"] =
-            json!([{"request": request, "terms": {"serves": ["home"]}, "shares": []}]);
-        let env = self.sign(&e);
-        self.installed(env, &law);
-        self.members.push(home.id.clone());
-        home
+        (home, law, json!({"request": request, "terms": terms, "shares": []}))
     }
     fn receipt(&self, home: &Key, entry: &Value, at: i64) -> Value {
         envelope(
@@ -538,6 +543,7 @@ pub fn build(format: &Value) -> Out {
     ending::cases(&mut out);
     epochs::cases(&mut out);
     founding::cases(&mut out);
+    going::cases(&mut out);
     kinds::cases(&mut out);
     rules::cases(&mut out);
     members(&mut out);

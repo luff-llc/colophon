@@ -102,11 +102,13 @@
     "library": "2d4684721212b29ba0fe498dcc59f51aa9b91e20a773d89e813baa9f88062cee",
     "members": [],
     "owned": {},
-    "result": "malformed",
-    "setAside": {},
+    "result": "ok",
+    "setAside": {
+      "a5c375e049e1c74511a2618c9abd25e1fa55ce6f39bf95a2329a14cc7125e866": "malformed"
+    },
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",
-  "rule": "A namespace is declared with the documents of its kinds, sorted by name. A document may say the language it is written in: absent means 1, which is never written. A reader takes from a document in a later language only its name and its version. The namespace is declared all the same, its other kinds read as ever, and each record of that kind is newerFormat. Anything a reader does not know in a document of a language it does know is malformed, and stops the history.",
+  "rule": "A namespace is declared with the documents of its kinds, sorted by name. A document may say the language it is written in: absent means 1, which is never written. A reader takes from a document in a later language only its name and its version. The namespace is declared all the same, its other kinds read as ever, and each record of that kind is newerFormat. Anything a reader does not know in a document of a language it does know is malformed, and the entry is set aside.",
   "title": "Kinds are sorted by name, whatever their language"
 }

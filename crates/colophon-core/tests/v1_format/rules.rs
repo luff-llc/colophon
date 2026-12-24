@@ -360,7 +360,7 @@ fn readers(out: &mut Out) {
     c.answer(sg![K1], "read", OPEN, true);
     c.answer(sg![K1], "rekey", OPEN, true);
     let env = plain(&c, "rekey", json!({"epochs": [epoch(&c, 2)]}), sg![K1], OPEN);
-    c.stops = Some((env, "badSignature"));
+    c.refuse(env, "badSignature");
     c.write(out, "rule-makes-no-reader");
 
     // The rule may hold the act itself: an owner makes keys in office hours.
@@ -380,7 +380,7 @@ fn readers(out: &mut Out) {
     says(&mut c, "rekey", 32_500);
     made(&mut c, "rekey", sg![A], OPEN);
     let env = plain(&c, "rekey", json!({"epochs": [epoch(&c, 3)]}), sg![A], 32_500);
-    c.stops = Some((env, "badSignature"));
+    c.refuse(env, "badSignature");
     assert_eq!(c.epochs[NS].len(), 2);
     c.write(out, "rule-rekey");
 }
