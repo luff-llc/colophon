@@ -488,6 +488,8 @@ fn bring_in(
             .ok_or_else(|| CliError::refused("unavailable", "a file is no longer on this computer. Preview this step again"))
     })?;
     into.sync_import(env)?;
+    // Its own close may have started meanwhile, and then nothing of this was sent.
+    into.require_open()?;
     let check = into.engine.account().check_merge(&before, source.engine.account(), &spaces, &tried.absent)?;
     let whole = check == tried.check;
     if !whole {
@@ -535,6 +537,23 @@ fn check_nothing_held(from: &Account, copies: &[&Account]) -> CliResult<u64> {
     Ok(held.values().sum::<usize>() as u64)
 }
 
+/// A library whose close was cut off still needs the one it names to take its last changes, so that one
+/// stays open until then. Only libraries kept on this computer can be asked.
+fn check_none_closing_into(env: &Env, closing: &MemberDir) -> CliResult<()> {
+    for dir in list_members(&env.root)?.into_iter().filter(|dir| dir.account != closing.account) {
+        let id = dir.account.clone();
+        // One that can't be opened can't be closed from here either.
+        let Ok(session) = Session::open_snapshot(env, dir) else { continue };
+        let account = session.engine.account();
+        if !account.is_combined_frozen() && account.combined_into().is_some_and(|into| into.into.as_str() == closing.account) {
+            return Err(CliError::refused("unavailable", &format!(
+                "library {id} has not finished closing into this one: finish that first"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn close_aside(
     env: &mut Env,
     into: &mut Session,
@@ -563,6 +582,9 @@ fn close_aside(
     let from = source.remove(at);
     let account = from.engine.account();
     account.check_close_destination(into.engine.account())?;
+    if account.combined_into().is_none() {
+        check_none_closing_into(env, &from.dir)?;
+    }
     let keys = account.close_aside_keys(&held);
     let mut too_late = 0;
     if !account.is_combined_frozen() {
@@ -590,8 +612,12 @@ fn close_aside(
     let own = if keys.already_closed { Default::default() } else { account.left_to(into.engine.account())? };
     let mut said = String::new();
     if !keys.already_closed {
-        said = format!("Closing can't be undone. From its first step on, this library takes no more changes on any device. The records stay in {}.",
-            into.engine.account().library_label().unwrap_or_else(|| into.dir.account.clone()));
+        if keys.reason.is_none() {
+            said.push_str("Closing can't be undone. From its first step on, this library takes no more changes on any device, \
+                once all its homes run this version. ");
+        }
+        said.push_str(&format!("The records stay in {}.",
+            into.engine.account().library_label().unwrap_or_else(|| into.dir.account.clone())));
         if !others.is_empty() {
             said.push_str(&format!("\nThese can still write to the library that closes: {}. What they have not sent \
                 when it closes stays on them, so sync each of them first.", others.join(", ")));
