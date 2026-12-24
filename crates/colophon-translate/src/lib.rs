@@ -14,7 +14,7 @@ use std::fmt;
 
 pub use document::{KindName, Translation, ENGINE, FORMAT};
 pub use part::{parts, Part};
-pub use row::{way, Installed, Read, Record, Row, View, Way, MOST_STEPS};
+pub use row::{way, Installed, Read, Record, Removal, Row, View, Way, MOST_STEPS};
 
 /// Why something was not done, as the cases name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

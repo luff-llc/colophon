@@ -19,9 +19,16 @@ fn kinds(v: &Value) -> Kinds {
 }
 
 fn install(document: &Value, kinds: &Kinds) -> Result<Installed, Refused> {
-    let t = Translation::read(document)?;
+    installed(Translation::read(document)?, kinds)
+}
+
+fn installed(t: Translation, kinds: &Kinds) -> Result<Installed, Refused> {
     let kind = |name: &KindName| &kinds[&name.to_string()];
     Installed::new(t.clone(), kind(&t.from), kind(&t.to))
+}
+
+fn told(t: &Installed) -> Value {
+    json!({"notCarried": t.not_carried(), "notGiven": t.not_given(), "readOnly": t.read_only()})
 }
 
 fn write(r: Result<Map<String, Value>, Refused>) -> Value {
@@ -40,10 +47,13 @@ fn answer(c: &Value, kinds: &Kinds) -> Value {
             None => json!("misfit"),
         };
     }
-    let written = c["text"]
-        .as_str()
-        .map(|text| vec![serde_json::from_str(text).unwrap()]);
-    let documents = written.as_ref().or(c["translations"].as_array()).unwrap();
+    if let Some(text) = c["text"].as_str() {
+        return match Translation::parse(text).and_then(|t| installed(t, kinds)) {
+            Ok(t) => told(&t),
+            Err(e) => json!(e.code.name()),
+        };
+    }
+    let documents = c["translations"].as_array().unwrap();
     let object = |v: &Value| v.as_object().cloned().unwrap();
     if c["do"] == "way" {
         let known: Vec<Translation> = documents
@@ -68,7 +78,7 @@ fn answer(c: &Value, kinds: &Kinds) -> Value {
         Err(Refused { code, .. }) => return json!(code.name()),
     };
     if c["do"] == "install" {
-        return json!({"notCarried": steps[0].not_carried(), "notGiven": steps[0].not_given(), "readOnly": steps[0].read_only()});
+        return told(&steps[0]);
     }
     let steps: Vec<&Installed> = steps.iter().collect();
     let row = Row::new(&steps).unwrap();
@@ -90,10 +100,13 @@ fn answer(c: &Value, kinds: &Kinds) -> Value {
         value: &value,
         operation: c["record"]["operation"].as_str(),
     };
-    write(match c["do"].as_str() {
-        Some("remove") => row.remove(record),
-        _ => row.write(record, &object(&c["change"])),
-    })
+    if c["do"] == "remove" {
+        return match row.remove(record) {
+            Ok(r) => json!({"write": r.write, "undo": r.undo}),
+            Err(e) => json!(e.code.name()),
+        };
+    }
+    write(row.write(record, &object(&c["change"])))
 }
 
 #[test]
@@ -485,6 +498,16 @@ fn what_is_written_reads_back() {
                         Read::Skips,
                         "{kept} {written:?} {row:?}"
                     );
+                    // Writing `undo` over that brings back the record as it was, but for its basis.
+                    let undo = removed["undo"].as_object().unwrap();
+                    let replaced = documents["p/a"]["merge"] == "replace";
+                    let mut back = if replaced { Map::new() } else { with(written) };
+                    back.extend(undo.clone());
+                    let mut was = value.clone();
+                    for record in [&mut back, &mut was] {
+                        record.retain(|k, v| !v.is_null() && parsed["p/a"].basis() != Some(k));
+                    }
+                    assert_eq!(back, was, "{kept} {written:?} {undo:?} {row:?}");
                 }
                 if let Some(written) = made["write"].as_object() {
                     let mut after = with(written);

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use colophon_core::v05::encoding::{canonical, canonical_bounded_at};
+use colophon_core::v05::encoding::{canonical, canonical_bounded_at, strict_parse};
 use colophon_core::v05::terms::{valid_kind, valid_namespace};
 use serde_json::{Map, Value};
 
@@ -221,6 +221,15 @@ impl Translation {
     /// Whether anything may be written through it: not with `"back": false`.
     pub fn can_write(&self) -> bool {
         self.back.is_some()
+    }
+
+    /// Read a document from its text, which is how one is installed: once parsed, nobody can tell
+    /// that a name was given twice.
+    pub fn parse(text: &str) -> Result<Translation, Refused> {
+        match strict_parse(text.as_bytes()) {
+            Ok(document) => Self::read(&document),
+            Err(e) => malformed(e.to_string()),
+        }
     }
 
     /// Read a document. One for a newer reader is [`Code::Later`], anything else that is not a

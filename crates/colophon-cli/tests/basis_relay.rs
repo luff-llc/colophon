@@ -170,6 +170,27 @@ fn two_agents_race_for_a_request_and_the_loser_is_told() {
             }
         }
 
+        // Kept on this computer, a write says that it is not known yet whether it counts.
+        let kept = run(
+            &agents[1],
+            p,
+            &[
+                "call",
+                "work__request",
+                "--no-sync",
+                "--input",
+                &format!(r#"{{"id":"k{round}","text":"Tea"}}"#),
+            ],
+        );
+        assert_eq!(kept["published"], false, "{kept}");
+        assert!(
+            kept["detail"]
+                .as_str()
+                .unwrap()
+                .contains("invalidOperations"),
+            "{kept}"
+        );
+
         // An agent that decides on the first state again is told before anything is signed.
         let late = write(&agents[0], &id, json!({"taker": "late", "basis": basis})).unwrap_err();
         assert_eq!(late.reason(), "outdated", "{late:?}");

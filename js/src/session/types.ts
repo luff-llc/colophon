@@ -56,7 +56,7 @@ export interface InvalidOperation {
   record: string | null;
   author: string;
   kind: string;
-  reason: { code: 'rule' | 'payload'; detail: string } | { code: 'unknownKind' };
+  reason: { code: 'rule' | 'payload' | 'outdated'; detail: string } | { code: 'unknownKind' };
 }
 
 /** A delivery route a host registers with each home (§17.5: at least two, on different devices or services). */

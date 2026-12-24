@@ -4875,7 +4875,7 @@ fn one_of_two_agents_gets_a_request_in_any_arrival_order() {
     let (read, refused) = (kinds_v2_read(&f.account), rows(&f.account));
     assert_eq!(read["invalid"], 1);
     assert_eq!(refused.as_array().unwrap().len(), 1);
-    assert_eq!(refused[0]["reason"], json!({"code": "rule", "detail": "basis: basis"}));
+    assert_eq!(refused[0]["reason"], json!({"code": "outdated", "detail": "basis: basis"}));
     let winner = &read["records"]["request"][0]["updated"]["author"];
     assert_ne!(winner, &refused[0]["author"]);
     let records = f.account.records().to_vec();

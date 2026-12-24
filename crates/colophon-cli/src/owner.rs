@@ -2477,7 +2477,7 @@ pub(crate) fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]
                     .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
                 1 << 20,
             )?;
-            let mut kinds: Vec<Value> = match serde_json::from_str::<Value>(&text) {
+            let mut kinds: Vec<Value> = match crate::args::parse_json(&text) {
                 Ok(Value::Array(k)) if !k.is_empty() && k.iter().all(|d| d["name"].is_string()) => {
                     k
                 }
@@ -2709,7 +2709,7 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         return Err(usage("write <namespace> <kind> <json>"));
     };
     let payload: Value =
-        serde_json::from_str(payload).map_err(|_| usage("the payload is a JSON object"))?;
+        crate::args::parse_json(payload).map_err(|e| usage(format!("the payload is a JSON object: {e}")))?;
     let level = if o.has("--propose") {
         colophon_core::v05::records::Level::Propose
     } else {
@@ -3317,7 +3317,7 @@ fn kinds_update(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
         1 << 20,
     )?;
-    let document: Value = match serde_json::from_str::<Value>(&text) {
+    let document: Value = match crate::args::parse_json(&text) {
         Ok(d @ Value::Object(_)) if d["name"].is_string() => d,
         _ => return Err(usage("the file holds one kind document, with a name")),
     };

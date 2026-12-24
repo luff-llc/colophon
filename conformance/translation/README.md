@@ -69,7 +69,8 @@ The document is at most 65,536 bytes in Colophon's canonical JSON (names sorted 
 no spaces) and nests at most 64 deep. Every number in it is an integer from −(2^53 − 1) to 2^53 − 1,
 written without a point or an exponent, and not `-0`: some languages cannot tell `2.0` from `2` once it
 is parsed. So whoever installs a translation reads it from its text, and one that is already parsed was
-checked before it was stored. Where text is parsed, no name is given twice.
+checked before it was stored. Text that is not JSON, gives a name twice in one object (however it is escaped), holds a
+number too large for a double or a lone surrogate, or nests more than 64 deep is malformed, whatever `format` it names.
 Anything else is
 **malformed**, with two exceptions that ask for a newer reader and are **later**: a `format`
 `colophon/translation/N` with `N` above 1 (nothing else in it is looked at), and an
@@ -163,6 +164,13 @@ What `remove` says is written, but for the fields that hold it already, by 4 and
 write after which the record may be out of view, and by the check at installing it always is. Without a
 `remove` it is **refused**, and the app says that the record can only be removed where it comes from.
 
+Once it is written the record is out of view, so nothing more can be written to it this way. The answer
+therefore also has `undo`: what to write to the original to take the removal back. That is the earlier value of each field written, `null` where
+there was none, or the whole earlier record when the original kind is `replace`. It is empty if nothing was written. The app
+keeps it for as long as it offers to undo. It holds no `basis`: if the kind has one and the fields need it, whoever takes the
+removal back adds the operation that last wrote the record then. The original kind judges it like any write, so a
+field it lists in `once` stays, and so may one that `transitions` lets go only one way.
+
 ## Making a record
 
 Given an `id` (none if `from` is `append`) and a value as a record of `to`, start from `back`, and
@@ -247,7 +255,7 @@ record shown through one always says which record it really is.
 | `install` | one translation, or `text`: the document as text | `{"notCarried": […], "notGiven": […], "readOnly": […]}`, `"malformed"`, `"later"`, `"field"`, `"type"`, `"value"`, `"required"` |
 | `read` | `record`: `{"id", "value"}` | `{"value": …}`, with `"leftOut": […]` if something is, `"skips"`, `"misfit"` |
 | `write` | `record` (with `operation` where there is a basis), `change` | `{"write": …}` (no `id`), `"refused"` |
-| `remove` | `record`, as in `write` | `{"write": …}` (no `id`), `"refused"` |
+| `remove` | `record`, as in `write` | `{"write": …, "undo": …}` (no `id`), `"refused"` |
 | `make` | `id` (absent for `append`), `value` | `{"write": …}` (no `id`), `"refused"` |
 | `record` | `part`: `namespace/kind` in `parts.json`, `row` | `{"id": …, "value": …}`, `"misfit"` |
 | `way` | `from`, `to` (`namespace/kind`) | a list of names, `"none"`, `"ambiguous"` |

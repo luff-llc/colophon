@@ -773,12 +773,17 @@ pub fn read_input(input: &Input) -> CliResult<Value> {
             read_limited(f, MAX_INPUT)?
         }
     };
-    let v: Value = serde_json::from_str(&text)
-        .map_err(|e| CliError::Usage(format!("the input is not JSON: {e}")))?;
+    let v = parse_json(&text).map_err(|e| CliError::Usage(format!("the input is not JSON: {e}")))?;
     if !v.is_object() {
         return Err(CliError::Usage("the input is a JSON object".into()));
     }
     Ok(v)
+}
+
+/// JSON as a person or program hands it over. A name given twice in one object is refused: most
+/// parsers keep the last without a word, and what gets signed is then not what was read.
+pub(crate) fn parse_json(text: &str) -> Result<Value, String> {
+    colophon_core::v05::encoding::strict_parse(text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// The most input text read: the core's bound on a call's canonical input, with room for the
@@ -1055,6 +1060,8 @@ mod tests {
         assert_eq!(read_input(&Input::Empty).unwrap(), json!({}));
         assert!(read_input(&Input::Inline("[1]".into())).is_err());
         assert!(read_input(&Input::Inline("{".into())).is_err());
+        let twice = read_input(&Input::Inline(r#"{"a":{"per":60,"per":2}}"#.into()));
+        assert!(matches!(twice, Err(CliError::Usage(_))), "{twice:?}");
         assert_eq!(
             read_input(&Input::Inline("{\"a\":1}".into())).unwrap(),
             json!({"a": 1})
