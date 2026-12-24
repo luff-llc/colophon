@@ -710,13 +710,16 @@ fn replaceable(path: &str) -> bool {
     path.starts_with("state/") || path.starts_with("heads/") || path.starts_with("records/heads/")
 }
 
+/// Files in memory, by store path.
+type Files = BTreeMap<String, Vec<u8>>;
+
 /// The replica: the record store the engine reads, as files at their store paths, reached only
 /// through the member directory's descriptor.
 #[derive(Debug, Clone)]
 pub struct Replica {
     dir: Arc<Dir>,
     /// What a trial wrote: kept in memory over the files, and gone with it.
-    trial: Option<Arc<Mutex<BTreeMap<String, Vec<u8>>>>>,
+    trial: Option<Arc<Mutex<Files>>>,
 }
 
 impl Replica {
@@ -739,7 +742,7 @@ impl Replica {
         Self { dir: self.dir.clone(), trial: Some(Arc::default()) }
     }
 
-    fn trial_files(&self) -> Option<std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>>> {
+    fn trial_files(&self) -> Option<std::sync::MutexGuard<'_, Files>> {
         self.trial.as_ref().map(|files| files.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
