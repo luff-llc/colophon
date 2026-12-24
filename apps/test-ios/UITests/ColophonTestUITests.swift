@@ -38,6 +38,17 @@ import XCTest
     private func tapTab(_ name: String) { app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch.tap() }
 
     private func createWithSoftwareOwner() {
+        if env("COLOPHON_USE_STAGING") != nil {
+            wait(app.buttons["useStaging"], 20)
+            app.buttons["useStaging"].tap()
+            // Choosing a home clears the token of the one before. The build script's token is its local home's, never this one's.
+            if let token = env("COLOPHON_STAGING_TOKEN") {
+                let field = app.secureTextFields["provisionerToken"]
+                wait(field, 10)
+                field.tap()
+                field.typeText(token + "\n")
+            }
+        }
         let create = app.buttons["createSoftware"]
         // The setup form is longer than the screen: scroll until the button is there.
         for _ in 0..<8 where !create.exists { app.swipeUp() }

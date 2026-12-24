@@ -1319,10 +1319,13 @@ impl Account {
 
     /// Whether this member has a verified local controller link for display-name writes.
     pub fn can_import_display_names(&self) -> bool {
-        self.d
-            .auth
-            .state()
-            .member_is_controller_at(self.identity().id(), self.head().0)
+        self.is_controller_member(self.identity().id())
+    }
+
+    /// Whether a key that holds this library's control vouched for `member` as its own, and still
+    /// holds it. Only such a member writes what the kinds reserve for controllers.
+    pub fn is_controller_member(&self, member: &str) -> bool {
+        self.d.auth.state().member_is_controller_at(member, self.head().0)
     }
 
     /// Namespaces an ordinary device can hand to a temporary combine importer without

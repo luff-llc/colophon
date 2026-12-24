@@ -6,7 +6,8 @@ An internal test tool for the Colophon 0.5 Swift SDK: create or join an account,
 prove who made it, or that the home and the account are theirs (a signed invite is planned for 0.6). Approving a device
 is safe against a relay: the owner device scans the new device's request from its screen, and the SDK approves only the
 key that scan paired (spec §7.3, §9.1); no request that arrives any other way can be approved.
-see exactly what the session says. Not a product. Bundle ID `works.luff.colophon.testapp` (the Android app uses the same).
+see exactly what the session says. Its keys are in a Keychain group of its own, so Reset and Sign out never touch the
+keys other apps on the device share. Not a product. Bundle ID `works.luff.colophon.testapp` (the Android app uses the same).
 
 ## Build and run
 
@@ -21,7 +22,16 @@ COLOPHON_TEAM_ID=ABCDE12345 scripts/build-test-ios.sh --device   # device build,
 
 The project (`ColophonTest.xcodeproj`) is checked in and small: the `App` and `UITests` folders are synchronised groups,
 so a new Swift file needs no project edit. It depends on the repository's root package (`ColophonSession`,
-`ColophonKeys`). No signing team, profile or entitlement is checked in.
+`ColophonKeys`). No signing team or profile is checked in.
+
+A build from before the app had its own Keychain group keeps its records, home settings and any owner key here, but
+not the device key that opens its library, and that key is not carried over. What to do depends on the device:
+
+* **It joined a library**: sync in the old build if you need its notes, install the new one, Reset from the setup screen
+  and join again.
+* **It created a library**: do not Reset it while you need that library. Reset deletes its owner key, possibly the only
+  one, and without an owner nobody can let a device in again. Make another device an owner first, while
+  the old build still runs. This app has no screen for that, so if you can't do it another way, keep the old build.
 
 ## Point it at a home
 
@@ -66,7 +76,7 @@ is the same door. Requests carry
   head's body; the engine verifies it), the last answer and the last refusal with the HTTP status and the home's `result` (only a result the spec's §1 grammar
   allows; no other byte of a response body is shown, logged or written),
   the last sync's outcome (`complete` only with no fault or issue left), session error, home faults and issues in full,
-  pending changes with their deadlines and Veto, the homes, Lock and Unlock, Sign out, Reset. Devices lists the members
+  the changes waiting to take effect, when each is due and Cancel waiting changes, the homes, Lock and Unlock, Sign out, Reset. Devices lists the members
   with Revoke for an owner. The log keeps the last 200 events.
 * **Lock** happens when the app goes to the background and unlocks on return. **Sign out** wipes this device's records,
   session state and Keychain items (member, owner and device keys); the home settings stay. **Reset this device** also
