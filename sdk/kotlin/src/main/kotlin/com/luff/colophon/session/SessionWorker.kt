@@ -743,13 +743,22 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * Each waits for an exchange that began after it was due, so that what others wrote meanwhile is held here and can hold it off.
      */
     private suspend fun enactOwnDue(engine: ColophonEngine, then: suspend (Written) -> Unit) {
-        val due = engine.run(::waitingChanges).filter { it.dueMs <= nowMs }
-        if (due.isEmpty()) return
-        val ownerId = ownerId() ?: return
-        for (change in due) if (change.by == ownerId && heardSince(engine, change.dueMs)) {
+        for (change in ownDue(engine)) if (heardSince(engine, change.dueMs)) {
             try { engine.execute(KeyCustody(mapOf()), then) { it.beginLawEnact(change.id, ByteArray(0)) } }
             catch (_: AccountException) { /* The delay counts from the home's recording: it is not over yet, or the change can't be made as signed. */ }
         }
+    }
+    /** The changes this device's owner key signed whose delay has passed. */
+    private suspend fun ownDue(engine: ColophonEngine): List<WaitingChange> {
+        val due = engine.run(::waitingChanges).filter { it.dueMs <= nowMs }
+        if (due.isEmpty()) return due
+        val ownerId = ownerId() ?: return emptyList()
+        return due.filter { it.by == ownerId }
+    }
+    /** Whether a change this device should put in force waits only for an exchange ([enactOwnDue]). */
+    suspend fun dueChangeAwaitsSync(): Boolean = gated {
+        val held = engine
+        held != null && !held.isLocked && ownDue(held).any { !heardSince(held, it.dueMs) }
     }
     /**
      * Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature.
