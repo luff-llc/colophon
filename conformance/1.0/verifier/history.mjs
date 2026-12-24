@@ -30,8 +30,10 @@ const DOMAIN = "colophon-law/v1";
 const KEY_DOMAIN = "colophon-law/key/v1";
 const MARKER = "colophon/authority/6";
 const EARLIER = "colophon/authority/5";
-const KEY_ID = /^[0-9a-f]{32}$/;
-const DIGEST = /^[0-9a-f]{64}$/;
+/** Text of this form: a list with such a text in it is none. */
+const textLike = (form) => ({ test: (v) => typeof v === "string" && form.test(v) });
+const KEY_ID = textLike(/^[0-9a-f]{32}$/);
+const DIGEST = textLike(/^[0-9a-f]{64}$/);
 const WINDOW = 300_000;
 /** Most bytes of what a passkey signs. */
 const CLIENT_DATA = 8_192;
@@ -49,7 +51,11 @@ function bytes(text, code = "malformed") {
 }
 const seconds = (ms) => Math.floor(ms / 1000);
 
-/** The value of canonical JSON bytes: anything written another way is malformed. */
+/** Numbers in what is signed are whole, and no larger than every reader holds exactly. */
+const isWhole = (v) => typeof v === "number" ? Number.isSafeInteger(v) && !Object.is(v, -0)
+  : v === null || typeof v !== "object" || Object.values(v).every(isWhole);
+
+/** The object in canonical JSON bytes: anything written another way is malformed. */
 function readBody(raw, bound) {
   need(raw.length <= bound, "too long");
   let value;
@@ -58,7 +64,9 @@ function readBody(raw, bound) {
   } catch {
     need(false, "not JSON");
   }
+  need(isObject(value), "an object");
   need(isShallow(value, NESTING), "nested too deep");
+  need(isWhole(value), "a number that is not whole, or too large");
   need(Buffer.from(canonical(value)).equals(raw), "not canonical");
   return value;
 }
@@ -153,6 +161,8 @@ function readController(c, later) {
   closed(c, ["key", "label", "roles"], ["holder", "verification", "audiences"]);
   const raw = c.key?.form === "raw";
   need(raw || c.key?.form === "webauthn", "key form");
+  need(!(raw ? ["rp", "credential", "origins", "authorityOrigins"] : ["agreement"]).some((f) => Object.hasOwn(c.key, f)),
+    "a field of the other form");
   closed(c.key, raw ? ["form", "signing"] : ["form", "signing", "rp", "credential"],
     raw ? ["agreement"] : ["origins", "authorityOrigins"]);
   const points = [bytes(c.key.signing), ...(c.key.agreement !== undefined ? [bytes(c.key.agreement)] : [])];
@@ -169,7 +179,10 @@ function readController(c, later) {
       origins?.includes(o) || (isWeb(o) && (o.slice(8) === rp || o.endsWith(`.${rp}`))))), "authorityOrigins");
   }
   need(sized(c.label, 200), "label");
-  need(rising(c.roles, ROLES.length) && c.roles.every((r) => ROLES.includes(r)), "roles");
+  need(rising(c.roles, later ? Infinity : ROLES.length), "roles");
+  const strange = c.roles.filter((r) => !ROLES.includes(r));
+  later?.push(...strange);
+  need(later || strange.length === 0, "roles");
   need(c.roles.includes("sign") ? c.roles.length === 1 && rising(c.audiences, 32) && c.audiences.every(isAudience)
     : c.audiences === undefined, "a key that signs calls, and nothing else, has audiences");
   need(c.verification === undefined || (c.verification === true && !raw), "verification");
@@ -183,7 +196,8 @@ function readEnvelope(env) {
   closed(env, ["body"], ["signature", "assertion", "cosignatures", "additions"]);
   const raw = bytes(env.body);
   const body = readBody(raw, 1_048_576);
-  const item = (i) => ({ signer: i.signer, signature: bytes(i.signature), assertion: enveloped(i.assertion) });
+  const short = (s) => need(s.length <= 80, "a signature's length") ?? s;
+  const item = (i) => ({ signer: i.signer, signature: short(bytes(i.signature)), assertion: enveloped(i.assertion) });
   const items = (list) => {
     if (list === undefined) return [];
     need(Array.isArray(list) && list.length > 0, "an empty list is left out");
@@ -287,6 +301,38 @@ function charged(s, e, together) {
   return day;
 }
 
+/** The ways into the vault: what each is, whom it names, and that it fits their keys. */
+function readSlots(slots, controllers) {
+  need(slots.length >= 1 && slots.length <= 256, "slots");
+  const sealedTo = (c) => c.key.form === "raw" && c.key.agreement !== undefined;
+  const holds = {
+    sealed: (v, c) => { readSeal(closedTo(v.sealed, ["enc", "ciphertext"])); need(sealedTo(c), "sealed to a key that opens nothing"); },
+    prf: (v, c) => { need(bytes(v.salt).length === 32, "salt"); need(c.key.form === "webauthn", "a passkey's way for another key"); },
+  };
+  const fields = { sealed: ["sealed"], prf: ["salt"], combined: ["parts"] };
+  for (const slot of slots) {
+    need(isObject(slot) && typeof slot.kind === "string" && Object.hasOwn(fields, slot.kind), "a slot's kind");
+    const { kind } = slot;
+    closedTo(slot, ["kind", "controllers", "label", ...fields[kind], ...(kind === "sealed" ? [] : ["box"])]);
+    need(Array.isArray(slot.controllers) && new Set(slot.controllers).size === slot.controllers.length, "a slot's keys");
+    const named = slot.controllers.map((id) => controllers.find((c) => c.id === id)?.value);
+    need(named.every((c) => c && !c.roles.includes("sign")), "a slot of a key that is not a controller");
+    need(sized(slot.label, 200), "label");
+    need(kind === "sealed" || bytes(slot.box).length === 60, "box");
+    if (kind !== "combined") {
+      need(named.length === 1, "one key");
+      holds[kind](slot, named[0]);
+      continue;
+    }
+    need(Array.isArray(slot.parts) && named.length >= 2 && slot.parts.length === named.length, "a part for each key");
+    slot.parts.forEach((part, i) => {
+      need(isObject(part) && ["sealed", "prf"].includes(part.kind), "a part's kind");
+      closedTo(part, ["kind", ...fields[part.kind]]);
+      holds[part.kind](part, named[i]);
+    });
+  }
+}
+
 function genesis(e, now) {
   if (e.body.protocol !== MARKER) throw new NotRead("a library founded before 1.0");
   need(e.body.kind === "genesis", "a history starts with a genesis");
@@ -304,6 +350,7 @@ function genesis(e, now) {
   const controllers = ring.controllers.map((c) => readController(c, later));
   // One key: whatever counts keys counts one.
   const { roles } = controllers[0].value;
+  readSlots(ring.slots, controllers);
   need(roles.includes("control") && ring.threshold === 1 && ring.addThreshold === 1, "thresholds");
   need(ring.recoverThreshold === (roles.includes("recover") ? 1 : 0), "recoverThreshold");
   need(e.votes.length > 0 && e.body.by === controllers[0].id, "by", "badSignature");
@@ -582,13 +629,28 @@ function makeEpochs(s, e, world) {
   return { ...s, epochs, newerKinds, sent };
 }
 
-/** Does the law let a member read a namespace its terms list? Its own grant may hold it to less, and
- * a key that an owned account runs on reads only what the library lets that account read. */
-function mayReadRecords(s, world, id, namespace, at) {
+/** Does the law let a member read, propose in or write a namespace its terms list? Its own grant may
+ * hold it to less, and a key that an owned account runs on has only what the library lets that account do. */
+function mayUseRecords(s, world, id, namespace, need, at) {
   const own = lawOf(s).grants.find((g) => g.id === id && g.acts.includes("member"));
-  if (own?.acts.some((a) => /.\.(read|propose|write|accept)$/.test(a)) && !own.acts.includes(`${namespace}.read`)) return false;
+  if (own?.acts.some((a) => /.\.(read|propose|write|accept)$/s.test(a)) && !own.acts.includes(`${namespace}.${need}`)) return false;
   const runs = Object.values(s.owned).some((l) => [...keysOf(l.use), ...keysOf(l.sensitive)].includes(id));
-  return !runs || permits(world, [id], s.library, `${namespace}.read`, seconds(at));
+  return !runs || permits(world, [id], s.library, `${namespace}.${need}`, seconds(at));
+}
+
+/** A change that leaves a member in and takes writing from it says what it keeps, which is not read here. */
+function takesNoWriting(s, next, libraries, at) {
+  const [before, after] = [worldOf(s, libraries), worldOf(next, libraries)];
+  const may = (state, world, id, ns, need) =>
+    memberGranted(state, world, id, at) && mayUseRecords(state, world, id, ns, need, at);
+  for (const { id, home, reads } of next.members.values()) {
+    if (home || !s.members.has(id)) continue;
+    for (const { namespace, access } of reads)
+      for (const need of ["write", "propose"].filter((n) => ACCESS.indexOf(n) <= ACCESS.indexOf(access)))
+        if (may(s, before, id, namespace, need) && !may(next, after, id, namespace, need))
+          throw new NotRead("writing that ends");
+  }
+  return next;
 }
 
 /** `renew` without an end: more shares for a member. */
@@ -609,7 +671,7 @@ function renew(s, e, world) {
   need(sent.length > 0, "a renew without an end carries shares");
   need(new Set(sent.map((x) => `${x.namespace} ${x.epoch}`)).size === sent.length, "one share of an epoch");
   need(signers.some((id) => readsAlone(s, world, id, e.issued)), "a share by who may not read alone", "badSignature");
-  need(sent.every((x) => mayReadRecords(s, world, m.id, x.namespace, e.issued)), "a share of what the law does not let it read");
+  need(sent.every((x) => mayUseRecords(s, world, m.id, x.namespace, "read", e.issued)), "a share of what the law does not let it read");
   return { ...s, sent: [...s.sent, ...sent] };
 }
 
@@ -670,8 +732,6 @@ function readMembers(s, items, admits, issued) {
     need(Array.isArray(item.shares), "shares");
     if (!admits && (reads.length > 0 || item.shares.length > 0)) throw new NotRead("records in a change of law");
     const sent = readShares(s, item.shares, id, reads, terms.unknown);
-    need(reads.every((g) => s.epochs[g.namespace].every((_, i) =>
-      sent.some((x) => x.namespace === g.namespace && x.epoch === i + 1))), "an epoch it may read and was not sent");
     // Said last: whatever else is wrong with the entry comes first.
     need(known && terms.unknown.length === 0 && Object.keys(item).length === 3, "something this version does not have", "newerFormat");
     need(!home || (reads.length === 0 && terms.services.length === 0), "a home's terms");
@@ -943,7 +1003,7 @@ function applyLaw(s, e, evidence, now) {
       need(!s.members.get(id).home, "a home goes by a change of law");
     }
     const grants = lawOf(s).grants.filter((g) => removed.includes(g.id));
-    return endGrants(s, grants.map(endedIn(s.library)), removed, e.body.seq);
+    return takesNoWriting(s, endGrants(s, grants.map(endedIn(s.library)), removed, e.body.seq), evidence.libraries, e.issued);
   }
   if (operation === "cancel") {
     need(statement.act === "cancel", "a cancellation");
@@ -968,6 +1028,7 @@ function applyLaw(s, e, evidence, now) {
   const carried = { keys, brought, points, owned, admitted, removed, links, signed: source.body.seq, entry: e };
   if (operation !== "amend" && !enact) {
     const without = change(s, b.law, { ...carried, admitted: [], links: [] }); // for what it ends
+    takesNoWriting(s, without, evidence.libraries, source.issued);
     broughtInByLaw(without, evidence.libraries, admitted, source.issued);
     waitsOnAHome(without, evidence.libraries, admitted);
     const theirs = [...brought, ...admitted].flatMap((c) => c.points).map((p) => p.toString("hex"));
@@ -980,6 +1041,7 @@ function applyLaw(s, e, evidence, now) {
     if (now < e.issued) throw new Held("not yet");
   } else need(s.law.amendDelay === 0, "this law waits: propose it", "badSignature");
   const next = broughtInByLaw(change(s, b.law, carried), evidence.libraries, admitted, e.issued);
+  takesNoWriting(s, next, evidence.libraries, source.issued);
   return waitsOnAHome(next, evidence.libraries);
 }
 
@@ -1023,7 +1085,7 @@ function applyTogether(s, e, statement, world, evidence, now) {
     const holds = (id) => next.members.has(id) || ruling(s.law).includes(id) || grantsOf(next).some(([, h]) =>
       keysOf(h.holder).includes(id) || speakersOf(next, h.holder)?.has(id));
     for (const id of signers) if (!holds(id)) next.putOut.set(id, e.body.seq);
-    return next;
+    return takesNoWriting(s, next, evidence.libraries, e.issued);
   }
   const signers = votes(e, s.keys);
   allHere();

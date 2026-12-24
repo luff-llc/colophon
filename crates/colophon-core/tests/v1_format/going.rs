@@ -336,6 +336,11 @@ fn kinds_of_later_versions(out: &mut Out) {
         let mut badly = other(&c, "catalog.sync", sg![K1], 70);
         badly["signature"] = other(&c, "catalog.sync", sg![K1], 71)["signature"].clone();
         c.refuse(badly, "badSignature");
+        // Every reader holds a whole number up to 2^53 - 1 exactly, and spells it the same.
+        for number in [json!(1.5), json!(1e16), json!(9_007_199_254_740_992_u64)] {
+            let env = plain(&c, "catalog.sync", json!({"later": [number]}), sg![K1], 70);
+            c.refuse(env, "malformed");
+        }
         // A kind is a name, and nothing else is one.
         let mut unnamed = body_json(&other(&c, "catalog.sync", sg![A], 70));
         unnamed["kind"] = json!(7);

@@ -747,11 +747,16 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             catch (_: AccountException) { /* The delay counts from the home's recording: it is not over yet, or the change can't be made as signed. */ }
         }
     }
-    /** Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature. */
-    suspend fun enactChange(id: String): SessionSnapshot = gated {
+    /**
+     * Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature.
+     * [withoutLateWrites]: as it was signed, losing what someone who loses access by it wrote since, so that they can't hold it off by writing.
+     */
+    suspend fun enactChange(id: String, withoutLateWrites: Boolean = false): SessionSnapshot = gated {
         if (engine == null) reconcile()
         withOwner { owner, custody, ownerId ->
-            owner.execute(custody, persistOn(owner)) { it.beginLawEnact(id, ByteArray(0)) }
+            owner.execute(custody, persistOn(owner)) {
+                if (withoutLateWrites) it.beginLawEnactAsSigned(id, ByteArray(0)) else it.beginLawEnact(id, ByteArray(0))
+            }
             upkeep(owner, custody, ownerId, persistOn(owner))
         }
         reconcile()
@@ -823,7 +828,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                         withEntropy(64) { e.beginRotateVault(ownerId, true, plans, it) }
                     }.stores
                 }
-                upkeep(owner, custody, ownerId) { stores += it.stores }
+                // The library may refuse the keys owed for now, as past the day's limit: the change is kept, and a later upkeep makes the rest.
+                try { upkeep(owner, custody, ownerId) { stores += it.stores } }
+                catch (_: AccountException.Refused) { }
+                catch (_: AccountException.Malformed) { }
             }
             currentCoroutineContext().ensureActive()
             checkInputs()

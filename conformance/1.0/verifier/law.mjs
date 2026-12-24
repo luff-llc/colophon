@@ -74,7 +74,7 @@ function checkRule(v) {
     need(typeof v.account === "string" && LEVELS.includes(v.level), "an account at a level");
   } else if ("atLeast" in v) {
     closed(v, ["atLeast", "of"]);
-    need(isNat(v.atLeast) && Array.isArray(v.of), "a count of a list");
+    need(isNat(v.atLeast) && v.atLeast <= 0xffff_ffff && Array.isArray(v.of), "a count of a list");
     v.of.forEach(checkRule);
   } else {
     const op = "both" in v ? "both" : "either";

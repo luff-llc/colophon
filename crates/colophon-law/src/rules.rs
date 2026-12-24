@@ -13,7 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use crate::file::{canonical, err, grant_json, written_as_is, FileError, LARGEST};
+use crate::evidence::canonical;
+use crate::file::{err, grant_json, written_as_is, FileError, LARGEST};
 use crate::leaving::{may_leave, Departure, LeaveStatement};
 use crate::model::{
     permits, permits_at, permits_via, speaks, AccountId, Grant, KeyId, Law, Level, Link, Validator,

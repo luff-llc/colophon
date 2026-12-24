@@ -1008,7 +1008,7 @@ impl State {
         self.current_homes().first().map(|m| m.request.member_id())
     }
     fn on_branch(&self, seq: u64, d: &str) -> bool {
-        seq >= 1 && self.digests.get((seq - 1) as usize).is_some_and(|x| x == d)
+        crate::v05::encoding::nth(&self.digests, seq).is_some_and(|x| x == d)
     }
 
     /// The seq of the activation that stopped this reader (§1 "A stop", §20): the first
@@ -3748,6 +3748,35 @@ fn check_rate(s: &State, e: &Entry, account: bool) -> Result<RateItem> {
     })
 }
 
+impl State {
+    /// The most bytes an entry of `by` issued at `issued` may have for the day to stay within
+    /// one `part`th of the limits [`check_rate`] holds it to. None when they have no room for
+    /// one more entry.
+    pub(crate) fn room_today(&self, by: &str, issued: i64, account: bool, part: u64) -> u64 {
+        let who = charged(self, by);
+        let from = issued.saturating_sub(DAY);
+        let room = |limit: crate::v05::descriptor::RateLimit, counts: &dyn Fn(&RateItem) -> bool| {
+            let (mut entries, mut bytes) = (1_u64, 0_u64);
+            for item in &self.rate {
+                if item.issued > from && item.issued <= issued && counts(item) {
+                    entries += 1;
+                    bytes += item.size as u64;
+                }
+            }
+            if entries > limit.entries() / part {
+                return 0;
+            }
+            (limit.bytes() / part).saturating_sub(bytes)
+        };
+        let policy = &self.keyring.policy;
+        let signer = room(policy.rate_signer(), &|item| item.charged == who);
+        if !account {
+            return signer;
+        }
+        signer.min(room(policy.rate_account(), &|item| item.account))
+    }
+}
+
 fn record_rate(n: &mut State, item: RateItem) {
     let cutoff = item.issued.saturating_sub(DAY);
     n.rate.push(item);
@@ -3988,6 +4017,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 namespaces: &s.namespaces,
                 known_keys: &s.points,
                 epochs: Some(&s.epochs),
+                complete: true,
             };
             let g = Grant::parse(fields, ctx)?;
             unknown.0.extend(g.unknown.0.iter().cloned());

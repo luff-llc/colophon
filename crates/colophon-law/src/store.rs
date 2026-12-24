@@ -22,7 +22,7 @@ use p256::ecdsa::SigningKey;
 use serde_json::{json, Map, Value};
 
 use crate::evidence::{self, Entry};
-use crate::file::{canonical, check_law, law_json, parse_json, parse_law, FileError};
+use crate::file::{check_law, law_json, parse_json, parse_law, FileError};
 use crate::model::{AccountId, KeyId, Law, Proposal, Statement, Validator, World};
 use crate::modules::installed::Module;
 use crate::rules::{ask, Question, RuleDocument, Says};
@@ -70,7 +70,7 @@ pub fn check_name(id: &str) -> Result<(), FileError> {
 /// JSON of `{"domain":"colophon-law/account/v1","law":<founding law>,"nonce":<nonce>}`.
 pub fn account_id(founding: &Law, nonce: &str) -> AccountId {
     let j = json!({"domain": "colophon-law/account/v1", "law": crate::file::law_json_normal(founding), "nonce": nonce});
-    format!("a{}", evidence::digest(canonical(&j).as_bytes()))
+    format!("a{}", evidence::digest(evidence::canonical(&j).as_bytes()))
 }
 
 /// A key's id: "k" and the SHA-256, in hex, of its compressed SEC1 public key (base64 text).
@@ -324,7 +324,7 @@ impl Store {
         let dir = self.dir.join(shelf);
         fs::create_dir_all(&dir).map_err(io)?;
         let tmp = dir.join(format!("{digest}.tmp"));
-        fs::write(&tmp, canonical(document) + "\n").map_err(io)?;
+        fs::write(&tmp, evidence::canonical(document) + "\n").map_err(io)?;
         fs::rename(tmp, dir.join(format!("{digest}.json"))).map_err(io)
     }
 
@@ -336,7 +336,7 @@ impl Store {
     /// Keep a module and the rules it brings.
     pub fn keep_module(&self, document: &Value) -> Result<Module, FileError> {
         // what is kept is read back as text one day, which can say less than a value
-        let module = Module::read(&parse_json(&canonical(document))?)?;
+        let module = Module::read(&parse_json(&evidence::canonical(document))?)?;
         for rule in module.rules.values() {
             self.keep("rules", rule.digest(), &rule.to_json())?;
         }

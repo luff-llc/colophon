@@ -615,7 +615,7 @@ pub fn read_law(text: &str) -> Result<Law, FileError> {
 /// Could this law, written down, be read again as itself? A draft that could not is refused before
 /// anyone signs it.
 pub fn check_law(law: &Law) -> Result<(), FileError> {
-    match read_law(&canonical(&law_json(law))) {
+    match read_law(&crate::evidence::canonical(&law_json(law))) {
         Ok(read) if read == *law => Ok(()),
         Ok(_) => err("no law file holds this law: it would be read as another"),
         Err(e) => err(format!("no law file holds this law: {e}")),
@@ -699,45 +699,6 @@ pub fn parse_accounts(j: &Value) -> Result<World, FileError> {
         world.accounts.insert(as_is(id)?, law);
     }
     Ok(world)
-}
-
-/// The canonical text of a value: fields sorted by code point, no whitespace (RFC 8785, for the
-/// whole numbers used here). Every digest and signature is over this. It sorts for itself:
-/// `Value::to_string` keeps whatever order the map keeps, and that changes when any crate in the
-/// build turns on `serde_json/preserve_order`, as the rule engine does.
-pub fn canonical(v: &Value) -> String {
-    fn write(v: &Value, out: &mut String) {
-        match v {
-            Value::Object(m) => {
-                let mut fields: Vec<_> = m.iter().collect();
-                fields.sort_by_key(|(k, _)| *k);
-                out.push('{');
-                for (i, (k, v)) in fields.into_iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&Value::from(k.as_str()).to_string());
-                    out.push(':');
-                    write(v, out);
-                }
-                out.push('}');
-            }
-            Value::Array(vs) => {
-                out.push('[');
-                for (i, v) in vs.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write(v, out);
-                }
-                out.push(']');
-            }
-            plain => out.push_str(&plain.to_string()),
-        }
-    }
-    let mut out = String::new();
-    write(v, &mut out);
-    out
 }
 
 pub fn level_json(l: Level) -> Value {

@@ -422,7 +422,7 @@ fn duplicate_keys_are_refused() {
 #[test]
 fn the_three_functions_match_the_models_bindings() {
     use colophon_law::evidence::{digest, law_digest, statement_bytes};
-    use colophon_law::file::{canonical, law_json_normal};
+    use colophon_law::{evidence::canonical, file::law_json_normal};
     let mut n = 0;
     for line in include_str!("../conformance/bindings.jsonl")
         .lines()

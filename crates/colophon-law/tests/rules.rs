@@ -255,7 +255,7 @@ fn sorted(v: Value) -> Value {
         .as_array()
         .expect("list")
         .iter()
-        .map(colophon_law::file::canonical)
+        .map(colophon_law::evidence::canonical)
         .collect();
     rows.sort();
     rows.dedup();

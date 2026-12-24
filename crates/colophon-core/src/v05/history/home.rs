@@ -1644,7 +1644,7 @@ fn kept_heads(
     let mut earliest: BTreeMap<(&str, u64), &Held> = BTreeMap::new();
     let mut latest: BTreeMap<&str, &Held> = BTreeMap::new();
     for h in &parsed {
-        if h.seq > settled && branch.get(h.seq.saturating_sub(1) as usize) == Some(&h.digest) {
+        if h.seq > settled && crate::v05::encoding::nth(branch, h.seq) == Some(&h.digest) {
             let first = earliest.entry((&h.by, h.seq)).or_insert(h);
             if newer(first, h) {
                 *first = h;
@@ -1681,7 +1681,7 @@ fn kept_heads(
             if h.seq >= seq
                 && h.issued >= issued
                 && h.issued <= issued.saturating_add(WINDOW)
-                && branch.get(h.seq.saturating_sub(1) as usize) == Some(&h.digest)
+                && crate::v05::encoding::nth(branch, h.seq) == Some(&h.digest)
             {
                 let prior = first.entry(&h.by).or_insert(h);
                 if (h.issued, h.bytes) < (prior.issued, prior.bytes) {
@@ -1801,7 +1801,7 @@ fn refresh_checkpoint(next: &mut HomeState, new_head: Option<&[u8]>, now_ms: i64
             let entry = parse_entry(raw).ok()?;
             (entry.needs_law_recording()
                 && !receipts.contains(entry.env.digest.as_str())
-                && branch.get((entry.seq - 1) as usize) == Some(&entry.env.digest))
+                && crate::v05::encoding::nth(&branch, entry.seq) == Some(&entry.env.digest))
             .then_some((entry.seq, entry.issued))
         })
         .collect();

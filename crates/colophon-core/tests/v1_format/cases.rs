@@ -760,6 +760,7 @@ fn laws(out: &mut Out) {
         json!({"grants": [{"id": "reader", "holder": key(&b), "acts": ["read"]}]}),
         // An act can always be given a level, and a level's name stands before a colon.
         json!({"grants": [with(&g, json!({"acts": ["read \"all\""]}))]}),
+        json!({"veto": at_least(9_007_199_254_740_992, &[key(&b)])}),
     ] {
         bad.push(with(&good, change));
     }
@@ -775,6 +776,8 @@ fn laws(out: &mut Out) {
     }
     c.amend(&deep(json!("nobody")), sg![a], 90);
     c.amend(&good, sg![a], 120);
+    // More than there are is nobody, and the most a count may be.
+    c.amend(&with(&good, json!({"veto": at_least(9_007_199_254_740_991, &[key(&b)])})), sg![a], 130);
     c.write(out, "law-file");
 
     let mut c = Case::new(
@@ -2480,6 +2483,8 @@ fn links(out: &mut Out) {
         json!({"seq": 0}),
         json!({"seq": 2}),
         json!({"seq": 9}),
+        json!({"seq": 4_294_967_297_u64, "head": c.id()}),
+        json!({"head": [good["head"]]}),
         json!({"head": "0".repeat(64)}),
         json!({"note": "more"}),
     ];

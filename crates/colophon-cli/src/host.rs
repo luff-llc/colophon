@@ -18,6 +18,7 @@ use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
+use colophon_core::v05::Failure;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -764,7 +765,7 @@ impl Session {
         if out.stopped.is_none() && self.open_new_parts(env)? {
             out = self.exchange(env)?;
         }
-        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() && self.upkeep()? {
+        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() && self.upkeep(env)? {
             let after = self.exchange(env)?;
             out.stopped = after.stopped;
             out.faults.extend(after.faults);
@@ -773,15 +774,42 @@ impl Session {
         Ok(out)
     }
 
-    /// Whether anything was due.
-    fn upkeep(&mut self) -> CliResult<bool> {
+    /// Whether anything was done. What the library refuses for now, as past the day's limit,
+    /// waits for a later sync and does not fail this one.
+    fn upkeep(&mut self, env: &mut Env) -> CliResult<bool> {
         let me = [self.id().to_owned()];
         let mut done = false;
-        while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?)? {
-            self.act(action)?;
+        while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?).transpose() {
+            if let Some(refused) = self.act_or_later(action)? {
+                env.say(&format!(
+                    "Some of the library's new keys wait for a later sync. {}",
+                    refused.detail()
+                ));
+                break;
+            }
             done = true;
         }
         Ok(done)
+    }
+
+    /// Do an action that may as well be done later. The answer is why the library refused it,
+    /// and then nothing changed. Any other error, as a failed write, is an error here too.
+    pub(crate) fn act_or_later(
+        &mut self,
+        action: Result<PendingAction, Failure>,
+    ) -> CliResult<Option<CliError>> {
+        let action = match action {
+            Ok(action) => action,
+            Err(refused) => return Ok(Some(refused.into())),
+        };
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = match self.engine.finish_write(action, signatures) {
+            Ok(written) => written,
+            Err(refused) => return Ok(Some(refused.into())),
+        };
+        self.replica.store(&written.stores)?;
+        self.act_due()?;
+        Ok(None)
     }
 
     /// Open the parts of the library this key may use that it did not open yet: a member's from

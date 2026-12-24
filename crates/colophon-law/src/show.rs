@@ -4,7 +4,8 @@
 
 use serde_json::Value;
 
-use crate::file::{canonical, grant_json};
+use crate::evidence::canonical;
+use crate::file::grant_json;
 use crate::model::{Grant, Law, Level, Validator, World};
 use crate::rules::{RuleUse, DOORS, LEAVING, UNLISTED};
 
