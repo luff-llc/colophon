@@ -29,6 +29,7 @@ use crate::v05::account::{Changes, Identity, Incoming};
 use crate::v05::calls::{home_record_writes, member_allows_home_write, HOME_WRITE};
 use crate::v05::encoding::{canonical, encode_base64url};
 use crate::v05::history::{entry_format_version, parse_entry, Claim, Objects, Principal};
+use crate::v05::readers::{self, Listed};
 use crate::v05::records::{HeldRecord, OperationHeader};
 use crate::v05::{malformed, require, Result};
 use serde_json::{json, Value};
@@ -321,6 +322,8 @@ enum Tag {
         receipts: Vec<String>,
     },
     Changes,
+    /// Who follows the library, as this home noted it (`crate::v05::readers`).
+    Readers,
     PullRecord {
         path: String,
         sha: String,
@@ -360,6 +363,7 @@ enum Phase {
     PushAuthority,
     Pending,
     Changes,
+    Readers,
     PushBlobs,
     Records,
     Live,
@@ -367,6 +371,9 @@ enum Phase {
     PullBlobs,
     Done,
 }
+
+/// How often a home is asked who follows the library.
+const READERS_EVERY_MS: i64 = 600_000;
 
 type Queued = (Tag, Method, String, Vec<u8>, Vec<(String, String)>);
 
@@ -441,6 +448,13 @@ struct Home {
     batch: Option<bool>,
     /// A batch failed for a reason that may pass (429, 5xx): the rest of this pass reads singly.
     batch_off_pass: bool,
+    /// The home said in [`readers::HEADER`] that it keeps readers: it is told what this app reads.
+    keeps_readers: bool,
+    /// Its list, and when it was last asked for.
+    readers: Option<Listed>,
+    readers_asked_ms: Option<i64>,
+    /// The entry this engine holds and got no further than, though the home has more, and since when.
+    cannot_follow: Option<(u64, i64)>,
 }
 impl Default for Home {
     fn default() -> Self {
@@ -484,6 +498,10 @@ impl Default for Home {
             pulled: Vec::new(),
             batch: None,
             batch_off_pass: false,
+            keeps_readers: false,
+            readers: None,
+            readers_asked_ms: None,
+            cannot_follow: None,
         }
     }
 }
@@ -525,6 +543,11 @@ pub struct SavedHome {
     advertised_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deferred_authority: Option<DeferredAuthority>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cannot_follow: Option<(u64, i64)>,
+    /// Kept so that an app opened without its home still knows whom a change would leave behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    readers: Option<Listed>,
 }
 
 impl State {
@@ -550,6 +573,8 @@ impl State {
                         home_live: h.home_live.clone(),
                         advertised_version: h.advertised_version.clone(),
                         deferred_authority: h.deferred_authority.clone(),
+                        cannot_follow: h.cannot_follow,
+                        readers: h.readers.clone(),
                     },
                 )
             })
@@ -574,6 +599,8 @@ impl State {
             e.home_live = h.home_live.into_iter().take(super::MAX_LISTING).collect();
             e.advertised_version = h.advertised_version;
             e.deferred_authority = h.deferred_authority;
+            e.cannot_follow = h.cannot_follow;
+            e.readers = h.readers;
         }
     }
 }
@@ -595,6 +622,19 @@ pub struct State {
     recordings: Recordings,
     /// Homes that have receipted an object: object digest to home IDs. Local memory only.
     receipted: BTreeMap<String, BTreeSet<String>>,
+    /// The app this engine runs in, as homes are told it: its name and version.
+    app: (String, String),
+}
+
+/// This engine got no further than the entry it holds, though a home has more it says is ours.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CannotFollow {
+    /// The home.
+    pub home: String,
+    /// The last entry it holds.
+    pub held: u64,
+    /// Since when, on the engine's clock.
+    pub since_ms: i64,
 }
 
 fn is_public(tag: &Tag) -> bool {
@@ -840,7 +880,8 @@ impl<S: RecordSource> Engine<S> {
                 Phase::PushAuthority if self.account.is_combined_frozen() => Phase::Done,
                 Phase::PushAuthority => Phase::Pending,
                 Phase::Pending => Phase::Changes,
-                Phase::Changes => Phase::PushBlobs,
+                Phase::Changes => Phase::Readers,
+                Phase::Readers => Phase::PushBlobs,
                 Phase::PushBlobs => Phase::Records,
                 Phase::Records => Phase::Live,
                 Phase::Live => Phase::LivePush,
@@ -894,6 +935,12 @@ impl<S: RecordSource> Engine<S> {
         };
         if let Some(c) = &call {
             headers.push(("Authorization".into(), format!("Colophon {c}")));
+        }
+        // Said only to the home it is for, and only once that home said it listens: a browser may
+        // send no header an older home doesn't allow.
+        if !matches!(tag, Tag::PeerHead { .. }) && self.home_mut(home).keeps_readers {
+            let (app, version) = &self.exchange.app;
+            headers.push((readers::HEADER.into(), readers::header_value(app, version)));
         }
         let h = self.home_mut(home);
         h.carried_call = call.is_some();
@@ -968,6 +1015,7 @@ impl<S: RecordSource> Engine<S> {
                 // to pull, and the push needs no call (a device ahead of a home pushes to it
                 // even where reading the history needs a call it cannot build yet).
                 if self.home_mut(home).head_seq.is_some_and(|s| s <= after) {
+                    self.note_following(home, false);
                     return Ok(());
                 }
                 self.enqueue(
@@ -1006,6 +1054,7 @@ impl<S: RecordSource> Engine<S> {
                 let p = self.changes_path(cursor.as_deref());
                 self.enqueue(home, Tag::Changes, Method::Get, p, vec![], vec![]);
             }
+            Phase::Readers => self.plan_readers(home),
             Phase::PushBlobs => self.plan_push(home, endpoint, true)?,
             Phase::Records => {
                 self.plan_pull_records(home);
@@ -1031,6 +1080,132 @@ impl<S: RecordSource> Engine<S> {
             p.push_str(&format!("&namespace={}", q(&n)));
         }
         p
+    }
+
+    /// Ask the home who follows the library, at most once in [`READERS_EVERY_MS`], and only as one
+    /// of the library's keys or devices.
+    fn plan_readers(&mut self, home: &str) {
+        let now = self.account.now_ms();
+        let h = self.home_mut(home);
+        let fresh = h
+            .readers_asked_ms
+            .is_some_and(|at| now >= at && now - at < READERS_EVERY_MS);
+        if !h.keeps_readers || fresh || !readers::may_list(&self.account) {
+            return;
+        }
+        self.home_mut(home).readers_asked_ms = Some(now);
+        self.enqueue(
+            home,
+            Tag::Readers,
+            Method::Get,
+            "/readers".into(),
+            vec![],
+            vec![],
+        );
+    }
+
+    /// The home's list. It is advice for people, so an answer that isn't one changes nothing.
+    fn on_readers(&mut self, home: &str, r: &Response) {
+        if r.status != 200 || r.body.len() > 1 << 18 {
+            return;
+        }
+        if let Ok(mut listed) = serde_json::from_slice::<Listed>(&r.body) {
+            listed.readers.truncate(readers::MAX_READERS);
+            self.home_mut(home).readers = Some(listed);
+        }
+    }
+
+    /// Name the app this engine runs in, for homes that keep readers.
+    pub fn set_app(&mut self, app: &str, version: &str) {
+        self.exchange.app = (app.into(), version.into());
+    }
+
+    /// What the homes noted of who follows the library, one row per key and app (its newest), and
+    /// since when the home that began last has kept them. None when no home has said.
+    pub fn listed_readers(&self) -> Option<Listed> {
+        let mut out: Option<Listed> = None;
+        for listed in self
+            .exchange
+            .homes
+            .values()
+            .filter_map(|h| h.readers.as_ref())
+        {
+            let all = out.get_or_insert_with(|| Listed {
+                since: listed.since,
+                readers: Vec::new(),
+            });
+            all.since = all.since.max(listed.since);
+            for row in &listed.readers {
+                match all
+                    .readers
+                    .iter_mut()
+                    .find(|r| r.signer == row.signer && r.app == row.app)
+                {
+                    Some(r) if r.at >= row.at => {}
+                    Some(r) => *r = row.clone(),
+                    None => all.readers.push(row.clone()),
+                }
+            }
+        }
+        out
+    }
+
+    /// Everyone in the library a home has noted, and how each one stands ([`readers::readers`]).
+    pub fn readers(&self) -> Vec<readers::Reader> {
+        let listed = self.listed_readers().unwrap_or_default();
+        readers::readers(&self.account, &listed.readers)
+    }
+
+    /// Whom `action` would leave behind: who reads the library now and couldn't read what this
+    /// writes ([`readers::left_behind`]). Empty for almost every action. A host shows them to a
+    /// person first and calls `PendingAction::leave_behind` when they go ahead; without that
+    /// [`Engine::finish_write`] refuses. What a host writes by itself, it leaves out instead.
+    pub fn left_behind(
+        &self,
+        action: &crate::v05::account::PendingAction,
+    ) -> Vec<readers::LeftBehind> {
+        let need = action.needs();
+        if need == 0 {
+            return Vec::new();
+        }
+        let listed = self.listed_readers().unwrap_or_default();
+        readers::left_behind(&self.account, &listed.readers, &self.exchange.app.0, need)
+    }
+
+    /// Whether every version in use on the library's devices reads the packed storage format, so a
+    /// host may write it ([`readers::devices_read`]). False without a home that says so.
+    pub fn may_pack(&self) -> bool {
+        self.listed_readers()
+            .is_some_and(|l| readers::devices_read(&self.account, &l, readers::PACKS))
+    }
+
+    /// Whether, and since when, this engine has got no further than what it holds though a home
+    /// has more of the library's history. It may pass by itself (a home between two steps); after
+    /// [`readers::STUCK_MS`] a host says so, and that a newer version of the app usually helps.
+    pub fn cannot_follow(&self) -> Option<CannotFollow> {
+        let held = self.account.head().0;
+        self.exchange
+            .homes
+            .iter()
+            .filter_map(|(home, h)| h.cannot_follow.map(|(seq, since_ms)| (home, seq, since_ms)))
+            .filter(|(_, seq, _)| *seq == held)
+            .map(|(home, held, since_ms)| CannotFollow {
+                home: home.clone(),
+                held,
+                since_ms,
+            })
+            .min_by_key(|c| c.since_ms)
+    }
+
+    /// The authority pull with `home` ended without reaching what it has (`true`), or reached it.
+    fn note_following(&mut self, home: &str, stopped: bool) {
+        let (held, now) = (self.account.head().0, self.account.now_ms());
+        let h = self.home_mut(home);
+        h.cannot_follow = match h.cannot_follow {
+            _ if !stopped => None,
+            Some((seq, since)) if seq == held && since <= now => Some((seq, since)),
+            _ => Some((held, now)),
+        };
     }
 
     fn plan_push_authority(&mut self, home: &str) -> Result<()> {
@@ -1806,6 +1981,19 @@ impl<S: RecordSource> Engine<S> {
             self.on_peer_head(peer, &response, &mut report)?;
             return Ok(report);
         }
+        // Who follows is asked beside the pass: only a missing call is answered, and no refusal of
+        // it ends the pass.
+        if tag == Tag::Readers {
+            let h = self.home_mut(home);
+            let item = h.last_item.take();
+            if response.status == 401 && !h.carried_call {
+                h.require_read = true;
+                h.queue.extend(item);
+            } else {
+                self.on_readers(home, &response);
+            }
+            return Ok(report);
+        }
         // A batch carried its own call: its refusal is the batch's (`on_batch`), never a reason
         // to ask for a call or to end the pass.
         if matches!(response.status, 401 | 403)
@@ -1873,7 +2061,7 @@ impl<S: RecordSource> Engine<S> {
                     self.halt(home);
                 }
             }
-            Tag::PeerHead { .. } => {}
+            Tag::PeerHead { .. } | Tag::Readers => {}
             Tag::PullAuthority => self.on_pull_authority(home, &response, &mut report)?,
             Tag::PushAuthority { last } => {
                 self.on_push_authority(home, last, &response, &mut report)?
@@ -2087,6 +2275,7 @@ impl<S: RecordSource> Engine<S> {
         report: &mut Report,
     ) -> Result<()> {
         if matches!(r.status, 200 | 404) {
+            self.home_mut(home).keeps_readers = header(r, readers::HEADER).is_some();
             let version = header(r, "Colophon-Version")
                 .filter(|v| v.len() <= 64)
                 .and_then(|v| semver::Version::parse(v).ok());
@@ -2427,12 +2616,14 @@ impl<S: RecordSource> Engine<S> {
         if let Some(fault) = missing {
             // End this pass before writes or another page. Other homes can
             // still supply the missing proof at the same verified cursor.
+            self.note_following(home, true);
             bad(self, report, fault);
             return Ok(());
         }
         let moved = after.0 > before.0;
         let more = v["more"].as_bool().unwrap_or(false);
         if (!none_new || more) && !moved && self.account.objects().entries.len() == held_before {
+            self.note_following(home, true);
             bad(
                 self,
                 report,
@@ -2444,9 +2635,15 @@ impl<S: RecordSource> Engine<S> {
             return Ok(());
         }
         if !more {
+            let mut stopped = false;
             if let Some(head) = self.home_mut(home).ahead.take() {
+                let before = report.faults.len();
                 self.judge_head(home, head, true, report)?;
+                stopped = report.faults[before..]
+                    .iter()
+                    .any(|f| matches!(f, Fault::HeadAhead { .. }));
             }
+            self.note_following(home, stopped);
         }
         if more {
             if moved {

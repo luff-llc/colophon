@@ -124,6 +124,8 @@ pub struct PendingAction {
     pub(crate) retained: Vec<(String, Vec<u8>)>,
     account: AccountId,
     info: ActionInfo,
+    /// A person chose to leave behind whoever can't read this change (`super::super::readers`).
+    pub(crate) leaves_behind: bool,
     stage: Stage,
 }
 enum Stage {
@@ -275,6 +277,25 @@ impl PendingAction {
     pub fn account(&self) -> &AccountId {
         &self.account
     }
+    /// What the history entries this action writes ask of their readers (`readers::needs`): 0
+    /// for a record or a call, and while PRF assertions are still needed.
+    pub fn needs(&self) -> u32 {
+        self.steps()
+            .iter()
+            .filter_map(|s| serde_json::from_slice::<Value>(s.body()).ok())
+            .filter(|b| {
+                b["protocol"] == crate::v05::history::law::PROTOCOL
+                    || b["protocol"] == crate::v05::history::BEFORE_V1
+            })
+            .map(|b| crate::v05::readers::needs(&b))
+            .max()
+            .unwrap_or(0)
+    }
+    /// Finish this action even though some members can't read what it writes. Only for a person
+    /// who was shown them (`Engine::left_behind`).
+    pub fn leave_behind(&mut self) {
+        self.leaves_behind = true;
+    }
 }
 
 /// What a finished action produced: the bytes to store and publish, and what changed.
@@ -354,6 +375,7 @@ impl Account {
     fn pending_for(&self, name: &str, work: Work, steps: Vec<SigningStep>) -> PendingAction {
         PendingAction {
             retained: Vec::new(),
+            leaves_behind: false,
             account: self.d.auth.account().clone(),
             info: ActionInfo {
                 name: name.into(),
@@ -863,6 +885,7 @@ impl Account {
         };
         let action = PendingAction {
             retained: Vec::new(),
+            leaves_behind: false,
             account: self.d.auth.account().clone(),
             info: ActionInfo {
                 name: name.into(),

@@ -1444,9 +1444,9 @@ pub fn home_call_purpose(method: &str) -> &'static str {
 pub fn home_purposes(method: &str, path: &str) -> &'static [&'static str] {
     if method == "POST" && path == "/records/batch" {
         &[HOME_READ]
-    } else if is_inbox_path(path) {
-        // The inbox of join requests (`super::inbox`) is beside the library, not in it: listing
-        // it and declining a request write nothing a member's terms govern.
+    } else if is_inbox_path(path) || path == "/readers" {
+        // Who follows the library (`super::readers`) and the inbox of join requests (`super::inbox`) is beside the library, not in it: listing
+        // them and declining a request write nothing a member's terms govern.
         &[HOME_READ]
     } else if method == "POST" && path == "/stream/ticket" {
         &[HOME_STREAM]

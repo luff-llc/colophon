@@ -1833,6 +1833,15 @@ impl<S: RecordSource> Engine<S> {
         signatures: Vec<SignatureResult>,
     ) -> Result<Written> {
         self.check_ready()?;
+        if !action.leaves_behind {
+            let left = self.left_behind(&action);
+            if !left.is_empty() {
+                return Err(crate::v05::Failure::Unavailable(format!(
+                    "leavesBehind: {} who read this library couldn't read this change",
+                    left.len()
+                )));
+            }
+        }
         let retained = std::mem::take(&mut action.retained);
         let f = self.account.finish(action, signatures)?;
         self.written_with_retained(f, retained)
