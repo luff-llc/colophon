@@ -177,12 +177,6 @@ public final class Library: Sendable {
         await host.drainOutbox()
         let synced = await handle.session.syncNow()
         await tellWaitingChanges(handle)
-        do {
-            let removed = try await handle.session.collectBlobGarbage()
-            if removed.removedChunks > 0 { Self.log.notice("unused files removed: \(removed.removedBytes, privacy: .public) bytes") }
-        } catch {
-            Self.log.error("unused files not removed: \(String(describing: error), privacy: .public)")
-        }
         return synced
     }
 
@@ -195,19 +189,25 @@ public final class Library: Sendable {
     @discardableResult
     public func registerPush(token: Data, topic: String, development: Bool, reaches: String) async throws -> Bool {
         let handle = try await ready(.background)
-        let able = try await handle.session.registerPush(token: token, topic: topic, development: development, reaches: reaches)
-        try told.setPushed(able, library: handle.libraryID)
-        return able
+        let push = WaitingChangesTold.Push(token: token, topic: topic, development: development, reaches: reaches)
+        try told.setPush(push, library: handle.libraryID)
+        return try await standing(push, handle.session) != .unavailable
     }
 
-    /// Shows one notification for each waiting change this device has not told of, unless a home pushes to it. Without
-    /// the person's permission for notifications nothing is shown or marked as told.
+    private func standing(_ push: WaitingChangesTold.Push, _ session: ColophonSession) async throws -> PushStanding {
+        try await session.pushStanding(token: push.token, topic: push.topic, development: push.development, reaches: push.reaches)
+    }
+
+    /// Shows one notification for each waiting change this device has not told of, unless a home that already had this
+    /// app's push address answers now: a home that stopped sending, lost the address or can't be reached leaves the
+    /// telling to this device. Without the person's permission for notifications nothing is shown or marked as told.
     private func tellWaitingChanges(_ handle: LibraryHandle) async {
         #if os(iOS) || os(macOS) || os(visionOS)
         // The notification center exists only for an app, not for a test runner or a command line tool.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let fresh = told.untold(handle.session.notices.waiting, library: handle.libraryID)
+        let fresh = told.untold(WaitingNotice.list(await handle.session.notices), library: handle.libraryID)
         guard !fresh.isEmpty else { return }
+        if let push = told.push(library: handle.libraryID), (try? await standing(push, handle.session)) == .held { return }
         let center = UNUserNotificationCenter.current()
         guard [.authorized, .provisional].contains(await center.notificationSettings().authorizationStatus) else { return }
         for change in fresh {
@@ -217,7 +217,7 @@ public final class Library: Sendable {
             content.sound = .default
             do {
                 try await center.add(UNNotificationRequest(identifier: "colophon.waiting." + change.id, content: content, trigger: nil))
-                try told.mark(change, library: handle.libraryID)
+                try told.mark(change.id, library: handle.libraryID)
             } catch {
                 Self.log.error("waiting change not shown: \(String(describing: error), privacy: .public)")
             }

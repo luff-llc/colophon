@@ -22,7 +22,6 @@ public final class MemoryMedium: RecordMedium, @unchecked Sendable {
     private var observers: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var readHook: (@Sendable (String) -> Void)?
     private(set) var readCount = 0
-    private var stored: [String: Date] = [:]
 
     public init(files: [String: Data] = [:]) { self.files = files; for key in files.keys { versions[key] = 0 } }
 
@@ -81,7 +80,6 @@ public final class MemoryMedium: RecordMedium, @unchecked Sendable {
                     if old != nil, !RecordPaths.isReplaceable(item.path) { throw StorageError.conflict(item.path) }
                     undo.append((item.path, old))
                     files[item.path] = item.bytes
-                    if RecordPaths.isBlob(item.path) { stored[item.path] = Date() }
                     applied += 1
                 }
             } catch {
@@ -92,20 +90,6 @@ public final class MemoryMedium: RecordMedium, @unchecked Sendable {
             for item in writes { versions[item.path] = generation }
         }
         notify()
-    }
-    public func removeBlobs(_ paths: [String], storedBefore date: Date) throws -> (chunks: Int, bytes: Int) {
-        let removed = try lock.withLock {
-            var removed = (chunks: 0, bytes: 0)
-            for path in paths {
-                guard RecordPaths.isBlob(path) else { throw StorageError.invalidPath(path) }
-                guard let bytes = files[path], stored[path] ?? .distantPast < date else { continue }
-                files[path] = nil; versions[path] = nil; stored[path] = nil
-                removed.chunks += 1; removed.bytes += bytes.count
-            }
-            return removed
-        }
-        if removed.chunks > 0 { notify() }
-        return removed
     }
     public func changes() -> AsyncStream<Void> {
         let id = UUID()

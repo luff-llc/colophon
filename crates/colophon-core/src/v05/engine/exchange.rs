@@ -3517,14 +3517,6 @@ impl<S: RecordSource> Engine<S> {
     /// the feed is read for some namespaces only, which by 0.3 §8.4 never lists blob chunks (they
     /// name no namespace): a verified manifest names the chunk, and the chunk's name is the hash
     /// of its bytes, so it is asked for directly and a 404 is only "not there yet".
-    /// Whether a home of the account listed `path` among what it holds.
-    pub(super) fn home_lists(&self, path: &str) -> bool {
-        self.exchange
-            .homes
-            .values()
-            .any(|h| h.remote.contains_key(path))
-    }
-
     fn home_may_hold(&self, remote: &BTreeMap<String, String>, path: &str) -> bool {
         remote.contains_key(path) || !self.options.namespaces.is_empty()
     }

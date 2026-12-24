@@ -157,7 +157,7 @@ would restore under current library rules and which operations a level change ca
 An expired member has no current access from this preview. Progress: `load refresh(listing) apply_paths(list<ListedPath>) advance
 finish_unlock_slot(index, list<UnlockSecret>) finish_unlock_epochs(list<EpochAnswer>) apply_live stale_live
 live_verdicts missing_covered budget_scope_unavailable rejudged save(nonce_seed) verify_batch(limit)`. Blobs:
-`begin_blob open_blob_chunk blob_chunk read_blob blob_availability required_blob_fetches removable_blob_chunks`. Live: `begin_live_write
+`begin_blob open_blob_chunk blob_chunk read_blob blob_availability required_blob_fetches`. Live: `begin_live_write
 finish_live_write`. Exchange: `exchange_homes exchange_next(home) exchange_begin_call exchange_provide_call
 exchange_answer(home, ticket, HttpAnswer) exchange_want_blob receipted_by`. Session: `record_due set_read_scope lock is_locked
 transfer_seed accept_seed_transfer exchange_abort source_faults version_paths

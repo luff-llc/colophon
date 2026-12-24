@@ -349,7 +349,8 @@ unsigned, as 0.5 §17.5 says.
 apps it can send to in `GET {base}` as `"push":{"apns":["<bundle ID>",…]}`. A device of such an app
 registers a `push` route with the address `apns:<production|development>:<bundle ID>:<token in
 hex>`. The home sends each notice queued while the route stood, once, with fixed words that name no
-library, key, person or change, and retries until the notice's deadline. A dead address drops its
+library, key, person or change (the push service learns the device, the app and which message it
+got), and retries until the notice's deadline. A dead address drops its
 route. A push is a hint: the device syncs and judges the signed change itself. A `push` address in
 any other form is kept and not sent to.
 

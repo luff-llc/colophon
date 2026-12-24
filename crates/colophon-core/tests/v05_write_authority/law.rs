@@ -620,6 +620,11 @@ fn check_recorded_law_delay(recovery: bool) {
     // Every device with a route hears of it once, with the time it takes effect.
     let told: Vec<_> = proposed.notices.iter().map(|n| n.kind).collect();
     assert_eq!(told, ["proposal"], "{:?}", proposed.notices);
+    assert_eq!(
+        proposed.notices[0].deadline,
+        format_date(due),
+        "counted from the recording"
+    );
     chain.objects.entries.push(proposal);
     let waiting = chain.state();
     assert_eq!(waiting.law_in_force(), current.law_in_force());

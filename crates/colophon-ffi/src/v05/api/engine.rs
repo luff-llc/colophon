@@ -1909,11 +1909,6 @@ impl AccountEngine {
     pub fn required_blob_fetches(&self, namespace: String) -> Result<Vec<String>, AccountError> {
         self.run(|e| Ok(e.required_blob_fetches(&namespace)?))
     }
-    /// Chunk paths this device holds that no blob in use names and a home listed: the host may
-    /// remove them from its storage.
-    pub fn removable_blob_chunks(&self, namespace: String) -> Result<Vec<String>, AccountError> {
-        self.run(|e| Ok(e.removable_blob_chunks(&namespace)?))
-    }
     /// The homes the account names, as the exchange sees them.
     pub fn exchange_homes(&self) -> Result<Vec<Home>, AccountError> {
         self.run(|e| Ok(e.exchange_homes().iter().map(cv::home).collect()))

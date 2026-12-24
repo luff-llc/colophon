@@ -732,8 +732,8 @@ export class HomeSlot {
       const said = r.result === 'ok' && !r.note ? '' : `recording entries for slot ${this.slot.name}: ${r.result} ${r.note ?? ''}`;
       this.note('record', said);
       await this.commit(r.state, r.notify);
-      await this.materialize(r.store);
-      this.publishNotices(r.notify);
+      // Queued with the commit, so told of even when a record can't be written out now.
+      try { await this.materialize(r.store); } finally { this.publishNotices(r.notify); }
       await this.signReceipts(r.sign);
       this.trace('record_due end');
       if (r.state) this.testCopyExpiry = this.status(now).testCopyExpiry;
@@ -1431,8 +1431,8 @@ export class HomeSlot {
     await this.deps.reach?.('authority committed'); // a test hook (traced builds only)
     // The first successful appointment in a committed upload is permanent for this slot.
     if (r.appointed) this.appointed = true;
-    await this.materialize(r.store);
-    this.publishNotices(r.notify);
+    // Queued with the commit, so told of even when a record can't be written out now.
+    try { await this.materialize(r.store); } finally { this.publishNotices(r.notify); }
     const receipts = await this.signReceipts(r.sign);
     const head = r.appointed ? await this.settle() : 'fresh';
     if (r.outcome !== 'ok') return this.answerOutcome(res, r);
@@ -1445,8 +1445,8 @@ export class HomeSlot {
     this.refuseIfHistoryFull(body.length);
     const r = this.wasm.call({ op: 'post_pending', state: this.state, now: this.clock(), body: b64(body) });
     await this.commit(r.state, r.notify);
-    await this.materialize(r.store);
-    this.publishNotices(r.notify);
+    // Queued with the commit, so told of even when a record can't be written out now.
+    try { await this.materialize(r.store); } finally { this.publishNotices(r.notify); }
     const receipts = await this.signReceipts(r.sign);
     if (r.outcome !== 'ok') return send(res, 422, r.results);
     return send(res, 200, { receipts });

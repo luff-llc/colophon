@@ -13,6 +13,17 @@ public struct DeliveryRoute: Equatable, Hashable, Sendable {
     public init(kind: Kind, address: String, reaches: String) { self.kind = kind; self.address = address; self.reaches = reaches }
 }
 
+/// Where this app's push address stands with the library's homes, best last.
+package enum PushStanding: Int, Comparable, Sendable {
+    /// No home that was reached can send to it.
+    case unavailable
+    /// A home took it just now, so notices from before went elsewhere.
+    case added
+    /// A home already had it: what it queued since was sent here.
+    case held
+    package static func < (a: PushStanding, b: PushStanding) -> Bool { a.rawValue < b.rawValue }
+}
+
 /// Whether a home holds this host's delivery routes, as a value the UI shows.
 public struct RouteState: Equatable, Sendable {
     public let home: String

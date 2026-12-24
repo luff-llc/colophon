@@ -191,6 +191,22 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(".colophon.nosync/\(id).aside").path))
     }
 
+    /// The same when the batch was cut short after its first file was in place: that file comes out again, and is kept.
+    @Test func aDamagedBatchThatHadBegunIsTakenBack() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let first = MediumWrite(path: "ops/first.json", bytes: Data([1])), second = MediumWrite(path: "ops/second.json", bytes: Data([2]))
+        struct Injected: Error {}
+        medium.batchHook = { step in if step == .applied(0) { throw Injected() } }
+        #expect(throws: StorageError.self) { try medium.write([first, second]) }
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(first.path).path))
+        let id = try #require(try journalLeftovers(root).first { $0.hasSuffix(".record") }).dropLast(".record".count)
+        let staging = root.appendingPathComponent(".colophon.nosync/\(id)")
+        try FileManager.default.removeItem(at: staging.appendingPathComponent("1"))
+        #expect(try FolderMedium(folder: root, coordinated: false).listing().isEmpty)
+        #expect(try Data(contentsOf: staging.appendingPathComponent("0")) == first.bytes)
+    }
+
     /// A parent directory that is a symbolic link is refused for writes and reads, and nothing lands where it points.
     @Test func aSymlinkedParentIsNeverWrittenThrough() throws {
         let root = try folder(), outside = try folder()

@@ -67,32 +67,9 @@ import ColophonSavedKit
         let token = Data(repeating: 0xab, count: 32)
         #expect(try await device.session.registerPush(token: token, topic: "org.example.app", development: true, reaches: "iPhone"))
         #expect(try await device.session.registerPush(token: token, topic: "org.example.app", development: true, reaches: "iPhone"), "again")
+        #expect(try await device.session.pushStanding(token: token, topic: "org.example.app", development: true, reaches: "iPhone") == .held)
         #expect(try await !device.session.registerPush(token: token, topic: "org.example.other", development: true, reaches: "iPhone"))
         #expect(device.session.notices.waiting.isEmpty)
-    }
-
-    /// A file leaves the device only when nothing uses it, a home has it and the grace period is over; used again, it is
-    /// downloaded again.
-    @Test func anUnusedFileLeavesTheDeviceOnceAHomeHasIt() async throws {
-        let (relays, configs, transport) = homes(1)
-        defer { transport.release.finish(); relays.forEach { $0.stop() } }
-        let device = Device(homes: configs, createWithoutHome: false)
-        await device.session.create()
-        device.session.stopSync()
-        let content = Data((0..<90_000).map { UInt8(truncatingIfNeeded: $0 &* 7) })
-        let blob = try await device.session.putBlob(content, namespace: "reading.saved", mediaType: "text/plain", reference: "a", required: true)
-        #expect(await settle(device), "\(describe(device))")
-        #expect(try await device.session.collectBlobGarbage(gracePeriod: 0) == BlobCollection(), "in use")
-        _ = try await device.session.setBlobReference(blob, reference: "a", retain: false)
-        #expect(await settle(device), "\(describe(device))")
-        #expect(try await device.session.collectBlobGarbage().keptChunks == 2, "within the grace period")
-        #expect(try await device.session.collectBlobGarbage(gracePeriod: -1).removedChunks == 2)
-        #expect(!device.medium.snapshot().keys.contains { $0.hasPrefix("blobs/") })
-        #expect(await settle(device), "\(describe(device))")
-        #expect(!device.medium.snapshot().keys.contains { $0.hasPrefix("blobs/") }, "not fetched back while unused")
-        _ = try await device.session.setBlobReference(blob, reference: "b", retain: true)
-        #expect(await settle(device), "\(describe(device))")
-        #expect(try await device.session.blobData(namespace: "reading.saved", digest: blob.digest) == content)
     }
 
     private func journey(history: HistoryAccess, homeCount: Int) async throws {

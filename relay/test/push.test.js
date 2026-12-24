@@ -85,7 +85,10 @@ home('a push the service could not take is sent later, once, across a restart', 
   const queue = (await slot()).home.push;
   await queue.run();
   assert.equal(received.length, 1, 'it waits before trying again');
-  advance(60_000);
+  advance(14 * 60_000);
+  await queue.run();
+  assert.equal(received.length, 1, 'Apple asks for a quarter of an hour');
+  advance(2 * 60_000);
   await queue.run();
   assert.equal(received.length, 2);
   assert.deepEqual(JSON.parse(await readFile(files('push.json'), 'utf8')), { after: 1, waiting: [] });
@@ -101,6 +104,49 @@ home('a notice whose deadline passed is not sent', async ({ request, signed, slo
   await queue.run();
   assert.equal(received.length, 1);
   assert.equal(queue.waiting.length, 0);
+});
+
+home('a refused provider token is kept for 20 minutes, then replaced', async ({ request, signed, slot, advance }) => {
+  await register(signed, phone);
+  answers = [{ status: 403, reason: 'InvalidProviderToken' }];
+  await change(request);
+  await until(() => received.length, 'the first try');
+  const queue = await settled(slot, 1);
+  const first = received[0].headers.authorization;
+  assert.equal(`bearer ${queue.sender.bearer()}`, first);
+  advance(19 * 60_000);
+  await queue.run();
+  assert.equal(received.length, 1);
+  advance(2 * 60_000);
+  await queue.run();
+  assert.equal(received.length, 2);
+  assert.notEqual(received[1].headers.authorization, first);
+});
+
+home('notices beyond what a home holds at once wait in its queue and are all sent', async ({ request, signed, slot }) => {
+  await register(signed, phone);
+  const queue = (await slot()).home.push;
+  queue.max = 1;
+  const deadline = new Date(fixture.now + 3_600_000).toISOString();
+  const all = [1, 2, 3].map((seq) => ({ seq, kind: 'proposal', deadline }));
+  queue.lines = async (after) => all.filter((n) => n.seq > after);
+  queue.take(all.slice(0, 2));
+  assert.equal(queue.waiting.length, 1);
+  assert.equal(queue.after, 1, 'the cursor stays before what was not taken');
+  queue.take(all.slice(2));
+  await queue.run();
+  assert.equal(received.length, 3);
+  assert.equal(queue.after, 3);
+  assert.ok(!queue.behind);
+});
+
+home('a notice is sent even when the records of its change could not be written out', async ({ request, signed, slot }) => {
+  await register(signed, phone);
+  const { home: held } = await slot();
+  const write = held.materialize;
+  held.materialize = async () => { held.materialize = write; throw new Error('no space left'); };
+  await request('/pending', 'POST', JSON.stringify({ objects: [fixture.transition] }));
+  await until(() => received.length, 'a push');
 });
 
 home('a phone that deleted the app is forgotten', async ({ request, signed, slot }) => {

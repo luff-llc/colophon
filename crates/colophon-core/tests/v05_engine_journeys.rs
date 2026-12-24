@@ -400,35 +400,6 @@ fn journey_reading_a_required_original_an_optional_image_and_a_revoked_device() 
         other => panic!("{other:?}"),
     }
 
-    // The image is let go: once the tablet knows and the home lists a copy, its chunks can leave
-    // the tablet. A blob still in use never can, and a released required one is not fetched again.
-    assert!(tablet.removable_blob_chunks(SAVED).unwrap().is_empty());
-    for (digest, reference) in [(&image.digest, "image:item"), (&metadata.digest, "source")] {
-        engine_write(
-            &mut phone,
-            &mut host,
-            &phone_src,
-            SAVED,
-            "colophon.blobReference",
-            json!({"digest": digest, "reference": reference, "retain": false}),
-        );
-    }
-    let faults = sync_pass(&mut phone, &phone_src, &home, &mut s.sim, &host, NOW + 2_200);
-    assert!(faults.is_empty(), "{faults:?}");
-    let faults = sync_pass(&mut tablet, &tablet_src, &home, &mut s.sim, &host, NOW + 2_400);
-    assert!(faults.is_empty(), "{faults:?}");
-    let unused = tablet.removable_blob_chunks(SAVED).unwrap();
-    assert_eq!(unused.len(), 3, "the image's two chunks and the metadata's one");
-    for path in &unused {
-        tablet_src.remove(path);
-    }
-    assert!(tablet.removable_blob_chunks(SAVED).unwrap().is_empty());
-    assert!(tablet.required_blob_fetches(SAVED).unwrap().is_empty());
-    assert_eq!(
-        tablet.blob_availability(SAVED, &original.digest).unwrap(),
-        BlobAvailability::Complete
-    );
-
     // The account revokes the old device, keeping what it wrote. A controller session does it.
     let mut ctl = controller_engine(&s.f, &host, &ctl_src, &s.f.d.clone(), NOW + 3_000);
     // The controller catches up with the home first: the old device's records are what `kept`

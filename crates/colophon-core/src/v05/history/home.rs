@@ -2134,12 +2134,12 @@ fn admit_entry(
         next.facts.retain(|key, _| !key.starts_with(AUTHORITY_FACT));
     }
     next.set_checkpoint(checkpoint);
-    Ok(entry_notice(&entry, st).into_iter().collect())
+    Ok(entry_notice(&entry, st, now_ms).into_iter().collect())
 }
 
 /// The notice an authority entry warrants: a suspend, or a change of law that waits out the law's delay
 /// (how a key is added or removed once the library has its own law). An entry in effect at once has none.
-fn entry_notice(entry: &super::Entry, before: &State) -> Option<Notice> {
+fn entry_notice(entry: &super::Entry, before: &State, recorded_ms: i64) -> Option<Notice> {
     if entry.is_law() {
         let law = before.law_in_force();
         let delay = match entry.env.value["operation"].as_str() {
@@ -2147,7 +2147,8 @@ fn entry_notice(entry: &super::Entry, before: &State) -> Option<Notice> {
             Some("proposeRecovery") => law.recovery_delay,
             _ => return None,
         };
-        let due = super::law::due_ms(entry.issued, delay);
+        // The delay counts from this home's recording, not from when the change was signed.
+        let due = super::law::due_ms(recorded_ms, delay);
         return (delay > 0).then(|| Notice::new(&entry.env, "proposal", entry.issued, due));
     }
     if entry.kind != "suspend" {
@@ -2514,10 +2515,10 @@ fn admit_candidate(
                     continue;
                 };
                 if found.env.digest == entry.env.digest {
-                    notices.extend(entry_notice(found, &before));
+                    notices.extend(entry_notice(found, &before, now_ms));
                 } else if let Some(parent) = &found.previous {
                     let parent_state = branch_state(&p, parent, now_ms.max(found.issued))?;
-                    notices.extend(entry_notice(found, &parent_state));
+                    notices.extend(entry_notice(found, &parent_state, now_ms));
                 }
             }
         }

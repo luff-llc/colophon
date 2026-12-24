@@ -1,8 +1,8 @@
 // Sends a home's queued notices (docs/colophon-0.6-stream.md §6) to the `push` routes devices
 // registered, through Apple's push service. I/O only: what warrants a notice is the home module's.
 //
-// A push names no library, key, person or change: the service that carries it learns only that a
-// device was told to look. The device then syncs and judges the signed change for itself.
+// A push names no library, key, person or change: the service that carries it learns the device, the
+// app and which of the fixed messages below it got. The device then syncs and judges the signed change for itself.
 import { createHash, createPrivateKey, sign } from 'node:crypto';
 import http2 from 'node:http2';
 
@@ -11,17 +11,22 @@ const TOPIC = /^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$/;
 const ADDRESS = /^apns:(production|development):([A-Za-z0-9][A-Za-z0-9.-]{0,154}):([0-9a-f]{64,200})$/;
 /** Apple refuses a provider token older than an hour, and one replaced more often than every 20 minutes. */
 const TOKEN_MS = 40 * 60_000;
+const TOKEN_KEPT_MS = 20 * 60_000;
+/** Apple asks for 15 minutes before a retry after a fault of its own; it is as long for its rate limit. */
+const APPLE_WAIT_MS = 15 * 60_000;
 const SEND_MS = 10_000;
 /** Waits between tries of one delivery; the last repeats until the notice's deadline. */
 const RETRY_MS = [5_000, 30_000, 120_000, 600_000, 1_800_000];
-/** Deliveries one home keeps: its 64 routes for the notices of a burst. */
+/** Deliveries a home holds before it leaves further notices in the queue file until some are done. */
 const MAX_WAITING = 1024;
+/** Deliveries under way at once. */
+const AT_ONCE = 16;
 /** Refusals that say the device's address is dead (the app was deleted, or the token replaced). */
 const GONE = new Set(['BadDeviceToken', 'DeviceTokenNotForTopic', 'Unregistered', 'ExpiredToken']);
 
 const WORDS = {
-  transition: ['A change to your library’s keys is waiting', 'Open the app to see it. If it wasn’t you, stop it there.'],
-  proposal: ['A change to who can use your library is waiting', 'Open the app to see it. If it wasn’t you, stop it there.'],
+  transition: ['A change to your library’s keys is waiting', 'Open the app to see it. If it wasn’t you, stop it there or on a device that manages the library.'],
+  proposal: ['A change to who can use your library is waiting', 'Open the app to see it. If it wasn’t you, stop it there or on a device that manages the library.'],
   suspend: ['A key of your library was paused', 'Open the app to see which one and why.'],
   veto: ['A change to your library was stopped', 'Open the app to see it.'],
 };
@@ -66,7 +71,8 @@ export class PushSender {
 
   bearer() {
     const now = this.clock();
-    if (this.token && now - this.token.at < TOKEN_MS && now >= this.token.at) return this.token.value;
+    const age = this.token && now - this.token.at;
+    if (this.token && age >= 0 && age < (this.token.refused ? TOKEN_KEPT_MS : TOKEN_MS)) return this.token.value;
     const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
     const body = `${part({ alg: 'ES256', kid: this.keyId })}.${part({ iss: this.teamId, iat: Math.floor(now / 1000) })}`;
     const value = `${body}.${sign('sha256', Buffer.from(body), { key: this.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
@@ -87,7 +93,7 @@ export class PushSender {
     return session;
   }
 
-  /** One delivery: `sent`, `gone` (forget the address), `refused` (never retry) or `later`. */
+  /** One delivery: `sent`, `gone` (forget the address), `refused` (never retry) or `later` (after at least `wait`). */
   async send(address, notice, id) {
     const [title, body] = WORDS[notice.kind] ?? WORDS.transition;
     const payload = JSON.stringify({ aps: { alert: { title, body }, sound: 'default', 'thread-id': 'library-keys' }, colophon: { notice: notice.kind } });
@@ -98,9 +104,10 @@ export class PushSender {
     if (answer.status === 200) return { outcome: 'sent' };
     if (answer.status === 410 || GONE.has(answer.reason)) return { outcome: 'gone', why: answer.reason };
     const why = `${answer.status} ${answer.reason ?? ''}`.trim();
-    // 403 is this home's own key or token: a corrected setting sends what waits.
-    if (answer.status === 403) this.token = null;
-    if (answer.status === 403 || answer.status === 429 || answer.status >= 500) return { outcome: 'later', why };
+    // 403 is this home's own key or token: a corrected setting sends what waits, and a new token may be made only
+    // when this one is old enough to replace.
+    if (answer.status === 403) { if (this.token) this.token.refused = true; return { outcome: 'later', why, wait: TOKEN_KEPT_MS }; }
+    if (answer.status === 429 || answer.status >= 500) return { outcome: 'later', why, wait: APPLE_WAIT_MS };
     return { outcome: 'refused', why };
   }
 
@@ -146,10 +153,14 @@ export class PushQueue {
     this.after = 0;
     this.waiting = [];
     this.running = null;
+    this.max = MAX_WAITING;
+    /** Notices left in the queue file because `waiting` was full. */
+    this.behind = false;
   }
 
   /** `lines` reads the notices queued after a number. A home that starts sending begins with the next notice. */
   async open(lines) {
+    this.lines = lines;
     const held = await this.home.readOptionalJson('push.json');
     if (held === null) { this.after = this.home.noticeSeq; await this.save(); return; }
     if (!Number.isSafeInteger(held.after) || !Array.isArray(held.waiting)) throw new Error('push.json is damaged');
@@ -161,17 +172,19 @@ export class PushQueue {
 
   save() { return this.home.writeJson('push.json', { after: this.after, waiting: this.waiting }); }
 
-  /** Takes notices to the push routes there are now. Each is tried until its deadline. */
+  /** Takes notices, in order, to the push routes there are now. Each is tried until its deadline. When too many wait,
+   * the rest stay in the queue file, after the cursor, and are taken once there is room. */
   take(notices) {
+    if (this.behind) return;
     for (const { seq, kind, deadline } of notices) {
       if (seq <= this.after) continue;
+      if (this.waiting.length >= this.max) { this.behind = true; break; }
       this.after = seq;
       for (const [route, { kind: how, address }] of this.home.routes) {
         if (how === 'push' && this.sender.can(pushAddress(address))) this.waiting.push({ seq, kind, deadline, route, tries: 0, at: 0 });
       }
       this.dirty = true;
     }
-    if (this.waiting.length > MAX_WAITING) this.waiting.splice(0, this.waiting.length - MAX_WAITING);
   }
 
   /** Sends what is due. One pass at a time; a call during a pass is answered by it, then another pass. */
@@ -191,19 +204,27 @@ export class PushQueue {
       if (this.dirty) { this.dirty = false; await this.save(); }
       const now = this.home.clock();
       const due = this.waiting.filter((d) => d.at <= now);
-      await Promise.all(due.map((delivery) => this.deliver(delivery, now)));
+      const next = due.values();
+      await Promise.all(Array.from({ length: AT_ONCE }, async () => { for (const delivery of next) await this.deliver(delivery); }));
       if (due.length) await this.save();
+      if (this.behind && this.waiting.length < this.max) {
+        const left = await this.lines(this.after);
+        this.behind = false;
+        this.take(left);
+        this.again = true;
+      }
     } while (this.again && !this.home.stopping.signal.aborted);
   }
 
-  async deliver(delivery, now) {
+  async deliver(delivery) {
     const done = () => { const at = this.waiting.indexOf(delivery); if (at >= 0) this.waiting.splice(at, 1); };
     const address = pushAddress(this.home.routes.get(delivery.route)?.address ?? '');
-    if (!this.sender.can(address) || Date.parse(delivery.deadline) <= now) { done(); return; }
+    if (!this.sender.can(address) || Date.parse(delivery.deadline) <= this.home.clock()) { done(); return; }
     const id = createHash('sha256').update(`${delivery.route}\0${delivery.seq}`).digest('hex').slice(0, 32);
-    const { outcome, why } = await this.sender.send(address, delivery, id);
+    const { outcome, why, wait = 0 } = await this.sender.send(address, delivery, id);
     if (outcome === 'later') {
-      delivery.at = now + RETRY_MS[Math.min(delivery.tries, RETRY_MS.length - 1)];
+      // From the answer, not from when the try began.
+      delivery.at = this.home.clock() + Math.max(wait, RETRY_MS[Math.min(delivery.tries, RETRY_MS.length - 1)]);
       delivery.tries += 1;
       this.home.note('push', `a notice waits to be sent again: ${why}`);
       return;

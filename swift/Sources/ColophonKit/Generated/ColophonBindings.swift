@@ -1777,12 +1777,6 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func rejudged() throws  -> [String]
     
     /**
-     * Chunk paths this device holds that no blob in use names and a home listed: the host may
-     * remove them from its storage.
-     */
-    func removableBlobChunks(namespace: String) throws  -> [String]
-    
-    /**
      * The removal follow-up (§17.5): per activation that removed controllers, the current
      * members whose grant a removed key signed and the `approve`/`sign` controllers it added by
      * immediate entries since the transition's anchor. The host offers to remove them in one
@@ -3494,20 +3488,6 @@ open func rejudged()throws  -> [String]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_rejudged(
             self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Chunk paths this device holds that no blob in use names and a home listed: the host may
-     * remove them from its storage.
-     */
-open func removableBlobChunks(namespace: String)throws  -> [String]  {
-    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_removable_blob_chunks(
-            self.uniffiCloneHandle(),
-        FfiConverterString.lower(namespace),uniffiCallStatus
     )
 })
 }
@@ -23659,9 +23639,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_rejudged() != 45353) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_removable_blob_chunks() != 10234) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() != 53938) {

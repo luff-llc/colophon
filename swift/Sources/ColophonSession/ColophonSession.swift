@@ -450,9 +450,14 @@ import Observation
     /// what `UIApplication` gave for remote notifications. Returns whether a home can send to it. Registering again
     /// replaces the same address, so call it with every token the system gives.
     public func registerPush(token: Data, topic: String, development: Bool, reaches: String) async throws -> Bool {
+        try await pushStanding(token: token, topic: topic, development: development, reaches: reaches) != .unavailable
+    }
+
+    /// `registerPush`, saying whether a home had the address before.
+    package func pushStanding(token: Data, topic: String, development: Bool, reaches: String) async throws -> PushStanding {
         await restore()
         let address = "apns:\(development ? "development" : "production"):\(topic):" + token.map { String(format: "%02x", $0) }.joined()
-        return try await worker.registerPush(address: address, topic: topic, reaches: String(reaches.prefix(40))) > 0
+        return try await worker.registerPush(address: address, topic: topic, reaches: String(reaches.prefix(40)))
     }
 
     /// Provisions a slot at a home's door by this member's grant (the reference home's gate `"grant"`, relay/README.md):

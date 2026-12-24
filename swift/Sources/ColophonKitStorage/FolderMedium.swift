@@ -488,38 +488,6 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         }
     }
 
-    public func removeBlobs(_ paths: [String], storedBefore date: Date) throws -> (chunks: Int, bytes: Int) {
-        for path in paths {
-            guard RecordPaths.isBlob(path) else { throw StorageError.invalidPath(path) }
-            try RecordPaths.validate(path)
-        }
-        guard !paths.isEmpty else { return (0, 0) }
-        defer { signal() }
-        return try downloadAfterUnlock {
-            try coordinate {
-                guard let root = try DirectoryHandle.open(folder.path) else { return (0, 0) }
-                let journal = try openJournal(root)
-                let exclusive = try FolderFiles.Lock(journal, exclusive: true)
-                return try withExtendedLifetime(exclusive) {
-                    // A batch left half done may still name a chunk: finish it first.
-                    try recover(root, journal)
-                    var removed = (chunks: 0, bytes: 0)
-                    var parent: DirectoryHandle?
-                    for path in paths {
-                        let (directory, leaf) = try resolveParent(root, path, create: false)
-                        guard let directory, let info = try directory.info(leaf), info.st_mode & S_IFMT == S_IFREG,
-                              Double(info.st_mtimespec.tv_sec) < date.timeIntervalSince1970 else { continue }
-                        try directory.remove(leaf)
-                        parent = directory
-                        removed.chunks += 1; removed.bytes += Int(info.st_size)
-                    }
-                    try parent?.sync()
-                    return removed
-                }
-            }
-        }
-    }
-
     private func publish(_ writes: [MediumWrite], root: DirectoryHandle, journal: DirectoryHandle) throws {
         // Nothing is staged until no write conflicts.
         // A path written twice keeps its last bytes, at the position of its last write. Superseded slots are
@@ -639,7 +607,9 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                 catch StorageError.conflict { continue } // discarded by `complete`: another writer's bytes are there
             } else {
                 // A committed batch that can't be completed as recorded. Its other files may be the only copy of what
-                // was written, so they are kept out of the library's way and never deleted.
+                // was written, so they are kept out of the library's way and never deleted. What it had already moved
+                // into place comes out again, so no reader sees part of it.
+                if let bytes, let record = try? JSONDecoder().decode(BatchRecord.self, from: bytes) { try withdraw(record, id: id, root: root, journal: journal) }
                 guard renameat(journal.fd, entry.name, journal.fd, id + Self.asideSuffix) == 0 else { throw FolderFiles.failure(errno, "batch record") }
                 try journal.sync()
                 Self.log.fault("a recorded batch is damaged and was set aside: \(id, privacy: .public)")
@@ -648,6 +618,20 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         for entry in try journal.entries() {
             if entry.isDirectory, !(try journalHasRecord(journal, entry.name)) { try journal.removeDirectory(entry.name) }
             else if entry.name.hasSuffix(".record.tmp") { try journal.remove(entry.name) }
+        }
+    }
+
+    /// Takes back the immutable files an interrupted batch had linked into place: those that still are the staged file
+    /// itself, which stays in the staging directory. A live slot it had replaced has no older copy and is left.
+    private func withdraw(_ record: BatchRecord, id: String, root: DirectoryHandle, journal: DirectoryHandle) throws {
+        guard let staging = try journal.directory(id, create: false) else { return }
+        for entry in record.entries where !entry.replace {
+            guard (try? RecordPaths.validate(entry.path)) != nil, !entry.staged.contains("/"), !entry.staged.hasPrefix("."),
+                  let staged = try staging.info(entry.staged) else { continue }
+            let (parent, leaf) = try resolveParent(root, entry.path, create: false)
+            guard let parent, let placed = try parent.info(leaf), placed.st_ino == staged.st_ino, placed.st_dev == staged.st_dev else { continue }
+            try parent.remove(leaf)
+            try parent.sync()
         }
     }
 
