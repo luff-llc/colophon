@@ -139,7 +139,7 @@ impl Env {
     }
     /// Say something on standard error.
     pub fn say(&mut self, line: &str) {
-        (self.diag)(line)
+        (self.diag)(&crate::words::plain(line))
     }
     /// Send a request; a transport failure is [`CliError::Transport`].
     pub fn send(

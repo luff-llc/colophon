@@ -24,7 +24,7 @@
 - **A time limit that ran out no longer hides what was written in time.** Renewing it, or giving less afterwards, keeps those records.
 - **Changes can wait only while a home records them.** A wait counts from the home's recording, so `delay.set` needs a home first, and the home that orders changes stays and has no end date while there is one.
 - **No key can fill a library's day.** In a 1.0 library everyday acts, letting someone in and renewals use at most half of the library's daily limit, and proposals three quarters, so removing a device or cancelling a change always has room.
-- **Nothing someone writes can stop their access from being ended or narrowed.** What a change can't keep is counted and shown (`LawEvidence::left_out`).
+- **Nothing someone writes can stop their access from being ended or narrowed.** What a change can't keep is counted (`LawEvidence::left_out`), and the command line shows the count.
 - **A device finishes a waiting change only once it has synced with every home**, so what someone wrote meanwhile is seen first.
 - **A new key proves the device holds it** before the library takes it, and the proof is kept in the entry.
 - **Owners who decide together** (`owner.add`, `owner.remove`; `keys request --owner`, `cosign`). Letting anyone in, giving more access and changing the rules take each owner's signature, made on their own computer from their own copy of the library. Each still reads, writes, syncs and ends a member's access alone. A second key of one owner stands in for that owner and never adds a voice.
