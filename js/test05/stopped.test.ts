@@ -377,7 +377,8 @@ describe("a home's refusals", () => {
         expect(device.session.state.lastSyncedMs).toBe(last);
         expect(sent.n).toBe(before + 1);
       }
-      clockOffset += 120_001;
+      // A busy answer is waited out with up to a quarter more (at most 60 s), spread per device.
+      clockOffset += 150_001;
     }
     device.close();
   });

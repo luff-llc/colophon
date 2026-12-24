@@ -1815,7 +1815,18 @@ impl<S: RecordSource> Engine<S> {
         // A busy home (429, or 503 with `Retry-After`) is asked nothing more this pass, whatever
         // the request was: a batch is not split into single reads against it. What was pulled is
         // kept, and the host is handed the time to try again (`exchange_retry_at`).
-        if let Some(delay) = busy_delay_ms(&response) {
+        // A head the home says it cannot sign yet (a 503 for `/head` that names a result, as at a
+        // fork) does not end the pass: it goes on to the history, which is how a device learns
+        // why. A busy home answers the next request busy too, and that ends it.
+        let busy = if matches!(tag, Tag::Head | Tag::RefreshHead)
+            && response.status == 503
+            && !response.body.is_empty()
+        {
+            None
+        } else {
+            busy_delay_ms(&response)
+        };
+        if let Some(delay) = busy {
             let now = self.account.now_ms();
             let jitter = self.busy_jitter(home, ticket, delay);
             let h = self.home_mut(home);
