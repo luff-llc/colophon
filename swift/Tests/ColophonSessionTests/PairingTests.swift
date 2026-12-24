@@ -28,7 +28,7 @@ import ColophonSession
         let first = Device()
         await first.session.create()
         let laptopOwner = SoftwareKeys()
-        try await first.session.addController(laptopOwner, label: "Laptop", roles: [.approve], immediate: true)
+        try await first.session.addController(laptopOwner, label: "Laptop", roles: [.approve, .control])
         let account = try #require(first.session.libraryID)
 
         let second = Device(medium: first.medium.copy(), owner: laptopOwner)
@@ -50,7 +50,7 @@ import ColophonSession
         let first = Device()
         await first.session.create()
         let laptopOwner = SoftwareKeys()
-        try await first.session.addController(laptopOwner, label: "Laptop", roles: [.approve], immediate: true)
+        try await first.session.addController(laptopOwner, label: "Laptop", roles: [.approve])
         let account = try #require(first.session.libraryID)
         let second = Device(medium: first.medium.copy(), owner: laptopOwner)
         await second.session.restore()

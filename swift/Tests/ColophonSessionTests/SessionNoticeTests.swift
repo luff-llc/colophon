@@ -13,13 +13,13 @@ import Testing
     var unlocked = 0
     var locked = 0
     var refreshed = 0
-    var resigned: [String] = []
+    var cancelled = 0
     var removedFollowUps: [UInt64] = []
     var keptFollowUps: [UInt64] = []
     init(_ phase: SessionPhase) { self.phase = phase }
     func veto(_ transition: String) async throws { vetoed.append(transition) }
     func acknowledgeActivation(seq: UInt64) async { acknowledged += 1; notices = .empty }
-    func resign(_ transition: String) async throws -> String { resigned.append(transition); return transition }
+    func cancelChanges() async throws { cancelled += 1 }
     func removeFollowUp(seq: UInt64) async throws { removedFollowUps.append(seq); duties.removals.removeAll { $0.seq == seq } }
     func keepFollowUp(seq: UInt64) async throws { keptFollowUps.append(seq); duties.removals.removeAll { $0.seq == seq } }
     func unlock() async { unlocked += 1; phase = .ready }
@@ -32,6 +32,10 @@ private func pending(vetoable: Bool = true, digest: String = "ab", vetoes: [Stri
             signers: [Signer(id: "22222222222222222222222222222222", label: "Laptop")], issuedMs: 1_000, anchorSeq: 4, firstSeenSeq: 4,
             dueMs: 260_000_000, vetoDeadlineMs: 259_000_000, fullSet: false, components: ["homes"], removes: [], adds: [], vetoes: vetoes, vetoable: vetoable)
 }
+private func change(by: String = "22222222222222222222222222222222") -> WaitingChange {
+    WaitingChange(id: String(repeating: "ef", count: 32), by: by, issuedMs: 1_000, dueMs: 260_000_000,
+                  addsKeys: [.init(id: "55555555555555555555555555555555", label: "Tablet")])
+}
 private func activation() -> SeenActivation {
     SeenActivation(seq: 7, transition: String(repeating: "cd", count: 32), signers: ["33333333333333333333333333333333"], components: ["keyring"],
                    receipted: [Receipted(home: "44444444444444444444444444444444", receivedMs: 5)])
@@ -40,7 +44,7 @@ private func activation() -> SeenActivation {
 /// The security notices of an open session.
 @MainActor struct SessionNoticeTests {
     /// Every notice control calls the session through `GateModel.perform`, the one function the buttons call: the veto
-    /// with the change's digest, acknowledge with the activation's seq, sign again.
+    /// with the change's digest, acknowledge with the activation's seq, calling off what waits.
     @Test func everyControlReachesTheSession() async throws {
         let session = FakeSession(.ready)
         let model = LibraryActionModel()
@@ -53,8 +57,11 @@ private func activation() -> SeenActivation {
         let seen = try #require(cards.flatMap(\.controls).first { $0.title == "I’ve Seen This" })
         await GateModel.perform(seen.action, session: session, model: model)
         #expect(session.acknowledged == 1)
-        await GateModel.perform(.resign("dd"), session: session, model: model)
-        #expect(session.resigned == ["dd"])
+        let waiting = GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, waiting: [change()], mayCancelWaiting: true))
+        let stop = try #require(waiting.flatMap(\.controls).first)
+        #expect(stop.title == "Stop This Change" && stop.weight == .destructive && stop.identifier == "library.notice.cancel.efefefef")
+        await GateModel.perform(stop.action, session: session, model: model)
+        #expect(session.cancelled == 1)
         #expect(model.error == nil)
     }
 
@@ -86,12 +93,18 @@ private func activation() -> SeenActivation {
         let took = cards[2]
         #expect(took.lines.contains { $0.hasPrefix("My Home recorded it ") }, "each home's receipt time is shown: \(took.lines)")
         #expect(!took.lines.contains { $0.contains("3333") || $0.hasPrefix("Entry") }, "no IDs or entry numbers: \(took.lines)")
-        // A dead transition replaces its pending card, and is offered to be signed again when this device kept it.
-        duties.deadTransitions = [DeadTransition(digest: pending().digest, receipted: 0, quorum: 2, canResign: true)]
-        let after = GateModel.notices(notices, duties: duties)
-        #expect(!after.contains { $0.id == "library.notice.pending.abababab" })
-        let dead = after.first { $0.id == "library.notice.dead.abababab" }
-        #expect(dead?.lines == [NoticeWords.dead(receipted: 0, quorum: 2)] && dead?.controls.map(\.action) == [.resign(pending().digest)])
+        // A change of law that waits: what it does, whose it is, until when, and its stop only where a key here may.
+        let names = ["22222222222222222222222222222222": "Laptop"]
+        let theirs = SessionNotices(notices: SessionNotices.empty.notices, waiting: [change()], mayCancelWaiting: true)
+        let card = GateModel.notices(theirs, names: names).first
+        #expect(card?.id == "library.notice.waiting.efefefef" && card?.title == NoticeWords.keyBeingAdded)
+        #expect(card?.lines.contains("Adds “Tablet” as a key.") == true && card?.lines.contains("Made by “Laptop”.") == true, "\(card?.lines ?? [])")
+        #expect(card?.lines.contains { $0.hasPrefix("If this wasn’t you, tap Stop This Change before") } == true)
+        #expect(card?.controls.map(\.action) == [.cancelChanges])
+        let ours = GateModel.notices(theirs, names: names, mine: ["22222222222222222222222222222222"]).first
+        #expect(ours?.lines.contains(NoticeWords.madeHere) == true && ours?.lines.contains { $0.hasPrefix("If this wasn’t you") } == false)
+        let watched = GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, waiting: [change()]), names: names).first
+        #expect(watched?.controls.isEmpty == true, "a device whose key may not call it off offers no stop")
     }
 
     /// The removal follow-up (§17.5): when a controller's removal activated, what it admitted since the anchor is listed,
