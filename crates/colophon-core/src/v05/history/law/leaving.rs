@@ -36,6 +36,16 @@ pub struct EndedGrant {
     pub seq: u64,
 }
 
+impl EndedGrant {
+    fn departure(&self) -> Departure {
+        Departure {
+            account: self.account.clone(),
+            grant: self.grant.clone(),
+            since: self.since,
+        }
+    }
+}
+
 /// The accounts `pending` leads to and their revisions, added to `seen`, for as far as this
 /// history holds their laws.
 fn see(state: &State, mut pending: Vec<(String, Level)>, seen: &mut BTreeMap<String, u64>) {
@@ -161,11 +171,7 @@ impl State {
             .constitution
             .left
             .iter()
-            .map(|l| Departure {
-                account: l.account.clone(),
-                grant: l.grant.clone(),
-                since: l.since,
-            })
+            .map(EndedGrant::departure)
             .collect();
         world.after(&left)
     }
@@ -202,14 +208,16 @@ impl State {
     /// for the same holder. Given to another holder it is another grant, which nobody has
     /// ended. `before` is the state the change replaces.
     pub(super) fn keep_ended(&mut self, before: &State, signed: u64) {
+        let ended = &self.constitution.left;
+        let late: Vec<_> = ended.iter().filter(|l| l.seq > signed).collect();
+        let departures: Vec<Departure> = late.iter().map(|l| l.departure()).collect();
         let mut more = Vec::new();
-        for l in self.constitution.left.iter().filter(|l| l.seq > signed) {
-            let find = |state: &State| {
-                state.written_law(&l.account).and_then(|law| grant(law, &l.grant)).cloned()
-            };
-            let (Some(was), Some(now)) = (find(before), find(self)) else { continue };
-            if was.since == l.since && now.since != l.since && now.holder == was.holder {
-                more.push(EndedGrant { since: now.since, ..l.clone() });
+        for account in late.iter().map(|l| &l.account).collect::<BTreeSet<_>>() {
+            let laws = (before.written_law(account), self.written_law(account));
+            let (Some(old), Some(new)) = laws else { continue };
+            for again in old.still_left(new, account, &departures) {
+                let first = late.iter().find(|l| l.account == *account && l.grant == again.grant);
+                more.extend(first.map(|l| EndedGrant { since: again.since, ..(*l).clone() }));
             }
         }
         self.constitution.left.extend(more);
