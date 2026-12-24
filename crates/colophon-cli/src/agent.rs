@@ -50,7 +50,7 @@ const MEMORY: &str = "agent.json";
 /// What this agent decided and has not finished doing, by request, in the member's own folder.
 const DECIDED: &str = "agent-decided.json";
 
-const HELP: &str = "agent run | mcp | kinds | module | ask | show | take | decline | undo | allow (see colophon help)";
+const HELP: &str = "agent run | mcp | kinds | ask | show | take | decline | undo | allow (see colophon help)";
 
 /// `colophon agent <verb>`.
 pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -72,14 +72,13 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let o = Opts::parse(
         rest,
         &[
-            "--brief", "--kinds", "--command", "--url", "--wake", "--routine", "--secret-file", "--token-file", "--every",
+            "--brief", "--command", "--url", "--wake", "--routine", "--secret-file", "--token-file", "--every",
             "--look", "--agent", "--kind", "--fields", "--until",
         ],
         &["--claude", "--once", "--make", "--off"],
     )?;
     let brief = brief(o.get("--brief"))?;
     match (verb.as_str(), o.positionals.as_slice()) {
-        ("module", []) => module(&o, &brief),
         ("run", []) => run(env, wanted, &o, &brief),
         ("ask", [text]) => {
             let mut s = acting(env, wanted)?;
@@ -104,26 +103,6 @@ fn read_file(path: &str) -> CliResult<Value> {
 fn brief(path: Option<&str>) -> CliResult<Brief> {
     let path = path.ok_or_else(|| usage("agent needs --brief <file>"))?;
     Brief::read(&read_file(path)?).map_err(|e| usage(format!("{path}: {e}")))
-}
-
-/// The module document that brings an app's kinds and its agent in one install.
-fn module(o: &Opts, brief: &Brief) -> CliResult<Reply> {
-    let path = o.get("--kinds").ok_or_else(|| usage("agent module needs --kinds <the app's kinds>"))?;
-    let mut all = read_file(path)?.as_array().cloned().ok_or_else(|| usage(format!("{path} is a list of kinds")))?;
-    all.extend(kinds());
-    all.sort_by_key(|k| k["name"].as_str().map(str::to_string));
-    let known = Kinds::parse(all.clone()).map_err(|e| usage(format!("{path}: {e}")))?;
-    fits(brief, &known).map_err(usage)?;
-    let ns = &brief.namespace;
-    let v = json!({
-        "format": "colophon/module/1",
-        "name": brief.name,
-        "about": brief.about,
-        "kinds": {ns: all},
-        "asks": [{"id": "agent", "acts": [format!("{ns}.read"), format!("{ns}.write")]}],
-        "agent": read_file(o.get("--brief").unwrap_or_default())?,
-    });
-    Ok(ok(v.clone(), format!("{v:#}")))
 }
 
 /// Whether a namespace has every kind and field a brief names, and the four kinds of the agent.

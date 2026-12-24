@@ -94,9 +94,11 @@ fn garden() -> Garden {
     let made = g.run(&g.owner, &["create", "--home", ORIGIN, "--namespaces", "notes"]);
     let account = made["account"].as_str().unwrap();
     // One document brings the app's kinds and the agent's.
-    let module = g.on(&g.owner, "module", &["--kinds", &file("app.kinds.json")]).unwrap();
-    assert_eq!(module["agent"]["format"], "colophon/agent/1");
-    let kinds = g.private("kinds.json", &module["kinds"]["garden"].to_string());
+    // An app adds the agent's kinds to its own.
+    let mut kinds: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(file("app.kinds.json")).unwrap()).unwrap();
+    kinds.extend(colophon_agent::kinds());
+    kinds.sort_by_key(|k| k["name"].as_str().map(str::to_string));
+    let kinds = g.private("kinds.json", &json!(kinds).to_string());
     g.run(&g.owner, &["namespace", "add", "garden", "--kinds", &kinds]);
     g.set("plant", json!({"id": "p1", "name": "Fern", "place": "hall", "watered": false}));
     g.set("plant", json!({"id": "p2", "name": "Basil", "place": "kitchen"}));

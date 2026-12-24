@@ -246,8 +246,7 @@ commands:
   agent mcp --brief <file> [--save] [the options of mcp]
                       the same work as MCP tools, for an agent that comes in by itself. --save
                       trusts its word for what you ask it in its own chat
-  agent kinds | agent module --brief <file> --kinds <file>
-                      the record kinds an app adds for its agent, or one module with everything
+  agent kinds         the record kinds an app adds for its agent
   agent ask --brief <file> <text> | show | take <change> | decline <change> | undo <change>
                       the person's side, as an app does it
   agent allow --brief <file> --kind <kind> --fields a,b [--make] [--until 30d] [--off]
