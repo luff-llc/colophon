@@ -282,7 +282,7 @@ export class ColophonSession {
    */
   async relayedRequest(data: Uint8Array): Promise<RelayedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.relayedRequest(data); }
   /** The person says both screens show the same check or code: `approve` takes `pairing`, and the next request needn't wait for it. */
-  async confirmPairing(pairing: glue.AccountPairing): Promise<void> { this.worker.requireOwnerController(); return this.worker.confirmPairing(pairing); }
+  async confirmPairing(pairing: glue.AccountPairing): Promise<void> { return this.worker.confirmPairing(pairing); }
   /** What one named act of the library's law would change, before anyone signs. `args` is the act's one object. */
   async previewAct(act: string, args: unknown): Promise<string> { await this.restore(); return this.worker.previewAct(act, args); }
   /** Does one named act of the library's law, signed by the owner key on this device. */

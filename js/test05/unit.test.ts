@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   attachPageLifecycle, FetchHomeTransport, gateContent, glue, HomeLimits, HomeTransportError, init, KeyCustody, KeyCustodyError, MemoryDeviceSecrets, MemoryMedium,
-  MemoryPrivateStore, PasskeyProvider, plain, putBlob, requestCheck, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
+  ColophonSession, MemoryPrivateStore, PasskeyProvider, plain, putBlob, requestCheck, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
   type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
@@ -1069,6 +1069,20 @@ describe('approval and pairing', () => {
     await expect(first.session.approve(request, j)).rejects.toThrow();
     expect(await isMember(second, first)).toBe(false);
     first.close(); second.close();
+  });
+
+  test('a joining app that holds no owner key confirms its own side', async () => {
+    const [first, second] = await world();
+    const member = new ColophonSession({
+      memberLabel: 'Member only', namespaces: ['notes'], medium: first.medium, privateStore: new MemoryPrivateStore(),
+      keys: await WebCryptoKeyProvider.generate(), deviceSecrets: new MemoryDeviceSecrets(),
+    });
+    await member.restore();
+    const j = await member.beginJoinPairing();
+    j.receive_nonce((await first.session.beginApproval(j.commitment())).nonce);
+    await member.confirmPairing(j);
+    expect(j.stage()).toBe(glue.PairingStage.Confirmed);
+    member.shutdown(); first.close(); second.close();
   });
 
   test('scanning a request stores nothing', async () => {
