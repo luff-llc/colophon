@@ -393,18 +393,15 @@ import ColophonHosts
         let ready = try await complete.previewCombineAside(pair)
         try #require(ready.canCloseSource)
         if interrupt {
-            // The signed close reaches disk, but cannot reach its home. A launch must
-            // neither publish it nor offer to undo the imported items.
-            await home.blockAuthority(at: leftPlace)
+            // The home takes the freeze but its answer is lost: this device keeps no freeze of its own.
+            await home.loseCloseAnswer(at: leftPlace)
             await #expect(throws: (any Error).self) { try await complete.closeAside(pair) }
-            #expect(complete.asideLibraries == nil)
-            #expect(complete.importedLibraries == nil)
-            try #require(complete.pendingClosePublication == pair)
-            await #expect(throws: (any Error).self) { try await complete.retryClosePublication(pair) }
-            #expect(complete.pendingClosePublication == pair)
+            #expect(complete.asideLibraries == pair)
+            #expect(complete.pendingClosePublication == nil)
             await #expect(throws: SessionError.destinationChanged) { try await complete.removeImported(pair) }
+            // The next sync of the earlier library brings the freeze in: it reads as closed.
+            _ = try? await complete.previewCombineAside(pair)
             await complete.session?.lock()
-            await home.blockAuthority(at: nil)
             // Only verified history supplies this endpoint on the next launch.
             try writer.keychain.updateAccount(left, requiringSelection: false) { $0.home = nil }
             let interrupted = fixture.flow(writer, named: "Reader")
@@ -413,8 +410,6 @@ import ColophonHosts
             #expect(interrupted.asideLibraries == nil)
             #expect(interrupted.importedLibraries == nil)
             try #require(interrupted.pendingClosePublication == pair)
-            try #require(await otherSession.syncNow())
-            #expect(other.combinedInto == nil)
             await #expect(throws: SessionError.destinationChanged) { try await interrupted.retryClosePublication(reversed) }
             try await interrupted.retryClosePublication(pair)
             #expect(interrupted.pendingClosePublication == nil)
@@ -3416,17 +3411,23 @@ import ColophonHosts
         private var blockedUploads: String?
         func blockUploads(at address: URL?) { blockedUploads = address?.absoluteString }
 
-        private var blockedAuthority: String?
-        func blockAuthority(at address: URL?) { blockedAuthority = address?.appendingPathComponent("authority").absoluteString }
+        /// The home takes a library's freeze and the answer to it is lost, once.
+        private var lostClose: String?
+        func loseCloseAnswer(at address: URL) { lostClose = address.appendingPathComponent("authority").absoluteString }
 
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
             if request.method == .put, let blockedUploads, request.url.hasPrefix(blockedUploads + "/records/ops/") {
                 throw HomeTransportError.offline("")
             }
-            if request.method == .post, request.url == blockedAuthority { throw HomeTransportError.offline("") }
             guard let home = homes.first(where: { request.url == $0.key || request.url.hasPrefix($0.key + "/") })?.value
             else { throw HomeTransportError.offline("") }
-            return try await home.send(request)
+            let answer = try await home.send(request)
+            // Only the freeze is sent outside a pass, with no ticket.
+            if request.method == .post, request.ticket == 0, request.url == lostClose {
+                lostClose = nil
+                throw HomeTransportError.offline("")
+            }
+            return answer
         }
     }
 
