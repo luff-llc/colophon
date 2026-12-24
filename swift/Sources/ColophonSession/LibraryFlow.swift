@@ -238,6 +238,8 @@ public enum LetInProblem: Sendable, Equatable {
     case comparingAnother
     /// Five requests were read in this app within the hour and not confirmed: the next one an hour after the first.
     case tooManyTries
+    /// Its name or what it asks for holds line breaks or other characters that can change how the words beside them look.
+    case notPlain
 }
 
 /// Where a code given to `read(code:from:)` came from. Say `.camera` only for a code this app's

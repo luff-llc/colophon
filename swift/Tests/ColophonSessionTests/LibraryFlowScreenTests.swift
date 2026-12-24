@@ -152,9 +152,9 @@ import Testing
         #expect(flow.keys.count == 1 && flow.notice?.kind == .couldNotFinish)
         #expect(await flow.read(code: "something else", from: .camera) == nil)
         let read = try #require(await flow.read(code: "https://id.example/join#preview-request-1", from: .relayed))
-        #expect(words.letIn(read).title == "Let “Sam’s iPad” in?")
-        #expect(words.letIn(read).lines == ["It calls itself “Sam’s iPad”.", "It will read books and notes.", "It will change books.",
-                                            "“Sam’s iPad” must show K7QF 9M2T XC4D. Look at it there, and let it in only if it shows the same."])
+        #expect(words.letIn(read).title == "Let this device in?")
+        #expect(words.letIn(read).lines == ["The device that is asking must show K7QF 9M2T XC4D. Look at it there, and let it in only if it shows the same.",
+                                            "It calls itself “Sam’s iPad”.", "It will read books and notes.", "It will change books."])
         await flow.allow(read)
         #expect(!flow.devices.contains { $0.name == "Sam’s iPad" } && flow.notice?.kind == .checkNotCompared(name: "Sam’s iPad"))
         let asking = try #require(await flow.confirmCheck(of: read))
@@ -278,7 +278,7 @@ import Testing
         }
         sentences += [words.removed(RemovedDevice(since: Date(), canStillRead: true)).title] + words.removed(RemovedDevice(since: nil, canStillRead: false)).lines
         sentences += [words.unreachable.title] + words.unreachable.lines + [words.waiting(waiting).title] + words.waiting(waiting).lines
-        sentences += [LetInProblem.comparingAnother, .tooManyTries].map { words.letInProblem($0) }
+        sentences += [LetInProblem.comparingAnother, .tooManyTries, .notPlain].map { words.letInProblem($0) }
         sentences += words.accessLines(access) + [words.letIn(asking).title] + words.letIn(asking).lines
         sentences += words.howItWorks.flatMap { [$0.title, $0.line] }
         sentences += [words.setAsideConfirmation(unsent: 2).title, words.setAsideConfirmation(unsent: 2).message,

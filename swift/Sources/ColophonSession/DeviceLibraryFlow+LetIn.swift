@@ -38,12 +38,13 @@ extension DeviceLibraryFlow {
     }
 
     /// A request as the inbox keeps it, checked again here: signed by the key it names, a device's, for this library, and
-    /// not ended. Anything else is left out, whatever the home says.
+    /// not ended, and one whose words can be shown as they are. Anything else is left out, whatever the home says.
     nonisolated static func joinRequest(_ entry: HomeInbox.Entry, library: String?, now: Date) -> LibraryJoinRequest? {
         guard let library, let info = try? accountRequestInfo(raw: entry.request), info.member == entry.id, info.kind == .device,
-              OwnRequest.account(entry.request) == library, let ends = requestEnd(entry.request), ends > now else { return nil }
+              OwnRequest.account(entry.request) == library, let ends = requestEnd(entry.request), ends > now,
+              accountRequestIsPlain(request: entry.request) else { return nil }
         let asked = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: entry.request)
-        return LibraryJoinRequest(id: info.member, name: info.label, reads: asked.namespaces, changes: asked.writeNamespaces,
+        return LibraryJoinRequest(id: info.member, name: accountShownName(name: info.label), reads: asked.namespaces, changes: asked.writeNamespaces,
                                   suggests: asked.proposeNamespaces, services: asked.services, asksForMore: asked.asksForMore,
                                   asked: entry.asked, ends: ends, code: SessionWorker.base64url(entry.request))
     }
@@ -181,7 +182,7 @@ extension DeviceLibraryFlow {
         do {
             var meeting = try await HomeInbox.answerMeeting(id: id, account: account, home: home.address, from: app.deviceLabel,
                                                             place: place, transport: transport)
-            awaitingCodeFrom = meeting.label
+            awaitingCodeFrom = accountShownName(name: meeting.label)
             defer { awaitingCodeFrom = nil }
             while meeting.request == nil {
                 guard meeting.ends > settings.now() else { return nil }
@@ -230,6 +231,10 @@ extension DeviceLibraryFlow {
         }
         // Everything that can turn the request away is read first: reviewing one counts toward five an hour.
         guard let info = try? accountRequestInfo(raw: envelope) else { return nil }
+        guard accountRequestIsPlain(request: envelope) else {
+            letInProblem = .notPlain
+            return nil
+        }
         let kind: DeviceAsking.Kind? = switch info.kind {
         case .device: .device
         case .app: .app
@@ -241,7 +246,7 @@ extension DeviceLibraryFlow {
             return nil
         }
         let request = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: info.raw)
-        var asking = DeviceAsking(id: request.id, name: request.label, kind: kind, reads: request.namespaces,
+        var asking = DeviceAsking(id: request.id, name: accountShownName(name: request.label), kind: kind, reads: request.namespaces,
                                   changes: request.writeNamespaces, suggests: request.proposeNamespaces,
                                   ends: request.requestedEnd)
         asking.services = request.services
