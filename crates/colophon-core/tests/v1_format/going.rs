@@ -379,7 +379,7 @@ fn another_in_its_place(out: &mut Out) {
     let wanted = c.next(json!({"amend": key(&*B)}));
     let p = c.propose("propose", &wanted, sg![A], 100);
     let env = c.enact(&p, 300);
-    c.unjudged.push(env);
+    c.refuse(env, "malformed");
     let env = c.sign(&c.act("cancel", "cancel", sg![A], 300));
     let same = c.law.clone();
     c.installed(env, &same);
@@ -486,13 +486,17 @@ fn requests(out: &mut Out) {
     // Whether an entry is set aside does not wait for its date.
     let mut c = Case::new(
         "An entry that is set aside is so at once",
-        "An entry dated more than 60 seconds ahead of the reader's clock is held if it would join the history or stop the reader. One that would be set aside is, whatever its date.",
+        "An entry dated more than 60 seconds ahead of the reader's clock is held if it would join the history or stop the reader, as one in a newer format does. One that would be set aside is, whatever its date.",
         &A,
     );
-    let mut e = c.change("amend", &l, sg![A], 60);
-    let asked = emb(&envelope(&with(&body, asks_for(json!({"note": "more"}))), &AGENT_K));
-    e.fields["members"] = json!([{"request": asked, "terms": reads(300), "shares": []}]);
-    e.issued = 90_000;
-    c.refuse(c.sign(&e), "newerFormat");
+    let ahead = |c: &Case, fields: Value| {
+        let mut e = c.change("amend", &l, sg![A], 60);
+        let asked = emb(&envelope(&with(&body, fields), &AGENT_K));
+        e.fields["members"] = json!([{"request": asked, "terms": reads(300), "shares": []}]);
+        e.issued = 90_000;
+        c.sign(&e)
+    };
+    c.refuse(ahead(&c, json!({"label": ""})), "malformed");
+    c.stops = Some((ahead(&c, asks_for(json!({"note": "more"}))), "held"));
     c.write(out, "aside-before-its-date");
 }

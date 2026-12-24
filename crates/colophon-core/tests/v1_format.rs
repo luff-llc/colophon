@@ -232,6 +232,19 @@ fn a_known_kind_with_a_field_nobody_has_is_set_aside() {
 }
 
 #[test]
+fn a_request_that_someone_carried_has_the_check_listed() {
+    use colophon_core::v05::pairing;
+    let listed = &format()["requestCheck"];
+    assert_eq!(listed["label"].as_str().unwrap().as_bytes(), pairing::CHECK_LABEL);
+    assert_eq!(listed["alphabet"].as_str().unwrap().as_bytes(), pairing::CHECK_ALPHABET);
+    for v in listed["values"].as_array().unwrap() {
+        let library = colophon_core::v05::ids::AccountId::parse(v["library"].as_str().unwrap()).unwrap();
+        let signing = colophon_core::v05::encoding::decode_base64(v["signing"].as_str().unwrap(), 65).unwrap();
+        assert_eq!(pairing::request_check(&library, &signing).unwrap(), v["check"], "{v}");
+    }
+}
+
+#[test]
 fn the_bounds_listed_are_the_bounds_read() {
     let b = &format()["bounds"];
     for (name, value) in [

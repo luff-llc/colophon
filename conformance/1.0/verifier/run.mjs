@@ -53,8 +53,13 @@ const ruledAnswers = {
   ruled: (v, w) => settled(v, w, (keys) => law.permits(w, keys, v.target, v.act, v.now)),
   ruledAmend: (v, w) => settled(v, w, (keys) => !!w[v.target] && law.speaks(w, keys, w[v.target].amend)),
 };
+/** The names in a JSON text, and those left once it is parsed: a name given twice is there once. */
+const written = (text) => text.match(/"(?:[^"\\]|\\.)*"(\s*:)?/g)?.filter((s) => s.endsWith(":")).length ?? 0;
+const kept = (v) => (v === null || typeof v !== "object" ? 0
+  : Object.values(v).reduce((n, x) => n + kept(x), Array.isArray(v) ? 0 : Object.keys(v).length));
 const reading = (text) => {
   try {
+    if (written(text) !== kept(JSON.parse(text))) return "malformed";
     law.readLaw(JSON.parse(text));
     return "law";
   } catch (error) {
@@ -164,6 +169,15 @@ expectSame("the fields of an epoch listed", EPOCH, json("../format.json").epoch)
 expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);
+
+// ---- the check of a request that someone carried -----------------------------------------------
+const { label, alphabet, bits, values } = json("../format.json").requestCheck;
+for (const { library, signing, check } of values) {
+  const digest = sha(Buffer.concat([Buffer.from(label + library), Buffer.from(signing, "base64")]));
+  const letters = BigInt(`0x${digest}`).toString(2).padStart(256, "0").slice(0, bits).match(/.{5}/g)
+    .map((five) => alphabet[parseInt(five, 2)]);
+  expectSame(`the check of ${signing}`, letters.join("").match(/.{4}/g).join(" "), check);
+}
 
 // ---- imported records --------------------------------------------------------------------------
 const imported = json("../import/written.json").cases;

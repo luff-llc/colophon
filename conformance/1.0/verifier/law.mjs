@@ -28,18 +28,25 @@ export function byCodePoint(a, b) {
 }
 export function canonical(v) {
   if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  if (!isObject(v)) return JSON.stringify(v);
+  if (!isObject(v)) {
+    need(typeof v !== "string" || v.isWellFormed(), "half a surrogate pair");
+    return JSON.stringify(v);
+  }
   const fields = Object.keys(v).sort(byCodePoint);
+  need(fields.every((f) => f.isWellFormed()), "half a surrogate pair");
   return `{${fields.map((f) => `${JSON.stringify(f)}:${canonical(v[f])}`).join(",")}}`;
 }
 export const same = (a, b) => canonical(a) === canonical(b);
 
 /** Objects and lists inside one another, the outermost counted: in a rule's settings or its document, and in a law. */
 const [NESTING, DEEPEST] = [16, 64];
+/** Text that is Unicode: half a surrogate pair is not, and other languages cannot hold it. */
+const isText = (s) => s.isWellFormed();
 /** Plain JSON that every reader reads alike: whole numbers, none negative, no name that needs an escape, not too deep. */
-export const isPlain = (v, left = NESTING) => (typeof v === "number" ? isNat(v) : v === null || typeof v !== "object" ||
+export const isPlain = (v, left = NESTING, isNumber = isNat) =>
+  typeof v === "number" ? isNumber(v) : typeof v === "string" ? isText(v) : v === null || typeof v !== "object" ||
   (left > 0 && Object.entries(v).every(([name, x]) =>
-    JSON.stringify(name).length === name.length + 2 && isPlain(x, left - 1))));
+    JSON.stringify(name).length === name.length + 2 && isPlain(x, left - 1, isNumber)));
 /** A rule speaks beside the keys, under a name made of its digest and its settings. */
 const VOICE = "rule:";
 export const voiceOf = ({ rule, with: settings }) => VOICE + canonical({ rule, with: settings });
@@ -92,11 +99,12 @@ export const isShallow = (v, left) => v === null || typeof v !== "object" ||
 export function readLaw(file) {
   need(isObject(file), "a law is an object");
   // In any version, so that no reader runs out of room before it knows which one this is.
-  need(isPlain(file, DEEPEST), "a number that is not whole, a name that needs an escape, or nested too deep");
+  need(isPlain(file, DEEPEST, () => true), "text that is not Unicode, a name that needs an escape, or nested too deep");
   if ("version" in file) {
     need(isNat(file.version) && file.version > 0, "version");
     need(file.version === 1, `law version ${file.version}`, "newerFormat");
   }
+  need(isPlain(file, DEEPEST), "a number that is not whole");
   closed(file, ["use", "sensitive", "amend", "defaultLevel"],
     ["levels", "grants", "revision", "amendDelay", "veto", "recovery", "recoveryDelay", "proveNewKeys", "version"]);
   const law = { levels: {}, grants: [], revision: 0, amendDelay: 0, veto: "nobody", recovery: "nobody",

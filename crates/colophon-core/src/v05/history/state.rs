@@ -2980,9 +2980,10 @@ pub(crate) fn apply(
                 e.seq != 2 || s.namespaces.is_empty(),
                 "seq 2 must introduce epochs",
             )?;
-            let mut n = s.apply_law(e, pending, heads, now_ms)?;
-            charge_rate(&mut n, e, true)?;
-            Ok(n)
+            s.apply_law(e, pending, heads, now_ms).and_then(|mut n| {
+                charge_rate(&mut n, e, true)?;
+                Ok(n)
+            })
         }
         "activate" => activate(s, e, now_ms),
         "vetoed" => vetoed(s, e),
@@ -4878,6 +4879,19 @@ fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> 
                 Some(i)
             } else if !homes.is_empty() && cy >= quorum && cx == 0 {
                 Some(j)
+            } else if s.is_v1() {
+                // Nobody signs an enactment, so none can stop the library by standing beside
+                // another entry. Against a signed one it counts only where a home covers it, and
+                // of two the earlier stands.
+                match (x.is_enactment(), y.is_enactment()) {
+                    (true, false) if cx == 0 => Some(j),
+                    (false, true) if cy == 0 => Some(i),
+                    (true, true) => {
+                        let earlier = (x.issued, &x.env.digest) < (y.issued, &y.env.digest);
+                        Some(if earlier { i } else { j })
+                    }
+                    _ => None,
+                }
             } else {
                 None
             }
