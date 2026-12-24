@@ -170,13 +170,18 @@ class LibraryFlowWords(
             reads.takeIf { it.isNotEmpty() }?.let { "Asks to read ${it.joinToString(", ")}." },
             r.changes.takeIf { it.isNotEmpty() }?.let { "Asks to change ${it.joinToString(", ")}." },
             r.suggests.takeIf { it.isNotEmpty() }?.let { "Asks to suggest changes to ${it.joinToString(", ")}; you approve them." })
-        return Screen("“${r.name}”", asks.ifEmpty { listOf("It asks for nothing in your library.") } +
+        val what = if (r.isApp) listOf("It’s an app or a browser.") else listOf()
+        return Screen("“${r.name}”", what + asks.ifEmpty { listOf("It asks for nothing in your library.") } +
             "Asked ${moment(r.askedMs)}. The request ends ${moment(r.endsMs)}.")
     }
 
+    val nudgeTitle: String get() = "Your library lives on $thisDevice only"
+    val nudgeLine: String get() =
+        "Nothing has been sent anywhere. If $thisDevice is lost or replaced, the library goes with it. A passkey keeps it safe and takes a moment."
+
     /** The Library page's notice while devices wait. */
     fun joinRequestsNotice(requests: List<LibraryJoinRequest>): String = requests.singleOrNull()
-        ?.let { "“${it.name}” is asking to join your library." } ?: "${requests.size} devices are asking to join your library."
+        ?.let { "“${it.name}” is asking to join your library." } ?: "${requests.size} ${if (requests.any { it.isApp }) "devices and apps" else "devices"} are asking to join your library."
 
     /** While Let a Device In waits for the device that showed a code to send its request. */
     fun awaitingCode(from: String): String = "Waiting for “$from” to send its request…"
@@ -208,6 +213,7 @@ class LibraryFlowWords(
         LibraryFlowNotice.LastKey -> "This is the last key that can change your library’s keys, so it can’t be removed. Add another key first."
         LibraryFlowNotice.BecameKey -> "$capitalThisDevice is a key of your library now."
         is LibraryFlowNotice.KeyFromDeviceNotYet -> "$capitalThisDevice can’t become a key from ${kind.device} yet. Nothing changed. ${kind.device.capitalized()} and your passkey can still change your library’s keys."
+        LibraryFlowNotice.KeyNotAddedYet -> "$capitalThisDevice isn’t a key yet. Run the command on the computer that has your library’s key, then check again."
         LibraryFlowNotice.KeyPending -> "Another key is still being added. Finish it in Keys first."
         LibraryFlowNotice.ReplacementUnfinished -> "Your new key was added, but the old one still opens your library. Choose Replace Key on the old one again to finish."
         LibraryFlowNotice.CouldNotFinish -> "That didn’t finish. Nothing changed. Try again."
@@ -223,6 +229,7 @@ class LibraryFlowWords(
         const val homes = "Homes"
         const val letDeviceIn = "Let a Device In"
         const val addPasskey = "Add Passkey"
+        const val hideNudge = "Hide"
         const val addSecurityKey = "Add Security Key"
         const val securityKeyName = "Name"
         const val securityKeyNameHint = "A name you’ll recognise, such as “Blue key”"
@@ -257,7 +264,13 @@ class LibraryFlowWords(
         const val noEnd = "No end"
         const val save = "Save"
         const val cancel = "Cancel"
+        const val done = "Done"
     }
+
+    /** What the code scanner says when it can't open. */
+    val scannerFailed: String get() = "The scanner didn’t open. Try again in a moment, or paste the code."
+    /** The request's QR code, for a screen reader. */
+    val requestCode: String get() = "Code for $thisDevice’s request"
 
     fun protection(p: LibraryProtection): String = when (p) {
         LibraryProtection.THIS_DEVICE_ONLY -> "Your library lives on $thisDevice only. Add a passkey so you can open it on another device if $thisDevice is lost."
@@ -321,7 +334,7 @@ class LibraryFlowWords(
     fun asking(a: DeviceAsking, nowMs: Long = System.currentTimeMillis()): Screen {
         val what = when (a.kind) {
             DeviceAsking.Kind.DEVICE -> "A device calling itself “${a.name}”"
-            DeviceAsking.Kind.APP -> "An app calling itself “${a.name}”"
+            DeviceAsking.Kind.APP -> "An app or a browser calling itself “${a.name}”"
             DeviceAsking.Kind.AGENT -> "An agent calling itself “${a.name}”"
         }
         return Screen("Let “${a.name}” in?", listOfNotNull(

@@ -344,6 +344,18 @@ object ColophonDevice {
         app.notes.clear()
     }
 
+    /**
+     * After [leave], when the person chose to be done with that library here: its records and this app's session file move
+     * aside, so the first choice shows again. Nothing is deleted. A medium that is not a folder keeps its records.
+     */
+    internal fun setAside(app: DeviceApp) {
+        val records = (app.medium as? FolderMedium)?.setAside(app.now()) ?: return
+        val session = java.io.File(app.privateDirectory, "session.json")
+        if (!session.isFile) return
+        val kept = java.io.File(app.privateDirectory, "session ${records.name}.json")
+        java.nio.file.Files.move(session.toPath(), kept.toPath())
+    }
+
     private suspend fun restore(app: DeviceApp, configuration: SessionConfiguration, note: DeviceNote): ColophonSession {
         val session = ColophonSession(configuration)
         session.restore()

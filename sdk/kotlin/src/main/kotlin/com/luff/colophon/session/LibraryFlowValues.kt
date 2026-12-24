@@ -56,6 +56,8 @@ sealed class LibraryFlowNotice {
     data class KeyFromDeviceNotYet(val device: String) : LibraryFlowNotice()
     /** Another key is still being added; it is finished first. */
     data object KeyPending : LibraryFlowNotice()
+    /** Checked: the computer has not added this device's key yet. */
+    data object KeyNotAddedYet : LibraryFlowNotice()
     /** The new key is in, and the one it replaces is still a key: Replace again finishes. */
     data object ReplacementUnfinished : LibraryFlowNotice()
     data object CouldNotFinish : LibraryFlowNotice()

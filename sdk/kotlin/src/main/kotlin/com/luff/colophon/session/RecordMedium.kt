@@ -225,6 +225,23 @@ class FolderMedium(val root: File) : RecordMedium {
         dir.deleteRecursively()
     }
 
+    /**
+     * Moves every record beside this folder, into "<name> set aside <time>", and leaves this one empty. Nothing is
+     * deleted. Null when there was nothing to move.
+     */
+    internal fun setAside(nowMs: Long): File? {
+        settle()
+        synchronized(lock) {
+            if (listing().isEmpty()) return null
+            val stamp = java.time.Instant.ofEpochMilli(nowMs).toString().replace(':', '-')
+            val destination = File(root.absoluteFile.parentFile, "${root.name} set aside $stamp ${UUID.randomUUID()}")
+            try { move(root, destination) } catch (e: IOException) { throw StorageException.Unavailable("Cannot set the records aside: ${e.message}") }
+            unsettled = true
+            settle()
+            return destination
+        }.also { hints.tryEmit(Unit) }
+    }
+
     internal fun forgetRequest(path: String) {
         settle()
         synchronized(lock) {

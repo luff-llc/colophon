@@ -42,6 +42,8 @@ class LibraryFlowSettings(
      * associated with the app, other than [relyingParty]. Null: Add Security Key says it isn't available here.
      */
     val securityKeyRelyingParty: String? = null,
+    /** How many of its items the app shows, for the nudge to add a passkey (due at 20 items, or after a week). */
+    val itemCount: ((ColophonSession) -> Int)? = null,
 ) {
     @get:JvmSynthetic @set:JvmSynthetic
     internal var testLibraryExpiry: TestLibraryExpiry? = null
@@ -506,12 +508,29 @@ class DeviceLibraryFlow(
         if (now != null && now.declinedAtMs == null && notice.value == null) _notice.value = LibraryFlowNotice.NotLetInYet
     }
 
+    /**
+     * The same check, made by the waiting screen itself every few seconds while it shows: it opens the library once this
+     * app is let in and shows a refusal, and never says "not let in yet" or anything else the person didn't ask.
+     */
+    suspend fun checkQuietly(): Unit = lock.withLock {
+        val waiting = state.value as? LibraryFlowState.Waiting ?: return@withLock
+        if (waiting.declinedAtMs != null) return@withLock
+        if (waiting.hasEnded(settings.now())) { _state.value = requests.shown(waiting); return@withLock }
+        val said = _notice.value
+        // It finishes even when the screen goes away, as it does the moment the library opens.
+        withContext(NonCancellable) {
+            try { launch() } catch (_: Exception) { _state.value = requests.shown(waiting) }
+        }
+        if (state.value is LibraryFlowState.Waiting) _notice.value = said
+    }
+
     /** Stops asking: the request and the note are forgotten, and the first choice shows again. */
     suspend fun stopAsking() = act {
         if (state.value !is LibraryFlowState.Waiting) throw SessionError.DestinationChanged()
         requests.stopWaiting()
         OwnRequest.forget(app.medium, app.memberKeyId())
         ColophonDevice.leave(app)
+        ColophonDevice.setAside(app)
         asking.delete()
         machine.reset()
         launch()
@@ -667,11 +686,16 @@ class DeviceLibraryFlow(
         return done
     }
 
-    /** This app leaves the library on this device; other LUFF apps stay in. The first choice shows again. */
+    /**
+     * This app leaves the library on this device; other LUFF apps stay in. What it held moves aside on this device, never
+     * deleted, and the first choice shows again.
+     */
     suspend fun leave() = act {
         (state.value as? LibraryFlowState.Removed)?.session?.shutdown()
         session?.shutdown()
         ColophonDevice.leave(app)
+        // Records left in place would open to nothing but "Your records are here": a new library could never be started.
+        ColophonDevice.setAside(app)
         descriptorFile.delete()
         asking.delete()
         waitingKeyFile.delete()
@@ -974,6 +998,17 @@ class DeviceLibraryFlow(
      * comes back for the person to check, as from [read]. Null when none came; [letInProblem] says why.
      */
     suspend fun letInByShortCode(shortCode: String): DeviceAsking? = requests.letIn(shortCode)
+
+    private val nudge = DeviceLibraryNudge(app.privateDirectory, settings)
+
+    /**
+     * Whether to show "Your library lives on this phone only" now ([LibraryFlowWords.nudgeTitle]), over [facts] of the
+     * open library. A screen that shows it calls [passkeyNudgeShown], and keeps it until the person hides it or adds a passkey.
+     */
+    fun passkeyNudgeDue(facts: LibraryPageFacts): Boolean =
+        session?.let { nudge.isDue(it, facts, _entryDates.value.minByOrNull { entry -> entry.key }?.value) } ?: false
+
+    fun passkeyNudgeShown() { session?.libraryId?.let(nudge::wasShown) }
 
     internal fun say(notice: LibraryFlowNotice) { _notice.value = notice }
     internal fun letInProblemIs(problem: LetInProblem?) { _letInProblem.value = problem }

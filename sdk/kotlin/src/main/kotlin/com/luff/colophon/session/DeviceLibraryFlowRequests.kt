@@ -25,6 +25,8 @@ data class LibraryJoinRequest(
     val endsMs: Long,
     /** Its request as one line, for `read(code)`. */
     val code: String,
+    /** An app or a browser asks, not a device. */
+    val isApp: Boolean = false,
 )
 
 /** The short code a device with no library address shows, while a device of the library is to type it in Let a Device In. */
@@ -265,7 +267,7 @@ internal class DeviceLibraryRequests(private val app: DeviceApp, private val set
             if (ends <= nowMs) return null
             val asked = AccessRequest(info.member, info.label, info.kind, info.termsJson, entry.request)
             return LibraryJoinRequest(info.member, info.label, asked.namespaces, asked.writeNamespaces, asked.proposeNamespaces,
-                entry.askedMs, ends, P256.base64url(entry.request))
+                entry.askedMs, ends, P256.base64url(entry.request), isApp = info.kind == AccountMemberKind.APP)
         }
     }
 }

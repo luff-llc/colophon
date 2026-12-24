@@ -209,7 +209,7 @@ class DeviceKeysTest {
             val approval = assertNotNull(flow.keyApproval.value, "${flow.notice.value}")
             assertEquals("MacBook", approval.computer)
             flow.checkKeys()
-            assertEquals(null, flow.notice.value)
+            assertEquals(LibraryFlowNotice.KeyNotAddedYet, flow.notice.value)
             assertNotNull(flow.keyApproval.value, "still asked while the computer has not answered")
 
             // What `colophon keys add <line>` does: the change that carries the proven key, then the key's own slot.

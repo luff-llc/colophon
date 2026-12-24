@@ -22,9 +22,8 @@ Every LUFF app on Android uses one flow and one passkey path, and keeps no join 
 
 ```kotlin
 val app = AndroidDevice.app(context, appName = "Taupe", namespaces = listOf("listening.podcasts"))
-val settings = LibraryFlowSettings(appName = "Taupe", relyingParty = "id.luff.works",
-    homeFor = { account -> "$homeBase/v1/libraries/$account/" }, homeLabel = "LUFF",
-    homeRequest = { account, home -> provision(account, home) })   // POST /v1/provision
+val settings = HomeProvisioning("https://home.example")   // a reference home: its addresses and POST /v1/provision
+    .settings(appName = "Taupe", homeLabel = "LUFF", relyingParty = "id.luff.works")
 val flow = AndroidDevice.flow(context, app, settings, CredentialManagerAdapter(activity))
 
 flow.start()             // Open at once (first app), Open (already in), or NeedsPasskey (another app made the library)
@@ -33,7 +32,7 @@ flow.addPasskey()        // Open with hasPasskey == false: the nudge; makes the 
 flow.makeThisDeviceAKey()  // this app's own key becomes a key of the library (below)
 flow.replaceKey(id)      // a new passkey or security key in the place of an old one
 flow.askAgain()          // Removed: asks the same library with a new key, then Waiting; also a request declined or ended
-flow.leave()             // this app only; the other apps stay in
+flow.leave()             // this app only; the other apps stay in. Its records move aside, never deleted
 ```
 
 `flow.state` is `Starting`, `Open(session, hasPasskey)`, `NeedsPasskey(note)` or `Unavailable`; `flow.notice` says what
@@ -72,6 +71,7 @@ wait, Keys lists the key as waiting with its date, and `finishWaitingKey()` fini
 `replaceKey(id)` registers the new passkey or security key, adds it, then removes the old one. The new key's registration
 is kept until it is done, so a call after a closed prompt or a crash goes on with the same one. The other apps on the device
 take the new passkey from the history the next time they open.
+
 ## Asking to join, and letting devices in
 
 The same as on iPhone (`HomeInbox`, and `DeviceLibraryFlow`'s functions below). An app's request is a device's, so every
@@ -115,4 +115,3 @@ headers, ready frames, pings, the selection code, a refused call); not yet again
   added.
 - A library without a home, with no other LUFF app installed: there is nothing to join from.
 - "Add security key" on Android (the core supports a security key as a second controller; no registration step yet).
-- Shared Compose screens for the flow's states: each app still draws its own (Typecase Compose is the place).

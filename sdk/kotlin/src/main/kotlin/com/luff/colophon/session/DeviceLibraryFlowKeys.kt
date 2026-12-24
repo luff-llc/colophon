@@ -145,6 +145,8 @@ internal suspend fun DeviceLibraryFlow.checkKeysNow() {
         }
         waiting != null -> _notice.value = LibraryFlowNotice.KeyWaiting(waiting.first.label, waiting.second)
         !synced -> _notice.value = LibraryFlowNotice.HomeNotAnswering
+        // The person pressed Check Now: say that the computer hasn't added it yet.
+        _keyApproval.value != null -> _notice.value = LibraryFlowNotice.KeyNotAddedYet
     }
     refreshDates(session)
 }
