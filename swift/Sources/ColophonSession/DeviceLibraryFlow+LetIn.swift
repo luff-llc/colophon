@@ -44,7 +44,8 @@ extension DeviceLibraryFlow {
               OwnRequest.account(entry.request) == library, let ends = requestEnd(entry.request), ends > now else { return nil }
         let asked = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: entry.request)
         return LibraryJoinRequest(id: info.member, name: info.label, reads: asked.namespaces, changes: asked.writeNamespaces,
-                                  suggests: asked.proposeNamespaces, asked: entry.asked, ends: ends,
+                                  suggests: asked.proposeNamespaces, services: asked.services,
+                                  startsSessions: asked.startsSessions, asked: entry.asked, ends: ends,
                                   code: SessionWorker.base64url(entry.request))
     }
 
@@ -237,6 +238,7 @@ extension DeviceLibraryFlow {
                                   changes: request.writeNamespaces, suggests: request.proposeNamespaces,
                                   ends: request.requestedEnd)
         asking.services = request.services
+        asking.startsSessions = request.startsSessions
         if kind == .agent {
             guard let records = try? request.readRecords() else {
                 try? await session.abandonApproval(scanned.pairing)

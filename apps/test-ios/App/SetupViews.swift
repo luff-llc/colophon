@@ -10,6 +10,7 @@ struct SetupView: View {
     @State private var token = ""
     @State private var invite = ""
     @State private var scanning = false
+    @State private var confirmReset = false
 
     private var softwareOwnerAvailable: Bool {
         #if DEBUG || targetEnvironment(simulator)
@@ -36,11 +37,11 @@ struct SetupView: View {
                 }
                 HStack {
                     Button("Use staging") {
-                        prefix = BuildDefaults.current.stagingPrefix; reach = ""; provisioner = BuildDefaults.current.stagingProvisioner
+                        prefix = BuildDefaults.current.stagingPrefix; reach = ""; provisioner = BuildDefaults.current.stagingProvisioner; token = ""
                     }.buttonStyle(.borderless).accessibilityIdentifier("useStaging")
                     Spacer()
                     Button("Use this Mac") {
-                        let d = Settings(); prefix = d.homePrefix; reach = d.reachPrefix; provisioner = d.provisioner
+                        let d = Settings(); prefix = d.homePrefix; reach = d.reachPrefix; provisioner = d.provisioner; token = ""
                     }.buttonStyle(.borderless)
                 }
                 Text("A new account gets the slot \u{201C}t…\u{201D} under the prefix. \u{201C}Reach over\u{201D} sends the home's requests to this URL instead (a relay on this Mac); leave it empty for a real https home.")
@@ -56,14 +57,21 @@ struct SetupView: View {
                 TextField("Paste an invite (CTJ1.…)", text: $invite, axis: .vertical).lineLimit(3...6)
                     .font(.system(.footnote, design: .monospaced)).accessibilityIdentifier("invite")
                 HStack {
-                    Button("Join") { save(); Task { await model.prepareJoin(invite) } }.disabled(invite.isEmpty).accessibilityIdentifier("join")
+                    Button("Join") { Task { await model.prepareJoin(invite) } }.disabled(invite.isEmpty).accessibilityIdentifier("join")
                     Spacer()
-                    if ScannerView.isAvailable { Button("Scan") { save(); scanning = true } }
+                    if ScannerView.isAvailable { Button("Scan") { scanning = true } }
                 }
             } header: { Text("Join an account") } footer: {
                 Text("On a device of the account: Devices, Add a device. Scan its code, or paste its invite.")
             }
-            Section { NavigationLink("Log") { LogView() } }
+            Section {
+                NavigationLink("Log") { LogView() }
+                // The way out when an earlier build left records here that its keys can no longer open.
+                Button("Reset this device", role: .destructive) { confirmReset = true }.accessibilityIdentifier("resetSetup")
+                    .confirmationDialog("Reset this device?", isPresented: $confirmReset) {
+                        Button("Reset", role: .destructive) { Task { await model.resetDevice() } }
+                    } message: { Text("Its records, keys, settings and log are deleted.") }
+            }
         }
         .navigationTitle("Colophon test")
         .disabled(model.busy != nil)

@@ -138,6 +138,7 @@ public final class SecureEnclaveKeys: AsyncKeyProvider, Sendable {
     }
     private let storage: Storage
 
+    /// `use` holds for enclave keys only: a key made by the `.software` fallback answers whenever the app runs.
     public init(use: Use = .afterFirstUnlock, fallback: Fallback = .never) throws {
         guard SecureEnclave.isAvailable else {
             guard fallback == .software else { throw KeyError.secureEnclaveUnavailable }

@@ -1813,6 +1813,18 @@ import ColophonHosts
         await session.lock()
     }
 
+    /// A request signed by a new key of `requester`, asking for `terms`.
+    private func signedRequest(_ requester: KeychainKeys, account: String, label: String, kind: AccountMemberKind, terms: [String: Any]) async throws -> Data {
+        let keys = try await requester.publicKeys()
+        let spec = RequestSpec(account: account, signing: keys.signing, agreement: keys.agreement, label: label,
+                               kind: kind, termsJson: try #require(SessionWorker.canonicalJSON(terms)),
+                               created: try accountFormatDate(ms: Int64(Date().timeIntervalSince1970 * 1000) - 1000),
+                               custody: nil, operator: nil, endpoints: [])
+        let request = try AccountRequest.prepare(spec: spec)
+        let sig = try await requester.sign(body: try request.step().body)
+        return try request.finish(signature: Signature(signature: sig, authenticatorData: nil, clientData: nil)).raw
+    }
+
     /// A request that asks for a service is allowed from its code, and the admitted member holds the service the screen listed.
     @Test func allowingARequestThatAsksForAServiceGrantsThatService() async throws {
         let fixture = try Fixture()
@@ -1822,21 +1834,12 @@ import ColophonHosts
         let session = try #require(flow.session)
         let account = try #require(session.libraryID)
         let service = ServiceTerms(audience: "https://service.test", purposes: ["photos.read"])
-        let requester = fixture.app("Agent", items: MemoryKeychainItems()).keychain.keys
-        let keys = try await requester.publicKeys()
-        let terms = try #require(SessionWorker.canonicalJSON([
+        let bytes = try await signedRequest(fixture.app("Agent", items: MemoryKeychainItems()).keychain.keys, account: account, label: "Photo helper", kind: .agent, terms: [
             "records": [["namespace": "reading.saved", "access": "read"]],
             "services": [["audience": service.audience, "purposes": service.purposes]],
-        ]))
-        let spec = RequestSpec(account: account, signing: keys.signing, agreement: keys.agreement, label: "Photo helper",
-                               kind: .agent, termsJson: terms,
-                               created: try accountFormatDate(ms: Int64(Date().timeIntervalSince1970 * 1000) - 1000),
-                               custody: nil, operator: nil, endpoints: [])
-        let signed = try AccountRequest.prepare(spec: spec)
-        let sig = try await requester.sign(body: try signed.step().body)
-        let bytes = try signed.finish(signature: Signature(signature: sig, authenticatorData: nil, clientData: nil)).raw
+        ])
         let asking = try #require(await flow.read(code: SessionWorker.base64url(bytes)))
-        #expect(asking.services == [service])
+        #expect(asking.services == [service] && !asking.startsSessions)
         await flow.allow(asking)
         #expect(flow.notice == nil)
         await session.refresh()
@@ -1844,6 +1847,38 @@ import ColophonHosts
         let held = try #require(await flow.renewalReview(for: entry))
         #expect(held.services == [.init(audience: service.audience, purposes: service.purposes)])
         #expect(held.records.map(\.namespace) == ["reading.saved"])
+        await session.lock()
+    }
+
+    /// A device that asks for a service only: the row that waits and the approval both name the service and that it may
+    /// pass it on, and the catalog set up afterwards gives it no records it did not ask for.
+    @Test func aDeviceThatAsksForAServiceOnlyIsShownSoAndGetsNoRecords() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        let flow = fixture.flow(app, named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        let bytes = try await signedRequest(fixture.app("Frame", items: MemoryKeychainItems()).keychain.keys, account: account, label: "Frame", kind: .device, terms: [
+            "services": [["audience": "https://service.test", "purposes": ["*"]]], "depth": 1,
+        ])
+        let id = try accountRequestInfo(raw: bytes).member
+        let now = Date()
+        let waiting = try #require(DeviceLibraryFlow.joinRequest(.init(id: id, request: bytes, asked: now, ends: now + 600), library: account, now: now))
+        let words = LibraryFlowWords(appName: "First", collection: "shelf", items: "links", device: "iPhone")
+        #expect(words.joinRequest(waiting, now: now).lines.prefix(2) == [
+            "Asks to sign for https://service.test — all purposes.", "Asks to pass this on to sessions it starts.",
+        ])
+        let asking = try #require(await flow.read(code: waiting.code))
+        let lines = words.letIn(asking, now: now).lines
+        #expect(lines.contains("It can sign for https://service.test — all purposes."))
+        #expect(lines.contains("It can pass this on to sessions it starts."))
+        await flow.allow(asking)
+        #expect(flow.notice == nil)
+        try await session.ensureCatalog()
+        await session.refresh()
+        let member = try #require(session.members.first { $0.id == id })
+        #expect(member.grant?.namespaces == [])
         await session.lock()
     }
 

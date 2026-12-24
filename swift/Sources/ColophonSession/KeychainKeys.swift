@@ -28,7 +28,8 @@ public actor KeychainKeys: AsyncKeyProvider {
     nonisolated let use: SecureEnclaveKeys.Use
     private var enclave: SecureEnclaveKeys?
     /// The default suits a device's own key, which records everyday changes with the screen locked. Pass `.whileUnlocked` for
-    /// a key that changes who holds the library.
+    /// a key that changes who holds the library. Only the Secure Enclave holds a key to it: a `.software` key is for tests
+    /// and debug builds, and always answers from the first unlock.
     public init(service: String, account: String = "member", accessGroup: String? = nil, backend: Backend = .secureEnclave,
                 use: SecureEnclaveKeys.Use = .afterFirstUnlock) {
         self.init(service: service, account: account, accessGroup: accessGroup, backend: backend, use: use, items: KeychainSecret())

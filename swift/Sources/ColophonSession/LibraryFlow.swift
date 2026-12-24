@@ -244,13 +244,18 @@ public struct LibraryJoinRequest: Sendable, Equatable, Identifiable {
     public var reads: [String]
     public var changes: [String]
     public var suggests: [String]
+    /// The services it asks to sign for.
+    public var services: [ServiceTerms]
+    /// It asks to give what it is granted to session keys of its own.
+    public var startsSessions: Bool
     public var asked: Date
     public var ends: Date
     /// Its request as one line, for `read(code:)`.
     public var code: String
-    public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], asked: Date, ends: Date,
-                code: String) {
+    public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], services: [ServiceTerms] = [],
+                startsSessions: Bool = false, asked: Date, ends: Date, code: String) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes; self.suggests = suggests
+        self.services = services; self.startsSessions = startsSessions
         self.asked = asked; self.ends = ends; self.code = code
     }
 }
@@ -519,7 +524,10 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
         let extra: [String]
     }
     var operations: [OperationScope] = []
-    var services: [ServiceTerms] = []
+    /// The services it will be able to sign for.
+    public internal(set) var services: [ServiceTerms] = []
+    /// It will be able to give what it is granted to session keys of its own.
+    public internal(set) var startsSessions = false
     /// The end of its access. Starts as the end the request asks for (nil: none); the approving screen may set an earlier
     /// one before `allow`, never a later one.
     public var ends: Date?

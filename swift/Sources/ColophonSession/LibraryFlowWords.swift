@@ -677,6 +677,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !request.reads.isEmpty { lines.append("Asks to read \(Self.parts(request.reads)).") }
         if !request.changes.isEmpty { lines.append("Asks to change \(Self.parts(request.changes)).") }
         if !request.suggests.isEmpty { lines.append(Self.suggestionLine(request.suggests)) }
+        lines += request.services.map { "Asks to sign for \(Self.service($0))." }
+        if request.startsSessions { lines.append("Asks to pass this on to sessions it starts.") }
         if lines.isEmpty { lines.append("It asks for nothing in your library.") }
         lines.append("Asked \(Self.when(request.asked, now: now)). The request ends \(Self.when(request.ends, now: now)).")
         return ("“\(request.name)”", lines)
@@ -713,15 +715,16 @@ public struct LibraryFlowWords: Sendable, Equatable {
                 lines.append("Outside the usual \(level) permissions for \(part) — \(Self.andList(scope.extra)).")
             }
         }
-        for service in asking.services {
-            let purposes = service.purposes == ["*"] ? "all purposes" : Self.andList(service.purposes)
-            lines.append("It can sign for \(service.audience) — \(purposes).")
-        }
+        lines += asking.services.map { "It can sign for \(Self.service($0))." }
+        if asking.startsSessions { lines.append("It can pass this on to sessions it starts.") }
         if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty && asking.services.isEmpty {
             lines.append("It asks for nothing in your library.")
         }
         if let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
         return ("Let “\(asking.name)” in?", lines)
+    }
+    private static func service(_ terms: ServiceTerms) -> String {
+        "\(terms.audience) — \(terms.purposes.contains("*") ? "all purposes" : andList(terms.purposes))"
     }
     public func letInDone(_ name: String) -> String { "\(name) can now open your library." }
     public func letInProblem(_ problem: LetInProblem, now: Date = Date()) -> String {

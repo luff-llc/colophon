@@ -359,6 +359,11 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
+    /// It asks to give what it is granted to session keys of its own (`terms.depth`).
+    var startsSessions: Bool {
+        let object = (try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8))) as? [String: Any]
+        return ((object?["depth"] as? NSNumber)?.intValue ?? 0) > 0
+    }
     struct Record: Decodable, Sendable {
         let namespace: String
         let access: String
