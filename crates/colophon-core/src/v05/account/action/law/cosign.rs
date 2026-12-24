@@ -32,7 +32,7 @@ impl LawEvidence {
                 Ok(json!({"member": request.member_id(), "label": request.label, "terms": m["terms"]}))
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(json!({"members": members, "access": c.access, "removed": c.removed, "retained": c.retained}))
+        Ok(json!({"members": members, "access": c.access, "links": c.links, "removed": c.removed, "retained": c.retained}))
     }
 
     /// Descriptors of the keys the change brings in.
@@ -52,6 +52,7 @@ impl Account {
             LawChange::Cancel => {
                 model::speaks(&world, keys, &law.amend) || model::speaks(&world, keys, &law.veto)
             }
+            LawChange::End => st.permits_at(keys, authority::MEMBER_REMOVE, self.now_ms),
             LawChange::Admit(name) | LawChange::Act(name) => {
                 st.permits_at(keys, name, self.now_ms)
             }
@@ -67,7 +68,7 @@ impl Account {
         }
     }
 
-    /// Whether these keys may sign an entry of this kind now (`revoke`, `keyring`, …).
+    /// Whether these keys may sign an entry of this kind now (`keyring`, `rekey`, …).
     pub fn keys_may(&self, act: &str, keys: &[String]) -> bool {
         self.d.auth.state().permits_at(keys, act, self.now_ms)
     }
@@ -96,24 +97,24 @@ impl Account {
         let mut out = json!({
             "account": self.id().as_str(), "seq": seq, "head": head,
             "keys": evidence.keys, "issued": evidence.issued_ms, "by": evidence.signers[0],
-            "members": c.members, "access": c.access, "removed": c.removed, "retained": c.retained,
-            "founded": c.founded, "links": c.links, "proofs": c.proofs,
+            "members": c.members, "access": c.access, "links": c.links, "removed": c.removed, "retained": c.retained,
+            "founded": c.founded, "proofs": c.proofs,
         });
-        out["change"] = json!(match &evidence.change {
-            LawChange::Amend(_) => "amend",
-            LawChange::Propose(_) => "propose",
-            LawChange::ProposeRecovery(_) => "proposeRecovery",
-            LawChange::Cancel => "cancel",
+        let (change, law) = match &evidence.change {
+            LawChange::Amend(law) => ("amend", Some(law)),
+            LawChange::Propose(law) => ("propose", Some(law)),
+            LawChange::ProposeRecovery(law) => ("proposeRecovery", Some(law)),
+            LawChange::Cancel => ("cancel", None),
             LawChange::Admit(_)
+            | LawChange::End
             | LawChange::Act(_)
             | LawChange::Together(_)
             | LawChange::Leave { .. } => {
                 return Err(malformed("a named act is signed by itself"))
             }
-        });
-        if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
-            &evidence.change
-        {
+        };
+        out["change"] = json!(change);
+        if let Some(law) = law {
             out["law"] = file::law_json(law);
         }
         out["accounts"] = Value::Object(
@@ -174,6 +175,8 @@ impl Account {
         }
         let proofs = texts("proofs")?.iter().map(|(id, v)| (id.clone(), v.clone())).collect();
         Ok(LawEvidence {
+            library: self.id().as_str().to_owned(),
+            prove: st.proves_new_keys(),
             change,
             statement: (&statement).into(),
             keys: list("keys")?,
@@ -182,18 +185,16 @@ impl Account {
             revision: st.law_revision(),
             carried: authority::Carried {
                 accounts,
+                founded,
                 members: list("members")?,
                 access: list("access")?,
+                links: list("links")?,
                 removed: list("removed")?,
                 retained: list("retained")?,
-                founded,
-                links: list("links")?,
                 proofs,
             },
             approved: true,
             copies: Vec::new(),
-            library: self.id().as_str().to_owned(),
-            prove: st.proves_new_keys(),
         })
     }
 

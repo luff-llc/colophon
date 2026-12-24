@@ -158,6 +158,8 @@ pub enum Change<'a> {
     /// Let members in, or give members more, at the act's own level: the law stays as it is
     /// but for the grants of who comes in.
     Admit,
+    /// End members at the act's own level: the law stays as it is.
+    End,
     /// Record a named act under the target's law, or one act several accounts take together.
     Act,
     /// End a grant by its holder's word alone.
@@ -237,6 +239,7 @@ pub fn signed_body_with(
         }
         Change::Cancel => json!({"operation":"cancel"}),
         Change::Admit => json!({"operation":"admit"}),
+        Change::End => json!({"operation":"end"}),
         Change::Act => json!({"operation":"act"}),
         Change::Leave => json!({"operation":"leave"}),
     };
@@ -366,6 +369,9 @@ fn parse_proof(value: &Value) -> Result<Proof> {
 
 /// A /5 membership grant carries the scoped terms of the member's verified request.
 pub const MEMBER: &str = "member";
+
+/// The act that ends a member. A law that leaves it out keeps it for whoever may change the law.
+pub const MEMBER_REMOVE: &str = "member.remove";
 
 /// A k-of-n over distinct control units. Keys with the same holder are alternatives.
 pub fn derived_law(keyring: &Keyring, v1: bool) -> Law {
@@ -1452,7 +1458,7 @@ impl State {
         };
         let law = match operation.as_str() {
             "amend" | "propose" | "proposeRecovery" => Some(fields.value("law")?),
-            "cancel" | "act" | "admit" | "leave" => None,
+            "cancel" | "act" | "admit" | "end" | "leave" => None,
             _ => return Err(malformed("unreadable law operation").into()),
         };
         let told = Signable::parse(&fields.value("statement")?)
@@ -1533,11 +1539,12 @@ impl State {
             law.is_some(),
         )?;
         let admits = operation == "admit";
+        let ends = operation == "end";
         let members = fields.opt_value("members")?;
         let given = fields.opt_value("access")?;
         let shares = shares_in(&members) || shares_in(&given);
         let admitted = self.admitted_members(members, entry, law.is_some(), admits)?;
-        let removed = removed_members(fields.opt_value("removed")?, law.is_some())?;
+        let removed = removed_members(fields.opt_value("removed")?, law.is_some() || ends)?;
         let retained = fields.opt_value("retained")?;
         require(
             retained.is_none() || law.is_some(),
@@ -1569,6 +1576,24 @@ impl State {
             )
             .map_err(|refused| bad_signature(refused.detail()))?;
             return Ok(self.admit(entry, &statement, &keys, admitted, access)?);
+        }
+        if ends {
+            require(
+                directory.len() == self.signer_directory().len(),
+                "ending a member adds no keys",
+            )?;
+            require(
+                model::permits_statement(
+                    &world,
+                    model_time(entry.issued),
+                    evidence::DOMAIN,
+                    &signed,
+                    &statement,
+                ),
+                "the signers may not end members",
+            )
+            .map_err(|refused| bad_signature(refused.detail()))?;
+            return Ok(self.end_members(entry, &statement, &removed)?);
         }
         if act {
             let model::What::Act(name) = &statement.what else {

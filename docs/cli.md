@@ -195,8 +195,7 @@ colophon keys request "$address" --label 'Robin' --owner     # on Robin's comput
 colophon keys add "$line"                                    # where the library was made
 ```
 
-From then on letting anyone in, changing or ending access (`colophon revoke`) and changing the
-rules need each owner's signature. Such a command signs its half and prints a line; nothing has changed yet.
+From then on letting anyone in, giving more access and changing the rules need each owner's signature. Such a command signs its half and prints a line; nothing has changed yet.
 
 ```sh
 colophon approve "$request"             # yours: prints `colophon cosign <line>`
@@ -208,7 +207,7 @@ colophon cosign "$answer"               # yours: completes it
 starts with one line for you. The change is read against each computer's own copy of the library; if
 the library changed in between, make it again.
 
-Alone, each owner still reads and writes. `keys request` without `--owner` adds another computer of the owner who runs
+Alone, each owner still reads and writes, and ends an agent's or a device's access with `colophon revoke`. `keys request` without `--owner` adds another computer of the owner who runs
 `keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
 nothing that needs both can change unless the library is recovered, so give each owner a second
 key. Either owner alone calls off a change that waits, a recovery included. `keys remove` takes an owner
@@ -662,6 +661,9 @@ For a server that should also see saved items, request and approve
 `--read reading.books,reading.saved`. MCP serves every namespace the key was given.
 `--namespaces` narrows that, in relay and HTTP mode only (`colophon mcp` on standard input
 takes no options). A key given books only gets saved items through `colophon access`.
+
+A member checks each key it is given against the one the library names, and never uses another. If
+it says that a part's key is wrong, an owner runs `colophon access <who> --share-again`.
 
 `colophon mcp` serves the granted namespaces' own tools, the ones `colophon tools` lists (for
 example `reading.books__books`, `reading.saved__item`, and suggestions such as

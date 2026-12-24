@@ -6107,6 +6107,56 @@ fn a_delayed_removal_does_not_silently_drop_what_was_written_meanwhile() {
     assert!(!notebooks(&f).contains("Later"));
 }
 
+/// Whoever the law lets do that alone ends a member at once. A change that already waited
+/// still takes effect, whatever it says of the member, and never brings it back.
+#[test]
+fn a_member_ended_alone_stays_out_when_a_waiting_change_takes_effect() {
+    let may_end = |f: &Fixture, id: &str| f.account.begin_end_member(id, std::slice::from_ref(&f.d)).is_ok();
+    for waiting in ["keeps", "widens", "ends"] {
+        let (mut f, writer) = with_writer();
+        declare(&mut f, "board");
+        let home = appoint_home(&mut f);
+        let mut law = law_in_force(&f);
+        law.levels.insert("member.remove".into(), colophon_law::Level::Sensitive);
+        // Its key may let others in too.
+        let mut hands = law.grants.iter().find(|g| g.id == writer).unwrap().clone();
+        (hands.id, hands.acts) = ("hands".into(), vec!["member.add".into(), "notes.read".into()]);
+        law.grants.push(hands);
+        law.amend_delay = 3_600;
+        change_law(&mut f, LawChange::Amend(law));
+        assert!(!may_end(&f, &home), "a home is removed by a change of law");
+
+        let waits = match waiting {
+            "keeps" => do_act(&mut f, "level.set", json!({"act": "publish", "level": "sensitive"})),
+            "widens" => do_act(&mut f, "member.access", json!({"member": writer,
+                "records": [{"namespace": "board", "access": "read"}]})),
+            _ => do_act(&mut f, "device.remove", json!({"key": writer})),
+        };
+        assert!(waits, "{waiting}");
+        let proposal = record_head(&mut f, &home);
+        member_writes(&mut f, &writer, "b2", "Later");
+
+        let revision = f.account.law_revision();
+        let end = f.account.begin_end_member(&writer, std::slice::from_ref(&f.d)).unwrap();
+        sign_law(&mut f, end);
+        let out = |f: &Fixture| f.account.members().iter().any(|m| m.member.id == writer && m.member.revoked_at.is_some());
+        assert!(out(&f), "{waiting}: out at once");
+        assert_eq!(f.account.law_revision(), revision, "{waiting}");
+        assert_eq!(f.account.namespaces_to_rekey(), ["notes"], "{waiting}");
+        assert!(!may_end(&f, &writer), "{waiting}: once is enough");
+
+        f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+        let enact = f.account.begin_law_enact(&proposal).unwrap();
+        run(&mut f.account, &f.host, enact);
+        assert!(f.account.law_revision() > revision && out(&f), "{waiting}: still out");
+        assert!(!holds_key(&f, "board", 1, &writer), "{waiting}");
+        let held = colophon_law::Validator::Key(writer.clone());
+        assert!(law_in_force(&f).grants.iter().all(|g| g.holder != held), "{waiting}: it holds nothing");
+        // What it wrote until it was ended is kept, as the entry that ended it says.
+        assert!(notebooks(&f).contains("Plans") && notebooks(&f).contains("Later"), "{waiting}");
+    }
+}
+
 #[test]
 fn an_expired_reader_is_owed_nothing_and_its_collections_get_a_new_epoch() {
     let (mut f, writer) = with_writer();

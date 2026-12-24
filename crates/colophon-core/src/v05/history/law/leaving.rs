@@ -15,7 +15,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_law::leaving::{may_leave, permits_joint, Departure, JointStatement, LeaveStatement};
 use colophon_law::modules::grant;
 use colophon_law::signed::Signable;
-use colophon_law::{Grant, Law, World};
+use colophon_law::{Grant, Law, Validator, World};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -188,7 +188,7 @@ impl State {
     }
 
     /// The members that ended after entry `signed`. A change signed there may still name them.
-    pub(super) fn members_ended_since(&self, signed: u64) -> BTreeSet<String> {
+    pub(crate) fn members_ended_since(&self, signed: u64) -> BTreeSet<String> {
         self.members
             .iter()
             .filter(|m| m.revoked_seq.is_some_and(|seq| seq > signed))
@@ -294,6 +294,56 @@ impl State {
             next.members[index].writing.push(change);
         }
         Ok(next)
+    }
+
+    /// The grants that end with these members: each one's own, and every other grant of the
+    /// library's law that its key alone holds. An approver that is out lets nobody in.
+    fn grants_of(&self, members: &[String]) -> Result<Vec<(String, String, u64)>> {
+        for id in members {
+            let m = self
+                .members
+                .iter()
+                .rev()
+                .find(|m| m.request.member_id() == *id)
+                .filter(|m| m.revoked_seq.is_none())
+                .ok_or_else(|| malformed("member.remove of a member that isn't current"))?;
+            require(m.home == HomeStatus::NotHome, HOME_STAYS)?;
+        }
+        let me = self.account().as_str();
+        let theirs = |g: &&Grant| {
+            members.contains(&g.id) || matches!(&g.holder, Validator::Key(id) if members.contains(id))
+        };
+        let law = self.standing_law();
+        Ok(law.grants.iter().filter(theirs).map(|g| (me.to_owned(), g.id.clone(), g.since)).collect())
+    }
+
+    /// Whom ending `member` ends: itself, whoever came in under its grants, and so on.
+    pub(crate) fn ended_with(&self, member: &str) -> Result<Vec<String>> {
+        let mut ended = vec![member.to_owned()];
+        loop {
+            let (_, all) = self.without(self.grants_of(&ended)?, self.seq() + 1)?;
+            if all.len() <= ended.len() {
+                return Ok(ended);
+            }
+            ended = all;
+        }
+    }
+
+    /// Members ended by signers the law lets do that without a change of law (`member.remove`).
+    /// `removed` names all of them, so nobody ends unsaid. A change that waits stands: it may
+    /// end the same member, and can't bring one back.
+    pub(super) fn end_members(
+        &self,
+        entry: &Entry,
+        statement: &colophon_law::model::Statement,
+        removed: &[String],
+    ) -> Result<Self> {
+        require(
+            statement.what == colophon_law::model::What::Act(super::MEMBER_REMOVE.into()),
+            "expected the act that ends members",
+        )?;
+        require(!removed.is_empty(), "member.remove says whom it ends")?;
+        self.end_grants(entry, self.grants_of(removed)?, removed, None)
     }
 
     /// A joint act or a departure: `told` is what its signers signed.

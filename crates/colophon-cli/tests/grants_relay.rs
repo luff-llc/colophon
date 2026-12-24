@@ -221,6 +221,9 @@ fn a_library_has_two_owners_on_two_computers() {
     let book = r#"{"id":"book","title":"Dune","creator":"Frank Herbert"}"#;
     run(&tmp.join("Agent two"), p, &["write", "reading.books", "addBook", book]);
     assert!(run(&one, p, &["read", "reading.books"]).to_string().contains("Dune"));
+    // The library's keys once more, from either owner, change nothing for one that has them.
+    run(&two, p, &["access", "Agent two", "--share-again"]);
+    assert!(run(&tmp.join("Agent two"), p, &["read", "reading.books"]).to_string().contains("Dune"));
     // Either ends what the other gave.
     run(&two, p, &["revoke", "Agent one"]);
     assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
@@ -290,11 +293,8 @@ fn two_owners_decide_together() {
         both(&change, first, second);
         run(&agent, p, &["read", "notes"]);
     }
-    // Ending an agent's access is a change of law too: both owners sign it.
-    let half = run(&two, p, &["revoke", "Agent one"]);
-    assert_eq!(half["waiting"], true, "{half}");
-    run(&tmp.join("Agent one"), p, &["read", "notes"]);
-    both(&line(&half, "cosign"), &two, &one);
+    // An answer is used once, and either owner ends an agent's access alone.
+    run(&two, p, &["revoke", "Agent one"]);
     assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
     run(&one, p, &["say", "after Agent one"]);
     assert!(run(&tmp.join("Agent two"), p, &["read", "notes"]).to_string().contains("after Agent one"));
@@ -313,8 +313,7 @@ fn two_owners_decide_together() {
         "request", "--account", &account, "--home", &home, "--label", "Late", "--read", "notes",
     ]);
     let late = line(&run(&one, p, &["approve", &line(&asked, "request"), "--yes"]), "cosign");
-    let half = run(&two, p, &["revoke", "Agent two"]);
-    both(&line(&half, "cosign"), &two, &one);
+    run(&two, p, &["revoke", "Agent two"]);
     assert!(refused(&two, p, &["cosign", &late, "--yes"]).contains("make it again"));
     assert_eq!(run(&one, p, &["cosign"])["waiting"].as_array().unwrap().len(), 0);
 

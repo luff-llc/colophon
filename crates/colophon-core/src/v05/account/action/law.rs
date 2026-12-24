@@ -35,6 +35,9 @@ pub enum LawChange {
     /// Let members in, or give members more, without a change of law (`member.add` or
     /// `member.access`), by keys the law lets do that act alone.
     Admit(String),
+    /// End members without a change of law (`member.remove`), by keys the law lets do that act
+    /// alone.
+    End,
     /// Record a named act, judged under the law in force when the home records it.
     Act(String),
     /// Record one act that several accounts take together, by account ID: the library and
@@ -80,6 +83,7 @@ impl LawChange {
             LawChange::ProposeRecovery(_) => "law.proposeRecovery",
             LawChange::Cancel => "law.cancel",
             LawChange::Admit(_) => "law.admit",
+            LawChange::End => "law.end",
             LawChange::Act(_) | LawChange::Together(_) => "law.act",
             LawChange::Leave { .. } => "law.leave",
         }
@@ -305,6 +309,10 @@ impl Account {
             LawChange::Admit(act) => {
                 require(keys.is_empty(), "admitting a member adds no keys")?;
                 (&authority::act_statement(st, act)).into()
+            }
+            LawChange::End => {
+                require(keys.is_empty(), "ending a member adds no keys")?;
+                (&authority::act_statement(st, authority::MEMBER_REMOVE)).into()
             }
             LawChange::Act(name) => {
                 require(name != "cancel", "cancel is LawChange::Cancel")?;
@@ -590,6 +598,20 @@ impl Account {
             signers,
             carried,
         )
+    }
+
+    /// End a member without a change of law, for keys the law lets do that alone: owners who
+    /// decide together each may. All this device holds of its writing is kept.
+    pub fn begin_end_member(&self, member: &str, signers: &[String]) -> Result<LawEvidence> {
+        require(
+            self.keys_may(authority::MEMBER_REMOVE, signers),
+            "these keys may not end a member alone",
+        )?;
+        let carried = authority::Carried {
+            removed: self.kept_of(&self.d.auth.state().ended_with(member)?)?,
+            ..Default::default()
+        };
+        self.law_evidence(LawChange::End, Vec::new(), signers, carried)
     }
 
     /// What named acts come to against the law in force: the one place an act is built, for
@@ -895,6 +917,7 @@ impl Account {
             LawChange::ProposeRecovery(law) => authority::Change::ProposeRecovery(law),
             LawChange::Cancel => authority::Change::Cancel,
             LawChange::Admit(_) => authority::Change::Admit,
+            LawChange::End => authority::Change::End,
             LawChange::Act(_) | LawChange::Together(_) => authority::Change::Act,
             LawChange::Leave { .. } => authority::Change::Leave,
         };
@@ -924,16 +947,17 @@ impl Account {
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
         let st = self.d.auth.state();
         let effects = st.proposed_law(proposal)?.1;
-        let ended: Vec<String> = effects
-            .removed
-            .iter()
-            .filter_map(|row| row["member"].as_str().map(str::to_owned))
-            .collect();
+        // Someone ended since stays as they were ended.
+        let out = st.members_ended_since(0);
+        let stays = |row: &Value| row["member"].as_str().is_none_or(|id| !out.contains(id));
+        let removed: Vec<Value> = effects.removed.into_iter().filter(stays).collect();
+        let ended: Vec<String> =
+            removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)).collect();
         require(
-            self.kept_of(&ended)? == effects.removed,
+            self.kept_of(&ended)? == removed,
             "a member this removes wrote during the delay: cancel and propose again to keep that",
         )?;
-        let rows = effects.retained;
+        let rows: Vec<Value> = effects.retained.into_iter().filter(stays).collect();
         if !rows.is_empty() {
             let scopes = rows
                 .iter()

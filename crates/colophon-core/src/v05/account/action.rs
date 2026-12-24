@@ -551,6 +551,44 @@ impl Account {
         Ok(self.batch_action("renew", batch))
     }
 
+    /// Seal every epoch a member may read to it once more, for one that was given a wrong key
+    /// ([`Account::bad_shares`]). Its access and its end stay as they are.
+    pub fn begin_share_again(
+        &self,
+        member: &str,
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<PendingAction> {
+        self.require_writable()?;
+        let auth = &self.d.auth;
+        let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
+        let epochs: Vec<(String, u64)> = m
+            .terms
+            .records()
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| {
+                let state = auth.state();
+                state.law_allows_records_at(member, &e.namespace, crate::v05::terms::Access::Read, self.now_ms)
+            })
+            .flat_map(|e| {
+                (1..=auth.latest_epoch(&e.namespace)).map(|no| (e.namespace.clone(), no))
+            })
+            .collect();
+        require(!epochs.is_empty(), "the member reads nothing here")?;
+        let batch = crate::v05::write::records::prepare_share_again(
+            &self.writable_objects(),
+            self.now_ms,
+            signers,
+            self.now_ms,
+            member,
+            &epochs,
+            &self.d.keys,
+            seed,
+        )?;
+        Ok(self.batch_action("renew", batch))
+    }
+
     /// End every link under a member (§9.6), signed by the approvers.
     pub fn begin_end_sessions(&self, member: &str, signers: &[String]) -> Result<PendingAction> {
         self.require_writable()?;
@@ -1346,7 +1384,10 @@ impl Account {
         {
             return Ok(Err(crate::model::Denial {
                 reason: "unavailable".into(),
-                detail: "Unlock the namespace epoch before writing".into(),
+                detail: self
+                    .wrong_share(namespace)
+                    .unwrap_or("Unlock the namespace epoch before writing")
+                    .into(),
             }));
         }
         if declared {

@@ -160,7 +160,9 @@ pub struct Persisted {
 /// 19: homes, importers and links come in by a change of law, and a derived law names the acts
 /// that let members in and its recovery keys.
 /// 20: writing kept from a member that stays names chains by their heads.
-const CHECKPOINT_VERSION: u32 = 21;
+/// 21: grants end without a change of law.
+/// 22: a member keeps every share it was given, and an epoch names its key.
+const CHECKPOINT_VERSION: u32 = 22;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {

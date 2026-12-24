@@ -3828,6 +3828,9 @@ fn prepare_immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
 fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
     let v = &e.env.value;
     let mut undecidable = false;
+    if matches!(e.kind.as_str(), "rekey" | "revoke" | "namespace.add" | "namespace.add.v2") {
+        crate::v05::members::check_introduced(s.is_v1(), &v["epochs"])?;
+    }
     let primary = e
         .env
         .primary
@@ -3964,8 +3967,9 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 share.check_share(&r.member, &m.terms, Some(&s.epochs))?;
                 if r.expires_ms.is_none() {
                     let key = (share.namespace.clone(), share.epoch);
+                    // In a 1.0 library a second share repairs a wrong one: `check` tells them apart.
                     crate::v05::require(
-                        !m.sealed.contains(&key),
+                        s.is_v1() || !m.sealed.contains(&key),
                         "renew: a share for an epoch the member already has",
                     )?;
                     crate::v05::require(seen.insert(key), "renew: one share per epoch")?;

@@ -1416,13 +1416,20 @@ impl Account {
         self.authorize(namespace, Access::Write)
     }
 
+    /// What to say when this member can't open `namespace` because of the share it was given.
+    pub(super) fn wrong_share(&self, namespace: &str) -> Option<&'static str> {
+        self.bad_shares().iter().any(|(ns, _)| ns == namespace).then_some(
+            "The key shared with this member is not this part's key: an owner needs to share it again",
+        )
+    }
+
     fn notreadable(&self, namespace: &str) -> Option<Denial> {
         if self.d.folded.contains_key(namespace) {
             None
         } else {
             Some(Denial::new(
                 "notReadable",
-                "The namespace key has not been unlocked",
+                self.wrong_share(namespace).unwrap_or("The namespace key has not been unlocked"),
             ))
         }
     }
