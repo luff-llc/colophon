@@ -2334,9 +2334,10 @@ import os
             } else {
                 await restoreWaitingChoice(waiting, for: pair)
                 // Offline, a pause or separation can open its chosen side. A transfer needs confirmation.
-                if decisions(pair) == nil, asideLibraries == pair, unkeptDecisions(pair) == waiting,
-                   waiting.choice != .bringIn {
-                    heldDecisions[Self.pairKey(pair)] = waiting
+                // Unconfirmed, the app stays on the library a bring-in works from: nothing is signed or copied, the question
+                // isn't asked again, and the choice waits on this device for the next launch.
+                if decisions(pair) == nil, asideLibraries == pair, unkeptDecisions(pair) == waiting {
+                    heldDecisions[Self.pairKey(pair)] = waiting.choice == .bringIn ? PairDecisions(working: .earlier) : waiting
                 }
             }
         }

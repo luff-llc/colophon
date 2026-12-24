@@ -842,6 +842,30 @@ import ColophonHosts
         #expect(flow.session?.libraryID == device.pair.source)
     }
 
+    /// Bring Them In waits for the kept library's answer before anything is signed. Until it comes the app stays on the
+    /// library the person works in: the question isn't asked again, and the choice waits.
+    @Test func aWaitingBringInIsNotAskedAgainWhileItsHomeIsSilent() async throws {
+        let waiting = PairDecisions(choice: .bringIn, working: .earlier)
+        let device = try await WaitingChoice(waiting)
+        defer { device.stop() }
+        var flow = await device.launch()
+        #expect(flow.state == .open(.returning), "\(flow.state)")
+        #expect(flow.session?.libraryID == device.pair.source)
+        #expect(device.waits)
+        #expect(try await device.kept.pairDecisions(device.pair) == nil)
+        await flow.enteredBackground()
+
+        await device.home.answer()
+        flow = await device.launch()
+        #expect(flow.state == .open(.returning), "\(flow.state)")
+        #expect(flow.session?.libraryID == device.pair.source)
+        #expect(flow.decisions(device.pair) == waiting && !device.waits)
+        await flow.enteredBackground()
+        // Signed into this device's copy of the kept library: the next launch reads it there.
+        flow = await device.launch()
+        #expect(flow.session?.libraryID == device.pair.source && flow.decisions(device.pair) == waiting, "\(flow.state)")
+    }
+
     /// With no copy of the kept library here, the check fetches it first. Its home takes the connection and never
     /// answers: neither a new choice nor leaving the app may wait for it (94 s, gate, Dec 16).
     @Test(arguments: [false, true])
@@ -2820,7 +2844,8 @@ import ColophonHosts
 
     /// A device with two libraries whose person chose Not Now, and then one library's copy here never reads again. The
     /// launch never asks again and never chooses; when trying again can't help there is another way on, and it records nothing.
-    @Test(arguments: [LibrarySide.earlier, .kept], BadCopy.allCases)
+    // One case at a time: together they are a heavier load than the time limits in this suite are set for.
+    @Test(.serialized, arguments: [LibrarySide.earlier, .kept], BadCopy.allCases)
     func aCopyThatNeverReadsHasAWayOn(side: LibrarySide, copy: BadCopy) async throws {
         if side == .kept, copy == .inICloud { return } // this device's own copy of the kept library is never in iCloud
         let fixture = try Fixture()
@@ -2884,18 +2909,25 @@ import ColophonHosts
         guard case .folder(let records) = phone.records else { Issue.record("Expected a folder"); return }
         let folder = side == .earlier ? records : joining.privateContainer
         let bad = side == .earlier ? earlier : keptID
+        // Work a locked session had started may still write a file or two.
+        func remove() async throws {
+            for _ in 0..<50 where files.fileExists(atPath: folder.path) {
+                do { try files.removeItem(at: folder) } catch { try await Task.sleep(for: .milliseconds(20)) }
+            }
+            try #require(!files.fileExists(atPath: folder.path))
+        }
         func each(_ body: (URL) throws -> Void) throws {
             for path in try files.subpathsOfDirectory(atPath: folder.path) {
                 let file = folder.appendingPathComponent(path)
-                if path.contains("colophon.nosync") || path.contains("Libraries/") { continue }
+                if path.contains("colophon.nosync") || path.contains(".stage-") || path.contains("Libraries/") { continue }
                 if try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { try body(file) }
             }
         }
         defer { DeviceLibraryFlow.copyFailuresForTests[bad] = nil }
         switch copy {
-        case .gone: try files.removeItem(at: folder)
+        case .gone: try await remove()
         case .empty:
-            try files.removeItem(at: folder)
+            try await remove()
             try files.createDirectory(at: folder, withIntermediateDirectories: true)
         case .damaged:
             // Every record, and what this device saved from reading them before.
