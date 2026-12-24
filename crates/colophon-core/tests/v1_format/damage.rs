@@ -282,7 +282,7 @@ fn damaged_histories_and_the_answers_of_the_core() {
             // What is empty is not written, as in the cases.
             got.as_object_mut().unwrap().retain(|field, v| match field.as_str() {
                 "ended" => *v != json!([]),
-                "epochs" => *v != json!({}),
+                "epochs" | "newerKinds" => *v != json!({}),
                 "readers" => false,
                 _ => true,
             });

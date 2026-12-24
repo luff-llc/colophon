@@ -787,7 +787,7 @@ function says(s, { rule, with: settings }, act, account, at) {
     return "unknown";
   const asked = { rule, with: settings, act, account, at: seconds(at) };
   const found = s.engine.find(({ says: _, ...q }) => same({ account: s.library, ...q }, asked));
-  if (!found) throw new Error(`the case does not list what a rule says: ${canonical(asked)}`);
+  if (!found) throw new NotRead("what a rule says, where the case does not list it");
   return found.says;
 }
 
