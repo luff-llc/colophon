@@ -202,7 +202,16 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
         let plan = source.engine.account().copy_plan()?;
         let mut value = json!(plan);
         value["expiresAt"] = json!(format_date(end as i64));
-        return Ok(reply(value));
+        let mut out = reply(value);
+        let blocked: Vec<_> = out.value["operationBlockers"].as_array().into_iter().flatten()
+            .map(|issue| format!("Can't copy {} of {} in {}", issue["count"],
+                issue["kind"].as_str().unwrap_or_default(), issue["namespace"].as_str().unwrap_or_default()))
+            .collect();
+        if !blocked.is_empty() {
+            out.text = Some(format!("A test copy can't be made as this library is now.\n{}", blocked.join("\n")));
+            out.exit = 1;
+        }
+        return Ok(out);
     }
     let (source_origin, _) = split_home(&source.member.home)?;
     let staging = std::env::var("COLOPHON_STAGING_PREFIX").ok();

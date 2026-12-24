@@ -536,7 +536,10 @@ impl Derived {
         // A proposal folds once, at its accept's position (§11.6), and never before.
         let position = match j.level {
             Some(Level::Propose) => match accepted.get(&(ns.clone(), id.clone())) {
-                Some((c, a, i)) => (*c, a.clone(), i.clone(), dg.clone()),
+                // One answer can let in several. A module lists them by who wrote them, so that is
+                // the order they take effect in too.
+                Some((c, a, i)) => (*c, a.clone(), i.clone(),
+                    if self.auth.kinds(ns).is_none() { module_tie(author, id) } else { dg.clone() }),
                 None => return None,
             },
             _ => (j.clock, author.clone(), id.clone(), dg.clone()),
@@ -545,6 +548,13 @@ impl Derived {
         let (mk, label) = member.map_or((MemberKind::Device, String::new()), |m| {
             (m.request.kind.clone(), m.request.label.clone())
         });
+        // Where an answer put it is part of what was folded: an earlier answer moves it, even when
+        // it passes no other operation.
+        let folded = if j.level == Some(Level::Propose) && self.auth.kinds(ns).is_none() {
+            crate::records::digest(serde_json::json!([dg, position]).to_string().as_bytes())
+        } else {
+            dg.clone()
+        };
         Some((
             position.clone(),
             OperationView {
@@ -576,7 +586,7 @@ impl Derived {
                 payload: plain.get("payload").cloned().unwrap_or(Value::Null),
             },
             mk,
-            dg.clone(),
+            folded,
         ))
     }
 
@@ -1749,3 +1759,8 @@ impl Derived {
 #[cfg(test)]
 #[path = "effective_tests.rs"]
 mod effective_tests;
+
+/// The order of module operations that one answer let in: by writer, then ID, as a read lists them.
+pub(crate) fn module_tie(author: &str, id: &str) -> String {
+    format!("{author}/{id}")
+}

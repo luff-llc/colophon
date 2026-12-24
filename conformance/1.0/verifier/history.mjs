@@ -1052,6 +1052,34 @@ export function readWritten(written) {
   return written;
 }
 
+const IMPORT_BATCH = 1024 * 1024;
+const HEX = (value, length) => typeof value === "string" && value.length === length && /^[0-9a-f]+$/.test(value);
+
+/** One operation of another library, brought into `namespace`: the payload of an import batch. */
+export function readBatch(payload, { namespace, suggested }) {
+  need(!suggested, "an import is written, not suggested");
+  need(Buffer.byteLength(JSON.stringify(payload)) <= IMPORT_BATCH, "at most 1 MiB");
+  const { key, evidence, children } = closed(payload, ["key", "evidence", "children"]);
+  need(Array.isArray(children) && children.length === 1, "one operation");
+  const child = closed(children[0], ["key", "kind", "payload"]);
+  const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  need(object(evidence) && object(child.payload), "evidence and a payload");
+  need(child.key === "0" && typeof child.kind === "string" && child.kind === evidence.kind, "the kind the evidence names");
+  need(["colophon.blobPublish", "colophon.blobReference"].includes(child.kind) || !child.kind.startsWith("colophon."),
+    "no other engine operation");
+  if (typeof evidence.copy === "string") {
+    need(HEX(evidence.copy, 64) && key === `copy-${evidence.copy}`, "a copy's key");
+  } else {
+    const { sourceLibrary, authorID, operationID, signedBodyDigest, sourceOutput } = evidence;
+    need(HEX(sourceLibrary, 64) && HEX(authorID, 32) && HEX(operationID, 32) && HEX(signedBodyDigest, 64), "the source");
+    need(evidence.namespace === namespace, "the same namespace");
+    const names = ["colophon/combine/1", sourceLibrary, operationID, signedBodyDigest];
+    need(key === JSON.stringify(typeof sourceOutput === "string" ? [...names, sourceOutput] : names), "the source's key");
+  }
+  if ("written" in evidence) readWritten(evidence.written);
+  return payload;
+}
+
 /** Read a history: its branch, the law entries set aside, and the state at its end. */
 export function verify({ entries, receipts = [], heads = [], libraries = {}, now }) {
   const clock = date(now);

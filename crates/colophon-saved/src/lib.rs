@@ -572,7 +572,7 @@ impl SavedState {
     fn projection(&self) -> Value {
         let mut items: Vec<_> = self.items.values().map(|i| i.value.clone()).collect();
         items.sort_by(|a, b| order(a).cmp(&order(b)));
-        json!({"items":items,"conflicts":self.conflicts,"invalid":self.invalid,"diagnostics":self.diagnostics,"unsupported":self.unsupported,"exportBlocked":!self.pending.is_empty() || !self.unsupported.is_empty(),"pendingCount":self.pending.len(),"sources":self.sources,"sourceMetadata":self.metadata,"images":self.images,"checkpoints":self.checkpoints,"annotations":self.annotations,"feeds":self.feeds,"savedViews":self.views,"review":{"enabled":self.review_enabled},"reviewHistory":self.review,"answers":self.answers,"visibility":self.visibility,"connections":self.connections,"subscriptions":self.subscriptions,"receipts":self.receipts})
+        json!({"items":items,"conflicts":self.conflicts,"invalid":self.invalid,"diagnostics":self.diagnostics,"unsupported":self.unsupported,"exportBlocked":!self.pending.is_empty() || !self.unsupported.is_empty(),"pendingCount":self.pending.len(),"sources":self.sources,"sourceMetadata":self.metadata,"images":self.images,"checkpoints":self.checkpoints,"annotations":self.annotations,"feeds":self.feeds,"savedViews":self.views,"reviewHistory":self.review,"answers":self.answers,"visibility":self.visibility,"connections":self.connections,"subscriptions":self.subscriptions,"receipts":self.receipts})
     }
     fn alternative(
         &mut self,

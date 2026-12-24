@@ -409,16 +409,20 @@ pub fn admit_opened(
     let payload = plaintext.get("payload").unwrap_or(&Value::Null);
     if kind == crate::imports::BATCH_KIND {
         if let Some(children) = payload["children"].as_array() {
+            // Import access is no wider than the grant beside it: each part of a batch is held to it.
             for child in children {
-                if child["kind"]
-                    .as_str()
-                    .is_some_and(crate::imports::blob_kind)
-                {
-                    let admission = admit_opened(child, entry, terms);
-                    if admission != Admission::Admitted {
-                        return admission;
-                    }
+                let admission = admit_opened(child, entry, terms);
+                if admission != Admission::Admitted {
+                    return admission;
                 }
+            }
+        }
+        // An older batch lists files beside its children: each publishes one.
+        for manifest in payload["blobs"].as_array().into_iter().flatten() {
+            let published = serde_json::json!({"kind": "colophon.blobPublish", "payload": {"manifest": manifest}});
+            let admission = admit_opened(&published, entry, terms);
+            if admission != Admission::Admitted {
+                return admission;
             }
         }
     }
@@ -1981,6 +1985,13 @@ fn judge_candidate(
                                 .as_deref()
                                     != Some(st.slot.as_str())
                             }) =>
+                        {
+                            j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
+                        }
+                        Some(pt)
+                            if auth.state.is_v1()
+                                && pt["kind"] == crate::imports::BATCH_KIND
+                                && crate::imports::read_batch(&hd.namespace, hd.level == Level::Propose, &pt["payload"]).is_err() =>
                         {
                             j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
                         }

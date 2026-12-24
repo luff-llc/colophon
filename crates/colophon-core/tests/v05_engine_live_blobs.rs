@@ -687,10 +687,10 @@ fn an_import_batch_needs_the_import_term_in_the_engine_and_in_the_fold() {
     let mut s = shared(&[NOTES]);
     let plain = s.admit(32, terms_for(&[(NOTES, "write")]));
     let batch = colophon_core::imports::ImportBatch {
-        key: "unit-1".into(),
-        evidence: json!({"source": "synthetic"}),
+        key: format!("copy-{}", "a".repeat(64)),
+        evidence: json!({"copy": "a".repeat(64), "kind": "createNotebook"}),
         children: vec![colophon_core::imports::ImportChild {
-            key: "c1".into(),
+            key: "0".into(),
             kind: "createNotebook".into(),
             payload: json!({"id": "imported", "title": "Imported"}),
             baseline: false,

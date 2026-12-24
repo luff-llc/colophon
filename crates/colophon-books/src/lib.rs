@@ -524,7 +524,8 @@ impl ReadingBooks {
             let shown = state.active_plan_alternatives(id);
             shown.is_empty() || op.payload["resolves"] != json!(shown)
         };
-        if book.deleted || stale(op, &book.heads[component]) || wrong_set {
+        // A position states none, so one that carries an `expect` of its own means nothing by it.
+        if book.deleted || (op.kind != "position" && stale(op, &book.heads[component])) || wrong_set {
             let head = book.heads[component].clone();
             state.conflict(op, component, head);
             return;

@@ -1504,7 +1504,7 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
     assert!(!abandoned.exists(), "what a stopped rehearsal left is deleted");
     assert!(other.exists(), "a folder no rehearsal made is left alone");
     std::fs::remove_dir(&other).unwrap();
-    assert_eq!(rehearsal["ok"], true, "{rehearsal:#}");
+    assert_eq!((&rehearsal["ok"], &rehearsal["check"]["same"]), (&json!(false), &json!(true)), "a suggestion waits: {rehearsal:#}");
     assert_eq!(rehearsal["filesNotHere"], 0);
     assert_eq!(rehearsal["files"], json!({"count": 1, "bytes": 100_000}));
     assert_eq!(rehearsal["unansweredSuggestions"], 1);
@@ -1563,7 +1563,7 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
     // change made to the old one since is refused, not put after what the new one has.
     write(&there, "notes", "createNotebook", json!({"id": "new", "title": "New"}));
     rig.owner_ok(&["--as", &there, "rename", new, "Its own name"]);
-    assert_eq!(apply().unwrap().value["ok"], true);
+    assert_eq!(apply().unwrap().value["movedEarlier"], true);
     write(&device, "notes", "createNotebook", json!({"id": "two", "title": "Two"}));
     let sent = rig.home_ops();
     assert_eq!(rig.owner_ok(&["upgrade", "--from", old])["changedSince"], true);
@@ -1580,6 +1580,30 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
     rig.owner_ok(&["--as", &there, "sync"]);
     let books = read(&there, "notes").to_string();
     assert!(books.contains("One") && books.contains("Two") && books.contains("New"), "{books}");
+
+    // Beside a library that has none of it, all of it is whole, and so is what was there. Parts
+    // the first one lacks are named.
+    let small = rig.ok(&rig.agent_root, &["create", "--home", ORIGIN, "--namespaces", "listening.podcasts,notes,reading.books,reading.saved"]);
+    let small = small["account"].as_str().unwrap();
+    std::fs::rename(rig.agent_root.join(small), rig.owner_root.join(small)).unwrap();
+    let here = format!("{small}/device");
+    write(&here, "notes", "createNotebook", json!({"id": "here", "title": "Here first"}));
+    write(&here, "reading.books", "addBook", json!({"id": "b9", "title": "Persuasion", "creator": "Jane Austen"}));
+    write(&here, "reading.saved", "capture", json!({"id": "other", "url": "https://example.org/b", "title": "Another"}));
+    write(&here, "listening.podcasts", "follow", json!({"id": "else", "url": "https://example.org/else", "title": "Else"}));
+    let both = || rig.owner(&["upgrade", "--from", small, "--rehearse", "--with", old]).unwrap().value["with"].clone();
+    let with = both();
+    assert_eq!(with["cantBringHere"].as_object().unwrap().keys().collect::<Vec<_>>(), ["library.names", "work"], "{:#}", with["cantBringHere"]);
+    for field in ["changedRecords", "differsFromSource", "newConflicts", "refused"] {
+        assert_eq!(with[field], json!({}), "{field}: {with:#}");
+    }
+    // One setting made in both: the first library's stays, and the other one is not lost quietly.
+    write(&here, "listening.podcasts", "setPreferences", json!({"id": "slow",
+        "changes": [{"scope": "global", "field": "speed", "value": 0.8, "expect": null}]}));
+    let with = both();
+    assert_eq!((&with["ok"], &with["changedRecords"]), (&json!(false), &json!({})), "{with:#}");
+    assert!(with["newConflicts"]["listening.podcasts"].as_u64() >= Some(1), "{with:#}");
+    assert!(with["differsFromSource"]["listening.podcasts"].as_u64() >= Some(1), "{with:#}");
 
     // The old library closes only in its own step.
     rig.owner_ok(&["--as", &importer, "sync"]);
@@ -1618,8 +1642,10 @@ fn a_rehearsal_can_bring_a_second_library_in() {
         r#"{"id":"both","title":"Another"}"#]);
     let done = rehearse();
     let with = &done.value["with"];
-    assert_eq!((done.exit, &with["ok"], &with["changedRecords"]), (1, &json!(false), &json!({"notes": 1})), "{with:#}");
-    assert!(done.text.unwrap().contains("1 records read differently or have a conflict once both are together"));
+    assert_eq!((done.exit, &with["ok"], &with["changedRecords"]), (1, &json!(false), &json!({})), "{with:#}");
+    assert_eq!(with["newConflicts"], json!({"notes": 1}));
+    assert_ne!(with["differsFromSource"], json!({}), "the second one's title is not the one in effect");
+    assert!(done.text.unwrap().contains("1 changes conflict with one in the other library"));
 
     // Records the first library has no place for are named, and the answer is not "the same".
     rig.owner_ok(&["--as", &format!("{second}/device"), "write", "reading.books", "addBook",

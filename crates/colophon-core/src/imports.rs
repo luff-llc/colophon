@@ -25,6 +25,8 @@ pub use super::take_back::TAKE_BACK_LIMIT;
 /// Maximum encoded publication size; large originals belong in blobs.
 pub const MAX_BATCH_BYTES: usize = 1024 * 1024;
 const REFUSED_AT_SOURCE: &str = "refused by the source library when it was written";
+/// Why a test copy leaves out what links to an item it can't hold.
+const LINKS_PAST: &str = "links to an item this key can't read";
 /// Why a test copy leaves a change out.
 pub const WRITER_ONLY: &str = "only its writer may make this change, so a copy leaves it out";
 
@@ -38,8 +40,8 @@ pub struct ImportChild {
     pub kind: String,
     /// Clean domain payload; historical authorship belongs in evidence.
     pub payload: Value,
-    /// Trusted importer receipt, never inferred from payload extensions.
-    #[serde(default)]
+    /// Trusted importer receipt, never inferred from payload extensions. No 1.0 library has one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub baseline: bool,
 }
 /// Reserved destination occurrence, scoped by namespace and object category.
@@ -71,14 +73,37 @@ pub struct ImportBatch {
     #[serde(default)]
     pub children: Vec<ImportChild>,
     /// Full historical alternatives, separate from domain effects.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<Value>,
     /// Source occurrence key to destination object ID. Bound with effects and evidence.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub identities: BTreeMap<String, IdentityReservation>,
     /// Verified encrypted blob manifests, whose bytes the host persists before publication.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blobs: Vec<crate::blobs::BlobManifest>,
+}
+/// Read an import batch as a 1.0 library has it: one operation of another library, brought in under
+/// its own identity, and never as a suggestion (`conformance/1.0/import/batch.json`). The lists that
+/// earlier importers wrote beside it are not part of it.
+pub fn read_batch(namespace: &str, suggested: bool, payload: &Value) -> Result<ImportBatch> {
+    let only = |value: &Value, fields: [&str; 3]| value.as_object()
+        .is_some_and(|map| map.len() == 3 && fields.iter().all(|field| map.contains_key(*field)));
+    ensure(!suggested, "An import is not suggested")?;
+    ensure(canonical(payload)?.len() <= MAX_BATCH_BYTES, "Import batch exceeds 1 MiB")?;
+    ensure(
+        only(payload, ["key", "evidence", "children"])
+            && matches!(payload["children"].as_array().map(Vec::as_slice), Some([child])
+                if only(child, ["key", "kind", "payload"]) && child["payload"].is_object()),
+        "Invalid import batch",
+    )?;
+    let batch: ImportBatch = serde_json::from_value(payload.clone())?;
+    let kind = &batch.children[0].kind;
+    ensure(
+        preserves_identity(&batch, namespace) && (blob_kind(kind) || !kind.starts_with("colophon.")),
+        "Invalid import batch",
+    )?;
+    Written::of(&batch.evidence)?;
+    Ok(batch)
 }
 /// Who first wrote an imported record and when, carried in the batch's evidence as `written`.
 /// The fold shows and judges the record under it: without it a moved record would take the
@@ -264,8 +289,15 @@ impl ImportState {
         ensure(
             batch.children.len() <= 1024
                 && batch.alternatives.len() <= 1024
-                && batch.blobs.len() <= 1024,
+                && batch.blobs.len() <= 1024
+                && batch.identities.len() <= 1024,
             "Import batch count exceeded",
+        )?;
+        // Every alternative is kept with these beside it.
+        let beside = json!([batch.evidence["sourceLibrary"], batch.evidence["object"], batch.evidence["component"]]);
+        ensure(
+            canonical(&beside)?.len() * batch.alternatives.len() <= MAX_BATCH_BYTES,
+            "Import evidence is too large to keep with each alternative",
         )?;
         if let Some(old) = self.batches.get(&batch.key) {
             ensure(
@@ -419,7 +451,7 @@ impl ImportState {
                     written.attribute(&mut child_op, &mut child_context);
                 }
                 if crate::imports::blob_kind(&child.kind) {
-                    if self.apply_blob(&child_op, true).is_err() {
+                    if self.apply_blob(&child_op).is_err() {
                         self.invalid.insert(op.id.clone());
                         return;
                     }
@@ -492,7 +524,7 @@ impl ImportState {
             }
             self.alternatives.retain(|key, _| !actual.contains(key));
         } else if crate::imports::blob_kind(&op.kind) {
-            if self.apply_blob(op, false).is_err() {
+            if self.apply_blob(op).is_err() {
                 self.invalid.insert(op.id.clone());
             }
         } else {
@@ -522,7 +554,7 @@ impl ImportState {
             projection.apply_with_context(op, context, false);
         }
     }
-    fn apply_blob(&mut self, op: &OperationView, replace_manifest: bool) -> Result<()> {
+    fn apply_blob(&mut self, op: &OperationView) -> Result<()> {
         let reference = op.payload["reference"]
             .as_str()
             .ok_or_else(|| Error("Missing blob reference".into()))?;
@@ -542,11 +574,8 @@ impl ImportState {
                 .or_default()
                 .insert(reference.into());
             self.mark_required(&digest, &op.payload);
-            if replace_manifest {
-                self.blobs.insert(digest, manifest);
-            } else {
-                self.blobs.entry(digest).or_insert(manifest);
-            }
+            // The first one stays: the bytes a later one names may not be there.
+            self.blobs.entry(digest).or_insert(manifest);
         } else {
             let digest = op.payload["digest"]
                 .as_str()
@@ -623,8 +652,8 @@ impl ImportState {
                         continue;
                     }
                     let size = canonical(row)?.len();
-                    ensure(size <= MAX_BATCH_BYTES - 4096, "contentTooLarge")?;
-                    if rows.len() == limit || bytes + size > MAX_BATCH_BYTES - 4096 {
+                    // One larger than a page is a page of its own.
+                    if rows.len() == limit || (!rows.is_empty() && bytes + size > MAX_BATCH_BYTES - 4096) {
                         more = true;
                         break;
                     }
@@ -906,7 +935,10 @@ impl VerifiedOperation {
             for (path, of) in module.record_or_revision_fields().iter().filter(|(path, _)| declares(schema, path)) {
                 let of = if of.is_empty() { &self.kind } else { *of };
                 point_revisions(&mut payload, path, &|id| {
-                    ids.get(id).filter(|_| !record.and_then(|kinds| kinds.get(of)).is_some_and(|ids| ids.contains(id)))
+                    // A record named only later was none when this was written.
+                    let named = record.and_then(|kinds| kinds.get(of)).and_then(|ids| ids.get(id))
+                        .is_some_and(|(clock, author, first)| (*clock, author.as_str(), first.as_str()) <= self.position());
+                    ids.get(id).filter(|_| !named)
                 });
             }
         }
@@ -935,10 +967,24 @@ pub struct Revisions {
     /// kinds: a link names them by operation ID.
     items: BTreeMap<String, BTreeMap<String, String>>,
     /// The records named by the `id` their payload gives, which does not change, by the kind of
-    /// operation that names them.
-    records: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    /// operation that names them, and where each was first named.
+    records: BTreeMap<String, BTreeMap<String, BTreeMap<String, Position>>>,
 }
+/// The place of an operation among all of its namespace.
+type Position = (u64, String, String);
+
 impl Revisions {
+    /// Whether a record has this ID.
+    fn names(&self, namespace: &str, id: &str) -> bool {
+        self.records.get(namespace).is_some_and(|kinds| kinds.values().any(|records| records.contains_key(id)))
+    }
+
+    /// The ID an operation gets in the other library.
+    pub(super) fn new_id(&self, namespace: &str, id: &str) -> Option<&String> {
+        self.ids.get(namespace)?.get(id)
+    }
+
+
     /// The new ID of the item `id`, when a link means that one: one that names a `kind` means an
     /// item of it, and one that does not means a record of that name first.
     fn item(&self, namespace: &str, kind: Option<&str>, id: &str) -> Option<&String> {
@@ -946,7 +992,7 @@ impl Revisions {
         let meant = match kind {
             Some(kind) => kind == item,
             None => !self.records.get(namespace)
-                .is_some_and(|kinds| kinds.values().any(|records| records.contains(id))),
+                .is_some_and(|kinds| kinds.values().any(|records| records.contains_key(id))),
         };
         meant.then(|| self.ids.get(namespace)?.get(id)).flatten()
     }
@@ -1115,7 +1161,8 @@ impl CopyPlan {
         let rows: Vec<_> = self.operations.iter()
             .map(|op| json!([op.namespace, op.operation_id, op.signed_body_digest, op.position()]))
             .collect();
-        Ok(digest(&crate::v05::encoding::canonical(&json!(rows))?))
+        let parts: Vec<_> = self.counts.keys().collect();
+        Ok(digest(&crate::v05::encoding::canonical(&json!([parts, rows]))?))
     }
 
     pub(super) fn operations(&self) -> &[VerifiedOperation] {
@@ -1405,11 +1452,13 @@ impl Account {
             }
         }
         out.sort_by(|a, b| {
-            (&a.namespace, a.position(), &a.signed_body_digest).cmp(&(
-                &b.namespace,
-                b.position(),
-                &b.signed_body_digest,
-            ))
+            // One answer can let in several: the same order as `fold_item` gives them.
+            let tie = |op: &VerifiedOperation| if op.declared {
+                op.signed_body_digest.clone()
+            } else {
+                super::derived::module_tie(&op.author_id, &op.operation_id)
+            };
+            (&a.namespace, a.position()).cmp(&(&b.namespace, b.position())).then_with(|| tie(a).cmp(&tie(b)))
         });
         let mut seen = BTreeSet::new();
         out.retain(|op| seen.insert((op.namespace.clone(), op.signed_body_digest.clone())));
@@ -1518,8 +1567,11 @@ impl Account {
             let new = output_id(self.id().projection_id(), &op.namespace, &key, "0")
                 .map_err(|e| malformed(e.to_string()))?;
             if let Some(id) = op.payload["id"].as_str() {
-                out.records.entry(op.namespace.clone()).or_default()
-                    .entry(op.kind.clone()).or_default().insert(id.to_owned());
+                let (clock, author, first) = op.position();
+                let place = (clock, author.to_owned(), first.to_owned());
+                let named = out.records.entry(op.namespace.clone()).or_default()
+                    .entry(op.kind.clone()).or_default().entry(id.to_owned()).or_insert_with(|| place.clone());
+                *named = place.min(named.clone());
             } else if op.declared {
                 out.items.entry(op.namespace.clone()).or_default().insert(op.operation_id.clone(), op.kind.clone());
             }
@@ -1645,7 +1697,8 @@ impl Account {
         )?;
         let batch: ImportBatch = serde_json::from_value(op.payload.clone())
             .map_err(|_| malformed("invalid source import"))?;
-        let bytes = crate::records::canonical(&batch).map_err(|e| malformed(e.to_string()))?;
+        // As it was signed: fields left out of it are not written back in.
+        let bytes = crate::records::canonical(&op.payload).map_err(|e| malformed(e.to_string()))?;
         require(
             self.d.folded[&op.namespace]
                 .fold
@@ -1761,6 +1814,21 @@ impl Account {
         }
         let (mut imports, mut operations) = self.scoped_import_operations()?;
         self.leave_out_writer_only(&mut imports, &mut operations);
+        // What links to an item that is not copied, and then what links to that.
+        loop {
+            let revisions = self.revisions(&operations, false)?;
+            let mut more = false;
+            for op in operations.iter_mut().filter(|op| op.omission.is_none()) {
+                if self.links_past(op, &revisions) {
+                    op.omission = Some(LINKS_PAST);
+                    ImportReport::issue(&mut imports.notices, op, LINKS_PAST);
+                    more = true;
+                }
+            }
+            if !more {
+                break;
+            }
+        }
         Ok(self.preview_empty_destination(imports, operations, counts))
     }
 
@@ -2308,24 +2376,42 @@ impl Account {
         let found = std::cell::Cell::new(false);
         kind.point_links(&mut op.payload.clone(), |ns, name, id| {
             let ns = ns.unwrap_or(&op.namespace);
-            let item = || self.d.auth.kinds(ns)
-                .and_then(|kinds| kinds.get(name?))
-                .is_some_and(|kind| kind.merge == crate::v05::kinds::Merge::Append);
+            // A link that names no kind may mean an item of any, unless a record has that ID.
+            let item = || self.d.auth.kinds(ns).is_some_and(|kinds| match name {
+                Some(name) => kinds.get(name).is_some_and(|kind| kind.merge == crate::v05::kinds::Merge::Append),
+                None => kinds.iter().any(|kind| kind.merge == crate::v05::kinds::Merge::Append)
+                    && !revisions.names(ns, id),
+            });
             found.set(found.get() || (item() && revisions.item(ns, name, id).is_none()));
             None
         });
         found.get()
     }
 
-    /// Whether both libraries read every field of `op` as the same type. A text in one that is a
-    /// link in the other would be changed, or a link left as it is.
-    fn same_fields(&self, into: &Account, op: &VerifiedOperation) -> bool {
-        let fields = |account: &Account| account.d.auth.kinds(&op.namespace)
-            .and_then(|kinds| kinds.get(&op.kind))
-            .map(|kind| op.payload.as_object().into_iter().flatten()
-                .map(|(name, _)| kind.fields.get(name).map(|field| field.ty))
-                .collect::<Vec<_>>());
-        fields(self) == fields(into)
+    /// Whether both libraries declare the kind of `op` alike. Under another declaration it may lose a
+    /// field, hide a record, or have a text read as a link.
+    fn same_kind(&self, into: &Account, op: &VerifiedOperation) -> bool {
+        let kind = |account: &Account| account.d.auth.kinds(&op.namespace).and_then(|kinds| kinds.get(&op.kind)).cloned();
+        kind(self) == kind(into)
+    }
+
+    /// What an operation links to by an ID that a move changes: those operations of `items`.
+    fn links_to(&self, op: &VerifiedOperation, items: &BTreeSet<(String, String)>) -> bool {
+        let Some(kind) = self.d.auth.kinds(&op.namespace).and_then(|kinds| kinds.get(&op.kind)) else {
+            return false;
+        };
+        let found = std::cell::Cell::new(false);
+        kind.point_links(&mut op.payload.clone(), |ns, _, id| {
+            let item = (ns.unwrap_or(&op.namespace).to_owned(), id.to_owned());
+            found.set(found.get() || items.contains(&item));
+            None
+        });
+        found.get()
+    }
+
+    /// The operations a bring-in from here reads.
+    pub(super) fn operations_to_bring(&self) -> TransferResult<Vec<VerifiedOperation>> {
+        Ok(self.scoped_import_operations()?.1)
     }
 
     fn prepare_bring_in(
@@ -2365,11 +2451,6 @@ impl Account {
                             && (!may_import || kinds.iter().any(|k| k == BATCH_KIND))
                     })
                 })
-                && into.modules().role_allows(
-                    ns,
-                    kind,
-                    super::derived::model_kind(&member.request.kind),
-                )
                 && (!is_display_name(ns, kind) || into.can_import_display_names())
         };
         imports.operation_blockers.retain(|issue| {
@@ -2383,10 +2464,12 @@ impl Account {
                 .or_default() += issue.count;
             false
         });
-        source.retain(|op| {
-            let admitted = may_write(&op.namespace, &op.kind)
+        let admits = |op: &VerifiedOperation| {
+            may_write(&op.namespace, &op.kind)
+                // Judged as its first writer's, as the fold does: an agent's answer stays one.
+                && into.modules().role_allows(&op.namespace, &op.kind, op.written.kind)
                 && !from.links_past(op, &revisions)
-                && from.same_fields(into, op)
+                && from.same_kind(into, op)
                 && (!may_import
                     || member.is_some_and(|m| m.terms.conditions().is_none())
                     || into.d.auth.kinds(&op.namespace).is_none())
@@ -2400,7 +2483,29 @@ impl Account {
                                     .module(&op.namespace)
                                     .is_some_and(|m| m.operation_spec(&op.kind).is_some())
                         }
-                    });
+                    })
+        };
+        // What stays behind takes along what links to it, unless an earlier step brought it in.
+        let mut behind = BTreeSet::new();
+        for op in source.iter().filter(|op| op.declared && op.omission.is_none() && !admits(op)) {
+            if !matches!(into.import_operation(op, &revisions), Ok(None)) {
+                behind.insert((op.namespace.clone(), op.operation_id.clone()));
+            }
+        }
+        while !behind.is_empty() {
+            let more: Vec<_> = source.iter()
+                .filter(|op| !behind.contains(&(op.namespace.clone(), op.operation_id.clone())) && from.links_to(op, &behind))
+                .map(|op| (op.namespace.clone(), op.operation_id.clone()))
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            behind.extend(more);
+        }
+        // What had no result there, as a declined suggestion, has none to bring.
+        source.retain(|op| op.omission.is_none());
+        source.retain(|op| {
+            let admitted = admits(op) && !behind.contains(&(op.namespace.clone(), op.operation_id.clone()));
             let counts = if admitted {
                 &mut operations
             } else {

@@ -19,7 +19,7 @@ mod kit;
 #[path = "v1_format/cases.rs"]
 mod cases;
 
-use colophon_core::v05::account::imports::Written;
+use colophon_core::imports::{read_batch, Written};
 use colophon_core::v05::encoding::{bounds, parse_date};
 use colophon_core::v05::history::law::{enact_body, VerifiedLibraries};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
@@ -174,6 +174,21 @@ fn an_imported_record_names_its_first_writer_as_the_cases_say() {
 }
 
 #[test]
+fn an_import_batch_is_read_as_the_cases_say() {
+    let file = std::fs::read(home().join("import/batch.json")).unwrap();
+    let file: Value = serde_json::from_slice(&file).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let read = read_batch(file["namespace"].as_str().unwrap(), case["suggested"] == true, &case["payload"]);
+        let got = if read.is_ok() { "ok" } else { "malformed" };
+        assert_eq!(got, case["expect"], "{}", case["why"]);
+        // Written again it is the same, so nothing a reader drops was in it.
+        if let Ok(batch) = read {
+            assert_eq!(json!(batch), case["payload"], "{}", case["why"]);
+        }
+    }
+}
+
+#[test]
 fn the_reader_knows_exactly_the_entry_kinds_listed() {
     let format = format();
     let entries = &format["entries"];
@@ -236,6 +251,7 @@ fn the_bounds_listed_are_the_bounds_read() {
     let b = &format()["bounds"];
     for (name, value) in [
         ("authorityBody", bounds::AUTHORITY_BODY as u64),
+        ("importBatch", colophon_core::imports::MAX_BATCH_BYTES as u64),
         ("receiptBody", bounds::RECEIPT_BODY as u64),
         ("receiptEnvelope", bounds::RECEIPT_ENVELOPE as u64),
         ("foundingNonce", colophon_core::v05::history::law::MAX_NONCE_BYTES as u64),

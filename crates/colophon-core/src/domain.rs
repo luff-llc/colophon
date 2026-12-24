@@ -593,10 +593,6 @@ impl State {
         }
         out
     }
-    /// The domain's own `read`: its records, without what is kept of imports and files.
-    pub(crate) fn read(&self) -> crate::Result<Value> {
-        self.projection.query("read", &json!({}))
-    }
 
     pub(crate) fn conflict_count(&self) -> usize {
         self.projection.conflict_count()

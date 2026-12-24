@@ -406,9 +406,21 @@ fn bring_in(
             return Err(CliError::refused("notGranted", &plan.blockers.join(" ")));
         }
         let batches = Account::bring_in_batches(from, kept, spaces)?;
+        let before = kept.before_merge()?;
         into.publish_imports(batches, |ns, digest| source.import_blob(env, ns, digest))?;
         into.sync_import(env)?;
-        result["ok"] = json!(true);
+        let check = into.engine.account().check_merge(
+            &before, source.engine.account(), &into.member.namespaces, &std::collections::BTreeSet::new(),
+        )?;
+        crate::upgrade::note_merge(&mut result, &check);
+        // What the two say differently about one thing was in the preview, and stays a conflict to
+        // settle. Anything else that changed was not asked for.
+        let conflicts = check.new_conflicts.values().sum::<usize>();
+        let whole = check.changed_records.is_empty() && check.refused.is_empty()
+            && conflicts <= plan.conflicts_expected.unwrap_or_default();
+        result["ok"] = json!(whole);
+        let text = format!("Brought in.{}", crate::upgrade::merge_text(&result));
+        return Ok(Reply { value: result, text: Some(text), exit: i32::from(!whole) });
     }
     Ok(reply(result))
 }
