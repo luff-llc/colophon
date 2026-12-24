@@ -328,6 +328,15 @@ impl Role {
             other => Self::Unknown(other.into()),
         }
     }
+    fn name(&self) -> &str {
+        match self {
+            Self::Approve => "approve",
+            Self::Control => "control",
+            Self::Recover => "recover",
+            Self::Sign => "sign",
+            Self::Unknown(name) => name,
+        }
+    }
 }
 
 /// A controller (§6.1). Its ID is its key ID.
@@ -395,7 +404,7 @@ impl Controller {
                 key["authorityOrigins"] = json!(origins);
             }
         }
-        let mut value = json!({"label": self.label, "roles": self.roles, "key": key});
+        let mut value = json!({"label": self.label, "roles": self.roles.iter().map(Role::name).collect::<Vec<_>>(), "key": key});
         if self.verification {
             value["verification"] = json!(true);
         }
@@ -708,6 +717,22 @@ impl Policy {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_controller_is_written_as_it_was_read() {
+        // The generator of P-256 in uncompressed form.
+        let point = "BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=";
+        for value in [
+            json!({"label": "Phone", "roles": ["approve", "control", "recover"], "holder": "me",
+                   "key": {"form": "raw", "signing": point}}),
+            json!({"label": "Site", "roles": ["sign"], "audiences": ["https://a.example"],
+                   "key": {"form": "raw", "signing": point}}),
+            json!({"label": "Passkey", "roles": ["control"], "verification": true,
+                   "key": {"form": "webauthn", "signing": point, "rp": "id.example", "credential": "AQ==",
+                           "origins": ["https://a.id.example"], "authorityOrigins": ["https://a.id.example"]}}),
+        ] {
+            assert_eq!(Controller::parse(value.clone(), "c").unwrap().value(), value);
+        }
+    }
     #[test]
     fn rp_and_origin_grammar() {
         assert!(valid_rp("id.luff.works"));

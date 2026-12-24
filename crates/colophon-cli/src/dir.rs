@@ -587,19 +587,22 @@ impl Drop for MemberLock {
 /// refused rather than queued behind the first.
 pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
     let d = dir.open(true)?;
-    let mut file = d.lock("lock")?;
+    let file = d.lock("lock")?;
     match file.try_lock() {
         Ok(()) => {
+            // Held as a lock from here, so that it is let go of outright if what follows fails.
+            let mut held = MemberLock { file };
             d.sweep_staged()?;
             // Who holds it, for the next process to name: pid, since when (ms), the command.
             use std::io::{Seek, Write};
             let since = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as i64);
+            let file = &mut held.file;
             let _ = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| {
                 write!(file, "{} {since} {}", std::process::id(), running_command())
             });
-            Ok(MemberLock { file })
+            Ok(held)
         }
         Err(std::fs::TryLockError::WouldBlock) => {
             use std::io::Read;

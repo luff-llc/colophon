@@ -2519,18 +2519,20 @@ fn links(out: &mut Out) {
     let env = c.sign(&e);
     c.installed(env, &l);
     c.members.push(AGENT_K.id.clone());
-    let l = c.next(json!({"amend": at_least(1, &[key(&a), key(&b)])}));
+    // The law may name a key that nobody described yet, and such a key signs nothing.
+    let l = c.next(json!({"amend": at_least(1, &[key(&a), key(&b), key(&stranger)])}));
     c.amend(&l, sg![a], 120);
-    let link = |c: &Case, seq: usize| {
+    let link = |c: &Case, by: &Key, seq: usize| {
         let link = json!({"protocol": "colophon/member.link/1", "person": c.id(), "project": c.id(),
-            "member": AGENT_K.id, "home": "https://home.example/v1", "by": B.id,
+            "member": AGENT_K.id, "home": "https://home.example/v1", "by": by.id,
             "seq": seq, "head": sha(&body_of(&c.chain.envs[seq - 1]))});
         let mut e = c.change("amend", &l, sg![A], 180);
-        e.fields["links"] = json!([envelope(&link, &B)]);
+        e.fields["links"] = json!([envelope(&link, by)]);
         c.sign(&e)
     };
-    c.refuse(link(&c, 2), "malformed");
-    let env = link(&c, 3);
+    c.refuse(link(&c, &b, 2), "malformed");
+    c.refuse(link(&c, &stranger, 3), "badSignature");
+    let env = link(&c, &b, 3);
     c.installed(env, &l);
     c.write(out, "member-link-by-a-key-that-came-to-speak");
 }

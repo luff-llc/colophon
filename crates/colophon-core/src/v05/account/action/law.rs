@@ -955,6 +955,15 @@ impl Account {
     /// says what is kept and leaves that out: cancel it and propose again, or lose it with
     /// [`Account::begin_law_enact_as_signed`].
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
+        self.keeps_all(proposal)?;
+        let mut action = self.begin_law_enact_as_signed(proposal)?;
+        // Asked again when it is finished: more may have come in by then.
+        action.keep_all_for(proposal);
+        Ok(action)
+    }
+
+    /// Whether the held change keeps everything this device holds of whoever it takes access from.
+    pub(super) fn keeps_all(&self, proposal: &str) -> Result<()> {
         let st = self.d.auth.state();
         let effects = st.proposed_law(proposal)?.1;
         // Someone ended since stays as they were ended.
@@ -988,7 +997,7 @@ impl Account {
                 "writing changed during the delay: cancel and propose again",
             )?;
         }
-        self.begin_law_enact_as_signed(proposal)
+        Ok(())
     }
 
     /// [`Account::begin_law_enact`], losing what was written since the change was signed by

@@ -36,6 +36,9 @@ export function canonical(v) {
   need(fields.every((f) => f.isWellFormed()), "half a surrogate pair");
   return `{${fields.map((f) => `${JSON.stringify(f)}:${canonical(v[f])}`).join(",")}}`;
 }
+/** At most `left` objects and lists inside one another, the outermost counted. */
+export const isShallow = (v, left) => v === null || typeof v !== "object" ||
+  (left > 0 && Object.values(v).every((x) => isShallow(x, left - 1)));
 export const same = (a, b) => canonical(a) === canonical(b);
 
 /** Objects and lists inside one another, the outermost counted: in a rule's settings or its document, and in a law. */
@@ -96,10 +99,6 @@ export const RULES = ["use", "sensitive", "amend", "veto", "recovery"];
  * A law file with its defaults written in: the normal form. Throws `newerFormat` for a later
  * version of the language and `malformed` for anything else that is not a law.
  */
-/** At most `left` objects and lists inside one another, the outermost counted. */
-export const isShallow = (v, left) => v === null || typeof v !== "object" ||
-  (left > 0 && Object.values(v).every((x) => isShallow(x, left - 1)));
-
 export function readLaw(file) {
   need(isObject(file), "a law is an object");
   // In any version, so that no reader runs out of room before it knows which one this is.

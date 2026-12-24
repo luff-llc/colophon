@@ -3525,8 +3525,10 @@ fn share_again(env: &mut Env, wanted: Option<&str>, o: &Opts, target: &str) -> C
     }
     let (id, label) = (m.member.id.clone(), m.member.label.clone());
     let me = s.id().to_string();
-    let action = s.engine.account().begin_share_again(&id, &[me], fresh()?)?;
-    s.act(action)?;
+    for part in s.engine.account().shares_again(&id)? {
+        let action = s.engine.account().begin_share_again(&id, &part, std::slice::from_ref(&me), fresh()?)?;
+        s.act(action)?;
+    }
     s.sync_required(env)?;
     Ok(ok(
         json!({"ok": true, "member": id, "label": label, "shared": true}),

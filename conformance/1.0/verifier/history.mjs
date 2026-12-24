@@ -7,7 +7,7 @@
 // guessed at.
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
-  LEVELS, Refused, accountsOf, byCodePoint, canChange, canonical, closed, install, isObject, keysOf, levelOf, need, own, permits, readLaw,
+  LEVELS, Refused, accountsOf, byCodePoint, canChange, canonical, closed, closed as closedTo, install, isObject, keysOf, levelOf, need, own, permits, readLaw,
   rulesIn, rulesOf, settle, voiceOf, isPlain, isShallow,
   readStatement, same, seenHolds, speaks, spokenFor, visible, RULES,
 } from "./law.mjs";
@@ -70,7 +70,7 @@ function strictJson(raw) {
   canonical(value); // refuses half a surrogate pair
   const names = [];
   for (const [token, colon] of text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?|[{}[\]]|-?\d[\d.eE+-]*/g)) {
-    if (token === "{" || token === "[") need(names.push(new Set()) <= 64, "too deep");
+    if (token === "{" || token === "[") need(names.push(new Set()) <= NESTING, "too deep");
     else if (token === "}" || token === "]") names.pop();
     else if (colon) {
       const name = JSON.parse(token.slice(0, -colon.length));
@@ -144,7 +144,12 @@ function enveloped(a) {
 const sized = (t, most) => typeof t === "string" && Buffer.byteLength(t) >= 1 && Buffer.byteLength(t) <= most;
 const isPlatformOrigin = (o) => sized(o, 512) && /^(?!https?:)[!-~]*$/.test(o);
 
-function readController(c) {
+function readController(c, later) {
+  // In a first entry a field nobody knows may be a newer version's; anywhere else it is wrong.
+  const closed = (v, required, optional = []) => {
+    if (later && isObject(v)) later.push(...Object.keys(v).filter((f) => ![...required, ...optional].includes(f)));
+    return closedTo(v, required, later && isObject(v) ? Object.keys(v) : optional);
+  };
   closed(c, ["key", "label", "roles"], ["holder", "verification", "audiences"]);
   const raw = c.key?.form === "raw";
   need(raw || c.key?.form === "webauthn", "key form");
@@ -289,7 +294,6 @@ function genesis(e, now) {
   open(e.body, [...HEADER, "label", "namespaces", "keyring"], later);
   const ring = e.body.keyring;
   open(ring, ["controllers", "threshold", "recoverThreshold", "addThreshold", "countBy", "policy", "vault", "slots"], later);
-  need(sized(e.body.label, 200), "label");
   need([ring.controllers, ring.slots, e.body.namespaces].every(Array.isArray), "lists");
   if (ring.controllers.length !== 1 || e.body.namespaces.length > 0 || ring.countBy === "holders" || ring.policy?.memberRule === "control")
     throw new NotRead("a genesis with several keys, holders or namespaces");
@@ -297,7 +301,7 @@ function genesis(e, now) {
   if (ring.countBy !== "keys") later.push("countBy");
   readPolicy(ring.policy, later);
   closed(ring.vault, ["signing", "agreement"]);
-  const controllers = ring.controllers.map(readController);
+  const controllers = ring.controllers.map((c) => readController(c, later));
   // One key: whatever counts keys counts one.
   const { roles } = controllers[0].value;
   need(roles.includes("control") && ring.threshold === 1 && ring.addThreshold === 1, "thresholds");
@@ -308,6 +312,7 @@ function genesis(e, now) {
   need(e.additions.length === 0, "who signs proves no addition");
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
   need(later.length === 0, `something this version does not have: ${later}`, "newerFormat");
+  need(sized(e.body.label, 200), "label");
   const points = new Set();
   const vault = [bytes(ring.vault.signing), bytes(ring.vault.agreement)];
   vault.forEach(publicKey);
@@ -731,6 +736,7 @@ function checkLink(s, { raw, body, signature, assertion }, at) {
   if (!named.includes(body.by) && [s.law.sensitive, s.law.amend].some((v) => accountsOf(v).length > 0))
     throw new NotRead("a link by a key of another account");
   need(named.includes(body.by), "not a controller", "badSignature");
+  need(s.keys.has(body.by), "a key nobody described", "badSignature");
   need(s.added.get(body.by) <= body.seq, "a controller that came later");
   checkSignature(s.keys.get(body.by), raw, signature, assertion);
 }
@@ -871,7 +877,7 @@ function applyLaw(s, e, evidence, now) {
   const keys = new Map(s.keys);
   const points = new Set(s.points);
   need(Array.isArray(b.keys), "keys");
-  const brought = b.keys.map(readController);
+  const brought = b.keys.map((c) => readController(c));
   for (const c of brought) {
     need(!c.value.roles.includes("sign"), "a key that signs calls alone is no part of a law");
     c.points.forEach((p) => take(points, p));

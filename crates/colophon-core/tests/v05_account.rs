@@ -3464,13 +3464,24 @@ fn a_control_controller_added_by_a_transition_with_a_home_then_its_slot() {
 /// An account whose only controller is a device key (`approve`, `control`, `recover`) and which
 /// has no home: the shape a host creates for a folder-only library (`createWithoutHome`).
 fn create_one_controller_no_home() -> Fixture {
+    create_one_controller(false)
+}
+
+/// Its first key counts for a person where the library counts people and not keys.
+fn create_one_controller(count_by_holders: bool) -> Fixture {
     let mut host = Host::new();
     let d = host.identity(40);
     let p = host.passkey();
     let params = CreateParams {
         label: "Folder library".into(),
         namespaces: vec!["notes".into()],
-        controllers: vec![host.raw_controller(&d, "Device", &["approve", "control", "recover"])],
+        controllers: vec![{
+            let mut c = host.raw_controller(&d, "Device", &["approve", "control", "recover"]);
+            if count_by_holders {
+                c["holder"] = json!("me");
+            }
+            c
+        }],
         slots: vec![SlotPlan {
             controllers: vec![d.clone()],
             label: "Device".into(),
@@ -3478,7 +3489,7 @@ fn create_one_controller_no_home() -> Fixture {
         threshold: None,
         recover_threshold: None,
         add_threshold: None,
-        count_by_holders: false,
+        count_by_holders,
         policy: Some({
             let mut p = default_policy();
             p["recoveryDelay"] = json!(3600);
@@ -6796,6 +6807,92 @@ fn a_key_that_recovers_the_library_opens_its_vault() {
     takes_the_vault(&mut f, &key);
 }
 
+/// Add an owner and give it its own way into the vault.
+fn second_owner(f: &mut Fixture, id: &str) {
+    let mut law = law_in_force(f);
+    let key = colophon_law::Validator::Key(id.into());
+    law.amend = colophon_law::Validator::AtLeast(1, vec![law.amend.clone(), key]);
+    let (owner, known) = (f.d.clone(), f.account.controllers().iter().any(|c| c.id == id));
+    let brought = [id];
+    changes(f, LawChange::Amend(law), if known { &[] } else { &brought }, &owner);
+    let own = SlotPlan { controllers: vec![id.to_owned()], label: "Own".into() };
+    let entropy = f.host.fresh();
+    let slot = f.account.begin_add_slot(id, own, entropy).unwrap();
+    run(&mut f.account, &f.host, slot);
+    assert_eq!(slots_of(f, id), 1);
+}
+
+#[test]
+fn a_library_with_an_owner_added_later_can_be_closed() {
+    let mut f = create(&["notes"]);
+    let (owner, second) = (f.d.clone(), f.host.identity(60));
+    second_owner(&mut f, &second);
+    let closed = colophon_law::Law::single(colophon_law::Validator::Nobody);
+    changes(&mut f, LawChange::Amend(closed), &[], &owner);
+    // It opens as before, for whoever could open it.
+    let slots = f.account.slots().unwrap().len();
+    let mut again = Account::open(f.account.objects().clone(), f.account.records().to_vec(), None,
+        Identity::Controller(second), f.account.now_ms()).unwrap();
+    assert_eq!(again.slots().unwrap().len(), slots);
+    let inputs = again.begin_unlock_slot(slots - 1).unwrap();
+    again.finish_unlock_slot(slots - 1, &f.host.answer_unlock(&inputs)).unwrap();
+    assert!(again.is_unlocked());
+}
+
+#[test]
+fn a_key_that_acts_only_with_another_does_not_stand_in_the_vaults_way() {
+    use colophon_law::Validator;
+    let mut f = create(&["notes"]);
+    let (owner, second) = (f.d.clone(), f.host.identity(60));
+    let both = || Validator::both(Validator::Key(owner.clone()), Validator::Key(second.clone()));
+    let mut law = law_in_force(&f);
+    law.use_ = both();
+    changes(&mut f, LawChange::Amend(law), &[&second], &owner);
+    let own = SlotPlan { controllers: vec![owner.clone()], label: "Another".into() };
+    let entropy = f.host.fresh();
+    let before = slots_of(&f, &owner);
+    let slot = f.account.begin_add_slot(&owner, own.clone(), entropy).unwrap();
+    run(&mut f.account, &f.host, slot);
+    assert_eq!(slots_of(&f, &owner), before + 1);
+    let mut law = owned_by(&f, &owner);
+    (law.recovery, law.use_) = (Validator::Nobody, both());
+    changes(&mut f, LawChange::Amend(law), &[], &owner);
+    let (seed, entropy) = (f.host.fresh(), f.host.fresh());
+    let rotate = f.account.begin_rotate_vault(&owner, seed, Some(vec![own]), entropy).unwrap();
+    run(&mut f.account, &f.host, rotate);
+}
+
+#[test]
+fn a_recovery_key_becomes_an_owner_where_the_library_counts_people() {
+    let mut f = create_one_controller(true);
+    let (owner, key) = (f.d.clone(), f.host.identity(60));
+    let mut law = law_in_force(&f);
+    law.recovery = colophon_law::Validator::Key(key.clone());
+    changes(&mut f, LawChange::Amend(law), &[&key], &owner);
+    second_owner(&mut f, &key);
+}
+
+#[test]
+fn writing_that_comes_in_before_an_enactment_is_finished_stops_it() {
+    let (mut f, writer) = with_writer();
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
+    assert!(do_act(&mut f, "device.remove", json!({"key": writer})));
+    let proposal = record_head(&mut f, &home);
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    let (prepared, as_signed) = (
+        f.account.begin_law_enact(&proposal).unwrap(),
+        f.account.begin_law_enact_as_signed(&proposal).unwrap(),
+    );
+    member_writes(&mut f, &writer, "b2", "Later");
+    let signatures = f.host.sign(prepared.steps());
+    let refused = f.account.finish(prepared, signatures).map(drop).unwrap_err();
+    assert!(refused.detail().contains("wrote during the delay"), "{refused:?}");
+    assert!(notebooks(&f).contains("Later"));
+    run(&mut f.account, &f.host, as_signed);
+    assert!(notebooks(&f).contains("Plans") && !notebooks(&f).contains("Later"));
+}
+
 fn grant_of<'a>(law: &'a mut colophon_law::Law, id: &str) -> &'a mut colophon_law::Grant {
     law.grants.iter_mut().find(|g| g.id == id).unwrap()
 }
@@ -6915,7 +7012,9 @@ fn a_clock_a_little_behind_still_ends_a_member_and_makes_the_next_key() {
     assert!(holds_key(&f, "notes", 2, &reader) && !holds_key(&f, "notes", 2, &writer));
     assert_eq!(f.account.now_ms(), late, "the clock is still behind");
     let seed = f.host.fresh();
-    let again = f.account.begin_share_again(&reader, &me, seed).unwrap();
+    let parts = f.account.shares_again(&reader).unwrap();
+    assert_eq!(parts, [[("notes".to_owned(), 1), ("notes".to_owned(), 2)]]);
+    let again = f.account.begin_share_again(&reader, &parts[0], &me, seed).unwrap();
     run(&mut f.account, &f.host, again);
     let ends = f.account.begin_end_sessions(&reader, &me).unwrap();
     run(&mut f.account, &f.host, ends);

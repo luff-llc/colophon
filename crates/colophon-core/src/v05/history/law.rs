@@ -1087,14 +1087,17 @@ impl State {
     /// `sensitive` or `amend`), whenever its descriptor came, for only such a key can be given
     /// a way into the vault; and none that is gone, so there is always room for the next. What
     /// a key may do is the law's to say. Those the library was founded with stay, for they
-    /// carry the thresholds.
+    /// carry the thresholds. A closed library keeps the keyring it had, as it keeps its slots.
     fn settle_keyring(&mut self, seq: u64) -> Result<()> {
+        if self.frozen_law() {
+            return Ok(());
+        }
         let law = self.law_in_force();
         let named: BTreeSet<String> = model::law_keys(law).into_iter().collect();
         let deciding = deciding(law);
         let before = self.keyring.raw_controllers();
         let mut controllers = before.clone();
-        controllers.retain(|id, value| named.contains(id) || value["roles"] != json!(["approve"]));
+        controllers.retain(|id, _| named.contains(id) || self.controller_added_seq(id) == Some(1));
         for id in deciding {
             let Some(c) = self.signer_directory().get(&id) else {
                 continue; // a member, or a key of an account whose law is not here

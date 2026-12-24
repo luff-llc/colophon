@@ -403,6 +403,9 @@ pub fn prepare_grant(
     )
 }
 
+/// Most epochs one entry seals to a member, so that it stays within an entry's size.
+pub(crate) const SHARES_IN_AN_ENTRY: usize = 2_000;
+
 // Both forms of renewal share only epochs the library permits at the time of the
 // new entry. A later member.limit can narrow the original signed terms.
 fn renewal_shares(
@@ -411,6 +414,7 @@ fn renewal_shares(
     issued_ms: i64,
     keys: &EpochKeys,
     seed: [u8; 32],
+    most: usize,
 ) -> Result<Vec<Value>> {
     let m = auth
         .member(member)
@@ -429,6 +433,7 @@ fn renewal_shares(
             }
         }
     }
+    let wanted = wanted.into_iter().take(most).collect();
     shares_for(auth, keys, member, &m.request.agreement, &wanted, seed)
 }
 
@@ -447,7 +452,7 @@ pub fn prepare_renew(
 ) -> Result<PendingBatch> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
-    let shares = renewal_shares(&auth, member, issued_ms, keys, seed)?;
+    let shares = renewal_shares(&auth, member, issued_ms, keys, seed, usize::MAX)?;
     prepare_signed(
         objects,
         now_ms,
@@ -476,7 +481,7 @@ pub fn prepare_renew_shares(
 ) -> Result<PendingBatch> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
-    let shares = renewal_shares(&auth, member, issued_ms, keys, seed)?;
+    let shares = renewal_shares(&auth, member, issued_ms, keys, seed, SHARES_IN_AN_ENTRY)?;
     require(!shares.is_empty(), "the member is owed no share")?;
     prepare_signed(
         objects,
@@ -553,7 +558,7 @@ pub fn member_access(
         m.expires_ms = Some(ends);
         change["expires"] = json!(expires);
         if let Some(seed) = part()? {
-            shares = renewal_shares(&auth, member, now_ms, keys, seed)?;
+            shares = renewal_shares(&auth, member, now_ms, keys, seed, usize::MAX)?;
         }
     }
     let mut records = records.to_vec();
