@@ -8,8 +8,9 @@ name: Home image
 #   tag vX.Y.Z-rc.N     its version only
 #   pull request        builds both architectures, starts the image, publishes nothing
 #
-# Nothing is published until Colophon CI has passed on the same commit, and a version tag must
-# sit on its release line (release/X.Y). Deploy by commit or version, not by :main, so a
+# Nothing is published until Colophon CI's Rust, web and home jobs have passed on the same commit
+# (the image holds no Swift, so it does not wait for swift-apple), and a version tag must sit on
+# its release line (release/X.Y). Deploy by commit or version, not by :main, so a
 # restart never changes what runs.
 
 'on':
@@ -73,8 +74,8 @@ jobs:
           docker logs home; exit 1
 
   # Decides what may be published, with a read-only token: the ref must be main or a
-  # well-formed version tag on its release line, and Colophon CI must have passed on this
-  # commit. Everything that publishes needs this job.
+  # well-formed version tag on its release line, and the Colophon CI jobs that cover the image
+  # must have passed on this commit. Everything that publishes needs this job.
   gate:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
@@ -121,27 +122,38 @@ jobs:
               echo "::error::images are published from main and from version tags only"; exit 1 ;;
           esac
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
-      - name: Wait for Colophon CI on this commit
+      - name: Wait for the Colophon CI jobs that cover the image
         env:
           GH_TOKEN: ${{ github.token }}
+          JOBS: rust-core wasm-and-js home-and-relay
         run: |
           set -euo pipefail
+          runs="repos/$GITHUB_REPOSITORY/actions"
           # A run for this commit from a branch push or a manual run; a pull request's run tests
           # a merge that is not this commit.
-          query='[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")]
-                 | sort_by(.created_at) | last
-                 | if . == null then "none none" else "\(.status) \(.conclusion // "none")" end'
+          latest='[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")]
+                  | sort_by(.created_at) | last | if . == null then "none none" else "\(.id) \(.status)" end'
           for _ in $(seq 1 180); do
-            read -r status conclusion < <(gh api \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=50" \
-              --jq "$query")
-            if [[ "$status" == completed ]]; then
-              if [[ "$conclusion" == success ]]; then exit 0; fi
-              echo "::error::Colophon CI ended with $conclusion on this commit"; exit 1
+            found="$(gh api "$runs/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=50" --jq "$latest")"
+            read -r run status <<< "$found"
+            if [[ "$run" != none ]]; then
+              jobs="$(gh api "$runs/runs/$run/jobs?filter=latest&per_page=100" \
+                --jq '.jobs[] | "\(.name) \(.status) \(.conclusion // "none")"')"
+              passed=0
+              for job in $JOBS; do
+                # A job the run does not list yet may still start; once the run is over it never will.
+                read -r state conclusion < <(awk -v job="$job" '$1 == job { print $2, $3; seen = 1 } END { if (!seen) print "missing none" }' <<< "$jobs")
+                if [[ "$state $conclusion" == "completed success" ]]; then
+                  passed=$((passed + 1))
+                elif [[ "$state" == completed || "$status" == completed ]]; then
+                  echo "::error::Colophon CI's $job is $state ($conclusion) on this commit"; exit 1
+                fi
+              done
+              if [[ "$passed" -eq "$(wc -w <<< "$JOBS")" ]]; then exit 0; fi
             fi
             sleep 30
           done
-          echo "::error::Colophon CI did not finish on this commit in time"; exit 1
+          echo "::error::Colophon CI's $JOBS did not finish on this commit in time"; exit 1
 
   build:
     needs: gate
