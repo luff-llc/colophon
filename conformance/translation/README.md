@@ -68,7 +68,8 @@ A rule is one of three closed objects:
 The document is at most 65,536 bytes in Colophon's canonical JSON (names sorted by their UTF-8 bytes,
 no spaces) and nests at most 64 deep. Every number in it is an integer from −(2^53 − 1) to 2^53 − 1,
 written without a point or an exponent, and not `-0`: some languages cannot tell `2.0` from `2` once it
-is parsed, so whoever has the text checks that there. Where text is parsed, no name is given twice.
+is parsed. So whoever installs a translation reads it from its text, and one that is already parsed was
+checked before it was stored. Where text is parsed, no name is given twice.
 Anything else is
 **malformed**, with two exceptions that ask for a newer reader and are **later**: a `format`
 `colophon/translation/N` with `N` above 1 (nothing else in it is looked at), and an
@@ -126,7 +127,8 @@ Given a record of `from` (its `id` and `value`), the answer is one of
 - **misfit**: a field `to` requires is not there or does not fit, no field is left, or the canonical JSON
   (with `id`, unless `to` is `append`) is over `maxBytes`.
 
-An app shows a field that is left out as one it cannot show, never as empty.
+An app shows a field that is left out as one it cannot show, never as empty. An app that saves a whole
+form sends no `null` for such a field: that would take away what it never showed.
 
 Values are the same when their canonical JSON is.
 

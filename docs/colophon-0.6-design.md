@@ -98,7 +98,8 @@ tested against the owner's own library.
      made at the same time or offline can still arrive and sort first. Before doing what cannot be
      undone, sync, and write to the record once more: that write is accepted only if the first one
      stands. `once` lists fields that keep the first value they get: a write that changes or clears
-     one is rejected, whoever makes it.
+     one is rejected, whoever makes it. Like every rule it needs a kind document of `version` 2 or
+     more, so a kind that wants one starts there.
    - Every reader with the namespace key checks the rules at the operation's position in fold order. An SDK
      refuses an invalid write before signing. An invalid signed payload increments `invalid`
      and leaves the record alone. Homes verify the signed kind authority without opening records.

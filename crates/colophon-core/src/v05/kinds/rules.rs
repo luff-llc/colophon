@@ -68,6 +68,20 @@ fn matches(value: &Value, text: &str) -> bool {
     }
 }
 
+/// Whether two values are the same to every reader: many can't tell `1.0` in a `json` field from `1`.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
 impl Rules {
     pub(super) fn parse(
         value: Value,
@@ -235,7 +249,7 @@ impl Rules {
             }
         }
         for field in &self.once {
-            if before(field).is_some_and(|v| after(field) != Some(v)) {
+            if before(field).is_some_and(|v| !after(field).is_some_and(|w| same(v, w))) {
                 return Err(format!("once: {field}"));
             }
         }

@@ -21,7 +21,8 @@
 //!
 //! A module that fits more than one app does not name the section it works in: `@` where a namespace
 //! or an act begins is the section it is put into (`@`, `@.tidy`, `@.write`),
-//! in translations too, also in the kind a rule makes a `ref` to. The document and its
+//! in translations too, also in the kind a rule makes a `ref` to. A `ref` written out
+//! as a value names its namespace in full. The document and its
 //! digest are the same everywhere, and its mark says where it went (`module:scribe@stock/`).
 //!
 //! A translation and an agent are kept here as they are written. Their own readers judge them, and

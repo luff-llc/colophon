@@ -320,7 +320,7 @@ function translate({ document, to }, value, original, unknown = []) {
 /** The record as each kind on the way has it, the original first. Or `skips` or `misfit`. */
 function views(steps, value, original) {
   if (!isJson(value) || !isObject(value)) return "misfit";
-  const all = [{ value, leftOut: [] }];
+  const all = [{ value: over(value, {}), leftOut: [] }];
   for (const step of steps) {
     const answer = translate(step, all.at(-1).value, original, all.at(-1).leftOut);
     if (typeof answer === "string") return answer;
