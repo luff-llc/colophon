@@ -485,7 +485,7 @@ pub fn write(
             // Always asked: what it leaves out may be work of someone whose access has ended meanwhile, who is not named.
             if drop_late {
                 env.say("Where this change ends someone's writing, work it does not list can be left out, even what was written before it was signed.");
-                crate::owner::agree(env, yes, "Sync this device and put it in force exactly as it was signed? [y/N] ", "proposal remains pending")?;
+                crate::owner::agree(env, yes, "Sync this device if needed, and put it in force exactly as it was signed? [y/N] ", "proposal remains pending")?;
             }
             // The proposal already fixes the approved records. Check this device
             // for any later writing before installing that decision.

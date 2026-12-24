@@ -1655,6 +1655,7 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     assert!(rig.owner(&["law", "enact", proposal, "--yes"]).is_err(), "later writing needs a word from the owner");
     // As it was signed, but never unasked, nor on an answer that comes after a long pause.
     let late = ["law", "enact", proposal, "--drop-late-writes"];
+    rig.diag.borrow_mut().clear();
     assert!(rig.owner(&late).is_err());
     assert!(rig.diag.borrow().iter().any(|line| line.contains("can be left out")));
     let mut env = rig.env(&rig.owner_root);
@@ -1664,7 +1665,7 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
         true
     }));
     let slow = colophon_cli::commands::run(&mut env, &args::parse(&strs(&late)).unwrap()).unwrap_err();
-    assert_eq!(slow.reason(), "expired", "{slow:?}");
+    assert!(slow.detail().contains("four minutes"), "{slow:?}");
     rig.owner_ok(&["law", "enact", proposal, "--drop-late-writes", "--yes"]);
     let kept = rig.owner_ok(&["read", "notes"]).to_string();
     assert!(kept.contains("before") && !kept.contains("late"), "{kept}");
@@ -1767,6 +1768,25 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     assert_eq!((&same["waiting"], &same["held"]), (&json!(false), &Value::Null), "{same}");
     assert!(!rig.diag.borrow().iter().any(|line| line.contains("loses access")));
     assert_eq!(rig.owner_ok(&["law", "show"])["law"]["revision"], law["revision"]);
+    // Rules without the level of letting someone in: new limits put it back, and say who else gains by it.
+    let (_, deputy) = asks("Deputy", &["approve"]);
+    let held = rig.owner_ok(&["keys", "add", &deputy, "--unlimited", "--yes"]);
+    later(&held);
+    rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--yes"]);
+    let _ = rig.owner(&["sync"]);
+    let mut draft = rig.owner_ok(&["law", "show"])["law"].clone();
+    draft["levels"].as_object_mut().unwrap().remove("member.add");
+    let file = rig.owner_root.with_extension("bare.json");
+    std::fs::write(&file, draft.to_string()).unwrap();
+    let held = rig.owner_ok(&["law", "propose", file.to_str().unwrap(), "--yes"]);
+    later(&json!({"held": true}));
+    rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--yes"]);
+    std::fs::remove_file(&file).unwrap();
+    let _ = rig.owner(&["sync"]);
+    rig.diag.borrow_mut().clear();
+    rig.owner(&[&["keys", "add", &request, "--dry-run"], &limits[..], &["12d"]].concat()).unwrap();
+    let said = rig.diag.borrow().join("\n");
+    assert!(said.contains("\"Deputy\" newly may"), "{said}");
     // A waiting change that gives it those limits and does something else too is never finished by this command.
     let mut draft = rig.owner_ok(&["law", "show"])["law"].clone();
     let end = (rig.clock.get() + 10 * 24 * HOUR).div_euclid(SEC);
