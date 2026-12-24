@@ -205,6 +205,37 @@ pub(crate) fn open_chunk(
     )?;
     Ok(bytes)
 }
+/// Seal chunk `index` of a published manifest again from its plaintext: the same path and
+/// ciphertext as the first time, or an error.
+pub(crate) fn reseal_chunk(
+    key: &[u8],
+    library: &str,
+    namespace: &str,
+    manifest: &BlobManifest,
+    index: usize,
+    plaintext: &[u8],
+) -> Result<(String, Vec<u8>)> {
+    manifest.validate()?;
+    let chunk = manifest
+        .chunks
+        .get(index)
+        .ok_or_else(|| Error("Invalid blob chunk index".into()))?;
+    ensure(
+        plaintext.len() as u64 == chunk.size && digest(plaintext) == chunk.digest,
+        "Invalid blob plaintext digest/size",
+    )?;
+    let ciphertext = crypto::seal(
+        key,
+        &chunk.nonce,
+        plaintext,
+        &aad(library, namespace, manifest, index)?,
+    )?;
+    ensure(
+        chunk.path == format!("blobs/{}", digest(&ciphertext)),
+        "Invalid blob ciphertext digest",
+    )?;
+    Ok((chunk.path.clone(), ciphertext))
+}
 /// Incremental full-content verifier for consumers streaming chunks. Do not mark the complete
 /// original verified until finish succeeds; per-chunk authentication alone cannot prove the total.
 #[derive(Default)]

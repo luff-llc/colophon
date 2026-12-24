@@ -197,6 +197,16 @@ impl ImportState {
         self.blobs.get(digest).map(|manifest| &manifest.descriptor)
     }
 
+    pub(crate) fn blobs(&self) -> &BTreeMap<String, crate::blobs::BlobManifest> {
+        &self.blobs
+    }
+    pub(crate) fn blob_references(&self, digest: &str) -> usize {
+        self.references.get(digest).map_or(0, BTreeSet::len)
+    }
+    pub(crate) fn alternatives(&self) -> &BTreeMap<String, Value> {
+        &self.alternatives
+    }
+
     pub(crate) fn evidence(&self, key: &str) -> Option<&Value> {
         self.batches.get(key)?.get("evidence")
     }
@@ -659,7 +669,7 @@ impl ImportState {
                     .as_str()
                     .ok_or_else(|| Error("Missing digest".into()))?;
                 Ok(Some(
-                    json!({"manifest":self.blobs.get(key),"references":self.references.get(key).map_or(0,BTreeSet::len),"required":self.required.contains(key)}),
+                    json!({"manifest":self.blobs.get(key),"references":self.blob_references(key),"required":self.required.contains(key)}),
                 ))
             }
             "blobs" => {
@@ -693,7 +703,7 @@ impl ImportState {
                         "size": manifest.descriptor.size,
                         "mediaType": manifest.descriptor.media_type,
                         "chunks": manifest.chunks.len(),
-                        "references": self.references.get(digest).map_or(0, BTreeSet::len),
+                        "references": self.blob_references(digest),
                         "required": required,
                     }));
                 }

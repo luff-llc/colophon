@@ -49,9 +49,11 @@ in 0.5.x or in a host.
 
 ## Blobs
 
-- Nothing collects blobs. The core runs no garbage collection, the Swift session's
-  `collectBlobGarbage` removes nothing (the Kotlin and JS sessions have no such call), and homes
-  never delete blob copies. Zero live references is not permission to delete an original.
+- No session frees the space of unused files yet. The core can say which chunks may leave a device
+  ([bindings](bindings-05.md), "Freeing the space of unused files"), but the Swift session's
+  `collectBlobGarbage` still removes nothing and the Kotlin and JS sessions have no such call. Homes
+  never delete blob copies.
+- The files of a deleted record stay while its module keeps the record, as `reading.saved` does.
 - A manifest holds up to 8,192 chunks of 64 KiB (512 MiB, spec §20), but the 1 MiB bound on a
   `colophon.blobPublish` operation's metadata can impose a smaller limit, about 250 MiB; larger
   media must be split into parts by the app.

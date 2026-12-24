@@ -1104,7 +1104,14 @@ impl Wire for SimHome {
             }
             (Method::Get, p) if p.starts_with("/records/") => {
                 let rec = &p["/records/".len()..];
+                let known = |b: &Vec<u8>| {
+                    let tag = format!("\"{}\"", hex(&Sha256::digest(b)));
+                    req.headers
+                        .iter()
+                        .any(|(k, v)| k == "If-None-Match" && *v == tag)
+                };
                 match self.files.get(rec) {
+                    Some(b) if known(b) => bytes_resp(304, Vec::new()),
                     Some(b) => bytes_resp(200, b.clone()),
                     None => resp(404, json!({})),
                 }

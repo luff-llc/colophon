@@ -1512,6 +1512,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func exchangeAnswer(home: String, ticket: UInt64, answer: HttpAnswer) throws  -> Report
     
     /**
+     * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
+     * After that pass, call `removable_blob_chunks`; repeat until it answers with nothing.
+     */
+    func exchangeCheckUnused(home: String) throws 
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     func exchangeHomes() throws  -> [Home]
@@ -1777,6 +1783,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func rejudged() throws  -> [String]
     
     /**
+     * The chunks the host may delete now. Call it holding the store's exclusive lock, with any
+     * batch a crash left half written finished first; `held` is every path the store lists
+     * under that lock. Delete the paths returned before releasing it. The call reads nothing
+     * from the host. Empty when anything is in doubt.
+     */
+    func removableBlobChunks(held: [String], nowMs: Int64) throws  -> [String]
+    
+    /**
      * The removal follow-up (§17.5): per activation that removed controllers, the current
      * members whose grant a removed key signed and the `approve`/`sign` controllers it added by
      * immediate entries since the transition's anchor. The host offers to remove them in one
@@ -1794,6 +1808,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Chunk paths of required blobs this device does not hold.
      */
     func requiredBlobFetches(namespace: String) throws  -> [String]
+    
+    /**
+     * Seal chunk `index` (64 KiB each) of a published blob again from its plaintext, for a
+     * device that has the content and lacks chunks: store the result as `begin_blob`'s chunks
+     * are stored. It is byte for byte the chunk the manifest names; other content is `Malformed`.
+     */
+    func resealBlobChunk(namespace: String, digest: String, index: UInt64, plaintext: Data) throws  -> BlobChunk
     
     /**
      * The revision of a namespace's fold.
@@ -2823,6 +2844,19 @@ open func exchangeAnswer(home: String, ticket: UInt64, answer: HttpAnswer)throws
 }
     
     /**
+     * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
+     * After that pass, call `removable_blob_chunks`; repeat until it answers with nothing.
+     */
+open func exchangeCheckUnused(home: String)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_exchange_check_unused(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(home),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
 open func exchangeHomes()throws  -> [Home]  {
@@ -3485,6 +3519,23 @@ open func rejudged()throws  -> [String]  {
 }
     
     /**
+     * The chunks the host may delete now. Call it holding the store's exclusive lock, with any
+     * batch a crash left half written finished first; `held` is every path the store lists
+     * under that lock. Delete the paths returned before releasing it. The call reads nothing
+     * from the host. Empty when anything is in doubt.
+     */
+open func removableBlobChunks(held: [String], nowMs: Int64)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_removable_blob_chunks(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(held),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The removal follow-up (§17.5): per activation that removed controllers, the current
      * members whose grant a removed key signed and the `approve`/`sign` controllers it added by
      * immediate entries since the transition's anchor. The host offers to remove them in one
@@ -3522,6 +3573,24 @@ open func requiredBlobFetches(namespace: String)throws  -> [String]  {
     uniffi_colophon_ffi_fn_method_accountengine_required_blob_fetches(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(namespace),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Seal chunk `index` (64 KiB each) of a published blob again from its plaintext, for a
+     * device that has the content and lacks chunks: store the result as `begin_blob`'s chunks
+     * are stored. It is byte for byte the chunk the manifest names; other content is `Malformed`.
+     */
+open func resealBlobChunk(namespace: String, digest: String, index: UInt64, plaintext: Data)throws  -> BlobChunk  {
+    return try  FfiConverterTypeBlobChunk_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_reseal_blob_chunk(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(digest),
+        FfiConverterUInt64.lower(index),
+        FfiConverterData.lower(plaintext),uniffiCallStatus
     )
 })
 }
@@ -23462,6 +23531,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() != 46719) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() != 64060) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes() != 19345) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23612,6 +23684,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_rejudged() != 45353) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_removable_blob_chunks() != 57067) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() != 53938) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23619,6 +23694,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches() != 25336) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_reseal_blob_chunk() != 61503) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_revision() != 44890) {

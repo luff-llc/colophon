@@ -44,6 +44,30 @@ field; `u64` and `i64` are `bigint`; `optional<T>` is `undefined`.
 | `HostSource` | The host callback: `read(path)`, `read_many(paths)` (one `HostRead` per path, in order: the engine names every path it reads next, so a host reads them under one lock; a JS source answers it through `read`), `read_blob(path)`. |
 | `AccountError` | The error of every call. |
 
+### Freeing the space of unused files
+
+A chunk may leave a device only if the engine has loaded everything the device holds, nothing it knows uses the
+file, and a current home said in its latest pass that it holds the chunk. Any doubt means it stays. The host does it in
+this order:
+
+1. Take a fresh listing (`refresh`), then `exchange_check_unused(home)`, then one whole pass with that home. The pass
+   asks the home for each unused chunk by name, at most 256, with `If-None-Match`; the host sends the header and
+   gives the engine the 304 as it came. A pass with any fault, or one given up, proves nothing.
+2. Take the store's exclusive lock, finish any batch a crash left half written, and list every path.
+3. Still holding the lock, call `removable_blob_chunks(held, now_ms)` with that listing and delete exactly the paths it
+   returns. It never calls the host's source, so it cannot wait for the lock. It answers with nothing when the store and
+   the engine differ by a record: release the lock and start again from 1.
+4. Repeat until it answers with nothing.
+
+A file is in use while it has a live reference, while a record the namespace keeps names its digest, or while an
+operation this build does not apply does. A deleted record that its module still keeps counts. There is no grace period:
+an operation's date is its writer's claim, so no signed time says when a file stopped being used. A file used again is
+downloaded again. Chunks no manifest names are left alone.
+
+A manifest can therefore be published while its chunks are not here. Before adding a reference to content that is
+already published, a host asks `blob_availability`; unless it is `Complete`, it stores `reseal_blob_chunk` of each
+64 KiB of the content first.
+
 ### Prepare, sign, finish
 
 `begin_*(..., entropy)` returns an `AccountAction`. A write refused for access reasons returns an action whose
@@ -157,9 +181,10 @@ would restore under current library rules and which operations a level change ca
 An expired member has no current access from this preview. Progress: `load refresh(listing) apply_paths(list<ListedPath>) advance
 finish_unlock_slot(index, list<UnlockSecret>) finish_unlock_epochs(list<EpochAnswer>) apply_live stale_live
 live_verdicts missing_covered budget_scope_unavailable rejudged save(nonce_seed) verify_batch(limit)`. Blobs:
-`begin_blob open_blob_chunk blob_chunk read_blob blob_availability required_blob_fetches`. Live: `begin_live_write
+`begin_blob open_blob_chunk blob_chunk read_blob blob_availability required_blob_fetches reseal_blob_chunk
+removable_blob_chunks(held, now_ms)`. Live: `begin_live_write
 finish_live_write`. Exchange: `exchange_homes exchange_next(home) exchange_begin_call exchange_provide_call
-exchange_answer(home, ticket, HttpAnswer) exchange_want_blob receipted_by`. Session: `record_due set_read_scope lock is_locked
+exchange_answer(home, ticket, HttpAnswer) exchange_want_blob exchange_check_unused(home) receipted_by`. Session: `record_due set_read_scope lock is_locked
 transfer_seed accept_seed_transfer exchange_abort source_faults version_paths
 begin_link begin_call` (a link or call's envelope is `Written.artifact`).
 
