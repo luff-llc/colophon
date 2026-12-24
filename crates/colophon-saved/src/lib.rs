@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod host;
 pub mod import;
 mod item_index;
 mod order_index;
 mod queries;
+mod search;
 mod specs;
 mod validate;
 
@@ -66,6 +68,9 @@ saved_state! {
     feeds: BTreeMap<String, Feed>,
     answers: BTreeMap<String, Value>,
     subscriptions: BTreeMap<String, Value>,
+    // The one listening queue; null until the first `setQueue`, and in a projection stored before the kind existed.
+    #[serde(default)]
+    queue: Value,
     receipts: BTreeMap<String, Value>,
     review: Vec<Value>,
     review_enabled: bool,
@@ -106,7 +111,9 @@ pub(crate) struct Shelf {
 struct ShelfCell(std::sync::Mutex<(Arc<Shelf>, BTreeSet<String>)>);
 impl ShelfCell {
     fn inner(&self) -> std::sync::MutexGuard<'_, (Arc<Shelf>, BTreeSet<String>)> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 impl Clone for ShelfCell {
@@ -117,13 +124,21 @@ impl Clone for ShelfCell {
 }
 // Stored up to date: `ModuleState::checkpoint` brings the shelf up to date first.
 impl Serialize for ShelfCell {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         self.inner().0.serialize(serializer)
     }
 }
 impl<'de> Deserialize<'de> for ShelfCell {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        Ok(Self(std::sync::Mutex::new((Arc::new(Shelf::deserialize(deserializer)?), BTreeSet::new()))))
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        Ok(Self(std::sync::Mutex::new((
+            Arc::new(Shelf::deserialize(deserializer)?),
+            BTreeSet::new(),
+        ))))
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -213,6 +228,7 @@ pub fn protected_kind(kind: &str) -> bool {
             | "unfollowFeed"
             | "organizeFeed"
             | "refreshFeed"
+            | "setQueue"
     )
 }
 /// Byte validation hook for host adapters; a descriptor alone never establishes anchor validity.
@@ -307,7 +323,16 @@ impl DomainModule for ReadingSaved {
     }
 
     fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
-        Ok(Box::new(serde_json::from_str::<SavedState>(checkpoint)?))
+        let state = serde_json::from_str::<SavedState>(checkpoint)?;
+        // An older build stored this and passed over operations of a kind this one folds: fold them all again.
+        ensure(
+            !state
+                .unsupported
+                .iter()
+                .any(|kind| operation_spec(kind).is_some()),
+            "checkpointPredatesKind",
+        )?;
+        Ok(Box::new(state))
     }
 
     fn identity_category(&self, kind: &str) -> &'static str {
@@ -318,6 +343,7 @@ impl DomainModule for ReadingSaved {
             "retainImages" => "image",
             "keepAnswer" | "setAnswerVisibility" => "answer",
             "setMagazineSubscription" => "subscription",
+            "setQueue" => "queue",
             "captureReading" | "selectReadingCheckpoint" => "checkpoint",
             "reviseAnnotation" | "tagAnnotations" => "annotation",
             "reviseView" => "view",
@@ -347,8 +373,11 @@ impl DomainModule for ReadingSaved {
     fn display_name(&self) -> &'static str {
         "reading"
     }
-    fn contribution_names(&self, _: &str) -> (&'static str, &'static str) {
-        ("link", "links")
+    fn contribution_names(&self, kind: &str) -> (&'static str, &'static str) {
+        match kind {
+            "setQueue" => ("queue update", "queue updates"),
+            _ => ("link", "links"),
+        }
     }
     fn write_phrase(&self, k: &str) -> Option<&'static str> {
         match k {
@@ -356,6 +385,7 @@ impl DomainModule for ReadingSaved {
             "setState" => Some("updated reading progress"),
             "editMetadata" => Some("edited a link"),
             "delete" => Some("removed a link"),
+            "setQueue" => Some("updated the listening queue"),
             _ => operation_spec(k).map(|_| "updated saved reading"),
         }
     }
@@ -370,6 +400,7 @@ impl DomainModule for ReadingSaved {
             ("unfollowFeed", Allowed),
             ("organizeFeed", Allowed),
             ("refreshFeed", Allowed),
+            ("setQueue", Allowed),
             ("delete", Withheld),
             ("retainSource", Withheld),
             ("selectSource", Withheld),
@@ -517,15 +548,25 @@ impl SavedState {
         self.annotations
             .iter()
             .filter(|(_, g)| !g.deleted)
-            .filter(|(_, g)| self.items.get(&g.item).is_some_and(|i| i.value["deleted"] != true))
+            .filter(|(_, g)| {
+                self.items
+                    .get(&g.item)
+                    .is_some_and(|i| i.value["deleted"] != true)
+            })
             .filter_map(|(thread, g)| {
                 let node = g
                     .heads
                     .iter()
                     .filter_map(|h| g.nodes.get(h))
-                    .max_by_key(|n| (n["clock"].as_u64().unwrap_or(0), strv(n, "author").to_owned()))?;
+                    .max_by_key(|n| {
+                        (
+                            n["clock"].as_u64().unwrap_or(0),
+                            strv(n, "author").to_owned(),
+                        )
+                    })?;
                 let anchor = &node["anchor"];
-                let mut reference = json!({"namespace": "reading.saved", "kind": "item", "id": g.item});
+                let mut reference =
+                    json!({"namespace": "reading.saved", "kind": "item", "id": g.item});
                 let kind = strv(anchor, "kind");
                 if anchor.is_object() && kind != "item" {
                     reference["anchor"] = anchor.clone();
@@ -560,7 +601,7 @@ impl SavedState {
     fn projection(&self) -> Value {
         let mut items: Vec<_> = self.items.values().map(|i| i.value.clone()).collect();
         items.sort_by(|a, b| order(a).cmp(&order(b)));
-        json!({"items":items,"conflicts":self.conflicts,"invalid":self.invalid,"diagnostics":self.diagnostics,"unsupported":self.unsupported,"exportBlocked":!self.pending.is_empty() || !self.unsupported.is_empty(),"pendingCount":self.pending.len(),"sources":self.sources,"sourceMetadata":self.metadata,"images":self.images,"checkpoints":self.checkpoints,"annotations":self.annotations,"feeds":self.feeds,"savedViews":self.views,"reviewHistory":self.review,"answers":self.answers,"visibility":self.visibility,"connections":self.connections,"subscriptions":self.subscriptions,"receipts":self.receipts})
+        json!({"items":items,"conflicts":self.conflicts,"invalid":self.invalid,"diagnostics":self.diagnostics,"unsupported":self.unsupported,"exportBlocked":!self.pending.is_empty() || !self.unsupported.is_empty(),"pendingCount":self.pending.len(),"sources":self.sources,"sourceMetadata":self.metadata,"images":self.images,"checkpoints":self.checkpoints,"annotations":self.annotations,"feeds":self.feeds,"savedViews":self.views,"reviewHistory":self.review,"answers":self.answers,"visibility":self.visibility,"connections":self.connections,"subscriptions":self.subscriptions,"queue":self.queue,"receipts":self.receipts})
     }
     fn alternative(
         &mut self,
@@ -930,6 +971,14 @@ impl SavedState {
                     .entry(publication.into())
                     .or_insert_with(|| json!({}));
                 merge(v, o);
+            }
+            "setQueue" => {
+                let old = self.queue["revision"].clone();
+                if !cas(p, "expect", &old) {
+                    self.alternative(o, "queue", "queue", "stale", p["expect"].clone(), old);
+                    return Ok(());
+                }
+                merge(&mut self.queue, o);
             }
             _ => {}
         }
@@ -1732,7 +1781,10 @@ impl SavedState {
         if arr(&p["parents"]).is_empty() {
             for endpoint in [&p["source"], &p["target"]] {
                 ensure(
-                    !self.items.get(strv(endpoint, "item")).is_some_and(|item| item.value["deleted"] == true),
+                    !self
+                        .items
+                        .get(strv(endpoint, "item"))
+                        .is_some_and(|item| item.value["deleted"] == true),
                     "connection endpoint item is deleted",
                 )?;
             }

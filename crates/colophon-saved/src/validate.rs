@@ -151,6 +151,7 @@ pub(super) fn payload(op: &AdmittedOperation) -> Result<()> {
                 "emptyTagTargets",
             )?;
         }
+        "setQueue" => unique(&p["items"], "")?,
         "followFeed" | "organizeFeed" => {
             for path in arr(&p["folders"]) {
                 ensure(
@@ -228,11 +229,13 @@ pub(super) fn connection_creation(p: &Value) -> Result<()> {
     let (source, target) = (&p["source"], &p["target"]);
     let exact = |endpoint: &Value| endpoint.get("source").is_some();
     for endpoint in [source, target] {
-        ensure(!exact(endpoint) || endpoint.get("kind").is_none(), "invalidPayload")?;
+        ensure(
+            !exact(endpoint) || endpoint.get("kind").is_none(),
+            "invalidPayload",
+        )?;
     }
     ensure(
-        source != target
-            && (source["item"] != target["item"] || (exact(source) && exact(target))),
+        source != target && (source["item"] != target["item"] || (exact(source) && exact(target))),
         "identicalEndpoints",
     )
 }

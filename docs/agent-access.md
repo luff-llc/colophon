@@ -210,7 +210,7 @@ colophon query <tool> [args]    # sugar for read tools; pages with --cursor/--li
 colophon sync                   # catch up once and exit
 colophon watch [<namespace>…] [--kinds <kind>,…]   # one JSON line per change, until interrupted
 colophon blob get <ref> [-o <file>]   # read a blob the grant covers
-colophon proposals [--mine]     # proposals and how each was resolved
+colophon proposals              # proposals this key can read, its own included, and how each was resolved
 colophon log [--mine]           # what this member wrote
 colophon leave                  # drop the key and replica; ask a device to revoke
 colophon mcp                    # serve the same tools over stdio (tools/list, tools/call)
@@ -366,7 +366,8 @@ Provisional, from the domain's owners; names follow the proposed kinds in
 
 | Tool | Agent policy | Notes |
 | --- | --- | --- |
-| Items, sources, source text, annotations, feeds, views, pending requests, answers | read | Source text uses the blob read path. |
+| Items, sources, annotations, feeds, views, pending requests, answers | read | |
+| `text`, and `items` with `query.search`, `query.source` or `query.availability` | read | Answered by the host from the source's `metadata` blob (`colophon_saved::host`), through the same grant and blob checks: the CLI, its MCP server and the apps' chat gateway. The extraction an app saved is the only text; no host fetches or extracts. Tool descriptions mark it as untrusted content. |
 | `capture` | Allowed | Fetching stays with a device unless the agent also retains a source. |
 | `retainSource`, `retainSourceMetadata`, `retainImages` | Allowed | The agent's own source version (rule 4). |
 | `selectSource`, `attachOriginal` | ProposeOnly | Changes what the person reads. |
@@ -377,6 +378,7 @@ Provisional, from the domain's owners; names follow the proposed kinds in
 | `reviseAnnotation` on the person's threads | ProposeOnly | |
 | `followFeed`, `organizeFeed`, `reviseView`, `reviseConnection` | ProposeOnly | |
 | `refreshFeed` | Allowed | |
+| `setQueue` | Allowed | The listening queue; `expect` names the order it replaces. |
 | `unfollowFeed`, `changeReview`, `keepAnswer`, `setAnswerVisibility`, `setMagazineSubscription`, deletion and restore kinds, capture checkpoints | Withheld | |
 
 The domain also needs request and response kinds (rule 3), specified in its own document.

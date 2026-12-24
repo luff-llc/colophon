@@ -126,19 +126,43 @@ fn saved_connection_history_survives_the_new_write_checks() {
             "relation":"related", "reason":"Context", "retracted":false
         })
     };
-    let mut concurrent = op(7, "reviseConnection", connection("concurrent", &item, &other));
+    let mut concurrent = op(
+        7,
+        "reviseConnection",
+        connection("concurrent", &item, &other),
+    );
     concurrent.clock = 6;
     concurrent.author = "other-device".into();
     let mut history = vec![
         op(1, "capture", json!({"id":"item","title":"Document"})),
-        op(2, "retainSource", json!({"id":manifest["id"],"item":"item","manifest":manifest})),
+        op(
+            2,
+            "retainSource",
+            json!({"id":manifest["id"],"item":"item","manifest":manifest}),
+        ),
         op(3, "capture", json!({"id":"other","title":"Other"})),
-        op(4, "reviseConnection", connection("ambiguous", &ambiguous, &other)),
-        op(5, "reviseConnection", connection("same-item", &item, &evidence)),
+        op(
+            4,
+            "reviseConnection",
+            connection("ambiguous", &ambiguous, &other),
+        ),
+        op(
+            5,
+            "reviseConnection",
+            connection("same-item", &item, &evidence),
+        ),
         op(6, "delete", json!({"id":"item","expectActivity":"op2"})),
         concurrent,
-        op(8, "reviseConnection", connection("after-delete", &other, &item)),
-        op(9, "reviseConnection", connection("after-delete-evidence", &evidence, &other)),
+        op(
+            8,
+            "reviseConnection",
+            connection("after-delete", &other, &item),
+        ),
+        op(
+            9,
+            "reviseConnection",
+            connection("after-delete-evidence", &evidence, &other),
+        ),
     ];
     let mut retraction = connection("retraction", &item, &evidence);
     retraction["connection"] = json!("same-item");
@@ -153,10 +177,21 @@ fn saved_connection_history_survives_the_new_write_checks() {
         projection["connections"]["ambiguous"]["nodes"]["ambiguous"]["source"],
         json!({"item":"item","source":manifest["id"],"extensions":{"kind":"item"}})
     );
-    assert_eq!(projection["connections"]["same-item"]["nodes"]["retraction"]["retracted"], true);
-    assert!(projection["items"].as_array().unwrap().iter().any(|item| item["deleted"] == true));
+    assert_eq!(
+        projection["connections"]["same-item"]["nodes"]["retraction"]["retracted"],
+        true
+    );
+    assert!(projection["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["deleted"] == true));
     history.swap(5, 6);
-    assert_eq!(ReadingSaved.fold(&history), projection, "a concurrent delete and connection commute");
+    assert_eq!(
+        ReadingSaved.fold(&history),
+        projection,
+        "a concurrent delete and connection commute"
+    );
 }
 
 #[test]
@@ -236,8 +271,12 @@ fn independent_heads_conflicts_tombstones_and_extensions() {
     );
     assert_eq!(q(&s, "conflicts", json!({"object":"item"}))["total"], 4);
     // A bring-in's preview counts without building the read view: the same number.
-    let listed = colophon_core::domain::conflicts_in(&ReadingSaved.query(&s, "read", &json!({})).unwrap());
-    assert_eq!(colophon_core::domain::ModuleState::conflict_count(&s), listed);
+    let listed =
+        colophon_core::domain::conflicts_in(&ReadingSaved.query(&s, "read", &json!({})).unwrap());
+    assert_eq!(
+        colophon_core::domain::ModuleState::conflict_count(&s),
+        listed
+    );
     assert!(listed >= 4);
     assert_eq!(q(&s, "items", json!({}))["total"], 0);
     assert_eq!(q(&s, "readingCounts", json!({}))["deleted"], 1);
@@ -494,6 +533,82 @@ fn feeds_review_answers_connections_views_and_subscriptions() {
     assert_eq!(q(&s, "invalid", json!({}))["total"], 0);
 }
 #[test]
+fn queue_replaces_at_its_revision_and_keeps_a_stale_order_aside() {
+    let mut s = SavedState::default();
+    assert_eq!(
+        q(&s, "queue", json!({})),
+        json!({"revision":null,"items":[]})
+    );
+    add(
+        &mut s,
+        1,
+        "capture",
+        json!({"id":"a","title":"One","url":"https://example.org/a"}),
+    );
+    add(&mut s, 2, "capture", json!({"id":"b","title":"Two"}));
+    add(
+        &mut s,
+        3,
+        "setQueue",
+        json!({"items":["b","unknown","a"],"expect":null}),
+    );
+    let listed = json!([
+        {"id":"b","title":"Two","url":null},
+        {"id":"a","title":"One","url":"https://example.org/a"}
+    ]);
+    assert_eq!(
+        q(&s, "queue", json!({})),
+        json!({"revision":"op3","items":listed})
+    );
+
+    add(&mut s, 4, "setQueue", json!({"items":["a"],"expect":null}));
+    assert_eq!(q(&s, "queue", json!({}))["revision"], "op3");
+    let aside = q(&s, "conflicts", json!({"object":"queue"}));
+    assert_eq!(aside["rows"][0]["operation"], "op4");
+    assert_eq!(aside["rows"][0]["candidate"]["items"], json!(["a"]));
+
+    add(
+        &mut s,
+        5,
+        "delete",
+        json!({"id":"b","expectActivity":"op2"}),
+    );
+    assert_eq!(q(&s, "queue", json!({}))["items"], json!([listed[1]]));
+    let mut agent = op(6, "setQueue", json!({"items":[],"expect":"op3"}));
+    agent.origin = "ai".into();
+    ReadingSaved.apply(&mut s, &agent);
+    assert_eq!(
+        q(&s, "queue", json!({})),
+        json!({"revision":"op6","items":[]})
+    );
+
+    add(
+        &mut s,
+        7,
+        "setQueue",
+        json!({"items":["a","a"],"expect":"op6"}),
+    );
+    add(&mut s, 8, "setQueue", json!({"items":["a"]}));
+    let many: Vec<_> = (0..201).map(|n| format!("i{n}")).collect();
+    add(&mut s, 9, "setQueue", json!({"items":many,"expect":"op6"}));
+    assert_eq!(q(&s, "invalid", json!({}))["total"], 3);
+    assert_eq!(q(&s, "queue", json!({}))["revision"], "op6");
+}
+#[test]
+fn a_projection_stored_before_the_queue_loads_or_is_folded_again() {
+    let (s, _) = populated();
+    let mut stored = serde_json::to_value(&s).unwrap();
+    stored.as_object_mut().unwrap().remove("queue");
+    let restored = ReadingSaved.restore_state(&stored.to_string()).unwrap();
+    let queue = restored.query("queue", &json!({})).unwrap();
+    assert_eq!(queue["value"], json!({"revision":null,"items":[]}));
+    // A kind still unknown changes nothing; one the older build passed over needs a fold from the records.
+    stored["unsupported"] = json!(["future.graph"]);
+    assert!(ReadingSaved.restore_state(&stored.to_string()).is_ok());
+    stored["unsupported"] = json!(["setQueue"]);
+    assert!(ReadingSaved.restore_state(&stored.to_string()).is_err());
+}
+#[test]
 fn source_only_attach_images_and_unknown_fields() {
     let mut s = SavedState::default();
     add(
@@ -578,7 +693,7 @@ fn query_paging_binding_bounds_and_tool_specs() {
     assert!(ReadingSaved
         .query(&s, "items", &json!({"query":{"unknown":true}}))
         .is_err());
-    assert_eq!(ReadingSaved.operations().len(), 24);
+    assert_eq!(ReadingSaved.operations().len(), 25);
     let names: Vec<_> = ReadingSaved
         .operations()
         .into_iter()
@@ -1015,13 +1130,90 @@ fn shelf_ties_use_admitted_order_and_ignore_claimed_dates() {
 #[test]
 fn marks_lists_the_current_head_of_each_live_thread_at_its_passage() {
     let (mut s, m) = populated();
-    add(&mut s, 3, "reviseAnnotation", annotation("a", json!([]), "create", &m));
+    add(
+        &mut s,
+        3,
+        "reviseAnnotation",
+        annotation("a", json!([]), "create", &m),
+    );
     let page = ReadingSaved.query(&s, "marks", &json!({})).unwrap();
     let n = &page["items"][0];
     assert_eq!(n["mark"], "thread");
     assert_eq!(n["ref"]["namespace"], "reading.saved");
     assert_eq!(n["ref"]["id"], "item");
     assert_eq!(n["ref"]["anchor"]["passageID"], "p");
-    assert_eq!((n["quote"].as_str(), n["note"].as_str()), (Some("text"), Some("note a")));
+    assert_eq!(
+        (n["quote"].as_str(), n["note"].as_str()),
+        (Some("text"), Some("note a"))
+    );
     assert_eq!(n["at"], "2026-11-06T00:00:00Z");
+}
+
+/// Two devices each keep and select their own copy of one page while neither has heard of the other. The first in fold
+/// order is selected; the second is a stale change on the item. This is fold output every build must agree on, so apps
+/// work with it as it is: the row says enough to tell this race from a real conflict, and one more write of the same
+/// copy without `select` brings it, and whatever waited on it, back.
+#[test]
+fn two_first_captures_of_one_page_leave_one_recognizable_conflict() {
+    let page = |n: u8| {
+        let mut m = manifest(n, false);
+        m["origin"] = json!({"kind":"web","url":"https://example.org/a"});
+        m
+    };
+    let (first, second) = (page(20), page(30));
+    let mut s = SavedState::default();
+    add(
+        &mut s,
+        1,
+        "capture",
+        json!({"id":"item","url":"https://example.org/a"}),
+    );
+    let keep =
+        |m: &Value| json!({"id":m["id"],"item":"item","manifest":m,"select":true,"expect":null});
+    add(&mut s, 2, "retainSource", keep(&first));
+    add(&mut s, 3, "retainSource", keep(&second));
+
+    let detail = q(&s, "item", json!({"id":"item"}));
+    assert_eq!(detail["selectedSource"], first["id"]);
+    assert_eq!(detail["heads"]["source"], "op2");
+    let versions =
+        |s: &SavedState| q(s, "sources", json!({"item":"item","kind":"versions"}))["total"].clone();
+    assert_eq!(versions(&s), 1);
+    let rows = q(&s, "conflicts", json!({"object":"item"}));
+    assert_eq!(rows["total"], 1);
+    let row = &rows["rows"][0];
+    assert_eq!(
+        (&row["component"], &row["reason"]),
+        (&json!("source"), &json!("stale"))
+    );
+    assert_eq!(
+        (&row["expected"], &row["found"]),
+        (&Value::Null, &json!("op2"))
+    );
+    assert_eq!(
+        row["candidate"]["manifest"]["origin"]["url"],
+        "https://example.org/a"
+    );
+
+    // A highlight made on the second copy waits: its text is not in the library.
+    let mut mark = annotation("a", json!([]), "create", &second);
+    mark["thread"] = json!("on-second");
+    add(&mut s, 4, "reviseAnnotation", mark);
+    assert_eq!(q(&s, "annotations", json!({"item":"item"}))["total"], 0);
+    let waiting = q(&s, "conflicts", json!({"object":"item"}));
+    assert_eq!(waiting["rows"][1]["reason"], "missingParents");
+
+    add(
+        &mut s,
+        5,
+        "retainSource",
+        json!({"id":second["id"],"item":"item","manifest":second}),
+    );
+    assert_eq!(versions(&s), 2);
+    assert_eq!(q(&s, "annotations", json!({"item":"item"}))["total"], 1);
+    assert_eq!(
+        q(&s, "item", json!({"id":"item"}))["selectedSource"],
+        first["id"]
+    );
+    assert_eq!(q(&s, "conflicts", json!({"object":"item"}))["total"], 1);
 }

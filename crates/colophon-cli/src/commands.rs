@@ -6,7 +6,7 @@ use crate::host::{Env, Session};
 use crate::state::{self, MemberFile};
 use colophon_core::domain::Effect;
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::Account;
+use colophon_core::v05::account::CallResult;
 use serde_json::{json, Value};
 
 /// What a command prints, and how it exits.
@@ -266,19 +266,36 @@ pub fn call_tool(
     publish: bool,
     pairing: Option<&str>,
 ) -> CliResult<Reply> {
+    let payload = tool.starts_with("reading.saved__").then(|| input.clone());
     let result = s.call(tool, input, request_id, pairing).map_err(|e| {
-        if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
+        if e.reason() == "notGranted" && crate::has_tool(tool) {
             CliError::refused("outOfScope", "That tool isn't part of the access this key was given.")
         } else {
             e
         }
     })?;
     let value = json!({"ok": true, "tool": tool, "result": result});
-    let wrote = !matches!(result, colophon_core::v05::account::CallResult::Read { .. });
-    if wrote && publish {
-        return Ok(publish_write(env, s, value));
+    let wrote = !matches!(result, CallResult::Read { .. });
+    let mut reply = if wrote && publish {
+        publish_write(env, s, value)
+    } else {
+        Reply::ok(value)
+    };
+    // The write is signed either way; say when the library kept it aside, which `written` alone hides.
+    if let (Some(payload), CallResult::Written { operation, .. }) = (payload, &result) {
+        if let Ok(Some(reason)) = colophon_saved::host::set_aside(&s.engine, &payload, operation) {
+            reply.value["applied"] = json!(false);
+            reply.value["reason"] = json!(reason);
+            reply.value["detail"] = json!(match reason.as_str() {
+                "stale" => "Nothing changed: `expect` was not the newest revision. Read it again before trying again.",
+                "duplicate" => "Nothing changed: the library already has this ID.",
+                "deleted" => "Nothing changed: the item was deleted.",
+                "itemNotFound" => "Nothing changed: the library has no item with this ID.",
+                _ => "Nothing changed: the library kept this aside.",
+            });
+        }
     }
-    Ok(Reply::ok(value))
+    Ok(reply)
 }
 
 /// The local write is durable even when its publication fails. Keep the receipt

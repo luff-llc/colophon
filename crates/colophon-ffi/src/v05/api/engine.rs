@@ -1310,7 +1310,7 @@ impl AccountEngine {
     }
     /// The tools this session can call (JSON array).
     pub fn tools_json(&self) -> Result<String, AccountError> {
-        self.acct(|a| write_json!(a.tools()))
+        self.acct(|a| write_json!(colophon_saved::host::with_tools(a.tools())))
     }
     /// The slots of the current vault.
     pub fn slots(&self) -> Result<Vec<SlotInfo>, AccountError> {
@@ -1710,6 +1710,10 @@ impl AccountEngine {
         args_json: String,
     ) -> Result<String, AccountError> {
         let a = json_or_null(&args_json, "args")?;
+        // A saved article's text and a search through it need its blobs, not the fold alone.
+        if colophon_saved::host::answers(&namespace, &name, &a) {
+            return self.run(|e| outcome_json!(colophon_saved::host::answer(e, &name, &a)?));
+        }
         self.run(|e| outcome_json!(e.query(&namespace, &name, a)?))
     }
     /// [`query_json`](Self::query_json) before `load`, from the fold this device saved (the first rows while the
@@ -1721,6 +1725,9 @@ impl AccountEngine {
         args_json: String,
     ) -> Result<String, AccountError> {
         let a = json_or_null(&args_json, "args")?;
+        if colophon_saved::host::answers(&namespace, &name, &a) {
+            return self.query_json(namespace, name, args_json);
+        }
         // From the saved reader without the engine's lock: never behind a load or an exchange.
         let reader = self.saved.lock().ok().and_then(|g| g.clone());
         if let Some(r) = reader {
