@@ -1,8 +1,8 @@
 //! `colophon mcp --relay <origin>`: a member's tools for chat apps, through Ligature.
 //!
 //! The member's machine keeps a WebSocket open to the relay's device tunnel. The relay forwards
-//! a chat app's requests, sealed to this machine's X25519 key, and returns the sealed replies;
-//! it can read neither. A chat app pairs first: it asks with a name, this machine shows a
+//! a chat app's requests, sealed to this machine's X25519 key, and returns the sealed replies.
+//! It does the sealing for a chat app that speaks plain MCP, so it can read both. A chat app pairs first: it asks with a name, this machine shows a
 //! six-digit code, the person compares it with the one the chat app shows and approves it
 //! here (`mcp-approve`). The pairing then gets a bearer key of its own.
 //!
@@ -236,6 +236,23 @@ fn writes(dir: &crate::dir::MemberDir, namespace: &str) -> bool {
     row.is_some_and(|r| r.writable.iter().any(|n| n == namespace))
 }
 
+/// Said before the person approves, in this program's own words, whatever the relay sends.
+const RELAY_READS: &str = "The relay can read what it asks for and what it gets.";
+
+/// The relay's own sentence, marked as such.
+fn relay_says(note: &str) -> String {
+    if note.is_empty() { String::new() } else { format!(" The relay says: {note:?}.") }
+}
+
+/// Where a sign-in returns to, in words: an app's own scheme can look like a site. It comes before the name the
+/// chat app gives itself, which can hold anything.
+fn place(returns_to: &str) -> String {
+    match returns_to.strip_suffix(':') {
+        Some(scheme) => format!("an app on that device ({scheme})"),
+        None => returns_to.to_string(),
+    }
+}
+
 /// `, may save in …` for a pairing that may.
 fn saves(p: &Value) -> String {
     let names: Vec<&str> = p["save"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
@@ -310,8 +327,9 @@ pub fn command(
                 list.iter()
                     .map(|p| match p["state"].as_str() {
                         Some("pending") => format!(
-                            "{}  asks for access, code {} (allow it with `colophon mcp-approve {}`)",
+                            "{:?}  asks for access for {}, code {} (allow it with `colophon mcp-approve {}`)",
                             p["name"].as_str().unwrap_or("?"),
+                            place(p["returnsTo"].as_str().unwrap_or("?")),
                             p["code"].as_str().unwrap_or("?"),
                             p["code"].as_str().unwrap_or("?")
                         ),
@@ -328,6 +346,7 @@ pub fn command(
                             saves(p)
                         ),
                     })
+                    .chain(list.iter().any(|p| p["state"] == "pending").then(|| RELAY_READS.to_string()))
                     .collect::<Vec<_>>()
                     .join("\n")
             };
@@ -342,9 +361,11 @@ pub fn command(
                 (Some(secs), []) if approve => {
                     let p = pairings.next_pending(env, secs)?;
                     env.say(&format!(
-                        "\"{}\" ({}) asks for access. Its code: {}",
+                        "A chat app that returns to {} asks for access. It calls itself {:?} ({}). {RELAY_READS}{} Its code: {}",
+                        place(colophon_core::gateway::sign_in::returns_to(p["redirect"].as_str().unwrap_or("?"))),
                         p["name"].as_str().unwrap_or("?"),
-                        p["client"].as_str().unwrap_or("?"),
+                        p["clientId"].as_str().unwrap_or("?"),
+                        relay_says(p["client"].as_str().unwrap_or_default()),
                         p["code"].as_str().unwrap_or("?")
                     ));
                     let shown = match code {
@@ -1010,8 +1031,10 @@ fn tunnel_loop(
                     );
                     let _ = pairings.write_json(CODE_REPLY, &json!({"code": c}));
                 }
-                GatewayEvent::PairingRequested { name, client, code } => eprintln!(
-                    "colophon mcp: \"{name}\" ({client}) asks for access; its code is {code}. Allow it with `colophon mcp-approve {code}`."
+                GatewayEvent::PairingRequested { name, client, returns_to, code } => eprintln!(
+                    "colophon mcp: a chat app that returns to {} asks for access. It calls itself {name:?}. {RELAY_READS}{} Its code is {code}. Allow it with `colophon mcp-approve {code}`.",
+                    place(returns_to),
+                    relay_says(client)
                 ),
                 GatewayEvent::Access(a) => {
                     // The relay asks for proof once per connection: sign it with this member's key.
@@ -1056,6 +1079,7 @@ fn tunnel_loop(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use colophon_core::gateway::sign_in::{self, SignIn};
     use colophon_core::gateway::READ;
 
     #[test]
@@ -1064,17 +1088,17 @@ mod tests {
             std::env::temp_dir().join(format!("colophon-relay-{}", hex(&fresh().unwrap()[..6])));
         fs::create_dir_all(&d).unwrap();
         let p = Pairings::open(&d).unwrap();
+        let signing_in = SignIn::read(&json!({"name": "Chat", "clientId": "chat.example", "redirect": "https://chat.example/cb",
+                                              "challenge": "A".repeat(43), "scopes": [READ]})).unwrap();
         let asked = p
             .core()
             .request(
-                "Chat",
-                "chat.example",
-                &[READ.to_string()],
+                &signing_in,
                 0,
                 &mut rng().unwrap(),
             )
             .unwrap();
-        let code = asked["code"].as_str().unwrap();
+        let code = &sign_in::code(&signing_in.digest(asked["nonce"].as_str().unwrap()).unwrap());
         assert!(p.decide("000-000x", true, &Allowed::default(), 10, 0).is_err());
         p.decide(code, true, &Allowed::suggesting(), 5_000, 0).unwrap();
         assert!(

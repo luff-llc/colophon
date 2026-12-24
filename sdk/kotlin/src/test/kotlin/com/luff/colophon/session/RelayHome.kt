@@ -77,7 +77,7 @@ class RelayHome(val base: String,
      *  config file's `provision` object (the door), as JSON. */
     fun start(account: String, peers: List<RelayHome> = listOf(), provision: String? = null) {
         val bun = bun(); val module = module()
-        touch()
+        setClock(clockSource?.invoke() ?: System.currentTimeMillis())
         val config = File(dir, "config.json")
         val settings = linkedMapOf<String, Any?>()
         if (provision != null) settings["provision"] = Json.parse(provision)
@@ -125,11 +125,11 @@ class RelayHome(val base: String,
         dir.deleteRecursively()
     }
 
+    /** Swapped in whole: the relay reads the file on every call, and one read in the middle of a write is empty. */
     fun setClock(ms: Long) {
-        // The relay reads it at any moment, so it is replaced whole.
-        val next = File.createTempFile("clock", null, dir)
-        next.writeText(ms.toString())
-        Files.move(next.toPath(), clock.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        val staged = File.createTempFile("clock", ".tmp", dir)
+        staged.writeText(ms.toString())
+        Files.move(staged.toPath(), clock.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
     /** Sets the relay's clock: to the injected clock when there is one, else to now. */
     fun touch() = setClock(clockSource?.invoke() ?: System.currentTimeMillis())

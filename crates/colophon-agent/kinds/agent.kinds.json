@@ -5,11 +5,14 @@
     "merge": "fields",
     "fields": {
       "about": { "type": "string", "max": 500 },
+      "kinds": { "type": "list", "of": "string", "max": 64 },
       "label": { "type": "string", "max": 100 },
-      "looks": { "type": "integer" }
+      "looks": { "type": "integer" },
+      "removed": { "type": "boolean" },
+      "words": { "type": "boolean" }
     },
     "required": ["label", "looks"],
-    "maxBytes": 2048
+    "maxBytes": 16384
   },
   {
     "name": "allow",
@@ -41,7 +44,8 @@
     "version": 2,
     "merge": "fields",
     "fields": {
-      "answer": { "type": "string", "max": 16 }
+      "answer": { "type": "string", "max": 16 },
+      "heard": { "type": "string", "max": 120 }
     },
     "required": ["answer"],
     "maxBytes": 1024,
@@ -58,7 +62,7 @@
   },
   {
     "name": "request",
-    "version": 2,
+    "version": 3,
     "merge": "fields",
     "fields": {
       "about": { "type": "ref" },
@@ -67,6 +71,7 @@
       "changes": { "type": "json", "max": 200000 },
       "day": { "type": "string", "max": 10 },
       "heard": { "type": "string", "max": 120 },
+      "language": { "type": "string", "max": 35 },
       "left": { "type": "integer" },
       "problem": { "type": "string", "max": 32 },
       "removed": { "type": "boolean" },
@@ -81,7 +86,7 @@
     "rules": {
       "transitions": {
         "status": {
-          "": ["new", "working"],
+          "": ["new", "working", "done"],
           "done": [],
           "failed": ["new"],
           "new": ["working", "failed"],

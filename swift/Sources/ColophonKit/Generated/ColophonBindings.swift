@@ -2030,7 +2030,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func streamClient(home: String, config: StreamConfig, cursor: String?) throws  -> HomeStream
     
     /**
-     * Prepare a proposal for the authenticated pairing, or replay its receipt.
+     * Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
+     * are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
+     * otherwise refuse every new one. An ID that was forgotten is new again.
      */
     func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data) throws  -> ToolProposal
     
@@ -4131,7 +4133,9 @@ open func streamClient(home: String, config: StreamConfig, cursor: String?)throw
 }
     
     /**
-     * Prepare a proposal for the authenticated pairing, or replay its receipt.
+     * Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
+     * are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
+     * otherwise refuse every new one. An ID that was forgotten is new again.
      */
 open func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data)throws  -> ToolProposal  {
     return try  FfiConverterTypeToolProposal_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -5700,8 +5704,12 @@ public protocol LibraryGatewayProtocol: AnyObject, Sendable {
     func opened(nowMs: Int64) throws  -> [String]
     
     /**
-     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, save,
-     * ends, lastUsed}]`.
+     * Pending and approved pairings, as JSON: `[{id, name, client, clientId, state, …}]`: `client`
+     * is what the relay says to the person, `clientId` the sign-in's client ID. A pending one
+     * has `code` (made here from the sign-in's details, never one that was sent), `returnsTo` (the site or
+     * app the sign-in returns to), `redirect`, `asks` and `wants` (the access and end asked for): show the
+     * name, `returnsTo` and what the person gives beside the code. An approved one has `propose`, `save`,
+     * `ends` and `lastUsed`.
      */
     func pairingsJson(nowMs: Int64) throws  -> String
     
@@ -5958,8 +5966,12 @@ open func opened(nowMs: Int64)throws  -> [String]  {
 }
     
     /**
-     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, save,
-     * ends, lastUsed}]`.
+     * Pending and approved pairings, as JSON: `[{id, name, client, clientId, state, …}]`: `client`
+     * is what the relay says to the person, `clientId` the sign-in's client ID. A pending one
+     * has `code` (made here from the sign-in's details, never one that was sent), `returnsTo` (the site or
+     * app the sign-in returns to), `redirect`, `asks` and `wants` (the access and end asked for): show the
+     * name, `returnsTo` and what the person gives beside the code. An approved one has `propose`, `save`,
+     * `ends` and `lastUsed`.
      */
 open func pairingsJson(nowMs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -10448,7 +10460,7 @@ public func FfiConverterTypeGatewayHeader_lower(_ value: GatewayHeader) -> RustB
 
 /**
  * Something the host shows or logs: the relay's selection code (`code`); a chat app asking
- * to pair (`name`, `client` and the `code` the person matches); a pairing that called the
+ * to pair (`name`, `client`, the site or app it returns to in `returns_to`, and the `code` the person matches); a pairing that called the
  * library (`pairing`); the relay could not give a code yet (`CodeUnavailable`); the relay's
  * word on paid access (`Access`: `access`, what pays in `by` — "app" or "home" —, until when
  * in `until_ms`, the kinds of data paid for in `kinds`, and the origin to sign a membership
@@ -10459,6 +10471,7 @@ public struct GatewayNotice: Equatable, Hashable {
     public let code: String?
     public let name: String?
     public let client: String?
+    public let returnsTo: String?
     public let pairing: String?
     public let access: GatewayAccessState?
     public let by: String?
@@ -10468,11 +10481,12 @@ public struct GatewayNotice: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(kind: GatewayNoticeKind, code: String?, name: String?, client: String?, pairing: String?, access: GatewayAccessState?, by: String?, untilMs: Int64?, kinds: [String], checker: String?) {
+    public init(kind: GatewayNoticeKind, code: String?, name: String?, client: String?, returnsTo: String?, pairing: String?, access: GatewayAccessState?, by: String?, untilMs: Int64?, kinds: [String], checker: String?) {
         self.kind = kind
         self.code = code
         self.name = name
         self.client = client
+        self.returnsTo = returnsTo
         self.pairing = pairing
         self.access = access
         self.by = by
@@ -10501,6 +10515,7 @@ public struct FfiConverterTypeGatewayNotice: FfiConverterRustBuffer {
                 code: FfiConverterOptionString.read(from: &buf), 
                 name: FfiConverterOptionString.read(from: &buf), 
                 client: FfiConverterOptionString.read(from: &buf), 
+                returnsTo: FfiConverterOptionString.read(from: &buf), 
                 pairing: FfiConverterOptionString.read(from: &buf), 
                 access: FfiConverterOptionTypeGatewayAccessState.read(from: &buf), 
                 by: FfiConverterOptionString.read(from: &buf), 
@@ -10515,6 +10530,7 @@ public struct FfiConverterTypeGatewayNotice: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.code, into: &buf)
         FfiConverterOptionString.write(value.name, into: &buf)
         FfiConverterOptionString.write(value.client, into: &buf)
+        FfiConverterOptionString.write(value.returnsTo, into: &buf)
         FfiConverterOptionString.write(value.pairing, into: &buf)
         FfiConverterOptionTypeGatewayAccessState.write(value.access, into: &buf)
         FfiConverterOptionString.write(value.by, into: &buf)
@@ -23909,7 +23925,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_stream_client() != 28099) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() != 63693) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() != 16928) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_restore_tool_ledger() != 20310) {
@@ -23960,7 +23976,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_librarygateway_opened() != 58649) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json() != 41713) {
+    if (uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json() != 49650) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_librarygateway_receive() != 32263) {

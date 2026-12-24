@@ -3051,7 +3051,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_stream_client() and 0xFFFF) != 28099) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() and 0xFFFF) != 63693) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() and 0xFFFF) != 16928) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_restore_tool_ledger() and 0xFFFF) != 20310) {
@@ -3102,7 +3102,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_opened() and 0xFFFF) != 58649) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json() and 0xFFFF) != 41713) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json() and 0xFFFF) != 49650) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_receive() and 0xFFFF) != 32263) {
@@ -5879,7 +5879,9 @@ public interface AccountEngineInterface {
     fun `streamClient`(`home`: kotlin.String, `config`: StreamConfig, `cursor`: kotlin.String?): HomeStream
     
     /**
-     * Prepare a proposal for the authenticated pairing, or replay its receipt.
+     * Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
+     * are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
+     * otherwise refuse every new one. An ID that was forgotten is new again.
      */
     fun `beginToolProposal`(`tool`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `requestId`: kotlin.String?, `entropy`: kotlin.ByteArray): ToolProposal
     
@@ -8711,7 +8713,9 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Prepare a proposal for the authenticated pairing, or replay its receipt.
+     * Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
+     * are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
+     * otherwise refuse every new one. An ID that was forgotten is new again.
      */
     @Throws(AccountException::class)override fun `beginToolProposal`(`tool`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `requestId`: kotlin.String?, `entropy`: kotlin.ByteArray): ToolProposal {
             return FfiConverterTypeToolProposal.lift(
@@ -11290,8 +11294,12 @@ public interface LibraryGatewayInterface {
     fun `opened`(`nowMs`: kotlin.Long): List<kotlin.String>
     
     /**
-     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, save,
-     * ends, lastUsed}]`.
+     * Pending and approved pairings, as JSON: `[{id, name, client, clientId, state, …}]`: `client`
+     * is what the relay says to the person, `clientId` the sign-in's client ID. A pending one
+     * has `code` (made here from the sign-in's details, never one that was sent), `returnsTo` (the site or
+     * app the sign-in returns to), `redirect`, `asks` and `wants` (the access and end asked for): show the
+     * name, `returnsTo` and what the person gives beside the code. An approved one has `propose`, `save`,
+     * `ends` and `lastUsed`.
      */
     fun `pairingsJson`(`nowMs`: kotlin.Long): kotlin.String
     
@@ -11654,8 +11662,12 @@ open class LibraryGateway: Disposable, AutoCloseable, LibraryGatewayInterface
 
     
     /**
-     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, save,
-     * ends, lastUsed}]`.
+     * Pending and approved pairings, as JSON: `[{id, name, client, clientId, state, …}]`: `client`
+     * is what the relay says to the person, `clientId` the sign-in's client ID. A pending one
+     * has `code` (made here from the sign-in's details, never one that was sent), `returnsTo` (the site or
+     * app the sign-in returns to), `redirect`, `asks` and `wants` (the access and end asked for): show the
+     * name, `returnsTo` and what the person gives beside the code. An approved one has `propose`, `save`,
+     * `ends` and `lastUsed`.
      */
     @Throws(AccountException::class)override fun `pairingsJson`(`nowMs`: kotlin.Long): kotlin.String {
             return FfiConverterString.lift(
@@ -17077,7 +17089,7 @@ public object FfiConverterTypeGatewayHeader: FfiConverterRustBuffer<GatewayHeade
 
 /**
  * Something the host shows or logs: the relay's selection code (`code`); a chat app asking
- * to pair (`name`, `client` and the `code` the person matches); a pairing that called the
+ * to pair (`name`, `client`, the site or app it returns to in `returns_to`, and the `code` the person matches); a pairing that called the
  * library (`pairing`); the relay could not give a code yet (`CodeUnavailable`); the relay's
  * word on paid access (`Access`: `access`, what pays in `by` — "app" or "home" —, until when
  * in `until_ms`, the kinds of data paid for in `kinds`, and the origin to sign a membership
@@ -17091,6 +17103,8 @@ data class GatewayNotice (
     val `name`: kotlin.String?
     , 
     val `client`: kotlin.String?
+    , 
+    val `returnsTo`: kotlin.String?
     , 
     val `pairing`: kotlin.String?
     , 
@@ -17124,6 +17138,7 @@ public object FfiConverterTypeGatewayNotice: FfiConverterRustBuffer<GatewayNotic
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterOptionalTypeGatewayAccessState.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalLong.read(buf),
@@ -17137,6 +17152,7 @@ public object FfiConverterTypeGatewayNotice: FfiConverterRustBuffer<GatewayNotic
             FfiConverterOptionalString.allocationSize(value.`code`) +
             FfiConverterOptionalString.allocationSize(value.`name`) +
             FfiConverterOptionalString.allocationSize(value.`client`) +
+            FfiConverterOptionalString.allocationSize(value.`returnsTo`) +
             FfiConverterOptionalString.allocationSize(value.`pairing`) +
             FfiConverterOptionalTypeGatewayAccessState.allocationSize(value.`access`) +
             FfiConverterOptionalString.allocationSize(value.`by`) +
@@ -17150,6 +17166,7 @@ public object FfiConverterTypeGatewayNotice: FfiConverterRustBuffer<GatewayNotic
             FfiConverterOptionalString.write(value.`code`, buf)
             FfiConverterOptionalString.write(value.`name`, buf)
             FfiConverterOptionalString.write(value.`client`, buf)
+            FfiConverterOptionalString.write(value.`returnsTo`, buf)
             FfiConverterOptionalString.write(value.`pairing`, buf)
             FfiConverterOptionalTypeGatewayAccessState.write(value.`access`, buf)
             FfiConverterOptionalString.write(value.`by`, buf)

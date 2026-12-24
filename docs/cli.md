@@ -843,7 +843,15 @@ colophon --dir .garden-agent agent mcp --brief brief.json     # the agent comes 
 ```
 
 What the person asked for, in their words, is done and can be undone. Everything else is an offer.
+The agent's kinds (`agent kinds`) are not final until 1.0: two rules still to come can't be added to a kind that is
+already in a library, so don't add them to one you keep yet.
 A change in a request that this agent did not decide itself is never made, whoever put it there.
+
+One thing may write several records, such as a grocery that leaves the shopping list for the kitchen.
+The answer then gives each further change `with`, the place of the first, and the person sees one
+change with one Undo. A change they asked for under a condition ("if there's a sale") is offered with
+that condition, not done. `agent leave` says that an agent is switched off for good, so that requests
+stop waiting for it.
 
 A person can also ask the agent in a chat outside the app. The agent then answers a job from
 `agent_look` with `said`, their exact words, and the app shows them with who reported them
@@ -908,6 +916,14 @@ colophon --dir .library-agent mcp-deny 481-902
 colophon --dir .library-agent mcp-revoke "$pairing_id"
 ```
 
+The code is made from the sign-in itself: who asks, the exact address it returns to, its challenge,
+the access asked for and a random value this machine picks last. Your machine and the relay's page
+each make it, so if two sign-ins were mixed up the codes differ. Allow a request only when the code
+and the address match the chat app in front of you. The code does not protect you from a dishonest relay:
+one could use an approval you gave, within what it allows, until its end, and it can read what passes
+through it. Nor does it protect you from someone who sends you a link to a sign-in of their own: that code
+matches too, and only the address shows it. Never approve a sign-in that you didn't start.
+
 `--wait` takes the oldest pending request, or waits up to the given number of
 seconds for one to arrive. Pass `--code` with the verification code from the
 browser to skip the terminal prompt. Use `mcp-deny` in place of approval to
@@ -919,7 +935,8 @@ a pairing can also suggest operations that the member is allowed to offer.
 and never where the key itself may only read or suggest. It works through `agent mcp --relay`,
 which does what you asked for in your words, keeps those words and what was there before, and
 offers the rest. A pairing with `--propose` alone never takes a request you wrote in the app.
-The library has only the chat app's word for what you said there, so give this to one you trust.
+The library has only the chat app's word for what you said there, and the relay in between could
+use the same access, so give this only to a chat app and a relay you trust.
 `colophon call <tool> --propose` suggests a change with a key that could make it.
 A suggestion waits for a person to accept it. A read-only member still offers
 only reads. Retrying a request ID on the same pairing repeats its receipt.
