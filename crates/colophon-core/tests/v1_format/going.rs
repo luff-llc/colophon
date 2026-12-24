@@ -1,8 +1,9 @@
 //! What goes with whoever goes out, and what an approver, a home and a share may rely on.
 
+use super::epochs::plain;
 use super::*;
 
-const GOES: &str = "Whoever goes out, by an end, by leaving or with the approver that let it in, takes along every grant that nobody else holds: in the library's law and in the laws of accounts it owns, also when it holds the grant as such an account. Naming a key in the law's own rules, or in those of an account the library owns, is the choice of who may change the law: it stands until a change of law says otherwise.";
+const GOES: &str = "Whoever goes out, by an end, by leaving or with the approver that let it in, takes along every grant that nobody else holds: in the library's law and in the laws of accounts it owns, also when it holds the grant as such an account. Naming a key in the law's own rules, or in those of an account the library owns, is the choice of who may change the law: it stands until a change of law says otherwise. A key that the library's own rules name is not out, so its other grants stand too.";
 
 /// Everyone's request for one purpose at one service until `at`.
 fn reads(at: i64) -> Value {
@@ -41,7 +42,10 @@ pub fn cases(out: &mut Out) {
     what_an_approver_has_seen(out);
     a_grant_that_was_there(out);
     a_home_whose_time_is_over(out);
+    a_home_whose_grant_is_over(out);
     links_that_wait(out);
+    kinds_of_later_versions(out);
+    another_in_its_place(out);
     requests(out);
 }
 
@@ -251,6 +255,98 @@ fn a_home_whose_time_is_over(out: &mut Out) {
     c.write(out, "act-recorded-after-the-home-ended");
 }
 
+fn a_home_whose_grant_is_over(out: &mut Out) {
+    let mut c = Case::new(
+        "A home records nothing after its member grant ran out",
+        "A home's own end is that of its terms or of its member grant, whichever is first. A grant is live through its last second.",
+        &A,
+    );
+    let mut l = law(key(&*A));
+    l["defaultLevel"] = json!("use");
+    let (home, mut l, item) = c.homed(&l, json!({"serves": ["home"]}));
+    for g in l["grants"].as_array_mut().unwrap() {
+        if g["id"] == home.id.as_str() {
+            g["expires"] = json!(T0_SECONDS + 125);
+        }
+    }
+    let mut e = c.change("amend", &l, sg![A], 10);
+    e.fields["members"] = json!([item]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(home.id.clone());
+    let env = c.sign(&c.act("act", "note", sg![A], 110));
+    c.receipts.push(c.receipt(&home, &env, 125));
+    c.accept(env);
+    let env = c.sign(&c.act("act", "note", sg![A], 120));
+    c.receipts.push(c.receipt(&home, &env, 126));
+    c.stops = Some((env, "held"));
+    c.write(out, "act-recorded-after-the-homes-grant");
+}
+
+fn kinds_of_later_versions(out: &mut Out) {
+    const LATER: &str = "A kind of entry this version does not have is judged by its signers alone: the law's level for the kind's name, or a grant that lists it. Where they may make it, the history goes on only in a newer reader. From anyone else it is set aside, and so is a kind that this version no longer takes.";
+    let other = |c: &Case, kind: &str, signers: &[&dyn Signer], at| plain(c, kind, json!({"later": true}), signers, at);
+    // K1 may only use what the owner has; K2 has a key here and no standing.
+    let setup = |title, edit: &dyn Fn(&mut Value)| {
+        let mut c = Case::new(title, LATER, &A);
+        let mut l = c.next(json!({
+            "use": at_least(1, &[key(&*A), key(&*K1)]), "sensitive": key(&*A), "amend": key(&*A),
+            "defaultLevel": "sensitive", "levels": {"catalog.sync": "use"},
+        }));
+        edit(&mut l);
+        c.amend_with(&l, vec![descriptor(&*K1, "Reader"), descriptor(&*K2, "Nobody")], sg![A], 60);
+        for (kind, by, code) in [
+            ("catalog.sync", &*K2, "badSignature"),
+            ("catalog.other", &*K1, "badSignature"),
+            ("grant", &*A, "malformed"),
+            ("suspend", &*A, "malformed"),
+        ] {
+            let env = other(&c, kind, &[by], 70);
+            c.refuse(env, code);
+        }
+        let mut badly = other(&c, "catalog.sync", sg![K1], 70);
+        badly["signature"] = other(&c, "catalog.sync", sg![K1], 71)["signature"].clone();
+        c.refuse(badly, "badSignature");
+        c
+    };
+    let mut c = setup("An entry of a later kind stops the reader", &|_| {});
+    c.stops = Some((other(&c, "catalog.sync", sg![K1], 80), "newerFormat"));
+    c.write(out, "later-kind");
+
+    let mut c = setup("A grant for a later kind stops the reader too", &|l| {
+        let held = with(&grant("syncs", key(&*K1), &["catalog.move"]), json!({"reach": "sensitive"}));
+        l["grants"].as_array_mut().unwrap().push(held);
+    });
+    c.stops = Some((other(&c, "catalog.move", sg![K1, A], 80), "newerFormat"));
+    c.write(out, "later-kind-under-a-grant");
+
+    let mut c = setup("An entry this version reads takes the place of one of a later kind", &|_| {});
+    let env = other(&c, "catalog.sync", sg![K1], 80);
+    c.unjudged.push(env);
+    let next = c.next(json!({"defaultLevel": "use"}));
+    c.amend(&next, sg![A], 80);
+    c.write(out, "later-kind-passed");
+}
+
+fn another_in_its_place(out: &mut Out) {
+    let mut c = Case::new(
+        "A cancellation in the place of an enactment nobody recorded",
+        "A history is held only while nothing else follows: another valid entry in the place of one that is held settles it.",
+        &A,
+    );
+    c.home(&A, 10);
+    let l = c.next(json!({"amendDelay": 100}));
+    c.amend(&l, sg![A], 60);
+    let wanted = c.next(json!({"amend": key(&*B)}));
+    let p = c.propose("propose", &wanted, sg![A], 100);
+    let env = c.enact(&p, 300);
+    c.unjudged.push(env);
+    let env = c.sign(&c.act("cancel", "cancel", sg![A], 300));
+    let same = c.law.clone();
+    c.installed(env, &same);
+    c.write(out, "delay-unrecorded-then-cancelled");
+}
+
 fn links_that_wait(out: &mut Out) {
     let mut c = Case::new(
         "A change that waits carries links that can be read",
@@ -291,6 +387,7 @@ fn requests(out: &mut Out) {
         "member": {"signing": b64(&AGENT_K.point), "agreement": b64(&AGENT_A.point)},
         "label": "Agent", "kind": "agent", "terms": reads(3_000), "created": ts(0)});
     let service = |ends: Value| json!({"service": {"endpoints": ends}});
+    let asks_for = |terms: Value| json!({"terms": with(&reads(3_000), terms)});
     let wrong = [
         (json!({"label": ""}), "malformed"),
         (json!({"label": "x".repeat(201)}), "malformed"),
@@ -303,6 +400,17 @@ fn requests(out: &mut Out) {
         (json!({"kind": "robot"}), "newerFormat"),
         (json!({"custody": "borrowed"}), "newerFormat"),
         (json!({"note": "more"}), "newerFormat"),
+        (asks_for(json!({"expires": "tomorrow"})), "malformed"),
+        (asks_for(json!({"import": true})), "malformed"),
+        (asks_for(json!({"depth": 5})), "malformed"),
+        (asks_for(json!({"writes": -1})), "malformed"),
+        (asks_for(json!({"services": []})), "malformed"),
+        (asks_for(json!({"records": [{"namespace": "Notes", "access": "read"}]})), "malformed"),
+        (asks_for(json!({"records": [{"namespace": "notes", "access": "own"}]})), "newerFormat"),
+        (asks_for(json!({"services": [{"audience": AUD, "purposes": ["task.read"], "note": 1}]})), "newerFormat"),
+        (asks_for(json!({"note": "more"})), "newerFormat"),
+        (with(&asks_for(json!({"serves": ["relay"]})), service(json!(["https://agent.example/v1"]))), "newerFormat"),
+        (json!({"terms": {}}), "malformed"),
         (json!({}), "ok"),
     ];
     for (fields, code) in wrong {

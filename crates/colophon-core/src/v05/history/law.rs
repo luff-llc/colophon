@@ -10,7 +10,7 @@ use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::members::{AccessChange, AuthorityHeader};
 use crate::v05::signature::{AuthorityRule, PreparedKeys};
-use crate::v05::terms::Access;
+use crate::v05::terms::{Access, Terms, TermsKind};
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_law::modules::grants::{parse_record_act, record_act, RecordAct};
@@ -18,6 +18,7 @@ use colophon_law::signed::Signable;
 use colophon_law::{evidence, file, model, Grant, Law, Level, Link, Validator, World};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod handing;
@@ -1338,10 +1339,14 @@ impl State {
             .current_homes()
             .into_iter()
             .find(|m| m.request.member_id() == id)?;
+        // It records until its terms or its grant end, whichever is first.
+        let law = self.standing_law();
+        let grant = colophon_law::modules::grants::member_grant(&law, &id).and_then(|g| g.expires);
+        let granted = grant.filter(|_| self.is_v1()).map(last_ms);
         Some(RecordingHome {
-            id,
             signing: member.request.signing.clone(),
-            expires_ms: member.expires_ms,
+            expires_ms: member.expires_ms.into_iter().chain(granted).min(),
+            id,
         })
     }
 
@@ -1485,7 +1490,12 @@ impl State {
             ("act", told @ Signable::Joint(_)) | ("leave", told @ Signable::Leave(_)) => {
                 return self.apply_together(entry, &told, fields, pending, heads, now_ms);
             }
-            (operation, Signable::Single(statement)) if operation != "leave" => statement,
+            (operation, Signable::Single(statement))
+                if operation != "leave"
+                    && law.is_some() == matches!(statement.what, model::What::Amend(_)) =>
+            {
+                statement
+            }
             _ => return Err(malformed("a statement of another operation").into()),
         };
         let world = self.world();
@@ -1581,6 +1591,10 @@ impl State {
             require(
                 directory.len() == self.signer_directory().len(),
                 "admitting a member adds no keys",
+            )?;
+            require(
+                matches!(&statement.what, model::What::Act(act) if ["member.add", "member.access"].contains(&act.as_str())),
+                "expected the act that lets members in",
             )?;
             require(
                 model::permits_statement(
@@ -1703,7 +1717,7 @@ impl State {
                             require(&link.project == self.account(), "member.link: proof names another project")?;
                         }
                     }
-                    preview.check_wait_has_home(admitted.iter().any(|m| m.terms.serves_home() && m.terms.expires_ms().is_none()))?;
+                    preview.check_wait_has_home(&admitted)?;
                     // Neither the proposal nor its descriptors confer rights until enactment.
                     let mut next = self.clone();
                     next.prepared = prepared;
@@ -1909,17 +1923,23 @@ impl State {
             }
             next.link_member(proof, entry.seq, entry.issued)?;
         }
-        next.check_wait_has_home(false)?;
+        next.check_wait_has_home(&[])?;
         Ok(next)
     }
 
     /// The same of a law nobody signed yet, with the members the change lets in.
     pub(crate) fn check_wait(&self, law: &Law, members: &[Value]) -> Result<()> {
-        let home = |m: &Value| {
-            m["terms"]["serves"].as_array().is_some_and(|s| s.iter().any(|x| x == "home"))
-                && m["terms"].get("expires").is_none_or(Value::is_null)
-        };
-        self.preview_law(law, &BTreeMap::new()).check_wait_has_home(members.iter().any(home))
+        let brought = members
+            .iter()
+            .map(|item| {
+                let terms = Terms::parse(item["terms"].clone(), TermsKind::Member)?;
+                let home = terms.serves_home();
+                let mut member = state::member_record(embedded_request(item)?, terms, self.seq() + 1, home);
+                member.provisional = None;
+                Ok(member)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.preview_law(law, &BTreeMap::new()).check_wait_has_home(&brought)
     }
 
     /// A change that waits is only worth signing if it can take effect: a home has to record it,
@@ -1954,17 +1974,21 @@ impl State {
 
     /// A wait counts from when the ordering home recorded the change. With no home, or once that
     /// home's access has ended, no change would ever come due, not even the one that brings a
-    /// home or ends the wait.
-    fn check_wait_has_home(&self, brings_one: bool) -> Result<()> {
-        if !self.is_v1() || self.law_in_force().amend_delay == 0 || brings_one {
+    /// home or ends the wait. `brought` are the members the change lets in once it is in force.
+    fn check_wait_has_home(&self, brought: &[MemberRecord]) -> Result<()> {
+        if !self.is_v1() || self.law_in_force().amend_delay == 0 {
             return Ok(());
         }
-        let home = self.law_recording_home();
+        let mut then = Cow::Borrowed(self);
+        if !brought.is_empty() {
+            then.to_mut().members.extend(brought.iter().cloned());
+        }
+        let home = then.law_recording_home();
         let home = home.ok_or_else(|| {
             malformed("changes can wait only while a home records them: add a home first")
         })?;
         require(
-            home.expires_ms.is_none() && self.member_has_law_grant_at(&home.id, false, i64::MAX),
+            home.expires_ms.is_none(),
             "changes can wait only while a home records them: the home that orders changes may have no end date",
         )
     }
@@ -2473,6 +2497,11 @@ impl State {
 
         Ok(signed)
     }
+}
+
+/// The last millisecond of a second of the law's clock: a grant is live through all of it.
+fn last_ms(end: u64) -> i64 {
+    i64::try_from(end).ok().and_then(|s| s.checked_mul(1000)?.checked_add(999)).unwrap_or(i64::MAX)
 }
 
 fn model_time(ms: i64) -> u64 {

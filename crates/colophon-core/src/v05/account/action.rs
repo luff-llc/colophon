@@ -575,7 +575,7 @@ impl Account {
             .iter()
             .filter(|e| {
                 let state = auth.state();
-                state.law_allows_records_at(member, &e.namespace, crate::v05::terms::Access::Read, self.now_ms)
+                state.law_allows_records_at(member, &e.namespace, crate::v05::terms::Access::Read, self.issue_ms())
             })
             .flat_map(|e| {
                 (1..=auth.latest_epoch(&e.namespace)).map(|no| (e.namespace.clone(), no))

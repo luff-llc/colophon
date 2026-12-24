@@ -983,6 +983,12 @@ impl State {
         self.primary_home()
     }
     pub(super) fn primary_home(&self) -> Option<String> {
+        if self.is_v1() {
+            let current = self.current_homes();
+            return colophon_law::modules::places::ordering(self.law_in_force())
+                .find(|id| current.iter().any(|m| m.request.member_id() == *id))
+                .map(str::to_owned);
+        }
         // The home the law gives the ordering of changes (`home.main`), while it is current.
         if let Some(main) = colophon_law::modules::places::main_home(self.law_in_force()) {
             if self
@@ -2787,6 +2793,31 @@ fn recorded_issued(prev: i64, at: i64) -> i64 {
     prev.max(at)
 }
 
+/// Every kind of entry this version reads.
+const KINDS: [&str; 18] = [
+    "genesis", "law", "grant", "renew", "widen", "revoke", "endSessions", "rekey", "namespace.add",
+    "namespace.add.v2", "kind.update", "member.link", "keyring", "vault", "activate", "vetoed", "final", "suspend",
+];
+
+/// Whether an entry is of a kind this version does not have, and by signers the law lets make it,
+/// so that a later version may have read it. In a 1.0 library nothing else asks for a newer one:
+/// the marker says which fields the known kinds have.
+pub(super) fn permits_unknown_kind(s: &State, e: &Entry) -> bool {
+    let signed = |sig: &SigItem| {
+        s.signer_directory().get(&sig.signer).is_some_and(|c| {
+            let rule = s.immediate_signature_rule(&e.kind);
+            let assertion = sig.assertion_bytes();
+            verify_authority_signature_with(c, &e.env.body, &sig.signature, assertion, rule, Some(&s.prepared))
+                .is_ok_and(|checked| checked == Checked::Verified)
+        })
+    };
+    !KINDS.contains(&e.kind.as_str())
+        && e.kind != CombinedLibrary::KIND
+        && e.env.primary.is_some()
+        && e.env.primary.iter().chain(&e.env.cosignatures).all(signed)
+        && s.permits_at(&e.env.signer_ids(), &e.kind, e.issued)
+}
+
 /// Whether a rejected body has an authenticated current signer. Used only to
 /// distinguish diagnostics from write barriers after the ordinary entry checks fail.
 pub(super) fn authenticated_body(s: &State, e: &Entry) -> bool {
@@ -3565,6 +3596,7 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
 
 fn vault_entry(s: &State, e: &Entry) -> Step<State> {
     let v = &e.env.value;
+    crate::v05::require(!s.is_v1() || e.env.cosignatures.is_empty(), "vault: one signer")?;
     let by = s
         .signer_directory()
         .get(&e.by)
@@ -4011,7 +4043,13 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     "renew: an owner alone seals only what both may read",
                 )?;
             }
-            let via = s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[], None)?;
+            // Shares change neither what the member may do nor until when, so nobody needs to have
+            // let it in to send them.
+            let via = if s.is_v1() && r.expires_ms.is_none() {
+                m.via.clone()
+            } else {
+                s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[], None)?
+            };
             (ImmediateChange::Renew(r, via), check_rate(s, e, true)?)
         }
         "widen" => {

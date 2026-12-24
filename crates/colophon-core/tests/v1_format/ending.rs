@@ -2,7 +2,7 @@
 
 use super::*;
 
-const RULE: &str = "Whoever the law permits member.remove ends members with the operation end, alone and at once, even where a change of law needs more owners or a wait. A law that does not list the act keeps it for the amend level. Each member's own grant ends, and every other grant of the library's law, or of an account it owns, that nobody else holds; a grant it holds with others stays, until the last of them who is still a member, or whom the law's own rules name, is out. A change signed before gives it nothing when it takes effect, under any grant only it holds, or holds with others who are not in. removed names exactly everyone who ends. The law, its revision and whatever waits stay.";
+const RULE: &str = "Whoever the law permits member.remove ends members with the operation end, alone and at once, even where a change of law needs more owners or a wait. A law that does not list the act keeps it for the amend level. Each member's own grant ends, and every other grant of the library's law, or of an account it owns, that nobody else holds; a grant it holds with others stays, until the last of them is out. A key that the law's own rules name is not out: it keeps what it holds beside its membership until a change of law. A change signed before gives it nothing when it takes effect, under any grant only it holds, or holds with others who are not in. removed names exactly everyone who ends. The law, its revision and whatever waits stay.";
 
 /// Two owners change the law together, after 100 s; each ends members if the act is `listed`. The
 /// agent holds a grant of its own beside its membership, and one with a helper.
@@ -32,6 +32,13 @@ fn setup(title: &'static str, listed: bool) -> (Case, Key) {
     c.installed(env, &l);
     c.members.push(AGENT_K.id.clone());
     (c, home)
+}
+
+/// The statement as one about a law instead of an act.
+fn with_amend(statement: &Value) -> Value {
+    let mut s = with(statement, json!({"amend": "0".repeat(64)}));
+    s.as_object_mut().unwrap().remove("act");
+    s
 }
 
 fn end<'a>(c: &Case, removed: Value, signers: &[&'a dyn Signer], at: i64) -> Entry<'a> {
@@ -67,6 +74,7 @@ pub fn cases(out: &mut Out) {
         (Box::new(|e| e.signers = sg![AGENT_K].to_vec()), "badSignature"),
         (Box::new(|e| e.statement["act"] = json!("publish")), "malformed"),
         (Box::new(|e| e.operation = "act"), "malformed"),
+        (Box::new(|e| e.statement = with_amend(&e.statement)), "malformed"),
         (Box::new(|e| e.operation = "admit"), "malformed"),
         (Box::new(|e| e.keys = vec![descriptor(&*K2, "More")]), "malformed"),
         (Box::new(|e| e.fields = json!({})), "malformed"),
@@ -223,6 +231,19 @@ fn one_after_the_other(out: &mut Out) {
     c.answer(sg![who.first], "publish", 150, false);
     c.answer(sg![who.second], "publish", 150, false);
     c.write(out, "end-one-after-the-other");
+
+    // Whichever goes first: the law's own rules name one of them.
+    for (name, title, first) in [
+        ("end-beside-a-watcher", "A watcher's grant stays when another holder ends after it", true),
+        ("end-a-watcher-last", "A watcher's grant stays when it ends last", false),
+    ] {
+        let (mut c, _) = who.library(title, json!({"veto": key(&who.first)}), vec![]);
+        let order = if first { [&who.first, &who.second] } else { [&who.second, &who.first] };
+        goes(&mut c, order[0], 120);
+        goes(&mut c, order[1], 140);
+        c.answer(sg![who.first], "member", 150, false);
+        c.write(out, name);
+    }
 
     let title = "A member that became an owner still holds what it holds with a member that ends";
     let (mut c, _) = who.library(title, json!({}), vec![]);
