@@ -12,8 +12,8 @@ use crate::file::{
     law_json, parse_accounts, parse_json, parse_law, read_law, validator_json, FileError,
 };
 use crate::model::{self, AccountId, Because, KeyId, Level, World};
-use crate::rules::{edited, ruled_speaks, rules_moved, settle, turned, Answer};
-use crate::show::{mermaid, validator_text, Names};
+use crate::rules::{decided_anew, ruled_speaks, rules_moved, settle, turned, Answer};
+use crate::show::{edits, mermaid, validator_text, Names};
 
 const LAST: &str = "this law has the last revision there is, so nothing changes it any more";
 
@@ -64,6 +64,12 @@ impl Names for JsonNames<'_> {
     }
 }
 
+/// The act a question is about: a question that names none has no answer.
+fn act(j: &Value) -> Result<&str, FileError> {
+    j.as_str()
+        .ok_or_else(|| FileError("an act must be a name".into()))
+}
+
 fn u(j: &Value, k: &str) -> Result<AccountId, FileError> {
     j[k].as_str()
         .map(str::to_owned)
@@ -93,23 +99,6 @@ fn world(j: &Value) -> Result<World, FileError> {
     parse_accounts(&j["world"])
 }
 
-/// What a change of this law decides otherwise though no key gains or loses an act by it.
-fn told_apart(old: &model::Law, new: &model::Law) -> Vec<String> {
-    let mut out = edited(old, new);
-    for (what, was, is) in [
-        ("a change waits", old.amend_delay, new.amend_delay),
-        ("a recovery waits", old.recovery_delay, new.recovery_delay),
-    ] {
-        if was != is {
-            out.push(format!("{what} {is}s, not {was}s"));
-        }
-    }
-    if old.prove_new_keys != new.prove_new_keys {
-        out.push("whether new keys must prove that they are held".into());
-    }
-    out
-}
-
 fn world_json(w: &World) -> Value {
     Value::Object(
         w.accounts
@@ -126,7 +115,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
         "permit" => {
             let w = world(&j)?.at(now(&j)?);
             let t = u(&j, "target")?;
-            let act = j["act"].as_str().unwrap_or_default();
+            let act = act(&j["act"])?;
             let ks = keys(&j, "keys")?;
             let Some(law) = w.law(&t) else {
                 return Ok(json!({"permit": false, "why": "no such account"}));
@@ -175,12 +164,12 @@ fn handle(text: &str) -> Result<Value, FileError> {
         "matrix" => {
             let w = world(&j)?.at(now(&j)?);
             let ks = keys(&j, "keys")?;
-            let acts: Vec<String> = j["acts"]
+            let acts = j["acts"]
                 .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|a| a.as_str().map(str::to_owned))
-                .collect();
+                .ok_or_else(|| FileError("\"acts\" must be a list of acts".into()))?
+                .iter()
+                .map(act)
+                .collect::<Result<Vec<_>, _>>()?;
             let says = |ask: &dyn Fn(&[KeyId]) -> bool| {
                 match settle(w.rules(), &vec![], |rules| ask(&[&ks, rules].concat())) {
                     Answer::Yes => json!(true),
@@ -243,12 +232,12 @@ fn handle(text: &str) -> Result<Value, FileError> {
                     out.push(json!({"name": name, "allowed": allowed, "refused": refused, "waitsOnRule": waits}));
                 }
             }
-            let moved: Vec<String> = rules_moved(&before, &after)
-                .into_iter()
-                .map(|(account, what)| format!("{what}{}", on(&account)))
-                .collect();
-            Ok(json!({"changes": out, "adoptionAsks": validator_text(&old.amend, &names), "rulesMoved": moved,
-                "edited": told_apart(old, &new_law), "linksEnd": old.restamped(&new_law),
+            let told = |all: Vec<(AccountId, String)>| -> Vec<String> {
+                let all = all.into_iter();
+                all.map(|(account, what)| format!("{what}{}", on(&account))).collect()
+            };
+            Ok(json!({"changes": out, "adoptionAsks": validator_text(&old.amend, &names), "rulesMoved": told(rules_moved(&before, &after)),
+                "decidedAnew": told(decided_anew(&before, &after)), "edits": edits(old, &new_law, &names), "linksEnd": old.restamped(&new_law),
                 "last": !after.accounts[&t].can_change()}))
         }
         "amend" => {

@@ -28,9 +28,9 @@ use colophon_law::model::{
 use colophon_law::modules::installed::{installed, mark, with_module, without_module, Module};
 use colophon_law::modules::without_holder;
 use colophon_law::rules::{
-    edited, ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
+    decided_anew, ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
 };
-use colophon_law::show::{mermaid, rule_text, validator_text, Names};
+use colophon_law::show::{edits, mermaid, rule_text, validator_text, Names};
 use colophon_law::store::{now, short, Store};
 
 /// What the rules of a law are asked about when the law itself is to change: one name for each
@@ -268,12 +268,6 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             new_law.default_level.name()
         ));
     }
-    if !last && old.amend_delay != new_law.amend_delay {
-        lines.push(format!(
-            "  changes wait {}s, was {}s",
-            new_law.amend_delay, old.amend_delay
-        ));
-    }
     if !last && old.veto != new_law.veto {
         lines.push(format!(
             "  who may cancel a waiting change: {} becomes {}",
@@ -358,30 +352,27 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             lines.push(format!("  grant {} is held to {}{before}", g.id, held(&is)));
         }
     }
-    let moved: Vec<String> = rules_moved(before, &after)
-        .into_iter()
-        .map(|(account, what)| {
+    let told = |all: Vec<(AccountId, String)>| -> String {
+        let named = all.into_iter().map(|(account, what)| {
             if account == target {
                 what
             } else {
                 format!("{what} on {}", s.account_name(&account))
             }
-        })
-        .collect();
+        });
+        named.collect::<Vec<_>>().join(", ")
+    };
+    let moved = told(rules_moved(before, &after));
     if !moved.is_empty() {
-        lines.push(format!("  may be decided by other rules, or other settings: {}", moved.join(", ")));
+        lines.push(format!("  may be decided by other rules, or other settings: {moved}"));
     }
-    let edited = edited(&old, new_law);
-    if !edited.is_empty() {
+    let anew = told(decided_anew(before, &after));
+    if !anew.is_empty() {
         lines.push(format!(
-            "  decided otherwise, so amounts, links and signed statements may fare differently: {}",
-            edited.join(", ")
+            "  decided otherwise, so amounts, links, waits and signed statements may fare differently: {anew}"
         ));
     }
-    if old.prove_new_keys != new_law.prove_new_keys {
-        let is = if new_law.prove_new_keys { "must" } else { "need not" };
-        lines.push(format!("  new keys {is} prove that they are held"));
-    }
+    lines.extend(edits(&old, new_law, &n).into_iter().map(|e| format!("  edited: {e}")));
     if lines.is_empty() {
         lines.push("  nothing changes for any key, alone or all together".into());
     }

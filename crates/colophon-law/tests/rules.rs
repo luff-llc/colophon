@@ -14,8 +14,8 @@ use colophon_law::model::{
 use colophon_law::modules::installed::{with_module, without_module};
 use colophon_law::modules::Refused;
 use colophon_law::rules::{
-    edited, ruled_at, ruled_leave, ruled_speaks, ruled_via, rules_moved, turned, turns_on, Answer,
-    RuleUse, Says,
+    decided_anew, ruled_at, ruled_leave, ruled_speaks, ruled_via, rules_moved, turned, turns_on,
+    Answer, RuleUse, Says,
 };
 use colophon_law::sealing::readers;
 use colophon_law::signed::new_keys_proven;
@@ -154,10 +154,14 @@ fn answer(world: &World, v: &Value) -> Value {
             let mut after = world.clone();
             let changed = parse_law(&v["law"]).expect("law reads");
             after.accounts.insert(target, changed);
-            let told = rules_moved(world, &after).into_iter();
-            let mut told: Vec<String> = told.map(|(a, what)| format!("{a} {what}")).collect();
-            told.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-            json!(told)
+            let told = |all: Vec<(String, String)>| {
+                let all = all.into_iter().map(|(a, what)| format!("{a} {what}"));
+                let mut all: Vec<String> = all.collect();
+                all.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+                json!(all)
+            };
+            assert_eq!(told(decided_anew(world, &after)), v["anew"], "{v}");
+            told(rules_moved(world, &after))
         }
         "warnings" => warnings(world, &target).into_iter().map(warning_json).collect(),
         "newKeys" => {
@@ -315,6 +319,7 @@ fn check(lines: &str, worlds: Option<&BTreeMap<String, World>>) -> usize {
                 &v,
             )
         };
+        assert!(v.get("expect").is_some(), "no answer to compare with: {v}");
         let as_set = v["kind"] == "edges" || v["kind"] == "readers";
         let same = if as_set {
             sorted(got.clone()) == sorted(v["expect"].clone())
@@ -454,46 +459,66 @@ fn a_module_that_says_when_it_began_elsewhere_goes_into_a_young_law() {
 
 #[test]
 fn a_preview_names_what_no_question_about_who_may_shows() {
-    let law = |levels: Value, grants: Value| {
-        parse_law(&json!({ "use": "nobody", "sensitive": "nobody", "amend": "nobody", "defaultLevel": "use",
-            "levels": levels, "grants": grants }))
-        .expect("a law")
-    };
     let g = |id: &str, more: Value| {
-        let mut g = json!({ "id": id, "holder": { "key": "k" }, "acts": ["pay"] });
+        let mut g =
+            json!({ "id": id, "holder": { "account": "far", "level": "use" }, "acts": ["pay"] });
         g.as_object_mut()
             .expect("fields")
             .extend(more.as_object().expect("fields").clone());
         g
     };
-    let old = law(
+    let world = |far: &str, delay: u64, levels: Value, grants: Value| {
+        parse_accounts(&json!({
+            "far": { "use": far, "sensitive": "nobody", "amend": "nobody", "defaultLevel": "sensitive" },
+            "me": { "use": "nobody", "sensitive": "nobody", "amend": { "key": "k" }, "defaultLevel": "use",
+                "levels": levels, "grants": grants, "amendDelay": delay },
+        }))
+        .expect("a world")
+    };
+    let (none, a, b) = (
         json!({}),
-        json!([g("a", json!({ "cap": 10 })), g("b", json!({}))]),
+        g("a", json!({ "budget": 10, "acts": ["pay", "read"] })),
+        g("b", json!({})),
     );
-    for new in [
-        law(
-            json!({}),
-            json!([g("a", json!({ "cap": 20 })), g("b", json!({}))]),
+    let old = world("nobody", 0, none.clone(), json!([a, b]));
+    let told = |new: &World| -> Vec<String> {
+        let told = decided_anew(&old, new).into_iter();
+        told.map(|(account, what)| format!("{account} {what}"))
+            .collect()
+    };
+    assert_eq!(told(&old), [""; 0]);
+    let capped = g("b", json!({ "cap": 20 }));
+    let turned_round = g("a", json!({ "budget": 10, "acts": ["read", "pay"] }));
+    for (new, expect) in [
+        // a grant that pays before another decides what is left for its other acts
+        (
+            world("nobody", 0, none.clone(), json!([b, a])),
+            vec!["me pay", "me read"],
         ),
-        law(
-            json!({}),
-            json!([g("b", json!({})), g("a", json!({ "cap": 10 }))]),
+        (
+            world("nobody", 0, none.clone(), json!([a, capped])),
+            vec!["me pay", "me read"],
         ),
-        law(
-            json!({}),
-            json!([
-                g("a", json!({ "cap": 10, "passOn": true })),
-                g("b", json!({}))
-            ]),
+        (
+            world("nobody", 0, none.clone(), json!([turned_round, b])),
+            vec!["me pay", "me read"],
         ),
-        law(
-            json!({ "pay": "sensitive" }),
-            json!([g("a", json!({ "cap": 10 })), g("b", json!({}))]),
+        (
+            world("nobody", 0, json!({ "sing": "sensitive" }), json!([a, b])),
+            vec!["me sing"],
+        ),
+        (
+            world("nobody", 9, none.clone(), json!([a, b])),
+            vec!["me changing its law"],
+        ),
+        // who holds it is decided in another account
+        (
+            world("anyone", 0, none.clone(), json!([a, b])),
+            vec!["me pay", "me read"],
         ),
     ] {
-        assert_eq!(edited(&old, &new), ["pay"]);
+        assert_eq!(told(&new), expect);
     }
-    assert_eq!(edited(&old, &old), [""; 0]);
 }
 
 #[test]

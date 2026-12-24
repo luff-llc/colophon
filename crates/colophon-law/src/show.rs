@@ -4,8 +4,8 @@
 
 use serde_json::Value;
 
-use crate::file::canonical;
-use crate::model::{Level, Validator, World};
+use crate::file::{canonical, grant_json};
+use crate::model::{Grant, Law, Level, Validator, World};
 use crate::rules::RuleUse;
 
 /// How ids are shown. Ids are names already; a surface may still show them differently.
@@ -211,4 +211,60 @@ pub fn mermaid(w: &World, n: &dyn Names) -> String {
         !drawn_once || l.contains("-->") || seen.insert(l.clone())
     });
     m.out.join("\n")
+}
+
+/// What was edited in this law, line by line, where a list of who may do what would not tell: the
+/// level of an act, each field of a grant, the order in which grants pay, and the waits.
+pub fn edits(old: &Law, new: &Law, n: &dyn Names) -> Vec<String> {
+    let mut out = vec![];
+    let mut acts = old.named_acts();
+    acts.extend(new.named_acts());
+    acts.sort();
+    acts.dedup();
+    for act in acts {
+        let (was, is) = (old.level_of(&act), new.level_of(&act));
+        if was != is {
+            out.push(format!("{act}: {} level becomes {}", was.name(), is.name()));
+        }
+    }
+    let field = |g: &Grant, name: &str| match name {
+        "holder" => validator_text(&g.holder, n),
+        _ => grant_json(g).get(name).map_or("none".to_owned(), canonical),
+    };
+    let kept: Vec<(&Grant, &Grant)> = old
+        .grants
+        .iter()
+        .filter_map(|o| Some((o, new.grants.iter().find(|g| g.id == o.id)?)))
+        .collect();
+    for (was, is) in &kept {
+        for name in ["holder", "acts", "passOn", "reach", "expires", "cap", "budget"] {
+            let (was, is, id) = (field(was, name), field(is, name), &is.id);
+            if was != is {
+                out.push(format!("grant {id}: {name} {was} becomes {is}"));
+            }
+        }
+    }
+    let order = |law: &Law| -> Vec<String> {
+        let ids = law.grants.iter().map(|g| g.id.clone());
+        ids.filter(|id| kept.iter().any(|(g, _)| g.id == *id)).collect()
+    };
+    let (was, is) = (order(old), order(new));
+    if was != is {
+        out.push(format!("grants pay in the order {}, not {}", is.join(", "), was.join(", ")));
+    }
+    if old.install(new).can_change() {
+        for (what, was, is) in [
+            ("a change", old.amend_delay, new.amend_delay),
+            ("a recovery", old.recovery_delay, new.recovery_delay),
+        ] {
+            if was != is {
+                out.push(format!("{what} waits {is}s, not {was}s"));
+            }
+        }
+        if old.prove_new_keys != new.prove_new_keys {
+            let is = if new.prove_new_keys { "must" } else { "need not" };
+            out.push(format!("new keys {is} prove that they are held"));
+        }
+    }
+    out
 }

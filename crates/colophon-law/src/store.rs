@@ -335,7 +335,8 @@ impl Store {
 
     /// Keep a module and the rules it brings.
     pub fn keep_module(&self, document: &Value) -> Result<Module, FileError> {
-        let module = Module::read(document)?;
+        // what is kept is read back as text one day, which can say less than a value
+        let module = Module::read(&parse_json(&canonical(document))?)?;
         for rule in module.rules.values() {
             self.keep("rules", rule.digest(), &rule.to_json())?;
         }

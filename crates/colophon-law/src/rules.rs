@@ -361,9 +361,9 @@ pub fn ruled_leave(
 /// amount asks for those too.
 type Way<'a> = (&'a Validator, String);
 
-/// These ways as text with every level of every account they lead to, or nothing if no rule stands
-/// anywhere in it.
-fn written(w: &World, ways: Vec<Way>) -> String {
+/// These ways as text with every level of every account they lead to, or, if only rules are
+/// asked about, nothing where none stands anywhere in it.
+fn written(w: &World, ways: Vec<Way>, only_rules: bool) -> String {
     let mut todo: Vec<&Validator> = ways.iter().map(|(v, _)| *v).collect();
     let mut ruled = false;
     let mut reached = BTreeMap::new();
@@ -377,7 +377,7 @@ fn written(w: &World, ways: Vec<Way>) -> String {
             }
         }
     }
-    if !ruled {
+    if only_rules && !ruled {
         return String::new();
     }
     let text = |v: &Validator| canonical(&crate::file::validator_json(v));
@@ -402,13 +402,14 @@ fn doors(law: &Law) -> Vec<(&'static str, Vec<Way<'_>>)> {
         return vec![];
     }
     let way = |v, name: &str| (v, name.to_owned());
+    let waits = |v, delay| (v, format!("{delay} {}", law.prove_new_keys));
     vec![
-        (DOORS[0], vec![way(&law.amend, "")]),
+        (DOORS[0], vec![waits(&law.amend, law.amend_delay)]),
         (
             DOORS[1],
             vec![way(&law.amend, "law.amend"), way(&law.veto, "law.veto")],
         ),
-        (DOORS[2], vec![way(&law.recovery, "")]),
+        (DOORS[2], vec![waits(&law.recovery, law.recovery_delay)]),
     ]
 }
 
@@ -472,34 +473,32 @@ pub fn turned(before: &World, after: &World, keys: &[KeyId]) -> Vec<(AccountId, 
     out
 }
 
-/// The acts this change of one law decides otherwise in a way that asking who may do them cannot
-/// show: the act's level, and all a grant says beside its acts, in the order in which grants pay.
-/// Amounts, links and signed statements turn on those.
-pub fn edited(old: &Law, new: &Law) -> Vec<String> {
-    let acts: BTreeSet<String> = [old, new].into_iter().flat_map(Law::named_acts).collect();
-    let decided = |law: &Law, act: &str| {
-        let mut grants: Vec<Grant> = law.grants.clone();
-        grants.retain(|g| g.acts.iter().any(|a| a == act));
-        for g in &mut grants {
-            g.acts.clear();
-            g.since = 0;
-        }
-        (law.level_of(act), grants)
-    };
-    let mut out: Vec<String> = acts.into_iter().collect();
-    out.retain(|act| decided(old, act) != decided(new, act));
-    if old.default_level != new.default_level {
-        out.push(UNLISTED.to_owned());
-    }
-    out
-}
-
 /// What may be decided by other rules in `after` than in `before`: another rule, other settings, or
 /// the same one standing somewhere else, here or in an account this one leans on. For each, the
 /// account and what, in words, for a preview: no reader can say from the laws alone what this
 /// changes. It looks at how the laws are written, so it may name an act for which nothing changes; it
 /// leaves none out.
 pub fn rules_moved(before: &World, after: &World) -> Vec<(AccountId, String)> {
+    moved(before, after, true)
+}
+
+/// Everything this change may decide otherwise, with a rule or without: also what no question about
+/// who may do an act shows, as an amount, a link, a wait, a budget begun anew or a statement that has
+/// to be fresh. On which account and what, as in [`rules_moved`].
+pub fn decided_anew(before: &World, after: &World) -> Vec<(AccountId, String)> {
+    moved(before, after, false)
+}
+
+fn covering<'a>(law: &'a Law, act: &'a str) -> impl Iterator<Item = &'a Grant> {
+    let level = law.level_of(act);
+    let grants = law.grants.iter();
+    grants.filter(move |g| level != Level::Amend && g.covers(level, act))
+}
+
+fn moved(before: &World, after: &World, only_rules: bool) -> Vec<(AccountId, String)> {
+    let written = |w: &World, ways: Vec<Way>| written(w, ways, only_rules);
+    // A grant counts with all it says and its place: any edit makes it a new grant and ends its
+    // links, and the first that fits is the one that pays.
     let terms = |g: &Grant| {
         let mut j = grant_json(g);
         if let Some(fields) = j.as_object_mut() {
@@ -509,11 +508,24 @@ pub fn rules_moved(before: &World, after: &World) -> Vec<(AccountId, String)> {
     };
     let by_act = |w: &World, account: &str, act: &str| {
         w.law(account).map_or(String::new(), |law| {
-            let level = law.level_of(act);
-            let mut ways: Vec<Way> = vec![(law.validator(level), level.name().to_owned())];
-            if level != Level::Amend {
-                let reaching = law.grants.iter().filter(|g| g.covers(level, act));
-                ways.extend(reaching.map(|g| (&g.holder, terms(g))));
+            // what else is paid from the same budgets counts too: it decides what is left of them
+            let mut paid = vec![act];
+            let mut next = 0;
+            while let Some(act) = paid.get(next).copied() {
+                next += 1;
+                for g in covering(law, act).filter(|g| g.budget.is_some()) {
+                    for other in &g.acts {
+                        if !paid.contains(&other.as_str()) {
+                            paid.push(other);
+                        }
+                    }
+                }
+            }
+            let mut ways: Vec<Way> = vec![];
+            for act in paid {
+                let level = law.level_of(act);
+                ways.push((law.validator(level), format!("{act:?} {}", level.name())));
+                ways.extend(covering(law, act).map(|g| (&g.holder, terms(g))));
             }
             written(w, ways)
         })
@@ -525,7 +537,8 @@ pub fn rules_moved(before: &World, after: &World) -> Vec<(AccountId, String)> {
     };
     let unlisted = |w: &World, account: &str| {
         w.law(account).map_or(String::new(), |law| {
-            written(w, vec![(law.validator(law.default_level), String::new())])
+            let level = law.default_level;
+            written(w, vec![(law.validator(level), level.name().to_owned())])
         })
     };
     let laws = || before.accounts.iter().chain(&after.accounts);
