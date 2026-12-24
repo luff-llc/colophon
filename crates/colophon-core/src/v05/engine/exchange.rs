@@ -2207,10 +2207,11 @@ impl<S: RecordSource> Engine<S> {
                 .push(Fault::ForeignAccount { home: home.into() });
         }
         // Also the head a home answers an upload with says how far it holds our history.
-        if report.faults.len() == faults_before && c.heads.accepted.iter().any(|h| h == home) {
-            if claimed.is_some() {
-                self.home_mut(home).accepted_head = claimed;
-            }
+        if report.faults.len() == faults_before
+            && c.heads.accepted.iter().any(|h| h == home)
+            && claimed.is_some()
+        {
+            self.home_mut(home).accepted_head = claimed;
         }
         super::absorb(&mut report.changes, c);
         Ok(())
