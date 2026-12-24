@@ -1811,6 +1811,19 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     enacts(&draft);
     let refused = add(&[&limits[..], &["12d"]].concat()).unwrap_err();
     assert!(refused.detail().contains(chat) && refused.detail().contains("no level"), "{refused:?}");
+    // Nor do new limits take a shared grant from the other key; removing the approver says who else loses by it.
+    let mut draft = plain.clone();
+    let grants = draft["grants"].as_array_mut().unwrap();
+    let shared = grants.iter_mut().find(|g| g["id"].as_str().unwrap().starts_with("approver:")).unwrap();
+    let lead = shared["holder"]["key"].as_str().unwrap().to_owned();
+    shared["holder"] = json!({"atLeast": 1, "of": [{"key": lead}, {"key": desk}]});
+    enacts(&draft);
+    let refused = add(&[&limits[..], &["12d"]].concat()).unwrap_err();
+    assert!(refused.detail().contains("another key"), "{refused:?}");
+    rig.diag.borrow_mut().clear();
+    rig.owner(&["keys", "remove", &lead, "--dry-run"]).unwrap();
+    let said = rig.diag.borrow().join("\n");
+    assert!(said.contains("shares its limits with \"Desk\""), "{said}");
     // With the rules as they were it goes on as before.
     let mut draft = plain;
     std::fs::write(&file, draft.to_string()).unwrap();

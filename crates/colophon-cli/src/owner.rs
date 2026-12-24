@@ -4212,6 +4212,25 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     // owner's to change, not this command's.
     let law = &world.accounts[&me];
     let own = colophon_law::modules::approvers::approver_id(id);
+    // Its new limits replace the whole grant: one that someone wrote otherwise would lose what this command can't set.
+    if let Some(g) = law.grants.iter().find(|g| g.id == own) {
+        use colophon_law::modules::approvers::HANDING;
+        let plain = g.holder == colophon_law::Validator::Key(id.to_owned())
+            && g.pass_on
+            && g.budget.is_none()
+            && g.reach == colophon_law::Level::Sensitive
+            && g.acts.iter().all(|act| HANDING.contains(&act.as_str()) || act.contains('#'));
+        if !plain {
+            return Err(CliError::refused(
+                "conflict",
+                &format!(
+                    "the library's rules give \"{label}\" more than this command sets, or share its limits with another \
+                     key. Change them in the rules (colophon law propose or law adopt), or remove the approver first. \
+                     Nothing changed"
+                ),
+            ));
+        }
+    }
     // Another grant for the whole of a service covers a purpose there until that purpose has a level it doesn't reach.
     let whole = |act: &str| act.rsplit_once('#').map(|(audience, _)| format!("{audience}#*"));
     let touches = |act: &String, level: colophon_law::Level| {
@@ -4335,6 +4354,9 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         return Ok(dry_run());
     }
     agree(env, o.yes(), "Let it approve that much? [y/N] ", "nothing changed")?;
+    if end <= env.now() {
+        return Err(usage("nothing changed: its time ended before the answer. Ask for a later end"));
+    }
     let done = crate::law::do_act(env, s, "approver.add", &args)?;
     let value = json!({"ok": true, "key": id, "label": label, "approver": true, "limits": words,
                        "waiting": done.proposal.is_some()});
@@ -4550,7 +4572,23 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
 
 /// A limited approver stops letting anyone in, and whoever is in through it is out with it.
 fn remove_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str) -> CliResult<Reply> {
-    let (gone, line) = goes_with(s.engine.account(), &colophon_law::modules::approvers::approver_id(id));
+    let account = s.engine.account();
+    let grant = colophon_law::modules::approvers::approver_id(id);
+    let (gone, mut line) = goes_with(account, &grant);
+    // Rules someone wrote may share the grant.
+    let (me, world) = account.law_world();
+    if let Some(g) = world.accounts[&me].grants.iter().find(|g| g.id == grant) {
+        let names = account.key_names();
+        let mut sharing: Vec<String> = g.holder.keys().iter().filter(|key| key.as_str() != id)
+            .map(|key| format!("\"{}\"", names.get(key.as_str()).map_or(key.as_str(), String::as_str))).collect();
+        sharing.extend(g.holder.accounts().iter().map(|(account, _)| format!("the account {account}")));
+        if sharing.is_empty() && g.holder != colophon_law::Validator::Key(id.to_owned()) {
+            sharing.push("others".to_owned());
+        }
+        if !sharing.is_empty() {
+            line.push_str(&format!(" It shares its limits with {}, which can't let others in by them any more either.", sharing.join(", ")));
+        }
+    }
     env.say(&format!("Remove \"{label}\" ({id})? It will let nobody in any more. {line}"));
     if o.has("--dry-run") {
         return Ok(dry_run());
