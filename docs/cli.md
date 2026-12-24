@@ -125,6 +125,98 @@ With namespace flags, approval caps access per namespace. With neither flag it
 allows the requested records at up to read or write. `members` shows the SDK’s
 aggregate record access.
 
+An agent's or a server's access ends after 30 days unless `approve` names another time
+(`--expires 7d`) or `--expires never`, which the preview points out. Devices and apps have no
+end unless given one.
+
+## Let a lead agent give access, and only so much
+
+A key can be allowed to let others in to one service and no further. On its computer:
+
+```sh
+line=$(colophon --dir .lead keys request "$address" --label 'Lead agent' --approver)
+```
+
+The library's keeper says how far it may go:
+
+```sh
+colophon --dir .owner keys add "$line" --service https://deploy.example/staging --purposes deploy \
+  --expires 30d --longest 24h
+```
+
+The lead then runs `approve` like an owner. Every copy of the library, and every home, checks what
+it signs against its grant: another service or purpose, an end past its own, no end at all, or more
+than `--longest` at a time is refused. Without `--expires` it gives the most it may, up to 30
+days. It opens none of the library, so it can't give anyone the library's records. `colophon keys`
+shows its limits and how many are in through it; their number is not limited, only what each may do
+and for how long. `colophon keys remove 'Lead agent'` ends it and everyone it let in; adding it
+again with other limits does the same. `--unlimited` gives a key the right to let anyone in to anything.
+
+## Check a call before acting on it
+
+A deploy script, or any service, asks the library whether a signed call may act:
+
+```sh
+call=$(colophon --dir .agent sign --audience https://deploy.example/staging --purpose deploy)
+colophon --dir .gate check "$call" --audience https://deploy.example/staging --purpose deploy
+```
+
+`check` exits 0 only when the library lets that key do that there now. It catches up with the home
+first, so access ended a moment ago is refused, and it accepts each call once (per `--dir`).
+Give the production script its own audience: a staging call is refused there.
+
+An agent let in with `request --sessions` can hand a helper less than it has, for a while:
+
+```sh
+colophon --dir .agent session start --service https://deploy.example/staging --purposes deploy \
+  --for 1h --out helper.json
+colophon sign --session helper.json --audience https://deploy.example/staging --purpose deploy
+colophon --dir .agent session end      # ends every session this key started
+```
+
+The file holds the session's secret (mode 0600) and is all the helper needs.
+
+## Your library on a second computer
+
+```sh
+colophon keys request "$address" --label 'My other Mac'      # on the second computer; prints a line
+colophon keys add "$line"                                    # where the library was made
+colophon status                                              # on the second: it takes up the key
+```
+
+The second computer then holds the library's key and a device of its own, as the first does, and
+every owner command works from both. Neither is above the other: each can remove the other's key.
+This is for one person's two computers. Another person joins as below.
+
+## Two owners who decide together
+
+```sh
+colophon keys request "$address" --label 'Robin' --owner     # on Robin's computer; prints a line
+colophon keys add "$line"                                    # where the library was made
+```
+
+From then on letting anyone in, giving more access and changing the rules need each owner's
+signature. Such a command signs its half and prints a line; nothing has changed yet.
+
+```sh
+colophon approve "$request"             # yours: prints `colophon cosign <line>`
+colophon cosign "$line"                 # Robin's: shows the change, asks, prints an answer
+colophon cosign "$answer"               # yours: completes it
+```
+
+`colophon cosign` alone lists what still waits. Robin's first change is their own device, so it
+starts with one line for you. The change is read against each computer's own copy of the library; if
+the library changed in between, make it again.
+
+Alone, each owner still reads and writes, and ends an agent's or a device's access
+(`colophon revoke`). `keys request` without `--owner` adds another computer of the owner who runs
+`keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
+nothing that needs both can change unless the library is recovered, so give each owner a second
+key. Either owner alone calls off a change that waits, a recovery included. `keys remove` takes an owner
+out with both signatures, and the rest decide without them. `cosign` asks one other owner: a change
+that needs three signatures, or a passkey's, can't be completed this way. Adding a part to the
+library, and changing its homes, can't be co-signed yet either: do that before the second owner joins.
+
 ## Make a phone a key of your library
 
 A phone or tablet that was let in can open the library but not change its keys. To make it a key
@@ -135,9 +227,9 @@ A phone or tablet that was let in can open the library but not change its keys. 
    what it may do, and asks before it signs.
 3. There is nothing to paste back: the change is one of the library's law, and the phone sees
    itself as a key when it syncs, so an agent or script finishes this in one run (`--yes`).
-4. With one key, a new key waits the library's recovery delay (3 days by default), so a lost or
-   stolen key can't add keys unseen. The reply says the date (`dueAt` with `--json`). Run the same
-   command again after that date to let the phone open the library on its own.
+4. The key works at once, unless the library's law makes such changes wait (see "Changes that
+   wait"). Then the reply says the date (`dueAt` with `--json`): run the same command again after
+   it to let the phone open the library on its own.
 
 `colophon keys` lists every key: its name, whether it is a device key or a passkey or security key,
 when it was added, whether it can change the library's keys, and the date a waiting change takes

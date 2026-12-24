@@ -75,6 +75,9 @@ pub struct MemberRecord {
     pub sealed: BTreeSet<(String, u64)>,
     /// Home status.
     pub home: HomeStatus,
+    /// The approver's grant it was let in under, when no owner let it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<super::law::Via>,
 }
 impl MemberRecord {
     /// Give the member more record access from entry `seq` on: each entry replaces the one for
@@ -2596,6 +2599,7 @@ pub(super) fn member_record(request: Request, terms: Terms, seq: u64, home: bool
         } else {
             HomeStatus::NotHome
         },
+        via: None,
     }
 }
 
@@ -3557,7 +3561,7 @@ enum Immediate<'a> {
 
 enum ImmediateChange<'a> {
     Grant(Box<MemberRecord>),
-    Renew(Renew),
+    Renew(Renew, Option<super::law::Via>),
     Widen(usize, Widen, BTreeSet<(String, u64)>),
     Revoke(usize, Revoke),
     EndSessions(String),
@@ -3590,12 +3594,13 @@ impl ImmediateChange<'_> {
                 }
                 n.members.push(*member);
             }
-            Self::Renew(renew) => {
+            Self::Renew(renew, via) => {
                 if let Some(m) = n
                     .members
                     .iter_mut()
                     .find(|m| m.request.member_id() == renew.member)
                 {
+                    m.via = via;
                     if let Some(expires) = renew.expires_ms {
                         m.expires_ms = Some(expires);
                         m.renewals.push((seq, expires));
@@ -3740,7 +3745,11 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
     if e.kind == CombinedLibrary::KIND {
         s.check_combined_signers(&signers, e.issued)?;
     } else if e.kind != "keyring" || s.adopted() {
-        s.check_immediate_votes(&e.kind, &signers, e.issued)?;
+        let act = match e.kind.as_str() {
+            "renew" => s.renew_act(v.get("expires").is_some(), &signers, e.issued),
+            kind => kind,
+        };
+        s.check_immediate_votes(act, &signers, e.issued)?;
     }
     let (change, rate) = match e.kind.as_str() {
         "grant" => {
@@ -3760,9 +3769,11 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             if g.terms.serves_home() || g.terms.import() {
                 return Err(malformed("a home or import grant is a transition").into());
             }
+            let via = s.check_admission("grant", &signers, e.issued, &g.terms)?;
             let rate = check_rate(s, e, true)?;
             let mut member = member_record(g.request, g.terms, e.seq, false);
             member.provisional = None;
+            member.via = via;
             let id = member.request.member_id();
             for sh in &g.shares {
                 if sh.recipients.contains(&id) {
@@ -3802,13 +3813,31 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }
-            (ImmediateChange::Renew(r), check_rate(s, e, true)?)
+            let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued);
+            if act == "rekey" {
+                crate::v05::require(
+                    s.permits_at(&signers, "read", e.issued)
+                        && r.shares.iter().all(|share| {
+                            s.law_allows_records_at(
+                                &r.member,
+                                &share.namespace,
+                                Access::Read,
+                                e.issued,
+                            )
+                        }),
+                    "renew: an owner alone seals only what both may read",
+                )?;
+            }
+            let via = s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[])?;
+            (ImmediateChange::Renew(r, via), check_rate(s, e, true)?)
         }
         "widen" => {
             super::prescan("widen", v).check()?;
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let w = Widen::parse(fields)?;
             let (index, seen) = s.widened(e.issued, &w, true)?;
+            let m = &s.members[index];
+            s.check_extension("widen", &signers, e.issued, m, None, &w.records)?;
             (ImmediateChange::Widen(index, w, seen), check_rate(s, e, false)?)
         }
         "revoke" => {
