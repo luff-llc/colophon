@@ -317,13 +317,16 @@ actor SessionWorker {
         // One walk for the whole job: each run walked 40,000 loose files again, most of its time.
         var next = all.startIndex
         var busy = 0
-        while next < all.endIndex {
+        while true {
             // A locked library packs on its next open: the job ends with the session's engine.
             guard !Task.isCancelled, engine != nil else { break }
+            // After the last loose record, runs that only merge, until one finds nothing left to merge.
             let batch = all[next..<min(all.endIndex, next + Self.packBatch)]
-            do { _ = try await Task.detached(priority: .background) { try folder.pack(minimumLoose: 1, candidates: batch) }.value }
+            let moved: Int
+            do { moved = try await Task.detached(priority: .background) { try folder.pack(minimumLoose: 1, candidates: batch) }.value }
             catch StorageError.busy where busy < 5 { busy += 1; await Task.yield(); continue }
             catch { break }
+            if batch.isEmpty, moved == 0 { break }
             busy = 0
             next = batch.endIndex
             await Task.yield()
