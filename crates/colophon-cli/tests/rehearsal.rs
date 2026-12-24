@@ -2454,23 +2454,32 @@ fn an_owners_device_makes_the_key_that_is_owed_when_the_other_is_gone() {
         rig.ok(root, &["keys"]);
         rig.diag.borrow().join("\n")
     };
-    // Turns are by the clock, in the order of the keys' IDs. This one is the second desk's, which is gone.
-    let second = asked["key"].as_str().unwrap();
-    let keys = rig.owner_ok(&["keys"]);
-    let others = keys["keys"].as_array().unwrap().iter().map(|k| k["key"].as_str().unwrap()).filter(|id| *id < second);
-    let (turn, at) = (300 * SEC, others.count() as i64);
-    let starts = |n: i64| rig.clock.set((rig.clock.get() / turn / 2 + 1) * 2 * turn + (at + n) * turn);
-    rig.clock.set(rig.clock.get() + 24 * 3_600 * SEC);
-    starts(0);
-    let said = sync(&rig.owner_root);
-    assert!(said.contains("still owes new keys") && said.contains("next turn starts at"), "{said}");
-    // At its own turn this one makes them, and in the next the second desk has nothing to do.
-    starts(1);
-    let said = sync(&rig.owner_root);
-    assert!(!said.contains("still owes"), "{said}");
-    starts(0);
-    let said = sync(&rig.owner_root);
-    assert!(!said.contains("still owes"), "{said}");
+    // Turns are by the clock, and no order repeats. This starts in one of the second desk's, which is gone.
+    let turn = 300 * SEC;
+    let next = || rig.clock.set((rig.clock.get() / turn + 1) * turn);
+    rig.clock.set(rig.clock.get() + 25 * 3_600 * SEC);
+    let dir = colophon_cli::dir::select_member(&rig.owner_root, Some(&format!("{account}/owner"))).unwrap();
+    let session = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), dir).unwrap();
+    let starts = session.engine.account().upkeep_turn_ms(asked["key"].as_str().unwrap()).unwrap();
+    drop(session);
+    rig.clock.set(starts);
+    let mut waited = 0;
+    loop {
+        let said = sync(&rig.owner_root);
+        if !said.contains("still owes new keys") {
+            break;
+        }
+        assert!(said.contains("next turn starts at") && waited < 40, "{said}");
+        waited += 1;
+        next();
+    }
+    assert!(waited > 0, "the first turn was the other's");
+    // It made them at its own turn: nothing is owed at the next ones, whoever has them.
+    for _ in 0..6 {
+        next();
+        let said = sync(&rig.owner_root);
+        assert!(!said.contains("still owes"), "{said}");
+    }
 }
 
 /// A change that two owners sign carries the first one's date, and a home takes none that is five minutes old.

@@ -24,6 +24,18 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const UPKEEP_TURN_MS: i64 = 300_000;
 /// The end of a turn in which no device starts anything.
 const UPKEEP_GAP_MS: i64 = 60_000;
+/// How far ahead a device's next turn is looked for: about a month.
+const MAX_TURNS_AHEAD: i64 = 10_000;
+
+/// Which of `all` devices has turn number `turn`: drawn from the number alone (SplitMix64), the same
+/// on every device and in no pattern that a regular sync could stay out of step with.
+fn whose_turn(turn: i64, all: usize) -> usize {
+    let mut x = turn.cast_unsigned().wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    usize::try_from(x % (all as u64)).unwrap_or(0)
+}
 
 /// A controller, as the keyring holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,9 +588,10 @@ impl Account {
 
     /// When the device of `key` may next do in the background what the library owes
     /// ([`Account::begin_upkeep`]): now, or the start of its next turn. The owners' devices take
-    /// turns by the clock, each for [`UPKEEP_TURN_MS`], in the order of their key IDs. Devices that
-    /// hold the same entries so never record the same thing at once, and one that is gone, or
-    /// can't, costs the others only its turn.
+    /// turns by the clock, each for [`UPKEEP_TURN_MS`]. Devices that hold the same entries so never
+    /// record the same thing at once, and one that is gone, or can't, costs the others only its
+    /// turns. No order repeats, so a device that syncs every ten minutes, or every hour, meets its
+    /// turn too.
     ///
     /// Only a key that changes the library and asks nobody has turns: `None` for a passkey and a
     /// recovery kit. Nor does one that can't open the library alone, unless none can.
@@ -604,17 +617,17 @@ impl Account {
         let opens = |id: &String| alone.contains(std::slice::from_ref(id));
         let some = able.iter().any(|&id| opens(id));
         let turns: Vec<&String> = able.into_iter().filter(|&id| !some || opens(id)).collect();
-        let mine = i64::try_from(turns.iter().position(|id| *id == key)?).ok()?;
-        let all = i64::try_from(turns.len()).ok()?;
+        let mine = turns.iter().position(|id| *id == key)?;
         let turn = now.div_euclid(UPKEEP_TURN_MS);
-        let ahead = (mine - turn).rem_euclid(all);
         // The end of a turn is left free, for a clock that is behind and a write under way.
         let open = now.rem_euclid(UPKEEP_TURN_MS) < UPKEEP_TURN_MS - UPKEEP_GAP_MS;
-        if all == 1 || (ahead == 0 && open) {
+        if turns.len() == 1 || (open && whose_turn(turn, turns.len()) == mine) {
             return Some(now);
         }
-        let ahead = if ahead == 0 { all } else { ahead };
-        Some(turn.saturating_add(ahead).saturating_mul(UPKEEP_TURN_MS))
+        (1..=MAX_TURNS_AHEAD)
+            .map(|ahead| turn.saturating_add(ahead))
+            .find(|turn| whose_turn(*turn, turns.len()) == mine)
+            .map(|turn| turn.saturating_mul(UPKEEP_TURN_MS))
     }
 
     /// The changes of law on the verified branch, in order.

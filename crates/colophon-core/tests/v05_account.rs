@@ -6985,7 +6985,7 @@ fn the_owners_devices_take_turns_at_upkeep() {
     }
     let all = [f.d.clone(), second, third];
     let (mut turns, mut none) = ([0; 3], 0);
-    for minute in 0..45 {
+    for minute in 0..150 {
         // Entries that keep arriving put nobody's turn off.
         if minute % 7 == 0 {
             rekey_notes(&mut f, 1);
@@ -6999,14 +6999,41 @@ fn the_owners_devices_take_turns_at_upkeep() {
         // The time it is told is when its turn comes.
         for key in &all {
             let at = f.account.upkeep_turn_ms(key).unwrap();
-            assert!(at - f.account.now_ms() <= 15 * 60_000);
+            assert!(at - f.account.now_ms() < 3 * HOUR);
         }
         f.account.advance(f.account.now_ms() + 60_000).unwrap();
     }
-    assert_eq!((turns, none), ([12; 3], 9));
+    assert!(turns.iter().all(|minutes| *minutes >= 20) && none == 30, "{turns:?} {none}");
     let next = f.account.upkeep_turn_ms(&all[1]).unwrap();
     f.account.advance(next).unwrap();
     assert!(has_turn(&f, &all[1]));
+}
+
+/// The other device is gone. One that syncs at a fixed interval still meets its own turn soon, wherever it starts.
+#[test]
+fn a_regular_sync_meets_its_turn_at_upkeep() {
+    let mut f = create(&["notes"]);
+    let gone = f.host.identity(31);
+    let key = f.host.raw_controller(&gone, "Closed Mac", &["approve", "control"]);
+    do_act(&mut f, "device.add", json!({"key": key, "standing": "owner"}));
+    let slot = SlotPlan { controllers: vec![gone.clone()], label: "Closed Mac".into() };
+    let seed = f.host.fresh();
+    let add = f.account.begin_add_slot(&f.d, slot, seed).unwrap();
+    run(&mut f.account, &f.host, add);
+    for minutes in [10, 20, 30, 60] {
+        for _ in 0..40 {
+            // Start in the other's turn.
+            let start = f.account.upkeep_turn_ms(&gone).unwrap() + 5_000;
+            f.account.advance(start).unwrap();
+            let mut syncs = 1;
+            while !has_turn(&f, &f.d) {
+                f.account.advance(f.account.now_ms() + minutes * 60_000).unwrap();
+                syncs += 1;
+            }
+            assert!(syncs <= 15, "every {minutes} minutes: {syncs}");
+            f.account.advance(f.account.now_ms() + 7 * 60_000).unwrap();
+        }
+    }
 }
 
 /// A passkey asks its person, so what its change leaves owed falls to a key that asks nobody.
