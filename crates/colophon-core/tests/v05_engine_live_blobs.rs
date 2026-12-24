@@ -1054,7 +1054,7 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     let reopened = member_engine(&f, &host, &src, &importer, now + 3 * HOUR);
     assert!(reopened
         .account()
-        .import_operation(&records[0], &mut Default::default())
+        .import_operation(&records[0], &Default::default())
         .unwrap()
         .is_none());
     let plan = colophon_core::v05::account::Account::combine_plan(
@@ -1069,8 +1069,9 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     mark_test_copy(&mut third);
     let inner = reopened.account().copy_plan().unwrap();
     let (_, carried) = third.account.copy_run(&inner).unwrap().pop().unwrap();
-    assert_eq!(carried.key, batch.key);
-    assert_eq!(carried.evidence, batch.evidence);
+    // A test copy names neither the library it came from nor an earlier one.
+    assert!(carried.key.starts_with("copy-"), "{}", carried.key);
+    assert_eq!(carried.evidence, json!({"copy": carried.key["copy-".len()..], "kind": "createNotebook"}));
     let nb = match e.query(NOTES, "notebooks", json!({})).unwrap() {
         Outcome::Success { value, .. } => value.to_string(),
         o => panic!("{o:?}"),

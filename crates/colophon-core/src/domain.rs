@@ -107,8 +107,9 @@ pub trait DomainModule: Send + Sync {
     }
 
     /// Point an imported payload's references to earlier operations at their imports. An
-    /// operation ID is a random 128-bit value, so a string that equals one names it, whatever
-    /// field holds it; a module overrides this only to keep a field as it was signed.
+    /// operation ID is a random 128-bit value, so a string that equals one names it in any field
+    /// but the text ones ([`crate::imports::TEXT_FIELDS`]); a module overrides this to keep more
+    /// fields as they were signed.
     fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
         crate::imports::translate_revisions(payload, &[], revisions);
     }

@@ -2121,6 +2121,60 @@ fn a_write_prepared_before_the_member_was_revoked_is_not_returned() {
     assert_eq!(a.records().len(), before, "nothing was held");
 }
 
+/// A move names what is stored and not in effect, so that nothing stays behind unseen.
+#[test]
+fn records_held_for_a_newer_authority_are_named_before_a_move() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let (agent, reader) = (f.host.identity(30), f.host.identity(40));
+    for (id, access) in [(&agent, "write"), (&reader, "read")] {
+        admit(&mut f, id, "Claude", "agent", agent_terms(access), agent_terms(access));
+    }
+    let mut behind = member_session(&f, &reader);
+    let seed = f.host.fresh();
+    let action = f.account.begin_rekey(&["notes".to_string()], &[f.d.clone()], seed).unwrap();
+    let rekeyed = run(&mut f.account, &f.host, action);
+    let mut a = member_session(&f, &agent);
+    let mut written = write_note(&mut a, &mut f.host, "b", "T");
+    assert!(behind.held_back(&[&behind], &[]).is_empty());
+    written.entries.clear();
+    let now = behind.now_ms();
+    merge_done(&mut behind, &written, now);
+    let held = behind.held_back(&[&behind], &[]);
+    assert_eq!(held.values().sum::<usize>(), 1, "{held:?}");
+    assert!(!held.contains_key("held:revokedBackdated"), "{held:?}");
+    merge_done(&mut behind, &rekeyed, now);
+    assert!(behind.held_back(&[&behind], &[]).is_empty());
+}
+
+/// A reader with only the key after a change of keys opens none of what was written before it, so
+/// it can't answer for the whole library.
+#[test]
+fn a_reader_without_an_older_key_does_not_read_a_whole_library() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let reader = f.host.identity(30);
+    admit(&mut f, &reader, "Reader", "agent", agent_terms("write"), agent_terms("write"));
+    let mut first = member_session(&f, &reader);
+    let written = write_note(&mut first, &mut f.host, "b", "T");
+    let now = f.account.now_ms();
+    merge_done(&mut f.account, &written, now);
+    let seed = f.host.fresh();
+    let action = f.account.begin_rekey(&["notes".to_string()], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let whole = member_session(&f, &reader);
+    let mut part = Account::open_with_modules(f.account.objects().clone(), f.account.records().to_vec(), None,
+        Identity::Member(reader.clone()), now, f.account.modules()).unwrap();
+    let steps = part.begin_unlock_epochs().into_iter().filter(|step| step.epoch == 2).collect();
+    part.finish_unlock_epochs(f.host.answer_epochs(&reader, steps)).unwrap();
+    assert!(part.access("notes").is_none(), "it reads what is new");
+    assert_eq!(part.unread(&[&part]), ["notes"]);
+    assert!(part.unread(&[&part, &whole]).is_empty());
+    assert!(part.upgrade_plan(&[&part], &[]).is_err());
+    let plan = serde_json::to_value(part.upgrade_plan(&[&part, &whole], &[]).unwrap()).unwrap();
+    assert_eq!(plan["counts"]["notes"]["createNotebook"], 1, "{plan}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Renew and its shares, demotion, suspension.
 

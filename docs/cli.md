@@ -453,10 +453,13 @@ colophon --json upgrade --from "$OLD" --rehearse
 ```
 
 Add `--with "$SECOND"` to also rehearse bringing a second library's records in. Its result is
-under `with`: what arrived, what could not (`cantBringHere`), and what both hold.
+under `with`: what arrived, what could not (`cantBringHere`), what both hold, and how many
+records the first library also has read differently afterwards (`changedRecords`).
 
 Parts that no key here can read are listed as `unread`. A rehearsal goes on without them and
-does not exit 0; the move itself refuses until a key here can read them.
+does not exit 0; the move itself refuses until a key here can read them. The same goes for a
+key kept here that could not be opened or synced (`keysLeftOut`), files whose bytes are not
+here (`filesNotHere`), and records that are stored but not verified yet (`held`).
 
 Then preview and apply with the returned `review`, as for `combine`:
 
@@ -467,7 +470,9 @@ colophon --json upgrade --from "$OLD" --yes --review "$REVIEW"
 
 It exits 0 only when the new library, as its home returns it, holds the same as the old one.
 After an interruption, or a later change to the old library, preview and apply again: it goes
-on with the same new library and moves only the rest. `toDoAgain` lists what cannot move:
+on with the same new library and moves only the rest, until `importUntil`, a week after the new
+library was made. A later change to a record that the new library has since changed too is
+refused, not put over the newer one: make it again in the new library. `toDoAgain` lists what cannot move:
 members ask to join again, other keys are added again, and the law and thresholds are set
 again. The old library stays open until you close it with `combine --close`.
 

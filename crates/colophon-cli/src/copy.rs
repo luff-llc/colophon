@@ -79,15 +79,24 @@ fn copy_text(v: &Value) -> Option<String> {
         .as_object()
         .map(|c| c.keys().cloned().collect())
         .unwrap_or_default();
+    let left_out: u64 = v["notices"].as_array().into_iter().flatten()
+        .filter(|n| n["reasons"].as_array().is_some_and(|r| r.iter().any(|r| r == colophon_core::v05::account::imports::WRITER_ONLY)))
+        .filter_map(|n| n["count"].as_u64())
+        .sum();
+    let left_out = if left_out == 0 {
+        String::new()
+    } else {
+        format!("\nLeft out: {left_out} changes that only their writer may make.")
+    };
     match (v["copy"].as_str(), end) {
         (Some(id), Some(end)) => Some(format!(
             "Made test library {id} with a copy of {}.\nIts address: {}\nIts home deletes it {end}; \
-             `colophon copy --delete {id}` removes it sooner.",
+             `colophon copy --delete {id}` removes it sooner.{left_out}",
             crate::words::parts(&parts),
             v["address"].as_str().unwrap_or_default()
         )),
         (None, Some(end)) => Some(format!(
-            "A test copy would hold {} and be deleted {end}. Nothing was copied (dry run).",
+            "A test copy would hold {} and be deleted {end}. Nothing was copied (dry run).{left_out}",
             crate::words::parts(&parts)
         )),
         _ => None,

@@ -221,9 +221,24 @@ fn prepare_kept(
     Ok(reply(result))
 }
 
-pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -> Vec<Session> {
+/// The sessions of a library's keys kept here, synced unless this is a preview, and the names of
+/// the keys that could not be read or synced now. A key that may not act in the library (still
+/// waiting, expired or removed) is neither: it has nothing more to bring.
+pub(crate) fn open_sources(
+    env: &mut Env,
+    dirs: Vec<MemberDir>,
+    preview: bool,
+) -> (Vec<Session>, Vec<String>) {
+    let mut left_out = Vec::new();
+    let mut skip = |env: &mut Env, name: &str, error: &CliError| {
+        env.say(&format!("Skipping a source key ({name}): {}", error.detail()));
+        if !matches!(error, CliError::Standing { .. }) {
+            left_out.push(name.to_owned());
+        }
+    };
     let mut source = Vec::new();
     for dir in dirs {
+        let name = dir.name.clone();
         let opened = if preview {
             Session::open_snapshot(env, dir)
         } else {
@@ -231,7 +246,7 @@ pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -
         };
         match opened {
             Ok(session) => source.push(session),
-            Err(error) => env.say(&format!("Skipping a source key: {}", error.detail())),
+            Err(error) => skip(env, &name, &error),
         }
     }
     if !preview
@@ -248,7 +263,7 @@ pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -
         source.retain_mut(|session| match session.sync_required(env) {
             Ok(()) => true,
             Err(error) => {
-                env.say(&format!("Skipping a source key: {}", error.detail()));
+                skip(env, &session.dir.name, &error);
                 false
             }
         });
@@ -257,9 +272,7 @@ pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -
                 session.member.controller
                     || session
                         .sync_required(env)
-                        .map_err(|error| {
-                            env.say(&format!("Skipping a source reader: {}", error.detail()));
-                        })
+                        .map_err(|error| skip(env, &session.dir.name, &error))
                         .is_ok()
             });
         }
@@ -270,11 +283,11 @@ pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -
             Some(session.engine.account().head().0) == newest
                 || session
                     .sync_required(env)
-                    .map_err(|error| env.say(&format!("Skipping a source key: {}", error.detail())))
+                    .map_err(|error| skip(env, &session.dir.name, &error))
                     .is_ok()
         });
     }
-    source
+    (source, left_out)
 }
 
 /// A bare library ID selects its device. A key selector always selects that exact replica.
@@ -406,7 +419,7 @@ fn close_aside(
     }
     let mut dirs = list_members(&env.root)?;
     dirs.retain(|dir| dir.account == id);
-    let mut source = open_sources(env, dirs, review.is_none());
+    let (mut source, _) = open_sources(env, dirs, review.is_none());
     // Check every source namespace through the device that reads its records.
     // Other local keys only supply signatures required by the source's own law.
     let newest = source.iter().map(|s| s.engine.account().head().0).max();

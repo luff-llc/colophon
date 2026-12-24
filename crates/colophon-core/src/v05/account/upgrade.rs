@@ -4,7 +4,7 @@
 //! comparison: after the imports, every namespace of the new library must hold the same state
 //! as the old one. The two are folded independently, so the comparison allows only what a new
 //! library must change: operation IDs and the clocks that order them.
-use super::imports::{output_id, CopyPlan, ImportBatch, VerifiedOperation};
+use super::imports::{blob_kind, is_words, output_id, CopyPlan, ImportBatch, Revisions, VerifiedOperation, BATCH_KIND};
 use super::Account;
 use crate::v05::account::imports::{ImportMode, ImportReport};
 use crate::v05::descriptor::{HistoryAccess, MemberRule};
@@ -26,9 +26,45 @@ pub struct NamespaceCheck {
     pub missing: usize,
     /// Places where the two states differ.
     pub differences: usize,
-    /// The first of them, as paths. A path names no title or text.
+    /// Changes the new library holds and refused to apply, counted as differences too.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub refused: usize,
+    /// The first of the differences, as paths. A path names no title or text.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub first_differences: Vec<String>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// How many of the records `ids` read differently in `after`: wherever a state keeps something
+/// under a record's ID, the two are compared. `ids` are records two libraries both wrote.
+pub fn changed_records(before: &Value, after: &Value, ids: &BTreeSet<String>) -> usize {
+    fn walk<'a>(before: &'a Value, after: &Value, ids: &BTreeSet<String>, out: &mut BTreeSet<&'a str>) {
+        match (before, after) {
+            (Value::Object(a), b) => {
+                for (key, value) in a {
+                    let other = &b[key.as_str()];
+                    if ids.contains(key) {
+                        if value != other {
+                            out.insert(key);
+                        }
+                    } else {
+                        walk(value, other, ids, out);
+                    }
+                }
+            }
+            (Value::Array(a), Value::Array(b)) => {
+                a.iter().zip(b).for_each(|(a, b)| walk(a, b, ids, out));
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(before, after, ids, &mut out);
+    out.len()
 }
 
 /// The whole comparison.
@@ -106,13 +142,92 @@ impl Account {
             .count()
     }
 
+    /// Records of this library that are stored here and not in effect, by why: a move leaves
+    /// them out. `held:revokedBackdated` is for good, and the library shows none of them either;
+    /// anything else may still take effect once this computer has what it lacks.
+    pub fn held_back(&self, readers: &[&Account], without: &[String]) -> BTreeMap<String, usize> {
+        use crate::v05::{live::LiveVerdict, records::Outcome};
+        let mut held = BTreeMap::<String, usize>::new();
+        for ns in self.d.auth.namespaces().iter()
+            .filter(|ns| ns.as_str() != crate::catalog::DEVICE_DECISIONS.namespace && !without.contains(ns))
+        {
+            let Some(reader) = readers.iter().find(|r| self.reads_all(r, ns)) else { continue };
+            for record in reader.d.judgement.records.iter().filter(|r| r.namespace.as_ref() == Some(ns)) {
+                if matches!(record.outcome, Outcome::Held(_) | Outcome::NewerFormat) {
+                    *held.entry(record.outcome.code()).or_default() += 1;
+                }
+            }
+        }
+        for reader in readers.iter().filter(|r| r.head() == self.head()) {
+            for (_, verdict) in reader.live_verdicts() {
+                if matches!(verdict, LiveVerdict::Quarantined(_) | LiveVerdict::Equivocation) {
+                    *held.entry("live".into()).or_default() += 1;
+                }
+            }
+        }
+        held
+    }
+
+    /// Changes of the old library that this one lacks and that belong before something it
+    /// already has for the same record, by namespace. Imported now, they would count as the
+    /// newest and undo it.
+    pub fn upgrade_late(&self, plan: &CopyPlan) -> Result<BTreeMap<String, usize>> {
+        fn id(op: &VerifiedOperation) -> Option<&str> {
+            op.payload["id"].as_str()
+        }
+        let mut spaces = BTreeMap::<&str, Vec<(&VerifiedOperation, bool)>>::new();
+        let revisions = self.revisions(plan.operations(), false)?;
+        for op in plan.operations().iter().filter(|op| op.omission.is_none()) {
+            let ns = op.namespace();
+            let here = self.import_operation(op, &revisions)?.is_none();
+            // The names record is kept right by the host: it names libraries by ID.
+            if !blob_kind(&op.kind) && ns != crate::v05::names::NAMESPACE {
+                spaces.entry(ns).or_default().push((op, here));
+            }
+        }
+        // What was written in this library itself since.
+        let own = self.admitted_operations()?;
+        let mut late = BTreeMap::new();
+        for (ns, ops) in spaces {
+            // The records changed after the current one. A change that names no record is kept in
+            // order with every other.
+            let mut all = own.iter().any(|op| op.namespace == ns && op.kind != BATCH_KIND
+                && !blob_kind(&op.kind) && id(op).is_none());
+            let mut later: BTreeSet<&str> = own.iter()
+                .filter(|op| op.namespace == ns && op.kind != BATCH_KIND)
+                .filter_map(id)
+                .collect();
+            for (op, here) in ops.into_iter().rev() {
+                match (here, id(op)) {
+                    (true, Some(id)) => { later.insert(id); }
+                    (true, None) => all = true,
+                    (false, named) => {
+                        if all || named.map_or(!later.is_empty(), |id| later.contains(id)) {
+                            *late.entry(ns.to_owned()).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(late)
+    }
+
+    /// Every namespace this replica reads, as the state its reads answer from.
+    pub fn readable_states(&self) -> Result<BTreeMap<String, Value>> {
+        self.d.auth.namespaces().iter()
+            .filter(|ns| self.access(ns).is_none())
+            .map(|ns| Ok((ns.clone(), self.namespace_state(ns)?["projection"].take())))
+            .collect()
+    }
+
     /// The publications this new library still lacks from `plan`. Run again after an
     /// interruption, it returns only the rest.
     pub fn upgrade_batches(&self, plan: &CopyPlan) -> Result<Vec<(String, ImportBatch)>> {
         require(self.id().as_str() != plan.source(), "choose two different libraries")?;
         plan.imports.require_clear()?;
         let mut report = ImportReport::default();
-        let writes = self.plan_writes(plan.operations(), ImportMode::Combine, &mut report);
+        let revisions = self.revisions(plan.operations(), false)?;
+        let writes = self.plan_writes(plan.operations(), &revisions, ImportMode::Combine, &mut report);
         report.require_clear()?;
         Ok(writes.writes)
     }
@@ -129,6 +244,7 @@ impl Account {
         require(into.status().is_clean(), "the new library still has records to verify")?;
         let (report, operations) = self.combine_operations_without(readers, without)?;
         report.require_clear()?;
+        let revisions = into.revisions(&operations, false)?;
         let mut by_space = BTreeMap::<&str, Vec<&VerifiedOperation>>::new();
         for op in &operations {
             by_space.entry(op.namespace()).or_default().push(op);
@@ -139,11 +255,10 @@ impl Account {
                 continue;
             }
             let reader = readers.iter().copied()
-                .find(|r| r.head() == self.head() && r.access(ns).is_none()
-                    && r.scope.as_ref().is_none_or(|scope| scope.contains(ns)))
+                .find(|r| self.reads_all(r, ns))
                 .ok_or_else(|| Failure::Unavailable(format!("no source member can read {ns}")))?;
             let ops = by_space.get(ns.as_str()).map_or(&[][..], Vec::as_slice);
-            namespaces.insert(ns.clone(), check_namespace(reader, into, ns, ops, absent)?);
+            namespaces.insert(ns.clone(), check_namespace(reader, into, ns, ops, &revisions, absent)?);
         }
         Ok(UpgradeCheck {
             same: namespaces.values().all(|c: &NamespaceCheck| c.missing == 0 && c.differences == 0),
@@ -169,6 +284,7 @@ fn check_namespace(
     into: &Account,
     ns: &str,
     ops: &[&VerifiedOperation],
+    revisions: &Revisions,
     absent: &BTreeSet<(String, String)>,
 ) -> Result<NamespaceCheck> {
     let mut check = NamespaceCheck::default();
@@ -177,13 +293,15 @@ fn check_namespace(
         .into_iter()
         .collect();
     let mut same = Same::default();
-    let mut revisions = BTreeMap::new();
+    // A link may name a record of any other namespace. That each payload arrived exactly as the
+    // move should write it, links included, is checked by `import_operation` below.
+    same.ids.extend(revisions.pairs().map(|(old, new)| (new.clone(), old.clone())));
     for op in ops.iter().filter(|op| op.omission.is_none()) {
         if op.blob_digest().is_some_and(|d| absent.contains(&(ns.to_owned(), d.to_owned()))) {
             continue;
         }
         check.operations += 1;
-        if into.import_operation(op, &mut revisions)?.is_some() {
+        if into.import_operation(op, revisions)?.is_some() {
             check.missing += 1;
             continue;
         }
@@ -192,7 +310,6 @@ fn check_namespace(
         if let Some(clock) = clocks.get(&new) {
             same.clocks.insert((op.clock, *clock));
         }
-        same.ids.insert(new, op.operation_id.clone());
     }
     same.ids.insert(into.id().as_str().into(), from.id().as_str().into());
     same.ids.insert(into.id().projection_id().into(), from.id().projection_id().into());
@@ -201,6 +318,11 @@ fn check_namespace(
     comparable(&mut new["projection"]);
     same.compare(&old["projection"], &new["projection"], &mut vec![], &mut check);
     // The import bookkeeping differs by design. What it indexes for a reader is the files.
+    // Nothing the old library refused was moved, so the new one has nothing to refuse.
+    if let Some(folded) = into.d.folded.get(ns) {
+        check.refused = folded.fold.state.refused().len();
+        check.differences += check.refused;
+    }
     let files = |state: &Value| -> Value {
         let blobs = state["sidecar"]["blobs"].as_object().into_iter().flatten()
             .filter(|(digest, _)| !absent.contains(&(ns.to_owned(), (*digest).clone())))
@@ -234,6 +356,8 @@ fn comparable(projection: &mut Value) {
         }
     }
     if let Some(state) = projection.pointer_mut("/Module/state").and_then(Value::as_object_mut) {
+        // What the old library refused was left behind; `refused` watches the new one.
+        state.remove("invalid");
         state.remove("prefix");
         state.remove("revision");
         if let Some(order) = state.get_mut("shelf").and_then(|shelf| shelf.get_mut("item_order")) {
@@ -246,6 +370,12 @@ fn comparable(projection: &mut Value) {
         }
     }
     if let Some(kinds) = projection.get_mut("Kinds") {
+        if let Some(kinds) = kinds.as_object_mut() {
+            kinds.remove("invalid_operations");
+        }
+        if let Some(state) = kinds.get_mut("state").and_then(Value::as_object_mut) {
+            state.remove("invalid");
+        }
         without_places(kinds);
     }
 }
@@ -280,6 +410,21 @@ struct Same {
 fn clocked(text: &str) -> Option<(u64, &str)> {
     let (clock, rest) = text.split_once('\0')?;
     (clock.len() == 20).then(|| clock.parse().ok()).flatten().map(|clock| (clock, rest))
+}
+
+/// Whether a list is sorted by what its entries say, as a set is, not by when they were written.
+fn in_text_order(rows: &[Value]) -> bool {
+    fn order(a: &Value, b: &Value) -> std::cmp::Ordering {
+        match (a, b) {
+            (Value::String(a), Value::String(b)) => a.cmp(b),
+            (Value::Array(a), Value::Array(b)) => a.iter().zip(b)
+                .map(|(a, b)| order(a, b))
+                .find(|o| o.is_ne())
+                .unwrap_or_else(|| a.len().cmp(&b.len())),
+            _ => a.to_string().cmp(&b.to_string()),
+        }
+    }
+    rows.windows(2).all(|w| order(&w[0], &w[1]).is_le())
 }
 
 /// The clock of a shelf entry, `[sort key, item]`.
@@ -379,6 +524,9 @@ impl Same {
                 for (key, value) in a {
                     path.push(key.clone());
                     match b.remove(key) {
+                        // A person's words moved as they are, even where they equal an ID.
+                        Some(other) if is_words(key, value) && value != other =>
+                            differs(out, path, "changed"),
                         Some(other) => self.compare(value, other, path, out),
                         None => differs(out, path, "missing"),
                     }
@@ -395,7 +543,7 @@ impl Same {
                     return differs(out, path, "a different number of entries");
                 }
                 // A list kept in ID order reorders under new IDs, so an unequal pair is compared
-                // again in an order both sides share.
+                // again in an order both sides share. Any other list must keep its order.
                 if a.iter().zip(b).all(|(x, y)| self.equal(x, y)) {
                     return;
                 }
@@ -404,6 +552,9 @@ impl Same {
                     rows.sort_by(|x, y| x.0.cmp(&y.0));
                     rows
                 };
+                if !(in_text_order(a) && in_text_order(b)) {
+                    return differs(out, path, "in another order, or changed");
+                }
                 let mut clocks = Vec::new();
                 for (i, (x, y)) in sorted(a, false).iter().zip(&sorted(b, true)).enumerate() {
                     path.push(i.to_string());
@@ -453,5 +604,30 @@ mod tests {
         assert!(!same.equal(&old, &new(21, "two")), "another item in the bucket");
         assert!(!same.equal(&old, &new(22, "one")), "a clock of no moved operation");
         assert!(!same.equal(&old, &new(5, "one")), "an item before those it followed");
+    }
+
+    #[test]
+    fn a_list_in_another_order_or_words_that_changed_are_not_the_same() {
+        let (old_a, old_b, new_a, new_b) = ("1".repeat(64), "2".repeat(64), "4".repeat(64), "3".repeat(64));
+        let mut same = Same::default();
+        same.ids.extend([(new_a.clone(), old_a.clone()), (new_b.clone(), old_b.clone())]);
+        // A set is kept in the order of its IDs, so new IDs order it anew.
+        assert!(same.equal(&json!({"heads": [old_a, old_b]}), &json!({"heads": [new_b, new_a]})));
+        // What was written in an order is not a set.
+        let list = |rows: [&str; 3]| json!({"rows": rows});
+        assert!(same.equal(&list(["b", "a", "c"]), &list(["b", "a", "c"])));
+        assert!(!same.equal(&list(["b", "a", "c"]), &list(["a", "b", "c"])));
+        // An ID in a reference moved with its operation; the same text as a title did not.
+        assert!(same.equal(&json!({"revision": old_a}), &json!({"revision": new_a})));
+        assert!(!same.equal(&json!({"title": old_a}), &json!({"title": new_a})));
+    }
+
+    #[test]
+    fn a_record_both_libraries_have_is_compared_wherever_a_state_keeps_it() {
+        let ids = ["both".to_owned()].into();
+        let state = |title: &str, other: &str| json!({"state": {"books": {"both": {"title": title}, "x": other}}});
+        assert_eq!(changed_records(&state("One", "a"), &state("One", "b"), &ids), 0);
+        assert_eq!(changed_records(&state("One", "a"), &state("Two", "a"), &ids), 1);
+        assert_eq!(changed_records(&state("One", "a"), &json!({}), &ids), 1);
     }
 }

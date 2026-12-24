@@ -168,6 +168,9 @@ fn an_imported_record_names_its_first_writer_as_the_cases_say() {
         assert_eq!(got, case["expect"], "{}", case["why"]);
     }
     assert_eq!(Written::of(&json!({})).unwrap(), None);
+    // The same four values as a list are not the closed object.
+    let list = json!(["a".repeat(32), "Phone", "device", "2026-12-24T00:00:00.000Z"]);
+    assert!(Written::of(&json!({"written": list})).is_err());
 }
 
 #[test]
