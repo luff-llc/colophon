@@ -54,6 +54,25 @@ extension DeviceLibraryFlow {
         var takesNothing: Bool { endsMembership != true && (endsReading ?? []).isEmpty && (endsWriting ?? []).isEmpty }
     }
 
+    /// Widens this app's existing entry to `scope` (the key's whole access) with `app.access`, only growing it and only
+    /// when a preview says the change ends nothing. Nil when the app has no entry on this key yet (`app.add` is next);
+    /// true when the entry is in step afterwards, false when it was left as it is.
+    func keepEverydayEntryInStep(_ session: ColophonSession, app: String, scope: [String: String]) async throws -> Bool? {
+        guard let entry = try await session.worker.lawApp(nonce: app.lowercased()) else { return nil }
+        guard let wider = Self.everydayAccessScope(entry: entry.scope, key: scope) else { return true }
+        let access = try Self.everydayAccessArguments(account: entry.account, scope: wider)
+        let check = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.access", arguments: access))
+        guard check.takesNothing else {
+            Self.log.notice("everyday use not widened: it would end some access")
+            everydayUseWhyNot = "it would end some access"
+            return false
+        }
+        guard self.session === session else { return false }
+        try await session.performAct("app.access", arguments: access)
+        Self.log.notice("everyday use widened to \(wider.count, privacy: .public) collections")
+        return true
+    }
+
     /// Writes the app's everyday use once per library and key, when it's missing and this device can sign it at once, and
     /// widens an existing entry to the key's access when the key was given more since (`app.access`).
     /// Called from the key watch, so it runs at open, after a join or a bring-in, and when this device becomes a key.
@@ -93,20 +112,7 @@ extension DeviceLibraryFlow {
                 }
                 // The app already has an entry on this key: a second `app.add` is refused, so the entry follows the key's
                 // access through `app.access` (a section the key was given after the entry was written), and only grows.
-                if let entry = try await session.worker.lawApp(nonce: app.lowercased()) {
-                    guard let wider = Self.everydayAccessScope(entry: entry.scope, key: scope) else { return true }
-                    let access = try Self.everydayAccessArguments(account: entry.account, scope: wider)
-                    let check = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.access", arguments: access))
-                    guard check.takesNothing else {
-                        Self.log.notice("everyday use not widened: it would end some access")
-                        self?.everydayUseWhyNot = "it would end some access"
-                        return false
-                    }
-                    guard self?.session === session else { return false }
-                    try await session.performAct("app.access", arguments: access)
-                    Self.log.notice("everyday use widened to \(wider.count, privacy: .public) collections")
-                    return true
-                }
+                if let kept = try await self?.keepEverydayEntryInStep(session, app: app, scope: scope) { return kept }
                 let arguments = try Self.everydayUseArguments(member: member, app: app, scope: scope)
                 // Only an act that takes nothing away from anyone is written without a person.
                 let preview = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.add", arguments: arguments))

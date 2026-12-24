@@ -120,28 +120,28 @@ import ColophonHosts
         try await session.ensureCatalog([kitchen])
         _ = await session.syncNow()
         let grant = try #require(session.members.first { $0.id == member }?.grant)
-        #expect(grant.writable.contains("kitchen"))
         let whole = DeviceLibraryFlow.everydayScope(grant)
+        let level = try #require(whole["kitchen"], "the key was given kitchen")
         // The key runs the app, so it acts as the app's entry: not yet in kitchen.
         #expect(try await session.worker.lawApp(nonce: nonce)?.scope["kitchen"] == nil)
 
-        // The next open of the app (a new process: nothing remembered).
-        flow.everydayUseTried = [:]
-        await flow.keepEverydayUse(session)
-        #expect(flow.everydayUseWhyNot == nil, "\(flow.everydayUseWhyNot ?? "")")
-        let after = try #require(try await session.worker.lawApp(nonce: flow.settings.appName.lowercased()))
+        // What the next open does once the app is past its guards (an app that lists kitchen among its collections).
+        let kept = try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName, scope: whole)
+        #expect(kept == true, "\(flow.everydayUseWhyNot ?? "")")
+        let after = try #require(try await session.worker.lawApp(nonce: nonce))
         #expect(after.account == before.account)
         #expect(after.scope == whole)
-        let everyday = Set(session.everydayNamespaces)
-        #expect(Set(flow.app.namespaces.filter { $0 != ColophonSession.deviceNamespace }).isSubset(of: everyday))
-        #expect(everyday.contains("kitchen"))
+        #expect(after.scope["kitchen"] == level)
         #expect(session.staysOpen)
 
-        // In step already: the next open writes nothing.
+        // In step already: nothing more is written.
         let head = try await session.acceptedAuthorityHead().sequence
-        flow.everydayUseTried = [:]
-        await flow.keepEverydayUse(session)
+        let again = try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName, scope: whole)
+        #expect(again == true)
         #expect(try await session.acceptedAuthorityHead().sequence == head)
+        // An app with no entry on this key yet gets nil: app.add comes next.
+        let none = try await flow.keepEverydayEntryInStep(session, app: "Other", scope: whole)
+        #expect(none == nil)
     }
 
     /// The scope that keeps an entry in step only grows it: a level the key lost stays, a wider one is taken.
