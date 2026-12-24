@@ -21,6 +21,7 @@ path = "src/main.rs"
 test-hooks = []
 
 [dependencies]
+colophon-agent = { path = "../colophon-agent" }
 colophon-books = { path = "../colophon-books" }
 colophon-listening = { path = "../colophon-listening" }
 colophon-notes = { path = "../colophon-notes" }
@@ -49,6 +50,7 @@ hmac = "0.12.1"
 sha2.workspace = true
 
 [dev-dependencies]
+colophon-agent = { path = "../colophon-agent" }
 colophon-cli = { path = ".", features = ["test-hooks"] }
 colophon-core = { path = "../colophon-core", features = ["v5-writers"] }
 # The core's own test host and simulated home (crates/colophon-core/tests/v05_engine_support).

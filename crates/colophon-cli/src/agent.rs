@@ -1,0 +1,937 @@
+//! `colophon agent`: a standing agent for an app, by the rules of `colophon-agent`.
+//!
+//! The rules decide what becomes of an answer; this is the host around them. It takes the oldest
+//! waiting request, hands the job to an agent through one of the doors below, and writes what the
+//! rules make of the answer. The agent itself holds no key and never writes.
+//!
+//! | Door | How the job gets there |
+//! | --- | --- |
+//! | `run --command <cmd>` | the job on standard input, the answer on standard output |
+//! | `run --claude` | the same, with Claude Code and no tools |
+//! | `run --url <url>` | a signed webhook (Standard Webhooks headers); the response is the answer |
+//! | `run --wake <url>` | a signed webhook that says only that a request waits; the agent then comes in over MCP |
+//! | `run --routine <url>` | the same, for a Claude Code routine's fire address |
+//! | `mcp` | the agent asks for the job and gives the answer as tools: standard input, `--http` or `--relay` |
+//!
+//! Each agent has its own key: a key is used by one process at a time, so a key shared with
+//! another program would lock the agent out while that program runs.
+use crate::commands::{ok, Reply};
+use crate::dir::{hex, select_member};
+use crate::error::{usage, CliError, CliResult};
+use crate::host::{fresh, Env, Session};
+use crate::mcp::{Called, MemberTools};
+use crate::owner::{acting, Opts};
+use crate::transport::{retry_after, HttpRequest, HttpTransport, Transport};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
+use colophon_agent::{apply, job, judge, kinds, undo, Brief, Ground, MAX_TRIES};
+use colophon_core::domain::{Effect, Spec};
+use colophon_core::v05::account::CallResult;
+use colophon_core::v05::encoding::parse_date;
+use colophon_core::v05::engine::exchange::Method;
+use colophon_core::v05::kinds::Kinds;
+use colophon_core::v05::write::format_date;
+use serde_json::{json, Map, Value};
+use std::io::{Read, Write as _};
+use std::time::{Duration, Instant};
+
+/// How long a claimed request stays with an agent that gives no answer.
+const LEASE_MS: i64 = 30 * 60_000;
+/// How long a door waits for an answer. Shorter than the lease, so an answer is never late.
+const ANSWER: Duration = Duration::from_secs(300);
+/// The most of an answer that is read.
+const MAX_ANSWER: u64 = 1 << 20;
+/// The most records of one kind an agent is shown: the latest.
+const MAX_SHOWN: usize = 200;
+/// The most earlier offers an agent is shown.
+const MAX_OFFERS: usize = 50;
+/// What the waker and the looker remember, in the member's folder.
+const MEMORY: &str = "agent.json";
+
+const HELP: &str = "agent run | mcp | kinds | module | ask | show | take | decline | undo | allow (see colophon help)";
+
+/// `colophon agent <verb>`.
+pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let (verb, rest) = rest.split_first().ok_or_else(|| usage(HELP))?;
+    if verb == "kinds" && rest.is_empty() {
+        let v = Value::Array(kinds());
+        return Ok(ok(v.clone(), format!("{v:#}")));
+    }
+    if verb == "mcp" {
+        // `--brief` is ours; the rest is what `mcp` takes.
+        let at = rest.iter().position(|a| a == "--brief").ok_or_else(|| usage("agent mcp needs --brief <file>"))?;
+        let brief = brief(rest.get(at + 1).map(String::as_str))?;
+        let others: Vec<String> = rest[..at].iter().chain(&rest[at + 2..]).cloned().collect();
+        if others.is_empty() {
+            return serve_stdio(env, wanted, brief);
+        }
+        return crate::relay::serve(env, wanted, &others, Some(brief));
+    }
+    let o = Opts::parse(
+        rest,
+        &[
+            "--brief", "--kinds", "--command", "--url", "--wake", "--routine", "--secret-file", "--token-file", "--every",
+            "--look", "--agent", "--kind", "--fields", "--until",
+        ],
+        &["--claude", "--once", "--make", "--off"],
+    )?;
+    let brief = brief(o.get("--brief"))?;
+    match (verb.as_str(), o.positionals.as_slice()) {
+        ("module", []) => module(&o, &brief),
+        ("run", []) => run(env, wanted, &o, &brief),
+        ("ask", [text]) => {
+            let mut s = acting(env, wanted)?;
+            let id = hex(&fresh()?[..8]);
+            let now = format_date(env.now());
+            write(&mut s, &brief, "request", json!({"id": id, "text": text, "at": now, "day": &now[..10], "status": "waiting"}))?;
+            s.sync_active(env)?;
+            Ok(ok(json!({"ok": true, "request": id}), format!("Asked. The answer comes under {id}.")))
+        }
+        ("show", []) => show(env, wanted, &brief),
+        ("take" | "decline" | "undo", [id]) => respond(env, wanted, &brief, verb, id),
+        ("allow", []) => allow(env, wanted, &brief, &o),
+        _ => Err(usage(HELP)),
+    }
+}
+
+fn read_file(path: &str) -> CliResult<Value> {
+    let text = std::fs::read_to_string(path).map_err(|e| usage(format!("{path}: {e}")))?;
+    serde_json::from_str(&text).map_err(|e| usage(format!("{path} is not JSON: {e}")))
+}
+
+fn brief(path: Option<&str>) -> CliResult<Brief> {
+    let path = path.ok_or_else(|| usage("agent needs --brief <file>"))?;
+    Brief::read(&read_file(path)?).map_err(|e| usage(format!("{path}: {e}")))
+}
+
+/// The module document that brings an app's kinds and its agent in one install.
+fn module(o: &Opts, brief: &Brief) -> CliResult<Reply> {
+    let path = o.get("--kinds").ok_or_else(|| usage("agent module needs --kinds <the app's kinds>"))?;
+    let mut all = read_file(path)?.as_array().cloned().ok_or_else(|| usage(format!("{path} is a list of kinds")))?;
+    all.extend(kinds());
+    all.sort_by_key(|k| k["name"].as_str().map(str::to_string));
+    let known = Kinds::parse(all.clone()).map_err(|e| usage(format!("{path}: {e}")))?;
+    fits(brief, &known).map_err(usage)?;
+    let ns = &brief.namespace;
+    let v = json!({
+        "format": "colophon/module/1",
+        "name": brief.name,
+        "about": brief.about,
+        "kinds": {ns: all},
+        "asks": [{"id": "agent", "acts": [format!("{ns}.read"), format!("{ns}.write")]}],
+        "agent": read_file(o.get("--brief").unwrap_or_default())?,
+    });
+    Ok(ok(v.clone(), format!("{v:#}")))
+}
+
+/// Whether a namespace has every kind and field a brief names, and the four kinds of the agent.
+fn fits(brief: &Brief, known: &Kinds) -> Result<(), String> {
+    let field = |kind: &str, f: &str| known.documents().iter().any(|d| d["name"] == kind && d["fields"].get(f).is_some());
+    for kind in brief.see.iter().map(String::as_str).chain(colophon_agent::OWN_KINDS) {
+        if known.get(kind).is_none() {
+            return Err(format!("{} has no kind \"{kind}\"", brief.namespace));
+        }
+    }
+    for (kind, fields) in &brief.touch {
+        if let Some(f) = fields.iter().find(|f| !field(kind, f)) {
+            return Err(format!("{kind} has no field \"{f}\""));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Records
+
+fn call(s: &mut Session, brief: &Brief, tool: &str, input: Value) -> CliResult<Value> {
+    match s.call(&format!("{}__{tool}", brief.namespace), input, None, None)? {
+        CallResult::Read { value } => Ok(value),
+        CallResult::Written { .. } => Ok(Value::Null),
+        CallResult::Proposed { .. } => {
+            Err(CliError::refused("notGranted", "the agent's key may only suggest here; it needs to write"))
+        }
+    }
+}
+
+fn write(s: &mut Session, brief: &Brief, kind: &str, payload: Value) -> CliResult<()> {
+    call(s, brief, kind, payload).map(drop)
+}
+
+/// A record's fields with its `id`, or none.
+fn get(s: &mut Session, brief: &Brief, kind: &str, id: &str) -> CliResult<Option<Value>> {
+    let r = call(s, brief, "get", json!({"kind": kind, "id": id}))?;
+    Ok((!r.is_null()).then(|| flat(&r)))
+}
+
+fn flat(record: &Value) -> Value {
+    let mut v = record["value"].clone();
+    v["id"] = record["id"].clone();
+    v
+}
+
+/// Every record of a kind, the last written last.
+fn all(s: &mut Session, brief: &Brief, kind: &str) -> CliResult<Vec<Value>> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut input = json!({"kind": kind, "limit": 200});
+    loop {
+        let page = call(s, brief, "list", input.clone())?;
+        out.extend(page["items"].as_array().into_iter().flatten().cloned());
+        match page.get("nextCursor") {
+            Some(Value::String(next)) => input["cursor"] = json!(next),
+            _ => break,
+        }
+    }
+    out.sort_by_key(|r| r["updated"]["clock"].as_u64());
+    Ok(out.iter().map(flat).collect())
+}
+
+/// The offers nobody asked for, oldest first.
+fn unasked(s: &mut Session, brief: &Brief) -> CliResult<Vec<Value>> {
+    let mut changes = all(s, brief, "change")?;
+    changes.retain(|c| c.get("request").is_none());
+    Ok(changes)
+}
+
+/// The app's records as the agent sees them, and whether some were left out.
+fn records(s: &mut Session, brief: &Brief) -> CliResult<Map<String, Value>> {
+    let mut out = Map::new();
+    for kind in &brief.see {
+        let mut found = all(s, brief, kind)?;
+        found.retain(|r| !brief.remove.iter().any(|f| r[f] == true));
+        let from = found.len().saturating_sub(MAX_SHOWN);
+        out.insert(kind.clone(), json!(found.split_off(from)));
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The desk: a request is claimed, answered and closed here, whichever door the agent uses.
+
+fn the_job(s: &mut Session, brief: &Brief, id: &str, request: Option<&Value>) -> CliResult<Value> {
+    let records = records(s, brief)?;
+    let mut offers = unasked(s, brief)?;
+    let from = offers.len().saturating_sub(MAX_OFFERS);
+    let me = s.id().to_string();
+    let mut allows = all(s, brief, "allow")?;
+    allows.retain(|a| a["agent"] == me.as_str() && a["off"] != true);
+    Ok(job(brief, id, request, &records, &offers.split_off(from), &allows))
+}
+
+/// Says that this agent stands ready, when what it says of itself has changed.
+fn stand(s: &mut Session, brief: &Brief, looks: i64) -> CliResult<()> {
+    let known = Kinds::parse(call(s, brief, "kinds", json!({}))?.as_array().cloned().unwrap_or_default())
+        .map_err(|e| CliError::local(e.to_string()))?;
+    fits(brief, &known).map_err(|e| CliError::refused("kinds", &format!("{e}: add the agent's kinds first (colophon agent kinds)")))?;
+    let me = s.id().to_string();
+    let want = json!({"id": me, "label": brief.name, "about": brief.about, "looks": looks});
+    if get(s, brief, "agent", &me)?.as_ref() != Some(&want) {
+        write(s, brief, "agent", want)?;
+    }
+    Ok(())
+}
+
+/// The next request for this agent, claimed: one it already holds, or the oldest that waits.
+fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value>> {
+    s.sync_required(env)?;
+    let me = s.id().to_string();
+    let now = env.now();
+    let mut held = None;
+    let mut waiting = Vec::new();
+    for r in all(s, brief, "request")? {
+        let late = r["since"].as_str().and_then(parse_date).is_none_or(|t| now - t > LEASE_MS);
+        match r["status"].as_str() {
+            _ if r["removed"] == true => {}
+            Some("done" | "failed") => {}
+            // Stopped between the reply and the end: what was decided is carried out.
+            Some("working") if r["by"] == me.as_str() && r.get("changes").is_some() => finish(s, brief, &r)?,
+            Some("working") if !late => {
+                if r["by"] == me.as_str() {
+                    held = Some(r);
+                }
+            }
+            Some("working") => {
+                give_back(s, brief, &r, "agent")?;
+                if tries(&r) < MAX_TRIES {
+                    waiting.push(r);
+                }
+            }
+            _ => waiting.push(r),
+        }
+    }
+    if let Some(r) = held {
+        let id = r["id"].as_str().unwrap_or_default();
+        return the_job(s, brief, id, Some(&r)).map(Some);
+    }
+    waiting.sort_by_key(|r| r["at"].as_str().map(str::to_string));
+    for r in waiting {
+        let id = r["id"].as_str().unwrap_or_default().to_string();
+        write(s, brief, "request", json!({
+            "id": id, "status": "working", "by": me, "since": format_date(now), "tries": tries(&r) + 1,
+        }))?;
+        s.sync_required(env)?;
+        // Another agent may have claimed it at the same moment: the library says whose it is.
+        match get(s, brief, "request", &id)? {
+            Some(r) if r["by"] == me.as_str() && r["status"] == "working" => {
+                return the_job(s, brief, &id, Some(&r)).map(Some);
+            }
+            _ => {}
+        }
+    }
+    s.sync_required(env)?;
+    Ok(None)
+}
+
+fn tries(r: &Value) -> i64 {
+    r["tries"].as_i64().unwrap_or(0)
+}
+
+/// Puts a claimed request back for another try, or ends it when it was tried often enough.
+fn give_back(s: &mut Session, brief: &Brief, r: &Value, problem: &str) -> CliResult<()> {
+    let end = tries(r) >= MAX_TRIES;
+    write(s, brief, "request", if end {
+        json!({"id": r["id"], "status": "failed", "problem": problem, "tries": 0})
+    } else {
+        json!({"id": r["id"], "status": "waiting"})
+    })
+}
+
+/// A look at the app with nothing asked.
+fn look(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Value> {
+    s.sync_required(env)?;
+    let id = format!("look.{}", hex(&fresh()?[..6]));
+    the_job(s, brief, &id, None)
+}
+
+fn is_look(id: &str) -> bool {
+    id.strip_prefix("look.").is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Takes an answer: judges it on the records as they are now, and writes what comes of it.
+fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value, offers_only: bool) -> CliResult<Value> {
+    s.sync_required(env)?;
+    let me = s.id().to_string();
+    let request = get(s, brief, "request", id)?;
+    match &request {
+        Some(r) if r["status"] == "working" && r["by"] == me.as_str() && r.get("changes").is_none() => {}
+        Some(_) => return Err(CliError::refused("notYours", "that request is not waiting for your answer")),
+        None if is_look(id) => {
+            if all(s, brief, "change")?.iter().any(|c| c["id"].as_str().is_some_and(|c| c.starts_with(&format!("{id}.")))) {
+                return Err(CliError::refused("answered", "that look was answered"));
+            }
+        }
+        None => return Err(CliError::refused("notFound", "there is no such job")),
+    }
+    let known = Kinds::parse(call(s, brief, "kinds", json!({}))?.as_array().cloned().unwrap_or_default())
+        .map_err(|e| CliError::local(e.to_string()))?;
+    let (allows, offers) = (all(s, brief, "allow")?, unasked(s, brief)?);
+    let mut now_of: std::collections::BTreeMap<(String, String), Value> = Default::default();
+    for kind in &brief.see {
+        for r in all(s, brief, kind)? {
+            now_of.insert((kind.clone(), r["id"].as_str().unwrap_or_default().to_string()), r);
+        }
+    }
+    let now = format_date(env.now());
+    let mut judged = judge(
+        brief,
+        &Ground {
+            job: id,
+            agent: &me,
+            text: request.as_ref().map(|r| r["text"].as_str().unwrap_or_default()),
+            record: &|kind, record| now_of.get(&(kind.to_string(), record.to_string())).cloned(),
+            allows: &allows,
+            offers: &offers,
+            now: &now,
+            offers_only,
+        },
+        given,
+    )
+    .map_err(|why| CliError::refused("unclear", why))?;
+    // The rules know the brief; the app's kinds say whether a value fits its field.
+    let documents = known.documents();
+    let mut unfit = Vec::new();
+    judged.changes.retain(|c| {
+        let mut payload = c["set"].clone();
+        payload["id"] = c["record"].clone();
+        let kind = c["kind"].as_str().unwrap_or_default();
+        let whole = c["made"] != true
+            || documents
+                .iter()
+                .find(|d| d["name"] == kind)
+                .and_then(|d| d["required"].as_array())
+                .is_none_or(|r| r.iter().filter_map(Value::as_str).all(|f| c["set"].get(f).is_some()));
+        let fits = whole
+            && known.get(kind).is_some_and(|k| k.check(&payload).is_ok())
+            && known.get("change").is_some_and(|k| k.check(c).is_ok());
+        if !fits {
+            unfit.push(c["label"].clone());
+        }
+        fits
+    });
+    // Left by a try that stopped halfway, none of it carried out: written over, or called off.
+    let mut half = if request.is_some() { all(s, brief, "change")? } else { vec![] };
+    half.retain(|c| c["request"] == id);
+    for old in half.iter().filter(|old| !judged.changes.iter().any(|c| c["id"] == old["id"])) {
+        write(s, brief, "change", json!({"id": old["id"], "answer": "undone"}))?;
+    }
+    for c in &judged.changes {
+        let mut c = c.clone();
+        if half.iter().any(|old| old["id"] == c["id"]) {
+            for (field, none) in [("made", json!(false)), ("was", json!({})), ("quote", json!("")), ("why", json!(""))] {
+                if c.get(field).is_none() {
+                    c[field] = none;
+                }
+            }
+        }
+        write(s, brief, "change", c)?;
+    }
+    let mut out = json!({
+        "ok": true,
+        "job": id,
+        "changes": judged.changes.iter().map(|c| json!({"id": c["id"], "form": c["form"], "label": c["label"]})).collect::<Vec<_>>(),
+        "dropped": judged.dropped.iter().map(|(n, why)| json!({"change": n, "why": why})).collect::<Vec<_>>(),
+    });
+    if !unfit.is_empty() {
+        out["unfit"] = json!(unfit);
+    }
+    match request {
+        Some(mut r) => {
+            let said = json!({"id": id, "reply": judged.reply, "changes": judged.changes.len()});
+            write(s, brief, "request", said.clone())?;
+            r["reply"] = said["reply"].clone();
+            finish(s, brief, &r)?;
+        }
+        None => carry_out(s, brief, &judged.changes)?,
+    }
+    s.sync_active(env)?;
+    Ok(out)
+}
+
+/// Carries out a request's decided changes and closes it. Doing it twice does nothing more.
+fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<()> {
+    let mut changes = all(s, brief, "change")?;
+    changes.retain(|c| c["request"] == r["id"]);
+    carry_out(s, brief, &changes)?;
+    write(s, brief, "request", json!({"id": r["id"], "status": "done"}))
+}
+
+fn carry_out(s: &mut Session, brief: &Brief, changes: &[Value]) -> CliResult<()> {
+    for c in changes.iter().filter(|c| c["form"] == "done" && c.get("answer").is_none()) {
+        let (kind, record) = (c["kind"].as_str().unwrap_or_default(), c["record"].as_str().unwrap_or_default());
+        let now = get(s, brief, kind, record)?;
+        if let Some(fields) = apply(c, now.as_ref()) {
+            // The app's own rules may still say no: then it was not done, and the person sees that.
+            if let Err(e) = write(s, brief, kind, fields) {
+                eprintln!("colophon agent: {}: {}", c["label"].as_str().unwrap_or_default(), e.detail());
+                write(s, brief, "change", json!({"id": c["id"], "answer": "undone"}))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The agent could not answer: the request waits for another try.
+fn give_up(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, problem: &str) -> CliResult<()> {
+    let me = s.id().to_string();
+    if let Some(r) = get(s, brief, "request", id)? {
+        if r["status"] == "working" && r["by"] == me.as_str() && r.get("changes").is_none() {
+            give_back(s, brief, &r, problem)?;
+            s.sync_active(env)?;
+            return Ok(());
+        }
+    }
+    Err(CliError::refused("notYours", "that request is not waiting for your answer"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// MCP: the agent comes in and asks.
+
+/// The tools an agent gets instead of the member's own.
+pub(crate) fn tools() -> Vec<Spec> {
+    let spec = |name: &str, description: &str, properties: Value, required: Value| Spec {
+        name: name.into(),
+        description: description.into(),
+        input_schema: json!({"type": "object", "additionalProperties": false, "properties": properties, "required": required}),
+        effect: Some(Effect::Write),
+    };
+    let text = json!({"type": "string"});
+    vec![
+        spec(
+            "agent_next",
+            "Take the next request a person wrote in this app. The answer is a job with its own instructions, or null when \
+             nothing waits. Answer it with agent_answer.",
+            json!({}),
+            json!([]),
+        ),
+        spec(
+            "agent_look",
+            "Look at the app when nobody asked anything, to offer something that helps now. The answer is a job with its own \
+             instructions. Answer it with agent_answer, or not at all.",
+            json!({}),
+            json!([]),
+        ),
+        spec(
+            "agent_answer",
+            "Answer a job. The app checks each change: what the person asked for is done, the rest is offered to them.",
+            json!({"job": text, "reply": text, "changes": {"type": "array", "items": {"type": "object"},
+                   "description": "As the job's \"answer\" schema says."}}),
+            json!(["job", "reply", "changes"]),
+        ),
+        spec("agent_give_up", "Hand a job back: the request waits for another try.", json!({"job": text}), json!(["job"])),
+    ]
+}
+
+/// A call to one of [`tools`]. `offers_only` for an agent that may only suggest.
+pub(crate) fn mcp_call(env: &mut Env, s: &mut Session, brief: &Brief, tool: &str, input: &Value, offers_only: bool) -> Called {
+    let id = input["job"].as_str().unwrap_or_default();
+    let done = match tool {
+        "agent_next" => next(env, s, brief).map(|job| json!({"ok": true, "job": job})),
+        "agent_look" => look(env, s, brief).map(|job| json!({"ok": true, "job": job})),
+        "agent_answer" => answer(env, s, brief, id, input, offers_only),
+        "agent_give_up" => give_up(env, s, brief, id, "agent").map(|()| json!({"ok": true})),
+        _ => return Called::Unknown,
+    };
+    match done {
+        Ok(v) => Called::Reply(v),
+        Err(e) => Called::Failed(e.to_json()),
+    }
+}
+
+/// Opens a member for an agent that comes in over MCP.
+pub(crate) fn ready(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<()> {
+    s.sync_required(env)?;
+    // When it comes is up to it: a request is called unattended after two days.
+    stand(s, brief, 86_400)?;
+    s.sync_active(env).map(drop)
+}
+
+fn serve_stdio(env: &mut Env, wanted: Option<&str>, brief: Brief) -> CliResult<Reply> {
+    let mut session = crate::join::open(env, select_member(&env.root, wanted)?)?;
+    ready(env, &mut session, &brief)?;
+    let tools = MemberTools { env, session, synced_ms: None, agent: Some(brief) };
+    crate::mcp::run(&mut crate::mcp::Server::new(tools), std::io::stdin().lock(), std::io::stdout().lock())?;
+    // Standard output carries only protocol messages.
+    std::process::exit(0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Doors: the job goes to the agent.
+
+enum Door {
+    Command(Vec<String>),
+    Claude,
+    Url { url: String, secret: Vec<u8> },
+    Wake { url: String, secret: Vec<u8> },
+    Routine { url: String, token: String },
+}
+
+impl Door {
+    fn read(o: &Opts) -> CliResult<Door> {
+        let file = |k: &str| o.get(k).ok_or_else(|| usage(format!("this door needs {k} <0600 file>")));
+        let mut doors = Vec::new();
+        if let Some(c) = o.get("--command") {
+            doors.push(Door::Command(vec!["/bin/sh".into(), "-c".into(), c.into()]));
+        }
+        if o.has("--claude") {
+            doors.push(Door::Claude);
+        }
+        if let Some(url) = o.get("--url") {
+            doors.push(Door::Url { url: url.into(), secret: secret(file("--secret-file")?)? });
+        }
+        if let Some(url) = o.get("--wake") {
+            doors.push(Door::Wake { url: url.into(), secret: secret(file("--secret-file")?)? });
+        }
+        if let Some(url) = o.get("--routine") {
+            doors.push(Door::Routine { url: url.into(), token: crate::relay::read_token(file("--token-file")?)? });
+        }
+        match doors.len() {
+            1 => Ok(doors.remove(0)),
+            _ => Err(usage("agent run takes one of --command, --claude, --url, --wake or --routine")),
+        }
+    }
+
+    /// Whether the door only says that something waits.
+    fn only_wakes(&self) -> bool {
+        matches!(self, Door::Wake { .. } | Door::Routine { .. })
+    }
+
+    /// Hands over a job and brings back the answer.
+    fn ask(&self, job: &Value, now: i64) -> CliResult<Value> {
+        match self {
+            Door::Command(argv) => {
+                let out = pipe(argv, job.to_string().as_bytes())?;
+                read_answer(&out)
+            }
+            Door::Claude => {
+                // "@" in a prompt makes Claude Code read a file of that name; "\u0040" is the same letter in JSON.
+                let input = job.to_string().replace('@', "\\u0040");
+                let argv: Vec<String> = [
+                    "claude", "-p", "--output-format", "json", "--json-schema", &job["answer"].to_string(), "--system-prompt",
+                    "Your job is the JSON on standard input. Follow its `instructions`.", "--tools", "", "--strict-mcp-config",
+                    "--setting-sources", "", "--no-session-persistence",
+                ]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+                let said = read_answer(&pipe(&argv, input.as_bytes())?)?;
+                if said["is_error"] == true {
+                    return Err(CliError::transport(format!("Claude: {}", said["result"].as_str().unwrap_or("no answer"))));
+                }
+                match said.get("structured_output") {
+                    Some(v) if v.is_object() => Ok(v.clone()),
+                    _ => read_answer(said["result"].as_str().unwrap_or_default().as_bytes()),
+                }
+            }
+            Door::Url { url, secret } => {
+                let name = if job["request"].is_null() { "app.look" } else { "request.waiting" };
+                read_answer(&post(url, secret, name, job, job["job"].as_str().unwrap_or_default(), now)?)
+            }
+            Door::Wake { .. } | Door::Routine { .. } => Err(CliError::local("a wake brings no answer")),
+        }
+    }
+
+    /// Says that a request waits, and no more: the words stay in the library.
+    fn wake(&self, brief: &Brief, id: &str, now: i64) -> CliResult<()> {
+        match self {
+            Door::Wake { url, secret } => {
+                post(url, secret, "request.waiting", &json!({"namespace": brief.namespace, "request": id}), id, now).map(drop)
+            }
+            Door::Routine { url, token } => {
+                let text = format!(
+                    "A request waits for {} in {}. Call agent_next on its MCP server, do the job it gives you with agent_answer, and \
+                     repeat until the job is null.",
+                    brief.name, brief.namespace
+                );
+                let headers = vec![
+                    ("Authorization".into(), format!("Bearer {token}")),
+                    ("Content-Type".into(), "application/json".into()),
+                    ("anthropic-version".into(), "2026-10-21".into()),
+                ];
+                send(url, headers, json!({"text": text}).to_string().into_bytes(), now).map(drop)
+            }
+            _ => Err(CliError::local("this door brings the whole job")),
+        }
+    }
+}
+
+/// A `whsec_` secret from a 0600 file.
+fn secret(path: &str) -> CliResult<Vec<u8>> {
+    let text = crate::relay::read_token(path)?;
+    text.strip_prefix("whsec_")
+        .and_then(|b| STANDARD.decode(b).ok())
+        .filter(|b| (24..=64).contains(&b.len()))
+        .ok_or_else(|| usage("--secret-file holds whsec_ and 24 to 64 bytes in base64"))
+}
+
+/// The Standard Webhooks signature of a message.
+fn signature(secret: &[u8], id: &str, at: i64, body: &[u8]) -> CliResult<String> {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret).map_err(|e| CliError::local(e.to_string()))?;
+    mac.update(format!("{id}.{at}.").as_bytes());
+    mac.update(body);
+    Ok(format!("v1,{}", STANDARD.encode(mac.finalize().into_bytes())))
+}
+
+fn post(url: &str, secret: &[u8], name: &str, data: &Value, id: &str, now: i64) -> CliResult<Vec<u8>> {
+    let body = json!({"eventId": id, "name": name, "timestamp": format_date(now), "data": data}).to_string().into_bytes();
+    let at = now / 1000;
+    let headers = vec![
+        ("Content-Type".into(), "application/json".into()),
+        ("webhook-id".into(), id.to_string()),
+        ("webhook-timestamp".into(), at.to_string()),
+        ("webhook-signature".into(), signature(secret, id, at, &body)?),
+    ];
+    send(url, headers, body, now)
+}
+
+fn send(url: &str, headers: Vec<(String, String)>, body: Vec<u8>, now: i64) -> CliResult<Vec<u8>> {
+    let req = HttpRequest { method: Method::Post, url: url.into(), headers, body };
+    let r = HttpTransport::with_deadline(true, ANSWER).send(&req).map_err(CliError::transport)?;
+    match r.status {
+        200..=299 => Ok(r.body),
+        429 | 503 => Err(CliError::wait("The agent is busy.", now, retry_after(&r).unwrap_or(60))),
+        status => Err(CliError::transport(format!("the agent answered {status}"))),
+    }
+}
+
+fn read_answer(bytes: &[u8]) -> CliResult<Value> {
+    serde_json::from_slice(bytes).map_err(|_| CliError::refused("unclear", "the agent's answer is not JSON"))
+}
+
+/// Runs a program with `input` on standard input and gives what it printed, within [`ANSWER`].
+fn pipe(argv: &[String], input: &[u8]) -> CliResult<Vec<u8>> {
+    use std::process::{Command, Stdio};
+    let failed = |e: std::io::Error| CliError::local(format!("{}: {e}", argv[0]));
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        // The agent works from the job alone: not in this folder, and without what names the key.
+        .current_dir(std::env::temp_dir())
+        .env_remove("COLOPHON_HOME")
+        .env_remove("COLOPHON_MEMBER")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let input = input.to_vec();
+    std::thread::spawn(move || {
+        if let Some(mut to) = stdin {
+            let _ = to.write_all(&input);
+        }
+    });
+    let (done, out) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut said = Vec::new();
+        if let Some(from) = stdout {
+            let _ = from.take(MAX_ANSWER).read_to_end(&mut said);
+        }
+        let _ = done.send(said);
+    });
+    let started = Instant::now();
+    let said = out.recv_timeout(ANSWER);
+    let status = loop {
+        match child.try_wait().map_err(failed)? {
+            Some(status) => break Some(status),
+            None if said.is_err() || started.elapsed() > ANSWER => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    match (status, said) {
+        // Claude Code says why it failed on standard output.
+        (Some(s), Ok(said)) if s.success() || said.first() == Some(&b'{') => Ok(said),
+        (Some(s), _) => Err(CliError::transport(format!("the agent's program ended with {s}"))),
+        (None, _) => Err(CliError::transport("the agent gave no answer in time")),
+    }
+}
+
+/// `6h`, `30m`, `20s`, `1d` in seconds.
+fn seconds(text: &str) -> CliResult<i64> {
+    let bad = || usage(format!("{text} is not a time: give 20s, 30m, 6h or 1d"));
+    let unit = match text.chars().last() {
+        Some('s') => 1,
+        Some('m') => 60,
+        Some('h') => 3_600,
+        Some('d') => 86_400,
+        _ => return Err(bad()),
+    };
+    text[..text.len() - 1].parse::<i64>().ok().filter(|n| (1..=10_000).contains(n)).map(|n| n * unit).ok_or_else(bad)
+}
+
+fn run(env: &mut Env, wanted: Option<&str>, o: &Opts, brief: &Brief) -> CliResult<Reply> {
+    let door = Door::read(o)?;
+    let every = o.get("--every").map_or(Ok(20), seconds)?;
+    let looks = o.get("--look").map(seconds).transpose()?;
+    if door.only_wakes() && looks.is_some() {
+        return Err(usage("--look needs a door that brings the answer back; an agent on MCP calls agent_look itself"));
+    }
+    let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
+    let mut worked = Vec::new();
+    let mut stood = false;
+    let mut wait = every as u64;
+    loop {
+        match round(env, &mut s, brief, &door, every, looks, &mut stood) {
+            Ok(done) => {
+                wait = every as u64;
+                if o.has("--once") {
+                    worked.extend(done);
+                    return Ok(ok(json!({"ok": true, "jobs": worked}), format!("{} jobs.", worked.len())));
+                }
+            }
+            Err(e) if o.has("--once") => return Err(e),
+            // The key was removed or ended: nothing will change by itself.
+            Err(e) if e.exit_code() == crate::error::EXIT_NOT_JOINED => return Err(e),
+            Err(e) => {
+                env.say(&format!("colophon agent: {}", e.detail()));
+                // An agent that is away for a moment must not use up a request's tries.
+                wait = (wait * 2).min(600);
+            }
+        }
+        (env.sleep)(wait * 1_000);
+    }
+}
+
+/// One round: every waiting request, then a look when one is due.
+fn round(
+    env: &mut Env,
+    s: &mut Session,
+    brief: &Brief,
+    door: &Door,
+    every: i64,
+    looks: Option<i64>,
+    stood: &mut bool,
+) -> CliResult<Vec<Value>> {
+    let folder = s.dir.open(false)?;
+    let mut memory: Value = folder
+        .read(MEMORY, 1 << 20)?
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let mut done = Vec::new();
+    if door.only_wakes() {
+        s.sync_required(env)?;
+        let mut woken = Map::new();
+        for r in all(s, brief, "request")? {
+            let id = r["id"].as_str().unwrap_or_default();
+            if r["removed"] == true || !matches!(r["status"].as_str(), None | Some("waiting")) {
+                continue;
+            }
+            // Once for each try: a request that comes back waiting is worth another call.
+            if memory["woken"][id] != tries(&r) {
+                door.wake(brief, id, env.now())?;
+                done.push(json!({"job": id, "woken": true}));
+            }
+            woken.insert(id.to_string(), json!(tries(&r)));
+            memory["woken"] = json!(woken);
+            folder.write_atomic(MEMORY, memory.to_string().as_bytes())?;
+        }
+        return Ok(done);
+    }
+    if !*stood {
+        s.sync_required(env)?;
+        stand(s, brief, every)?;
+        *stood = true;
+    }
+    while let Some(job) = next(env, s, brief)? {
+        let id = job["job"].as_str().unwrap_or_default();
+        match door.ask(&job, env.now()).and_then(|a| answer(env, s, brief, id, &a, false)) {
+            Ok(v) => done.push(v),
+            Err(e) => {
+                give_up(env, s, brief, id, if e.reason() == "unclear" { "unclear" } else { "agent" })?;
+                return Err(e);
+            }
+        }
+    }
+    if let Some(looks) = looks {
+        let now = env.now();
+        if memory["looked"].as_i64().is_none_or(|t| now - t >= looks * 1_000) {
+            let job = look(env, s, brief)?;
+            // Nothing new since the last look: nothing to think about.
+            use sha2::{Digest, Sha256};
+            let seen = hex(&Sha256::digest(job["records"].to_string().as_bytes()));
+            let new = memory["seen"] != seen;
+            memory["looked"] = json!(now);
+            memory["seen"] = json!(seen);
+            folder.write_atomic(MEMORY, memory.to_string().as_bytes())?;
+            if new {
+                let id = job["job"].as_str().unwrap_or_default();
+                let given = door.ask(&job, now)?;
+                done.push(answer(env, s, brief, id, &given, false)?);
+            }
+        }
+    }
+    Ok(done)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The person's side, as an app would do it.
+
+fn show(env: &mut Env, wanted: Option<&str>, brief: &Brief) -> CliResult<Reply> {
+    let mut s = acting(env, wanted)?;
+    let agents = all(&mut s, brief, "agent")?;
+    let looks = agents.iter().filter_map(|a| a["looks"].as_i64()).max();
+    let mut requests = all(&mut s, brief, "request")?;
+    requests.retain(|r| r["removed"] != true);
+    for r in &mut requests {
+        let waited = r["at"].as_str().and_then(parse_date).map(|t| env.now() - t);
+        r["stands"] = json!(colophon_agent::standing(r["status"].as_str(), waited, looks));
+    }
+    let changes = all(&mut s, brief, "change")?;
+    let mut text = String::new();
+    let mut list = |head: Option<&str>, request: Option<&Value>| {
+        text.extend(head.map(|h| format!("{h}\n")));
+        for c in changes.iter().filter(|c| c.get("request") == request) {
+            let word = |k: &str| c[k].as_str().unwrap_or_default();
+            let how = c["answer"].as_str().unwrap_or(if c["form"] == "done" { "done" } else { "offered" });
+            text.push_str(&format!("  {how}: {}  ({})\n", word("label"), word("id")));
+        }
+    };
+    list(None, None);
+    for r in &requests {
+        let word = |k: &str| r[k].as_str().unwrap_or_default();
+        list(Some(&format!("{}: {}\n  {}", word("stands"), word("text"), word("reply"))), r.get("id"));
+    }
+    Ok(ok(json!({"ok": true, "agents": agents, "requests": requests, "changes": changes}), text.trim_end().to_string()))
+}
+
+fn respond(env: &mut Env, wanted: Option<&str>, brief: &Brief, verb: &str, id: &str) -> CliResult<Reply> {
+    let mut s = acting(env, wanted)?;
+    let c = get(&mut s, brief, "change", id)?.ok_or_else(|| CliError::refused("notFound", "there is no such change"))?;
+    let (kind, record) = (c["kind"].as_str().unwrap_or_default().to_string(), c["record"].as_str().unwrap_or_default().to_string());
+    let now = get(&mut s, brief, &kind, &record)?;
+    let standing = c["form"] == "done" && c.get("answer").is_none() || c["answer"] == "accepted";
+    let remove = brief.remove.first().map_or("removed", String::as_str);
+    let (fields, said) = match (verb, standing) {
+        ("take", false) => (apply(&c, now.as_ref()), "accepted"),
+        ("decline", false) => (None, "declined"),
+        ("undo", true) => (now.as_ref().and_then(|now| undo(&c, now, remove)), "undone"),
+        _ => return Err(CliError::refused("answered", "that change does not stand that way now")),
+    };
+    let wrote = fields.is_some();
+    if let Some(fields) = fields {
+        write(&mut s, brief, &kind, fields)?;
+    }
+    write(&mut s, brief, "change", json!({"id": id, "answer": said}))?;
+    s.sync_active(env)?;
+    Ok(ok(json!({"ok": true, "change": id, "answer": said, "wrote": wrote}), format!("{said}: {}", c["label"].as_str().unwrap_or_default())))
+}
+
+/// A standing permission. The kind takes one only from an owner's own device, so no agent gives itself more.
+fn allow(env: &mut Env, wanted: Option<&str>, brief: &Brief, o: &Opts) -> CliResult<Reply> {
+    let mut s = acting(env, wanted)?;
+    if !s.engine.account().is_controller_member(s.id()) {
+        let (me, library) = (s.id().to_string(), s.member.account.clone());
+        return Err(CliError::refused("notGranted", &format!(
+            "only a device marked as an owner's may allow this. On the computer with the library's key: \
+             `colophon members link {me} --project {library}`, then `colophon members link {me} --proof <the line it prints>`",
+        )));
+    }
+    let kind = o.get("--kind").ok_or_else(|| usage("agent allow needs --kind <kind>"))?;
+    let fields: Vec<&str> = o.get("--fields").ok_or_else(|| usage("agent allow needs --fields a,b"))?.split(',').map(str::trim).collect();
+    if fields.iter().any(|f| !brief.touch.get(kind).is_some_and(|t| t.contains(*f))) {
+        return Err(usage(format!("the brief does not let the agent touch that field of {kind}")));
+    }
+    let agents = all(&mut s, brief, "agent")?;
+    let named: Vec<&Value> = agents.iter().filter(|a| o.get("--agent").is_none_or(|n| a["id"] == n || a["label"] == n)).collect();
+    let [agent] = named.as_slice() else {
+        return Err(usage("say which agent with --agent <id>; agent show lists them"));
+    };
+    let mut v = json!({"id": format!("{}.{kind}", agent["id"].as_str().unwrap_or_default()), "agent": agent["id"], "kind": kind,
+        "fields": fields, "make": o.has("--make"), "off": o.has("--off")});
+    if let Some(until) = o.get("--until") {
+        v["until"] = json!(format_date(env.now() + seconds(until)? * 1_000));
+    }
+    write(&mut s, brief, "allow", v.clone())?;
+    s.sync_active(env)?;
+    let text = format!("{} {} {kind}: {}.", agent["label"].as_str().unwrap_or_default(),
+        if o.has("--off") { "no longer changes unasked" } else { "may now change unasked" }, fields.join(", "));
+    Ok(ok(json!({"ok": true, "allow": v}), text))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_webhook_is_signed_as_the_standard_says() {
+        // The example of the Standard Webhooks specification's own libraries.
+        let secret = STANDARD.decode("MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").unwrap();
+        let body = br#"{"test": 2432232314}"#;
+        assert_eq!(
+            signature(&secret, "msg_p5jXN8AQM9LWM0D4loKWxJek", 1_614_265_330, body).unwrap(),
+            "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="
+        );
+    }
+
+    #[test]
+    fn a_program_answers_or_says_why_not() {
+        let sh = |c: &str| pipe(&["/bin/sh".into(), "-c".into(), c.into()], b"{\"a\":1}");
+        assert_eq!(sh("cat").unwrap(), b"{\"a\":1}");
+        assert!(sh("exit 3").is_err());
+        assert_eq!(seconds("6h").unwrap(), 21_600);
+        assert!(seconds("6").is_err() && seconds("").is_err() && seconds("0s").is_err());
+    }
+}

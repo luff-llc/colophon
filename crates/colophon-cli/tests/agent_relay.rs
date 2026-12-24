@@ -1,0 +1,297 @@
+//! A standing agent on a library at the reference relay, through each of its doors: a program, a
+//! signed webhook, a wake followed by MCP, and MCP for an agent that may only suggest.
+//!
+//! The agent has its own key, which writes one namespace. The person asks, the agent answers, and
+//! the library shows that what was asked is done, the rest is offered, and nothing else changed.
+//!
+//! It needs `bun` and the home module's wasm build, so it runs only when asked (see grants_relay.rs):
+//!
+//! ```text
+//! COLOPHON_HOME_WASM=... cargo test -p colophon-cli --test agent_relay -- --ignored
+//! ```
+#![allow(clippy::unwrap_used)]
+
+mod relay_support;
+use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
+
+use colophon_cli::error::{CliError, CliResult};
+use colophon_cli::mcp::{MemberTools, Server};
+use serde_json::{json, Value};
+use std::io::BufRead;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Once;
+
+const SECRET: &str = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSwMfKQ9r8GKYqr";
+
+fn file(name: &str) -> String {
+    format!("{}/tests/agent/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+struct Garden {
+    relay: Relay,
+    owner: PathBuf,
+    agent: PathBuf,
+    tmp: PathBuf,
+}
+
+impl Garden {
+    fn try_run(&self, root: &Path, argv: &[&str]) -> CliResult<Value> {
+        for _ in 0..10 {
+            match colophon_cli::commands::run(&mut env(root, self.relay.port), &colophon_cli::args::parse(&strs(argv))?) {
+                Err(CliError::Transport { retry_after: Some(s), .. }) => std::thread::sleep(std::time::Duration::from_secs(s)),
+                r => return r.map(|r| r.value),
+            }
+        }
+        panic!("{argv:?}: the home kept asking to wait");
+    }
+    fn run(&self, root: &Path, argv: &[&str]) -> Value {
+        self.try_run(root, argv).unwrap_or_else(|e| panic!("{argv:?}: {e:?}"))
+    }
+    /// `agent <verb> --brief … <more>`.
+    fn on(&self, root: &Path, verb: &str, more: &[&str]) -> CliResult<Value> {
+        let brief = file("brief.json");
+        self.try_run(root, &[&["agent", verb, "--brief", &brief], more].concat())
+    }
+    fn person(&self, verb: &str, more: &[&str]) -> Value {
+        self.on(&self.owner, verb, more).unwrap_or_else(|e| panic!("{verb} {more:?}: {e:?}"))
+    }
+    fn ask(&self, text: &str) -> String {
+        self.person("ask", &[text])["request"].as_str().unwrap().to_string()
+    }
+    fn request(&self, id: &str) -> Value {
+        self.person("show", &[])["requests"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone()
+    }
+    fn changes(&self, request: Option<&str>) -> Vec<Value> {
+        let mut all = self.person("show", &[])["changes"].as_array().unwrap().clone();
+        all.retain(|c| c.get("request").and_then(Value::as_str) == request);
+        all
+    }
+    fn record(&self, kind: &str, id: &str) -> Value {
+        let input = json!({"kind": kind, "id": id}).to_string();
+        self.run(&self.owner, &["query", "garden__get", "--input", &input])["result"]["value"]["value"].clone()
+    }
+    fn set(&self, kind: &str, payload: Value) {
+        self.run(&self.owner, &["write", "garden", kind, &payload.to_string()]);
+    }
+    fn private(&self, name: &str, text: &str) -> String {
+        let path = self.tmp.join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+}
+
+fn garden() -> Garden {
+    static TOKEN_SET: Once = Once::new();
+    TOKEN_SET.call_once(|| std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN));
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-agent-{tag}"));
+    let g = Garden { relay: start(&tmp.join("relay")), owner: tmp.join("owner"), agent: tmp.join("agent"), tmp };
+    let made = g.run(&g.owner, &["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let account = made["account"].as_str().unwrap();
+    // One document brings the app's kinds and the agent's.
+    let module = g.on(&g.owner, "module", &["--kinds", &file("app.kinds.json")]).unwrap();
+    assert_eq!(module["agent"]["format"], "colophon/agent/1");
+    let kinds = g.private("kinds.json", &module["kinds"]["garden"].to_string());
+    g.run(&g.owner, &["namespace", "add", "garden", "--kinds", &kinds]);
+    g.set("plant", json!({"id": "p1", "name": "Fern", "place": "hall", "watered": false}));
+    g.set("plant", json!({"id": "p2", "name": "Basil", "place": "kitchen"}));
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let asked = g.run(&g.agent, &[
+        "request", "--account", account, "--home", &home, "--label", "Garden helper", "--read", "garden", "--write", "garden",
+    ]);
+    g.run(&g.owner, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    g
+}
+
+fn program() -> String {
+    format!("bun {}", file("program.js"))
+}
+
+/// The four changes of the stand-in's answer came out as the rules say.
+fn check_answer(g: &Garden, id: &str) {
+    let r = g.request(id);
+    assert_eq!((&r["status"], &r["changes"]), (&json!("done"), &json!(2)), "{r}");
+    assert!(r["reply"].as_str().unwrap().starts_with("The fern is watered"));
+    let c = g.changes(Some(id));
+    assert_eq!((&c[0]["form"], &c[0]["was"]), (&json!("done"), &json!({"watered": false})), "{c:?}");
+    assert_eq!((&c[1]["form"], &c[1]["label"]), (&json!("offer"), &json!("Repot the basil")));
+    assert_eq!(c.len(), 2, "a chore with no title and a mixed-up record are dropped: {c:?}");
+    assert_eq!(g.record("plant", "p1")["watered"], true);
+    assert_eq!(g.record("plant", "p1")["place"], "hall");
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_program_answers_and_the_person_has_the_last_word() {
+    let g = garden();
+    let id = g.ask("I watered the fern. The basil looks cramped.");
+    assert_eq!(g.request(&id)["stands"], "noAgent", "no agent ever stood here");
+    let run = |more: &[&str]| g.on(&g.agent, "run", &[&["--once", "--command", &program()], more].concat());
+    let done = run(&[]).unwrap();
+    assert_eq!(done["jobs"][0]["unfit"], json!(["A chore with no title"]), "{done}");
+    assert_eq!(done["jobs"][0]["dropped"][0]["why"], "mismatch");
+    check_answer(&g, &id);
+    assert_eq!(run(&[]).unwrap()["jobs"], json!([]), "nothing waits");
+
+    // The person takes the offer, and undoes what was done.
+    let (watered, repot) = (format!("{id}.0"), format!("{id}.1"));
+    assert_eq!(g.record("chore", &repot), Value::Null);
+    g.person("take", &[&repot]);
+    assert_eq!(g.record("chore", &repot)["title"], "Repot the basil");
+    g.person("undo", &[&watered]);
+    assert_eq!(g.record("plant", "p1")["watered"], false);
+    g.person("undo", &[&repot]);
+    assert_eq!(g.record("chore", &repot)["removed"], true);
+
+    // Nobody asked: an offer, once, and only when something changed since the last look.
+    let look = |more: &[&str]| run(&[&["--look", "1s"], more].concat()).unwrap()["jobs"].clone();
+    assert_eq!(look(&[])[0]["changes"][0]["form"], "offer");
+    let offer = g.changes(None)[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(g.record("plant", "p1")["watered"], false);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(look(&[]), json!([]), "nothing changed, so nobody was asked to think");
+    g.person("decline", &[&offer]);
+    g.set("plant", json!({"id": "p2", "place": "window"}));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(look(&[])[0]["dropped"][0]["why"], "declined");
+
+    // The agent can't allow itself more. The person can, and then it is done unasked.
+    let me = g.person("show", &[])["agents"][0]["id"].clone();
+    let own = json!({"id": "mine", "agent": me, "kind": "chore", "fields": ["title"], "make": true});
+    let wrote = g.try_run(&g.agent, &["write", "garden", "allow", &own.to_string()]);
+    let input = json!({"kind": "allow", "id": "mine"}).to_string();
+    let read = g.run(&g.owner, &["query", "garden__get", "--input", &input]);
+    assert_eq!(read["result"]["value"], Value::Null, "an agent's own permission counts for nothing: {wrote:?}");
+    let allow = ["--kind", "plant", "--fields", "watered", "--until", "1d"];
+    let not_marked = g.on(&g.owner, "allow", &allow).unwrap_err();
+    assert_eq!(not_marked.reason(), "notGranted", "a device is an owner's only once its library says so");
+    let status = g.run(&g.owner, &["status"]);
+    let device = status["members"].as_array().unwrap().iter().find(|m| m["member"] == "device").unwrap();
+    let (device, account) = (device["memberId"].as_str().unwrap(), device["account"].as_str().unwrap());
+    let proof = g.run(&g.owner, &["members", "link", device, "--project", account]);
+    g.run(&g.owner, &["members", "link", device, "--proof", proof["proof"].as_str().unwrap()]);
+    g.person("allow", &allow);
+    g.set("plant", json!({"id": "p2", "place": "sill"}));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let unasked = look(&[])[0]["changes"][0].clone();
+    assert_eq!(unasked["form"], "done", "allowed since: {unasked}");
+    assert_eq!(g.record("plant", "p1")["watered"], true);
+    g.person("undo", &[unasked["id"].as_str().unwrap()]);
+    assert_eq!(g.record("plant", "p1")["watered"], false);
+    g.set("plant", json!({"id": "p2", "place": "table"}));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(look(&[])[0]["dropped"][0]["why"], "undone", "taken back once, not done again");
+    // Asking again brings a declined change back.
+    let id = g.ask("I watered the fern after all");
+    run(&[]).unwrap();
+    assert_eq!(g.changes(Some(&id))[0]["form"], "done");
+    g.set("plant", json!({"id": "p1", "watered": false}));
+
+    // An agent that gives no answer: the request waits, and says why once it was tried enough.
+    let id = g.ask("be silent");
+    for n in 1..=6 {
+        assert_eq!(run(&[]).unwrap_err().reason(), "unclear");
+        assert_eq!(g.request(&id)["status"], if n < 6 { "waiting" } else { "failed" });
+    }
+    assert_eq!(g.request(&id)["problem"], "unclear");
+}
+
+struct Hook(Child, u16);
+impl Drop for Hook {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn hook() -> Hook {
+    let mut child = Command::new("bun").args([&file("program.js"), "--serve", SECRET]).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+    Hook(child, line.trim().parse().unwrap())
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
+    let g = garden();
+    let hook = hook();
+    let secret = g.private("secret", SECRET);
+    let at = |path: &str| format!("http://127.0.0.1:{}{path}", hook.1);
+
+    // The response of a signed webhook is the answer. A wrong secret gets none, and nothing is lost.
+    let id = g.ask("I watered the fern");
+    let other = g.private("other", "whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    let wrong = g.on(&g.agent, "run", &["--once", "--url", &at("/"), "--secret-file", &other]).unwrap_err();
+    assert!(wrong.detail().contains("401"), "{wrong:?}");
+    assert_eq!(g.request(&id)["status"], "waiting");
+    g.on(&g.agent, "run", &["--once", "--url", &at("/"), "--secret-file", &secret]).unwrap();
+    check_answer(&g, &id);
+
+    // A wake says that something waits, once, and carries no word of it.
+    g.set("plant", json!({"id": "p1", "watered": false}));
+    let id = g.ask("I watered the fern today");
+    let wake = || g.on(&g.owner, "run", &["--once", "--wake", &at("/wake"), "--secret-file", &secret]).unwrap();
+    assert_eq!(wake()["jobs"][0]["job"], id.as_str());
+    assert_eq!(wake()["jobs"], json!([]), "woken once");
+    let heard = Command::new("bun").args(["-e", &format!("console.log(await (await fetch('{}')).text())", at("/"))]).output().unwrap();
+    let heard: Value = serde_json::from_slice(&heard.stdout).unwrap();
+    let last = heard.as_array().unwrap().last().unwrap().clone();
+    assert_eq!((&last["name"], &last["data"]), (&json!("request.waiting"), &json!({"namespace": "garden", "request": id})));
+
+    // The agent then takes the job over MCP.
+    let brief = colophon_agent::Brief::read(&serde_json::from_str(&std::fs::read_to_string(file("brief.json")).unwrap()).unwrap());
+    let mut e = env(&g.agent, g.relay.port);
+    let dir = colophon_cli::dir::select_member(&g.agent, None).unwrap();
+    let session = colophon_cli::host::Session::open(&e, dir).unwrap();
+    let mut tools = MemberTools { env: &mut e, session, synced_ms: None, agent: Some(brief.unwrap()) };
+    let message = |tool: &str, input: Value| {
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": input}}).to_string()
+    };
+    let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+    let answers = |job: &Value| {
+        json!({"job": job["job"], "reply": "Noted.", "changes": [
+            {"kind": "plant", "record": "p1", "is": {"name": "Fern"}, "set": {"watered": true}, "label": "Fern: watered", "quote": "watered the fern"},
+        ]})
+    };
+    {
+        // A chat app reached through a relay: one that only reads gets no tool, one that may
+        // suggest has every change offered, whatever it quotes.
+        let mut chat = |propose: bool, body: &str| {
+            let call = colophon_core::gateway::GatewayCall { call: 1, pairing: "a".into(), propose, body: body.as_bytes().to_vec() };
+            colophon_cli::relay::answer_call(&mut tools, &call, None).unwrap()["result"].clone()
+        };
+        assert_eq!(chat(false, &list)["tools"], json!([]));
+        assert_eq!(chat(false, &message("agent_next", json!({})))["isError"], true);
+        assert_eq!(chat(true, &list)["tools"].as_array().unwrap().len(), 4);
+        let job = chat(true, &message("agent_next", json!({})))["structuredContent"]["job"].clone();
+        assert_eq!(job["request"]["text"], "I watered the fern today");
+        let again = chat(true, &message("agent_next", json!({})))["structuredContent"]["job"].clone();
+        assert_eq!(again["job"], job["job"], "asked twice, the same job");
+        let out = chat(true, &message("agent_answer", answers(&job)))["structuredContent"].clone();
+        assert_eq!(out["changes"][0]["form"], "offer", "{out}");
+        let late = chat(true, &message("agent_answer", answers(&job)));
+        assert_eq!(late["structuredContent"]["reason"], "notYours");
+    }
+    assert_eq!(g.record("plant", "p1")["watered"], false);
+    let second = g.ask("I watered the fern, really");
+    {
+        // On this machine the same tools do what was asked.
+        let mut server = Server::initialized(tools);
+        let mut call = |tool: &str, input: Value| server.handle(message(tool, input).as_bytes()).unwrap()["result"]["structuredContent"].clone();
+        let job = call("agent_next", json!({}))["job"].clone();
+        assert_eq!(job["job"], second.as_str());
+        assert_eq!(call("agent_give_up", json!({"job": second}))["ok"], true);
+        let job = call("agent_next", json!({}))["job"].clone();
+        assert_eq!(call("agent_answer", answers(&job))["changes"][0]["form"], "done");
+        assert_eq!(call("agent_next", json!({}))["job"], Value::Null);
+        let look = call("agent_look", json!({}))["job"].clone();
+        assert_eq!(look["request"], Value::Null);
+        assert_eq!(call("agent_answer", json!({"job": "look.nothing", "reply": "", "changes": []}))["reason"], "notFound");
+    }
+    assert_eq!(g.record("plant", "p1")["watered"], true);
+    assert_eq!(g.request(&second)["tries"], 2);
+}

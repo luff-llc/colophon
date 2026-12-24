@@ -172,7 +172,8 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             ))
         }
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
-        "mcp" => crate::relay::serve(env, wanted, rest),
+        "mcp" => crate::relay::serve(env, wanted, rest, None),
+        "agent" => crate::agent::cli(env, wanted, rest),
         "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => {
             crate::relay::command(env, wanted, name, rest)
         }
@@ -248,14 +249,14 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
 }
 
 /// The options of one command: `--flag value` pairs and bare flags, then positionals.
-struct Opts {
+pub(crate) struct Opts {
     pairs: Vec<(String, String)>,
     flags: Vec<String>,
-    positionals: Vec<String>,
+    pub(crate) positionals: Vec<String>,
 }
 
 impl Opts {
-    fn parse(rest: &[String], with_value: &[&str], bare: &[&str]) -> CliResult<Self> {
+    pub(crate) fn parse(rest: &[String], with_value: &[&str], bare: &[&str]) -> CliResult<Self> {
         let mut o = Opts {
             pairs: Vec::new(),
             flags: Vec::new(),
@@ -281,13 +282,13 @@ impl Opts {
         }
         Ok(o)
     }
-    fn get(&self, k: &str) -> Option<&str> {
+    pub(crate) fn get(&self, k: &str) -> Option<&str> {
         self.pairs
             .iter()
             .find(|(n, _)| n == k)
             .map(|(_, v)| v.as_str())
     }
-    fn has(&self, k: &str) -> bool {
+    pub(crate) fn has(&self, k: &str) -> bool {
         self.flags.iter().any(|f| f == k)
     }
     fn yes(&self) -> bool {
@@ -2546,7 +2547,7 @@ fn requests_session(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
     Ok(s)
 }
 
-fn acting(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
+pub(crate) fn acting(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
     let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
     s.sync(env)?;
     Ok(s)

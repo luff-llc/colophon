@@ -24,7 +24,8 @@
 //! 3. Removing something is always an offer.
 //! 4. A record is named twice, by its ID and by what it holds now. When the two disagree the change
 //!    is dropped: the agent mixed up two records, or a person changed it meanwhile.
-//! 5. An offer nobody asked for is not repeated once declined, and only a few stand at a time.
+//! 5. An offer nobody asked for is not repeated once declined, nor anything once undone, and only a
+//!    few offers stand at a time.
 //!
 //! This crate has no network, clock or storage: hosts bring those. `conformance/agent.json` holds
 //! the same rules as cases, for an implementation in another language.
@@ -234,7 +235,7 @@ pub struct Judged {
 /// Reasons a change is dropped: `malformed`, `tooMany`, `kind` or `field` (outside the brief),
 /// `record` (no such record), `mismatch` (the record does not hold what `is` says), `same` (nothing
 /// would change), `twice` (a second change of one record's field), `why` (unasked and unexplained),
-/// `declined`, `offered` (the same offer stands), `enough` ([`MAX_OPEN_OFFERS`]).
+/// `declined`, `undone` (the person took back the same change), `offered` (the same offer stands), `enough` ([`MAX_OPEN_OFFERS`]).
 pub fn judge(brief: &Brief, ground: &Ground<'_>, answer: &Value) -> Result<Judged, &'static str> {
     let map = answer.as_object().ok_or("the answer is not an object")?;
     let reply = map.get("reply").and_then(Value::as_str).ok_or("the answer has no reply")?.trim();
@@ -299,15 +300,18 @@ fn one(
             return Err("why");
         }
         let same = |o: &&Value| {
-            o["form"] == "offer"
-                && o["kind"] == kind
+            o["kind"] == kind
                 && o["set"] == Value::Object(set.clone())
                 && (before.is_none() || o["record"] == record.as_str())
         };
-        if ground.offers.iter().any(|o| same(&o) && o["answer"] == "declined") {
+        // Undone is a no to the agent doing it, whatever it is allowed. Declined is a no to an offer.
+        if ground.offers.iter().any(|o| same(&o) && o["answer"] == "undone") {
+            return Err("undone");
+        }
+        if !done && ground.offers.iter().any(|o| same(&o) && o["answer"] == "declined") {
             return Err("declined");
         }
-        if !done && ground.offers.iter().any(|o| same(&o) && o.get("answer").is_none()) {
+        if !done && ground.offers.iter().any(|o| same(&o) && o["form"] == "offer" && o.get("answer").is_none()) {
             return Err("offered");
         }
         if !done && *open >= MAX_OPEN_OFFERS {

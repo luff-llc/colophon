@@ -1364,6 +1364,7 @@ fn an_agent_uses_its_tools_over_mcp() {
         env: &mut env,
         session,
         synced_ms: None,
+        agent: None,
     });
     let mut ask = |line: Value| server.handle(line.to_string().as_bytes());
     let init = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -1500,6 +1501,7 @@ fn an_agent_uses_its_tools_over_mcp() {
             env: &mut env,
             session: rig.session("helper"),
             synced_ms: None,
+            agent: None,
         };
         let request = colophon_core::gateway::GatewayCall {
             call: 1,

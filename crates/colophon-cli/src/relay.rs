@@ -27,6 +27,7 @@ use crate::dir::{hex, select_member};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
 use crate::mcp::{Called, MemberTools, Server, Surface};
+use colophon_agent::Brief;
 use colophon_core::domain::Spec;
 use colophon_core::gateway::mcp::pairing_tools;
 use colophon_core::gateway::{
@@ -480,7 +481,7 @@ pub fn relay_origin(v: &str) -> CliResult<String> {
 }
 
 /// One bearer token from a regular mode-0600 file.
-fn read_token(path: &str) -> CliResult<String> {
+pub(crate) fn read_token(path: &str) -> CliResult<String> {
     let bad = || usage("--token-file is a regular 0600 file holding one bearer token");
     let meta = fs::symlink_metadata(path).map_err(|_| bad())?;
     #[cfg(unix)]
@@ -514,16 +515,21 @@ fn serve_http(
     token: &str,
     origins: &[String],
     namespaces: Option<Vec<String>>,
+    agent: Option<Brief>,
 ) -> CliResult<Reply> {
     use std::io::{BufRead, BufReader, Read};
     let dir = select_member(&env.root, wanted)?;
-    let session: Session = crate::join::open(env, dir)?;
+    let mut session: Session = crate::join::open(env, dir)?;
+    if let Some(brief) = &agent {
+        crate::agent::ready(env, &mut session, brief)?;
+    }
     let mut env2 = Env::process(env.root.clone(), false);
     let tools = HttpTools {
         inner: MemberTools {
             env: &mut env2,
             session,
             synced_ms: None,
+            agent,
         },
         namespaces,
     };
@@ -666,8 +672,8 @@ fn set_timeout(s: &mut Socket, ms: u64) {
     }
 }
 
-/// Serve the member's tools through the relay until the process ends, reconnecting with backoff.
-pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+/// Serve the member's tools, or a standing agent's, through the relay until the process ends, reconnecting with backoff.
+pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option<Brief>) -> CliResult<Reply> {
     let mut relay = None;
     let mut namespaces = None;
     let mut http = None;
@@ -705,13 +711,16 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
             o => return Err(usage(format!("mcp: unknown option `{o}`"))),
         }
     }
+    if agent.is_some() && namespaces.is_some() {
+        return Err(usage("the brief names the namespace; leave --namespaces out"));
+    }
     if let Some(port) = http {
         if relay.is_some() {
             return Err(usage("--relay cannot be combined with --http"));
         }
         let file = token_file.ok_or_else(|| usage("--http needs --token-file <0600 file>"))?;
         let token = read_token(&file)?;
-        return serve_http(env, wanted, port, &token, &origins, namespaces);
+        return serve_http(env, wanted, port, &token, &origins, namespaces, agent);
     }
     let origin = relay.ok_or_else(|| {
         usage("mcp takes --relay <origin> or --http <port>, or nothing to serve standard input")
@@ -719,12 +728,16 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
     let dir = select_member(&env.root, wanted)?;
     let pairings = Pairings::open(&dir.path)?;
     let identity = Identity::load_or_create(&pairings, &origin, &mut rng()?).map_err(cli)?;
-    let session: Session = crate::join::open(env, dir)?;
+    let mut session: Session = crate::join::open(env, dir)?;
+    if let Some(brief) = &agent {
+        crate::agent::ready(env, &mut session, brief)?;
+    }
     let mut env2 = Env::process(env.root.clone(), false);
     let mut member = MemberTools {
         env: &mut env2,
         session,
         synced_ms: None,
+        agent,
     };
     // The CLI names no app on the relay's paths; it names its library, so a charging relay can
     // ask whether the library pays for chat apps.

@@ -269,6 +269,7 @@ version = "0.8.0-dev"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
+ "colophon-agent",
  "colophon-books",
  "colophon-cli",
  "colophon-core",

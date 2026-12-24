@@ -63,6 +63,8 @@ pub struct MemberTools<'a> {
     pub session: Session,
     /// Last catch-up (ms). A device can share it across a short burst of reads.
     pub synced_ms: Option<i64>,
+    /// Serve a standing agent's tools for this app instead of the member's own.
+    pub agent: Option<colophon_agent::Brief>,
 }
 
 /// How long a catch-up serves the reads after it. Writes always catch up first.
@@ -70,6 +72,9 @@ pub const READ_SYNC_MS: i64 = 5_000;
 
 impl Surface for MemberTools<'_> {
     fn list(&mut self) -> Vec<Spec> {
+        if self.agent.is_some() {
+            return crate::agent::tools();
+        }
         if let Err(e) = self.session.sync(self.env) {
             self.env.say(&format!(
                 "listing the tools from this machine's copy; the sync failed: {e}"
@@ -91,6 +96,13 @@ impl MemberTools<'_> {
         request_id: Option<&str>,
         chat: Option<(&GatewayCall, Option<&[String]>)>,
     ) -> Called {
+        if let Some(brief) = &self.agent {
+            // A chat app that may suggest gets its answers offered, never done.
+            if chat.is_some_and(|(call, _)| !call.propose) {
+                return Called::refused("outOfScope", "this chat app may not call that tool");
+            }
+            return crate::agent::mcp_call(self.env, &mut self.session, brief, tool, &input, chat.is_some());
+        }
         // Project only this spec. A refused chat request must not contact the
         // home. A catch-up may narrow the grant, so repeat the check afterwards.
         let offered = |session: &Session| {
@@ -210,7 +222,7 @@ fn status_of(env: &Env, s: &Session) -> Value {
 
 impl LocalTools<'_> {
     fn library_call(&mut self, tool: &str) -> Option<Called> {
-        let MemberTools { env, session, synced_ms } = &mut self.0;
+        let MemberTools { env, session, synced_ms, .. } = &mut self.0;
         if !LIBRARY_TOOLS.iter().any(|(n, _)| *n == tool) {
             return None;
         }
@@ -321,7 +333,7 @@ impl<'a> Gate<'a> {
                         "colophon mcp: `{}` is let in; serving its tools",
                         session.member.name
                     ));
-                    self.open = Some(LocalTools(MemberTools { env, session, synced_ms: None }));
+                    self.open = Some(LocalTools(MemberTools { env, session, synced_ms: None, agent: None }));
                 }
                 Err(e) => {
                     self.why = waiting_json(env, &self.dir, &e);

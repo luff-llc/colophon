@@ -233,6 +233,21 @@ commands:
   mcp-revoke <id>     disconnect a chat app now
   mcp-code            a new code from the running relay server
   mcp-status          whether the relay server runs and is connected, and how many chat apps are connected
+  agent run --brief <file> (--command <cmd> | --claude | --url <url> --secret-file <0600 file>)
+      [--every 20s] [--look 6h] [--once]
+                      stand ready for an app: give each request a person writes to a program,
+                      Claude or a webhook, do what they asked, and offer the rest. --look also
+                      asks for offers when nothing was requested. Give each agent its own key
+  agent run --brief <file> (--wake <url> --secret-file <file> | --routine <url> --token-file <file>)
+                      only say that a request waits; the agent then comes in over MCP
+  agent mcp --brief <file> [the options of mcp]
+                      the same work as MCP tools, for an agent that comes in by itself
+  agent kinds | agent module --brief <file> --kinds <file>
+                      the record kinds an app adds for its agent, or one module with everything
+  agent ask --brief <file> <text> | show | take <change> | decline <change> | undo <change>
+                      the person's side, as an app does it
+  agent allow --brief <file> --kind <kind> --fields a,b [--make] [--until 30d] [--off]
+                      let the agent change these unasked (an owner's own device only)
 
 options:
   --json              JSON on stdout (the default when stdout is not a terminal)
@@ -545,7 +560,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
         | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "tier" | "say" | "inbox" | "requests"
         | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
-        | "mcp-status" => Command::Ext {
+        | "mcp-status" | "agent" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),
         },
