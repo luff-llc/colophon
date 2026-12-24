@@ -102,8 +102,10 @@
     "library": "2d4684721212b29ba0fe498dcc59f51aa9b91e20a773d89e813baa9f88062cee",
     "members": [],
     "owned": {},
-    "result": "malformed",
-    "setAside": {},
+    "result": "ok",
+    "setAside": {
+      "bacd57872a3a9126c4ba778ca0deaa4b240a108cbbd3d750716e67a3f32de4e1": "malformed"
+    },
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",

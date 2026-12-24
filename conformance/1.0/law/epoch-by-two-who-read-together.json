@@ -157,8 +157,10 @@
     "members": [],
     "owned": {},
     "readers": [],
-    "result": "badSignature",
-    "setAside": {},
+    "result": "ok",
+    "setAside": {
+      "524f2ac3975d7a53369bd86ed9dfa2c97c3e995365a02b6377e9e65a1dd23346": "badSignature"
+    },
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",

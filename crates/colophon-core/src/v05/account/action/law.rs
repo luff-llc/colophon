@@ -329,11 +329,12 @@ impl Account {
                 Signable::Leave(authority::leave_statement(st, account, grant)?)
             }
         };
-        let issued_ms = self.now_ms.max(st.last_issued_ms());
+        let issued_ms = self.issue_ms();
         let mut copies = Vec::new();
         if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
             &change
         {
+            st.check_wait(law, &carried.members)?;
             let scopes = self.writing_scopes(law, &carried.accounts);
             if !scopes.is_empty() {
                 (carried.retained, copies) = self.final_writes(scopes)?;
@@ -408,7 +409,7 @@ impl Account {
         // Each record this device holds of the members concerned, for the chains' order.
         let mut chains: BTreeMap<&str, &Judged> = BTreeMap::new();
         let mut settled: BTreeSet<&str> = BTreeSet::new();
-        let issued_ms = self.now_ms.max(self.d.auth.state().last_issued_ms());
+        let issued_ms = self.issue_ms();
         for r in &self.d.judgement.records {
             let (Some(id), Some(ns), Some(level), Some(digest)) = (
                 r.author.as_deref(),
@@ -431,7 +432,7 @@ impl Account {
                 .auth
                 .state()
                 .retained_write(id, ns, proposal, r.authority, r.created_ms, digest, |_| None)
-                .is_some()
+                .is_some_and(|decided| decided != authority::Retained::InTime)
             {
                 settled.insert(digest);
                 continue;
@@ -591,7 +592,7 @@ impl Account {
             return self.begin_act(act, args, Vec::new(), signers, seed);
         }
         let (_, carried) = self.act_members(act, args, seed, &mut Vec::new())?;
-        st.check_admit(act, &carried, signers, self.now_ms.max(st.last_issued_ms()))?;
+        st.check_admit(act, &carried, signers, self.issue_ms())?;
         self.law_evidence(
             LawChange::Admit(act.to_owned()),
             Vec::new(),
@@ -957,7 +958,8 @@ impl Account {
             self.kept_of(&ended)? == removed,
             "a member this removes wrote during the delay: cancel and propose again to keep that",
         )?;
-        let rows: Vec<Value> = effects.retained.into_iter().filter(stays).collect();
+        // What closed since was settled by the entry that closed it.
+        let rows = st.still_to_close(proposal, effects.retained)?;
         if !rows.is_empty() {
             let scopes = rows
                 .iter()
@@ -986,7 +988,7 @@ impl Account {
     pub fn begin_law_enact_as_signed(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;
         let st = self.d.auth.state();
-        let body = authority::enact_body(st, proposal, self.now_ms.max(st.last_issued_ms()))?;
+        let body = authority::enact_body(st, proposal, self.issue_ms())?;
         let batch = prepare_law(&self.writable_objects(), self.now_ms, body, &[])?;
         Ok(self.batch_action("law.enact", batch))
     }

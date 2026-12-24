@@ -46,6 +46,9 @@ pub(super) struct WriteChange {
     /// The newest approved headers of the member's chains here: each keeps itself and every
     /// header its chain reaches back to, so a long history is named by a few digests.
     pub(super) heads: Vec<String>,
+    /// The permission had run out by itself, at this time, before the change.
+    #[serde(default)]
+    pub(super) until_ms: Option<i64>,
 }
 
 /// A member (§9) and, for a home, its status.
@@ -2847,6 +2850,7 @@ fn check_entry_header(s: &State, e: &Entry) -> Step<()> {
         "the entry's version is not its library's",
     )?;
     if s.is_v1() {
+        crate::v05::require(e.env.additions.is_empty(), "the entry proves no addition")?;
         check_kept_in_v1(s, e)?;
     }
     Ok(())
@@ -3855,7 +3859,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             s.prepared
                 .verify_raw(&m.request.signing, &e.env.body, &primary.signature)
                 .map_err(|x| bad_signature(x.to_string()))?;
-            super::prescan("endSessions", v).check()?;
+            check_fields(s, "endSessions", v)?;
             let (_, mut o) = AuthorityHeader::split(v.clone())?;
             let member = o.key_id("member")?;
             crate::v05::require(
@@ -3939,7 +3943,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             if g.terms.serves_home() || g.terms.import() {
                 return Err(malformed("a home or import grant is a transition").into());
             }
-            let via = s.check_admission("grant", &signers, e.issued, &g.terms)?;
+            let via = s.check_admission("grant", &signers, e.issued, &g.terms, None)?;
             let rate = check_rate(s, e, true)?;
             let mut member = member_record(g.request, g.terms, e.seq, false);
             member.provisional = None;
@@ -3953,7 +3957,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             (ImmediateChange::Grant(Box::new(member)), rate)
         }
         "renew" => {
-            super::prescan("renew", v).check()?;
+            check_fields(s, "renew", v)?;
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let member = fields_member(v)?;
             let m = s.members.iter().find(|m| m.request.member_id() == member);
@@ -3985,7 +3989,8 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 }
             }
             let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued);
-            if act == "rekey" {
+            // Shares are sealed by who has the key, to who may read with it.
+            if act == "rekey" || (s.is_v1() && r.expires_ms.is_none()) {
                 let alone = |id: &String| s.permits_at(std::slice::from_ref(id), "read", e.issued);
                 if s.is_v1() && !signers.iter().any(alone) {
                     return Err(bad_signature(
@@ -4006,7 +4011,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     "renew: an owner alone seals only what both may read",
                 )?;
             }
-            let via = s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[])?;
+            let via = s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[], None)?;
             (ImmediateChange::Renew(r, via), check_rate(s, e, true)?)
         }
         "widen" => {
@@ -4015,7 +4020,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             let w = Widen::parse(fields)?;
             let (index, seen) = s.widened(e.issued, &w, true)?;
             let m = &s.members[index];
-            s.check_extension("widen", &signers, e.issued, m, None, &w.records)?;
+            s.check_extension("widen", &signers, e.issued, m, None, &w.records, None)?;
             (
                 ImmediateChange::Widen(index, w, seen),
                 check_rate(s, e, false)?,
@@ -4089,7 +4094,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             (ImmediateChange::Revoke(index, r), rate)
         }
         "endSessions" => {
-            super::prescan("endSessions", v).check()?;
+            check_fields(s, "endSessions", v)?;
             let member = fields_member(v)?;
             crate::v05::require(
                 s.members
@@ -4104,6 +4109,13 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             )
         }
         "rekey" => {
+            if s.is_v1() {
+                let (_, mut fields) = AuthorityHeader::split(v.clone())?;
+                let mut unknown = crate::v05::Unknown::default();
+                parse_epochs(fields.array("epochs")?, "epochs", &mut unknown)?;
+                crate::v05::require(unknown.is_empty(), "rekey: unexpected field in epochs")?;
+                fields.finish_closed()?;
+            }
             let epochs = v
                 .get("epochs")
                 .and_then(Value::as_array)
@@ -4155,6 +4167,16 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
     };
     check_immediate_tail(s, e, undecidable)?;
     Ok(Immediate::Update(change, rate))
+}
+
+/// The fields of a kind this reader knows. A 1.0 library's marker says which it has; in an
+/// earlier library another one asks for a newer reader.
+fn check_fields(s: &State, kind: &str, v: &Value) -> Result<()> {
+    let unknown = super::prescan(kind, v);
+    if s.is_v1() {
+        return crate::v05::require(unknown.is_empty(), &format!("{kind}: unexpected field"));
+    }
+    unknown.check()
 }
 
 fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bool) -> Step<State> {
