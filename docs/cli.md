@@ -151,7 +151,8 @@ days. It opens none of the library, so it can't give anyone the library's record
 shows its limits and how many are in through it; their number is not limited, only what each may do
 and for how long. `colophon keys remove 'Lead agent'` ends it and everyone in through it,
 and names them first; adding it again with other limits does the same. Someone you renewed yourself since is in on your
-word, and stays. `--unlimited` gives a key the right to let anyone in to anything.
+word, and stays. If you wrote your own rules and they leave out the level of `member.add`, `member.access` or something
+another grant lists, it is refused: set that level first. `--unlimited` gives a key the right to let anyone in to anything.
 
 ## Check a call before acting on it
 

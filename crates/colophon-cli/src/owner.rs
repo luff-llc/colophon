@@ -4208,30 +4208,26 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         .map_err(|e| usage(e.0))?;
     let asked = limits(&built.law);
     let words = asked.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
-    // Rules that leave the level of an act out have it put back, and other keys may gain or lose by that.
-    let put_back = |new: &colophon_law::Law| -> CliResult<String> {
-        let goes = account.members_through(&colophon_law::modules::approvers::approver_id(id));
-        let view = account.law_preview(new)?.value;
-        let mut lines = String::new();
-        for change in view["changes"].as_array().into_iter().flatten() {
-            let key = change["key"].as_str().unwrap_or_default();
-            if key == id || goes.iter().any(|gone| gone == key) {
-                continue;
-            }
-            let acts = |name: &str| -> Vec<&str> {
-                change[name].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
-            };
-            let (allowed, refused) = (acts("allowed"), acts("refused"));
-            lines.push_str(&format!("\n  It changes another key too. \"{}\"", change["label"].as_str().unwrap_or(key)));
-            if !allowed.is_empty() {
-                lines.push_str(&format!(" newly may {}.", allowed.join(", ")));
-            }
-            if !refused.is_empty() {
-                lines.push_str(&format!(" may no longer {}.", refused.join(", ")));
-            }
-        }
-        Ok(lines)
-    };
+    // The act fills in a level the rules leave out. Where another key could gain or lose by that, the rules are the
+    // owner's to change, not this command's.
+    let law = &world.accounts[&me];
+    let own = colophon_law::modules::approvers::approver_id(id);
+    let missing: Vec<&str> = built.law.levels.iter()
+        .filter(|(act, level)| {
+            law.levels.get(*act) != Some(level)
+                && (act.starts_with("member.") || law.grants.iter().any(|g| g.id != own && g.acts.contains(*act)))
+        })
+        .map(|(act, _)| act.as_str()).collect();
+    if !missing.is_empty() {
+        return Err(CliError::refused(
+            "conflict",
+            &format!(
+                "the library's rules give no level for {}, and setting it here could change what other keys may do. \
+                 Set it in the rules first (colophon law propose or law adopt), then ask again. Nothing changed",
+                missing.join(", ")
+            ),
+        ));
+    }
     // The same request again: its length, counted from when the waiting one was signed, comes to the same end. New
     // limits for an approver bring no key in: their wait shows in its grant alone.
     let grant = colophon_law::modules::approvers::approver_id(id);
@@ -4259,10 +4255,7 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
             let ends = waits.as_ref().and_then(|g| g.expires).and_then(|at| i64::try_from(at).ok());
             // Its last second is still its own.
             let waiting = account.waiting_law(&w.id)?;
-            let others = put_back(&waiting)?;
-            if !others.is_empty() {
-                env.say(others.trim_start());
-            }
+            env.say(&format!("\"{label}\" may let others in, only to: {words}.\n  Its key: {id}"));
             if world.accounts[&me].restamped(&waiting).contains(&grant) {
                 env.say(&goes_with(account, &grant).1);
             }
@@ -4306,7 +4299,6 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     if replaces {
         preview.push_str("\n  It is an approver already: this replaces its limits.");
     }
-    preview.push_str(&put_back(&built.law)?);
     if ends {
         preview.push_str(&format!("\n  {}", goes_with(account, &grant).1));
     }
