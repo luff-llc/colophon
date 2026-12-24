@@ -6188,6 +6188,18 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
         )
         .unwrap();
     run(&mut copy.account, &copy.host, action);
+    // Its homes take no more records now, so no change may put off the close.
+    let (me, world) = copy.account.law_world();
+    let mut slow = world.law(&me).unwrap().clone();
+    slow.amend_delay = 3_600;
+    let slow = copy
+        .account
+        .begin_law_evidence(LawChange::Amend(slow), vec![], std::slice::from_ref(&copy.d))
+        .unwrap();
+    let slow = copy.account.begin_law(slow.clone(), copy.host.vote(&slow)).unwrap();
+    let signed = copy.host.sign(slow.steps());
+    let slow = copy.account.finish(slow, signed);
+    assert!(matches!(slow, Err(Failure::Malformed(ref why)) if why.contains("successor")), "{slow:?}");
     let evidence = copy
         .account
         .begin_law_evidence(

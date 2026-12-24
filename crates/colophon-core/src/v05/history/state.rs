@@ -4282,7 +4282,7 @@ fn check_fields(s: &State, kind: &str, v: &Value) -> Result<()> {
     unknown.check()
 }
 
-fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bool) -> Step<State> {
+pub(super) fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bool) -> Step<State> {
     let v = &e.env.value;
     let mut n = s.clone();
     match e.kind.as_str() {
@@ -4290,6 +4290,11 @@ fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bo
             crate::v05::require(
                 s.combined_into.is_none(),
                 "the library already has a successor",
+            )?;
+            // From here its homes take no more records, which nobody could undo while the close waits.
+            crate::v05::require(
+                !s.is_v1() || s.law_in_force().amend_delay == 0,
+                "a library whose changes wait names no successor",
             )?;
             let (_, mut fields) = AuthorityHeader::split(v.clone())?;
             let into = AccountId::parse(&fields.string("into")?)?;

@@ -1846,6 +1846,10 @@ impl State {
                 if let Some(newer) = unread {
                     return Err(newer.into());
                 }
+                require(
+                    !self.is_v1() || self.combined_into.is_none() || law.amend_delay == 0,
+                    "a library that names its successor closes at once: its changes can't wait",
+                )?;
                 brought = self.carried_rules(rules.as_ref(), std::iter::once(&*law).chain(founded.values()))?;
                 if proposal.needs_law_recording() && !enact {
                     let preview = self.preview_law(&law, &founded);

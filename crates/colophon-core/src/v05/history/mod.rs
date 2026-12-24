@@ -1454,6 +1454,25 @@ mod tests {
     }
 
     #[test]
+    fn a_library_whose_changes_wait_names_no_successor() {
+        let combined = |state: &state::State| {
+            let body = serde_json::json!({
+                "protocol": law::PROTOCOL, "seq": state.seq() + 1,
+                "previous": state.history().last(), "issued": "2026-11-20T00:00:00Z",
+                "by": state.law_in_force().amend.keys()[0], "kind": "library.combined",
+                "into": "a".repeat(64), "address": "https://home.example/one", "at": "2026-11-20T00:00:00Z",
+            });
+            let body = crate::v05::encoding::encode_base64(&canonical(&body).unwrap());
+            let entry = parse_entry(&canonical(&serde_json::json!({"body": body})).unwrap()).unwrap();
+            let refused = state::other_immediate(state, &entry, &[], false).err();
+            refused.map(|why| format!("{why:?}"))
+        };
+        let refused = combined(&law_case("delay-cancelled")).unwrap();
+        assert!(refused.contains("changes wait"), "{refused}");
+        assert_eq!(combined(&law_case("rule-most")), None);
+    }
+
+    #[test]
     fn settling_a_fork_never_takes_cannot_tell_for_no() {
         // Changing this law takes the owner and a rule no reader of 1.0 runs.
         let state = law_case("rule-unknown-amend");
