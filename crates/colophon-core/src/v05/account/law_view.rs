@@ -315,6 +315,7 @@ fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
