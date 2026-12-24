@@ -250,7 +250,7 @@ import os
     private var nudgeLoaded = false
     /// What this device decided for each pair of libraries this run, read from and kept in the libraries
     /// (`library.devices`). A choice the libraries can't keep yet (the namespace isn't declared, or the device wasn't
-    /// let in with it) stays here only: after a relaunch it counts as not chosen. Never a file.
+    /// let in with it) also waits in a file on this device (`unkeptFile`) until one can.
     @ObservationIgnored private var heldDecisions: [String: PairDecisions] = [:]
     var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
     public internal(set) var waitingRequests: [LibraryJoinRequest] = []
@@ -292,7 +292,7 @@ import os
         let catalog = Set(LibraryCatalog.defaultNamespaces.map(\.namespace))
         // Every device reads and keeps its own decisions in the library it opens (`library.devices`), whichever app it is,
         // and asks for them. An approver drops that one namespace from the grant while the library doesn't declare it
-        // (`SessionWorker.droppingUndeclaredDeviceRecords`); it comes later with the catalog and a widen.
+        // (`SessionWorker.droppingUndeclaredDeviceRecords`); `SessionWorker.catalogPlan` says which devices get it later.
         let decisions = ColophonSession.deviceNamespace
         if !app.namespaces.contains(decisions) { app.namespaces.append(decisions) }
         app.deviceNamespaces += app.namespaces.filter { catalog.contains($0) && !app.deviceNamespaces.contains($0) }

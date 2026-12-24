@@ -1871,7 +1871,7 @@ actor SessionWorker {
         return try await gated {
             if engine == nil { _ = try await reconcile() }
             // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it.
-            // Only that one is dropped from the grant (it comes later with the catalog and a widen); any other undeclared
+            // Only that one is dropped from the grant (`catalogPlan` says which devices get it later); any other undeclared
             // namespace is still refused by the core, by name.
             let granted: String
             if let engine {
@@ -2284,6 +2284,15 @@ actor SessionWorker {
         let withoutDecisions: [String]
     }
 
+    /// Whether `member` asked to write all of `namespace` when it was let in. No for one let in under conditions or with a right
+    /// to pass access on (it has no renewal preview): a person set its limits.
+    private nonisolated static func askedToWrite(_ namespace: String, member: String, _ engine: AccountEngine) throws -> Bool {
+        struct Shown: Decodable { let asked: [LibraryRenewal.Record] }
+        guard let json = try engine.renewalScopeJson(member: member) else { return false }
+        return try JSONDecoder().decode(Shown.self, from: Data(json.utf8)).asked
+            .contains { $0.namespace == namespace && $0.access == .write && $0.kinds == nil }
+    }
+
     /// What `declareCatalog` would write; nil when nothing.
     private func catalogPlan(_ catalog: [CatalogNamespace], on engine: ColophonEngine) async throws -> CatalogPlan? {
         guard let member = memberID else { return nil }
@@ -2297,15 +2306,20 @@ actor SessionWorker {
         let unreachable = catalog.map(\.namespace).filter { !grant.namespaces.contains($0) }
         // Every other device keeps its own decisions here too: one approved before the library declared that namespace
         // had it dropped from its grant, so this key gives it back once the namespace is (or is about to be) declared.
-        // One let in for services alone has no records, and gets none.
+        // Only as asked for, and only to a device that was let in to write, with no conditions on its access and no right to
+        // pass it on: nobody reviews this change. One let in for services alone has no records, and gets none.
+        // One whose access ended is skipped: it can't be given more until it is renewed.
         let devices = ColophonSession.deviceNamespace
         var withoutDecisions: [String] = []
         if catalog.contains(where: { $0.namespace == devices }) {
-            withoutDecisions = members.filter {
+            let at = nowMs
+            let candidates = members.filter {
                 $0.id != member && $0.kind == .device && $0.revokedAt == nil && !$0.provisional
+                    && ($0.expiresMs.map { at <= $0 } ?? true)
                     // A write budget spans its grant: widening it would leave replicas reading only part of it.
-                    && $0.grant.map { !$0.limited && !$0.import && !$0.namespaces.isEmpty && !$0.namespaces.contains(devices) && $0.writeBudget == nil } == true
+                    && $0.grant.map { !$0.limited && !$0.import && !$0.namespaces.contains(devices) && $0.writeBudget == nil && !$0.declaredWritable.isEmpty } == true
             }.map(\.id)
+            withoutDecisions = try await engine.run { engine in try candidates.filter { try Self.askedToWrite(devices, member: $0, engine) } }
         }
         guard !missing.isEmpty || !unreachable.isEmpty || !withoutDecisions.isEmpty else { return nil }
         return CatalogPlan(member: member, missing: missing, unreachable: unreachable, withoutDecisions: withoutDecisions)

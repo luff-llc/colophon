@@ -177,7 +177,8 @@ slots is_unlocked begin_unlock_slot(index) begin_unlock_epochs fork_candidates s
 latest_epoch write_denial record_verdict verdict_of (each `optional<RecordVerdict>`) live_heads open_info stats access revision revisions removal_follow_up me
 members`, and JSON: `proposals_json tools_json ledger_json view_json query_json history_json
 operation_at_json blob_manifest_json renewal_scope_json(member)`. The last shows what a renewal
-would restore under current library rules and which operations a level change can preserve.
+would restore under current library rules, which operations a level change can preserve, and the records the member asked
+for when it was let in (`asked`).
 An expired member has no current access from this preview. Progress: `load refresh(listing) apply_paths(list<ListedPath>) advance
 finish_unlock_slot(index, list<UnlockSecret>) finish_unlock_epochs(list<EpochAnswer>) apply_live stale_live
 live_verdicts missing_covered budget_scope_unavailable rejudged save(nonce_seed) verify_batch(limit)`. Blobs:

@@ -1608,6 +1608,7 @@ impl AccountEngine {
                     "name": row.member.label, "expires": row.expires_ms,
                     "limit": a.member_law_end_ms(&member),
                     "records": scope.records().unwrap_or_default(),
+                    "asked": a.asked_records(&member),
                     "agentOptions": a.agent_edit_options(&member),
                     "services": scope.services().unwrap_or_default(),
                     "remaining": scope.writes().map(|n| n.saturating_sub(row.member.writes))

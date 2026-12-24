@@ -854,6 +854,20 @@ impl Account {
         Some(scope)
     }
 
+    /// The records a current member asked for when it was let in, whatever it was granted.
+    pub fn asked_records(&self, id: &str) -> Vec<RecordsEntry> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id && m.revoked_seq.is_none())
+            .and_then(|m| m.request.terms.records())
+            .unwrap_or_default()
+            .to_vec()
+    }
+
     /// The members: 0.4's counts of admitted writes are derived from admission, not counters.
     pub fn members(&self) -> Vec<MemberInfo> {
         let st = self.d.auth.state();

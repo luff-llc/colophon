@@ -20,6 +20,13 @@ in 0.5.x or in a host.
   drops what the member wrote in the namespaces it does not hold. Revoke from an app or device
   that holds every namespace the member wrote in when keeping matters; making the revoking engine
   fetch every namespace first is a 0.5.x change (no format changes).
+- **An older choice between two libraries can come back.** When the kept library can't record a new choice (this device
+  was let in only to read it, for example), the choice is kept in the earlier library or on the device instead, and an
+  older recorded choice can win over it at the next launch. Copying items in doesn't start by itself when the places on
+  this device disagree: the app asks again.
+- **A device can get `library.devices` although its approver left it out.** When someone lets a device in through the API or
+  the CLI without that collection, and the device had asked to write it, the next catalog setup by a device with the owner
+  key gives it. It holds only the devices' own choices, no items.
 - **Fixed on `main` for 0.6** (not in any 0.5.x release):
   - a member whose grant names no namespaces (a service or identity-only member), or none of the
     app's `libraryNamespaces`, could be reported `ready` without its expiry, revocation or
