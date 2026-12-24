@@ -243,16 +243,15 @@ class LibraryFlowWords(
             DeviceAsking.Kind.AGENT -> "An agent calling itself “${a.name}”"
         }
         return Screen("Let “${a.name}” in?", listOfNotNull(
+            // First, and without the asker's own name: a name could hold a false check.
+            a.check?.takeIf { a.comparesCheck }?.let { "The device that is asking must show $it. Look at it there, and let it in only if it shows the same." },
             "$what asks to use your library.",
             a.changes.takeIf { it.isNotEmpty() }?.let { "It could change ${it.joinToString(", ")}." },
             a.suggests.takeIf { it.isNotEmpty() }?.let { "It could suggest changes to ${it.joinToString(", ")}; you approve them." },
             readOnly(a.reads, a.changes, a.suggests).takeIf { it.isNotEmpty() }?.let { "It could read ${it.joinToString(", ")}." },
             a.endsMs?.let { "Its access ends ${onDay(it, nowMs)}." } ?: "Its access has no end until you remove it.",
             "Only let it in if you just asked for this on your own device.",
-            a.check?.let {
-                if (a.comparesCheck) "“${a.name}” must show $it. Look at it there, and let it in only if it shows the same."
-                else "If “${a.name}” asks, both devices show $it."
-            },
+            a.check?.takeIf { !a.comparesCheck }?.let { "If “${a.name}” asks, both devices show $it." },
             if (!a.comparesCheck) null else when (a.kind) {
                 DeviceAsking.Kind.DEVICE -> null
                 DeviceAsking.Kind.APP -> "If it shows nothing to compare, update it, then ask again."
@@ -284,6 +283,8 @@ class LibraryFlowWords(
         LetInProblem.AnotherBeingChecked -> "Another request is being checked on this device. Finish that one first, or try again in 10 minutes."
         LetInProblem.TooManyRequests -> "Too many requests were read on this device without being let in. Try again in an hour."
         LetInProblem.OnlyServices -> "That request asks only to use other services with your library, which can’t be allowed here. The computer that has your library’s key takes it with colophon."
+        LetInProblem.HiddenCharacters -> "That request’s name or terms hold hidden characters or line breaks, which could show you something false. It can’t be let in here."
+        LetInProblem.UnknownTerms -> "That request asks for something this version of $appName doesn’t know. Update $appName here, then read the code again."
         LetInProblem.KeyRequest -> "That code asks to become a key of your library. The computer that has your library’s key takes it with colophon."
         is LetInProblem.Ended -> "That request ended ${onDay(p.atMs, nowMs)}. On the other device, ask again for a new code."
     }

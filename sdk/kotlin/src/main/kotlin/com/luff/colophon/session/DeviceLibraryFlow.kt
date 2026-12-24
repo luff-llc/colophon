@@ -664,7 +664,7 @@ class DeviceLibraryFlow(
             canChangeKeys = canChange,
             libraryAddress = sessionState.libraryId?.let { id -> note?.home?.let { LibraryAddress(id, it).toString() } },
             devicesAsking = if (!canChange) listOf() else sessionState.requests.filter { it.kind == AccountMemberKind.DEVICE }
-                .map { LibraryDeviceRequest(it.id, it.label, P256.base64url(it.record)) },
+                .map { LibraryDeviceRequest(it.id, AskersWords.name(it.label), P256.base64url(it.record)) },
             testLibraryEndsMs = _testLibraryEndsMs.value,
             unsentItemsIfLeft = session?.let(::unsentItems),
             accessParts = app.namespaces,
@@ -805,9 +805,13 @@ class DeviceLibraryFlow(
         val named = OwnRequest.account(envelope)
         if (named != null && named != session.libraryId) { _letInProblem.value = LetInProblem.OtherLibrary; return@withLock null }
         requestEnd(envelope)?.let { if (it <= settings.now()) { _letInProblem.value = LetInProblem.Ended(it); return@withLock null } }
+        // Everything that would be refused later is refused here, before the person compares anything.
+        val info = try { accountRequestInfo(envelope) } catch (_: AccountException) { return@withLock null }
+        val terms = Json.obj(info.termsJson) ?: return@withLock null
+        if (!AskersWords.isPlain(info.label) || !AskersWords.isPlain(terms)) { _letInProblem.value = LetInProblem.HiddenCharacters; return@withLock null }
+        if (!knowsTerms(terms)) { _letInProblem.value = LetInProblem.UnknownTerms; return@withLock null }
         // Let In gives records only, so a request for nothing but services has nothing to allow here.
-        val terms = try { Json.obj(accountRequestInfo(envelope).termsJson) } catch (_: AccountException) { null }
-        if (terms != null && terms["records"] == null) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
+        if ((terms["records"] as? List<*>).isNullOrEmpty()) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
         val r: AccessRequest
         val pairing: AccountPairing
         val check: String
@@ -833,7 +837,7 @@ class DeviceLibraryFlow(
             return@withLock null
         }
         _letInProblem.value = null
-        val asking = DeviceAsking(r.id, r.label, kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
+        val asking = DeviceAsking(r.id, AskersWords.name(r.label), kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
             request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)))
         pendingApproval = PendingApproval(asking, r, pairing)
         asking
@@ -885,11 +889,13 @@ class DeviceLibraryFlow(
      */
     internal fun shownTerms(requestTerms: String): MutableMap<String, Any?> {
         val terms = Json.obj(requestTerms) ?: throw SessionError.InvalidCommand()
-        val given = setOf("records", "expires", "writes", "conditions")
-        val withheld = setOf("services", "depth", "serves", "import")
-        if (terms.keys.any { it !in given && it !in withheld }) throw SessionError.InvalidCommand()
-        return terms.filterKeys { it in given }.toMutableMap()
+        if (!knowsTerms(terms)) throw SessionError.InvalidCommand()
+        return terms.filterKeys { it in givenTerms }.toMutableMap()
     }
+
+    private val givenTerms = setOf("records", "expires", "writes", "conditions")
+    private val withheldTerms = setOf("services", "depth", "serves", "import")
+    private fun knowsTerms(terms: Map<String, Any?>) = terms.keys.all { it in givenTerms || it in withheldTerms }
 
     /** Turns down the request [read] returned; nothing is signed. */
     suspend fun refuse(asking: DeviceAsking) = act { turnDown(asking) }

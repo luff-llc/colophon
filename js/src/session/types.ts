@@ -168,7 +168,9 @@ export interface SessionConfiguration {
  */
 export interface AccessRequest {
   /** The member's key ID. */
-  id: string; label: string; kind: glue.AccountMemberKind; termsJson: string;
+  id: string;
+  /** The member's own text, whoever signed it: it can hold line breaks and characters that hide or turn text, so clean and cut it before showing it, and never put it before a check. */
+  label: string; kind: glue.AccountMemberKind; termsJson: string;
   /** The request exactly as signed (the canonical envelope); the joining device shows it as a QR code (`exportRequest()`). */
   record: Uint8Array;
   namespaces: string[];

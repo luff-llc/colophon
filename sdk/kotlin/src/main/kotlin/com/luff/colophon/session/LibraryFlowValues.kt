@@ -116,10 +116,35 @@ data class LibraryHome(
     val unreachable: Boolean = false,
 )
 
+/**
+ * Text that whoever signed a request chose, before it stands on a screen beside the check. The same rule as the command
+ * line's (`crates/colophon-cli/src/words.rs`).
+ */
+internal object AskersWords {
+    private fun draws(c: Char) = c.isISOControl() || c == '\u061c' || c == '\u200e' || c == '\u200f' ||
+        c in '\u2028'..'\u202e' || c in '\u2066'..'\u2069'
+
+    /** Whether every text in [value], names of fields included, is one plain line. */
+    fun isPlain(value: Any?): Boolean = when (value) {
+        is String -> value.none(::draws)
+        is Map<*, *> -> value.all { (name, v) -> isPlain(name) && isPlain(v) }
+        is Iterable<*> -> value.all(::isPlain)
+        else -> true
+    }
+
+    /** A name as shown between quotes: one line, at most 60 characters, and no curly quote that would end it early. */
+    fun name(label: String): String {
+        val line = label.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+            .map { if (draws(it)) '\ufffd' else if (it == '“' || it == '”') '"' else it }.joinToString("")
+        if (line.codePointCount(0, line.length) <= 60) return line
+        return line.substring(0, line.offsetByCodePoints(0, 59)) + "…"
+    }
+}
+
 /** A request another device showed, read and checked, for the person to allow or refuse. */
 data class DeviceAsking(
     val id: String,
-    /** What the asking device, app or agent calls itself: its own claim. */
+    /** What the asking device, app or agent calls itself: its own claim, on one line and at most 60 characters. */
     val name: String,
     val kind: Kind,
     val reads: List<String>,
@@ -164,6 +189,10 @@ sealed class LetInProblem {
     data object TooManyRequests : LetInProblem()
     /** It asks for no records, only to sign for services, which a computer with the library's key gives. */
     data object OnlyServices : LetInProblem()
+    /** Its name or terms hold characters that break lines, hide text or turn it round, so it could draw a false check. */
+    data object HiddenCharacters : LetInProblem()
+    /** It holds a term this version doesn't know, which may be a limit. */
+    data object UnknownTerms : LetInProblem()
     /** A request to become a key, which the computer that made the library takes. */
     data object KeyRequest : LetInProblem()
     /** The request ended unanswered at [atMs]; the other device asks again. */

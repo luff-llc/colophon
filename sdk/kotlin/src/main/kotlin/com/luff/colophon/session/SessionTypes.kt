@@ -199,6 +199,7 @@ class SessionConfiguration(
 data class AccessRequest(
     /** The member's key ID. */
     val id: String,
+    /** The member's own text, whoever signed it: it can hold line breaks and characters that hide or turn text, so clean and cut it before showing it, and never put it before a check. */
     val label: String,
     val kind: AccountMemberKind,
     val termsJson: String,

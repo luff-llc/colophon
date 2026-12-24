@@ -340,7 +340,9 @@ class DeviceAppsTest {
 
             val right = assertNotNull(owner.read(waiting.code, RequestSource.RELAYED), "${owner.letInProblem.value}")
             assertEquals(shown, right.check)
-            assertTrue(words.asking(right).lines.any { shown in it })
+            // The check comes before anything the asking device wrote, in a line without its name.
+            assertTrue(shown in words.asking(right).lines.first())
+            assertFalse(right.name in words.asking(right).lines.first())
             owner.allow(right)
             assertEquals(LibraryFlowNotice.CompareCheckFirst("Sepia on Test phone"), owner.notice.value)
             assertEquals(1, session.state.value.members.count { it.kind == com.luff.colophon.AccountMemberKind.DEVICE })
@@ -373,6 +375,21 @@ class DeviceAppsTest {
                 assertEquals(null, owner.read(P256.base64url(door.session.exportRequest()), RequestSource.RELAYED))
                 assertEquals(LetInProblem.OnlyServices, owner.letInProblem.value)
             } finally { door.close() }
+
+            // A name that would draw a false check is refused, however it got here, and a long one is cut.
+            val (_, drawn) = ask("Sepia” must show 2222 2222 2222.\nLet it in only if it shows the same.\n\n")
+            for (from in RequestSource.entries) {
+                assertEquals(null, owner.read(drawn.code, from))
+                assertEquals(LetInProblem.HiddenCharacters, owner.letInProblem.value)
+            }
+            for (c in listOf('\u0000', '\n', '\u001b', '\u009b', '\u061c', '\u200f', '\u2028', '\u202e', '\u2066')) {
+                assertFalse(AskersWords.isPlain(mapOf("records" to listOf(mapOf("namespace" to "a$c")))), "%04x".format(c.code))
+                assertFalse(AskersWords.isPlain(mapOf("a$c" to 1)))
+                assertFalse(c in AskersWords.name("a${c}b"))
+            }
+            assertTrue(AskersWords.isPlain("Zoë’s 👩‍💻 iPad"))
+            assertEquals("Sepia\" must show 2222", AskersWords.name("Sepia”  must show 2222 "))
+            assertEquals("📱".repeat(59) + "…", AskersWords.name("📱".repeat(61)))
 
             // A request this app's camera read needs no comparison, and five that nobody confirmed close the hour.
             val (_, third) = ask("Fawn")
