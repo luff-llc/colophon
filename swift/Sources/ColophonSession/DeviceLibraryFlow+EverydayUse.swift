@@ -84,10 +84,18 @@ extension DeviceLibraryFlow {
         // them keeps them in memory, and that never holds back the app's everyday use.
         let namespaces = session.worker.configuration.namespaces.filter { $0 != ColophonSession.deviceNamespace }
         guard !namespaces.isEmpty else { return }
-        // One attempt per library, key and access in this process: a second caller waits for the first. Access the key
-        // is given while the app runs is a new attempt, so the app's entry follows it without a relaunch.
+        // One attempt at a time per library and key: a second caller waits for any attempt already running (the open's
+        // starts before the catalog grows the key's access), then reads the access again.
+        let base = "\(library) \(member) "
+        var waited: Set<String> = []
+        while let earlier = everydayUseTried.first(where: { $0.key.hasPrefix(base) && !waited.contains($0.key) }) {
+            waited.insert(earlier.key)
+            _ = await earlier.value.value
+        }
+        // One attempt per library, key and access in this process. Access the key is given while the app runs is a new
+        // attempt, so the app's entry follows it without a relaunch.
         let known = session.members.first(where: { $0.id == member && $0.revokedAt == nil })?.grant.map(Self.everydayScope) ?? [:]
-        let attempt = "\(library) \(member) " + known.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
+        let attempt = base + known.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
         if let running = everydayUseTried[attempt] { _ = await running.value; return }
         let app = settings.appName
         let task = Task { @MainActor [weak self] () -> Bool in
