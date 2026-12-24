@@ -818,6 +818,8 @@ import Observation
             let d = try await adding.key.keyDescriptor()
             added = (ControllerSpec(key: d, label: adding.label, roles: adding.roles, verification: d.form == .webauthn, holder: nil, audiences: []), adding.key)
         }
+        // One of these that is due takes effect in this call, once this device knows what others wrote meanwhile.
+        if (try? await worker.dueChangeAwaitsSync()) == true { await syncNow() }
         let outcome: HomesAppointment
         do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added); outcome = o; apply(snapshot) }
         catch { handleCommandError(error); throw error }
