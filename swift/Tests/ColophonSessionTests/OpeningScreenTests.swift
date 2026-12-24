@@ -20,14 +20,35 @@ import ColophonKitStorage
     private func add(_ title: String, to session: ColophonSession) async throws {
         _ = try await session.perform(try .saveLink(url: try #require(URL(string: "https://example.org/\(title)")), title: title), observed: session.observedRevision)
     }
-    /// A write asks for two saves of its own, one second and two seconds later. Both have run, or never will, so none
-    /// changes the files a test looks at, however slow the machine.
-    private func quiet(_ session: ColophonSession) async throws {
-        await session.drainSync()
-        let scheduler = await session.worker.configuration.scheduler
-        await scheduler.pause(session.resealJob)
-        await scheduler.settled(session.resealJob)
-        try await session.flushCheckpoint()
+    /// The session saves on its own too: after a write, and when it sees its own files change. A test that needs one
+    /// exact saving asks again when such a save came between.
+    private func until(_ done: () async throws -> Bool) async throws -> Bool {
+        for _ in 0..<40 { if try await done() { return true }; try await Task.sleep(for: .milliseconds(50)) }
+        return false
+    }
+    private typealias Files = [(name: String, bytes: Data)]
+    private func put(_ files: Files, of library: String, in app: DeviceApp) throws {
+        let folder = app.privateContainer.appendingPathComponent("Checkpoints/\(library)")
+        for file in files { try file.bytes.write(to: folder.appendingPathComponent(file.name)) }
+    }
+    /// The saved state's files with the rows of exactly that saving.
+    private func saving(_ session: ColophonSession, of library: String, in app: DeviceApp) async throws -> Files {
+        let folder = app.privateContainer.appendingPathComponent("Checkpoints/\(library)")
+        var files: Files = []
+        #expect(try await until {
+            await session.saveForNextOpen()
+            files = try FileManager.default.subpathsOfDirectory(atPath: folder.path).compactMap { name in
+                let file = folder.appendingPathComponent(name)
+                // Another save may be taking a file away.
+                guard let bytes = try? Data(contentsOf: file) else { return nil }
+                return (name, bytes)
+            }
+            guard let screen = files.first(where: { $0.name == "screen" }), let header = files.first(where: { $0.name == "checkpoint" }),
+                  let member = session.memberID else { return false }
+            return OpeningScreenSeal.open(screen.bytes, for: .init(library: library, member: member, scope: app.configuration(home: nil).openedNamespaces,
+                                                                    checkpoint: header.bytes), key: try app.keychain.secrets.key(for: library)) != nil
+        })
+        return files
     }
     /// A library this app made and left as a person leaves it, with its first rows kept.
     private func kept(_ fixture: DeviceLibraryFlowTests.Fixture) async throws -> (app: DeviceApp, flow: DeviceLibraryFlow, session: ColophonSession, library: String) {
@@ -36,16 +57,15 @@ import ColophonKitStorage
         await flow.start()
         let session = try #require(flow.session)
         try await add("First", to: session)
-        try await quiet(session)
-        await session.saveForNextOpen()
+        let library = try #require(session.libraryID)
+        #expect(try await until { await session.saveForNextOpen(); return await DeviceLibraryFlow.keptScreen(of: library, in: flow.app) == rows })
         // The flow adds the collections every app reads: that is the scope the rows are sealed for.
-        return (flow.app, flow, session, try #require(session.libraryID))
+        return (flow.app, flow, session, library)
     }
 
     @Test func theRowsComeBackForTheSameLibraryAndSavedState() async throws {
         let fixture = try DeviceLibraryFlowTests.Fixture()
         let (app, _, session, library) = try await kept(fixture)
-        #expect(await DeviceLibraryFlow.keptScreen(of: library, in: app) == rows)
         session.stopSync()
 
         // The next launch: what shows, if the open is slow enough for anything to show, is exactly those rows; and they are
@@ -65,6 +85,18 @@ import ColophonKitStorage
         defer { session.stopSync() }
         let folder = app.privateContainer.appendingPathComponent("Checkpoints/\(library)")
         let screen = folder.appendingPathComponent("screen"), header = folder.appendingPathComponent("checkpoint")
+        // The state was saved again without rows (an older build does this): the rows left behind are of another saving.
+        try await add("Second", to: session)
+        #expect(try await until { await session.worker.saveForNextOpen(); return await answer() == nil })
+        // And saved again with them.
+        #expect(try await until { await session.saveForNextOpen(); return await answer() == rows })
+
+        let key = try app.keychain.secrets.key(for: library)
+        let member = try #require(session.memberID), scope = app.configuration(home: nil).openedNamespaces
+        // Locked, the session saves nothing more: these files stay as they are put.
+        let files = try await saving(session, of: library, in: app)
+        await session.lock()
+        try put(files, of: library, in: app)
         let good = try Data(contentsOf: screen), state = try Data(contentsOf: header)
         func answer() async -> Data? { await DeviceLibraryFlow.keptScreen(of: library, in: app) }
 
@@ -76,8 +108,6 @@ import ColophonKitStorage
         #expect(await DeviceLibraryFlow.keptScreen(of: other, in: app) == nil)
 
         // Another identity, scope, saving or device key.
-        let key = try app.keychain.secrets.key(for: library)
-        let member = try #require(session.memberID), scope = app.configuration(home: nil).openedNamespaces
         func opens(library id: String? = nil, member who: String? = nil, scope spaces: [String]? = nil, state bytes: Data? = nil, key device: SecretBytes? = nil) -> Bool {
             OpeningScreenSeal.open(good, for: .init(library: id ?? library, member: who ?? member, scope: spaces ?? scope, checkpoint: bytes ?? state), key: device ?? key) != nil
         }
@@ -94,15 +124,6 @@ import ColophonKitStorage
         try Data(repeating: 0, count: OpeningScreen.maximumBytes * 4).write(to: screen); #expect(await answer() == nil)
         try FileManager.default.removeItem(at: screen); #expect(await answer() == nil)
         try good.write(to: screen); #expect(await answer() == rows)
-
-        // The state was saved again without rows (an older build does this): the rows left behind are of another saving.
-        try await add("Second", to: session)
-        try await quiet(session)
-        await session.worker.saveForNextOpen()
-        #expect(await answer() == nil)
-        // And saved again with them.
-        await session.saveForNextOpen()
-        #expect(await answer() == rows)
     }
 
     /// Killed after a write and before the state is saved again: the rows shown are the older ones, and the open library
@@ -110,18 +131,13 @@ import ColophonKitStorage
     @Test func rowsOlderThanTheLastWriteGiveWayToTheWholeState() async throws {
         let fixture = try DeviceLibraryFlowTests.Fixture()
         let (app, _, session, library) = try await kept(fixture)
-        let folder = app.privateContainer.appendingPathComponent("Checkpoints/\(library)")
-        let before = try FileManager.default.subpathsOfDirectory(atPath: folder.path).compactMap { name -> (name: String, bytes: Data)? in
-            let file = folder.appendingPathComponent(name)
-            return try file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true ? nil : (name, try Data(contentsOf: file))
-        }
+        let before = try await saving(session, of: library, in: app)
         let shown = session.namespaceRevisions["reading.saved"]
         try await add("Second", to: session)
         #expect(session.namespaceRevisions["reading.saved"] != shown)
-        session.stopSync()
-        // The saves after the write have run; put back what a kill before them leaves.
-        try await quiet(session)
-        for file in before { try file.bytes.write(to: folder.appendingPathComponent(file.name)) }
+        // The saves after the write have run, and a locked session makes no more: put back what a kill before them leaves.
+        await session.lock()
+        try put(before, of: library, in: app)
 
         #expect(await DeviceLibraryFlow.keptScreen(of: library, in: app) == rows)
         let next = DeviceLibraryFlow(app: app, settings: settings { current($0) })
