@@ -36,6 +36,16 @@ pub struct EndedGrant {
     pub seq: u64,
 }
 
+impl EndedGrant {
+    fn departure(&self) -> Departure {
+        Departure {
+            account: self.account.clone(),
+            grant: self.grant.clone(),
+            since: self.since,
+        }
+    }
+}
+
 /// The accounts `pending` leads to and their revisions, added to `seen`, for as far as this
 /// history holds their laws.
 fn see(state: &State, mut pending: Vec<(String, Level)>, seen: &mut BTreeMap<String, u64>) {
@@ -161,11 +171,7 @@ impl State {
             .constitution
             .left
             .iter()
-            .map(|l| Departure {
-                account: l.account.clone(),
-                grant: l.grant.clone(),
-                since: l.since,
-            })
+            .map(EndedGrant::departure)
             .collect();
         world.after(&left)
     }
@@ -190,20 +196,31 @@ impl State {
             .collect()
     }
 
-    /// A change signed before a grant ended does not bring the grant back by writing it anew.
-    pub(super) fn keep_ended(&mut self, signed: u64) {
-        let me = self.account().as_str().to_owned();
-        let c = &mut self.constitution;
+    /// The law of `account` as written, if this history holds it.
+    fn written_law(&self, account: &str) -> Option<&Law> {
+        if account == self.account().as_str() {
+            return Some(self.law_in_force());
+        }
+        self.constitution.owned.get(account).map(|law| &law.0)
+    }
+
+    /// A change signed before a grant ended does not bring the grant back by writing it anew
+    /// for the same holder. Given to another holder it is another grant, which nobody has
+    /// ended. `before` is the state the change replaces.
+    pub(super) fn keep_ended(&mut self, before: &State, signed: u64) {
+        let ended = &self.constitution.left;
+        let late: Vec<_> = ended.iter().filter(|l| l.seq > signed).collect();
+        let departures: Vec<Departure> = late.iter().map(|l| l.departure()).collect();
         let mut more = Vec::new();
-        for l in c.left.iter().filter(|l| l.seq > signed) {
-            let law = if l.account == me { Some(&c.law) } else { c.owned.get(&l.account) };
-            if let Some(g) = law.and_then(|law| grant(&law.0, &l.grant)) {
-                if g.since != l.since {
-                    more.push(EndedGrant { since: g.since, ..l.clone() });
-                }
+        for account in late.iter().map(|l| &l.account).collect::<BTreeSet<_>>() {
+            let laws = (before.written_law(account), self.written_law(account));
+            let (Some(old), Some(new)) = laws else { continue };
+            for again in old.still_left(new, account, &departures) {
+                let first = late.iter().find(|l| l.account == *account && l.grant == again.grant);
+                more.extend(first.map(|l| EndedGrant { since: again.since, ..(*l).clone() }));
             }
         }
-        c.left.extend(more);
+        self.constitution.left.extend(more);
     }
 
     /// This library once these grants, each named by its account, id and `since`, have ended,

@@ -239,6 +239,16 @@ fn answer(worlds: &Worlds, v: &Value) -> Value {
             let keys = texts(&v["keys"]);
             may_leave(world(), &left(&v["left"]), &text(&v["domain"]), &keys, &s)
         }
+        "stillLeft" => {
+            let target = text(&v["target"]);
+            let old = world().law(&target).expect("a law in force");
+            let new = parse_law(&v["law"]).expect("law reads");
+            let ended = old.still_left(&new, &target, &left(&v["late"]));
+            return ended
+                .iter()
+                .map(|d| json!({"account": d.account, "grant": d.grant, "since": d.since}))
+                .collect();
+        }
         "permitAfter" => permits_at(
             &world().after(&left(&v["left"])),
             num(&v["now"]),

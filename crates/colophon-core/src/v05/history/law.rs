@@ -1815,7 +1815,7 @@ impl State {
             left: std::mem::take(&mut next.constitution.left),
         };
         let ended = next.install_owned(&founded);
-        next.keep_ended(proposal.seq);
+        next.keep_ended(self, proposal.seq);
         for m in &mut next.members {
             if ended.contains(&m.request.member_id()) && m.end_sessions.last() != Some(&entry.seq) {
                 m.end_sessions.push(entry.seq);

@@ -3,14 +3,14 @@
   "state": "candidate",
   "open": [
     {
-      "id": "old-libraries-upgraded",
-      "waitsFor": "Build the library upgrade tool",
-      "what": "The reader of libraries founded before 1.0 leaves once no library needs it."
-    },
-    {
       "id": "epoch-key-sharers",
       "waitsFor": "Write and freeze the 1.0 format",
       "what": "A signed case for who may make or share an epoch key: a reader that holds the epoch, signing the whole step."
+    },
+    {
+      "id": "one-owner-ends-a-member",
+      "waitsFor": "Limit and expire agent grants",
+      "what": "A law operation by which one owner alone ends a member, where a change of law needs several."
     }
   ],
   "markers": {
@@ -23,7 +23,7 @@
     "colophon-law/account/v1": "derived",
     "colophon-law/key/v1": "signed",
     "colophon-law/v1": "signed",
-    "colophon/authority/5": "retiring",
+    "colophon/authority/5": "earlier",
     "colophon/authority/6": "signed",
     "colophon/blob/1": "carried",
     "colophon/call/5": "signed",

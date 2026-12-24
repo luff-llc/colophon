@@ -1,6 +1,6 @@
 //! Leaving, and acts that need several accounts. Lean `Leaving.lean` and `Joint.lean`.
 
-use crate::model::{permits_at, speaks, AccountId, Act, KeyId, Level, World};
+use crate::model::{permits_at, speaks, AccountId, Act, KeyId, Law, Level, World};
 
 /// A grant that its holder has left. It names the grant's stamp, so the same id written again
 /// later is another grant. Lean: `Departure`.
@@ -24,6 +24,37 @@ impl World {
             });
         }
         world
+    }
+}
+
+impl Law {
+    /// `new` was recorded as a proposal against this law and takes effect now; `late` are the
+    /// departures recorded since. These grants of the installed law have ended as well: the same
+    /// id, written anew, for the holder who left. The place adds them to its departures as it
+    /// installs the law. Another id or another holder makes a new grant, and live.
+    /// Lean: `Law.stillLeft`.
+    pub fn still_left(&self, new: &Law, account: &str, late: &[Departure]) -> Vec<Departure> {
+        let had_left = |id: &str, since: u64| {
+            late.iter()
+                .any(|d| d.account == account && d.grant == id && d.since == since)
+        };
+        self.install(new)
+            .grants
+            .into_iter()
+            .filter(|g| {
+                self.grants.iter().any(|o| {
+                    o.id == g.id
+                        && o.holder == g.holder
+                        && o.since != g.since
+                        && had_left(&o.id, o.since)
+                })
+            })
+            .map(|g| Departure {
+                account: account.to_owned(),
+                grant: g.id,
+                since: g.since,
+            })
+            .collect()
     }
 }
 
