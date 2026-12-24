@@ -25,7 +25,12 @@ fn id(label: &str) -> Id {
     Id::from_label(label)
 }
 fn frame_in(frame: Frame) -> Input {
-    Input::Frame { frame, writer: true, key: None, n: None }
+    Input::Frame {
+        frame,
+        writer: true,
+        key: None,
+        n: None,
+    }
 }
 
 /// Recipient, frame, and the sender key and `n` when keyed.
@@ -92,7 +97,8 @@ impl Script {
     }
     fn step(&mut self, member: &str, at: u64, input: Input) -> Vec<Output> {
         let outs = self.s.get_mut(member).unwrap().handle(input.clone(), at);
-        self.steps.push(json!({"member": member, "at": at, "input": input, "outputs": outs}));
+        self.steps
+            .push(json!({"member": member, "at": at, "input": input, "outputs": outs}));
         for o in &outs {
             match o {
                 Output::Send { frame } => {
@@ -103,12 +109,15 @@ impl Script {
                     });
                     // §S9 (revision 10): every frame is carried to every member; `to` is
                     // advice, and a member it does not name ignores the frame.
-                    let dsts: Vec<String> = self.ids().into_iter().filter(|i| i != member).collect();
+                    let dsts: Vec<String> =
+                        self.ids().into_iter().filter(|i| i != member).collect();
                     for d in dsts {
                         self.route(member, d, frame.clone(), key.clone());
                     }
                 }
-                Output::Forward { to, frame } => self.route(member, to.clone(), frame.clone(), None),
+                Output::Forward { to, frame } => {
+                    self.route(member, to.clone(), frame.clone(), None)
+                }
                 _ => {}
             }
         }
@@ -136,7 +145,16 @@ impl Script {
                 None => (None, None),
             };
             let _ = via;
-            self.step(&to, at, Input::Frame { frame: f, writer: true, key, n });
+            self.step(
+                &to,
+                at,
+                Input::Frame {
+                    frame: f,
+                    writer: true,
+                    key,
+                    n,
+                },
+            );
         }
     }
     fn deliver(&mut self, at: u64) {
@@ -206,12 +224,34 @@ fn started(name: &'static str, description: &'static str, policy: Policy, ids: &
 
 fn scenarios() -> Vec<Script> {
     let p = Policy::default;
-    let append = || Policy { fold: Fold::Append, ..Policy::default() };
+    let append = || Policy {
+        fold: Fold::Append,
+        ..Policy::default()
+    };
     let mut v = Vec::new();
 
-    let mut s = started("take-publish", "a takes with a snapshot, publishes two messages; b follows in order.", append(), &["a", "b"]);
-    s.cmd("a", 100, Command::Publish { id: id("id1"), payload: b("+1") });
-    s.cmd("a", 110, Command::Publish { id: id("id2"), payload: b("+2") });
+    let mut s = started(
+        "take-publish",
+        "a takes with a snapshot, publishes two messages; b follows in order.",
+        append(),
+        &["a", "b"],
+    );
+    s.cmd(
+        "a",
+        100,
+        Command::Publish {
+            id: id("id1"),
+            payload: b("+1"),
+        },
+    );
+    s.cmd(
+        "a",
+        110,
+        Command::Publish {
+            id: id("id2"),
+            payload: b("+2"),
+        },
+    );
     s.deliver(120);
     assert_eq!(s.session("b").state(), &ap(&["s0", "+1", "+2"]));
     v.push(s);
@@ -220,7 +260,14 @@ fn scenarios() -> Vec<Script> {
     s.cmd("b", 1_000, Command::Ask);
     s.deliver(1_010);
     let stopped = br#"{"at":1020,"episode":"e1","playing":false,"positionMs":61250,"ratePermille":1250,"show":"s1"}"#;
-    s.cmd("a", 1_020, Command::Pass { to: "b".into(), snapshot: Bytes(stopped.to_vec()) });
+    s.cmd(
+        "a",
+        1_020,
+        Command::Pass {
+            to: "b".into(),
+            snapshot: Bytes(stopped.to_vec()),
+        },
+    );
     s.deliver(1_030);
     assert!(s.session("b").is_holder());
     assert_eq!(s.session("c").state(), &Bytes(stopped.to_vec()));
@@ -229,8 +276,21 @@ fn scenarios() -> Vec<Script> {
     let mut s = started("pass-not-entitled", "b asks; before a passes, the accepted authority head drops b's write entitlement (an `entitled` input); a's pass to b is rejected and a keeps the role (§S5, revision 10).", p(), &["a", "b"]);
     s.cmd("b", 1_000, Command::Ask);
     s.deliver(1_010);
-    s.step("a", 1_015, Input::Entitled { writers: vec!["a".into()] });
-    let outs = s.cmd("a", 1_020, Command::Pass { to: "b".into(), snapshot: b("s1") });
+    s.step(
+        "a",
+        1_015,
+        Input::Entitled {
+            writers: vec!["a".into()],
+        },
+    );
+    let outs = s.cmd(
+        "a",
+        1_020,
+        Command::Pass {
+            to: "b".into(),
+            snapshot: b("s1"),
+        },
+    );
     assert!(outs.iter().any(|o| matches!(o, Output::Event { event: Event::Rejected { reason, .. } } if reason == "not-entitled")));
     s.deliver(1_030);
     assert!(s.session("a").is_holder() && !s.session("b").is_holder());
@@ -242,14 +302,33 @@ fn scenarios() -> Vec<Script> {
     let persisted = s.session("a").persisted();
     s.s.insert("a".into(), Session::new("a", true, p(), persisted));
     s.steps.push(json!({"member": "a", "restart": true}));
-    let outs = s.cmd("a", 1_100, Command::Join { state: Some(b("s0")) });
+    let outs = s.cmd(
+        "a",
+        1_100,
+        Command::Join {
+            state: Some(b("s0")),
+        },
+    );
     assert!(outs.is_empty() && !s.session("a").joined());
-    let outs = s.cmd("a", 1_110, Command::Pass { to: "b".into(), snapshot: b("s1") });
+    let outs = s.cmd(
+        "a",
+        1_110,
+        Command::Pass {
+            to: "b".into(),
+            snapshot: b("s1"),
+        },
+    );
     assert!(outs.iter().any(|o| matches!(o, Output::Event { event: Event::Rejected { reason, .. } } if reason == "not-joined")));
     s.cmd("b", 1_120, Command::Ask);
     s.deliver(1_130);
     assert!(s.session("a").next_deadline().is_none());
-    s.step("a", 1_200, Input::Entitled { writers: vec!["a".into()] });
+    s.step(
+        "a",
+        1_200,
+        Input::Entitled {
+            writers: vec!["a".into()],
+        },
+    );
     assert!(s.session("a").joined());
     s.deliver(1_210);
     s.tick("a", 2_700);
@@ -257,7 +336,14 @@ fn scenarios() -> Vec<Script> {
     assert!(s.session("a").is_holder());
     s.cmd("b", 2_800, Command::Ask);
     s.deliver(2_810);
-    let outs = s.cmd("a", 2_900, Command::Pass { to: "b".into(), snapshot: b("s1") });
+    let outs = s.cmd(
+        "a",
+        2_900,
+        Command::Pass {
+            to: "b".into(),
+            snapshot: b("s1"),
+        },
+    );
     assert!(outs.iter().any(|o| matches!(o, Output::Event { event: Event::Rejected { reason, .. } } if reason == "not-entitled")));
     s.deliver(2_910);
     assert!(s.session("a").is_holder() && !s.session("b").is_holder());
@@ -265,11 +351,26 @@ fn scenarios() -> Vec<Script> {
 
     let mut s = started("revoked-writer-ignored", "a holds; a new authority history removes c. Each host tells its core (an `entitled` input without c) before delivering any later frame (§S1, revision 14). Then c's frames arrive as if c still held a greater claim (take, state, msg, beat at 2.0.c) and c asks: a and b drop them all, keep 1.0.a with a's state, and a takes no ask from c (G8).", p(), &["a", "b", "c"]);
     for m in ["a", "b"] {
-        s.step(m, 1_000, Input::Entitled { writers: vec!["a".into(), "b".into()] });
+        s.step(
+            m,
+            1_000,
+            Input::Entitled {
+                writers: vec!["a".into(), "b".into()],
+            },
+        );
     }
     for (m, at) in [("a", 1_100u64), ("b", 1_100)] {
         for f in revoked_frames() {
-            s.step(m, at, Input::Frame { frame: f, writer: true, key: None, n: None });
+            s.step(
+                m,
+                at,
+                Input::Frame {
+                    frame: f,
+                    writer: true,
+                    key: None,
+                    n: None,
+                },
+            );
         }
     }
     s.cmd("c", 1_200, Command::Ask);
@@ -283,7 +384,12 @@ fn scenarios() -> Vec<Script> {
     assert!(s.session("a").is_holder() && s.session("a").asks().next().is_none());
     v.push(s);
 
-    let mut s = started("ask-decline", "b asks; a declines; b does not take when askTimeoutMs passes (§S5).", p(), &["a", "b"]);
+    let mut s = started(
+        "ask-decline",
+        "b asks; a declines; b does not take when askTimeoutMs passes (§S5).",
+        p(),
+        &["a", "b"],
+    );
     s.cmd("b", 1_000, Command::Ask);
     s.deliver(1_010);
     s.cmd("a", 1_020, Command::Decline { to: "b".into() });
@@ -319,7 +425,14 @@ fn scenarios() -> Vec<Script> {
 
     let mut s = started("gap-tail-resume", "msg 2 is lost; msg 3 is held early; b's hello names the claim and seq 1; a resends msg 2 and 3 from its tail (§S8).", append(), &["a", "b"]);
     for (i, t) in [(1u8, 100u64), (2, 110), (3, 120)] {
-        s.cmd("a", t, Command::Publish { id: id(&format!("m{i}")), payload: Bytes(vec![b'0' + i]) });
+        s.cmd(
+            "a",
+            t,
+            Command::Publish {
+                id: id(&format!("m{i}")),
+                payload: Bytes(vec![b'0' + i]),
+            },
+        );
     }
     let lost = std::cell::Cell::new(false);
     s.deliver_if(130, |_, f| {
@@ -332,9 +445,18 @@ fn scenarios() -> Vec<Script> {
 
     let mut s = started("gap-state-resume", "with tail 1 the missing messages are gone; a answers b's hello with state; the append fold keeps the last `tail` payloads (§S8, §S1).", Policy { tail: 1, ..append() }, &["a", "b"]);
     for (i, t) in [(1u8, 100u64), (2, 110), (3, 120)] {
-        s.cmd("a", t, Command::Publish { id: id(&format!("m{i}")), payload: Bytes(vec![b'0' + i]) });
+        s.cmd(
+            "a",
+            t,
+            Command::Publish {
+                id: id(&format!("m{i}")),
+                payload: Bytes(vec![b'0' + i]),
+            },
+        );
     }
-    s.deliver_if(130, |_, f| matches!(&f.body, Body::Msg { seq: 1 | 2, .. }) && f.to.is_none());
+    s.deliver_if(130, |_, f| {
+        matches!(&f.body, Body::Msg { seq: 1 | 2, .. }) && f.to.is_none()
+    });
     assert_eq!(s.session("b").state(), &ap(&["3"]));
     v.push(s);
 
@@ -342,7 +464,9 @@ fn scenarios() -> Vec<Script> {
     s.lose_all();
     s.cmd("b", 1_000, Command::Take { state: None });
     s.tick("b", 20_000);
-    s.deliver_if(20_010, |to, f| to == "c" && matches!(f.body, Body::State { .. }) && f.to.is_none());
+    s.deliver_if(20_010, |to, f| {
+        to == "c" && matches!(f.body, Body::State { .. }) && f.to.is_none()
+    });
     assert!(s.session("c").synced());
     v.push(s);
 
@@ -355,8 +479,14 @@ fn scenarios() -> Vec<Script> {
     s.step("a", 10_000, Input::LinkUp);
     s.deliver(10_010);
     assert!(s.session("b").is_holder() && !s.session("a").is_holder());
-    assert!(s.steps.iter().any(|st| st["outputs"].to_string().contains("\"displaced\"")));
-    assert!(s.steps.iter().any(|st| st["outputs"].to_string().contains("\"kind\":\"ack\"")));
+    assert!(s
+        .steps
+        .iter()
+        .any(|st| st["outputs"].to_string().contains("\"displaced\"")));
+    assert!(s
+        .steps
+        .iter()
+        .any(|st| st["outputs"].to_string().contains("\"kind\":\"ack\"")));
     v.push(s);
 
     let mut s = started("out-of-contact-return", "a has no link for 20 s; on link-up it sends hello lapsed:true, sends no holder frame for askTimeoutMs, then retakes at term + 1 (§S6).", p(), &["a", "b"]);
@@ -370,10 +500,41 @@ fn scenarios() -> Vec<Script> {
     v.push(s);
 
     let mut s = started("submit", "b submits; a orders it with origin b; a duplicate submit (same id, within the last `tail`) is dropped; an oversize one is dropped (§S8, §S3).", Policy { max_payload: 32, ..append() }, &["a", "b"]);
-    s.cmd("b", 100, Command::Submit { id: id("x1"), payload: b("+b") });
+    s.cmd(
+        "b",
+        100,
+        Command::Submit {
+            id: id("x1"),
+            payload: b("+b"),
+        },
+    );
     s.deliver(110);
-    s.step("a", 120, frame_in(Frame { from: "b".into(), to: Some("a".into()), retain: false, body: Body::Submit { id: id("x1"), payload: b("+b") } }));
-    s.step("a", 130, frame_in(Frame { from: "b".into(), to: Some("a".into()), retain: false, body: Body::Submit { id: id("x2"), payload: Bytes(vec![b'z'; 40]) } }));
+    s.step(
+        "a",
+        120,
+        frame_in(Frame {
+            from: "b".into(),
+            to: Some("a".into()),
+            retain: false,
+            body: Body::Submit {
+                id: id("x1"),
+                payload: b("+b"),
+            },
+        }),
+    );
+    s.step(
+        "a",
+        130,
+        frame_in(Frame {
+            from: "b".into(),
+            to: Some("a".into()),
+            retain: false,
+            body: Body::Submit {
+                id: id("x2"),
+                payload: Bytes(vec![b'z'; 40]),
+            },
+        }),
+    );
     s.deliver(140);
     assert_eq!(s.session("b").state(), &ap(&["s0", "+b"]));
     v.push(s);
@@ -381,22 +542,54 @@ fn scenarios() -> Vec<Script> {
     let mut s = started("pass-lost-resend", "a's pass to b is lost; b, still under the old claim, resends ask; a resends the same pass (§S5, F9).", p(), &["a", "b"]);
     s.cmd("b", 1_000, Command::Ask);
     s.deliver(1_010);
-    s.cmd("a", 1_020, Command::Pass { to: "b".into(), snapshot: b("stopped") });
+    s.cmd(
+        "a",
+        1_020,
+        Command::Pass {
+            to: "b".into(),
+            snapshot: b("stopped"),
+        },
+    );
     s.lose_all();
-    s.step("b", 2_600, frame_in(Frame { from: "a".into(), to: None, retain: true, body: Body::Beat { claim: Claim::new(1, 0, "a"), seq: 0 } }));
+    s.step(
+        "b",
+        2_600,
+        frame_in(Frame {
+            from: "a".into(),
+            to: None,
+            retain: true,
+            body: Body::Beat {
+                claim: Claim::new(1, 0, "a"),
+                seq: 0,
+            },
+        }),
+    );
     s.tick("b", 2_600);
     s.deliver(2_610);
     assert!(s.session("b").is_holder());
     v.push(s);
 
     let mut s = started("restart-holder", "a restarts with its persisted claim; the application supplies the cell's state with join; a sends hello lapsed:true, waits askTimeoutMs, then retakes at term + 1 with that state (§S6, revision 2).", append(), &["a", "b"]);
-    s.cmd("a", 100, Command::Publish { id: id("1"), payload: b("+1") });
+    s.cmd(
+        "a",
+        100,
+        Command::Publish {
+            id: id("1"),
+            payload: b("+1"),
+        },
+    );
     s.deliver(110);
     let persisted = s.session("a").persisted();
     s.s.insert("a".into(), Session::new("a", true, append(), persisted));
     s.steps.push(json!({"member": "a", "restart": true}));
     s.entitle("a", 200);
-    s.cmd("a", 200, Command::Join { state: Some(ap(&["s0", "+1"])) });
+    s.cmd(
+        "a",
+        200,
+        Command::Join {
+            state: Some(ap(&["s0", "+1"])),
+        },
+    );
     s.deliver(210);
     s.tick("a", 2_000);
     s.deliver(2_010);
@@ -419,7 +612,12 @@ fn scenarios() -> Vec<Script> {
     assert!(s.session("b").is_holder() && !s.session("a").is_holder());
     v.push(s);
 
-    let mut s = started("ping-offset", "b pings a; a pongs with its clock; b's offset and error bound follow §S7.", p(), &["a", "b"]);
+    let mut s = started(
+        "ping-offset",
+        "b pings a; a pongs with its clock; b's offset and error bound follow §S7.",
+        p(),
+        &["a", "b"],
+    );
     s.cmd("b", 1_000, Command::Ping { to: "a".into() });
     let pending = std::mem::take(&mut s.pending);
     for to in pending {
@@ -437,7 +635,13 @@ fn scenarios() -> Vec<Script> {
 
     // Revision 7.
     let mut s = started("renew-quiet-claim", "c, cut off from a, sees a lapsed and takes 2.0.c; only b hears it, and c then falls silent. a's beat reaches b, which names 2.0.c in its hello; a has heard no holder frame from c for holderTimeoutMs, and its own link has worked that long, so a renews over c to 3.0.a and b follows (§S4 correcting lesser claims, §S5 renewing, revision 7).", p(), &["a", "b", "c"]);
-    s.cmd("c", 100, Command::Take { state: Some(b("C")) });
+    s.cmd(
+        "c",
+        100,
+        Command::Take {
+            state: Some(b("C")),
+        },
+    );
     s.tick("c", 16_000);
     s.deliver_if(16_010, |to, _| to == "a");
     assert_eq!(s.session("b").accepted(), Some(&Claim::new(2, 0, "c")));
@@ -451,9 +655,30 @@ fn scenarios() -> Vec<Script> {
     s.entitle("a", 0);
     s.cmd("a", 0, Command::Join { state: None });
     s.cmd("a", 10, Command::Take { state: None });
-    s.cmd("a", 20, Command::Publish { id: id("small"), payload: Bytes(vec![1; 20]) });
-    s.cmd("a", 25, Command::Publish { id: id("too-big"), payload: Bytes(vec![3; 64]) });
-    s.cmd("a", 30, Command::Publish { id: id("big"), payload: Bytes(vec![2; 60]) });
+    s.cmd(
+        "a",
+        20,
+        Command::Publish {
+            id: id("small"),
+            payload: Bytes(vec![1; 20]),
+        },
+    );
+    s.cmd(
+        "a",
+        25,
+        Command::Publish {
+            id: id("too-big"),
+            payload: Bytes(vec![3; 64]),
+        },
+    );
+    s.cmd(
+        "a",
+        30,
+        Command::Publish {
+            id: id("big"),
+            payload: Bytes(vec![2; 60]),
+        },
+    );
     assert_eq!(s.session("a").state().len(), 64);
     s.lose_all();
     assert!(s.session("a").state().len() <= 64);
@@ -468,44 +693,115 @@ fn scenarios() -> Vec<Script> {
     let mut s = started("late-pass", "b asks; a's pass (SA) is delayed past b's ask timeout; b takes with SB; the pass arrives: b reports it (late pass, with SA) and renews with SB; a, holding the pass's claim, follows (§S5, R2a, G11).", p(), &["a", "b"]);
     s.cmd("b", 100, Command::Ask);
     s.deliver(110);
-    s.cmd("a", 120, Command::Pass { to: "b".into(), snapshot: b("SA") });
+    s.cmd(
+        "a",
+        120,
+        Command::Pass {
+            to: "b".into(),
+            snapshot: b("SA"),
+        },
+    );
     let held: Vec<_> = std::mem::take(&mut s.pending);
-    s.cmd("b", 200, Command::Take { state: Some(b("SB")) });
+    s.cmd(
+        "b",
+        200,
+        Command::Take {
+            state: Some(b("SB")),
+        },
+    );
     s.tick("b", 1_700);
     s.deliver_if(1_710, |to, _| to == "a");
     s.pending = held;
     s.deliver(1_800);
     s.tick("b", 7_000);
     s.deliver(7_010);
-    assert!(s.steps.iter().any(|st| st["outputs"].to_string().contains("\"latePass\"")));
+    assert!(s
+        .steps
+        .iter()
+        .any(|st| st["outputs"].to_string().contains("\"latePass\"")));
     assert_eq!(s.session("a").accepted(), Some(&Claim::new(3, 0, "b")));
     v.push(s);
 
     let mut s = Script::new("freshness", "keyed frames: a's join hello reaches b, which has no window for a's key and answers echoing a's fresh; that answer opens a's window for b's key, and a answers echoing b's fresh, which opens b's window; a frame below a window's floor is then dropped (§S3 freshness, R4).", p(), &["a", "b"]).keyed();
     s.join_all(0);
     s.deliver(0);
-    s.cmd("a", 10, Command::Take { state: Some(b("A")) });
+    s.cmd(
+        "a",
+        10,
+        Command::Take {
+            state: Some(b("A")),
+        },
+    );
     s.deliver(20);
     assert_eq!(s.session("b").accepted(), Some(&Claim::new(1, 0, "a")));
     // A replay of a's take with n = 1 (below the window's floor) changes nothing.
-    let replay = Frame { from: "a".into(), to: None, retain: false, body: Body::Take { claim: Claim::new(1, 0, "a") } };
-    let outs = s.step("b", 30, Input::Frame { frame: replay, writer: true, key: Some("k-a".into()), n: Some(1) });
+    let replay = Frame {
+        from: "a".into(),
+        to: None,
+        retain: false,
+        body: Body::Take {
+            claim: Claim::new(1, 0, "a"),
+        },
+    };
+    let outs = s.step(
+        "b",
+        30,
+        Input::Frame {
+            frame: replay,
+            writer: true,
+            key: Some("k-a".into()),
+            n: Some(1),
+        },
+    );
     assert!(outs.is_empty());
     v.push(s);
 
     let mut s = started("reader-claims-ignored", "r may only read (it is in no entitled set): its hello naming itself at 2^53 − 1, its bye releasing a's claim, a yielded and a take reach a and b, flagged by a host as from a writer or not; neither adopts, releases or reports anything, and b can still take one term up later (§S4 rule 1, revision 15).", p(), &["a", "b"]);
     let max = Claim::new(MAX_TERM, 0, "r");
-    let reader = |body| Frame { from: "r".into(), to: None, retain: false, body };
+    let reader = |body| Frame {
+        from: "r".into(),
+        to: None,
+        retain: false,
+        body,
+    };
     let frames = [
-        reader(Body::Hello { fresh: id("r1"), echo: vec![], seen: Some(Seen { claim: max.clone(), seq: Some(0) }), heard: None, lapsed: false }),
-        reader(Body::Bye { claim: Some(Claim::new(1, 0, "a")), leaving: false }),
-        reader(Body::Bye { claim: Some(max.clone()), leaving: false }),
-        reader(Body::Yielded { claim: max.clone(), seq: 0, snapshot: b("evil") }),
+        reader(Body::Hello {
+            fresh: id("r1"),
+            echo: vec![],
+            seen: Some(Seen {
+                claim: max.clone(),
+                seq: Some(0),
+            }),
+            heard: None,
+            lapsed: false,
+        }),
+        reader(Body::Bye {
+            claim: Some(Claim::new(1, 0, "a")),
+            leaving: false,
+        }),
+        reader(Body::Bye {
+            claim: Some(max.clone()),
+            leaving: false,
+        }),
+        reader(Body::Yielded {
+            claim: max.clone(),
+            seq: 0,
+            snapshot: b("evil"),
+        }),
         reader(Body::Take { claim: max }),
     ];
     for (k, f) in frames.iter().enumerate() {
         for m in ["a", "b"] {
-            s.step(m, 100 + k as u64, Input::Frame { frame: f.clone(), writer: k % 2 == 0, key: None, n: None });
+            s.step(
+                m,
+                100 + k as u64,
+                Input::Frame {
+                    frame: f.clone(),
+                    writer: k % 2 == 0,
+                    key: None,
+                    n: None,
+                },
+            );
         }
     }
     s.deliver(200);
@@ -519,8 +815,27 @@ fn scenarios() -> Vec<Script> {
     v.push(s);
 
     let mut s = started("demoted-holder-release", "a holds; b's host learns that a may now only read; a's bye releasing exactly 1.0.a, b's accepted claim, held by a, is honoured, so the cell has no holder; a bye from a reader naming a greater claim of its own changes nothing (§S4 rule 1, revision 17).", p(), &["a", "b"]);
-    s.step("b", 100, Input::Entitled { writers: vec!["b".into()] });
-    let bye = |claim| Input::Frame { frame: Frame { from: "a".into(), to: None, retain: false, body: Body::Bye { claim: Some(claim), leaving: false } }, writer: false, key: None, n: None };
+    s.step(
+        "b",
+        100,
+        Input::Entitled {
+            writers: vec!["b".into()],
+        },
+    );
+    let bye = |claim| Input::Frame {
+        frame: Frame {
+            from: "a".into(),
+            to: None,
+            retain: false,
+            body: Body::Bye {
+                claim: Some(claim),
+                leaving: false,
+            },
+        },
+        writer: false,
+        key: None,
+        n: None,
+    };
     s.step("b", 110, bye(Claim::new(5, 0, "a")));
     assert_eq!(s.session("b").holder(), Some("a"));
     s.step("b", 120, bye(Claim::new(1, 0, "a")));
@@ -530,17 +845,47 @@ fn scenarios() -> Vec<Script> {
     // Revision 17: a closed key reopens only through a new challenge.
     let mut s = Script::new("closed-key-reopen", "keyed frames, b alone, five session keys of a (k1–k5): each opens a window by echoing a fresh b issued; the fifth closes k1. A replay of k1's echoing hello (its echoed fresh still inside the 60 s memory) and of a take under k1 do nothing. k1 then answers a new challenge and its take is accepted (§S3 freshness, revision 17). a's own machine is idle: its frames are written by hand.", p(), &["a", "b"]).keyed();
     s.join_all(0);
-    let hello = |fresh: &str, echo: Vec<Id>| Body::Hello { fresh: id(fresh), echo, seen: None, heard: None, lapsed: false };
-    let fresh_of = |outs: &[Output]| outs.iter().find_map(|o| match o {
-        Output::Send { frame: Frame { body: Body::Hello { fresh, .. }, .. } } => Some(*fresh),
-        _ => None,
-    }).unwrap();
-    let keyed_in = |body, key: &str, n| Input::Frame { frame: Frame { from: "a".into(), to: None, retain: false, body }, writer: true, key: Some(key.into()), n: Some(n) };
+    let hello = |fresh: &str, echo: Vec<Id>| Body::Hello {
+        fresh: id(fresh),
+        echo,
+        seen: None,
+        heard: None,
+        lapsed: false,
+    };
+    let fresh_of = |outs: &[Output]| {
+        outs.iter()
+            .find_map(|o| match o {
+                Output::Send {
+                    frame:
+                        Frame {
+                            body: Body::Hello { fresh, .. },
+                            ..
+                        },
+                } => Some(*fresh),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let keyed_in = |body, key: &str, n| Input::Frame {
+        frame: Frame {
+            from: "a".into(),
+            to: None,
+            retain: false,
+            body,
+        },
+        writer: true,
+        key: Some(key.into()),
+        n: Some(n),
+    };
     let mut k1_answer = None;
     for k in 1..=5u64 {
         let key = format!("k{k}");
         // Keys at least askTimeoutMs apart: answers to new keys share the probe limit.
-        let outs = s.step("b", 2_000 * k, keyed_in(hello(&format!("a{k}"), vec![]), &key, 1));
+        let outs = s.step(
+            "b",
+            2_000 * k,
+            keyed_in(hello(&format!("a{k}"), vec![]), &key, 1),
+        );
         let challenge = fresh_of(&outs);
         let answer = hello(&format!("a{k}'"), vec![challenge]);
         if k == 1 {
@@ -549,23 +894,57 @@ fn scenarios() -> Vec<Script> {
         s.step("b", 2_000 * k + 1, keyed_in(answer, &key, 2));
         assert!(s.session("b").window_admits("a", &key, 3));
     }
-    assert!(!s.session("b").window_admits("a", "k1", 3), "the fifth key closed k1");
+    assert!(
+        !s.session("b").window_admits("a", "k1", 3),
+        "the fifth key closed k1"
+    );
     s.step("b", 11_000, keyed_in(k1_answer.unwrap(), "k1", 2));
-    s.step("b", 11_001, keyed_in(Body::Take { claim: Claim::new(1, 0, "a") }, "k1", 3));
+    s.step(
+        "b",
+        11_001,
+        keyed_in(
+            Body::Take {
+                claim: Claim::new(1, 0, "a"),
+            },
+            "k1",
+            3,
+        ),
+    );
     assert!(!s.session("b").window_admits("a", "k1", 3));
     assert_eq!(s.session("b").accepted(), None);
     let outs = s.step("b", 14_000, keyed_in(hello("a1-again", vec![]), "k1", 4));
     let challenge = fresh_of(&outs);
-    s.step("b", 14_001, keyed_in(hello("a1-answer", vec![challenge]), "k1", 5));
+    s.step(
+        "b",
+        14_001,
+        keyed_in(hello("a1-answer", vec![challenge]), "k1", 5),
+    );
     assert!(s.session("b").window_admits("a", "k1", 6));
-    s.step("b", 14_002, keyed_in(Body::Take { claim: Claim::new(1, 0, "a") }, "k1", 6));
+    s.step(
+        "b",
+        14_002,
+        keyed_in(
+            Body::Take {
+                claim: Claim::new(1, 0, "a"),
+            },
+            "k1",
+            6,
+        ),
+    );
     assert_eq!(s.session("b").accepted(), Some(&Claim::new(1, 0, "a")));
     v.push(s);
 
     let mut s = started("pass-ack", "a passes to b and the pass is lost; b takes on the ask timeout; a resends the same pass when it hears b (on any frame from b or on its timer, backing off from askTimeoutMs to holderTimeoutMs, revision 17); b reports it as a late pass, renews over it and acknowledges; a stops resending (§S5, revision 15, G11).", p(), &["a", "b"]);
     s.cmd("b", 1_000, Command::Ask);
     s.deliver(1_010);
-    s.cmd("a", 1_020, Command::Pass { to: "b".into(), snapshot: b("stopped") });
+    s.cmd(
+        "a",
+        1_020,
+        Command::Pass {
+            to: "b".into(),
+            snapshot: b("stopped"),
+        },
+    );
     s.lose_all();
     s.tick("b", 2_600);
     assert!(s.session("b").is_holder());
@@ -622,12 +1001,39 @@ fn bridge_cases() -> Value {
             queue.extend(r.forward);
         }
     };
-    let frame = |to: Option<&str>, t: u64| Frame { from: "m0".into(), to: to.map(str::to_owned), retain: false, body: Body::Ping { t } };
-    flood(&mut bridges, &mut steps, Wire { key: "k-m0".into(), n: 1, frame: frame(None, 1) }, 0);
-    flood(&mut bridges, &mut steps, Wire { key: "k-m0".into(), n: 2, frame: frame(Some("m3"), 2) }, 0);
+    let frame = |to: Option<&str>, t: u64| Frame {
+        from: "m0".into(),
+        to: to.map(str::to_owned),
+        retain: false,
+        body: Body::Ping { t },
+    };
+    flood(
+        &mut bridges,
+        &mut steps,
+        Wire {
+            key: "k-m0".into(),
+            n: 1,
+            frame: frame(None, 1),
+        },
+        0,
+    );
+    flood(
+        &mut bridges,
+        &mut steps,
+        Wire {
+            key: "k-m0".into(),
+            n: 2,
+            frame: frame(Some("m3"), 2),
+        },
+        0,
+    );
     // At m2 from m1: a duplicate of n = 1, a new n = 200, then n = 71 (more than 128 below).
     for (nn, t) in [(1u64, 1u64), (200, 3), (71, 4)] {
-        let w = Wire { key: "k-m0".into(), n: nn, frame: frame(None, t) };
+        let w = Wire {
+            key: "k-m0".into(),
+            n: nn,
+            frame: frame(None, t),
+        };
         let r = bridges[2].receive(3, w.clone());
         steps.push(json!({"member": "m2", "receive": {"link": 3, "wire": wire_json(&w)}, "deliver": r.deliver.is_some(), "forward": r.forward.iter().map(|(l, _)| *l).collect::<Vec<_>>()}));
     }
@@ -689,7 +1095,8 @@ fn check_file(name: &str, v: &Value) {
         std::fs::write(&path, text).unwrap();
         return;
     }
-    let old = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing {path:?}; run with COLOPHON_REGEN_VECTORS=1"));
+    let old = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| panic!("missing {path:?}; run with COLOPHON_REGEN_VECTORS=1"));
     let old: Value = serde_json::from_str(&old).unwrap();
     assert_eq!(&old, v, "{name}.json differs from the reference machine");
 }
@@ -719,7 +1126,10 @@ fn replay(v: &Value) {
         let member = step["member"].as_str().unwrap();
         if step.get("restart").is_some() {
             let p = s[member].persisted();
-            s.insert(member.into(), Session::with_fixes(member, initial[member], policy.clone(), p, fixes));
+            s.insert(
+                member.into(),
+                Session::with_fixes(member, initial[member], policy.clone(), p, fixes),
+            );
             continue;
         }
         let input: Input = serde_json::from_value(step["input"].clone()).unwrap();
@@ -730,8 +1140,16 @@ fn replay(v: &Value) {
     }
     for f in v["final"].as_array().unwrap() {
         let m = f["member"].as_str().unwrap();
-        assert_eq!(s[m].digest(), f["digest"].as_str().unwrap(), "{name}: final digest of {m}");
-        assert_eq!(serde_json::to_value(s[m].view()).unwrap(), f["view"], "{name}: final view of {m}");
+        assert_eq!(
+            s[m].digest(),
+            f["digest"].as_str().unwrap(),
+            "{name}: final digest of {m}"
+        );
+        assert_eq!(
+            serde_json::to_value(s[m].view()).unwrap(),
+            f["view"],
+            "{name}: final view of {m}"
+        );
     }
 }
 
@@ -756,20 +1174,37 @@ fn vectors_match_and_replay() {
     for c in off["cases"].as_array().unwrap() {
         let g = |k: &str| c[k].as_u64().unwrap();
         let r = sample(g("now"), g("t"), g("echo"), g("hold"));
-        assert_eq!((r.rtt, r.offset, r.error), (g("rtt"), c["offset"].as_i64().unwrap(), g("error")));
+        assert_eq!(
+            (r.rtt, r.offset, r.error),
+            (g("rtt"), c["offset"].as_i64().unwrap(), g("error"))
+        );
     }
     println!("{} session vectors and offset cases replayed", names.len());
 }
 
-
 /// Frames from c under 2.0.c, as a removed member that still thinks it holds would send.
 fn revoked_frames() -> Vec<Frame> {
     let c = Claim::new(2, 0, "c");
-    let f = |body| Frame { from: "c".into(), to: None, retain: false, body };
+    let f = |body| Frame {
+        from: "c".into(),
+        to: None,
+        retain: false,
+        body,
+    };
     vec![
         f(Body::Take { claim: c.clone() }),
-        f(Body::State { claim: c.clone(), seq: 1, snapshot: b("from c") }),
-        f(Body::Msg { claim: c.clone(), seq: 2, origin: "c".into(), id: id("c2"), payload: b("from c 2") }),
+        f(Body::State {
+            claim: c.clone(),
+            seq: 1,
+            snapshot: b("from c"),
+        }),
+        f(Body::Msg {
+            claim: c.clone(),
+            seq: 2,
+            origin: "c".into(),
+            id: id("c2"),
+            payload: b("from c 2"),
+        }),
         f(Body::Beat { claim: c, seq: 2 }),
     ]
 }
@@ -782,13 +1217,43 @@ fn revoked_frames() -> Vec<Frame> {
 #[test]
 fn revocation_after_frames_is_outside_the_model() {
     let mut s = started("x", "", Policy::default(), &["a", "b", "c"]);
-    s.step("a", 1_000, Input::Entitled { writers: vec!["a".into(), "b".into()] });
+    s.step(
+        "a",
+        1_000,
+        Input::Entitled {
+            writers: vec!["a".into(), "b".into()],
+        },
+    );
     for f in revoked_frames() {
-        s.step("a", 1_100, Input::Frame { frame: f.clone(), writer: true, key: None, n: None });
-        s.step("b", 1_100, Input::Frame { frame: f, writer: true, key: None, n: None });
+        s.step(
+            "a",
+            1_100,
+            Input::Frame {
+                frame: f.clone(),
+                writer: true,
+                key: None,
+                n: None,
+            },
+        );
+        s.step(
+            "b",
+            1_100,
+            Input::Frame {
+                frame: f,
+                writer: true,
+                key: None,
+                n: None,
+            },
+        );
     }
     s.lose_all();
-    s.step("b", 1_140, Input::Entitled { writers: vec!["a".into(), "b".into()] });
+    s.step(
+        "b",
+        1_140,
+        Input::Entitled {
+            writers: vec!["a".into(), "b".into()],
+        },
+    );
     let b_claim = s.session("b").accepted().cloned();
     let b_state = s.session("b").state().clone();
     s.tick("a", 5_000);
@@ -802,8 +1267,16 @@ fn revocation_after_frames_is_outside_the_model() {
         s.session("b").accepted().map(show),
         s.session("a").accepted().map(show)
     );
-    assert_eq!(b_claim, Some(Claim::new(2, 0, "c")), "b follows c when its host delivers c's frames first");
-    assert_eq!(s.session("a").accepted().map(|c| c.holder.as_str()), Some("a"), "a, told first, ignores c");
+    assert_eq!(
+        b_claim,
+        Some(Claim::new(2, 0, "c")),
+        "b follows c when its host delivers c's frames first"
+    );
+    assert_eq!(
+        s.session("a").accepted().map(|c| c.holder.as_str()),
+        Some("a"),
+        "a, told first, ignores c"
+    );
 }
 
 fn show(c: &Claim) -> String {

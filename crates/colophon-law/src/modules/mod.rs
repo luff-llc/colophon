@@ -10,6 +10,7 @@
 //! |---|---|---|
 //! | [`validators`] | who may speak for the account | `device.add/remove`, `passkey.add`, `securityKey.add`, `key.remove` |
 //! | [`grants`] | what a holder may do: record acts per namespace | the founding law, `access.set`, `access.end` |
+//! | [`approvers`] | who may let others in, and only how far | `approver.add/remove` |
 //! | [`guards`] | what runs around an act | `delay.set`, `level.set`; which acts cannot be undone |
 //! | [`recovery`] | how validators are replaced when lost | `recovery.set` |
 //! | [`actors`] | apps, agents, machines and exits acting inside a grant | `app.add/access/remove`, `agent.add/remove`, `machine.add/remove`, `exit.allow/end` |
@@ -20,6 +21,7 @@
 //! `model::warnings`, never silently prevented.
 
 pub mod actors;
+pub mod approvers;
 pub mod grants;
 pub mod guards;
 pub mod named;
@@ -53,6 +55,8 @@ pub(crate) fn refuse<T>(why: impl Into<String>) -> Result<T, Refused> {
 pub struct Change {
     pub law: Law,
     pub created: BTreeMap<AccountId, Law>,
+    /// For each created account, the nonce its id was derived with ([`crate::store::account_id`]).
+    pub nonces: BTreeMap<AccountId, String>,
 }
 
 impl Change {
@@ -60,6 +64,7 @@ impl Change {
         Change {
             law,
             created: BTreeMap::new(),
+            nonces: BTreeMap::new(),
         }
     }
 }
@@ -136,5 +141,11 @@ pub fn without(v: &Validator, gone: &Validator) -> Validator {
 
 /// Does this validator name the source anywhere?
 pub fn names(v: &Validator, source: &Validator) -> bool {
-    without(v, source) != *v
+    // Not `without(v, source) != *v`: taking nothing out of "1 of [a]" still rewrites it as "a".
+    v == source
+        || match v {
+            Validator::Both(a, b) | Validator::Either(a, b) => names(a, source) || names(b, source),
+            Validator::AtLeast(_, vs) => vs.iter().any(|x| names(x, source)),
+            _ => false,
+        }
 }

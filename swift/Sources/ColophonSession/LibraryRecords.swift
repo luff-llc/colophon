@@ -112,10 +112,21 @@ struct LibraryRecords: Sendable {
 
     private static func noHomeAppointment(_ data: Data) -> Bool {
         guard let entry = body(data), let kind = entry["kind"] as? String else { return false }
+        // A change of law names a home by the member it lets in to serve as one.
+        if kind == "law" { return !letsInHome(entry) }
         guard kind == "activate" else { return true }
         guard let encoded = entry["transition"] as? String, let bytes = Data(base64Encoded: encoded),
               let change = body(bytes)?["change"] as? [String: Any] else { return false }
         return change["homes"] == nil
+    }
+
+    private static func letsInHome(_ value: Any) -> Bool {
+        switch value {
+        case let fields as [String: Any]:
+            (fields["serves"] as? [Any])?.contains { $0 as? String == "home" } == true || fields.values.contains(where: letsInHome)
+        case let list as [Any]: list.contains(where: letsInHome)
+        default: false
+        }
     }
 
     /// What is in the library on this device, by part, for the confirmation shown before it is set aside: the saved

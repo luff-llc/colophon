@@ -187,7 +187,12 @@ fn assert_unavailable(
 // As in f2-unknown-kind-control-rule: unknown content follows a genuine control signature.
 fn unknown_entry(w: &World, seq: u64) -> Vec<u8> {
     let (_, previous) = w.f.account.head();
-    let bytes = canonical(&json!({"protocol":"colophon/authority/5", "seq":seq,
+    let protocol = if support::old() {
+        "colophon/authority/5"
+    } else {
+        colophon_core::v05::write::AUTHORITY_PROTOCOL
+    };
+    let bytes = canonical(&json!({"protocol":protocol, "seq":seq,
         "previous":previous, "issued":format_date(NOW), "by":w.f.d,
         "kind":"later", "value":1}))
     .unwrap();
@@ -198,6 +203,7 @@ fn unknown_entry(w: &World, seq: u64) -> Vec<u8> {
 
 #[test]
 fn unknown_authenticated_entry_is_set_aside_and_never_stops_the_home() {
+    support::before_v1();
     // The home keeps only a timely sighting of the signed body. It keeps serving the library
     // across a restart and asks the uploader to send the entry again after upgrading.
     use base64::engine::general_purpose::STANDARD;
@@ -311,6 +317,7 @@ fn bad_signature_and_sequence_gap_unknown_entries_stop_nothing() {
 
 #[test]
 fn normal_and_stopped_base_advertise_layout_2() {
+    support::before_v1();
     let Some(w) = world("h4-base-layouts", "public") else {
         return;
     };
@@ -349,6 +356,7 @@ fn storage_snapshot(root: &std::path::Path) -> std::collections::BTreeMap<std::p
 
 #[test]
 fn missing_or_corrupt_checkpoint_cannot_unstop() {
+    support::before_v1();
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     let Some((server, wasm)) = prerequisites() else {
@@ -428,6 +436,7 @@ fn missing_or_corrupt_checkpoint_cannot_unstop() {
 
 #[test]
 fn stopped_public_home_keeps_every_store_kind_and_serves_only_call_free_reads_after_restart() {
+    support::before_v1();
     let Some(mut w) = world("h4-public", "public") else {
         return;
     };
@@ -562,6 +571,7 @@ fn stopped_public_home_keeps_every_store_kind_and_serves_only_call_free_reads_af
 
 #[test]
 fn stopped_members_home_never_challenges_or_verifies_a_call_and_rejects_new_pending_kinds() {
+    support::before_v1();
     let Some(mut w) = world("h4-members", "members") else {
         return;
     };
@@ -601,6 +611,7 @@ fn stopped_members_home_never_challenges_or_verifies_a_call_and_rejects_new_pend
 
 #[test]
 fn stopped_home_receipts_only_timely_vetoes_and_removals_and_never_records_them() {
+    support::before_v1();
     let Some(w) = world("h4-receipts", "public") else {
         return;
     };
@@ -671,6 +682,7 @@ fn stopped_home_receipts_only_timely_vetoes_and_removals_and_never_records_them(
 
 #[test]
 fn a_home_witnesses_a_provisional_raise_and_records_the_vetoed_that_displaces_it() {
+    support::before_v1();
     if prerequisites().is_none() {
         return;
     }
@@ -730,6 +742,7 @@ fn a_home_witnesses_a_provisional_raise_and_records_the_vetoed_that_displaces_it
 
 #[test]
 fn existing_forwarding_sends_stopped_homes_new_removals_vetoes_and_receipts() {
+    support::before_v1();
     if prerequisites().is_none() {
         return;
     }

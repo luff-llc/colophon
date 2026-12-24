@@ -695,15 +695,7 @@ fn webauthn_client_and_authenticator_data() {
     ];
     let mut bad = Vec::new();
     for (name, client, ad, uv, want) in cases {
-        let got = check(
-            &k,
-            &d,
-            body,
-            &ad,
-            &client,
-            uv,
-            OriginRule::Authority,
-        );
+        let got = check(&k, &d, body, &ad, &client, uv, OriginRule::Authority);
         if got != want {
             bad.push(format!("{name}: got {got:?}, expected {want:?}"));
         }
@@ -719,15 +711,7 @@ fn webauthn_client_and_authenticator_data() {
             &base[..base.len() - 1],
             "a".repeat(extra)
         );
-        let got = check(
-            &k,
-            &d,
-            body,
-            &ad,
-            &client,
-            false,
-            OriginRule::Authority,
-        );
+        let got = check(&k, &d, body, &ad, &client, false, OriginRule::Authority);
         if got.is_ok() != want {
             bad.push(format!("clientData of {} bytes: {got:?}", client.len()));
         }

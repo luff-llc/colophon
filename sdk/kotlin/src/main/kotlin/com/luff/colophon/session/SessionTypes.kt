@@ -140,11 +140,11 @@ sealed class HomesAppointment {
     /** The homes are current, the added controller (if any) is current with its own slot, and the session syncs with them. */
     object Done : HomesAppointment() { override fun toString() = "Done" }
     /**
-     * Not done yet: a home was already current, so the transitions have a delay and a veto window (or an activation waits to
-     * be final). [transitions] are the digests of the pending transitions of this owner that carry what was asked, sorted
-     * (empty when only finality is awaited). Call `appointHomes` again with the same arguments later to finish.
+     * Not done yet: the library's law makes changes wait. [changes] are the waiting changes of this owner that carry
+     * what was asked, sorted (`SessionNotices.waiting` says until when). Call `appointHomes` again with the same arguments
+     * once they are due to finish.
      */
-    data class Pending(val transitions: List<String>) : HomesAppointment()
+    data class Pending(val changes: List<String>) : HomesAppointment()
 }
 
 class AdditionalController(val provider: AsyncKeyProvider, val label: String, val roles: List<ControllerRole> = listOf(ControllerRole.APPROVE, ControllerRole.CONTROL))
@@ -232,11 +232,51 @@ class ApprovalStart(val pairing: AccountPairing, val nonce: ByteArray)
 /** A request scanned from the joining device's screen, with the confirmed pairing that scan made (§7.3, §9.1). Nothing is stored for it. */
 class ScannedRequest(val request: AccessRequest, val pairing: AccountPairing)
 
+/** A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect (`cancelChanges`). */
+data class WaitingChange(
+    /** What `enactChange` takes once [dueMs] has passed. */
+    val id: String,
+    /** The key that signed it. */
+    val by: String,
+    val issuedMs: Long,
+    /** The earliest it can take effect. The delay counts from the home's recording, so it may be a little later. */
+    val dueMs: Long,
+    /** A recovery: it waits the recovery delay. */
+    val recovery: Boolean,
+    /** The members it lets in. */
+    val admits: List<Key>,
+    /** The members whose access it ends. */
+    val removes: List<String>,
+    /** The members it gives more. */
+    val widens: List<String>,
+    /** The library's own keys it adds. */
+    val addsKeys: List<Key>,
+    /** The library's own keys it removes. */
+    val dropsKeys: List<String>,
+    /** It changes which homes keep the library, or which one orders it. */
+    val homes: Boolean,
+    /** The addresses of the homes it lets in. */
+    val homeEndpoints: List<String>,
+) {
+    data class Key(val id: String, val label: String)
+    internal companion object {
+        /** `lawWaitingJson`'s rows. */
+        @Suppress("UNCHECKED_CAST")
+        fun list(json: String): List<WaitingChange> = (Json.parse(json) as List<Map<String, Any?>>).map { m ->
+            fun texts(name: String) = m[name] as List<String>
+            fun keys(name: String) = (m[name] as List<List<String>>).map { (id, label) -> Key(id, label) }
+            WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), (m["due_ms"] as Number).toLong(),
+                m["recovery"] as Boolean, keys("admits"), texts("removes"), texts("widens"), keys("adds_keys"), texts("drops_keys"),
+                m["homes"] as Boolean, texts("home_endpoints"))
+        }
+    }
+}
+
 /** What a person may be shown about this account that is not content (§17.5, §18). */
-data class SessionNotices(val notices: Notices) {
+data class SessionNotices(val notices: Notices, /** Changes of law waiting out the library's delay. */ val waiting: List<WaitingChange> = listOf()) {
     /** Transitions still pending, with signers, first-seen seq, deadline and `vetoable`. */
     val pending: List<Pending> get() = notices.pending
-    /** Activations no key on this device signed that the person has not seen. */
+    /** Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen. */
     val unseenActivations: List<SeenActivation> get() = notices.activations
     /** The account names no home: warn (spec §18). */
     val noHome: Boolean get() = notices.noHome
@@ -248,14 +288,11 @@ data class SessionNotices(val notices: Notices) {
 
 data class RouteState(val home: String, val label: String, val registered: Boolean, val detail: String)
 
-/** The outcome of submitting a transition, veto or `suspend` to every current home (§17.5). */
+/** The outcome of submitting a veto to every current home (§17.5). */
 data class Submission(val obj: String, val kind: Kind, val receipted: Int, val homes: Int, val finished: Boolean) {
-    enum class Kind { TRANSITION, VETO, SUSPEND }
+    enum class Kind { VETO }
     val complete: Boolean get() = homes > 0 && receipted >= homes
 }
-
-/** A transition fewer than `headQuorum` homes receipted within 300 s of its `issued`: dead (§17.5). */
-data class DeadTransition(val digest: String, val receipted: Int, val quorum: Int, val canResign: Boolean)
 
 /** The removal follow-up of one activation that removed controllers (§17.5), as the person is shown it. */
 data class RemovalCard(val seq: ULong, val removed: List<String>, val members: List<Item>, val controllers: List<Item>) {
@@ -268,7 +305,6 @@ data class HostDuties(
     val soleDevice: Boolean = false,
     val routes: List<RouteState> = listOf(),
     val submissions: List<Submission> = listOf(),
-    val deadTransitions: List<DeadTransition> = listOf(),
     val removals: List<RemovalCard> = listOf(),
     val homeLabels: Map<String, String> = mapOf(),
     /** How often the session polls the homes: `recoveryDelay` / 6, or 15 s while something is pending. */

@@ -109,7 +109,11 @@ mod tests {
         for n in ALL {
             let kinds = n.kinds();
             assert!(!kinds.is_empty(), "{}", n.namespace);
-            assert!(kinds.iter().all(|k| k["name"].is_string()), "{}", n.namespace);
+            assert!(
+                kinds.iter().all(|k| k["name"].is_string()),
+                "{}",
+                n.namespace
+            );
         }
     }
 
@@ -118,14 +122,31 @@ mod tests {
         let names: Vec<_> = default_namespaces().map(|n| n.namespace).collect();
         assert_eq!(
             names,
-            ["connections", "library", "library.devices", "library.purchases", "reading.projects"]
+            [
+                "connections",
+                "library",
+                "library.devices",
+                "library.purchases",
+                "reading.projects"
+            ]
         );
     }
 
     #[test]
     fn missing_lists_only_undeclared_defaults() {
         let declared = serde_json::json!([{"namespace": "library"}, {"namespace": "notes"}]);
-        let names: Vec<_> = missing(&declared).into_iter().map(|n| n.namespace).collect();
-        assert_eq!(names, ["connections", "library.devices", "library.purchases", "reading.projects"]);
+        let names: Vec<_> = missing(&declared)
+            .into_iter()
+            .map(|n| n.namespace)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "connections",
+                "library.devices",
+                "library.purchases",
+                "reading.projects"
+            ]
+        );
     }
 }

@@ -138,7 +138,14 @@ public actor ColophonEngine {
     /// A write refused for access reasons throws `ColophonError.denied` (the denial is a value in the
     /// bindings; here it is an error). A failed finish changes nothing and consumes the action.
     public func execute(custody: KeyCustody, _ begin: @Sendable (AccountEngine) throws -> AccountAction) async throws -> Written {
-        let action = try run(begin)
+        try await execute(try run(begin), custody: custody)
+    }
+    /// The same for an action there may be none of: then nothing happens.
+    public func executeIfAny(custody: KeyCustody, _ begin: @Sendable (AccountEngine) throws -> AccountAction?) async throws -> Written? {
+        guard let action = try run(begin) else { return nil }
+        return try await execute(action, custody: custody)
+    }
+    private func execute(_ action: AccountAction, custody: KeyCustody) async throws -> Written {
         if let denial = try action.denial() {
             throw ColophonError.denied(code: "denied:" + denial.reasonRaw.orEmpty(String(describing: denial.reason)),
                                        reason: denial.reason, reasonRaw: denial.reasonRaw, detail: denial.detail)

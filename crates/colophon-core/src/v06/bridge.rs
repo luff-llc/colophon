@@ -225,8 +225,14 @@ impl Bridge {
     pub fn send(&mut self, wire: Wire) -> Vec<(LinkId, Wire)> {
         let origin = wire.frame.from.clone();
         self.note_key(&origin, &wire.key);
-        self.windows.entry(wire.key.clone()).or_default().admit(wire.n);
-        self.forwarded.entry(wire.key.clone()).or_default().admit(wire.n);
+        self.windows
+            .entry(wire.key.clone())
+            .or_default()
+            .admit(wire.n);
+        self.forwarded
+            .entry(wire.key.clone())
+            .or_default()
+            .admit(wire.n);
         self.links.iter().map(|l| (*l, wire.clone())).collect()
     }
     /// A frame arrived on `link`. `verified`: it passed the §S3 outer checks through the
@@ -240,13 +246,24 @@ impl Bridge {
     }
     /// As [`Bridge::receive_checked`], applying the per-origin forwarding limit at `now`
     /// (ms; `None`: no limit).
-    pub fn receive_at(&mut self, link: LinkId, wire: Wire, verified: bool, now: Option<u64>) -> Received {
+    pub fn receive_at(
+        &mut self,
+        link: LinkId,
+        wire: Wire,
+        verified: bool,
+        now: Option<u64>,
+    ) -> Received {
         if wire.frame.from == self.me || !verified {
             return Received::default();
         }
         let origin = wire.frame.from.clone();
         self.note_key(&origin, &wire.key);
-        let first = self.forwarded.entry(wire.key.clone()).or_default().admit(wire.n) == Seen::New;
+        let first = self
+            .forwarded
+            .entry(wire.key.clone())
+            .or_default()
+            .admit(wire.n)
+            == Seen::New;
         let allowed = first
             && self.bridging
             && match now {
@@ -269,7 +286,12 @@ impl Bridge {
                 .collect(),
             false => Vec::new(),
         };
-        let deliver = match self.windows.entry(wire.key.clone()).or_default().admit(wire.n) {
+        let deliver = match self
+            .windows
+            .entry(wire.key.clone())
+            .or_default()
+            .admit(wire.n)
+        {
             Seen::New => Some(wire),
             Seen::Duplicate | Seen::TooOld => None,
         };

@@ -13,6 +13,7 @@ mod combine;
 mod conflicts;
 mod copy;
 pub mod commands;
+mod cosign;
 pub mod dir;
 pub mod error;
 pub mod host;
@@ -27,9 +28,12 @@ pub mod owner;
 mod purchases;
 pub mod relay;
 pub mod saved;
+pub mod second_key;
+pub mod sessions;
 pub mod state;
 mod tiers;
 pub mod transport;
+mod upgrade;
 pub mod words;
 
 /// Data modules shipped with the Colophon CLI.

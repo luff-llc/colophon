@@ -16,7 +16,8 @@ fn empty() -> SavedState {
     SavedState {
         verifier: vec![],
         checkpoint: vec![],
-        parts: vec![], kept: vec![],
+        parts: vec![],
+        kept: vec![],
     }
 }
 fn open(src: &MemSource, account: &str, identity: &str) -> Arc<AccountEngine> {
@@ -97,9 +98,7 @@ fn world(host: &mut Host) -> (MemSource, String, String, String) {
     .unwrap();
     let step = req.step().unwrap();
     let info = req.finish(host.sign_one(&step.body, &m, false)).unwrap();
-    let a = ctl
-        .begin_approve(info.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&ctl, &info.raw, T0 + 3 * HOUR), host.fresh(32))
-        .unwrap();
+    let a = approve(&ctl, host, &info.raw, &terms, &d, T0 + 3 * HOUR).unwrap();
     let w = ctl
         .finish(a.clone(), host.sign(&a.steps().unwrap()))
         .unwrap();
@@ -136,12 +135,18 @@ fn a_callback_that_waits_on_a_thread_that_calls_the_engine_is_refused_not_deadlo
     }
     struct Shared(Arc<Waits>);
     impl HostSource for Shared {
-        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
             Ok(paths
                 .into_iter()
                 .map(|p| match self.read(p) {
                     Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
-                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                    Err(e) => colophon_ffi::v05::HostRead {
+                        bytes: Vec::new(),
+                        error: Some(format!("{e:?}")),
+                    },
                 })
                 .collect())
         }
@@ -206,7 +211,10 @@ fn an_honest_slow_source_never_fails_a_waiting_thread_only_one_callback_past_the
         }
     }
     impl HostSource for Slow {
-        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
             // One batch is one callback, however many files it reads.
             self.pause();
             self.source.read_many(paths)
@@ -224,7 +232,11 @@ fn an_honest_slow_source_never_fails_a_waiting_thread_only_one_callback_past_the
     let _limit = CALLBACK_LIMIT.lock().unwrap();
     set_callback_wait_ms(300);
     let e = open_over(
-        Box::new(Slow { source: src.clone(), armed: armed.clone(), entered }),
+        Box::new(Slow {
+            source: src.clone(),
+            armed: armed.clone(),
+            entered,
+        }),
         &src,
         &account,
         &format!("controller:{d}"),
@@ -243,7 +255,10 @@ fn an_honest_slow_source_never_fails_a_waiting_thread_only_one_callback_past_the
     let total = started.elapsed();
     holder.join().unwrap().unwrap();
     set_callback_wait_ms(30_000);
-    assert!(1 + calls.try_iter().count() >= 3, "expected several distinct callbacks");
+    assert!(
+        1 + calls.try_iter().count() >= 3,
+        "expected several distinct callbacks"
+    );
     assert!(waited.is_ok(), "{:?}", waited.err());
     assert!(
         total > std::time::Duration::from_millis(300),
@@ -435,26 +450,20 @@ fn identity_kinds_verdicts_status_and_controllers_are_typed() {
     // A typed controller to add: a passkey is not a base64 JSON document the SDK writes.
     let d2 = host.identity(11);
     let mut spec = host.raw_controller(&d2, "Laptop", &["approve"]);
-    let a = e
-        .begin_add_controller(
-            spec.clone_spec(),
-            AddMode::Immediate,
-            vec![d.clone()],
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
-    assert_eq!(a.kind().unwrap(), ActionKind::AddController);
+    let (key, _) = new_key(&host, &account, spec.clone_spec(), &d2);
+    let a = act(
+        &e,
+        &mut host,
+        "device.add",
+        json!({"key": key, "standing": "approve"}),
+        &[&d],
+    )
+    .unwrap();
+    assert_eq!(a.kind().unwrap(), ActionKind::Law);
     // A role this surface does not create is refused before the core is asked.
     spec.roles = vec![ControllerRole::Unknown];
     assert!(matches!(
-        e.begin_add_controller(
-            spec,
-            AddMode::Immediate,
-            vec![d.clone()],
-            RuleKind::Control,
-            vec![]
-        ),
+        account_controller_json(spec),
         Err(AccountError::Malformed { .. })
     ));
 }

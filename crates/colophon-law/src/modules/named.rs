@@ -4,21 +4,27 @@
 
 use super::grants::{Access, Scope};
 use super::validators::Standing;
+use super::approvers::{self, Services};
 use super::{actors, grants, guards, places, recovery, refuse, validators, Change, Refused};
 use crate::file::{parse_level, parse_validator};
-use crate::model::{Law, Validator};
+use crate::model::{Law, Level, Validator};
 use serde_json::{Map, Value};
 
 /// The named acts that are shapes of one amendment, in the order a surface lists them.
-pub const ACTS: [&str; 23] = [
+pub const ACTS: [&str; 28] = [
     "device.add",
     "device.remove",
     "member.add",
     "member.access",
     "member.limit",
+    "member.link",
     "passkey.add",
     "securityKey.add",
     "key.remove",
+    "owner.add",
+    "owner.remove",
+    "approver.add",
+    "approver.remove",
     "app.add",
     "app.access",
     "app.remove",
@@ -102,6 +108,11 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// The owner's key a new key stands beside, when the act names one.
+    fn beside(&mut self) -> Result<Option<String>, Refused> {
+        self.left.contains_key("beside").then(|| self.text("beside")).transpose()
+    }
+
     fn scope(&mut self) -> Result<Scope, Refused> {
         let act = self.act;
         let bad = || {
@@ -121,12 +132,46 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// `{"https://deploy.example/staging": ["deploy"], "urn:example": "*"}`.
+    fn services(&mut self) -> Result<Services, Refused> {
+        let act = self.act;
+        let bad = || {
+            Refused(format!(
+                "{act}: \"services\" maps an audience to a list of purposes, or to \"*\""
+            ))
+        };
+        let Some(Value::Object(m)) = self.left.remove("services") else {
+            return Err(bad());
+        };
+        m.into_iter()
+            .map(|(audience, v)| {
+                let purposes = match v {
+                    Value::String(s) if s == "*" => None,
+                    Value::Array(items) => Some(
+                        items
+                            .iter()
+                            .map(|p| p.as_str().map(str::to_owned).ok_or_else(bad))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    ),
+                    _ => return Err(bad()),
+                };
+                Ok((audience, purposes))
+            })
+            .collect()
+    }
+
     fn done(self) -> Result<(), Refused> {
         match self.left.keys().next() {
             None => Ok(()),
             Some(extra) => refuse(format!("{} does not take \"{extra}\"", self.act)),
         }
     }
+}
+
+/// The change with the nonce its new account's id was derived with, which readers check the id by.
+fn founded(mut change: Change, id: String, nonce: String) -> Change {
+    change.nonces.insert(id, nonce);
+    change
 }
 
 /// Build the change one named act asks for, against the law in force of `account`.
@@ -144,7 +189,10 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
                 "owner" => Standing::Owner,
                 _ => return refuse("device.add: \"standing\" is use, approve or owner"),
             };
-            Change::of(validators::device_add(law, &key, standing)?)
+            Change::of(match a.beside()? {
+                Some(who) => validators::key_beside(law, &key, &who, standing.levels())?,
+                None => validators::device_add(law, &key, standing)?,
+            })
         }
         "member.add" => {
             let (member, pass_on) = (a.text("member")?, a.flag("passOn")?);
@@ -153,20 +201,41 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
         "member.access" => {
             let member = a.text("member")?;
             let scope = if a.left.contains_key("scope") { a.scope()? } else { Scope::new() };
-            Change::of(grants::member_access(law, &member, &scope)?)
+            let expires = if a.left.contains_key("expires") { Some(a.number("expires")?) } else { None };
+            Change::of(grants::member_access(law, &member, &scope, expires)?)
         }
         "member.limit" => {
             let (member, scope) = (a.text("member")?, a.scope()?);
             let expires = if a.left.contains_key("expires") { Some(a.number("expires")?) } else { None };
             Change::of(grants::member_limit(law, &member, &scope, expires)?)
         }
+        "member.link" => Change::of(grants::member_link(law, &a.text("member")?)?),
         "device.remove" | "key.remove" => Change::of(validators::key_remove(law, &a.text("key")?)?),
-        "passkey.add" => Change::of(validators::passkey_add(law, &a.text("key")?)?),
-        "securityKey.add" => Change::of(validators::security_key_add(law, &a.text("key")?)?),
+        "passkey.add" | "securityKey.add" => {
+            let key = a.text("key")?;
+            Change::of(match a.beside()? {
+                Some(who) => {
+                    validators::key_beside(law, &key, &who, &[Level::Sensitive, Level::Amend])?
+                }
+                None if act == "passkey.add" => validators::passkey_add(law, &key)?,
+                None => validators::security_key_add(law, &key)?,
+            })
+        }
+        "owner.add" => Change::of(validators::owner_add(law, &a.text("key")?)?),
+        "owner.remove" => Change::of(validators::owner_remove(law, &a.text("key")?)?),
+        "approver.add" => {
+            let key = a.text("key")?;
+            let scope = if a.left.contains_key("scope") { a.scope()? } else { Scope::new() };
+            let services = if a.left.contains_key("services") { a.services()? } else { Services::new() };
+            let expires = a.number("expires")?;
+            let longest = if a.left.contains_key("longest") { Some(a.number("longest")?) } else { None };
+            Change::of(approvers::approver_add(law, &key, &scope, &services, expires, longest)?)
+        }
+        "approver.remove" => Change::of(approvers::approver_remove(law, &a.text("key")?)?),
         "app.add" => {
             let (keys, nonce, scope) = (a.texts("keys")?, a.text("nonce")?, a.scope()?);
             let id = crate::store::account_id(&actors::owned_law(account, &keys)?, &nonce);
-            actors::app_add(law, account, &id, &keys, &scope)?
+            founded(actors::app_add(law, account, &id, &keys, &scope)?, id, nonce)
         }
         "app.access" => {
             let (id, scope) = (a.text("account")?, a.scope()?);
@@ -177,7 +246,7 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
             let (key, nonce, scope) = (a.text("key")?, a.text("nonce")?, a.scope()?);
             let founding = actors::owned_law(account, std::slice::from_ref(&key))?;
             let id = crate::store::account_id(&founding, &nonce);
-            actors::machine_add(law, account, &id, &key, &scope)?
+            founded(actors::machine_add(law, account, &id, &key, &scope)?, id, nonce)
         }
         "machine.remove" => Change::of(actors::machine_remove(law, &a.text("account")?)?),
         "agent.add" => {
@@ -194,7 +263,11 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
             Change::of(actors::exit_allow(law, &name, holder, &scope, expires)?)
         }
         "exit.end" => Change::of(actors::exit_end(law, &a.text("name")?)?),
-        "home.add" => Change::of(places::home_add(law, &a.text("home")?)?),
+        "home.add" => {
+            let (home, admit) = (a.text("home")?, a.flag("admit")?);
+            let named = places::home_add(law, &home)?;
+            Change::of(if admit { grants::member_add(&named, &home, false)? } else { named })
+        }
         "home.main" => Change::of(places::home_main(law, &a.text("home")?)?),
         "home.remove" => Change::of(places::home_remove(law, &a.text("home")?)?),
         "recovery.set" => {

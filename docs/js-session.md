@@ -53,8 +53,8 @@ session.subscribe(state => render(state));
   (`createWithoutHome` is the supported path for a library that syncs only through a shared folder; see the host rules in
   [session.md](session.md)), and a
   home whose endpoint is not `https` is `insecureHome`. `HomeConfiguration.request` is called with the new account's ID
-  and answers with the home's signed member request; the session appoints the home in a transition signed by the owner
-  and records its activation at once.
+  and answers with the home's signed member request; the session lets the home in by a change of law the
+  owner's key signs.
 * `now` is the clock the engine judges by; tests move it. `exchangeTimeMs` is the longest one exchange with one home may
   take (default 180 s).
 
@@ -278,14 +278,16 @@ shown. Unlocking a device member is silent.
 
 `perform(command, observed)` refreshes, requires `observed.revision` to be current, prepares, signs, finishes, **writes
 the stores all or none**, then publishes the new state. `query` and `view` read. The blob calls keep the other SDKs'
-names. `notices` and `duties` carry what spec §17.5 and §18 say a person must see: pending transitions with `vetoable`,
-unseen activations, `noHome`, the sole-device warning, dead transitions, the removal follow-up
-(`removeFollowUp`, `keepFollowUp`). `duties` also exposes optional route-registration state for host extensions; routes
-are not a 0.5 requirement. `veto`, `proposeTransition`, `resign` and `suspendKey` submit to every home until
-each receipted it or 300 s passed. A veto is submitted and waited for by **its own digest** (`vetoes/<digest>.json`),
-not the transition's; it is also done when the transition is no longer pending, because once a home has recorded the
-veto the other homes have nothing left to receipt. `acknowledgeActivation` marks one activation seen and never dismisses a pending
-transition.
+names. `notices` and `duties` carry what spec §17.5 and §18 say a person must see: the changes of law that wait
+(`notices.waiting`), changes another device made to the library's keys, homes or recovery, `noHome`, the sole-device
+warning, the removal follow-up (`removeFollowUp`, `keepFollowUp`). `duties` also exposes optional route-registration
+state for host extensions; routes are not a 0.5 requirement.
+
+Every change of keys, homes, access and imports is one change of law, signed once by the owner's key. It takes effect at
+once unless the library's law has a delay. Then it is a `WaitingChange`: `dueMs` says when it may take effect, the
+session that signed it puts it in force once it is due, `enactChange(id)` does so from any device, and
+`cancelChanges()` calls off everything that waits. `acknowledgeActivation` marks one change seen and never calls it off.
+A library from before 1.0 may still hold a pending transition: `notices.pending` lists it and `veto` stops it.
 
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
 

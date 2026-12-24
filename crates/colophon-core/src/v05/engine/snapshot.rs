@@ -64,7 +64,8 @@ impl W {
         self.b(s.as_bytes());
     }
     fn hex32(&mut self, s: &str) {
-        self.0.extend_from_slice(&unhex(s).unwrap_or_else(|| vec![0; 32]));
+        self.0
+            .extend_from_slice(&unhex(s).unwrap_or_else(|| vec![0; 32]));
     }
 }
 struct R<'a>(&'a [u8]);
@@ -110,11 +111,20 @@ impl<'a> R<'a> {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if s.len() % 2 != 0
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return None;
     }
     let digit = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
-    Some(s.as_bytes().chunks_exact(2).map(|p| digit(p[0]) * 16 + digit(p[1])).collect())
+    Some(
+        s.as_bytes()
+            .chunks_exact(2)
+            .map(|p| digit(p[0]) * 16 + digit(p[1]))
+            .collect(),
+    )
 }
 
 const HAS_HEADER: u8 = 1;
@@ -150,9 +160,10 @@ pub fn encode_memo(memo: &[RecordMemo]) -> Vec<u8> {
         .collect();
     w.v(kept.len() as u64);
     for m in kept {
-        let derived = m.header.as_ref().map(|h| {
-            crate::v05::records::operation_path(&h.author, &h.namespace, h.clock, &h.id)
-        });
+        let derived = m
+            .header
+            .as_ref()
+            .map(|h| crate::v05::records::operation_path(&h.author, &h.namespace, h.clock, &h.id));
         let explicit = derived.as_deref() != Some(m.path.as_str());
         let flags = (u8::from(m.header.is_some()) * HAS_HEADER)
             | (u8::from(m.verified.is_some()) * HAS_VERIFIED)
@@ -241,10 +252,22 @@ pub fn decode_memo(bytes: &[u8]) -> Option<Vec<RecordMemo>> {
 
 fn entry(r: &mut R<'_>, keys: &[String]) -> Option<RecordMemo> {
     let flags = r.u8()?;
-    let path = if flags & PATH_EXPLICIT != 0 { Some(r.s()?) } else { None };
+    let path = if flags & PATH_EXPLICIT != 0 {
+        Some(r.s()?)
+    } else {
+        None
+    };
     let sha256 = r.hex32()?;
-    let verified = if flags & HAS_VERIFIED != 0 { Some(r.hex32()?) } else { None };
-    let body = if flags & HAS_BODY != 0 { Some(r.hex32()?) } else { None };
+    let verified = if flags & HAS_VERIFIED != 0 {
+        Some(r.hex32()?)
+    } else {
+        None
+    };
+    let body = if flags & HAS_BODY != 0 {
+        Some(r.hex32()?)
+    } else {
+        None
+    };
     let plaintext = if flags & HAS_PLAINTEXT != 0 {
         Some(serde_json::from_slice(r.b()?).ok()?)
     } else {
@@ -386,8 +409,10 @@ mod tests {
         assert_eq!(back[0].path, path);
         assert_eq!(back[0].plaintext, memo[0].plaintext);
         assert_eq!(
-            serde_json::to_value(back[0].header.as_ref().expect("back header")).expect("header JSON"),
-            serde_json::to_value(memo[0].header.as_ref().expect("memo header")).expect("header JSON")
+            serde_json::to_value(back[0].header.as_ref().expect("back header"))
+                .expect("header JSON"),
+            serde_json::to_value(memo[0].header.as_ref().expect("memo header"))
+                .expect("header JSON")
         );
         assert_eq!(back[1].path, "ops/odd");
         assert_eq!(back[1].sha256, "2".repeat(64));

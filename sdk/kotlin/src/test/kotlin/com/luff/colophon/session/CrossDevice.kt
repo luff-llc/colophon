@@ -86,7 +86,7 @@ private class CrossDriver {
             "error" to s.lastError, "issues" to s.homeIssues.map { when (val p = it.problem) { is HomeProblem.CallRefused -> p.code; is HomeProblem.RemoteCallRefused -> p.code; else -> p.toString() } },
             "faults" to s.homeFaults.map { it.fault.toString() }, "refusals" to synchronized(refused) { refused.toList() },
             "remoteRefusals" to s.homeIssues.mapNotNull { (it.problem as? HomeProblem.RemoteCallRefused)?.code },
-            "pending" to s.notices.pending.map { mapOf("digest" to it.digest, "vetoable" to it.vetoable) })
+            "waiting" to s.notices.waiting.map { it.id })
     }
     @Suppress("UNCHECKED_CAST")
     suspend fun run(c: Map<String, Any?>): Any? {
@@ -218,8 +218,8 @@ private class CrossDriver {
             "availability" -> return if (s.blobAvailability("reading.saved", text("digest")) == BlobAvailabilityState.Available) "available" else "missing"
             "blob" -> return encode(s.blobData("reading.saved", text("digest")))
             "prefetch" -> s.prefetchBlob("reading.saved", text("digest"))
-            "propose" -> return s.proposeTransition(text("change"))
-            "veto" -> s.veto(text("digest"))
+            "act" -> s.performAct(text("act"), text("args"))
+            "cancel" -> s.cancelChanges()
             "transfer" -> { val sealed = s.transferSeed(pairing!!); return mapOf("enc" to encode(sealed.enc), "ciphertext" to encode(sealed.ciphertext)) }
             "accept" -> s.acceptSeedTransfer(transferKey!!, pairing!!, SealedSeed(data("enc"), data("ciphertext")), "Kotlin paired owner")
             "checkpoint" -> s.flushCheckpoint()

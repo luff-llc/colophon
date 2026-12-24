@@ -11,13 +11,13 @@ enum NoticeWords {
     static let yourKeyWaiting = "Your new key is waiting"
     static let madeHere = "You made this change on this device."
     static let unnamedKey = "a key without a name"
-    static let deadTitle = "A change to your library’s keys didn’t go through"
-    static func dead(receipted: Int, quorum: Int) -> String {
-        "Only \(receipted) of the \(quorum) homes your library needs got this change in time, so it won’t take effect. Sign it again on this device to try again."
-    }
+    static let libraryChangeWaiting = "A change to your library is waiting"
     static func vetoDeadline(_ ms: Int64?, now: Date = Date()) -> String {
         guard let ms else { return "If this wasn’t you, stop it now." }
-        return "If this wasn’t you, tap \(LibraryFlowWords.StopChange.button) before " + LibraryFlowWords.time(DeviceLibraryFlow.date(ms), now: now) + "."
+        return stopIt(before: ms, now: now)
+    }
+    static func stopIt(before ms: Int64, now: Date = Date()) -> String {
+        "If this wasn’t you, tap \(LibraryFlowWords.StopChange.button) before " + LibraryFlowWords.time(DeviceLibraryFlow.date(ms), now: now) + "."
     }
 
     // Why a notice's button didn't finish (`LibraryActionModel`), never the error's own text.

@@ -112,9 +112,12 @@ fn the_home_refuses_a_sealed_frame_outside_its_rules() {
         ("signature", Value::from("AAAA")),
         ("ciphertext", Value::from("AAAA")),
     ] {
-        assert!(malformed(&edit(&beat, |m| {
-            m.insert(field.into(), value);
-        })), "{field}");
+        assert!(
+            malformed(&edit(&beat, |m| {
+                m.insert(field.into(), value);
+            })),
+            "{field}"
+        );
     }
     // A delegation for another session key, one that is not an envelope, and one over its bound.
     let other = json(&up[0])["delegation"].clone();

@@ -17,7 +17,7 @@ extension DeviceLibraryFlow {
     /// The keys of `session`'s library as the screens list them: the open library's, or the kept one's during a bring-in.
     func keys(in session: ColophonSession) -> [LibraryKey] {
         let ownerSlots = session.libraryOwnerSlots
-        let pending = session.notices.pending
+        let waiting = session.notices.waiting
         let dates = entryDates
         var rows = session.libraryKeys.filter { !$0.provisional }.map { controller in
             let kind: LibraryKey.Kind = switch controller.form {
@@ -30,9 +30,9 @@ extension DeviceLibraryFlow {
                                  made: dates[controller.addedSeq], lastUsed: nil,
                                  changesKeys: controller.roles.contains(.control) && !controller.suspended,
                                  isLastOwner: !ownerSlots.contains { !$0.contains(controller.id) })
-            if let removal = pending.first(where: { $0.removes.contains(controller.id) }) {
+            if let removal = waiting.first(where: { $0.dropsKeys.contains(controller.id) }) {
                 key.isBeingRemoved = true
-                key.removingAt = removal.dueMs.map(Self.date)
+                key.removingAt = Self.date(removal.dueMs)
             }
             return key
         }
@@ -186,8 +186,8 @@ extension DeviceLibraryFlow {
         if session.libraryKeys.contains(where: { $0.id == held.id && $0.hasSlot && !$0.provisional }), held.note.replacing == nil {
             return nil
         }
-        let waiting = session.notices.pending.first { $0.adds.contains(held.id) }
-        let until = waiting?.dueMs.map(Self.date)
+        let waiting = session.notices.waiting.first { $0.addsKeys.contains { $0.id == held.id } }
+        let until = waiting.map { Self.date($0.dueMs) }
         return LibraryPendingKey(name: held.note.label, kind: held.kind, until: until,
                                  canFinish: waiting == nil || (until.map { $0 <= settings.now() } ?? false))
     }
@@ -298,18 +298,9 @@ extension DeviceLibraryFlow {
         let key = webAuthnProvider(descriptor)
         let newID = try accountKeyId(signing: descriptor.signing)
         reloadPendingKey()
-        // The library's other passkeys and security keys co-sign when this device can ask for them: with every key that
-        // can change keys signing, the new key takes effect at once instead of after the recovery delay. A key being
-        // replaced is left out (it may be the lost one). If a co-signer's prompt is turned down, the change is sent
-        // without it and waits.
-        let cosigners = try otherOwnerKeys(in: session, excluding: [newID] + (replacing.map { [$0] } ?? []))
         let outcome: HomesAppointment
         do {
-            do {
-                outcome = try await session.appointHomes(homes, adding: (key, pending.label, Self.ownerRoles), cosigners: cosigners)
-            } catch where !cosigners.isEmpty && Self.notice(for: error) == .passkeyCancelled {
-                outcome = try await session.appointHomes(homes, adding: (key, pending.label, Self.ownerRoles))
-            }
+            outcome = try await session.appointHomes(homes, adding: (key, pending.label, Self.ownerRoles))
         } catch {
             // A cancelled proof on a fresh registration precedes any signed change.
             let unsupportedSecurityKey = kind == .securityKey && (error as? KeyProviderError) == .unsupportedHere
@@ -323,9 +314,9 @@ extension DeviceLibraryFlow {
             throw error
         }
         guard outcome == .done else {
-            // Waiting the library's recovery delay: say until when. The step is kept on this device, so Keys shows the
+            // Waiting the library's delay: say until when. The step is kept on this device, so Keys shows the
             // key as waiting, with its date, and offers to finish it after that, after a relaunch too.
-            let due = session.notices.pending.first { $0.adds.contains(newID) }?.dueMs.map(Self.date)
+            let due = session.notices.waiting.first { $0.addsKeys.contains { $0.id == newID } }.map { Self.date($0.dueMs) }
             notice = LibraryNotice(kind: .keyWaiting(name: pending.label, until: due))
             return
         }
@@ -337,16 +328,6 @@ extension DeviceLibraryFlow {
             if notice == nil { notice = LibraryNotice(kind: .keyPending) }
         } else {
             try clearPendingKey(pending, account: account)
-        }
-    }
-
-    /// The library's other keys that can change it and that this device can ask for: its passkeys and security keys.
-    /// Another device's key cannot sign here, so with one in the library a change waits out the library's delay.
-    func otherOwnerKeys(in session: ColophonSession, excluding excluded: [String] = []) throws -> [any AsyncKeyProvider] {
-        try session.libraryKeys.compactMap { controller -> (any AsyncKeyProvider)? in
-            guard controller.id != deviceOwnerID, !excluded.contains(controller.id), controller.form == .webauthn, controller.roles.contains(.control),
-                  !controller.suspended, !controller.provisional else { return nil }
-            return webAuthnProvider(try KeyDescriptor(view: controller.key))
         }
     }
 
@@ -427,12 +408,12 @@ extension DeviceLibraryFlow {
         }
     }
 
-    /// Removes one key and says when, if its removal waits: the library's recovery delay (another device's key can stop
-    /// it until then), or, under rules of the library's own that make changes wait, the computer proposes it.
-    func removeLibraryKey(_ key: LibraryKey, in session: ColophonSession, forBringIn: Bool = false) async throws {
+    /// Removes one key and says when, if its removal already waits. Under rules that make changes wait, the
+    /// computer proposes it.
+    func removeLibraryKey(_ key: LibraryKey, in session: ColophonSession) async throws {
         let retained = try retainedPasskeys(in: session, excluding: [key.id])
         do {
-            try await session.removeLibraryKey(key.id, keeping: retained, forBringIn: forBringIn)
+            try await session.removeLibraryKey(key.id, keeping: retained)
         } catch SessionError.invalidCommand {
             let delay = await session.changeDelay()
             guard delay > 0 else { throw SessionError.invalidCommand }
@@ -441,7 +422,7 @@ extension DeviceLibraryFlow {
         }
         if session.hasConfiguredHomes { await session.syncNow() }
         if session.libraryKeys.contains(where: { $0.id == key.id }) {
-            let due = session.notices.pending.first { $0.removes.contains(key.id) }?.dueMs.map(Self.date)
+            let due = session.notices.waiting.first { $0.dropsKeys.contains(key.id) }.map { Self.date($0.dueMs) }
             notice = LibraryNotice(kind: .keyRemovalWaiting(name: key.name, until: due))
         }
     }

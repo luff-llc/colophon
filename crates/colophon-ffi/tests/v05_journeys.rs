@@ -173,7 +173,11 @@ fn v06_through_the_engine(
     };
     // A view backs only an endpoint of its own account and namespace.
     for (acct, ns) in [(&"c".repeat(64)[..], "notes"), (account, "other")] {
-        assert_eq!(make(acct, ns).err().unwrap().code(), "session:wrongView", "{acct} {ns}");
+        assert_eq!(
+            make(acct, ns).err().unwrap().code(),
+            "session:wrongView",
+            "{acct} {ns}"
+        );
     }
     let ep = SessionEndpoint::new(
         account.into(),
@@ -191,7 +195,10 @@ fn v06_through_the_engine(
     assert!(ep.entitled().unwrap() && ep.can_write().unwrap());
     let other_ns = ea.session_account("other".into(), NOW).unwrap();
     assert_eq!(
-        ep.set_account(&other_ns, ea, clock(1_000)).err().unwrap().code(),
+        ep.set_account(&other_ns, ea, clock(1_000))
+            .err()
+            .unwrap()
+            .code(),
         "session:wrongView"
     );
     let body = ep.begin_delegation(NOW - 1_000, NOW + HOUR).unwrap();
@@ -232,7 +239,11 @@ fn v06_through_the_engine(
 
     // Joining seals under the engine's epoch key: frames are sent, none is unsent.
     let joined = ep
-        .command(r#"{"command":"join","state":null}"#.into(), ea, clock(1_000))
+        .command(
+            r#"{"command":"join","state":null}"#.into(),
+            ea,
+            clock(1_000),
+        )
         .unwrap();
     let own_hello = joined
         .effects
@@ -263,7 +274,10 @@ fn v06_through_the_engine(
         None,
     )
     .unwrap();
-    assert_eq!(carrier.next(0).unwrap().kind, StreamStepKind::NeedTicketCall);
+    assert_eq!(
+        carrier.next(0).unwrap().kind,
+        StreamStepKind::NeedTicketCall
+    );
     carrier.ticket_request(b"call".to_vec(), 0).unwrap();
     let ticket = serde_json::json!({"ticket": "A".repeat(43), "path": "/stream"});
     carrier
@@ -283,14 +297,24 @@ fn v06_through_the_engine(
     carrier.on_frame(hello.to_string(), 0).unwrap();
     let text = String::from_utf8(own_hello.clone()).unwrap();
     let message = carrier.session_frame(text.clone(), None).unwrap();
-    assert_eq!(message, format!("{{\"type\":\"session\",\"frame\":{text}}}"));
+    assert_eq!(
+        message,
+        format!("{{\"type\":\"session\",\"frame\":{text}}}")
+    );
 
     // Taking the role persists a claim: the step stops at the Persist.
     let taken = ep
-        .command(r#"{"command":"take","state":null}"#.into(), ea, clock(1_100))
+        .command(
+            r#"{"command":"take","state":null}"#.into(),
+            ea,
+            clock(1_100),
+        )
         .unwrap();
     let ack = taken.awaiting_persist.expect("a take persists its claim");
-    assert_eq!(taken.effects.last().unwrap().kind, SessionEffectKind::Persist);
+    assert_eq!(
+        taken.effects.last().unwrap().kind,
+        SessionEffectKind::Persist
+    );
     assert_eq!(ep.awaiting_persist().unwrap(), Some(ack));
 
     // While it waits: a command is refused (not queued) and changes nothing; ticks coalesce to
@@ -299,11 +323,18 @@ fn v06_through_the_engine(
     let e = ep.command(presence.into(), ea, clock(1_150)).err().unwrap();
     assert_eq!(e.code(), "session:persistPending");
     assert_eq!(ep.queued().unwrap(), 0);
-    assert_eq!(ep.next_deadline().unwrap(), None, "no tick is due while a Persist waits");
+    assert_eq!(
+        ep.next_deadline().unwrap(),
+        None,
+        "no tick is due while a Persist waits"
+    );
     for t in [1_200, 1_300] {
         let q = ep.tick(ea, clock(t)).unwrap();
         assert!(q.queued && q.effects.is_empty() && q.persist_outstanding);
-        assert_eq!(q.awaiting_persist, None, "only the Persist's own step carries its id");
+        assert_eq!(
+            q.awaiting_persist, None,
+            "only the Persist's own step carries its id"
+        );
     }
     for q in [
         ep.link_down(ea, clock(1_300)).unwrap(),
@@ -315,7 +346,13 @@ fn v06_through_the_engine(
     assert_eq!(ep.queued().unwrap(), 2, "one tick and one outage summary");
     assert_eq!(ep.next_deadline().unwrap(), None);
     let big = vec![b' '; 400 << 10];
-    for f in [b"x".to_vec(), vec![b' '; 20_000], own_hello.clone(), big.clone(), big.clone()] {
+    for f in [
+        b"x".to_vec(),
+        vec![b' '; 20_000],
+        own_hello.clone(),
+        big.clone(),
+        big.clone(),
+    ] {
         let q = ep.receive(f, ea, clock(1_300)).unwrap();
         assert!(q.queued && q.awaiting_persist.is_none());
     }
@@ -328,9 +365,16 @@ fn v06_through_the_engine(
     let lost = ep.receive(b"z".to_vec(), ea, clock(1_300)).unwrap();
     assert!(!lost.queued, "past 64 frames the newest is lost");
     assert_eq!(lost.drops[0].reason, "queueFull");
-    assert_eq!(ep.queued().unwrap(), 66, "64 frames, a tick and the outage summary");
     assert_eq!(
-        ep.persisted(ack + 1, ea, clock(1_400)).err().unwrap().code(),
+        ep.queued().unwrap(),
+        66,
+        "64 frames, a tick and the outage summary"
+    );
+    assert_eq!(
+        ep.persisted(ack + 1, ea, clock(1_400))
+            .err()
+            .unwrap()
+            .code(),
         "session:wrongAck"
     );
 
@@ -342,7 +386,11 @@ fn v06_through_the_engine(
     while let Some(id) = next {
         let r = ep.persisted(id, ea, clock(1_500)).unwrap();
         assert_eq!(r.discarded, 0);
-        assert_eq!(r.next_deadline, ep.next_deadline().unwrap(), "the ack's step re-arms the timer");
+        assert_eq!(
+            r.next_deadline,
+            ep.next_deadline().unwrap(),
+            "the ack's step re-arms the timer"
+        );
         assert_eq!(r.next_deadline.is_none(), r.persist_outstanding);
         assert_ack_only_with_persist(&r);
         next = r.awaiting_persist;
@@ -359,38 +407,71 @@ fn v06_through_the_engine(
         "the frames that reveal the claim come only after the acknowledgement"
     );
     let reasons: Vec<&str> = drops.iter().map(|d| d.reason.as_str()).collect();
-    assert_eq!(&reasons[..3], ["malformed", "oversize", "fromSelf"], "in arrival order");
+    assert_eq!(
+        &reasons[..3],
+        ["malformed", "oversize", "fromSelf"],
+        "in arrival order"
+    );
     assert_eq!(reasons.len(), 64);
     assert_eq!(ep.queued().unwrap(), 0);
     assert!(ep.is_holder().unwrap());
-    assert!(ep.command(presence.into(), ea, clock(1_600)).is_ok(), "the command now runs");
+    assert!(
+        ep.command(presence.into(), ea, clock(1_600)).is_ok(),
+        "the command now runs"
+    );
 
     // The head moves before a Persist is acknowledged: what it held is discarded, never sent.
     let released = ep
         .command(r#"{"command":"release"}"#.into(), ea, clock(1_700))
         .unwrap();
-    let ack2 = released.awaiting_persist.expect("a release persists its tombstone");
+    let ack2 = released
+        .awaiting_persist
+        .expect("a release persists its tombstone");
     bump(ctl, auth, ea, sa, sim, host, d, home, 12);
     let r = ep.persisted(ack2, ea, clock(1_800)).unwrap();
-    assert!(r.discarded > 0, "the bye decided under the old head is discarded");
+    assert!(
+        r.discarded > 0,
+        "the bye decided under the old head is discarded"
+    );
     assert!(r.effects.is_empty());
-    assert_eq!(ep.tick(ea, clock(1_800)).err().unwrap().code(), "session:staleAccount");
-    ep.set_account(&ea.session_account("notes".into(), NOW).unwrap(), ea, clock(1_800))
-        .unwrap();
+    assert_eq!(
+        ep.tick(ea, clock(1_800)).err().unwrap().code(),
+        "session:staleAccount"
+    );
+    ep.set_account(
+        &ea.session_account("notes".into(), NOW).unwrap(),
+        ea,
+        clock(1_800),
+    )
+    .unwrap();
 
     // set_account while a Persist waits: the held effects go, the Persist still needs its ack.
     let taken = ep
-        .command(r#"{"command":"take","state":null}"#.into(), ea, clock(1_900))
+        .command(
+            r#"{"command":"take","state":null}"#.into(),
+            ea,
+            clock(1_900),
+        )
         .unwrap();
     let ack3 = taken.awaiting_persist.expect("a take persists its claim");
     bump(ctl, auth, ea, sa, sim, host, d, home, 13);
     let fresh = ea.session_account("notes".into(), NOW).unwrap();
     let r = ep.set_account(&fresh, ea, clock(2_000)).unwrap();
-    assert!(r.discarded > 0, "frames decided under the old head are discarded");
-    assert_eq!(r.awaiting_persist, None, "no id: this step carries no Persist");
+    assert!(
+        r.discarded > 0,
+        "frames decided under the old head are discarded"
+    );
+    assert_eq!(
+        r.awaiting_persist, None,
+        "no id: this step carries no Persist"
+    );
     assert!(r.persist_outstanding);
     let e = ep.command(presence.into(), ea, clock(2_000)).err().unwrap();
-    assert_eq!(e.code(), "session:persistPending", "the Persist still needs its ack");
+    assert_eq!(
+        e.code(),
+        "session:persistPending",
+        "the Persist still needs its ack"
+    );
     let r = ep.persisted(ack3, ea, clock(2_100)).unwrap();
     assert_eq!(r.discarded, 0);
     let mut next = r.awaiting_persist;
@@ -412,15 +493,23 @@ fn v06_through_the_engine(
     ] {
         assert_eq!(e.unwrap().code(), "session:staleAccount");
     }
-    assert_eq!(ep.digest().unwrap(), digest, "a refused call changes nothing");
+    assert_eq!(
+        ep.digest().unwrap(),
+        digest,
+        "a refused call changes nothing"
+    );
     let fresh = ea.session_account("notes".into(), NOW).unwrap();
     ep.set_account(&fresh, ea, clock(2_200)).unwrap();
     assert!(ep.tick(ea, clock(2_200)).is_ok());
     assert_eq!(
-        ep.set_account(&ctl.session_account("notes".into(), NOW).unwrap(), ea, clock(2_200))
-            .err()
-            .unwrap()
-            .code(),
+        ep.set_account(
+            &ctl.session_account("notes".into(), NOW).unwrap(),
+            ea,
+            clock(2_200)
+        )
+        .err()
+        .unwrap()
+        .code(),
         "session:wrongView",
         "a view of another engine"
     );
@@ -445,7 +534,10 @@ fn v06_through_the_engine(
         writer.join().unwrap();
     });
     let t = t + 1;
-    assert_eq!(ep.tick(ea, clock(t)).err().unwrap().code(), "session:staleAccount");
+    assert_eq!(
+        ep.tick(ea, clock(t)).err().unwrap().code(),
+        "session:staleAccount"
+    );
     let after = ea.session_account("notes".into(), NOW).unwrap();
     ep.set_account(&after, ea, clock(t)).unwrap();
 
@@ -467,10 +559,18 @@ fn v06_through_the_engine(
         let body = ep.begin_delegation(NOW - 1_000, NOW + HOUR).unwrap();
         let sig = host.sign_one(&body, m1, false).signature;
         ep.finish_delegation(body, sig, clock(10_000)).unwrap();
-        ep.command(r#"{"command":"join","state":null}"#.into(), ea, clock(10_000))
-            .unwrap();
+        ep.command(
+            r#"{"command":"join","state":null}"#.into(),
+            ea,
+            clock(10_000),
+        )
+        .unwrap();
         let taken = ep
-            .command(r#"{"command":"take","state":null}"#.into(), ea, clock(10_100))
+            .command(
+                r#"{"command":"take","state":null}"#.into(),
+                ea,
+                clock(10_100),
+            )
             .unwrap();
         let ack = taken.awaiting_persist.expect("a take persists its claim");
         (ep, ack)
@@ -494,7 +594,10 @@ fn v06_through_the_engine(
     ack_all(&direct, ack, 10_200);
     direct.link_down(ea, clock(12_000)).unwrap();
     direct.link_up(ea, clock(32_000)).unwrap();
-    assert!(gated(&direct), "an outage past holderTimeoutMs gates the holder");
+    assert!(
+        gated(&direct),
+        "an outage past holderTimeoutMs gates the holder"
+    );
 
     // The review's scenario: a down at 12 s and an up at 32 s while the Persist waits, then
     // set_account and the acknowledgement at 40 s. Everything reaches the machine at 40 s: the
@@ -506,10 +609,19 @@ fn v06_through_the_engine(
     assert!(r.awaiting_persist.is_none() && r.persist_outstanding);
     let kinds = ack_all(&ep, ack, 40_000);
     assert!(gated(&ep), "the kept outage gates the holder");
-    assert!(ep.gated().unwrap() && ep.is_holder().unwrap(), "holder, gated");
+    assert!(
+        ep.gated().unwrap() && ep.is_holder().unwrap(),
+        "holder, gated"
+    );
     assert!(kinds.iter().any(|k| k == "hello"), "{kinds:?}");
-    assert!(ep.next_deadline().unwrap().is_some_and(|d| d >= 40_000), "deadlines from 40 s");
-    assert!(ep.tick(ea, clock(40_000)).is_ok(), "nothing ran at a later clock than 40 s");
+    assert!(
+        ep.next_deadline().unwrap().is_some_and(|d| d >= 40_000),
+        "deadlines from 40 s"
+    );
+    assert!(
+        ep.tick(ea, clock(40_000)).is_ok(),
+        "nothing ran at a later clock than 40 s"
+    );
 
     // Hundreds of short flaps with one long outage among them still gate; short flaps alone
     // do not.
@@ -522,7 +634,11 @@ fn v06_through_the_engine(
             ep.link_up(ea, clock(t)).unwrap();
             t += 10;
         }
-        assert_eq!(ep.queued().unwrap(), 1, "one summary, whatever the number of flaps");
+        assert_eq!(
+            ep.queued().unwrap(),
+            1,
+            "one summary, whatever the number of flaps"
+        );
         ack_all(&ep, ack, t + 100);
         assert_eq!(gated(&ep), long, "long outage among the flaps: {long}");
     }
@@ -534,17 +650,29 @@ fn v06_through_the_engine(
     ack_all(&ep, ack, 20_000);
     assert!(!gated(&ep));
     ep.link_up(ea, clock(30_000)).unwrap();
-    assert!(gated(&ep), "measured from 12 s, not from the acknowledgement");
+    assert!(
+        gated(&ep),
+        "measured from 12 s, not from the acknowledgement"
+    );
 
     // A host clock that goes back is refused and changes nothing.
     let before = ep.digest().unwrap();
     let e = ep.tick(ea, clock(29_000)).err().unwrap();
     assert_eq!(e.code(), "session:clockBackwards");
     assert_eq!(ep.digest().unwrap(), before);
-    assert!(ep.tick(ea, clock(30_000)).is_ok(), "the same clock again is fine");
+    assert!(
+        ep.tick(ea, clock(30_000)).is_ok(),
+        "the same clock again is fine"
+    );
     // A refused call does not move the endpoint's clock.
-    assert_eq!(ep.tick(ea, clock(1)).err().unwrap().code(), "session:clockBackwards");
-    assert!(ep.tick(ea, clock(30_000)).is_ok(), "the refused call left the clock at 30 s");
+    assert_eq!(
+        ep.tick(ea, clock(1)).err().unwrap().code(),
+        "session:clockBackwards"
+    );
+    assert!(
+        ep.tick(ea, clock(30_000)).is_ok(),
+        "the refused call left the clock at 30 s"
+    );
 
     // An outage that spans a kept frame is one outage of its true length: 20 s gates, 10 s
     // does not (measured from the processing clock it would have been 28 s and 38 s).
@@ -574,10 +702,16 @@ fn v06_through_the_engine(
     // last persisted claim, which a holder restarts from under the §S6 rules: it does not act
     // as holder until it has waited out askTimeoutMs.
     let (ep, ack) = pending_holder(10);
-    let persisted = ep.claim_json().unwrap().map(|c| format!(r#"{{"claim":{c},"released":false}}"#));
+    let persisted = ep
+        .claim_json()
+        .unwrap()
+        .map(|c| format!(r#"{{"claim":{c},"released":false}}"#));
     ack_all(&ep, ack, 10_200);
     assert!(ep.is_holder().unwrap());
-    assert_eq!(ep.tick(ea, clock(5)).err().unwrap().code(), "session:clockBackwards");
+    assert_eq!(
+        ep.tick(ea, clock(5)).err().unwrap().code(),
+        "session:clockBackwards"
+    );
     let again = SessionEndpoint::new(
         account.into(),
         "notes".into(),
@@ -633,7 +767,10 @@ fn v06_through_the_engine(
         ep.tick(ea, clock(t + 100)).unwrap();
         let took = t0.elapsed();
         assert!(!slow.is_finished(), "the long call was still running");
-        assert!(took.as_millis() < 100, "a tick waited {took:?} for the engine");
+        assert!(
+            took.as_millis() < 100,
+            "a tick waited {took:?} for the engine"
+        );
         slow.join().unwrap();
     });
     *sa.mode.lock().unwrap() = 0;
@@ -664,32 +801,58 @@ fn two_members_pass_and_outage(
     assert!(sync_pass(ctl, auth, home, sim, host, NOW).is_empty());
     let m2 = host.identity(32);
     let terms = json!({"records": [{"namespace": "notes", "access": "write"}]});
-    let r2 = request(host, account, &m2, "Tablet", AccountMemberKind::Device, terms.clone(), vec![]);
-    let approve = ctl
-        .begin_approve(r2.raw.clone(), terms.to_string(), vec![d.to_string()], scanned(ctl, &r2.raw, NOW), host.fresh(32))
-        .unwrap();
-    auth.store(&finish(ctl, host, approve).stores);
+    let r2 = request(
+        host,
+        account,
+        &m2,
+        "Tablet",
+        AccountMemberKind::Device,
+        terms.clone(),
+        vec![],
+    );
+    let a = approve(ctl, host, &r2.raw, &terms, d, NOW).unwrap();
+    auth.store(&finish(ctl, host, a).stores);
     assert!(sync_pass(ctl, auth, home, sim, host, NOW).is_empty());
     assert!(sync_pass(ea, sa, home, sim, host, NOW).is_empty());
     let s2 = auth.copy_of();
     let e2 = open_engine(&s2, &format!("member:{m2}"), account);
     unlock_member(&e2, host, &m2);
     let host: &Host = host;
-    let clock = |t: u64| SessionClock { mono_ms: t, wall_ms: NOW };
+    let clock = |t: u64| SessionClock {
+        mono_ms: t,
+        wall_ms: NOW,
+    };
     let make = |who: &str, eng: &Arc<AccountEngine>, seed: u8| {
         let view = eng.session_account("notes".into(), NOW).unwrap();
         assert!(view.writers("notes".into(), NOW).contains(&who.to_string()));
         let ep = SessionEndpoint::new(
-            account.into(), "notes".into(), "handover".into(), who.into(),
-            session_default_policy().unwrap(), None, view, vec![seed; 32], vec![seed; 16], clock(1_000),
+            account.into(),
+            "notes".into(),
+            "handover".into(),
+            who.into(),
+            session_default_policy().unwrap(),
+            None,
+            view,
+            vec![seed; 32],
+            vec![seed; 16],
+            clock(1_000),
         )
         .unwrap();
         let body = ep.begin_delegation(NOW - 1_000, NOW + HOUR).unwrap();
-        ep.finish_delegation(body.clone(), host.sign_one(&body, who, false).signature, clock(1_000)).unwrap();
+        ep.finish_delegation(
+            body.clone(),
+            host.sign_one(&body, who, false).signature,
+            clock(1_000),
+        )
+        .unwrap();
         ep
     };
     // Perform a step as a host does when its writes complete at once; the frames it sends.
-    let settle = |ep: &SessionEndpoint, eng: &AccountEngine, step: SessionStep, t: u64| -> Vec<SessionEffect> {
+    let settle = |ep: &SessionEndpoint,
+                  eng: &AccountEngine,
+                  step: SessionStep,
+                  t: u64|
+     -> Vec<SessionEffect> {
         let mut effects = step.effects;
         let mut next = step.awaiting_persist;
         while let Some(id) = next {
@@ -700,10 +863,18 @@ fn two_members_pass_and_outage(
         effects
     };
     let sends = |effects: &[SessionEffect]| -> Vec<Vec<u8>> {
-        effects.iter().filter(|e| e.kind == SessionEffectKind::Send).map(|e| e.bytes.clone()).collect()
+        effects
+            .iter()
+            .filter(|e| e.kind == SessionEffectKind::Send)
+            .map(|e| e.bytes.clone())
+            .collect()
     };
     // Carry frames both ways until neither side sends.
-    let pump = |a: &SessionEndpoint, b: &SessionEndpoint, mut to_a: Vec<Vec<u8>>, mut to_b: Vec<Vec<u8>>, t: u64| {
+    let pump = |a: &SessionEndpoint,
+                b: &SessionEndpoint,
+                mut to_a: Vec<Vec<u8>>,
+                mut to_b: Vec<Vec<u8>>,
+                t: u64| {
         for _ in 0..20 {
             if to_a.is_empty() && to_b.is_empty() {
                 return;
@@ -749,10 +920,17 @@ fn two_members_pass_and_outage(
             let r = b.receive(f, &e2, clock(5_100)).unwrap();
             withheld.extend(sends(&settle(&b, &e2, r, 5_100)));
         }
-        let passed = cmd(&b, &e2, &format!(r#"{{"command":"pass","to":"{m1}","snapshot":"AA=="}}"#), 5_200);
+        let passed = cmd(
+            &b,
+            &e2,
+            &format!(r#"{{"command":"pass","to":"{m1}","snapshot":"AA=="}}"#),
+            5_200,
+        );
         let pass: Vec<Vec<u8>> = passed
             .iter()
-            .filter(|e| e.kind == SessionEffectKind::Send && e.frame_kind.as_deref() == Some("pass"))
+            .filter(|e| {
+                e.kind == SessionEffectKind::Send && e.frame_kind.as_deref() == Some("pass")
+            })
             .map(|e| e.bytes.clone())
             .collect();
         assert_eq!(pass.len(), 1, "B passes to A");
@@ -806,13 +984,22 @@ fn two_members_pass_and_outage(
     let (kept, kept_kinds) = run(true, false);
     let (direct, direct_kinds) = run(false, false);
     assert_eq!(kept["holding"], true, "{kept}");
-    assert_eq!(kept["gated"], true, "the pass made A holder before the outage: gated");
+    assert_eq!(
+        kept["gated"], true,
+        "the pass made A holder before the outage: gated"
+    );
     assert_eq!(kept, direct, "the same state as the inputs run at once");
-    assert_eq!(kept_kinds, direct_kinds, "the same frames, in the same order");
+    assert_eq!(
+        kept_kinds, direct_kinds,
+        "the same frames, in the same order"
+    );
     let (kept, kept_kinds) = run(true, true);
     let (direct, direct_kinds) = run(false, true);
     assert_eq!(kept["holding"], true, "{kept}");
-    assert_eq!(kept["gated"], false, "the outage came before A held: not gated");
+    assert_eq!(
+        kept["gated"], false,
+        "the outage came before A held: not gated"
+    );
     assert_eq!(kept, direct);
     assert_eq!(kept_kinds, direct_kinds);
 }
@@ -840,19 +1027,23 @@ fn bump(
     let before = ea.head_seq().unwrap();
     assert!(sync_pass(ctl, auth, home, sim, host, NOW).is_empty());
     let other = host.identity(seed);
-    let a = ctl
-        .begin_add_controller(
-            host.raw_controller(&other, "Another", &["approve"]),
-            AddMode::Immediate,
-            vec![d.to_string()],
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
+    let spec = host.raw_controller(&other, "Another", &["approve"]);
+    let (key, _) = new_key(host, &ctl.id().unwrap(), spec, &other);
+    let a = act(
+        ctl,
+        host,
+        "device.add",
+        json!({"key": key, "standing": "approve"}),
+        &[d],
+    )
+    .unwrap();
     auth.store(&finish(ctl, host, a).stores);
     assert!(sync_pass(ctl, auth, home, sim, host, NOW).is_empty());
     assert!(sync_pass(ea, sa, home, sim, host, NOW).is_empty());
-    assert!(ea.head_seq().unwrap() > before, "the engine took the new head");
+    assert!(
+        ea.head_seq().unwrap() > before,
+        "the engine took the new head"
+    );
 }
 fn notes(engine: &AccountEngine) -> Vec<Value> {
     let v: Value = serde_json::from_str(&engine.view_json("notes".into()).unwrap()).unwrap();
@@ -939,36 +1130,32 @@ fn a_control_owner_publishes_a_slot_from_the_passkeys_possession_assertion() {
     let owner = open_engine(&src, &format!("controller:{owner_id}"), &created.account);
     unlock_slot(&owner, &host, &owner_id);
     let passkey = host.passkey_controller("Passkey", &["control", "recover"]);
-    let transition = owner
-        .begin_add_controller(
-            passkey,
-            AddMode::Transition,
-            signers.clone(),
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
-    let steps = transition.steps().unwrap();
-    assert_eq!(steps[1].role, StepRole::Possession);
-    assert_eq!(steps[1].signer, passkey_id);
     let salt = host.fresh(32);
-    let challenge = URL_SAFE_NO_PAD
-        .decode(steps[1].challenge.as_ref().unwrap())
-        .unwrap();
-    let signatures = host.sign(&steps);
+    let (key, proof) = new_key(&host, &created.account, passkey, &passkey_id);
+    // The assertion that proves the passkey also opens its slot: one touch.
+    let challenge = {
+        let client: Value = serde_json::from_slice(proof.client_data.as_ref().unwrap()).unwrap();
+        URL_SAFE_NO_PAD
+            .decode(client["challenge"].as_str().unwrap())
+            .unwrap()
+    };
     let answer = PrfAnswer {
-        authenticator_data: signatures[1].authenticator_data.clone().unwrap(),
-        client_data: signatures[1].client_data.clone().unwrap(),
-        signature: signatures[1].signature.clone(),
+        authenticator_data: proof.authenticator_data.clone().unwrap(),
+        client_data: proof.client_data.clone().unwrap(),
+        signature: proof.signature.clone(),
         output: host.prf(&salt),
     };
-    let written = owner.finish(transition, signatures).unwrap();
+    let a = act(
+        &owner,
+        &mut host,
+        "passkey.add",
+        json!({"key": key}),
+        &[&owner_id],
+    )
+    .unwrap();
+    let written = finish(&owner, &host, a);
     src.store(&written.stores);
     stores.extend(written.stores);
-    let due = owner.record_due().unwrap();
-    assert_eq!(due.len(), 1);
-    src.store(&due[0].stores);
-    stores.extend(due.into_iter().flat_map(|written| written.stores));
 
     let plan = SlotPlan {
         controllers: vec![passkey_id.clone()],
@@ -1062,19 +1249,9 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         json!({"serves": ["home"]}),
         vec!["https://home.example/".into()],
     );
-    let change = json!({"homes": {"appoint": [{"request": colophon_core::v05::encoding::encode_base64(&home_req.raw), "terms": {"serves": ["home"]}}]}});
-    let a = ctl
-        .begin_transition(
-            change.to_string(),
-            vec![d.clone(), k.clone()],
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
+    let args = json!({"request": colophon_core::v05::encoding::encode_base64(&home_req.raw), "terms": {"serves": ["home"]}});
+    let a = act(&ctl, &mut host, "home.add", args, &[&d]).unwrap();
     auth.store(&finish(&ctl, &host, a).stores);
-    let due = ctl.record_due().unwrap();
-    assert_eq!(due.len(), 1, "the activation is recorded");
-    auth.store(&due[0].stores);
     assert_eq!(ctl.homes().unwrap().len(), 1);
     assert_eq!(ctl.controllers().unwrap().len(), 3);
     let terms = json!({"records": [{"namespace": "notes", "access": "write"}]});
@@ -1088,11 +1265,9 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         vec![],
     );
     assert_eq!(r1.kind, AccountMemberKind::Device);
-    let approve = ctl
-        .begin_approve(r1.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&ctl, &r1.raw, NOW), host.fresh(32))
-        .unwrap();
-    assert_eq!(approve.kind().unwrap(), ActionKind::Approve);
-    let w = finish(&ctl, &host, approve);
+    let a = approve(&ctl, &mut host, &r1.raw, &terms, &d, NOW).unwrap();
+    assert_eq!(a.kind().unwrap(), ActionKind::Approve);
+    let w = finish(&ctl, &host, a);
     assert!(!w.stores.is_empty() && w.changes.members_added.len() == 1);
     auth.store(&w.stores);
     assert!(ctl
@@ -1101,16 +1276,16 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         .iter()
         .any(|m| m.label == "Phone" && !m.provisional));
     assert_eq!(ctl.me().unwrap().kind, StandingKind::Controller);
-    let laptop = host.raw_controller(&d2, "Laptop", &["approve"]);
-    let a = ctl
-        .begin_add_controller(
-            laptop,
-            AddMode::Immediate,
-            vec![d.clone()],
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
+    let laptop = host.raw_controller(&d2, "Laptop", &["approve", "control"]);
+    let (key, _) = new_key(&host, &account, laptop, &d2);
+    let a = act(
+        &ctl,
+        &mut host,
+        "device.add",
+        json!({"key": key, "standing": "owner"}),
+        &[&d],
+    )
+    .unwrap();
     auth.store(&finish(&ctl, &host, a).stores);
 
     // --- The second device: the pairing ceremony, then the seed travels sealed to it.
@@ -1129,7 +1304,9 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
     )
     .unwrap();
     // The ledger is sealed (persisted, in an app) before the nonce leaves (§7.3).
-    limiter.seal(DEVICE_KEY.to_vec(), account.clone(), host.fresh(32)).unwrap();
+    limiter
+        .seal(DEVICE_KEY.to_vec(), account.clone(), host.fresh(32))
+        .unwrap();
     let na = existing.send_nonce(host.fresh(32)).unwrap();
     let reveal = joiner.receive_nonce(na).unwrap().unwrap();
     let shown = existing
@@ -1148,7 +1325,10 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         PairingStage::Confirmed,
         "a wrong-stage call consumes nothing"
     );
-    assert!(limiter.may_start(NOW).unwrap(), "the confirmed ceremony gave its reservation back");
+    assert!(
+        limiter.may_start(NOW).unwrap(),
+        "the confirmed ceremony gave its reservation back"
+    );
     let sealed = ctl.transfer_seed(existing.clone(), host.fresh(32)).unwrap();
     // A seed sealed to another pairing's key is refused.
     let other = PairingTransferKey::create(host.fresh(32)).unwrap();
@@ -1269,7 +1449,9 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         "the second device reads what the first wrote"
     );
     assert_eq!(notes(&ea), notes(&eb));
-    v06_through_the_engine(&ea, &sa, &ctl, &auth, &mut sim, &d, &mut host, &m1, &home_id, &account);
+    v06_through_the_engine(
+        &ea, &sa, &ctl, &auth, &mut sim, &d, &mut host, &m1, &home_id, &account,
+    );
 
     // --- The rest of the session: read scope, batched versions, faults, abort, lock.
     assert!(eb.set_read_scope(vec!["notes".into()]).is_ok());
@@ -1278,7 +1460,8 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
     // Only live slots and head marks are compared by version; immutable records by their bytes.
     let want = eb.version_paths(vec!["ops/x".into()]).unwrap();
     assert!(
-        want.iter().all(|p| p.starts_with("state/") || p.starts_with("heads/")),
+        want.iter()
+            .all(|p| p.starts_with("state/") || p.starts_with("heads/")),
         "{want:?}"
     );
     let aborted = eb.exchange_abort(home_id.clone()).unwrap();
@@ -1402,13 +1585,7 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
         vec![],
     );
     let begin = |e: &Arc<AccountEngine>, host: &mut Host, raw: &Vec<u8>| {
-        e.begin_approve(
-            raw.clone(),
-            terms.to_string(),
-            vec![d.clone()],
-            scanned(e, raw, NOW),
-            host.fresh(32),
-        )
+        approve(e, host, raw, &terms, &d, NOW)
     };
     // Wrong entropy length is a typed bound error, before anything is built.
     assert!(matches!(
@@ -1416,6 +1593,7 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
             r.raw.clone(),
             terms.to_string(),
             vec![d.clone()],
+            vec![],
             scanned(&engine, &r.raw, NOW),
             vec![1; 31]
         ),
@@ -1453,7 +1631,14 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
     assert!(!done.stores.is_empty());
     // Hostile arguments are typed errors, never panics.
     assert!(matches!(
-        engine.begin_approve(vec![1, 2], "not json".into(), vec![], scanned(&engine, &r.raw, NOW), host.fresh(32)),
+        engine.begin_approve(
+            vec![1, 2],
+            "not json".into(),
+            vec![],
+            vec![],
+            scanned(&engine, &r.raw, NOW),
+            host.fresh(32)
+        ),
         Err(AccountError::Malformed { .. }) | Err(AccountError::Unavailable { .. })
     ));
     assert!(engine
@@ -1461,6 +1646,7 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
             vec![1, 2],
             terms.to_string(),
             vec![d.clone()],
+            vec![],
             scanned(&engine, &r.raw, NOW),
             host.fresh(32)
         )
@@ -1487,7 +1673,8 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
             SavedState {
                 verifier: vec![],
                 checkpoint: vec![],
-                parts: vec![], kept: vec![]
+                parts: vec![],
+                kept: vec![]
             },
             DEVICE_KEY.to_vec(),
             NOW
@@ -1554,7 +1741,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             SavedState {
                 verifier: vec![],
                 checkpoint: vec![],
-                parts: vec![], kept: vec![],
+                parts: vec![],
+                kept: vec![],
             },
             DEVICE_KEY.to_vec(),
             NOW,
@@ -1593,7 +1781,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             SavedState {
                 verifier: vec![],
                 checkpoint: vec![],
-                parts: vec![], kept: vec![],
+                parts: vec![],
+                kept: vec![],
             },
             key,
             NOW,
@@ -1621,12 +1810,18 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
     }
     use std::sync::Mutex;
     impl HostSource for Reenter {
-        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
             Ok(paths
                 .into_iter()
                 .map(|p| match self.read(p) {
                     Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
-                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                    Err(e) => colophon_ffi::v05::HostRead {
+                        bytes: Vec::new(),
+                        error: Some(format!("{e:?}")),
+                    },
                 })
                 .collect())
         }
@@ -1644,12 +1839,18 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
     }
     struct Shared(Arc<Reenter>);
     impl HostSource for Shared {
-        fn read_many(&self, paths: Vec<String>) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
             Ok(paths
                 .into_iter()
                 .map(|p| match self.read(p) {
                     Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
-                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                    Err(e) => colophon_ffi::v05::HostRead {
+                        bytes: Vec::new(),
+                        error: Some(format!("{e:?}")),
+                    },
                 })
                 .collect())
         }
@@ -1761,9 +1962,7 @@ fn a_record_changed_under_the_engine_is_a_typed_integrity_failure() {
         terms.clone(),
         vec![],
     );
-    let a = ctl
-        .begin_approve(r.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&ctl, &r.raw, NOW), host.fresh(32))
-        .unwrap();
+    let a = approve(&ctl, &mut host, &r.raw, &terms, &d, NOW).unwrap();
     src.store(&finish(&ctl, &host, a).stores);
     let me = open_engine(&src, &format!("member:{m}"), &created.account);
     unlock_member(&me, &host, &m);

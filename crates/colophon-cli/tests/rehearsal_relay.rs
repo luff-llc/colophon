@@ -23,6 +23,9 @@ use std::path::Path;
 mod relay_support;
 use relay_support::{env, start, strs, ORIGIN, TOKEN};
 
+/// The token is read from the process's environment, which every test here shares.
+static TOKEN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn ops_held(dir: &Path) -> usize {
     fn walk(d: &Path, n: &mut usize) {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
@@ -42,6 +45,7 @@ fn ops_held(dir: &Path) -> usize {
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
 fn a_rehearsal_against_the_reference_relay() {
+    let _token = TOKEN_ENV.lock().unwrap_or_else(|e| e.into_inner());
     let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
     let tmp = std::env::temp_dir().join(format!("colophon-rehearsal-{tag}"));
     let relay = start(&tmp.join("relay"));
@@ -259,5 +263,39 @@ fn a_rehearsal_against_the_reference_relay() {
         "paused"
     );
     drop(relay);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The upgrade against the home itself: the new library gets its place at the token door, and is
+/// compared as that home returns it.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn an_upgrade_against_the_reference_relay() {
+    let _token = TOKEN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-upgrade-relay-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let root = tmp.join("owner");
+    let cli = |argv: &[&str]| {
+        colophon_cli::commands::run(&mut env(&root, relay.port), &args::parse(&strs(argv)).unwrap())
+    };
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let made = cli(&["create", "--home", ORIGIN, "--namespaces", "notes,reading.books"]).unwrap().value;
+    let old = made["account"].as_str().unwrap();
+    let device = format!("{old}/device");
+    for i in 0..5 {
+        cli(&["--as", &device, "write", "reading.books", "addBook",
+            &json!({"id": format!("b{i}"), "title": format!("Book {i}"), "creator": "A"}).to_string()]).unwrap();
+    }
+    cli(&["--as", &device, "sync"]).unwrap();
+    let held = ops_held(&tmp.join("relay"));
+    let rehearsal = cli(&["upgrade", "--from", old, "--rehearse"]).unwrap();
+    assert_eq!((rehearsal.exit, held), (0, ops_held(&tmp.join("relay"))), "{:#}", rehearsal.value);
+    let preview = cli(&["upgrade", "--from", old]).unwrap().value;
+    let moved = cli(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]).unwrap();
+    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
+    assert_eq!((moved.exit, &moved.value["ok"]), (0, &json!(true)), "{:#}", moved.value);
+    assert_eq!(moved.value["check"]["namespaces"]["reading.books"]["operations"], 5);
+    assert_eq!(ops_held(&tmp.join("relay")), held + 5);
     let _ = std::fs::remove_dir_all(&tmp);
 }

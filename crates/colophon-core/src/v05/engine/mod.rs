@@ -342,7 +342,9 @@ fn read_sources<S: RecordSource>(
     }
     let mut got = source.read_many(paths);
     // A host that answers fewer paths than asked failed to read the rest.
-    got.resize_with(paths.len(), || Err(crate::Error("the host did not answer this path".into())));
+    got.resize_with(paths.len(), || {
+        Err(crate::Error("the host did not answer this path".into()))
+    });
     got.truncate(paths.len());
     paths
         .iter()
@@ -511,7 +513,12 @@ pub struct SavedReader {
 }
 impl SavedReader {
     /// A domain query over the saved fold of `namespace`, or `None` when this reader does not hold it.
-    pub fn query(&self, namespace: &str, name: &str, args: &Value) -> Option<Result<Outcome<Value>>> {
+    pub fn query(
+        &self,
+        namespace: &str,
+        name: &str,
+        args: &Value,
+    ) -> Option<Result<Outcome<Value>>> {
         let fold = self.folds.get(namespace)?;
         if !args.is_object() {
             return Some(Err(malformed("query arguments must be an object")));
@@ -578,7 +585,13 @@ impl FoldPart {
             applied: part.fold.applied,
             admitted: Vec::new(),
         };
-        Some((Self { fold, prefix: part.prefix }, state.as_bytes().into()))
+        Some((
+            Self {
+                fold,
+                prefix: part.prefix,
+            },
+            state.as_bytes().into(),
+        ))
     }
 }
 /// The scope a saved part is sealed for: the engine's, and the part's own name.
@@ -656,7 +669,11 @@ impl<S: RecordSource> Engine<S> {
                 // Unreadable now; `refresh` tries again.
                 continue;
             };
-            let version = if is_replaceable(p) { source.content_version(p).unwrap_or(None) } else { None };
+            let version = if is_replaceable(p) {
+                source.content_version(p).unwrap_or(None)
+            } else {
+                None
+            };
             hold_object(&mut ix, &mut objects, k, p, bytes, version);
         }
         let key = KeyCopy(options.checkpoint_key);
@@ -738,7 +755,9 @@ impl<S: RecordSource> Engine<S> {
                     bad_parts.push(name.clone());
                 }
                 for (name, bytes) in sv.parts {
-                    let Some(want) = b.parts.get(&name) else { continue };
+                    let Some(want) = b.parts.get(&name) else {
+                        continue;
+                    };
                     // The tag names this sealing exactly (the seal's open below checks it is genuine): no hash
                     // over the part's bytes.
                     let tag = seal::tag(&bytes);
@@ -762,12 +781,14 @@ impl<S: RecordSource> Engine<S> {
                         }
                         false => {
                             let ps = part_scope(&scope, &name);
-                            let Some(plain) = seal::open(&bytes, &options.account, &me, &ps, &key.0) else {
+                            let Some(plain) =
+                                seal::open(&bytes, &options.account, &me, &ps, &key.0)
+                            else {
                                 bad_parts.push(name.clone());
                                 continue;
                             };
-                            let Some((part, state)) = FoldPart::parse(&plain)
-                                .filter(|(p, _)| p.fold.namespace == ns)
+                            let Some((part, state)) =
+                                FoldPart::parse(&plain).filter(|(p, _)| p.fold.namespace == ns)
                             else {
                                 bad_parts.push(name.clone());
                                 continue;
@@ -882,8 +903,7 @@ impl<S: RecordSource> Engine<S> {
                 v.dedup();
                 v
             };
-            sorted(&a.entries) == sorted(&b.entries)
-                && sorted(&a.pending) == sorted(&b.pending)
+            sorted(&a.entries) == sorted(&b.entries) && sorted(&a.pending) == sorted(&b.pending)
         };
         require(
             created.id() == e.account.id()
@@ -1365,7 +1385,13 @@ impl<S: RecordSource> Engine<S> {
         scope.dedup();
         for chunk in std::mem::take(&mut self.memo_pending) {
             let ps = part_scope(&scope, &chunk.name);
-            let opened = seal::open(&chunk.sealed, &self.options.account, &self.me, &ps, &self.options.checkpoint_key);
+            let opened = seal::open(
+                &chunk.sealed,
+                &self.options.account,
+                &self.me,
+                &ps,
+                &self.options.checkpoint_key,
+            );
             drop(chunk.sealed);
             let Some(mut memo) = opened.and_then(|plain| snapshot::decode_memo(&plain)) else {
                 bad.push(chunk.name);
@@ -1390,11 +1416,14 @@ impl<S: RecordSource> Engine<S> {
             }
             memo.retain(|m| self.ix.listing.contains(&m.path));
             self.account.import_judge_memo(memo);
-            self.chunks.entry(chunk.namespace).or_default().push(SavedChunk {
-                name: chunk.name,
-                tag: chunk.tag,
-                covers,
-            });
+            self.chunks
+                .entry(chunk.namespace)
+                .or_default()
+                .push(SavedChunk {
+                    name: chunk.name,
+                    tag: chunk.tag,
+                    covers,
+                });
         }
         // Tiers run from the largest chunk to the smallest (part names carry no order).
         for list in self.chunks.values_mut() {
@@ -1629,9 +1658,14 @@ impl<S: RecordSource> Engine<S> {
                 "the folder holds operations the saved fold did not fold: call load".into(),
             ));
         }
-        self.account.query_saved(namespace, name, args)?.ok_or_else(|| {
-            Failure::Unavailable("no saved fold for this namespace under the standing held now: call load".into())
-        })
+        self.account
+            .query_saved(namespace, name, args)?
+            .ok_or_else(|| {
+                Failure::Unavailable(
+                    "no saved fold for this namespace under the standing held now: call load"
+                        .into(),
+                )
+            })
     }
     /// A domain query.
     pub fn query(&self, namespace: &str, name: &str, args: Value) -> Result<Outcome<Value>> {
@@ -2080,7 +2114,6 @@ impl<S: RecordSource> Engine<S> {
         Ok(c)
     }
 
-
     /// The current live heads (0.3 §5.1): verified, current, folded.
     pub fn live_heads(&self) -> &[crate::v05::live::LiveHead] {
         self.account.live_heads()
@@ -2130,7 +2163,8 @@ impl<S: RecordSource> Engine<S> {
         if let Some(d) = self.partial_budget_denial() {
             return Ok(Err(d));
         }
-        self.account.begin_take_back(namespace, source_library, seed)
+        self.account
+            .begin_take_back(namespace, source_library, seed)
     }
 
     /// Begin an import batch under a grant whose terms carry `import`. The batch is an
@@ -2161,8 +2195,10 @@ impl<S: RecordSource> Engine<S> {
         )?;
         for child in &batch.children {
             if crate::imports::is_display_name(namespace, &child.kind) {
-                require(self.account.can_import_display_names(),
-                    "display names need a controller-linked importer")?;
+                require(
+                    self.account.can_import_display_names(),
+                    "display names need a controller-linked importer",
+                )?;
             }
             if child.kind == "colophon.blobPublish" {
                 let manifest = serde_json::from_value(child.payload["manifest"].clone())
@@ -2247,7 +2283,12 @@ impl<S: RecordSource> Engine<S> {
                 lengths
                     .iter()
                     .map(|(ns, len)| (ns.clone(), *len))
-                    .chain(ops.keys().filter(|ns| !lengths.contains_key(*ns)).map(|ns| (ns.clone(), 0)).collect::<Vec<_>>())
+                    .chain(
+                        ops.keys()
+                            .filter(|ns| !lengths.contains_key(*ns))
+                            .map(|ns| (ns.clone(), 0))
+                            .collect::<Vec<_>>(),
+                    )
                     .map(|(ns, fold_len)| {
                         let ops = ops.remove(&ns).unwrap_or_else(no_ops_digest);
                         (ns, checkpoint::Cover { ops, fold_len })
@@ -2271,7 +2312,14 @@ impl<S: RecordSource> Engine<S> {
             hh.update(name.as_bytes());
             let mut ps = scope.clone();
             ps.push(format!("part:{name}"));
-            seal::seal(plain, &self.options.account, &self.me, &ps, &key.0, hh.finalize().into())
+            seal::seal(
+                plain,
+                &self.options.account,
+                &self.me,
+                &ps,
+                &key.0,
+                hh.finalize().into(),
+            )
         };
 
         // Memo: one new chunk per namespace for the records held that no chunk covers. Chunks stay in tiers (each at
@@ -2281,14 +2329,19 @@ impl<S: RecordSource> Engine<S> {
         let mut held_by_ns: BTreeMap<String, usize> = BTreeMap::new();
         let mut fresh: BTreeMap<String, BTreeMap<String, [u8; 32]>> = BTreeMap::new();
         for (p, have) in &self.ix.have {
-            let Some(Kind::Op { namespace, .. }) = paths::classify(p) else { continue };
+            let Some(Kind::Op { namespace, .. }) = paths::classify(p) else {
+                continue;
+            };
             *held_by_ns.entry(namespace.clone()).or_default() += 1;
             let covered = self
                 .chunks
                 .get(&namespace)
                 .is_some_and(|cs| cs.iter().any(|c| c.covers.get(p) == Some(&have.sha)));
             if !covered {
-                fresh.entry(namespace).or_default().insert(p.clone(), have.sha);
+                fresh
+                    .entry(namespace)
+                    .or_default()
+                    .insert(p.clone(), have.sha);
             }
         }
         // A namespace no longer held has no chunks.
@@ -2328,11 +2381,17 @@ impl<S: RecordSource> Engine<S> {
                     }
                 }
             }
-            let memo = self.account.export_judge_memo_where(|r| want.contains_key(&r.path));
+            let memo = self
+                .account
+                .export_judge_memo_where(|r| want.contains_key(&r.path));
             let plain = snapshot::encode_memo(&memo);
             let name = snapshot::memo_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
-            let chunk = SavedChunk { name: name.clone(), tag: seal::tag(&sealed), covers: want };
+            let chunk = SavedChunk {
+                name: name.clone(),
+                tag: seal::tag(&sealed),
+                covers: want,
+            };
             new_parts.insert(name, sealed);
             let list = self.chunks.entry(ns.clone()).or_default();
             if whole {
@@ -2359,15 +2418,31 @@ impl<S: RecordSource> Engine<S> {
             if !(stale || ((compact || folds) && behind)) {
                 continue;
             }
-            let Some(fold) = self.account.export_fold(ns) else { continue };
-            let Some(prefix) = self.account.fold_prefix(ns, *len) else { continue };
-            let part = FoldPartOut { fold, prefix: hex(&prefix) };
+            let Some(fold) = self.account.export_fold(ns) else {
+                continue;
+            };
+            let Some(prefix) = self.account.fold_prefix(ns, *len) else {
+                continue;
+            };
+            let part = FoldPartOut {
+                fold,
+                prefix: hex(&prefix),
+            };
             let plain = serde_json::to_vec(&part).map_err(|e| malformed(e.to_string()))?;
             let name = snapshot::fold_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
             let tag = seal::tag(&sealed);
             new_parts.insert(name.clone(), sealed);
-            self.fold_parts.insert(ns.clone(), SavedFold { name, tag, print: print.clone(), len: *len, prefix });
+            self.fold_parts.insert(
+                ns.clone(),
+                SavedFold {
+                    name,
+                    tag,
+                    print: print.clone(),
+                    len: *len,
+                    prefix,
+                },
+            );
         }
 
         // The header names every part of this saved state with its seal's tag: a part the host kept from before is
@@ -2377,11 +2452,27 @@ impl<S: RecordSource> Engine<S> {
             .values()
             .flatten()
             .map(|c| (c.name.clone(), hex(&c.tag)))
-            .chain(self.fold_parts.values().map(|f| (f.name.clone(), hex(&f.tag))))
+            .chain(
+                self.fold_parts
+                    .values()
+                    .map(|f| (f.name.clone(), hex(&f.tag))),
+            )
             .collect();
-        let kept = body.parts.keys().filter(|n| !new_parts.contains_key(*n)).cloned().collect();
+        let kept = body
+            .parts
+            .keys()
+            .filter(|n| !new_parts.contains_key(*n))
+            .cloned()
+            .collect();
         let plain = serde_json::to_vec(&body).map_err(|e| malformed(e.to_string()))?;
-        let checkpoint = seal::seal(&plain, &self.options.account, &self.me, &scope, &key.0, seed2)?;
+        let checkpoint = seal::seal(
+            &plain,
+            &self.options.account,
+            &self.me,
+            &scope,
+            &key.0,
+            seed2,
+        )?;
         Ok(Saved {
             verifier,
             checkpoint,
@@ -2407,10 +2498,14 @@ impl<S: RecordSource> Engine<S> {
     pub fn wants_compaction(&self) -> bool {
         let lengths = self.account.fold_lengths();
         // Tiers are normal; a compaction pays only near the chunk bound or with a long fold tail to replay at open.
-        self.chunks.values().any(|cs| cs.len() + 1 >= snapshot::MAX_CHUNKS)
+        self.chunks
+            .values()
+            .any(|cs| cs.len() + 1 >= snapshot::MAX_CHUNKS)
             || lengths.iter().any(|(ns, len)| {
                 // No part yet is not a tail: the next save writes it.
-                self.fold_parts.get(ns).is_some_and(|f| len.saturating_sub(f.len) > 1024)
+                self.fold_parts
+                    .get(ns)
+                    .is_some_and(|f| len.saturating_sub(f.len) > 1024)
             })
     }
 
@@ -2426,7 +2521,14 @@ impl<S: RecordSource> Engine<S> {
         }
         let start = self.verify_cursor;
         let end = start.saturating_add(limit).min(total);
-        let batch: Vec<String> = self.ix.have.keys().skip(start).take(end - start).cloned().collect();
+        let batch: Vec<String> = self
+            .ix
+            .have
+            .keys()
+            .skip(start)
+            .take(end - start)
+            .cloned()
+            .collect();
         let read = self.source.read_many(&batch);
         let mut read = read.into_iter();
         for p in &batch {
@@ -2493,7 +2595,9 @@ pub fn is_replaceable(path: &str) -> bool {
     path.starts_with("state/") || path.starts_with("heads/")
 }
 /// Per namespace, SHA-256 (hex) over its operation paths in order, each followed by a newline.
-fn op_digests<'a>(sorted: impl Iterator<Item = (&'a String, &'a Kind)>) -> BTreeMap<String, String> {
+fn op_digests<'a>(
+    sorted: impl Iterator<Item = (&'a String, &'a Kind)>,
+) -> BTreeMap<String, String> {
     let mut by_ns: BTreeMap<&str, Sha256> = BTreeMap::new();
     for (p, k) in sorted {
         if let Kind::Op { namespace, .. } = k {

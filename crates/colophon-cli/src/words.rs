@@ -32,6 +32,18 @@ pub fn and_list<S: AsRef<str>>(items: &[S]) -> String {
     }
 }
 
+/// `and_list` with "or".
+pub fn or_list<S: AsRef<str>>(items: &[S]) -> String {
+    match items {
+        [rest @ .., last] if !rest.is_empty() => format!(
+            "{} or {}",
+            rest.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(", "),
+            last.as_ref()
+        ),
+        items => and_list(items),
+    }
+}
+
 /// The parts of a library, by name: "books and saved articles".
 pub fn parts<S: AsRef<str>>(namespaces: &[S]) -> String {
     and_list(&namespaces.iter().map(|n| part(n.as_ref())).collect::<Vec<_>>())

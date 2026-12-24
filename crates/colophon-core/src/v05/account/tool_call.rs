@@ -316,7 +316,14 @@ fn new_object_id(seed: [u8; 32]) -> String {
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let id = hex(&bytes[..16]);
-    format!("{}-{}-{}-{}-{}", &id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..]
+    )
 }
 
 fn valid_request_id(id: &str) -> bool {
@@ -479,14 +486,22 @@ impl Account {
                 "This tool is not offered to this member",
             ));
         };
-        let effect = if pairing.is_some() { Effect::Propose } else { effect };
+        let effect = if pairing.is_some() {
+            Effect::Propose
+        } else {
+            effect
+        };
         let keyed_kind = kinds.as_ref().and_then(|k| k.get(name)).map(|k| k.keyed());
         let record_id = if module.is_some_and(|m| m.generates_id(name)) || keyed_kind == Some(true)
         {
             if input.get("id").is_none() {
                 input["id"] = json!(new_object_id(seed));
-                if canonical_bounded_at(&input, MAX_TOOL_INPUT_BYTES, MAX_TOOL_INPUT_DEPTH).is_err() {
-                    return Ok(deny("invalidPayload", "The input with its generated ID is too large"));
+                if canonical_bounded_at(&input, MAX_TOOL_INPUT_BYTES, MAX_TOOL_INPUT_DEPTH).is_err()
+                {
+                    return Ok(deny(
+                        "invalidPayload",
+                        "The input with its generated ID is too large",
+                    ));
                 }
             }
             input["id"].as_str().map(str::to_owned)
@@ -768,7 +783,12 @@ impl Account {
         if !self.holds_record(path) {
             return false;
         }
-        let result = result_of(*effect, namespace.clone(), operation.clone(), record_id.clone());
+        let result = result_of(
+            *effect,
+            namespace.clone(),
+            operation.clone(),
+            record_id.clone(),
+        );
         let now = self.now_ms;
         if let Some(entry) = self.tool_ledger.get_mut(id) {
             entry.state = ToolLedgerState::Finished {
@@ -786,10 +806,14 @@ impl Account {
             .and_then(|i| self.d.judgement.records.get(i))
             .is_some_and(|j| !matches!(j.outcome, crate::v05::records::Outcome::Invalid(_)))
     }
-
 }
 
-fn result_of(effect: Effect, namespace: String, operation: String, id: Option<String>) -> CallResult {
+fn result_of(
+    effect: Effect,
+    namespace: String,
+    operation: String,
+    id: Option<String>,
+) -> CallResult {
     match effect {
         Effect::Propose => CallResult::Proposed {
             namespace,
@@ -824,8 +848,9 @@ fn valid_entry(e: &ToolLedgerEntry, me: &str, known: &dyn Fn(&str) -> bool) -> b
     }
     // The stored receipt can name a record ID in any namespace.
     let valid_object = |_ns: &str, id: &Option<String>| {
-        id.as_deref()
-            .is_none_or(|value| !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control))
+        id.as_deref().is_none_or(|value| {
+            !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control)
+        })
     };
     match &e.state {
         ToolLedgerState::InFlight {

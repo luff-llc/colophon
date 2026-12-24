@@ -31,6 +31,28 @@ func physicalFootprint() -> UInt64 {
     return result == KERN_SUCCESS ? info.phys_footprint : 0
 }
 
+/// The main-actor probe's timer in a task of the same priority off the main actor. The two differ only in the actor, so
+/// how late this one fires is how late the machine and the task pool run any task.
+final class MachineProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var worst: Duration = .zero
+    private var task: Task<Void, Never>?
+    var worstLateness: Duration { lock.withLock { worst } }
+    func start() {
+        task = Task.detached(priority: Task.currentPriority) { [weak self] in
+            let period = Duration.milliseconds(5)
+            while !Task.isCancelled {
+                let before = ContinuousClock.now
+                try? await Task.sleep(for: period)
+                let late = ContinuousClock.now - before - period
+                guard let self else { return }
+                self.lock.withLock { if late > self.worst { self.worst = late } }
+            }
+        }
+    }
+    func stop() { task?.cancel(); task = nil }
+}
+
 /// Measures how late a main-actor timer fires while work runs elsewhere, and the footprint's peak.
 @MainActor final class MainActorProbe {
     private(set) var worstLateness: Duration = .zero
@@ -56,7 +78,7 @@ func physicalFootprint() -> UInt64 {
 
 @MainActor @Suite(.serialized) struct MainActorTests {
     /// A 200 MB blob goes in from a file and comes back out to a file while the main actor keeps answering a 5 ms
-    /// timer within 250 ms, no medium call runs on the main thread, and the footprint grows by far less than the blob
+    /// timer within 250 ms of when the machine would have run it (`MachineProbe`), no medium call runs on the main thread, and the footprint grows by far less than the blob
     /// (the chunks are streamed, never held whole). The blob executor itself refuses to run on the main thread
     /// (`dispatchPrecondition`), so a regression that moves the file work onto the main actor stops this test.
     @Test(.timeLimit(.minutes(5))) func aLargeBlobIsWrittenAndReadWithoutHoldingTheMainActor() async throws {
@@ -91,6 +113,9 @@ func physicalFootprint() -> UInt64 {
 
         let probe = MainActorProbe()
         let baseline = physicalFootprint()
+        let machine = MachineProbe()
+        machine.start()
+        defer { machine.stop() }
         probe.start()
         let progressSeen = ProgressCounter()
         let blob = try await session.putBlob(contentsOf: source, namespace: "reading.saved", mediaType: "application/octet-stream",
@@ -99,12 +124,14 @@ func physicalFootprint() -> UInt64 {
         let file = try await session.blobFile(namespace: "reading.saved", digest: blob.digest)
         defer { try? FileManager.default.removeItem(at: file) }
         probe.stop()
-        print("main actor: worst lateness \(probe.worstLateness) over \(probe.ticks) ticks; footprint peak +\((probe.peakFootprint > baseline ? probe.peakFootprint - baseline : 0) >> 20) MiB")
+        machine.stop()
+        print("main actor: worst lateness \(probe.worstLateness), machine \(machine.worstLateness), over \(probe.ticks) ticks; footprint peak +\((probe.peakFootprint > baseline ? probe.peakFootprint - baseline : 0) >> 20) MiB")
 
         let written = try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int
         #expect(written == size)
         #expect(probe.ticks > 10, "the timer ran while the blob moved")
-        #expect(probe.worstLateness < .milliseconds(250), "the main actor was held for \(probe.worstLateness)")
+        #expect(probe.worstLateness < .milliseconds(250) + machine.worstLateness,
+                "the main actor was held for \(probe.worstLateness); the machine itself was \(machine.worstLateness) late")
         #expect(watching.mainThreadCalls.isEmpty, "medium calls on the main thread: \(watching.mainThreadCalls.prefix(5))")
         let growth = probe.peakFootprint > baseline ? probe.peakFootprint - baseline : 0
         #expect(growth < 96 * 1024 * 1024, "footprint grew by \(growth >> 20) MiB for a 200 MiB blob")

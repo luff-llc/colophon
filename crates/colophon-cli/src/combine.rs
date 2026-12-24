@@ -135,7 +135,7 @@ fn check_actor(env: &Env, wanted: Option<&str>, dir: &MemberDir) -> CliResult<()
 
 // The core identifies the exact publications for bring-in and take-back.
 // Bind a close to both actual keys, their authority heads and record revisions.
-fn snapshot(session: &Session) -> Value {
+pub(crate) fn snapshot(session: &Session) -> Value {
     let account = session.engine.account();
     let revisions: Vec<_> = session
         .member
@@ -221,7 +221,7 @@ fn prepare_kept(
     Ok(reply(result))
 }
 
-fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -> Vec<Session> {
+pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -> Vec<Session> {
     let mut source = Vec::new();
     for dir in dirs {
         let opened = if preview {
@@ -239,8 +239,12 @@ fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -> Vec<Sessi
             .iter()
             .any(|s| s.engine.account().is_combined_frozen())
     {
-        // Publish a previously recorded successor before syncing its readers on a retry.
-        source.sort_by_key(|s| s.engine.account().combined_into().is_none());
+        // Publish a previously recorded successor before syncing its readers on a retry. A key
+        // of the library goes before them too: its sync may record what is due, and a preview
+        // must bind the history every reader then has.
+        source.sort_by_key(|s| {
+            (s.engine.account().combined_into().is_none(), !s.member.controller)
+        });
         source.retain_mut(|session| match session.sync_required(env) {
             Ok(()) => true,
             Err(error) => {

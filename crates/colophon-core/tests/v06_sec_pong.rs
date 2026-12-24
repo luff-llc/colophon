@@ -17,9 +17,27 @@ fn pong(from: &str, echo: u64, t: u64) -> Input {
 #[test]
 fn pong_matches_the_peer_and_echo_once() {
     let mut s = Session::new("a", true, Policy::default(), None).with_entitled(["a", "b", "c"]);
-    s.handle(Input::App { command: Command::Join { state: None } }, 0);
-    let sent = s.handle(Input::App { command: Command::Ping { to: "b".into() } }, 10);
-    assert!(sent.iter().any(|o| matches!(o, Output::Send { frame: Frame { body: Body::Ping { t: 10 }, .. } })));
+    s.handle(
+        Input::App {
+            command: Command::Join { state: None },
+        },
+        0,
+    );
+    let sent = s.handle(
+        Input::App {
+            command: Command::Ping { to: "b".into() },
+        },
+        10,
+    );
+    assert!(sent.iter().any(|o| matches!(
+        o,
+        Output::Send {
+            frame: Frame {
+                body: Body::Ping { t: 10 },
+                ..
+            }
+        }
+    )));
     s.handle(pong("c", 10, 15), 15);
     s.handle(pong("b", 11, 15), 15);
     assert!(s.offset_to("b").is_none() && s.offset_to("c").is_none());

@@ -53,10 +53,14 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 
 | Code name | What the law change is | Undo | Words |
 | --- | --- | --- | --- |
-| `device.add` | Adds the device's key to the library's validators, and to the law of each app account on that device | yes, by `device.remove`; what it read stays read | "Let this device in" |
+| `approver.add` | Gives a key the grant `approver:<key>`: it may let others in, only to the scope and services listed, only until the grant's own end, and for at most `longest` seconds at a time. It changes no law and opens nothing. Running it again replaces the grant, which ends whoever it let in | yes, by `approver.remove`, which also ends whoever it let in | "Let this agent give others access to staging" |
+| `owner.add` | Another person's key joins the owners, who decide together from then on: sensitive acts and amendments need each owner. Each still reads, and a grant of their own, `owners.upkeep:<key>`, leaves each alone to seal keys to those the law lets read, change the lock after a key left, and end a member's sessions. Either calls off a waiting change, a recovery included. Refused for a key that has a place in the law already, and while an older grant lets one owner let others in alone | yes, by `owner.remove`, which needs every owner too | "Own this library with Robin" |
+| `owner.remove` | Takes an owner's key out. If it was their last, the others decide without them | yes, by adding it again | "Robin leaves" |
+| `device.add` | Adds the device's key to the library's validators, and to the law of each app account on that device. Where owners decide together, `beside` names the owner's key it stands in for (also for `passkey.add` and `securityKey.add`); without it the act is refused, since the new key would decide alone | yes, by `device.remove`; what it read stays read | "Let this device in" |
 | `member.add` | Admits a key that asked to join: one entry carries the grant that says the key belongs, its signed request, the terms it is given and the existing epochs sealed to it. `colophon approve` does this | yes, by `device.remove`; what it read stays read | "Let this app or agent in" |
 | `member.access` | Gives a member already in more to read, suggest or write: the entry carries its new record terms and the existing epochs of what it newly reads, and a hold (`member.limit`) lets up for what it gives. `colophon access` does this | yes, by `member.limit` | "Let this app read your notes too" |
 | `member.limit` | Holds a member already in to less than its terms: its grant lists the most it may read, suggest or write in each namespace (`scope`), and with `expires` its membership ends then. Its terms are unchanged. A namespace it stops reading gets a new epoch; writing it loses is closed with the records the owner approved after a final sync. Refused for a key of an app's own account (`app.access` changes that). `colophon access --read/--none/--until` does this | yes, by `member.limit` or `member.access` again | "Let this agent only read your books" |
+| `member.link` | Says whose a member already in is: the entry carries the `proof` that person's own library key signed. It gives no access | yes, by `device.remove` | "This is Robin's phone" |
 | `device.remove` | Removes the key everywhere it speaks. Starts a new epoch for every namespace it could read | yes, by adding it again | "Remove this device" |
 | `passkey.add` | Adds a passkey as a key in the amend validator. Where it alone can change the rules it also opens the library on a new device | yes | "Add a passkey" |
 | `securityKey.add` | Adds a security key as a key in the amend validator | yes | "Add a security key" |
@@ -200,7 +204,6 @@ Decisions the build settled:
 
 ## Removed by this list
 
-`widen` (now `app.access` or `agent.add`), `member.link` (an account in the other library's
-law), relay pairing scopes `library.read` and `library.propose` (now `exit.allow`), kinds v2
+`widen` (now `member.access`, `app.access` or `agent.add`), relay pairing scopes `library.read` and `library.propose` (now `exit.allow`), kinds v2
 `writers` (now a condition on `<ns>.write` in a grant), and `grant`, `renew`, `revoke` and
 `endSessions` as separate entry kinds.

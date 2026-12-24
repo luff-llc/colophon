@@ -179,6 +179,9 @@ fn verify_appended(
     if final_raise.is_none() || final_raise != verdict.stopped {
         stop_to_error(&verdict.stop)?;
     }
+    if let Some(refused) = verdict.set_aside.get(&digest(env)) {
+        return Err(refused.clone());
+    }
     let want = digest(body);
     require(
         verdict.branch.len() as u64 == seq && verdict.branch.last() == Some(&want),
@@ -286,7 +289,14 @@ fn immediate_rule(
         | Kind::AddNamespacesV2 { .. }
         | Kind::UpdateKind { .. }
         | Kind::LinkMember { .. } => {
-            state.check_immediate_votes(kind.name(), signers, issued_ms)?;
+            let act = match kind {
+                Kind::Renew { expires, .. } => {
+                    state.renew_act(expires.is_some(), signers, issued_ms)
+                }
+                kind => kind.name(),
+            };
+            state.check_immediate_votes(act, signers, issued_ms)?;
+            check_handing(state, kind, signers, issued_ms)?;
             Ok(state.immediate_signature_rule(kind.name()))
         }
         Kind::Keyring { .. } | Kind::Vault { .. } | Kind::Suspend { .. } if state.adopted() => {
@@ -359,6 +369,8 @@ fn is_self_slot(old: &Keyring, new: &Value, signer: &str) -> bool {
 
 /// Inputs of [`prepare_genesis`].
 pub struct GenesisParams {
+    /// The marker every entry of the library carries: [`super::AUTHORITY_PROTOCOL`].
+    pub protocol: String,
     /// 1–200 bytes.
     pub label: String,
     /// Declared namespaces: sorted, distinct.
@@ -399,6 +411,7 @@ pub fn prepare_genesis(p: &GenesisParams, now_ms: i64) -> Result<PendingBatch> {
         keyring: p.keyring.clone(),
     }
     .body(&Header {
+        protocol: p.protocol.clone(),
         seq: 1,
         previous: None,
         issued: format_date(p.issued_ms),
@@ -450,6 +463,7 @@ pub(crate) fn next_header(state: &State, issued_ms: i64, by: &str) -> Result<Hea
         "issued is earlier than the preceding entry's",
     )?;
     Ok(Header {
+        protocol: state.protocol().into(),
         seq: state.history().len() as u64 + 1,
         previous: state.history().last().cloned(),
         issued: format_date(issued_ms),
@@ -518,7 +532,7 @@ pub fn prepare_signed(
             state.check_kind_update(fields()?)?;
         }
         Kind::LinkMember { .. } => {
-            state.check_member_link(fields()?, issued_ms)?;
+            state.check_member_link(&fields()?.value("proof")?, issued_ms)?;
         }
         _ => {}
     }
@@ -1086,9 +1100,7 @@ fn transition_components_allowed(
             .any(|f| kfield(f).is_some());
         if policy_blocked
             || threshold_blocked
-            || ["grant", "layout", "resolve"]
-                .iter()
-                .any(|c| has(c))
+            || ["grant", "layout", "resolve"].iter().any(|c| has(c))
         {
             return Err(unmet(
                 "a component of this change is not open to the recovery rule",
@@ -1121,9 +1133,7 @@ fn transition_components_allowed(
         };
         let mut consent = ids("remove").iter().any(|i| recover_unit(i))
             || ctrls("add").iter().any(|c| c.has(&Role::Recover))
-            || ["layout", "resolve", "homes"]
-                .iter()
-                .any(|c| has(c))
+            || ["layout", "resolve", "homes"].iter().any(|c| has(c))
             || kfield("countBy").is_some_and(|v| v != &k.raw["countBy"])
             || kfield("recoverThreshold").is_some_and(|v| v.as_u64() != Some(k.recover_threshold))
             || kfield("threshold")
@@ -1468,16 +1478,16 @@ impl<'a> VerifiedObjects<'a> {
         const DAY: i64 = 86_400 * SEC;
         let now_ms = self.now_ms;
         let state = self.head.as_ref().ok()?;
-        if self.fork
-            || self.conflicts
-        {
+        if self.fork || self.conflicts {
             return None;
         }
         let mut due = self.held_until.unwrap_or(i64::MAX);
         let mut vetoed: BTreeSet<String> = BTreeSet::new();
         let mut transitions: Vec<(String, &Vec<u8>)> = Vec::new();
         for bytes in &self.objects.pending {
-            if let Ok(env) = AuthEnvelope::parse(bytes, bounds::VETO_BODY, bounds::VETO_ENVELOPE, true) {
+            if let Ok(env) =
+                AuthEnvelope::parse(bytes, bounds::VETO_BODY, bounds::VETO_ENVELOPE, true)
+            {
                 if env.value.get("protocol").and_then(Value::as_str) == Some("colophon/veto/5") {
                     if let Some(t) = env.value.get("transition").and_then(Value::as_str) {
                         vetoed.insert(t.to_string());
@@ -1491,7 +1501,8 @@ impl<'a> VerifiedObjects<'a> {
                 bounds::TRANSITION_ENVELOPE,
                 true,
             ) {
-                if env.value.get("protocol").and_then(Value::as_str) == Some("colophon/transition/5")
+                if env.value.get("protocol").and_then(Value::as_str)
+                    == Some("colophon/transition/5")
                     && !state.is_recorded(&env.digest)
                 {
                     transitions.push((env.digest, bytes));
@@ -1502,7 +1513,8 @@ impl<'a> VerifiedObjects<'a> {
             if vetoed.contains(digest) {
                 return None;
             }
-            let Ok(receipts) = choose_transition_receipts(state, &self.objects.pending, bytes) else {
+            let Ok(receipts) = choose_transition_receipts(state, &self.objects.pending, bytes)
+            else {
                 continue;
             };
             let Ok(timing) = transition_timing(state, bytes, &receipts) else {
@@ -1526,7 +1538,12 @@ impl<'a> VerifiedObjects<'a> {
                 let Ok(env) = RawEnvelope::parse(bytes, bounds::HEAD_BODY, true) else {
                     continue;
                 };
-                let Some(issued) = env.value.get("issued").and_then(Value::as_str).and_then(parse_date) else {
+                let Some(issued) = env
+                    .value
+                    .get("issued")
+                    .and_then(Value::as_str)
+                    .and_then(parse_date)
+                else {
                     continue;
                 };
                 if issued > now_ms.saturating_add(60 * SEC) {
@@ -1657,6 +1674,7 @@ fn prepare_activate_resolve(
         )));
     }
     let header = Header {
+        protocol: state.protocol().into(),
         seq: a_seq
             .checked_add(1)
             .ok_or_else(|| malformed("seq overflow"))?,
@@ -2416,4 +2434,45 @@ pub fn verify_evidence(bytes: &[u8], account: &str, ctx: &EvidenceContext<'_>) -
         o.finish_closed()?;
         judge_veto(account, &activation, &veto, &receipt, &fin, ctx)
     }
+}
+
+/// The fold's limits on what the signers can give a member, before anyone signs.
+fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64) -> Result<()> {
+    use crate::v05::terms::{Terms, TermsKind};
+    let member = |id: &str| {
+        state
+            .members()
+            .iter()
+            .find(|m| m.request.member_id() == id)
+            .ok_or_else(|| malformed("the member does not exist"))
+    };
+    match kind {
+        Kind::Grant { terms, .. } => {
+            let terms = Terms::parse(terms.clone(), TermsKind::Member)?;
+            state.check_admission("grant", signers, issued_ms, &terms)?;
+        }
+        Kind::Renew {
+            member: id,
+            expires,
+            ..
+        } => {
+            let ends = expires
+                .as_deref()
+                .map(|e| crate::v05::encoding::date(e, "expires"))
+                .transpose()?;
+            let act = state.renew_act(ends.is_some(), signers, issued_ms);
+            state.check_extension(act, signers, issued_ms, member(id)?, ends, &[])?;
+        }
+        Kind::Widen {
+            member: id,
+            records,
+            ..
+        } => {
+            let terms = Terms::parse(serde_json::json!({ "records": records }), TermsKind::Member)?;
+            let more = terms.records().unwrap_or_default();
+            state.check_extension("widen", signers, issued_ms, member(id)?, None, more)?;
+        }
+        _ => {}
+    }
+    Ok(())
 }

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import ColophonKit
 import ColophonSavedKit
-import ColophonSession
+@testable import ColophonSession
 
 /// Two devices of one person, each running `ColophonSession`, syncing through the REAL relay as their home
 /// (`relay/server.js` on Bun with the Rust home module, started by `RelayHome`), which requires a call for everything
@@ -14,8 +14,8 @@ import ColophonSession
 /// before its approval (as a shared folder would deliver it; under `policy.history: members` a device with nothing
 /// can fetch only the head) asks, is approved, learns its approval through the home and syncs; both write and read
 /// through `ColophonSavedKit`, with a required and an optional blob; a third device is approved then revoked, reads
-/// nothing new and is refused; a pending key change proposed on the first device is shown on the second (which holds
-/// a control key) and vetoed there. Under `members` and `public`, and with two or three homes at `headQuorum` 2.
+/// nothing new and is refused; a change of law that waits on the first device is shown on the second (which holds an
+/// owner key) and called off there. Under `members` and `public`, and with two or three homes at `headQuorum` 2.
 @MainActor @Suite(.serialized) struct RelayJourneyTests {
     private static func base(_ n: Int) -> String { "https://home-\(n).test/v1/accounts/swift" }
 
@@ -147,28 +147,6 @@ import ColophonSession
             #expect(try await items(third) <= 3, "the revoked device reads nothing new: \(describe(third))")
         }
 
-        // A pending key change proposed on the first device is shown on the second and vetoed there.
-        // A policy change (a longer recovery delay): a transition with a veto window, signed by the first device's owner.
-        let change = "{\"policy\":{\"recoveryDelay\":7200}}"
-        let digest = try await first.session.proposeTransition(change)
-        #expect(await settle(first), "\(describe(first))")
-        #expect(await settle(second), "\(describe(second))")
-        let shown = try #require(second.session.notices.pending.first { $0.digest == digest }, "the second device shows the pending change")
-        #expect(shown.vetoable, "the phone's owner key may veto it")
-        try await second.session.veto(digest)
-        let veto = try #require(second.session.duties.submissions.first { $0.kind == .veto })
-        #expect(veto.object != digest)
-        #expect(second.medium.snapshot()["vetoes/\(veto.object).json"] != nil)
-        #expect(veto.finished && veto.homes == homeCount && veto.receipted > 0)
-        #expect(veto.complete || second.session.notices.pending.contains { $0.digest == digest } == false)
-        #expect(await settle(second), "\(describe(second))")
-        var gone = false
-        for _ in 0..<60 where !gone {
-            _ = await first.session.syncNow()
-            gone = !first.session.notices.pending.contains { $0.digest == digest }
-            if !gone { try? await Task.sleep(for: .milliseconds(150)) }
-        }
-        #expect(gone, "the home recorded the veto and the first device no longer shows the change: \(describe(first))")
         if history == .members && homeCount == 1 {
             // This device becomes a reader. Its last edit must reach the other device
             // only after the owner agrees to the final exchange.
@@ -207,6 +185,20 @@ import ColophonSession
             #expect(try await items(second) == 5)
             #expect(try await items(first) == 5)
         }
+        // With a delay on changes of law, one made on the first device is shown on the second and called off there.
+        try await makeChangesWait(first.session, owner: phoneOwner)
+        try await first.session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
+        #expect(await settle(first), "\(describe(first))")
+        #expect(await settle(second), "\(describe(second))")
+        #expect(second.session.notices.waiting.count == 1, "the second device shows the waiting change: \(describe(second))")
+        let shown = try #require(second.session.notices.waiting.first)
+        #expect(shown.addsKeys.map(\.label) == ["Tablet"])
+        #expect(shown.dueMs > Int64(Date().timeIntervalSince1970 * 1000))
+        try await second.session.cancelChanges()
+        #expect(second.session.notices.waiting.isEmpty, "nothing waits on the second device: \(describe(second))")
+        #expect(await settle(second), "\(describe(second))")
+        #expect(await settle(first), "\(describe(first))")
+        #expect(first.session.notices.waiting.isEmpty, "nor on the first: \(describe(first))")
         for device in [first, second, third] { device.session.stopSync() }
         if homeCount > 1 {
             // A public head requested during the survivor's pass still belongs to its peer.

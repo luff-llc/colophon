@@ -310,7 +310,11 @@ pub const MEMBERSHIP_PATH: &str = "/api/paid/v1/membership";
 /// call signed by a member key with purpose `colophon.membership`, audience the checker's origin,
 /// and args `{"body": <SHA-256 of this body, hex>, "method": "POST", "path": MEMBERSHIP_PATH}`.
 pub fn membership_body(library: &str, tunnel: &str) -> String {
-    format!(r#"{{"library":{},"tunnel":{}}}"#, json!(library), json!(tunnel))
+    format!(
+        r#"{{"library":{},"tunnel":{}}}"#,
+        json!(library),
+        json!(tunnel)
+    )
 }
 
 /// The args a membership proof signs for `body`.
@@ -533,7 +537,9 @@ impl<'s> Pairings<'s> {
         match self.read(&format!("key-{id}")) {
             Some(key) => self.store.replace(
                 &format!("key-{id}"),
-                json!({"hash": key["hash"], "revoked": true}).to_string().as_bytes(),
+                json!({"hash": key["hash"], "revoked": true})
+                    .to_string()
+                    .as_bytes(),
             )?,
             None => self.store.remove(&format!("key-{id}")),
         }
@@ -552,7 +558,10 @@ impl<'s> Pairings<'s> {
                 GatewayError::new("pairingNotFound", "no approved pairing has that ID")
             })?;
         if ends <= now {
-            return Err(GatewayError::new("usage", "the new end must be later than now"));
+            return Err(GatewayError::new(
+                "usage",
+                "the new end must be later than now",
+            ));
         }
         let mut d = self
             .read(&format!("decision-{id}"))
@@ -878,14 +887,15 @@ impl ChatAccess {
     /// The relay's `entitlement` frame, read leniently: an unknown code is `Unchecked` unless
     /// the frame says `active`.
     pub fn from_frame(m: &Value) -> Self {
-        let state = m["code"]
-            .as_str()
-            .and_then(AccessState::parse)
-            .unwrap_or(if m["active"] == true {
-                AccessState::Covered
-            } else {
-                AccessState::Unchecked
-            });
+        let state =
+            m["code"]
+                .as_str()
+                .and_then(AccessState::parse)
+                .unwrap_or(if m["active"] == true {
+                    AccessState::Covered
+                } else {
+                    AccessState::Unchecked
+                });
         let text = |k: &str| {
             m[k].as_str()
                 .filter(|v| !v.is_empty() && v.len() <= 256)
@@ -904,7 +914,8 @@ impl ChatAccess {
                 .take(16)
                 .map(str::to_string)
                 .collect(),
-            checker: text("checker").filter(|c| relay_origin(c).is_ok_and(|o| o.starts_with("https://"))),
+            checker: text("checker")
+                .filter(|c| relay_origin(c).is_ok_and(|o| o.starts_with("https://"))),
         }
     }
 }
@@ -1528,9 +1539,14 @@ mod tests {
         );
         let old = json!({"type": "entitlement", "active": true, "by": "home"}).to_string();
         let out = device.receive(&old, 1, &store, &mut tools, [2; 32]);
-        assert!(matches!(&out.events[0], GatewayEvent::Access(a) if a.state == AccessState::Covered));
+        assert!(
+            matches!(&out.events[0], GatewayEvent::Access(a) if a.state == AccessState::Covered)
+        );
         let mine = json!({"type": "entitlement", "jws": "x"}).to_string();
-        assert!(device.receive(&mine, 1, &store, &mut tools, [3; 32]).events.is_empty());
+        assert!(device
+            .receive(&mine, 1, &store, &mut tools, [3; 32])
+            .events
+            .is_empty());
         let none = json!({"type": "pairing-code", "reason": "still connecting"}).to_string();
         assert_eq!(
             device.receive(&none, 1, &store, &mut tools, [4; 32]).events,
@@ -1546,21 +1562,39 @@ mod tests {
         let pairings = Pairings::new(&store);
         let mut tokens = Vec::new();
         for name in ["a", "b"] {
-            let p = pairings.request(name, "c", &[READ.to_string()], 0, &mut rng).unwrap();
-            pairings.decide(p["code"].as_str().unwrap(), true, false, 1_000, 0).unwrap();
+            let p = pairings
+                .request(name, "c", &[READ.to_string()], 0, &mut rng)
+                .unwrap();
+            pairings
+                .decide(p["code"].as_str().unwrap(), true, false, 1_000, 0)
+                .unwrap();
             let got = pairings
-                .collect(p["id"].as_str().unwrap(), p["secret"].as_str().unwrap(), 1, &mut rng)
+                .collect(
+                    p["id"].as_str().unwrap(),
+                    p["secret"].as_str().unwrap(),
+                    1,
+                    &mut rng,
+                )
                 .unwrap()
                 .unwrap();
-            tokens.push((p["id"].as_str().unwrap().to_string(), got["token"].as_str().unwrap().to_string()));
+            tokens.push((
+                p["id"].as_str().unwrap().to_string(),
+                got["token"].as_str().unwrap().to_string(),
+            ));
         }
         // Keeping "a" moves its end; its collected key follows.
         pairings.extend(&tokens[0].0, 5_000, 2).unwrap();
         assert!(pairings.authorized(&tokens[0].1, 2_000).is_some());
-        assert!(pairings.extend(&tokens[0].0, 1, 2).is_err(), "an end in the past");
+        assert!(
+            pairings.extend(&tokens[0].0, 1, 2).is_err(),
+            "an end in the past"
+        );
         pairings.revoke(&tokens[1].0, 3).unwrap();
         assert_eq!(pairings.refusal(&tokens[1].1, 4), Some(("revoked", None)));
-        assert_eq!(pairings.refusal(&tokens[0].1, 6_000), Some(("ended", Some(5_000))));
+        assert_eq!(
+            pairings.refusal(&tokens[0].1, 6_000),
+            Some(("ended", Some(5_000)))
+        );
         assert_eq!(pairings.refusal(&tokens[0].1, 4), None, "still live");
 
         let mut device = GatewayDevice::new(&identity, None);
@@ -1580,7 +1614,10 @@ mod tests {
 
     #[test]
     fn a_membership_body_is_canonical() {
-        assert_eq!(membership_body("lib", "t1"), r#"{"library":"lib","tunnel":"t1"}"#);
+        assert_eq!(
+            membership_body("lib", "t1"),
+            r#"{"library":"lib","tunnel":"t1"}"#
+        );
         assert_eq!(membership_args("x")["path"], MEMBERSHIP_PATH);
     }
 

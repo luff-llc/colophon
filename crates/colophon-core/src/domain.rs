@@ -106,12 +106,11 @@ pub trait DomainModule: Send + Sync {
         Ok(())
     }
 
-    /// Remap domain-specific references to imported revisions.
-    fn translate_import_revisions(
-        &self,
-        _payload: &mut Value,
-        _revisions: &BTreeMap<String, String>,
-    ) {
+    /// Point an imported payload's references to earlier operations at their imports. An
+    /// operation ID is a random 128-bit value, so a string that equals one names it, whatever
+    /// field holds it; a module overrides this only to keep a field as it was signed.
+    fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
+        crate::imports::translate_revisions(payload, &[], revisions);
     }
 
     /// The slot for an operation whose payload qualifies for replaceable live state.
@@ -391,7 +390,11 @@ pub trait ModuleState: Send + Sync {
     /// How many conflicts the projection holds: what a bring-in's preview compares before and after it replays the
     /// incoming records. Counts the `read` query's `conflicts` unless the module knows it without building its read.
     fn conflict_count(&self) -> usize {
-        conflicts_in(&self.query("read", &Value::Object(Default::default())).unwrap_or(Value::Null))
+        conflicts_in(
+            &self
+                .query("read", &Value::Object(Default::default()))
+                .unwrap_or(Value::Null),
+        )
     }
 
     /// Encode the projection for a device-local checkpoint, as JSON text written straight from the state.
@@ -481,7 +484,11 @@ impl ProjectionState {
     pub fn conflict_count(&self) -> usize {
         match self {
             Self::Module(state) => state.conflict_count(),
-            _ => conflicts_in(&self.query("read", &Value::Object(Default::default())).unwrap_or(Value::Null)),
+            _ => conflicts_in(
+                &self
+                    .query("read", &Value::Object(Default::default()))
+                    .unwrap_or(Value::Null),
+            ),
         }
     }
 
@@ -507,7 +514,11 @@ impl ProjectionState {
 pub fn conflicts_in(read: &Value) -> usize {
     match &read["conflicts"] {
         Value::Array(rows) => rows.len(),
-        Value::Object(groups) => groups.values().filter_map(Value::as_array).map(Vec::len).sum(),
+        Value::Object(groups) => groups
+            .values()
+            .filter_map(Value::as_array)
+            .map(Vec::len)
+            .sum(),
         _ => 0,
     }
 }
@@ -566,6 +577,14 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
         self.sidecar.publication_digest(key)
+    }
+    /// Admitted operations this namespace refused to apply: engine commands and kind rules.
+    pub(crate) fn refused(&self) -> std::collections::BTreeSet<String> {
+        let mut out = self.sidecar.refused().clone();
+        if let ProjectionState::Kinds { invalid_operations, .. } = &self.projection {
+            out.extend(invalid_operations.iter().filter_map(|row| Some(row["operation"].as_str()?.to_owned())));
+        }
+        out
     }
     pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {
         self.sidecar.blob_descriptor(digest)
@@ -799,7 +818,8 @@ mod checkpoint_tests {
         assert!(State::restore(ns, None, &modules, checkpoint.clone()).is_ok());
         assert!(State::restore(other, None, &modules, checkpoint.clone()).is_err());
         assert!(State::restore(ns, None, &empty, checkpoint).is_err());
-        let unknown: Value = serde_json::from_str(State::new(ns, None, &empty).checkpoint()?.get())?;
+        let unknown: Value =
+            serde_json::from_str(State::new(ns, None, &empty).checkpoint()?.get())?;
         assert!(State::restore(ns, None, &modules, unknown).is_err());
         Ok(())
     }
@@ -949,7 +969,10 @@ mod operation_cache_tests {
         let older: &dyn DomainModule = &Older;
         let newer: &dyn DomainModule = &Newer;
         assert!(older.operation_spec("add").is_some());
-        assert!(newer.operation_spec("addWithTags").is_some(), "the newer module got the older one's contracts");
+        assert!(
+            newer.operation_spec("addWithTags").is_some(),
+            "the newer module got the older one's contracts"
+        );
         assert!(newer.operation_spec("add").is_none());
         assert!(older.operation_spec("addWithTags").is_none());
     }

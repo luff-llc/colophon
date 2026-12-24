@@ -126,6 +126,32 @@ pub struct PolicyInfo {
 }
 pub use PolicyInfo as Policy;
 
+/// One change of law on the verified branch.
+struct LawStep {
+    /// The seq of the entry that put it in force.
+    seq: u64,
+    /// The signed change: the entry's digest, or the waiting proposal's.
+    digest: String,
+    signers: Vec<String>,
+    before: colophon_law::Law,
+    after: colophon_law::Law,
+}
+
+/// The library's own keys: whoever may use, approve, change or recover it.
+fn own_keys(law: &colophon_law::Law) -> BTreeSet<String> {
+    [&law.use_, &law.sensitive, &law.amend, &law.recovery]
+        .iter()
+        .flat_map(|rule| rule.keys())
+        .collect()
+}
+
+/// Whether two laws keep the library at different homes, or let another one order it.
+fn moves_homes(before: &colophon_law::Law, after: &colophon_law::Law) -> bool {
+    use colophon_law::modules::places;
+    places::homes(before) != places::homes(after)
+        || places::main_home(before) != places::main_home(after)
+}
+
 /// A signed change of law waiting out the law's delay. `law enact <id>` records it once
 /// `due_ms` has passed; until then whoever may cancel a waiting change can (`law cancel`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -147,6 +173,14 @@ pub struct WaitingLaw {
     pub removes: Vec<String>,
     /// The keys it gives more record access.
     pub widens: Vec<String>,
+    /// The library's own keys it adds: `(ID, label)`.
+    pub adds_keys: Vec<(String, String)>,
+    /// The library's own keys it removes.
+    pub drops_keys: Vec<String>,
+    /// It changes which homes keep the library, or which one orders it.
+    pub homes: bool,
+    /// The addresses of the homes it lets in.
+    pub home_endpoints: Vec<String>,
 }
 
 /// A pending transition, as §17.5 says it must be shown.
@@ -186,15 +220,16 @@ pub struct PendingTransition {
 /// An activation the person has not seen (§17.5 "Missed notices are visible afterwards").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeenActivation {
-    /// The `activate` entry's seq.
+    /// The seq of the entry that put it in force.
     pub seq: u64,
-    /// The transition's digest.
+    /// The digest of the signed change: the transition, the waiting proposal or the entry.
     pub transition: String,
-    /// The transition's signers.
+    /// Who signed it.
     pub signers: Vec<String>,
-    /// The components of its change.
+    /// What it changed: a transition's components, or for a change of law those of `keyring`
+    /// (the library's own keys), `homes` and `recovery` it touched.
     pub components: Vec<String>,
-    /// When each home receipted it: `(home ID, received ms)`.
+    /// When each home receipted a transition: `(home ID, received ms)`.
     pub receipted: Vec<(String, i64)>,
 }
 
@@ -220,7 +255,8 @@ pub struct RemovalFollowUp {
 pub struct Notices {
     /// Pending transitions the host has not shown.
     pub pending: Vec<PendingTransition>,
-    /// Activations since the host last showed the history that no key on this device signed.
+    /// Changes to the library's keys, homes and recovery since the host last showed the history
+    /// that no key on this device signed.
     pub activations: Vec<SeenActivation>,
     /// Members and namespaces owed shares (a `renew` carries them, §9.4).
     pub owed: Vec<OwedInfo>,
@@ -475,7 +511,7 @@ impl Account {
         let signers = self.entry_signers(&added);
         st.signer_directory()
             .values()
-            .filter(|c| st.controller_in_law(&c.id()))
+            .filter(|c| st.controller_in_law(&c.id()) || st.recovery_key(&c.id()))
             .map(|c| ControllerInfo {
                 id: c.id(),
                 key: c.key().clone(),
@@ -512,6 +548,69 @@ impl Account {
                     .unwrap_or_default(),
             })
             .collect()
+    }
+
+    /// The changes of law on the verified branch, in order.
+    fn law_steps(&self) -> Vec<LawStep> {
+        let verified: BTreeMap<&String, u64> = self
+            .d
+            .verdict
+            .branch
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d, i as u64 + 1))
+            .collect();
+        let mut entries: BTreeMap<u64, AuthEnvelope> = BTreeMap::new();
+        for b in &self.objects.entries {
+            let parsed = AuthEnvelope::parse(
+                b,
+                bounds::AUTHORITY_BODY,
+                bounds::AUTHORITY_BODY.saturating_mul(2),
+                false,
+            );
+            let Ok(env) = parsed else { continue };
+            if let Some(&seq) = verified.get(&env.digest) {
+                if seq == 1 || env.value["kind"] == "law" {
+                    entries.insert(seq, env);
+                }
+            }
+        }
+        let st = self.d.auth.state();
+        // A library from before 1.0 took its first law from the keyring of that day, which the
+        // entries do not say: its steps start at the second one.
+        let mut law = entries
+            .get(&1)
+            .filter(|_| st.is_v1())
+            .and_then(|genesis| {
+                crate::v05::history::keyring::Keyring::parse(genesis.value["keyring"].clone(), 1)
+                    .ok()
+            })
+            .map(|keyring| crate::v05::history::law::derived_law(&keyring, true));
+        let mut out = Vec::new();
+        for (&seq, entry) in &entries {
+            let signed = match entry.value["operation"].as_str() {
+                None | Some("propose" | "proposeRecovery" | "cancel") => continue,
+                Some("enact") => {
+                    let id = entry.value["proposal"].as_str().unwrap_or_default();
+                    entries.values().find(|e| e.digest == id)
+                }
+                Some(_) => Some(entry),
+            };
+            let Some(signed) = signed else { continue };
+            let Ok(after) = colophon_law::file::parse_law(&signed.value["law"]) else {
+                continue;
+            };
+            if let Some(before) = law.replace(after.clone()) {
+                out.push(LawStep {
+                    seq,
+                    digest: signed.digest.clone(),
+                    signers: signed.signer_ids(),
+                    before,
+                    after,
+                });
+            }
+        }
+        out
     }
 
     /// The removal follow-up (§17.5 "Removal follow-up"): for each activation on the verified
@@ -649,7 +748,16 @@ impl Account {
                 continue;
             };
             if let Some(seq) = wanted.get(&e.digest) {
-                out.insert(*seq, e.signer_ids());
+                // A recorded change carries no signature of its own: who asked for it did it.
+                let signers = match e.value["operation"].as_str() {
+                    Some("enact") => e.value["by"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .into_iter()
+                        .collect(),
+                    _ => e.signer_ids(),
+                };
+                out.insert(*seq, signers);
             }
         }
         out
@@ -679,7 +787,9 @@ impl Account {
             ) else {
                 continue;
             };
-            let Some(seq) = wanted.get(&e.digest) else { continue };
+            let Some(seq) = wanted.get(&e.digest) else {
+                continue;
+            };
             if let Some(ms) = e
                 .value
                 .get("issued")
@@ -713,7 +823,11 @@ impl Account {
     /// unchanged. This is never a check of current access.
     pub fn renewal_scope(&self, id: &str) -> Option<crate::v05::terms::Terms> {
         let st = self.d.auth.state();
-        let m = st.members().iter().rev().find(|m| m.request.member_id() == id)?;
+        let m = st
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)?;
         if m.revoked_seq.is_some()
             || m.provisional.is_some()
             || m.terms.import()
@@ -729,7 +843,10 @@ impl Account {
                 .filter(|e| declared.contains(&e.namespace))
                 .filter_map(|entry| {
                     let access = self.record_level(id, entry)?;
-                    Some(RecordsEntry { access, ..entry.clone() })
+                    Some(RecordsEntry {
+                        access,
+                        ..entry.clone()
+                    })
                 })
                 .collect();
             scope.replace_records(allowed);
@@ -827,10 +944,21 @@ impl Account {
     /// replaced as a whole on widening. Never drop its limit, or silently turn a
     /// proposal-only operation into a direct write. Only a new collection gets defaults.
     pub fn agent_edit_options(&self, id: &str) -> Vec<RecordsEntry> {
-        let Some(m) = self.d.auth.state().members().iter().rev().find(|m| m.request.member_id() == id)
-        else { return Vec::new() };
+        let Some(m) = self
+            .d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
+        else {
+            return Vec::new();
+        };
         if model_kind(&m.request.kind) != crate::model::MemberKind::Agent
-            || m.revoked_seq.is_some() || m.provisional.is_some() || m.terms.import()
+            || m.revoked_seq.is_some()
+            || m.provisional.is_some()
+            || m.terms.import()
         {
             return Vec::new();
         }
@@ -850,11 +978,49 @@ impl Account {
                     }
                 };
                 if !kinds.is_empty() {
-                    options.push(RecordsEntry { namespace: ns.clone(), access, kinds: Some(kinds) });
+                    options.push(RecordsEntry {
+                        namespace: ns.clone(),
+                        access,
+                        kinds: Some(kinds),
+                    });
                 }
             }
         }
         options
+    }
+
+    /// The members in now that came in through the law's grant `id` (a limited approver's), and
+    /// go when it does.
+    pub fn members_through(&self, id: &str) -> Vec<String> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .filter(|m| m.revoked_seq.is_none() && m.expires_ms.is_none_or(|end| self.now_ms <= end))
+            .filter(|m| m.via.as_ref().is_some_and(|via| via.grant == id))
+            .map(|m| m.request.member_id())
+            .collect()
+    }
+
+    /// The services a member was let in to: each audience and its purposes (`*` is any), as its
+    /// signed terms list them.
+    pub fn member_services(&self, id: &str) -> Vec<(String, Vec<String>)> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id)
+            .and_then(|m| m.terms.services())
+            .unwrap_or_default()
+            .iter()
+            .map(|s| {
+                let purposes = s.purposes.clone().unwrap_or_else(|| vec!["*".into()]);
+                (s.audience.clone(), purposes)
+            })
+            .collect()
     }
 
     /// A member's signed record terms: each namespace and the most it was given there (0 read,
@@ -965,7 +1131,7 @@ impl Account {
     pub fn owed_shares(&self) -> Vec<OwedInfo> {
         self.d
             .auth
-            .owed_shares()
+            .owed_shares(self.now_ms)
             .into_iter()
             .map(|o: OwedShare| OwedInfo {
                 member: o.member,
@@ -974,6 +1140,13 @@ impl Account {
                 provisional: o.provisional,
             })
             .collect()
+    }
+
+    /// The namespaces that need a new epoch ([`Account::begin_rekey`]) before more is written,
+    /// because the latest one is still open to someone who may no longer read: whoever ended,
+    /// expired, left or was held to less.
+    pub fn namespaces_to_rekey(&self) -> Vec<String> {
+        self.d.auth.stale_epochs(self.now_ms)
     }
 
     /// The pending transitions, each as §17.5 requires it to be shown: signers with labels and
@@ -1000,7 +1173,8 @@ impl Account {
     }
 
     /// Everything §17.5 says a host MUST show: each pending transition not yet shown, and every
-    /// activation after `shown_seq` that no key in `local_keys` signed. `shown_transitions` are
+    /// change to the library's keys, homes or recovery after `shown_seq` that no key in
+    /// `local_keys` signed. `shown_transitions` are
     /// the transitions the host already showed. The host keeps both markers.
     pub fn notices(
         &self,
@@ -1120,6 +1294,34 @@ impl Account {
                     .unwrap_or_default(),
                 receipted,
             });
+        }
+        for step in self.law_steps() {
+            if step.seq <= shown_seq || step.signers.iter().any(|s| local_keys.contains(s)) {
+                continue;
+            }
+            let (before, after) = (&step.before, &step.after);
+            let components: Vec<String> = [
+                ("keyring", own_keys(before) != own_keys(after)),
+                ("homes", moves_homes(before, after)),
+                (
+                    "recovery",
+                    before.recovery != after.recovery
+                        || before.recovery_delay != after.recovery_delay,
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, changed)| *changed)
+            .map(|(name, _)| name.to_owned())
+            .collect();
+            if !components.is_empty() {
+                activations.push(SeenActivation {
+                    seq: step.seq,
+                    transition: step.digest,
+                    signers: step.signers,
+                    components,
+                    receipted: Vec::new(),
+                });
+            }
         }
         activations.sort_by_key(|a| a.seq);
         Notices {
@@ -1290,7 +1492,9 @@ impl Account {
 
     /// The saved fold of `namespace` when this member may read it now: the checks [`Account::query`] makes.
     pub(crate) fn readable_saved_fold(&self, namespace: &str) -> Option<&crate::engine::Namespace> {
-        if self.authorize(namespace, Access::Read).is_some() || self.notreadable(namespace).is_some() {
+        if self.authorize(namespace, Access::Read).is_some()
+            || self.notreadable(namespace).is_some()
+        {
             return None;
         }
         self.saved_fold(namespace)
@@ -1299,7 +1503,12 @@ impl Account {
     /// [`Account::query`] over the fold a saved state restored, before the records are loaded: the same access
     /// checks, answered from what this device folded when it saved. `None` when no saved fold was made under the
     /// standing the account holds now (then only a load answers).
-    pub fn query_saved(&self, namespace: &str, name: &str, args: Value) -> Result<Option<Outcome<Value>>> {
+    pub fn query_saved(
+        &self,
+        namespace: &str,
+        name: &str,
+        args: Value,
+    ) -> Result<Option<Outcome<Value>>> {
         if !args.is_object() {
             return Err(crate::v05::malformed("query arguments must be an object"));
         }
@@ -1335,11 +1544,16 @@ impl Account {
             None => &self.d.folded[namespace].fold,
         };
         if namespace == crate::v05::names::NAMESPACE && name == "displayName" {
-            let id = args["id"].as_str().filter(|_| args.as_object().is_some_and(|m| m.len() == 1))
+            let id = args["id"]
+                .as_str()
+                .filter(|_| args.as_object().is_some_and(|m| m.len() == 1))
                 .ok_or_else(|| crate::v05::malformed("displayName needs an id"))?;
-            let record = fold.query("get", &crate::v05::names::record_args())
+            let record = fold
+                .query("get", &crate::v05::names::record_args())
                 .map_err(|e| crate::v05::malformed(e.to_string()))?;
-            return Ok(Outcome::success(json!({"name": crate::v05::names::label(&record, id)})));
+            return Ok(Outcome::success(
+                json!({"name": crate::v05::names::label(&record, id)}),
+            ));
         }
         let answered = fold.query(name, &args);
         match answered {
@@ -1417,7 +1631,10 @@ impl Account {
                 }
             }
             for mut spec in super::tool_call::kind_operation_specs(kinds) {
-                if matches!(spec.name.as_str(), "kinds" | "list" | "get" | "search" | "read") {
+                if matches!(
+                    spec.name.as_str(),
+                    "kinds" | "list" | "get" | "search" | "read"
+                ) {
                     continue;
                 }
                 let Some(effect) = self.operation_effect(ns, &spec.name) else {
@@ -1520,15 +1737,24 @@ impl Account {
             .into_iter()
             .map(|(id, by, issued_ms, v)| {
                 let recovery = v["operation"] == "proposeRecovery";
-                let delay = if recovery { law.recovery_delay } else { law.amend_delay };
+                let delay = if recovery {
+                    law.recovery_delay
+                } else {
+                    law.amend_delay
+                };
                 let list = |name: &str| v[name].as_array().cloned().unwrap_or_default();
-                let admits = list("members")
+                let requests: Vec<_> = list("members")
                     .iter()
                     .filter_map(|m| {
-                        let raw = decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2 + 4_096).ok()?;
-                        let req = crate::v05::members::Request::parse(&raw, false).ok()?;
-                        Some((req.member_id(), req.label.clone()))
+                        let raw =
+                            decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2 + 4_096)
+                                .ok()?;
+                        crate::v05::members::Request::parse(&raw, false).ok()
                     })
+                    .collect();
+                let admits = requests
+                    .iter()
+                    .map(|r| (r.member_id(), r.label.clone()))
                     .collect();
                 let ids = |name: &str| {
                     list(name)
@@ -1536,15 +1762,39 @@ impl Account {
                         .filter_map(|m| m["member"].as_str().map(str::to_string))
                         .collect()
                 };
+                let proposed = st.proposed_law(&id).ok().map(|(law, _)| law);
+                let adds_keys = list("keys")
+                    .iter()
+                    .filter_map(|key| {
+                        let mut key = key.clone();
+                        key.as_object_mut()?.remove("proof");
+                        let key = crate::v05::descriptor::Controller::parse(key, "keys").ok()?;
+                        Some((key.id(), key.label().to_owned()))
+                    })
+                    .collect();
+                let drops_keys = proposed.as_ref().map_or_else(Vec::new, |next| {
+                    own_keys(law).difference(&own_keys(next)).cloned().collect()
+                });
+                let homes = proposed.is_some_and(|next| moves_homes(law, &next));
                 WaitingLaw {
                     id,
                     by,
                     issued_ms,
-                    due_ms: issued_ms.saturating_add(i64::try_from(delay.saturating_mul(1000)).unwrap_or(i64::MAX)),
+                    due_ms: issued_ms.saturating_add(
+                        i64::try_from(delay.saturating_mul(1000)).unwrap_or(i64::MAX),
+                    ),
                     recovery,
                     admits,
                     removes: ids("removed"),
                     widens: ids("access"),
+                    adds_keys,
+                    drops_keys,
+                    homes,
+                    home_endpoints: requests
+                        .iter()
+                        .filter_map(|r| r.endpoints.clone())
+                        .flatten()
+                        .collect(),
                 }
             })
             .collect()
@@ -1554,7 +1804,10 @@ impl Account {
     /// library granted them to (see `State::everyday_writes`). A host may leave those open
     /// while it locks everything else: nothing there asks for a person.
     pub fn everyday_writes(&self) -> Vec<String> {
-        self.d.auth.state().everyday_writes(self.me.id(), self.now_ms)
+        self.d
+            .auth
+            .state()
+            .everyday_writes(self.me.id(), self.now_ms)
     }
 
     /// The revision of the law in force: a law entry's statement names it.
@@ -1579,10 +1832,97 @@ impl Account {
             .iter()
             .map(|m| (m.request.member_id(), m.request.label.clone()))
             .collect();
-        for (id, c) in &st.keyring().controllers {
+        // Approvers too, which are keys of the law and not of the keyring.
+        for (id, c) in st.signer_directory() {
             out.insert(id.clone(), c.label().to_string());
         }
         out
+    }
+
+    /// One change of law in the story: what it did to people and keys, or that the rules changed.
+    fn law_line(
+        &self,
+        v: &Value,
+        who: &str,
+        label_of: &impl Fn(&str) -> String,
+    ) -> (&'static str, String) {
+        let list = |name: &str| v[name].as_array().map(Vec::as_slice).unwrap_or_default();
+        let members = |name: &str| -> Vec<String> {
+            list(name)
+                .iter()
+                .filter_map(|m| m["member"].as_str().map(label_of))
+                .collect()
+        };
+        let admitted: Vec<String> = list("members")
+            .iter()
+            .filter_map(|m| {
+                let raw = decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2).ok()?;
+                let request = crate::v05::members::Request::parse(&raw, true).ok()?;
+                let terms = crate::v05::terms::Terms::parse(
+                    m["terms"].clone(),
+                    crate::v05::terms::TermsKind::Member,
+                )
+                .ok()?;
+                Some(if terms.serves_home() {
+                    format!("{} keep the library", request.label)
+                } else {
+                    let records = terms.records().unwrap_or_default();
+                    format!("{} {}", request.label, english_access(records))
+                })
+            })
+            .collect();
+        let added: Vec<String> = list("keys")
+            .iter()
+            .filter_map(|k| k["label"].as_str().map(str::to_owned))
+            .collect();
+        let (removed, given) = (members("removed"), members("access"));
+        let mut did = Vec::new();
+        if !admitted.is_empty() {
+            did.push(("granted", format!("let {}", admitted.join(" and "))));
+        }
+        if !added.is_empty() {
+            did.push(("keyAdded", format!("added the key {}", added.join(" and "))));
+        }
+        if !given.is_empty() {
+            did.push((
+                "widened",
+                format!("gave {} more access", given.join(" and ")),
+            ));
+        }
+        if !removed.is_empty() {
+            did.push((
+                "revoked",
+                format!("ended the access of {}", removed.join(" and ")),
+            ));
+        }
+        if !list("links").is_empty() {
+            did.push(("linked", "linked a member to a person".to_owned()));
+        }
+        match v["operation"].as_str() {
+            Some("cancel") => {
+                return (
+                    "lawCancelled",
+                    format!("{who} cancelled the waiting changes."),
+                )
+            }
+            Some("enact") => {
+                return (
+                    "lawEnacted",
+                    "A waiting change of the rules took effect.".into(),
+                )
+            }
+            Some("act") => return ("acted", format!("{who} recorded an act.")),
+            _ => {}
+        }
+        let waits = matches!(v["operation"].as_str(), Some("propose" | "proposeRecovery"));
+        if did.is_empty() {
+            let verb = if waits { "asked to change" } else { "changed" };
+            return ("law", format!("{who} {verb} the library's rules."));
+        }
+        let event = if waits { "proposed" } else { did[0].0 };
+        let text: Vec<String> = did.into_iter().map(|(_, text)| text).collect();
+        let asked = if waits { " (waiting)" } else { "" };
+        (event, format!("{who} {}{asked}.", text.join(", ")))
     }
 
     /// The plain-language story: authority entries in order, then what each member wrote,
@@ -1665,6 +2005,7 @@ impl Account {
                         subject.as_deref().map(label_of).unwrap_or_default()
                     ),
                 ),
+                "law" => self.law_line(v, &who, &label_of),
                 "endSessions" => ("sessionsEnded", format!("{who} ended a member's sessions.")),
                 "keyring" => ("keyring", format!("{who} changed the keyring.")),
                 "vault" => ("vault", format!("{who} rotated the vault.")),

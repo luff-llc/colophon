@@ -47,47 +47,21 @@ import Testing
         #expect(one.session.duties.routes.first?.detail.contains("fewer than two") == true)
     }
 
-    /// A transition is submitted to every home and retried until receipted; the outcome is a value. Polling follows
-    /// recoveryDelay / 6, faster while a change is pending.
-    @Test func aTransitionIsSubmittedUntilEveryHomeReceiptedItAndPollingFollowsTheDelay() async throws {
+    /// Polling follows recoveryDelay / 6, faster while a change waits.
+    @Test func pollingFollowsTheDelayAndIsFasterWhileAChangeWaits() async throws {
         let home = SimHome()
-        let laptop = SoftwareKeys()
-        let device = Device(homes: [homeConfiguration(home)], createWithoutHome: false,
-                            additional: [AdditionalController(provider: laptop, label: "Laptop", roles: [.approve, .control])])
+        let device = Device(homes: [homeConfiguration(home)], createWithoutHome: false)
         await device.session.create()
         device.session.stopSync()
         #expect(device.session.duties.pollInterval == .seconds(259_200 / 6), "the default 72 h delay polls every 12 h")
-        let account = try #require(device.session.libraryID)
-        let second = SimHome(base: "https://second.example")
-        let raw = try second.memberRequest(account: account, createdMs: Int64(Date().timeIntervalSince1970 * 1000) - 5_000)
-        let change = "{\"homes\":{\"appoint\":[{\"request\":\"" + raw.base64EncodedString() + "\",\"terms\":{\"serves\":[\"home\"]}}]}}"
-        let digest = try await device.session.proposeTransition(change)
-        let submission = try #require(device.session.duties.submissions.first { $0.object == digest })
-        #expect(submission.finished && submission.complete && submission.kind == .transition, "\(submission)")
-        #expect(device.session.notices.pending.contains { $0.digest == digest })
-        #expect(device.session.duties.pollInterval == .seconds(15), "faster while a change is pending")
-    }
-
-    /// At headQuorum 2 with one home receipting, a transition older than 300 s is dead and is offered to be signed again.
-    @Test func aTransitionTooFewHomesReceiptedIsDeadAndCanBeSignedAgain() async throws {
-        let home = SimHome()
-        let clock = Clock()
-        let device = Device(homes: [homeConfiguration(home)], createWithoutHome: false,
-                            additional: [AdditionalController(provider: SoftwareKeys(), label: "Laptop", roles: [.approve, .control])],
-                            clock: { clock.now })
-        await device.session.create()
+        try await makeChangesWait(device.session, owner: device.owner)
+        #expect(device.session.duties.pollInterval == .seconds(259_200 / 6), "nothing waits yet")
+        try await device.session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
         device.session.stopSync()
-        let account = try #require(device.session.libraryID)
-        let second = SimHome(base: "https://second.example")
-        let raw = try second.memberRequest(account: account, createdMs: Int64(Date().timeIntervalSince1970 * 1000) - 5_000)
-        let change = "{\"homes\":{\"appoint\":[{\"request\":\"" + raw.base64EncodedString() + "\",\"terms\":{\"serves\":[\"home\"]}}]}}"
-        // The home never receipts (offline): nothing reaches a quorum.
-        home.online = false
-        let digest = try await device.session.worker.submitTransition(change).0
-        clock.advance(by: 301)
-        await device.session.refresh()
-        let dead = try #require(device.session.duties.deadTransitions.first { $0.digest == digest }, "\(device.session.duties)")
-        #expect(dead.receipted == 0 && dead.quorum >= 1 && dead.canResign)
+        #expect(device.session.notices.waiting.count == 1)
+        #expect(device.session.duties.pollInterval == .seconds(15), "faster while a change waits")
+        try await device.session.cancelChanges()
+        #expect(device.session.duties.pollInterval == .seconds(259_200 / 6), "\(device.session.duties.pollInterval)")
     }
 }
 

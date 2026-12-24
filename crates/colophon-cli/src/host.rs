@@ -209,6 +209,40 @@ pub struct Session {
     _lock: MemberLock,
 }
 
+/// The engine over a member's replica, unlocked for the parts its file names.
+fn open_engine(
+    replica: &Replica,
+    member: &MemberFile,
+    identity: &SoftwareIdentity,
+    seal: [u8; 32],
+    state: &StateFile,
+    now: i64,
+) -> CliResult<Engine<Replica>> {
+    let mut options = EngineOptions::new(&member.account, seal);
+    options.modules = crate::modules();
+    options.namespaces = member.namespaces.clone();
+    let saved = state.saved.as_ref().and_then(SavedState::to_saved);
+    let me = if member.controller {
+        Identity::Controller(member.member.clone())
+    } else {
+        Identity::Member(member.member.clone())
+    };
+    let mut engine =
+        Engine::open_owned(replica.clone(), replica.listing()?, me, options, saved, now)?;
+    if member.controller {
+        // A limited approver lets others in and opens nothing itself.
+        if crate::second_key::approver_grant(engine.account(), &member.member).is_some() {
+            engine.load()?;
+        } else {
+            unlock_own_slot(&mut engine, identity)?;
+        }
+    } else if unlock_member_epochs(&mut engine, identity)?.is_none() {
+        engine.load()?;
+    }
+    engine.advance(now)?;
+    Ok(engine)
+}
+
 impl Session {
     /// Open a joined member: take its lock, read its key and state, open and unlock the engine
     /// and take back its request ledger.
@@ -245,24 +279,7 @@ impl Session {
         } else {
             Replica::snapshot(&dir)?
         };
-        let listing = replica.listing()?;
-        let mut options = EngineOptions::new(&member.account, *key.seal);
-        options.modules = crate::modules();
-        options.namespaces = member.namespaces.clone();
-        let saved = state.saved.as_ref().and_then(SavedState::to_saved);
-        let now = env.now();
-        let me = if member.controller {
-            Identity::Controller(member.member.clone())
-        } else {
-            Identity::Member(member.member.clone())
-        };
-        let mut engine = Engine::open_owned(replica.clone(), listing, me, options, saved, now)?;
-        if member.controller {
-            unlock_own_slot(&mut engine, &identity)?;
-        } else if unlock_member_epochs(&mut engine, &identity)?.is_none() {
-            engine.load()?;
-        }
-        engine.advance(now)?;
+        let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, env.now())?;
         // The ledger is restored after the records are loaded, so a reservation whose record
         // the replica holds is settled at once.
         let settled = engine.restore_tool_ledger(state.ledger.clone())?;
@@ -443,6 +460,17 @@ impl Session {
         action: PendingAction,
         others: &[(String, Vec<u8>)],
     ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let stores = self.stage_action_with(action, others)?;
+        self.commit_actions(&stores)?;
+        Ok(stores)
+    }
+
+    /// [`Session::stage_action`] with signatures other keys gave.
+    pub(crate) fn stage_action_with(
+        &mut self,
+        action: PendingAction,
+        others: &[(String, Vec<u8>)],
+    ) -> CliResult<Vec<(String, Vec<u8>)>> {
         let me = self.identity.id();
         let signatures = action
             .steps()
@@ -469,9 +497,7 @@ impl Session {
                     .ok_or_else(|| CliError::local("a signature from another key is missing"))
             })
             .collect::<CliResult<Vec<_>>>()?;
-        let stores = self.finish_action(action, signatures)?;
-        self.commit_actions(&stores)?;
-        Ok(stores)
+        self.finish_action(action, signatures)
     }
 
     /// Prepare signed stores in this session without making a partial change durable.
@@ -726,8 +752,79 @@ impl Session {
     }
 
     /// Catch up with every current home of the account and publish what this member holds
-    /// that the home does not. Honours a home's `Retry-After`.
+    /// that the home does not. Honours a home's `Retry-After`. A key of the library then does
+    /// what is due (`Account::begin_upkeep`) and publishes that too.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
+        let mut out = self.exchange(env)?;
+        // Access given since this member joined: open those parts too, and read them.
+        if out.stopped.is_none() && self.open_new_parts(env)? {
+            out = self.exchange(env)?;
+        }
+        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() && self.upkeep()? {
+            let after = self.exchange(env)?;
+            out.stopped = after.stopped;
+            out.faults.extend(after.faults);
+            out.warnings.extend(after.warnings);
+        }
+        Ok(out)
+    }
+
+    /// Whether anything was due.
+    fn upkeep(&mut self) -> CliResult<bool> {
+        let me = [self.id().to_owned()];
+        let mut done = false;
+        while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?)? {
+            self.act(action)?;
+            done = true;
+        }
+        Ok(done)
+    }
+
+    /// Open the parts of the library this key may use that it did not open yet: a member's from
+    /// its grant as it now stands, an owner's every declared part.
+    fn open_new_parts(&mut self, env: &Env) -> CliResult<bool> {
+        let account = self.engine.account();
+        let may: Vec<String> = if self.member.controller {
+            if crate::second_key::approver_grant(account, self.id()).is_some() {
+                return Ok(false);
+            }
+            account
+                .declared_namespaces()
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d["namespace"].as_str().map(str::to_owned))
+                .collect()
+        } else {
+            self.engine
+                .members()
+                .iter()
+                .rev()
+                .find(|m| m.member.id == self.member.member && m.member.revoked_at.is_none())
+                .map(|m| crate::owner::effective_scope(m).into_keys().collect())
+                .unwrap_or_default()
+        };
+        let new: Vec<String> =
+            may.into_iter().filter(|ns| !self.member.namespaces.contains(ns)).collect();
+        if new.is_empty() {
+            return Ok(false);
+        }
+        let mut member = self.member.clone();
+        member.namespaces.extend(new);
+        member.namespaces.sort();
+        self.persist()?;
+        let seal = KeyFile::load(&self.dir)?.seal;
+        let mut engine =
+            open_engine(&self.replica, &member, &self.identity, *seal, &self.state, env.now())?;
+        engine.restore_tool_ledger(self.state.ledger.clone())?;
+        // Kept only once they open, so a part that does not is tried again next time.
+        member.store(&self.dir)?;
+        self.member = member;
+        self.engine = engine;
+        Ok(true)
+    }
+
+    fn exchange(&mut self, env: &mut Env) -> CliResult<Synced> {
         let now = env.now();
         self.engine.advance(now)?;
         self.engine.refresh(self.replica.listing()?)?;
@@ -988,7 +1085,7 @@ fn unlock_own_slot(engine: &mut Engine<Replica>, identity: &SoftwareIdentity) ->
         .slots()?
         .into_iter()
         .find(|o| o.controllers.len() == 1 && o.controllers[0].0 == me)
-        .ok_or_else(|| CliError::local("this key doesn't open the library: none of its locked copies is sealed to it"))?;
+        .ok_or_else(|| CliError::local("this key doesn't open the library: none of its locked copies is sealed to it. If it was just added, run the same `colophon keys add` again where it was added"))?;
     let secrets = engine
         .begin_unlock_slot(slot.index)?
         .iter()
