@@ -195,8 +195,8 @@ impl PairingCode {
     }
     /// The person confirmed that the codes match: a pairing that §7.4 may use and, on the
     /// existing side, that may approve the member whose `member.signing` is `E` (§9.1). This,
-    /// [`ScannedQr::send_nonce`], [`QrJoiner::receive_nonce`] and [`scanned_request`] are the
-    /// only ways to obtain a [`ConfirmedPairing`].
+    /// of six digits or of a relayed request's check, [`ScannedQr::send_nonce`],
+    /// [`QrJoiner::receive_nonce`] and [`scanned_request`] are the only ways to obtain a [`ConfirmedPairing`].
     pub fn confirm(self) -> ConfirmedPairing {
         ConfirmedPairing {
             account: self.account,

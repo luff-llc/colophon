@@ -314,12 +314,48 @@
     "foundingNonce": 128,
     "retainedHeads": 16,
     "largestInteger": 9007199254740991,
-    "namespaces": 64
+    "namespaces": 64,
+    "foundingKeys": 64,
+    "slots": 256
+  },
+  "founding": {
+    "policy": {
+      "callWindow": [30, 3600],
+      "headMaxAge": [30, 86400],
+      "headQuorum": [1, 8],
+      "linkMaxAge": [60, 2592000],
+      "recoveryDelay": [0, 2592000]
+    },
+    "rate": {
+      "signer": {
+        "entries": [16, 1024],
+        "bytes": [1048576, 67108864]
+      },
+      "account": {
+        "entries": [64, 4096],
+        "bytes": [4194304, 268435456]
+      }
+    },
+    "rateHours": 24,
+    "rateEighths": {
+      "act": 4,
+      "admit": 4,
+      "leave": 4,
+      "renew": 4,
+      "end": 5,
+      "proposeRecovery": 5,
+      "cancelNothing": 4,
+      "propose": 6,
+      "amend": 8,
+      "cancel": 8,
+      "enact": 8
+    }
   },
   "suites": [
     "conformance/0.5",
     "conformance/0.6-kinds-v2",
     "conformance/0.6-sessions",
+    "conformance/1.0/founding",
     "conformance/1.0/import",
     "conformance/1.0/law",
     "conformance/device",

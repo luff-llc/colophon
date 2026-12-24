@@ -409,15 +409,12 @@ pub fn admit_opened(
     let payload = plaintext.get("payload").unwrap_or(&Value::Null);
     if kind == crate::imports::BATCH_KIND {
         if let Some(children) = payload["children"].as_array() {
+            // A batch gives nobody more than an operation of their own would: every record in it
+            // is held to the kinds and conditions that hold the batch.
             for child in children {
-                if child["kind"]
-                    .as_str()
-                    .is_some_and(crate::imports::blob_kind)
-                {
-                    let admission = admit_opened(child, entry, terms);
-                    if admission != Admission::Admitted {
-                        return admission;
-                    }
+                let admission = admit_opened(child, entry, terms);
+                if admission != Admission::Admitted {
+                    return admission;
                 }
             }
         }
@@ -1102,7 +1099,10 @@ impl RecordAuthority {
     }
     /// The namespaces whose latest epoch is sealed to someone who may no longer read them: a
     /// member that ended, expired, left or was held to less, or a vault since replaced. Each
-    /// needs a new epoch before more is written, however the reader was lost.
+    /// is owed a new epoch, however the reader was lost: a key that may make one does so unasked.
+    /// Until then others go on writing under the old one, for whoever ends a member may be unable
+    /// to make epochs, and nobody else's writing waits for it. What keeps those records from the
+    /// one who left is that an honest home hands it nothing.
     pub fn stale_epochs(&self, at_ms: i64) -> Vec<String> {
         if self.vault_retiring() {
             return Vec::new();
@@ -1826,14 +1826,6 @@ fn judge_candidate(
         j.outcome = Outcome::Refused("notGranted");
         return j;
     };
-    if member.revoked_seq.is_none()
-        && !auth
-            .state()
-            .member_granted_at(&hd.author, false, hd.created.1)
-    {
-        j.outcome = Outcome::Refused("notGranted");
-        return j;
-    }
     let needed = match hd.level {
         Level::Write => Access::Write,
         Level::Propose => Access::Propose,
@@ -1859,14 +1851,16 @@ fn judge_candidate(
         return j;
     }
     // A revoked author still has to pass the separate signed revocation below.
-    // For a continuing member the law checked at the cited interval applies.
-    // Its current membership was checked above in both open and closed intervals.
+    // For a continuing member the law checked at the cited interval applies. What a change
+    // of law said is kept stays, also where that change left its grant and made it hold
+    // nothing: with another holder, out of its reach, or at the level only owners have.
     if interval == Some(Retained::Lost)
         || (member.revoked_seq.is_none()
             && interval.is_none()
-            && !auth
-                .state()
-                .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1))
+            && !(auth.state().member_granted_at(&hd.author, false, hd.created.1)
+                && auth
+                    .state()
+                    .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1)))
     {
         j.outcome = Outcome::Refused("notGranted");
         return j;

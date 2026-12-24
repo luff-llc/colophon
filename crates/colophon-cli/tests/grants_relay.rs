@@ -187,7 +187,10 @@ fn a_library_has_two_owners_on_two_computers() {
     assert_eq!(run(&two, p, &["keys", "request", &address, "--label", "Second owner"])["request"], line);
     assert!(refused(&two, p, &["members"]).starts_with("awaitingApproval"));
     assert!(refused(&one, p, &["keys", "add", line, "--expires", "7d", "--yes"]).contains("no limits"));
-    let added = run(&one, p, &["keys", "add", line, "--yes"]);
+    // The computer that asks and the one that adds the key show the same check.
+    let check = asked["check"].as_str().unwrap();
+    assert!(refused(&one, p, &["keys", "add", line, "--check", "2222 2222 2222", "--yes"]).starts_with("checkDiffers"));
+    let added = run(&one, p, &["keys", "add", line, "--check", check, "--yes"]);
     assert_eq!(added["done"], true, "{added}");
 
     // The second computer is an owner with a device of its own.
@@ -286,6 +289,10 @@ fn two_owners_decide_together() {
         assert_eq!(half["waiting"], true, "{half}");
         assert!(refused(&agent, p, &["read", "notes"]).starts_with("awaitingApproval"));
         let change = line(&half, "cosign");
+        // The line carries no keys. Completing the change gives them: the agent reads below.
+        let sent: Value = serde_json::from_slice(&decode(&change)).unwrap();
+        assert_eq!(sent["change"]["members"][0]["shares"], serde_json::json!([]), "{sent}");
+        assert!(refused(second, p, &["cosign", &change, "--drop-late-writes"]).starts_with("usage"));
         // A change that was altered on the way is not the one the first owner signed.
         let mut v: Value = serde_json::from_slice(&decode(&change)).unwrap();
         v["change"]["law"]["amendDelay"] = Value::from(9);

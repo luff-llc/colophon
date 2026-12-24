@@ -33,12 +33,13 @@ use super::authority::{prepare_signed, PendingBatch};
 use super::{format_date, KeptHead, Kind, SignatureResult, SigningStep};
 use crate::crypto::Entropy;
 use crate::v05::encoding::{bounds, canonical, encode_base64};
+use crate::v05::history::law::Carried;
 use crate::v05::history::Objects;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::records::{
     admit, admit_opened, chain_heads, epoch_info, judge_core, operation_id, revocation_reach,
-    verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeldRecord, Judgement, Kept,
+    verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeaderInfo, HeldRecord, Judgement, Kept,
     Level, NamespaceView, OperationHeader, RecordAuthority,
 };
 use crate::v05::terms::{Access, Terms, TermsKind};
@@ -293,8 +294,9 @@ pub fn prepare_add_namespaces(
 }
 
 /// The member a grant or a `member.add` change of law admits, checked against the account as
-/// it stands: its request, the terms it is given, and every historical epoch of the granted
-/// namespaces sealed to its agreement key. `seed` of `None` seals nothing (a draft to sign a
+/// it stands: its request, the terms it is given, and the historical epochs of the granted
+/// namespaces sealed to its agreement key: the newest, as many as an entry holds, and the member
+/// is owed the rest. `seed` of `None` seals nothing (a draft to sign a
 /// statement over); the member is then owed those epochs.
 pub fn admitted_member(
     objects: &Objects,
@@ -328,12 +330,13 @@ pub fn admitted_member(
             "a granted namespace the account does not declare",
         )?;
     }
-    let mut wanted = BTreeSet::new();
-    for entry in parsed.records().unwrap_or_default() {
-        for e in 1..=auth.latest_epoch(&entry.namespace) {
-            wanted.insert((entry.namespace.clone(), e));
-        }
-    }
+    let wanted = newest(
+        &auth,
+        parsed.records().unwrap_or_default().iter().flat_map(|entry| {
+            (1..=auth.latest_epoch(&entry.namespace)).map(|e| (entry.namespace.clone(), e))
+        }),
+        SHARES_IN_AN_ENTRY,
+    );
     let shares = match seed {
         Some(seed) => shares_for(&auth, keys, &req.member_id(), &req.agreement, &wanted, seed)?,
         None => Vec::new(),
@@ -403,6 +406,74 @@ pub fn prepare_grant(
     )
 }
 
+/// Most keys one entry seals to members, so that it stays within an entry's size.
+pub(crate) const SHARES_IN_AN_ENTRY: usize = 2_000;
+
+/// Most bytes one of them takes there: some 270 with everything around the name of its
+/// namespace, and that name at most 128.
+pub(crate) const SHARE_BYTES: usize = 400;
+
+/// The latest epoch of each namespace.
+fn latest_epochs(auth: &RecordAuthority) -> BTreeMap<&str, u64> {
+    auth.namespaces()
+        .iter()
+        .map(|ns| (ns.as_str(), auth.latest_epoch(ns)))
+        .collect()
+}
+
+/// The `most` epochs among `epochs` that are nearest their namespace's latest, which a member
+/// needs first. It is owed the others, and upkeep brings them.
+fn newest(
+    auth: &RecordAuthority,
+    epochs: impl IntoIterator<Item = (String, u64)>,
+    most: usize,
+) -> BTreeSet<(String, u64)> {
+    let latest = latest_epochs(auth);
+    let mut epochs: Vec<_> = epochs.into_iter().collect();
+    epochs.sort_by_cached_key(|(ns, e)| age(&latest, ns, *e));
+    epochs.truncate(most);
+    epochs.into_iter().collect()
+}
+
+/// How many epochs of its namespace came after this one.
+fn age(latest: &BTreeMap<&str, u64>, namespace: &str, epoch: u64) -> u64 {
+    latest.get(namespace).map_or(0, |last| last.saturating_sub(epoch))
+}
+
+/// Leave in a change no more shares than one entry holds, over all it lets in or gives more: the
+/// oldest epochs go first, and the members are owed them. What the entry lists of the writing it
+/// keeps, and the `rest` of it in bytes, take the place of shares.
+pub(crate) fn trim_shares(auth: &RecordAuthority, carried: &mut Carried, rest: usize) {
+    let bare = |item: &Value| item.as_object().map_or(0, |fields| {
+        fields.iter().filter(|(name, _)| *name != "shares").map(|(_, v)| v.to_string().len()).sum::<usize>()
+    });
+    let listed = json!([carried.removed, carried.retained, carried.links]).to_string().len()
+        + carried.members.iter().chain(&carried.access).map(bare).sum::<usize>();
+    let room = CARRIED_BYTES.saturating_sub(listed + rest);
+    let most = SHARES_IN_AN_ENTRY.min(room / SHARE_BYTES);
+    let latest = latest_epochs(auth);
+    let mut order = Vec::new();
+    for (i, item) in carried.members.iter().chain(&carried.access).enumerate() {
+        for (j, share) in item["shares"].as_array().into_iter().flatten().enumerate() {
+            let namespace = share["namespace"].as_str().unwrap_or_default();
+            let epoch = share["epoch"].as_u64().unwrap_or_default();
+            order.push((age(&latest, namespace, epoch), i, j));
+        }
+    }
+    if order.len() <= most {
+        return;
+    }
+    order.sort_unstable();
+    order.truncate(most);
+    let stays: BTreeSet<(usize, usize)> = order.into_iter().map(|(_, i, j)| (i, j)).collect();
+    for (i, item) in carried.members.iter_mut().chain(&mut carried.access).enumerate() {
+        if let Some(shares) = item.get_mut("shares").and_then(Value::as_array_mut) {
+            let mut at = 0..;
+            shares.retain(|_| at.next().is_some_and(|j| stays.contains(&(i, j))));
+        }
+    }
+}
+
 // Both forms of renewal share only epochs the library permits at the time of the
 // new entry. A later member.limit can narrow the original signed terms.
 fn renewal_shares(
@@ -411,6 +482,7 @@ fn renewal_shares(
     issued_ms: i64,
     keys: &EpochKeys,
     seed: [u8; 32],
+    most: usize,
 ) -> Result<Vec<Value>> {
     let m = auth
         .member(member)
@@ -429,6 +501,7 @@ fn renewal_shares(
             }
         }
     }
+    let wanted = newest(auth, wanted, most);
     shares_for(auth, keys, member, &m.request.agreement, &wanted, seed)
 }
 
@@ -447,7 +520,7 @@ pub fn prepare_renew(
 ) -> Result<PendingBatch> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
-    let shares = renewal_shares(&auth, member, issued_ms, keys, seed)?;
+    let shares = renewal_shares(&auth, member, issued_ms, keys, seed, usize::MAX)?;
     prepare_signed(
         objects,
         now_ms,
@@ -462,8 +535,8 @@ pub fn prepare_renew(
 }
 
 /// The shares-only `renew` (§9.4): no `expires`, so the member's expiry stays exactly as it is
-/// (none included), and `shares` seal every epoch in its `records` scope that no earlier epoch
-/// object sealed to it. The member must be current (not revoked, not expired, not provisional)
+/// (none included), and `shares` seal the epochs in its `records` scope that no earlier epoch
+/// object sealed to it: the newest, as many as an entry holds, so it is made again while any is owed. The member must be current (not revoked, not expired, not provisional)
 /// and must be owed at least one epoch; the history verifier refuses the entry otherwise.
 pub fn prepare_renew_shares(
     objects: &Objects,
@@ -474,9 +547,25 @@ pub fn prepare_renew_shares(
     keys: &EpochKeys,
     seed: [u8; 32],
 ) -> Result<PendingBatch> {
+    let most = SHARES_IN_AN_ENTRY;
+    prepare_some_shares(objects, now_ms, signers, issued_ms, member, keys, seed, most)
+}
+
+/// [`prepare_renew_shares`] with at most `most` shares.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_some_shares(
+    objects: &Objects,
+    now_ms: i64,
+    signers: &[String],
+    issued_ms: i64,
+    member: &str,
+    keys: &EpochKeys,
+    seed: [u8; 32],
+    most: usize,
+) -> Result<PendingBatch> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
-    let shares = renewal_shares(&auth, member, issued_ms, keys, seed)?;
+    let shares = renewal_shares(&auth, member, issued_ms, keys, seed, most)?;
     require(!shares.is_empty(), "the member is owed no share")?;
     prepare_signed(
         objects,
@@ -520,8 +609,9 @@ pub fn prepare_share_again(
 }
 
 /// What `member.access` gives a member already in: `{"member", "shares"}` with wider `records`,
-/// a later end (`expires`), or both. With `seed`, every existing epoch of the newly readable
-/// namespaces is sealed to it, and with a later end every epoch it missed while it had ended.
+/// a later end (`expires`), or both. With `seed`, the epochs of the newly readable namespaces are
+/// sealed to it, and with a later end those it missed while it had ended: the newest, as many as
+/// an entry holds. It is owed the rest.
 /// Records the member already holds as asked are left out; nothing left is no change.
 pub fn member_access(
     objects: &Objects,
@@ -539,23 +629,13 @@ pub fn member_access(
         .ok_or_else(|| malformed("the member does not exist"))?
         .clone();
     let mut change = json!({ "member": member });
-    let mut shares = Vec::new();
-    let mut entropy = seed.map(Entropy::new);
-    let mut part = || -> Result<Option<[u8; 32]>> {
-        entropy
-            .as_mut()
-            .map(|e| e.take::<32>().map_err(|e| malformed(e.to_string())))
-            .transpose()
-    };
     if let Some(expires) = expires {
         let ends = crate::v05::encoding::date(expires, "expires")?;
         m.check_later_end(now_ms, ends)?;
         m.expires_ms = Some(ends);
         change["expires"] = json!(expires);
-        if let Some(seed) = part()? {
-            shares = renewal_shares(&auth, member, now_ms, keys, seed)?;
-        }
     }
+    let mut wanted = BTreeSet::new();
     let mut records = records.to_vec();
     if !records.is_empty() {
         let all = crate::v05::members::Widen::parse_records(json!(records))?;
@@ -568,21 +648,11 @@ pub fn member_access(
             })
             .unzip();
         records = asked;
-        let wanted = m
+        let opened = m
             .check_widen(now_ms, auth.namespaces(), &parsed)?
             .into_iter()
-            .flat_map(|ns| (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch)))
-            .collect();
-        if let Some(seed) = part()? {
-            shares.extend(shares_for(
-                &auth,
-                keys,
-                member,
-                &m.request.agreement,
-                &wanted,
-                seed,
-            )?);
-        }
+            .flat_map(|ns| (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch)));
+        wanted = newest(&auth, opened, SHARES_IN_AN_ENTRY);
     }
     require(
         !records.is_empty() || expires.is_some(),
@@ -590,6 +660,20 @@ pub fn member_access(
     )?;
     if !records.is_empty() {
         change["records"] = json!(records);
+    }
+    let mut shares = Vec::new();
+    if let Some(seed) = seed {
+        let mut entropy = Entropy::new(seed);
+        let (missed, opened) = (
+            entropy.take::<32>().map_err(entropy_error)?,
+            entropy.take::<32>().map_err(entropy_error)?,
+        );
+        if expires.is_some() {
+            // What the change opens comes before what an ended member missed.
+            let room = SHARES_IN_AN_ENTRY - wanted.len();
+            shares = renewal_shares(&auth, member, now_ms, keys, missed, room)?;
+        }
+        shares.extend(shares_for(&auth, keys, member, &m.request.agreement, &wanted, opened)?);
     }
     change["shares"] = json!(shares);
     Ok(change)
@@ -712,7 +796,40 @@ impl PreparedRevoke {
 /// bounded at [`bounds::AUTHORITY_BODY`]; 16,384 bytes are left for the rest of the entry. That
 /// margin is a choice: a revocation that also seals epochs to very many members can need more,
 /// and the verifier's own bound on the finished entry still applies.
-pub const MAX_KEPT_DIGESTS: usize = (bounds::AUTHORITY_BODY - 16_384) / 67;
+pub const MAX_KEPT_DIGESTS: usize = (bounds::AUTHORITY_BODY - 16_384) / DIGEST_BYTES;
+/// One digest in a list: 64 hex, quotes and a comma.
+const DIGEST_BYTES: usize = 67;
+/// What a change of law may carry beside its header, statement and signatures.
+pub(crate) const CARRIED_BYTES: usize = bounds::AUTHORITY_BODY - 32_768;
+
+/// The `most` heads whose chains are longest, with how many records each chain has.
+fn longest_chains(headers: &[HeaderInfo], tips: Vec<String>, most: usize) -> Vec<(usize, String)> {
+    let by_digest: BTreeMap<&str, &HeaderInfo> =
+        headers.iter().filter(|h| !h.live).map(|h| (h.digest.as_str(), h)).collect();
+    let mut lengths: BTreeMap<&str, usize> = BTreeMap::new();
+    for tip in &tips {
+        let mut walked = Vec::new();
+        let mut at = by_digest.get(tip.as_str()).copied();
+        let mut length = 0;
+        while let Some(h) = at {
+            if let Some(known) = lengths.get(h.digest.as_str()) {
+                length = *known;
+                break;
+            }
+            walked.push(h.digest.as_str());
+            at = h.previous.as_deref().and_then(|p| by_digest.get(p).copied());
+        }
+        for digest in walked.into_iter().rev() {
+            length += 1;
+            lengths.insert(digest, length);
+        }
+    }
+    let mut chains: Vec<_> =
+        tips.iter().map(|tip| (lengths.get(tip.as_str()).copied().unwrap_or(0), tip.clone())).collect();
+    chains.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
+    chains.truncate(most);
+    chains
+}
 
 /// A `kept` list that cannot fit in one entry is refused at prepare, naming the bound, instead
 /// of building an entry the verifier will refuse.
@@ -728,13 +845,17 @@ fn check_kept_fits(n: usize) -> Result<()> {
 
 /// What a change of law that ends `member`'s membership keeps of what it wrote: everything
 /// this device holds from it, as a keep-everything `revoke` names it (§9.5). The entry
-/// carries it as `{"member", "kept", "heads"}`.
+/// carries it as `{"member", "kept", "heads"}`. No member can make its own end impossible by
+/// what it writes. The row takes no more than `room` bytes of the entry: the longest chains are
+/// named first, up to sixteen in a namespace, the records of the others are listed one by one, and
+/// the latest that do not fit are left out. The second answer is how many were.
 pub fn removed_member(
     objects: &Objects,
     held: &[HeldRecord],
     now_ms: i64,
     member: &str,
-) -> Result<Value> {
+    room: usize,
+) -> Result<(Value, usize)> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
     let headers: Vec<_> = verified_headers(&auth, held)
@@ -745,31 +866,40 @@ pub fn removed_member(
     for h in &headers {
         namespaces.insert(&h.namespace);
     }
-    let mut heads = Vec::new();
+    let mut chains = Vec::new();
     for ns in namespaces {
-        let tips = chain_heads(&headers, member, ns);
-        require(
-            tips.len() <= 16,
-            "more than 16 maximal heads in a namespace: revoke the member, choosing what to keep",
-        )?;
-        heads.extend(tips.into_iter().map(|digest| (ns.to_string(), digest)));
+        let longest = longest_chains(&headers, chain_heads(&headers, member, ns), 16);
+        chains.extend(longest.into_iter().map(|(length, digest)| (length, ns.to_string(), digest)));
     }
+    chains.sort_by_key(|(length, ..)| std::cmp::Reverse(*length));
+    let named = |namespace: &str, digest: &str| json!({"namespace": namespace, "digest": digest});
+    let empty = json!({"member": member, "kept": [], "heads": []}).to_string().len();
+    let mut room = room.saturating_sub(empty);
+    let mut heads = Vec::new();
+    for (_, namespace, digest) in chains {
+        let size = named(&namespace, &digest).to_string().len() + 1;
+        if size <= room {
+            room -= size;
+            heads.push((namespace, digest));
+        }
+    }
+    let most = room / DIGEST_BYTES;
     let (reached, _) = revocation_reach(&headers, member, &[], &heads);
-    let mut kept: Vec<String> = headers
-        .iter()
-        .filter(|h| h.live && !reached.contains(&h.digest))
-        .map(|h| h.digest.clone())
-        .collect();
-    kept.sort();
-    kept.dedup();
-    check_kept_fits(kept.len())?;
+    let mut listed: Vec<&HeaderInfo> =
+        headers.iter().filter(|h| !reached.contains(&h.digest)).collect();
+    listed.sort_by(|a, b| (a.clock, &a.digest).cmp(&(b.clock, &b.digest)));
+    listed.dedup_by(|a, b| a.digest == b.digest);
+    let left_out = listed.len().saturating_sub(most);
+    listed.truncate(most);
+    let mut kept: Vec<&str> = listed.iter().map(|h| h.digest.as_str()).collect();
+    kept.sort_unstable();
     heads.sort();
     heads.dedup();
     let heads: Vec<Value> = heads
-        .into_iter()
-        .map(|(namespace, digest)| json!({"namespace": namespace, "digest": digest}))
+        .iter()
+        .map(|(namespace, digest)| named(namespace, digest))
         .collect();
-    Ok(json!({"member": member, "kept": kept, "heads": heads}))
+    Ok((json!({"member": member, "kept": kept, "heads": heads}), left_out))
 }
 
 /// `revoke` (§9.5): the member's readable namespaces get a new epoch sealed without it, and

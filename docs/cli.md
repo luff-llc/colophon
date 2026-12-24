@@ -98,11 +98,14 @@ runs `read` in its original directory. It fetches verified admission from the ho
 
 A device asking to join (a phone's "Use a Library You Already Have", or `request --role device`)
 also posts its signed request to the library's home. `colophon requests` lists the devices
-waiting there, with what each asks for, when it asked and when its request ends (a week after it
-was made); `colophon approve <id>` lets one in, and `colophon requests decline <id>` answers
-"Don't Allow", which the device shows with its date. Listing and declining are for the
-library's key or one of its devices; the MCP server's `library_requests` tool reads the same
-list. The request line still works where the home keeps no inbox.
+waiting there: what each asks for, when it asked, when its request ends (a week after it was
+made) and its check, twelve characters the asking device shows too. `colophon approve <id>` lets
+one in once you say the two checks match; without a terminal, pass the device's own with
+`--check "XXXX XXXX XXXX"` beside `--yes`. A check that differs lets nobody in.
+`colophon requests decline <id>` answers "Don't Allow", which the device shows with its date.
+Listing and declining are for the library's key or one of its devices; the MCP server's
+`library_requests` tool reads the same list. The request line still works where the home keeps
+no inbox.
 
 `approve`, `access` and `keys add` print what they would do and ask before they sign. With no
 terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
@@ -205,7 +208,18 @@ colophon cosign "$answer"               # yours: completes it
 
 `colophon cosign` alone lists what still waits. Robin's first change is their own device, so it
 starts with one line for you. The change is read against each computer's own copy of the library; if
-the library changed in between, make it again.
+the library changed in between, make it again. It is refused too when someone who loses access by it
+wrote meanwhile: make it again to keep that, or add `--drop-late-writes` to complete it without.
+For a change that ends someone's access or writing, `cosign <answer>` first syncs this computer's
+own device, so its latest edits count too.
+
+A change that lists many records can make a line longer than a command's argument may be (128 KiB
+on Linux). Save the line in a file and give `-` to read it from standard input:
+
+```sh
+colophon cosign - --dry-run < line.txt  # shows the change
+colophon cosign - --yes < line.txt      # signs it; there is no terminal to ask on
+```
 
 Alone, each owner still reads and writes, and ends an agent's or a device's access with `colophon revoke`. `keys request` without `--owner` adds another computer of the owner who runs
 `keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
@@ -221,8 +235,9 @@ A phone or tablet that was let in can open the library but not change its keys. 
 (so it can add its own passkey, let devices in and remove lost ones):
 
 1. On the phone, open Library > Keys > Make This Device a Key, and tap Copy Request.
-2. On the computer that made the library, run `colophon keys add <request>`. It shows who asks and
-   what it may do, and asks before it signs.
+2. On the computer that made the library, run `colophon keys add <request>`. It shows who
+   asks, a check that the asking device shows too (or pass that one with `--check`), and what it
+   may do, and asks before it signs.
 3. There is nothing to paste back: the change is one of the library's law, and the phone sees
    itself as a key when it syncs, so an agent or script finishes this in one run (`--yes`).
 4. The key works at once, unless the library's law makes such changes wait (see "Changes that
@@ -258,7 +273,9 @@ Enactment first syncs the owner replica to find the recorded proposal. If
 the signed proposal ends writing, the CLI asks to sync this device again
 (`--yes` for scripts). Pause playback first. A new playback position or other
 new work in the affected permissions requires cancelling, syncing and proposing
-again. Edits still offline elsewhere stay excluded even if access returns.
+again. To go ahead without that work, exactly as the change was signed, run
+`law enact <proposal> --drop-late-writes`: someone being removed can't hold the
+change off by writing. Edits still offline elsewhere stay excluded even if access returns.
 
 A single change can name up to 15,405 record digests. The whole authority body
 must also fit in 1 MiB. Narrow fewer permissions at once if the change is too
@@ -686,6 +703,8 @@ takes no options). A key given books only gets saved items through `colophon acc
 
 A member checks each key it is given against the one the library names, and never uses another. If
 it says that a part's key is wrong, an owner runs `colophon access <who> --share-again`.
+If a day's limit stops a long history, it says how to go on the next day: `--from notes:2001` names
+the first key not given yet, by part and number, in the order of the parts' names.
 
 `colophon mcp` serves the granted namespaces' own tools, the ones `colophon tools` lists (for
 example `reading.books__books`, `reading.saved__item`, and suggestions such as

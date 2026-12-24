@@ -755,22 +755,43 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private suspend fun upkeep(owner: ColophonEngine, custody: KeyCustody, ownerId: String, then: suspend (Written) -> Unit) {
         while (owner.executeIfAny(custody, then) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } != null) { /* the next one */ }
     }
+    fun syncFirst() = SessionError.NotReady("Sync with every home first: someone may have written since this change was signed.")
     private fun waitingChanges(engine: com.luff.colophon.AccountEngine): List<WaitingChange> = WaitingChange.list(engine.lawWaitingJson())
-    /** The changes this device's owner key signed take effect here once their delay has passed. One device does it, so two never race to record the same change. */
+    /**
+     * The changes this device's owner key signed take effect here once their delay has passed. One device does it, so two never race to record the same change.
+     * Each waits for an exchange that began after it was due, so that what others wrote meanwhile is held here and can hold it off.
+     */
     private suspend fun enactOwnDue(engine: ColophonEngine, then: suspend (Written) -> Unit) {
-        val due = engine.run(::waitingChanges).filter { it.dueMs <= nowMs }
-        if (due.isEmpty()) return
-        val ownerId = ownerId() ?: return
-        for (change in due) if (change.by == ownerId) {
+        for (change in ownDue(engine)) if (heardSince(engine, change.dueMs)) {
             try { engine.execute(KeyCustody(mapOf()), then) { it.beginLawEnact(change.id, ByteArray(0)) } }
             catch (_: AccountException) { /* The delay counts from the home's recording: it is not over yet, or the change can't be made as signed. */ }
         }
     }
-    /** Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature. */
-    suspend fun enactChange(id: String): SessionSnapshot = gated {
+    /** The changes this device's owner key signed whose delay has passed. */
+    private suspend fun ownDue(engine: ColophonEngine): List<WaitingChange> {
+        val due = engine.run(::waitingChanges).filter { it.dueMs <= nowMs }
+        if (due.isEmpty()) return due
+        val ownerId = ownerId() ?: return emptyList()
+        return due.filter { it.by == ownerId }
+    }
+    /** Whether a change this device should put in force waits only for an exchange ([enactOwnDue]). */
+    suspend fun dueChangeAwaitsSync(): Boolean = gated {
+        val held = engine
+        held != null && !held.isLocked && ownDue(held).any { !heardSince(held, it.dueMs) }
+    }
+    /**
+     * Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature.
+     * Refused ([SessionError.NotReady]) until this device has heard from every home since it was due: what others wrote meanwhile may hold it off.
+     * [withoutLateWrites]: as it was signed, losing what someone who loses access by it wrote since, so that they can't hold it off by writing.
+     */
+    suspend fun enactChange(id: String, withoutLateWrites: Boolean = false): SessionSnapshot = gated {
         if (engine == null) reconcile()
         withOwner { owner, custody, ownerId ->
-            owner.execute(custody, persistOn(owner)) { it.beginLawEnact(id, ByteArray(0)) }
+            val due = owner.run(::waitingChanges).firstOrNull { it.id == id }?.dueMs
+            if (!withoutLateWrites && due != null && due <= nowMs && !heardSince(owner, due)) throw syncFirst()
+            owner.execute(custody, persistOn(owner)) {
+                if (withoutLateWrites) it.beginLawEnactAsSigned(id, ByteArray(0)) else it.beginLawEnact(id, ByteArray(0))
+            }
             upkeep(owner, custody, ownerId, persistOn(owner))
         }
         reconcile()
@@ -842,7 +863,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                         withEntropy(64) { e.beginRotateVault(ownerId, true, plans, it) }
                     }.stores
                 }
-                upkeep(owner, custody, ownerId) { stores += it.stores }
+                // The library may refuse the keys owed for now, as past the day's limit: the change is kept, and a later upkeep makes the rest.
+                try { upkeep(owner, custody, ownerId) { stores += it.stores } }
+                catch (_: AccountException.Refused) { }
+                catch (_: AccountException.Malformed) { }
             }
             currentCoroutineContext().ensureActive()
             checkInputs()
@@ -1320,6 +1344,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if (owner != null && openEngine() !== owner.device) throw SessionError.StaleRevision()
         }
         val result = ExchangeResult()
+        val heardAt = nowMs
+        val quiet = mutableSetOf<String>()
+        if (owner == null) heard = null
         // A missing public peer head consumes its own ticket, without inventing a response or adding a head.
         // Status zero is local to this exchange. Keep the transport issue instead of exposing a synthetic HTTP fault.
         val missingPeerHead = HttpAnswer(0u, emptyList(), ByteArray(0))
@@ -1374,6 +1401,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     }
                     when (step.kind) {
                         ExchangeStepKind.DONE -> {
+                            if (!progress) quiet.add(home.id)
                             if (owner != null && !progress) {
                                 if (result.settledHomes.isEmpty()) result.signingInputs = passInputs
                                 else if (result.signingInputs != passInputs) result.signingInputs = null
@@ -1537,7 +1565,20 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if (abandon && !result.unauthorized) result.unavailable = true
             if (abandon || problem != null) abortPass(engine, home.id)
         }
+        val clean = !result.unauthorized && !result.unavailable && !result.failed && !result.stopped && result.faults.isEmpty() && result.issues.isEmpty()
+        if (owner == null && clean) heard = Heard(heardAt, quiet)
         result
+    }
+    /** The last exchange, if nothing went wrong in it: when it began, and the homes that had nothing more for this device. */
+    private class Heard(val at: Long, val homes: Set<String>)
+    @Volatile private var heard: Heard? = null
+    /** Whether the last exchange began at [since] or later and left nothing to fetch from any home this device is set to use. */
+    private suspend fun heardSince(engine: ColophonEngine, since: Long): Boolean {
+        val homes = engine.run { it.exchangeHomes() }
+        if (homes.isEmpty()) return true
+        val used = homes.filter { transportFor(it) != null }
+        val last = heard ?: return false
+        return used.isNotEmpty() && last.at >= since && used.all { it.id in last.homes }
     }
 
     private suspend fun abortPass(engine: ColophonEngine, home: String) = withContext(NonCancellable) {

@@ -65,6 +65,18 @@
         "Cargo.lock",
         ".cargo/"
       ]
+    },
+    {
+      "name": "home-image-gate",
+      "command": "python3 scripts/test-home-image-gate.py",
+      "timeoutMs": 300000,
+      "definedBy": [
+        "checks.json",
+        "scripts/test-home-image-gate.py",
+        "scripts/home-image-gate.sh",
+        ".github/workflows/home-image.yml",
+        ".github/workflows/ci.yml"
+      ]
     }
   ]
 }

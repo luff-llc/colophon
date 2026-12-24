@@ -364,32 +364,7 @@ class DeviceAppsTest {
             }
             owner.refuse(onScreen)
             assertEquals(null, owner.notice.value, "the one on the screen was still there to answer")
-            val limits = """"conditions":[{"prefix":["args.slot","ci-"]}],"expires":"2027-01-01T00:00:00Z","records":[{"access":"write","kinds":["note"],"namespace":"notes"}],"writes":5"""
-            assertEquals(Json.parse("{$limits}"),
-                owner.shownTerms("""{$limits,"services":[],"depth":1,"serves":["home"],"import":true}"""))
-            assertFailsWith<SessionError.InvalidCommand>("it may be a limit") { owner.shownTerms("""{$limits,"later":1}""") }
-
-            // The screen doesn't list what a request asks to sign for, so Let In gives none of it, also with an end.
             val service = ServiceTerms("https://door.test/v1/provision", listOf("home.provision"))
-            for (endsMs in listOf(null, System.currentTimeMillis() + 3_600_000)) {
-                val rig = Device(medium = made.first().medium, services = listOf(service),
-                    homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false)
-                try {
-                    rig.session.restore()
-                    val request = assertNotNull(owner.read(P256.base64url(rig.session.exportRequest()), RequestSource.RELAYED), "${owner.letInProblem.value}")
-                    owner.confirmCheck(request)
-                    owner.allow(request.copy(endsMs = endsMs))
-                    assertEquals(null, owner.notice.value)
-                    settle(rig.session)
-                    // The access on the screen arrived, with its end.
-                    val given = assertNotNull(session.state.value.members.first { it.id == rig.session.memberId }.grant)
-                    assertEquals(listOf("notes"), given.writable)
-                    assertEquals(endsMs?.let { com.luff.colophon.accountFormatDate(it) }, given.expires)
-                    assertEquals("refused:outOfScope",
-                        assertFailsWith<com.luff.colophon.AccountException.Refused> { rig.session.signCall(service.audience, "home.provision", "{}") }.code)
-                } finally { rig.close() }
-            }
-
             // With nothing but services there is nothing to allow, and the screen says so before anyone compares.
             val door = Device(medium = made.first().medium, namespaces = listOf(), services = listOf(service),
                 homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false)
@@ -491,6 +466,58 @@ class DeviceAppsTest {
 
     private suspend fun refused(block: suspend () -> Unit) {
         try { block(); fail("expected a refusal") } catch (_: SessionError.DestinationChanged) {}
+    }
+
+    /** Let In gives the records on the screen, with their limits and the end the person chose, and nothing else. */
+    @Test(timeout = 300_000)
+    fun letInGivesOnlyWhatTheScreenShows() = runBlocking<Unit> {
+        val relay = RelayHome(base)
+        val made = ArrayList<App>()
+        val passkey = TestPasskey()
+        val passkeys = object : LibraryPasskeys {
+            override suspend fun register(account: String, name: String) =
+                RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+            override fun authenticator() = passkey.authenticator()
+            override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
+            override fun isCancellation(error: Throwable) = false
+        }
+        val app = App("Taupe", "notes", mutableListOf(), relay).also { made.add(it) }
+        val owner = DeviceLibraryFlow(app.device, LibraryFlowSettings(appName = "Taupe", relyingParty = passkey.rp, homeFor = { "$base/" },
+            homeLabel = "Test home", homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }), passkeys, SoftwareKeys())
+        try {
+            owner.start()
+            owner.startNewLibrary()
+            owner.addPasskey()
+            val session = assertIs<LibraryFlowState.Open>(owner.state.value).session
+            settle(session)
+            val service = ServiceTerms("https://door.test/v1/provision", listOf("home.provision"))
+            for (endsMs in listOf(null, System.currentTimeMillis() + 3_600_000)) {
+                val rig = Device(medium = app.medium, services = listOf(service),
+                    homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false)
+                try {
+                    rig.session.restore()
+                    val request = assertNotNull(owner.read(P256.base64url(rig.session.exportRequest()), RequestSource.CAMERA), "${owner.letInProblem.value}")
+                    owner.allow(request.copy(endsMs = endsMs))
+                    assertEquals(null, owner.notice.value)
+                    settle(rig.session)
+                    // The access on the screen arrived, with its end.
+                    val given = assertNotNull(session.state.value.members.first { it.id == rig.session.memberId }.grant)
+                    assertEquals(listOf("notes"), given.writable)
+                    assertEquals(endsMs?.let { com.luff.colophon.accountFormatDate(it) }, given.expires)
+                    assertEquals("refused:outOfScope",
+                        assertFailsWith<com.luff.colophon.AccountException.Refused> { rig.session.signCall(service.audience, "home.provision", "{}") }.code,
+                        "end: $endsMs")
+                } finally { rig.close() }
+            }
+            val limits = """"conditions":[{"prefix":["args.slot","ci-"]}],"expires":"2027-01-01T00:00:00Z","records":[{"access":"write","kinds":["note"],"namespace":"notes"}],"writes":5"""
+            assertEquals(Json.parse("{$limits}"),
+                owner.shownTerms("""{$limits,"services":[],"depth":1,"serves":["home"],"import":true}"""))
+            assertFailsWith<SessionError.InvalidCommand>("it may be a limit") { owner.shownTerms("""{$limits,"later":1}""") }
+        } finally {
+            owner.session?.shutdown()
+            made.forEach { it.close() }
+            relay.stop()
+        }
     }
 
     @Test(timeout = 60_000)

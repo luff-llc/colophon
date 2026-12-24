@@ -43,6 +43,8 @@ fn places(v: &Value, at: &str, out: &mut Vec<String>) {
     }
 }
 
+const HEX_DIGEST: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
 /// Values of the kinds the format has, and of none.
 fn odd(dice: &mut Dice) -> Value {
     let all = [
@@ -51,6 +53,7 @@ fn odd(dice: &mut Dice) -> Value {
         json!("nobody"), json!("anyone"), json!("use"), json!("sensitive"), json!("amend"), json!("member"),
         json!("member.add"), json!("read"), json!("write"), json!("rekey"), json!("renew"), json!("sign"),
         json!("0000-01-01T00:00:00Z"), json!("2026-11-11T08:02:05Z"), json!("2027-02-30T00:00:00Z"), json!([]), json!({}),
+        json!(1.5), json!(1e16), json!(-9_007_199_254_740_992_i64), json!([HEX_DIGEST]),
         json!([null]), json!({"some": 1}), json!([{}]), json!([{"all": []}]), json!(["home"]), json!(["member"]),
     ];
     dice.pick(&all).clone()
@@ -201,7 +204,8 @@ fn rename(v: &mut Value, names: &BTreeMap<String, String>) {
 
 fn damaged(case: &Value, signers: &Signers, dice: &mut Dice) -> Option<Value> {
     let entries = case["entries"].as_array().unwrap();
-    if entries.len() < 2 {
+    let read = |env| serde_json::from_slice::<Value>(&body_of(env)).is_ok();
+    if entries.len() < 2 || !entries.iter().all(read) {
         return None;
     }
     let library = sha(&body_of(&entries[0]));
@@ -266,7 +270,7 @@ fn why(case: &Value) -> Option<Value> {
 fn damaged_histories_and_the_answers_of_the_core() {
     let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
     let signers = Signers(everyone().into_iter().map(|k| (k.id(), k)).collect());
-    let mut dice = Dice(set("COLOPHON_FUZZ_SEED").parse::<u64>().unwrap() * 2 + 1);
+    let mut dice = Dice(set("COLOPHON_FUZZ_SEED").parse::<u64>().unwrap().wrapping_mul(2) + 1);
     let rounds: usize = set("COLOPHON_FUZZ_ROUNDS").parse().unwrap();
     let mut paths = Vec::new();
     files(&home().join("law"), &mut paths);

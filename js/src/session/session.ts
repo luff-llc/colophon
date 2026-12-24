@@ -8,7 +8,7 @@ import {
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
-import { canonicalJson, narrowedTerms, SessionWorker } from './worker.js';
+import { canonicalJson, narrowedTerms, SessionWorker, syncFirst } from './worker.js';
 
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise(resolve => {
@@ -197,7 +197,7 @@ export class ColophonSession {
       return receipt;
     } catch (error) {
       if (error instanceof SessionRefusal) {
-        if (observed.context === this.context) { this.apply(error.snapshot); this.set({ lastError: error.error.message }); }
+        if (observed.context === this.context) this.showRefusal(error);
         throw error.error;
       }
       if (observed.context === this.context) this.handleCommandError(error);
@@ -408,8 +408,16 @@ export class ColophonSession {
     const descriptor = await keyDescriptorOf(key);
     return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal)));
   }
-  /** Puts a waiting change of law in force once it is due (`notices.waiting`). */
-  enactChange(id: string): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, signal))); }
+  /**
+   * Puts a waiting change of law in force once it is due (`notices.waiting`). It is refused when someone who loses access
+   * by it wrote since it was signed, so it syncs first, and is refused (`notReady`) where it can't. `withoutLateWrites` goes ahead without that, so that they can't hold it off by writing.
+   */
+  enactChange(id: string, options: { withoutLateWrites?: boolean } = {}): Promise<void> {
+    return this.owner(signal => this.queueSync(async () => {
+      if (!options.withoutLateWrites && this.homesConfigured && !(await this.runSync(signal)).ok && !signal.aborted) throw syncFirst();
+      return this.worker.enactChange(id, options.withoutLateWrites, signal);
+    }));
+  }
   /** Calls off every waiting change of law. */
   cancelChanges(): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal))); }
   /** The existing device's half of "add a device": seals the vault seed to the new device. */
@@ -594,7 +602,10 @@ export class ColophonSession {
     if (this.dueTimer !== undefined || this.life.signal.aborted) return;
     this.dueTimer = setInterval(() => {
       if (this.phase.kind !== 'ready') return;
-      this.worker.recordDue().then(s => this.apply(s), () => {});
+      this.worker.recordDue().then(s => this.apply(s), error => {
+        if (error instanceof SessionRefusal) this.showRefusal(error);
+        else if (error instanceof StorageError) this.handleCommandError(error);
+      });
     }, 60_000);
     // A timer must not keep a Node or Bun process alive.
     (this.dueTimer as { unref?: () => void }).unref?.();
@@ -624,6 +635,7 @@ export class ColophonSession {
     this.usable = !lost;
     if (!lost) this.scheduleCheckpoint();
   }
+  private showRefusal(refusal: SessionRefusal): void { this.apply(refusal.snapshot); this.set({ lastError: refusal.error.message }); }
   private invalidateContext(): void {
     this.usable = false;
     this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });

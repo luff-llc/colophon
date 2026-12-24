@@ -8,6 +8,39 @@ pub fn cases(out: &mut Out) {
     given_twice(out);
     named_like_code(out);
     waits_need_a_home(out);
+    not_unicode(out);
+    nested(out);
+}
+
+fn nested(out: &mut Out) {
+    let mut c = Case::new(
+        "Rules inside rules",
+        "A body holds objects and lists at most 64 deep, the outermost counted.",
+        &A,
+    );
+    // The body and its law are two; each "both" adds an object and a list, and a key one more.
+    let deep = |inside: Value| (0..31).fold(inside, |rule, _| json!({"both": [rule, "anyone"]}));
+    let too_deep = c.next(json!({"use": deep(key(&*A))}));
+    c.refuse(c.sign(&c.change("amend", &too_deep, sg![A], 60)), "malformed");
+    c.amend(&c.next(json!({"use": deep(json!("anyone"))})), sg![A], 60);
+    c.write(out, "rules-nested-deep");
+}
+
+fn not_unicode(out: &mut Out) {
+    let mut c = Case::new(
+        "Text that is not Unicode",
+        "Half a surrogate pair, escaped, is text to some JSON parsers and to others nothing they can hold. A body with one, in a name or a value, is malformed.",
+        &A,
+    );
+    let good = c.sign(&c.change("amend", &c.law.clone(), sg![A], 60));
+    let text = String::from_utf8(body_of(&good)).unwrap();
+    for half in [r#""note":"\ud83d","operation":"#, r#""note\ude00":"","operation":"#] {
+        let raw = text.replacen("\"operation\":", half, 1);
+        assert_ne!(raw, text);
+        let env = json!({"body": b64(raw.as_bytes()), "signature": A.sig_item(raw.as_bytes(), None, PLAIN)["signature"]});
+        c.refuse(env, "malformed");
+    }
+    c.write(out, "text-not-unicode");
 }
 
 fn recovers(out: &mut Out) {
