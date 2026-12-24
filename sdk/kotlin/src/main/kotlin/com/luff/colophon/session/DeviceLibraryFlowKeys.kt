@@ -19,7 +19,7 @@ import kotlin.coroutines.cancellation.CancellationException
 private fun Controller.isUsableOwner(): Boolean =
     ControllerRole.CONTROL in roles && hasSlot && !provisional && !suspended
 
-private fun usableOwner(st: SessionState, id: String?): Controller? =
+internal fun usableOwner(st: SessionState, id: String?): Controller? =
     id?.let { st.libraryKeys.firstOrNull { c -> c.id == it && c.isUsableOwner() } }
 
 /** Whether this app holds the library's passkey and it is still one of its keys. */

@@ -22,11 +22,13 @@ import com.luff.colophon.session.DeviceSibling
 import com.luff.colophon.session.DeviceSiblingAnswers
 import com.luff.colophon.session.FileDeviceNote
 import com.luff.colophon.session.HomeTransport
+import com.luff.colophon.session.StorageException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.luff.colophon.session.AndroidSession
 import java.io.File
+import java.io.FileOutputStream
 import java.security.MessageDigest
 
 /**
@@ -54,11 +56,29 @@ object AndroidDevice {
         return DeviceApp(appName = appName, deviceLabel = deviceLabel, namespaces = namespaces, libraryNamespaces = libraryNamespaces,
             medium = AndroidSession.medium(app, LIBRARY), privateDirectory = AndroidSession.privateDirectory(app, LIBRARY),
             memberKeys = memberKeys(app), deviceSecrets = AndroidSession.deviceSecrets(app), notes = notes(app),
-            siblings = { siblings(app) }, homeTransport = homeTransport)
+            siblings = { siblings(app) }, homeTransport = homeTransport, newMemberKeys = { newMemberKeys(app) })
     }
 
     /** This app's member key: made on first use in Android Keystore (StrongBox first, then the TEE), never exported. */
-    fun memberKeys(context: Context): AsyncKeyProvider = AndroidSession.memberKeys(context, KEY_ALIAS)
+    fun memberKeys(context: Context): AsyncKeyProvider =
+        AndroidSession.memberKeys(context, keyNumber(context).let { if (it == 0) KEY_ALIAS else "$KEY_ALIAS.$it" })
+
+    /**
+     * A new member key for this app, used from now on: a library that removed this app never lets its old key in again.
+     * The old key stays in Android Keystore, unused.
+     */
+    fun newMemberKeys(context: Context): AsyncKeyProvider {
+        val file = keyNumberFile(context)
+        val tmp = File(file.parentFile, ".${file.name}.tmp")
+        file.parentFile?.mkdirs()
+        FileOutputStream(tmp).use { it.write((keyNumber(context) + 1).toString().toByteArray()); it.fd.sync() }
+        if (!tmp.renameTo(file)) throw StorageException.Unavailable("cannot store which key this app uses")
+        return memberKeys(context)
+    }
+
+    /** Which of this app's member keys is in use: 0 until a library removed one. */
+    private fun keyNumberFile(context: Context) = File(context.noBackupFilesDir, "colophon/$LIBRARY/member-key")
+    private fun keyNumber(context: Context): Int = keyNumberFile(context).let { if (it.isFile) it.readText().trim().toInt() else 0 }
 
     /**
      * This app's owner key: the controller of a library this app makes, so the library is made without a prompt, as on

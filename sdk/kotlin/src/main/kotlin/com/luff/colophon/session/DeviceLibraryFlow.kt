@@ -261,7 +261,8 @@ class DeviceLibraryFlow(
     private suspend fun launch() = drive(DeviceMachine.Events.launch(gather()))
 
     private suspend fun gather(): DeviceMachine.Facts =
-        ColophonDevice.launchFacts(app, testLibrary = settings.testLibraryExpiry != null).also { launchChoices = it.choices }.facts
+        ColophonDevice.launchFacts(app, testLibrary = settings.testLibraryExpiry != null,
+            asking = app.notes.read()?.account?.takeIf { askedFor(it) != null }).also { launchChoices = it.choices }.facts
 
     /** Steps the machine with [first] and every event its effects answer, then shows where it rests. */
     private suspend fun drive(first: Map<String, Any?>) {
@@ -311,8 +312,8 @@ class DeviceLibraryFlow(
             app.notes.read()?.let { askedFor(it.account) }?.let { requests.askAtHome(it) }
             null
         }
-        // Nothing is registered per app on Android; the catalog and the history are the session's own steps here. A
-        // removed app keeps its session to read what it holds.
+        // Nothing is registered per app on Android, and the history is the session's own step. A removed app keeps its
+        // session to read what it holds. The catalog waits for `opened`, which knows which key this app signs with.
         is DeviceMachine.Effect.RegisterApp, DeviceMachine.Effect.AcceptHistory,
         DeviceMachine.Effect.DeclareCatalog, DeviceMachine.Effect.Lock -> null
         is DeviceMachine.Effect.LogBug, is DeviceMachine.Effect.Unknown -> null
@@ -480,7 +481,9 @@ class DeviceLibraryFlow(
     /** Runs to its end once started: the first screen goes away as soon as [LibraryFlowState.Waiting] shows. */
     private suspend fun ask(target: LibraryAddress) = withContext(NonCancellable) {
         requests.forgetAnswer()
-        val code = P256.base64url(ColophonDevice.askToJoin(app, target))
+        // The note this app already has of this library (it was removed, or asked before) is kept.
+        val known = app.notes.read()?.takeIf { it.account == target.libraryId }
+        val code = P256.base64url(ColophonDevice.askToJoin(app, target, known))
         val asked = app.now()
         asking.parentFile?.mkdirs()
         asking.writeText(Json.write(mapOf("code" to code, "asked" to asked, "account" to target.libraryId, "home" to target.home)))
@@ -523,14 +526,14 @@ class DeviceLibraryFlow(
     }
 
     /**
-     * From [LibraryFlowState.Removed]: this app asks the same library to let it in again. From [LibraryFlowState.Waiting]
-     * once the request was declined or ended: a new request takes its place.
+     * From [LibraryFlowState.Removed]: this app asks the same library to let it in again, with a new key (the removed one
+     * stays removed). Everything it holds stays on the device. From [LibraryFlowState.Waiting] once the request was
+     * declined or ended: a new request takes its place.
      */
     suspend fun askAgain() = act {
         (state.value as? LibraryFlowState.Waiting)?.let { waiting ->
             if (waiting.declinedAtMs == null && !waiting.hasEnded(settings.now())) throw SessionError.DestinationChanged()
             OwnRequest.forget(app.medium, app.memberKeyId())
-            app.notes.clear()
             ask(waiting.address)
             return@act
         }
@@ -538,8 +541,12 @@ class DeviceLibraryFlow(
         val note = app.notes.read() ?: throw SessionError.DestinationChanged()
         val home = note.home ?: throw SessionError.NoHome()
         removed.session.shutdown()
-        ColophonDevice.leave(app)
-        descriptorFile.delete()
+        candidate = null
+        // A key this app was adding named the removed member as its holder.
+        waitingKeyFile.delete()
+        _keyApproval.value = null
+        pendingApproval = null
+        requests.clear()
         ask(LibraryAddress(note.account, home))
     }
 
@@ -692,6 +699,10 @@ class DeviceLibraryFlow(
         followPasskey(session)
         chooseSigner(session)
         refreshDates(session)
+        // The shared catalog, once this app's own key is a key of this library: the first app to open a library that lacks
+        // it adds it, behind the open screen. The machine asks for it only of an app with no passkey; one that added a
+        // passkey after a failed try still owes it.
+        if (session.phase != SessionPhase.Denied && usableOwner(session.state.value, deviceOwnerId) != null) session.ensureCatalogLater()
         _state.value = if (session.phase == SessionPhase.Denied) removed(session)
             else LibraryFlowState.Open(session, hasPasskey = app.notes.read()?.passkey != null)
     }

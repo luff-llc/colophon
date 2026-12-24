@@ -124,8 +124,10 @@ internal class DeviceLibraryRequests(private val app: DeviceApp, private val set
             val entries = HomeInbox.list(call.home, call.authorization, transport)
             if (flow.session !== session) return
             val library = session.libraryId ?: return
+            // The home may still hold what a since removed device asked with: that key is never let in again.
+            val removed = session.state.value.members.filter { it.revokedAt != null }.map { it.id }.toSet()
             joinRequests.value = entries.mapNotNull { joinRequest(it, library, settings.now()) }
-                .filter { it.id != session.memberId }.sortedBy { it.askedMs }
+                .filter { it.id != session.memberId && it.id !in removed }.sortedBy { it.askedMs }
         } catch (e: CancellationException) { throw e } catch (_: HomeInbox.Failure.NotFound) {
             // The home keeps no inbox: requests come by code only.
             joinRequests.value = listOf()

@@ -340,14 +340,16 @@
         "source": [
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#start",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ColophonDevice.kt#open",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#askAgain",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#screen",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#leave"
         ],
         "tests": [
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#noSecondLibraryBehindThePersonsBack",
-          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#theSharedFlow"
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#theSharedFlow",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/ComeBackTest.kt#aRemovedPhoneIsLetBackIn"
         ],
-        "gap": "Compose screens are in Typecase (LibraryScreens, uncompiled here); passkey sign-in needs the address (no discoverable sign-in by user handle); a choice of library names its apps, not the day it was made; removal is noticed when the app calls noticeRemoved or at the next start."
+        "gap": "Compose screens are in Typecase (LibraryScreens, uncompiled here); passkey sign-in needs the address (no discoverable sign-in by user handle); a choice of library names its apps, not the day it was made; removal is noticed when the app calls noticeRemoved or at the next start; an app that left keeps its records and shows them as found, not the first choice."
       },
       "js": {
         "status": "not-applicable",

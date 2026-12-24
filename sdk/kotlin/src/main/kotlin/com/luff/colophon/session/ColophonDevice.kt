@@ -87,19 +87,28 @@ class DeviceApp(
     val medium: RecordMedium,
     /** This app's own session directory. */
     val privateDirectory: File,
-    /** This app's member key: on Android a non-exportable Android Keystore key (`AndroidSession.memberKeys`). */
-    private val memberKeys: AsyncKeyProvider,
+    /** This app's member key: on Android a non-exportable Android Keystore key (`AndroidDevice.memberKeys`). */
+    memberKeys: AsyncKeyProvider,
     val deviceSecrets: DeviceSecretStore,
     val notes: DeviceNoteStore,
     /** The other LUFF apps installed on the device, found afresh on each call. */
     val siblings: suspend () -> List<DeviceSibling> = { listOf() },
     val homeTransport: HomeTransport? = null,
     val now: () -> Long = { System.currentTimeMillis() },
+    /**
+     * Makes this app a new member key and keeps it for every later launch (`AndroidDevice.newMemberKeys`). A library never
+     * lets a removed key in again, so an app that was removed asks with a new one. Null: it can't ask to be let back in.
+     */
+    private val newMemberKeys: (() -> AsyncKeyProvider)? = null,
 ) {
+    @Volatile private var memberKeys: AsyncKeyProvider = memberKeys
+    internal fun replaceMemberKey() { memberKeys = (newMemberKeys ?: throw SessionError.NotReady("This app can't make a new key."))() }
+
     val memberLabel: String get() = "$appName on $deviceLabel"
 
     /** This app's member key's ID: what the library knows this app by. */
     internal suspend fun memberKeyId(): String = KeyCustody.keyId(memberKeys)
+    @JvmSynthetic internal fun currentMemberKeys(): AsyncKeyProvider = memberKeys
 
     internal fun configuration(note: DeviceNote?, owner: AsyncKeyProvider, home: HomeConfiguration? = note?.home?.let {
         HomeConfiguration(it, note.homeLabel, transport = homeTransport) }, recoveryKeys: AsyncKeyProvider? = null,
@@ -139,16 +148,18 @@ class AppsNotAnsweringException(val apps: List<String>) : Exception("a LUFF app 
 object ColophonDevice {
     /**
      * What this app and the LUFF apps installed here hold, for a launch: no network, no engine. Android apps each hold
-     * their own key, so another app's library is one this app still has to be let in to.
+     * their own key, so another app's library is one this app still has to be let in to. [asking]: the library this app is
+     * asking to let it in. Records kept from before it was removed are no way in, so the launch waits for the answer
+     * instead of showing them as found.
      */
-    internal suspend fun launchFacts(app: DeviceApp, testLibrary: Boolean): LaunchFacts {
+    internal suspend fun launchFacts(app: DeviceApp, testLibrary: Boolean, asking: String? = null): LaunchFacts {
         val saved = app.notes.read()
         val answers = answers(app)
         val choices = answers.libraries()
         val local = DeviceAuthority.localLibrary(app.medium, app.now())
         val member = attempt { app.memberKeyId() }
         return LaunchFacts(DeviceMachine.Facts(
-            recordsPresent = hasAuthority(app.medium),
+            recordsPresent = hasAuthority(app.medium) && (asking == null || local != asking),
             recordsLibrary = local,
             note = saved?.let { DeviceMachine.Facts.Note(it.account, member = null, hasHome = it.home != null,
                 joiningKeptFrom = null, ownerPasskey = it.passkey != null) },
@@ -189,8 +200,18 @@ object ColophonDevice {
                 try { DeviceAuthority.import(files, app.medium, note.account, app.now()) } catch (_: StorageException.Conflict) {}
             }
         }
-        val session = restore(app, app.configuration(note, owner), note)
-        if (session.phase == SessionPhase.WaitingForApproval) { session.shutdown(); return OwnOpening.NotLetIn }
+        var session = restore(app, app.configuration(note, owner), note)
+        if (session.phase == SessionPhase.WaitingForApproval) {
+            session.shutdown()
+            // This app kept the library's records and asked with a new key: the home serves that key the rest of the
+            // history once it is let in.
+            val home = note.home ?: return OwnOpening.NotLetIn
+            val join = ColophonJoin.recovery(app.configuration(note, owner), note.account, home)
+            val history = join.fetchDeviceHistory() as? JoinHistory.Admitted ?: return OwnOpening.NotLetIn
+            join.store(history.files, history.request, join.memberId())
+            session = restore(app, app.configuration(note, owner), note)
+            if (session.phase == SessionPhase.WaitingForApproval) { session.shutdown(); return OwnOpening.NotLetIn }
+        }
         return OwnOpening.Opened(session)
     }
 
@@ -359,16 +380,42 @@ object ColophonDevice {
     /**
      * Asks the library at [address] to let this app in from another device: the note names that library, and the
      * signed request is returned for Let a Device In or `colophon approve` (one base64url line). [open] finds this app
-     * admitted once it is; [leave] forgets the request.
+     * admitted once it is; [leave] forgets the request. Refused while this app is in a library. Records it kept from this
+     * same library stay where they are.
      */
     suspend fun askToJoin(app: DeviceApp, address: LibraryAddress): ByteArray {
-        if (app.notes.read() != null || hasAuthority(app.medium)) throw SessionError.DestinationChanged()
+        if (app.notes.read() != null) throw SessionError.DestinationChanged()
+        return askToJoin(app, address, null)
+    }
+
+    /** [known]: this app's note of that library, kept when it asks to be let back in. */
+    @JvmSynthetic
+    internal suspend fun askToJoin(app: DeviceApp, address: LibraryAddress, known: DeviceNote?): ByteArray {
+        if (app.notes.read() != known || (known != null && known.account != address.libraryId)) throw SessionError.DestinationChanged()
+        val local = DeviceAuthority.localLibrary(app.medium, app.now())
+        if (local != null && local != address.libraryId) throw SessionError.DestinationChanged()
         val home = HomeConfiguration(address.home, "", transport = app.homeTransport)
         if (!home.isAllowed) throw SessionError.InsecureHome()
-        val note = DeviceNote(address.libraryId, address.home, "", null)
+        val note = known?.copy(home = address.home) ?: DeviceNote(address.libraryId, address.home, "", null)
+        if (local != null) comeBack(app, note)
         val request = ColophonJoin.recovery(app.configuration(note, NoOwner), note.account, address.home).request()
         app.notes.write(note)
         return request
+    }
+
+    /**
+     * Readies this app to ask the library whose records it kept: a session that left takes part again, and an app whose
+     * key was removed gets a new one, because the library never lets the removed key in again (Swift: `prepareComeBack`).
+     */
+    private suspend fun comeBack(app: DeviceApp, note: DeviceNote) {
+        // No home: this only reads what the device holds.
+        val session = ColophonSession(app.configuration(note, NoOwner, home = null))
+        try {
+            session.rejoin(app.currentMemberKeys())
+            if (session.libraryId != note.account || session.phase is SessionPhase.Failed) throw SessionError.NotReady()
+            val own = session.state.value.members.filter { it.id == session.memberId }
+            if (own.isNotEmpty() && own.all { it.revokedAt != null }) app.replaceMemberKey()
+        } finally { session.shutdown() }
     }
 
     /**

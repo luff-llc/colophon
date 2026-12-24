@@ -336,6 +336,22 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** Does one named act of the library's law, signed by the owner key on this device. */
     suspend fun performAct(act: String, argsJson: String) = syncMutex.withLock { owner { worker.performAct(act, argsJson) } }
     /**
+     * Declares Colophon's shared catalog ([LibraryCatalog]) in a library that lacks part of it, and gives this device write
+     * access to it, when this device holds the library's own key as a device key. A passkey owner is never asked: nothing
+     * happens then, and another device or the CLI declares it. Safe to call on every open; it writes only what is missing.
+     */
+    suspend fun ensureCatalog(catalog: List<CatalogNamespace> = LibraryCatalog.defaultNamespaces) = facade {
+        restore()
+        val lease = context
+        // Housekeeping, not a command the person gave: a failure is thrown to the caller and not shown as `lastError`.
+        val snapshot = syncMutex.withLock { worker.ensureCatalog(catalog) } ?: return@facade
+        if (lease == context) { apply(snapshot); requestSync() }
+    }
+    /** [ensureCatalog] behind the open screen: a failure is tried again on the next open. */
+    internal fun ensureCatalogLater() {
+        scope.launch { try { ensureCatalog() } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
+    }
+    /**
      * Removes member [memberId] (`device.remove`): what it could read gets a new key, what it wrote stays. Its published
      * work is collected before the owner key signs; the next sync sends the removal.
      */

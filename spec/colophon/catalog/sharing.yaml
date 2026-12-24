@@ -396,9 +396,16 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "partial",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryCatalog.kt",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/SessionWorker.kt#ensureCatalog",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#opened"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt"
+        ],
+        "gap": "Android apps share no copy of a library without a home, so two apps that declare the catalog at the same moment there are not settled as Apple's are."
       },
       "js": {
         "status": "missing",

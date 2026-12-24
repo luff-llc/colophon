@@ -32,12 +32,21 @@ flow.letIn()             // NeedsPasskey: one passkey prompt, then Open
 flow.addPasskey()        // Open with hasPasskey == false: the nudge; makes the passkey and gives the library its home
 flow.makeThisDeviceAKey()  // this app's own key becomes a key of the library (below)
 flow.replaceKey(id)      // a new passkey or security key in the place of an old one
+flow.askAgain()          // Removed: asks the same library with a new key, then Waiting; also a request declined or ended
 flow.leave()             // this app only; the other apps stay in
 ```
 
 `flow.state` is `Starting`, `Open(session, hasPasskey)`, `NeedsPasskey(note)` or `Unavailable`; `flow.notice` says what
 went wrong (`PASSKEY_CANCELLED`, `NO_PASSKEY_YET`, `PENDING`, `COULD_NOT_FINISH`). Underneath, `ColophonDevice.open`,
 `letIn`, `create`, `addPasskey` and `leave` are public for an app that needs them directly.
+
+The app that holds the library's own key declares the shared collections (`library`, `library.purchases`,
+`library.devices`, `reading.projects`, `connections`) behind the open screen; an app that uses one lists it in
+`namespaces`. A write to one can be refused until that has landed.
+
+A library never lets a removed key in again. After `askAgain()` the app uses the key `AndroidDevice.newMemberKeys` makes,
+at every launch from then on. An app that builds its own `DeviceApp` passes `newMemberKeys`, or can't ask. Its records stay
+on the device; changes the removed key signed and never sent stay there unsent.
 
 `ColophonDevice.leave(app)` takes only this app out on this device; the other apps stay in. Removing an app's member
 is done from another device or with the passkey.

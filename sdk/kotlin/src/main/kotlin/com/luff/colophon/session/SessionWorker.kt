@@ -6,6 +6,7 @@ import com.luff.colophon.AccountException
 import com.luff.colophon.AccountIdentity
 import com.luff.colophon.AccountIdentityKind
 import com.luff.colophon.AccountMember
+import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountDenial
 import com.luff.colophon.AccountRequest
 import com.luff.colophon.AccountDenialReason
@@ -727,7 +728,18 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
 
     /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused; it is spent whatever the answer. */
-    suspend fun approve(request: AccessRequest, pairing: AccountPairing, terms: String?): SessionSnapshot = gated {
+    suspend fun approve(request: AccessRequest, pairing: AccountPairing, terms: String?): SessionSnapshot {
+        declareAsked(terms ?: request.termsJson)
+        return approveNow(request, pairing, terms)
+    }
+    /** A key here declares the catalog before it grants part of it, so a device gets the shared collections it asked for. */
+    private suspend fun declareAsked(terms: String) {
+        val asked = DeviceRecordsTerms.declaredNames(Json.write(Json.obj(terms)?.list("records").orEmpty()))
+        if (LibraryCatalog.defaultNamespaces.none { it.namespace in asked }) return
+        // A failure leaves the approval to say what is missing: `library.devices` is dropped, any other name is refused.
+        try { ensureCatalog(LibraryCatalog.defaultNamespaces) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+    }
+    private suspend fun approveNow(request: AccessRequest, pairing: AccountPairing, terms: String?): SessionSnapshot = gated {
         if (engine == null) reconcile()
         // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it. Only
         // that one is dropped from the grant (it comes later with the catalog and a widen); any other undeclared
@@ -812,6 +824,89 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if (status.kind != StatusKind.OK || status.rollback || status.stopped != null) throw SessionError.StaleRevision()
         }
         ActPlan(e.headDigest(), held, closing, if (closing) e.exchangeHomes() else emptyList())
+    }
+
+    /**
+     * Declares the catalog namespaces this library lacks (`namespace.add`) and widens this device's member to write the
+     * catalog namespaces its grant does not cover, signed by the owner key this device holds. Only for an owner key that
+     * signs without asking (a device key): a passkey owner is never prompted for this, and nothing is done. Null when
+     * nothing was needed or possible; otherwise the snapshot after the entries.
+     */
+    suspend fun ensureCatalog(catalog: List<CatalogNamespace>): SessionSnapshot? {
+        if (ownerController.form != SignForm.RAW || catalog.isEmpty()) return null
+        // Every open asks; almost every open finds nothing to do and costs one local read.
+        if (gated { reconcile(); engine?.let { catalogPlan(catalog, it) } } == null) return null
+        return try { declareCatalog(catalog) } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            // Another device declared it from the same head and the home took theirs: nothing of ours was saved. Catch up
+            // and check again, once.
+            if (homeConfigurations.isNotEmpty()) try { exchange() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            declareCatalog(catalog)
+        }
+    }
+
+    /** What `declareCatalog` writes: the namespaces to declare, this device's widen, and other devices' decisions widen. */
+    private data class CatalogPlan(val member: String, val missing: List<CatalogNamespace>, val unreachable: List<String>,
+                                   val withoutDecisions: List<String>)
+
+    /** What `declareCatalog` would write; null when nothing. */
+    private suspend fun catalogPlan(catalog: List<CatalogNamespace>, on: ColophonEngine): CatalogPlan? {
+        val member = memberId ?: return null
+        val declared = DeviceRecordsTerms.declaredNames(on.run { it.namespacesJson() })
+        val members = on.run { it.members() }.filter { it.revokedAt == null && !it.provisional }
+        // Signed terms survive a member.limit. Automatic setup must never lift that ceiling, even if it happens to include
+        // every collection declared so far. A write budget spans its grant: widening it would leave replicas reading only
+        // part of it.
+        fun widens(m: AccountMember) = m.grant?.let { !it.limited && !it.import && it.writeBudget == null } == true
+        val grant = members.firstOrNull { it.id == member }?.takeIf(::widens)?.grant ?: return null
+        val missing = catalog.filter { it.namespace !in declared }
+        val unreachable = catalog.map { it.namespace }.filter { it !in grant.namespaces }
+        // Every other device keeps its own decisions here too: one approved before the library declared that namespace had
+        // it dropped from its grant, so this key gives it back once the namespace is (or is about to be) declared.
+        val decisions = DeviceRecordsTerms.DEVICE_NAMESPACE
+        val without = if (catalog.none { it.namespace == decisions }) listOf() else members.filter {
+            it.id != member && it.kind == AccountMemberKind.DEVICE && widens(it) && decisions !in it.grant!!.namespaces
+        }.map { it.id }
+        if (missing.isEmpty() && unreachable.isEmpty() && without.isEmpty()) return null
+        return CatalogPlan(member, missing, unreachable, without)
+    }
+
+    /**
+     * The entries are made in a separate owner engine and saved together, once every one is signed. (Swift first swaps
+     * them into the device's shared copy when the library has no home; apps on Android share no copy.) With a home the next
+     * sync sends them.
+     */
+    private suspend fun declareCatalog(catalog: List<CatalogNamespace>): SessionSnapshot? = gated {
+        // One gate for the whole change, as every other owner act here: an act between the plan and the save would sign the
+        // same position.
+        reconcile()
+        val device = engine ?: return@gated null
+        val plan = catalogPlan(catalog, device) ?: return@gated null
+        withOwner(device) { owner, custody, ownerId ->
+            if (owner.run { it.headDigest() } != device.run { it.headDigest() } || catalogPlan(catalog, owner) != plan) throw SessionError.StaleRevision()
+            val stores = ArrayList<Store>()
+            if (plan.missing.isNotEmpty()) {
+                val declarations = Json.write(plan.missing.map { mapOf("namespace" to it.namespace, "kinds" to Json.parse(it.kindsJson)) })
+                val signers = signers(owner, ownerId, SignerNeed.CONTROL)
+                stores += owner.execute(custody) { e -> withEntropy(32) { e.beginAddNamespaces(declarations, signers, it) } }.stores
+            }
+            // More access for a member already in is a change of law that carries its new terms.
+            suspend fun widen(member: String, namespaces: List<String>, proposing: Boolean) {
+                val args = Json.write(mapOf("member" to member, "records" to namespaces.sorted().map { mapOf("namespace" to it, "access" to "write") }))
+                val held = actPlan(owner, actJson("member.access", args, false)).held
+                if (held && !proposing) return
+                stores += byLaw(owner, custody, ownerId, actJson("member.access", args, true), null).stores
+                if (!held) upkeep(owner, custody, ownerId) { stores += it.stores }
+            }
+            // A law that holds changes for a delay would get a new proposal on every open: this device proposes its own
+            // only when no change of this key waits yet, and never another device's, which a person widens.
+            if (plan.unreachable.isNotEmpty())
+                widen(plan.member, plan.unreachable, proposing = owner.run(::waitingChanges).none { it.by == ownerId })
+            for (other in plan.withoutDecisions) widen(other, listOf(DeviceRecordsTerms.DEVICE_NAMESPACE), proposing = false)
+            currentCoroutineContext().ensureActive()
+            if (locked || engine !== device) throw SessionError.StaleRevision()
+            withContext(NonCancellable) { persist(stores, owner) }
+        }
+        reconcile()
     }
 
     /** The member may see only part of the library. Collect the departing member's writes as the owner. */
@@ -1111,7 +1206,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         configuration.recoveryDelay?.let { policy["recoveryDelay"] = it }
         configuration.history?.let { policy["history"] = it.wire }
         configuration.headQuorum?.let { policy["headQuorum"] = it }
-        val params = CreateParams(configuration.memberLabel, configuration.libraryNamespaces.sorted(), controllers, slots, null, null, null, false,
+        // The shared catalog is never declared bare at genesis: `ensureCatalog` declares it with its kind documents.
+        val params = CreateParams(configuration.memberLabel, LibraryCatalog.without(configuration.libraryNamespaces).sorted(), controllers, slots, null, null, null, false,
             Json.write(policy), listOf(ownerId), listOf(ownerId), expires)
         val (creation, created) = AccountCreator.create(params, AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), custody, nowMs)
         creation.use {
@@ -1162,7 +1258,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val at = nowMs
             owner.run { it.advance(at) }
             val own = AccountPairing.scanRequest(account, memberRaw, PairingFailureLimiter.fresh(), at)
-            val terms = terms(configuration.namespaces, configuration.access, null, null, configuration.services)
+            // The catalog is not declared yet at genesis (see `create`): the first device gets it from `ensureCatalog`'s widen.
+            val terms = terms(LibraryCatalog.without(configuration.namespaces), configuration.access, null, null, configuration.services)
             approveByLaw(owner, custody, ownerId, memberRaw, terms, own)
         } finally {
             release(owner)
