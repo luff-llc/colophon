@@ -93,6 +93,8 @@ import Observation
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
     @ObservationIgnored private var syncFailures = 0
+    /// The soonest time a home asked to be contacted again, from the last exchange (the engine's time for a busy home).
+    @ObservationIgnored private var homeRetryAt: Date?
     @ObservationIgnored private var plannedDue: Int64?
     /// Scheduler calls in the order the session made them (a start then a stop never arrive reversed).
     @ObservationIgnored private var schedulerChain: Task<Void, Never>?
@@ -1152,6 +1154,7 @@ import Observation
         }
         do {
             let result = try await worker.exchange()
+            homeRetryAt = result.retryAt
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
             let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable }
             if result.unauthorized || result.failed || offline {
@@ -1261,9 +1264,11 @@ import Observation
 
     /// One exchange, then when the next one is wanted without a trigger. With every home on a live stream, never: the
     /// home says when something changed. Without one, the fallback poll, in the foreground only. A failure backs off
-    /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again.
+    /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again. A home
+    /// that asked for time (`Retry-After`; the engine caps and jitters a busy home's) is tried again at that time instead.
     func syncPass() async -> JobNext {
         guard syncOn, homesConfigured, !suspended else { return .idle }
+        homeRetryAt = nil
         let ok = await syncNow()
         guard syncOn else { return .idle }
         if phase.isStopped { syncFailures = 0; return .idle }
@@ -1272,6 +1277,9 @@ import Observation
             if homesLive { return .idle }
             let poll = duties.pollInterval
             return .after(min(poll, livePollCeiling ?? poll), inBackground: false)
+        }
+        if let at = homeRetryAt {
+            return .after(.milliseconds(Int64(max(0, at.timeIntervalSince(worker.configuration.now())) * 1_000)), inBackground: false)
         }
         let backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
         return .after(.milliseconds(Int64(backoff * 1_000)), inBackground: false)

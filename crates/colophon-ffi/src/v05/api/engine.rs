@@ -1966,6 +1966,16 @@ impl AccountEngine {
     pub fn exchange_homes(&self) -> Result<Vec<Home>, AccountError> {
         self.run(|e| Ok(e.exchange_homes().iter().map(cv::home).collect()))
     }
+    /// When `home` may be asked again (ms on the engine's clock), when it answered a request busy
+    /// (429, or 503 with `Retry-After`) and that time is still ahead: the home's wait, capped and
+    /// jittered by the engine. The pass that met it has ended; run the next pass with this home
+    /// then, and not before.
+    pub fn exchange_retry_at(&self, home: String) -> Result<Option<u64>, AccountError> {
+        self.run(|e| {
+            Ok(e.exchange_retry_at(&home)
+                .and_then(|t| u64::try_from(t).ok()))
+        })
+    }
     /// The next step of a pass with `home`: a request to send, a request that needs a fresh
     /// call, a request to wait for, or done.
     pub fn exchange_next(&self, home: String) -> Result<ExchangeStep, AccountError> {

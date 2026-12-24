@@ -184,14 +184,33 @@ home holds no account secret: no controller or member key, no PRF output, no see
 | Scheduler tick | `COLOPHON_RELAY_TICK_MS` or `tickMs` | `2000` |
 | Other homes | config `resolve`: `{"https://other.example/v1/libraries/acct": "http://10.0.0.7:8787/v1/libraries/acct"}` (the endpoint an account names, to the URL to reach it) | the endpoint itself |
 | Request rate | `limits.requestsPerMinute` (per address) | `1200` |
+| Admission | config `admission` (relay/admission.js): a member's call whose signature fails is refused 403 `badSignature` before the module runs; calls are budgeted per key (`perKeyPerMinute`, `perKeyBurst`) and per signer, a member with all its links and agents (`perSignerPerMinute`, `perSignerBurst`), over which 429 `refused:window`; at most `maxInFlight` requests run at once and `maxQueue` wait at most `queueMs`, past which 503 with a jittered `Retry-After` (`retryJitterS`). History uploads, pending objects, long polls and the stream upgrade take no turn. `{"enabled": false}` turns it off | `3000`, `600`, `6000`, `1200`, `32`, `2048`, `5000`, `9` |
 | Slot quota | `limits.slotBytes` (`COLOPHON_SLOT_BYTES` in the container): the most bytes of data one slot may hold. At a home slot only data counts (records under `ops/` and `history/`, live values under `state/`, blob chunks), and a data write over it answers 507 `{"result":"refused:overQuota"}`; the account's history, and everything the module stores, is never refused, and reads never are. A hosted home should set it | `0`: none |
 | History quota | `limits.historyBytes` (`COLOPHON_SLOT_HISTORY_BYTES`): the most bytes of a home slot's history and the module's other files (authority entries, transitions, vetoes, receipts, heads). A history upload, pending objects, a forwarded head that would pass it answers 507 `{"result":"refused:historyQuota"}`, checked before anything commits; what the home appends itself, and every read, is never refused. Real account histories are far smaller: the default is a ceiling against abuse, not a plan limit | `67108864` (64 MiB); `0`: none |
+| Disk reserve | `limits.diskReserveBytes` (`COLOPHON_DISK_RESERVE_BYTES` in the container): free space on the data directory's file system kept back for the account's history and the home's own upkeep, the smaller of this and a tenth of the file system. Below it every data write (records, live values, blob chunks, notice routes, join requests) answers 507 `{"result":"refused:diskFull"}` with `Retry-After: 60`, before its body is read or anything is stored; history uploads, pending objects and forwarded heads are still taken until less than a sixteenth of the reserve is free, and then refused the same way, with a message saying that nothing was stored. See "A full disk" | `536870912` (512 MiB); `0`: no check |
 | Forwarding bounds | `limits.peerAnswerBytes` (the most decoded bytes read of one peer's answer; a longer answer is cancelled and the object offered again later), `limits.forwardPeersPerSlot` and `limits.forwardPasses` (forwarding passes running at once for one slot, and for the whole home; a peer left out gets its pass at a later tick, peers take turns within a slot and each pass of the scheduler starts from the next slot, so early ones cannot take every pass) | `1048576`, `8`, `64` |
 | TLS | `COLOPHON_RELAY_TLS_CERT`, `COLOPHON_RELAY_TLS_KEY`, or `"tls":{…}` | off |
 | CORS origins | `COLOPHON_RELAY_CORS_ORIGINS="https://app.example,…"` or `cors.origins`: each exactly `scheme://host[:port]`, lower case, compared whole; `*`, `null`, a path or a default port refuse start-up | none: no CORS header |
 | Provisioning | config `provision` (below) | off |
 | Private listener | `COLOPHON_PRIVATE_LISTEN=unix:/path/to.sock` (preferred) or `host:port`, or config `privateListen: {"path"}` / `{"host","port"}`: serves `/v1/provision` and `/v1/operator/*` only, and the public listener answers 404 for them (below) | none: the public listener serves both |
 | Client address | config `clientAddress`: `{"header": "CF-Connecting-IP", "trustedPeers": ["127.0.0.1", "::1", "172.16.0.0/12"]}` (addresses or CIDR ranges; a `/0` or a range with host bits set refuses start-up) | the socket address |
+
+**A full disk.** The relay reads the free space (and free inodes) of its data directory's file
+system at most every five seconds (relay/disk.js), on its own timer and before a write. While less
+than the disk reserve is free, `GET /healthz` still answers 200 (a restart frees no space) with
+`"warnings":["disk low"]` (`"disk full"` once even the history is refused), `GET /metrics` has
+`disk` (`level`: `ok`, `low`, `full` or `unknown`; `freeBytes`, `totalBytes`, `freeInodes`,
+`reserveBytes`, and the counts `refusedData`, `refusedHistory`, `noSpace`), and the log says it
+once each time the level changes. An `ENOSPC` or `EDQUOT` anywhere in a write answers the same 507
+`refused:diskFull` with `Retry-After`, marks the disk full until the next reading, and loses
+nothing: a staged file is removed, a change-log line that could not be written is written before
+the slot's next change (the files and the index never part past it), a state committed whose files
+could not all be stored is stored whole before the next commit and before a head is served, and a
+reservation in the replay table that did not end stays pending and is decided from what is on
+disk. Such an answer was not acknowledged: the write may or may not have taken effect, so read
+before writing again. The home takes writes again by itself once space is freed. A revocation is
+never lost: it is refused only when even the history has no room, and then the client is told to
+send it again, here later or to another home of the account.
 
 **Provisioning.** A home slot serves one account, by its account ID, from before anything is
 uploaded. Its first upload is accepted only if it starts with the genesis whose digest is that ID;

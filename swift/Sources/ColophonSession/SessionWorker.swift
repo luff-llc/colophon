@@ -150,8 +150,14 @@ actor SessionWorker {
     /// Keep a home's Retry-After and the reason to show during the wait together.
     private var retry: [String: (until: Date, issue: HomeIssue, denied: Bool)] = [:]
     private func pause(_ issue: HomeIssue, seconds: Int, denied: Bool = false) {
-        retry[issue.home] = (now.addingTimeInterval(Double(seconds)), issue, denied)
+        pause(issue, until: now.addingTimeInterval(Double(seconds)), denied: denied)
     }
+    private func pause(_ issue: HomeIssue, until: Date, denied: Bool = false) {
+        retry[issue.home] = (until, issue, denied)
+    }
+    /// The soonest time a home that asked for time may be contacted again, if one is still ahead: the session runs its
+    /// next exchange then.
+    private var nextRetry: Date? { retry.values.map(\.until).filter { $0 > now }.min() }
     private func waiting(for home: String) -> Bool { retry[home].map { now < $0.until } ?? false }
 
     private func deferred(_ home: String, in result: inout ExchangeResult) -> Bool {
@@ -3501,6 +3507,9 @@ actor SessionWorker {
         var passes = 0; var faults: [HomeFault] = []; var issues: [HomeIssue] = []; var changed = false; var unauthorized = false
         // A waiting-for-approval issue has no associated deadline. Keep its retry state separately.
         var deferred = false
+        /// The soonest time a home asked to be contacted again (`Retry-After`, or the engine's time for a busy home): the
+        /// next exchange runs then.
+        var retryAt: Date?
         var failed: Bool {
             issues.contains { issue in
                 switch issue.problem {
@@ -3718,6 +3727,10 @@ actor SessionWorker {
                     // the result grammar and bounded (`HomeRefusal`), never any other byte of the body. It is the home's
                     // word about one request, not a verified state of the account.
                     var pendingRefusal: (issue: HomeIssue, wait: Int?)?
+                    // A busy answer from this home (429, or 503 with `Retry-After`) goes to the engine, which ends the pass
+                    // and names when to try again (`exchangeRetryAt`), capped and jittered.
+                    let busy = destination == home.id && (answer.status == 429 || answer.status == 503)
+                    var busyIssue: HomeIssue?
                     if request.home == home.id, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body) {
                         let wait = refusal.retryAfterSeconds
                         let authority = request.method == .post && request.url == homePrefix + "authority"
@@ -3737,6 +3750,8 @@ actor SessionWorker {
                             if authority || signed {
                                 // The engine handles newer-format uploads and classifies signed refusals.
                                 if !authority || wait != nil { pendingRefusal = (issue, wait) }
+                            } else if busy && (answer.status == 429 || wait != nil) {
+                                busyIssue = issue
                             } else if wait != nil || refusal.isHomeUnavailable {
                                 if let wait {
                                     pause(issue, seconds: wait)
@@ -3749,7 +3764,7 @@ actor SessionWorker {
                             }
                         }
                     }
-                    let (report, next) = try await gated { () -> (Report, Result<ExchangeStep, any Error>?) in
+                    let (report, next, busyUntil) = try await gated { () -> (Report, Result<ExchangeStep, any Error>?, UInt64?) in
                         if trackInputs, case .invalidated? = finalExchange { throw SessionError.staleRevision }
                         guard owner != nil || self.engine === engine else { throw SessionError.destinationChanged }
                         let report = try await trackInterruptedAuthorityChange(in: engine) {
@@ -3757,9 +3772,10 @@ actor SessionWorker {
                         }
                         try await persist(report, on: engine)
                         if owner != nil { try await persistDueWrites(engine) }
+                        if busy, let at = try await engine.run({ try $0.exchangeRetryAt(home: home.id) }) { return (report, nil, at) }
                         // Resolve a signed refusal before asking for another step.
-                        guard pendingRefusal == nil else { return (report, nil) }
-                        do { return (report, .success(try await nextStep())) } catch { return (report, .failure(error)) }
+                        guard pendingRefusal == nil else { return (report, nil, nil) }
+                        do { return (report, .success(try await nextStep()), nil) } catch { return (report, .failure(error), nil) }
                     }
                     prefetched = next
                     for fault in report.faults {
@@ -3780,6 +3796,15 @@ actor SessionWorker {
                         result.changed = true; progress = true; unpublished = true
                     }
                     problemHome = home.id
+                    if let busyUntil {
+                        let until = Date(timeIntervalSince1970: Double(busyUntil) / 1000)
+                        let seconds = max(1, Int(until.timeIntervalSince(now).rounded(.up)))
+                        let issue = busyIssue ?? HomeIssue(home: home.id, problem: .homeUnavailable(retryAfterSeconds: seconds))
+                        result.record(issue)
+                        pause(issue, until: until)
+                        result.deferred = true
+                        abandon = true; break homeLoop
+                    }
                     if let (issue, wait) = pendingRefusal {
                         let denied = report.faults.contains { $0.kind == .unauthorized }
                         result.record(issue)
@@ -3812,6 +3837,7 @@ actor SessionWorker {
         faults = result.faults
         issues = result.issues
         result.owesRefresh = deferredHint
+        result.retryAt = nextRetry
         return result
     }
 
