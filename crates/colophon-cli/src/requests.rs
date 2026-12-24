@@ -13,17 +13,20 @@ use colophon_core::v05::encoding::{decode_base64, encode_base64url};
 use colophon_core::v05::engine::exchange::{Method, Response};
 use colophon_core::v05::ids::is_key_id;
 use colophon_core::v05::inbox::INBOX_REQUEST_BYTES;
+use colophon_core::v05::pairing::check_of_request;
 use serde_json::{json, Value};
 
 const HELP: &str = "colophon requests                 the devices waiting to be let in\n\
                     colophon requests decline <id>    Don't Allow: the device is told, with the date\n\
-                    colophon approve <id>             let it in";
+                    colophon approve <id>             let it in, once its check is the one the device shows";
 
 /// One waiting request, as the home listed it and this computer read it.
 pub(crate) struct Waiting {
     pub id: String,
     pub raw: Vec<u8>,
     pub label: String,
+    /// What the asking device shows too, if this is its request.
+    pub check: String,
     pub terms: Value,
     pub asked_ms: i64,
     pub ends_ms: i64,
@@ -88,8 +91,10 @@ pub(crate) fn waiting(env: &mut Env, s: &mut Session) -> CliResult<Vec<Waiting>>
         if info.member != e["id"].as_str().unwrap_or_default() || info.kind != "device" {
             continue;
         }
+        let Ok(check) = check_of_request(&raw) else { continue };
         out.push(Waiting {
             id: info.member,
+            check,
             label: info.label,
             terms: info.terms,
             raw,
@@ -106,7 +111,7 @@ pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<Report> {
     let rows: Vec<Value> = all
         .iter()
         .map(|w| {
-            json!({"id": w.id, "label": w.label, "asks": w.terms,
+            json!({"id": w.id, "label": w.label, "check": w.check, "asks": w.terms,
                    "askedAt": colophon_core::v05::write::format_date(w.asked_ms),
                    "endsAt": colophon_core::v05::write::format_date(w.ends_ms)})
         })
@@ -117,9 +122,10 @@ pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<Report> {
         let mut lines = Vec::new();
         for w in &all {
             lines.push(format!(
-                "\"{}\" asks to {}.\n  Asked {}; the request ends {}.\n  Let it in: colophon approve {}\n  Don't allow: colophon requests decline {}",
+                "\"{}\" asks to {}.\n  Its check: {} (let it in only if the device shows the same)\n  Asked {}; the request ends {}.\n  Let it in: colophon approve {}\n  Don't allow: colophon requests decline {}",
                 w.label,
                 crate::join::asks_text(&w.terms),
+                w.check,
                 crate::words::when(w.asked_ms),
                 crate::words::when(w.ends_ms),
                 w.id,

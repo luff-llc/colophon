@@ -78,7 +78,17 @@ fn requests_lists_declines_and_lets_in_by_id() {
     let listed = run(&owner, p, &["requests"]).unwrap();
     assert_eq!(listed["requests"].as_array().unwrap().len(), 1, "{listed}");
 
-    let approved = run(&owner, p, &["approve", tablet_id, "--yes"]).unwrap();
+    // The home picks which request answers an ID: it takes the check the device itself shows.
+    let check = second["check"].as_str().unwrap();
+    assert_eq!(listed["requests"][0]["check"], check, "{listed}");
+    let refused = |argv: &[&str]| colophon_cli::commands::run(&mut env(&owner, p), &args::parse(&strs(argv)).unwrap());
+    let none = refused(&["approve", tablet_id, "--yes"]);
+    assert!(matches!(&none, Err(CliError::Usage(why)) if why.contains("--check")), "{none:?}");
+    let other = refused(&["approve", tablet_id, "--yes", "--check", first["check"].as_str().unwrap()]);
+    assert!(matches!(&other, Err(CliError::Refused { reason, .. }) if reason == "checkDiffers"), "{other:?}");
+    assert_eq!(status(p, &account, tablet_id)["state"], "waiting");
+    let typed = check.replace(' ', "-").to_lowercase();
+    let approved = run(&owner, p, &["approve", tablet_id, "--yes", "--check", &typed]).unwrap();
     assert_eq!(approved["approved"], tablet_id, "{approved}");
     // Let in: the tablet's next command picks it up, and the inbox forgets it.
     run(&tablet, p, &["status"]).unwrap();
