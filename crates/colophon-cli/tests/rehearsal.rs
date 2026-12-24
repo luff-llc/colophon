@@ -1630,7 +1630,7 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     assert_eq!(access(), (json!(["notes", "reading.books"]), json!([])));
     rig.clock.set(rig.clock.get() + HOUR + 60 * SEC);
     let misplaced = rig.owner(&["law", "cancel", "--drop-late-writes"]).unwrap_err();
-    assert!(misplaced.detail().contains("goes with law enact"), "{misplaced}");
+    assert!(misplaced.detail().contains("goes with `law enact"), "{misplaced}");
     rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--drop-late-writes", "--yes"]);
     assert_eq!(access(), (json!(["notes"]), json!(["notes"])));
 
