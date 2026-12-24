@@ -118,6 +118,13 @@ fn held_only_by(g: &Grant, theirs: impl Fn(&String) -> bool) -> bool {
         && !g.holder.open()
 }
 
+/// Whether the law's own rules, its grants aside, name a key.
+fn ruled_by(law: &Law, id: &str) -> bool {
+    [&law.use_, &law.sensitive, &law.amend, &law.recovery, &law.veto]
+        .iter()
+        .any(|rule| rule.keys().iter().any(|key| key == id))
+}
+
 /// A member's own key, as the descriptor its signature is checked with.
 fn member_key(member: &MemberRecord) -> Result<Controller> {
     Controller::parse(
@@ -230,36 +237,43 @@ impl State {
                 more.extend(first.map(|l| EndedGrant { since: again.since, ..(*l).clone() }));
             }
         }
-        // Whoever an owner put out gets nothing from a change signed before that, by any grant.
-        let out: BTreeMap<_, _> = before
-            .constitution
-            .put_out
-            .iter()
-            .filter(|(_, seq)| **seq > signed)
-            .collect();
-        let me = self.account().as_str();
-        for g in &self.constitution.law.0.grants {
-            let ended = |l: &EndedGrant| l.account == me && l.grant == g.id && l.since == g.since;
-            if !held_only_by(g, |id| out.contains_key(id))
-                || self.constitution.left.iter().chain(&more).any(ended)
-            {
-                continue;
-            }
-            let seq = g
-                .holder
-                .keys()
-                .iter()
-                .filter_map(|id| out.get(id))
-                .map(|seq| **seq)
-                .max();
-            more.extend(seq.map(|seq| EndedGrant {
-                account: me.to_owned(),
-                grant: g.id.clone(),
-                since: g.since,
-                seq,
-            }));
-        }
         self.constitution.left.extend(more);
+        self.keep_out(before, signed);
+    }
+
+    /// Whoever an owner put out gets nothing from a change signed before that, by any grant only
+    /// they hold, or hold with others who are not in after it.
+    fn keep_out(&mut self, before: &State, signed: u64) {
+        let mut out = before.constitution.put_out.clone();
+        out.retain(|_, seq| *seq > signed);
+        let Some(seq) = out.values().max().copied() else { return };
+        let law = self.standing_law().into_owned();
+        // The change says who is a member after it.
+        let gone = |id: &String| {
+            out.contains_key(id)
+                || (before.latest_member(id).is_some() && !carries_member(&law, id) && !ruled_by(&law, id))
+        };
+        let theirs = |g: &&Grant| {
+            held_only_by(g, gone) && g.holder.keys().iter().any(|id| out.contains_key(id))
+        };
+        let account = self.account().as_str().to_owned();
+        let ends = |g: &Grant| EndedGrant {
+            account: account.clone(),
+            grant: g.id.clone(),
+            since: g.since,
+            seq,
+        };
+        self.constitution.left.extend(law.grants.iter().filter(theirs).map(ends));
+    }
+
+    /// The last record of a member, in or out.
+    fn latest_member(&self, id: &str) -> Option<&MemberRecord> {
+        self.members.iter().rev().find(|m| m.request.member_id() == id)
+    }
+
+    /// Whether a key was a member, is one no longer, and has no part in the law's own rules.
+    fn is_out(&self, id: &str) -> bool {
+        self.latest_member(id).is_some_and(|m| m.revoked_seq.is_some()) && !ruled_by(self.law_in_force(), id)
     }
 
     /// This library once these grants, each named by its account, id and `since`, have ended,
@@ -336,21 +350,21 @@ impl State {
     }
 
     /// The grants that end with these members: each one's own, and every other grant of the
-    /// library's law that nobody else holds. An approver that is out lets nobody in.
+    /// library's law they hold with nobody but members already out. An approver that is out lets nobody in.
     fn grants_of(&self, members: &[String]) -> Result<Vec<(String, String, u64)>> {
         for id in members {
             let m = self
-                .members
-                .iter()
-                .rev()
-                .find(|m| m.request.member_id() == *id)
+                .latest_member(id)
                 .filter(|m| m.revoked_seq.is_none())
                 .ok_or_else(|| malformed("member.remove of a member that isn't current"))?;
             require(m.home == HomeStatus::NotHome, HOME_STAYS)?;
         }
         let me = self.account().as_str();
-        let theirs =
-            |g: &&Grant| members.contains(&g.id) || held_only_by(g, |id| members.contains(id));
+        let gone = |id: &String| members.contains(id) || self.is_out(id);
+        let theirs = |g: &&Grant| {
+            members.contains(&g.id)
+                || (held_only_by(g, gone) && g.holder.keys().iter().any(|id| members.contains(id)))
+        };
         let law = self.standing_law();
         Ok(law.grants.iter().filter(theirs).map(|g| (me.to_owned(), g.id.clone(), g.since)).collect())
     }

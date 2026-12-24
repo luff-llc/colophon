@@ -2,7 +2,7 @@
 
 use super::*;
 
-const RULE: &str = "Whoever the law permits member.remove ends members with the operation end, alone and at once, even where a change of law needs more owners or a wait. A law that does not list the act keeps it for the amend level. Each member's own grant ends, and every other grant of the library's law that nobody else holds; a grant it holds with others stays. A change signed before gives it nothing when it takes effect, under any grant only it holds. removed names exactly everyone who ends. The law, its revision and whatever waits stay.";
+const RULE: &str = "Whoever the law permits member.remove ends members with the operation end, alone and at once, even where a change of law needs more owners or a wait. A law that does not list the act keeps it for the amend level. Each member's own grant ends, and every other grant of the library's law that nobody else holds; a grant it holds with others stays, until the last of them who is still a member, or whom the law's own rules name, is out. A change signed before gives it nothing when it takes effect, under any grant only it holds, or holds with others who are not in. removed names exactly everyone who ends. The law, its revision and whatever waits stay.";
 
 /// Two owners change the law together, after 100 s; each ends members if the act is `listed`. The
 /// agent holds a grant of its own beside its membership, and one with a helper.
@@ -135,4 +135,110 @@ pub fn cases(out: &mut Out) {
     done.answer(sg![AGENT_K], "publish", 210, false);
     done.answer(sg![AGENT_K], "notes.list", 210, true);
     done.write(out, "end-then-change");
+
+    one_after_the_other(out);
+    with_who_the_change_ends(out);
+}
+
+/// Members `first` and `second` hold the grant "hands" together: either alone may use it.
+struct Two {
+    first: Key,
+    second: Key,
+    agreements: [Key; 2],
+}
+
+fn two() -> Two {
+    let part = |of: &str| derived(&format!("v1/hands/{of}"));
+    Two {
+        first: part("first"),
+        second: part("second"),
+        agreements: ["first/agreement", "second/agreement"].map(part),
+    }
+}
+
+impl Two {
+    fn hands(&self) -> Value {
+        let either = at_least(1, &[key(&self.first), key(&self.second)]);
+        with(&grant("hands", either, &["publish"]), json!({"reach": "sensitive"}))
+    }
+    /// A 1.0 library with both in and `rules` for the rest of its law, at revision 2.
+    fn library(&self, title: &'static str, rules: Value, keys: Vec<Value>) -> (Case, Key) {
+        let mut c = Case::new(title, RULE, &A);
+        let home = c.home(&A, 10);
+        let mut l = c.next(with(&json!({"defaultLevel": "sensitive"}), rules));
+        l["grants"].as_array_mut().unwrap().extend([
+            member_grant(&self.first),
+            member_grant(&self.second),
+            self.hands(),
+        ]);
+        let mut e = c.change("amend", &l, sg![A], 60);
+        e.keys = keys;
+        e.fields["members"] = json!([
+            asks(&c.id(), &self.first, &self.agreements[0], for_a_day()),
+            asks(&c.id(), &self.second, &self.agreements[1], for_a_day()),
+        ]);
+        let env = c.sign(&e);
+        c.installed(env, &l);
+        c.members.extend([self.first.id.clone(), self.second.id.clone()]);
+        (c, home)
+    }
+}
+
+fn for_a_day() -> Value {
+    json!({"services": [{"audience": AUD, "purposes": ["task.read"]}], "expires": ts(86_400)})
+}
+
+fn goes(c: &mut Case, member: &Key, at: i64) {
+    let env = c.sign(&end(c, json!([nothing_kept(member)]), sg![A], at));
+    let me = c.id();
+    c.left(env, &me, &member.id, 2);
+}
+
+fn one_after_the_other(out: &mut Out) {
+    let who = two();
+    let (mut c, _) = who.library("A grant two members hold ends when both are out", json!({}), vec![]);
+    goes(&mut c, &who.first, 120);
+    // A change of law in between forgets nobody.
+    let same = c.law.clone();
+    c.amend(&same, sg![A], 130);
+    goes(&mut c, &who.second, 140);
+    c.ended.push((c.id(), "hands".into(), 2));
+    c.answer(sg![who.first], "publish", 150, false);
+    c.answer(sg![who.second], "publish", 150, false);
+    c.write(out, "end-one-after-the-other");
+
+    let title = "A member that became an owner still holds what it holds with a member that ends";
+    let (mut c, _) = who.library(title, json!({}), vec![]);
+    let mut l = c.next(json!({"sensitive": at_least(1, &[key(&*A), key(&who.first)])}));
+    l["grants"].as_array_mut().unwrap().retain(|g| g["id"] != json!(who.first.id));
+    let mut e = c.change("amend", &l, sg![A], 120);
+    e.fields["removed"] = json!([nothing_kept(&who.first)]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.retain(|id| *id != who.first.id);
+    goes(&mut c, &who.second, 140);
+    c.answer(sg![who.second], "publish", 150, true);
+    c.write(out, "end-beside-an-owner");
+}
+
+/// The change ends one holder, and an owner puts the other out while it waits.
+fn with_who_the_change_ends(out: &mut Out) {
+    let who = two();
+    let rules = json!({"recovery": key(&*B), "recoveryDelay": 100});
+    let title = "A change that waited leaves no grant to those who are all out";
+    let (mut c, home) = who.library(title, rules, vec![descriptor(&*B, "Recovery")]);
+    let mut wanted = c.next(json!({}));
+    wanted["grants"].as_array_mut().unwrap().retain(|g| g["id"] != json!(who.first.id));
+    let mut e = c.change("proposeRecovery", &wanted, sg![B], 80);
+    e.fields["removed"] = json!([nothing_kept(&who.first)]);
+    let p = c.sign(&e);
+    c.accept(p.clone());
+    c.receipts.push(c.receipt(&home, &p, 90));
+    goes(&mut c, &who.second, 120);
+    let env = c.enact(&p, 210);
+    c.installed(env, &wanted);
+    c.ended.push((c.id(), "hands".into(), 2));
+    c.members.retain(|id| *id == home.id);
+    c.answer(sg![who.second], "publish", 220, false);
+    c.write(out, "end-then-change-ends-the-other");
 }

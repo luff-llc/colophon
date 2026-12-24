@@ -189,7 +189,7 @@ function genesis(e) {
   return {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
     keys: new Map(controllers.map((c) => [c.id, c.value])), added: new Map(controllers.map((c) => [c.id, 1])),
-    links: new Map(), points, members: new Map(), proposals: new Map(), ended: [],
+    links: new Map(), points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
     vault: keyId(bytes(ring.vault.signing)), putOut: new Map(), epochs: {}, sent: [], adopted: false,
   };
 }
@@ -638,7 +638,8 @@ function applyLaw(s, e, evidence, now) {
     const since = s.law.revision;
     const grants = [...s.law.grants, ...admitted.map((m) => ({ ...memberGrant(m), since }))];
     const sent = [...s.sent, ...admitted.flatMap((m) => m.sent)];
-    return { ...s, law: { ...s.law, grants }, points, members, sent };
+    const known = new Set([...s.known, ...admitted.map((m) => m.id)]);
+    return { ...s, law: { ...s.law, grants }, points, members, known, sent };
   }
   if (operation === "end") {
     need(b.keys.length === 0, "ending a member brings no keys");
@@ -648,7 +649,10 @@ function applyLaw(s, e, evidence, now) {
       need(s.members.has(id), "a member that is not in");
       need(!s.members.get(id).home, "a home goes by a change of law");
     }
-    const theirs = (g) => removed.includes(g.id) || heldOnlyBy(g, removed);
+    // Members already out hold nothing for the others, unless the law's own rules name them.
+    const out = [...s.known].filter((id) => !s.members.has(id) && !ruling(s.law).includes(id));
+    const theirs = (g) => removed.includes(g.id) ||
+      (heldOnlyBy(g, [...removed, ...out]) && keysOf(g.holder).some((id) => removed.includes(id)));
     const grants = lawOf(s).grants.filter(theirs).map((g) => ({ account: s.library, grant: g.id, since: g.since }));
     const next = endGrants(s, grants, removed, e.body.seq);
     return { ...next, putOut: new Map([...s.putOut, ...removed.map((id) => [id, e.body.seq])]) };
@@ -729,6 +733,9 @@ const heldOnlyBy = ({ holder }, ids) => {
     && !speaks({}, [], holder);
 };
 
+/** The keys the law's own rules name, its grants aside. */
+const ruling = (law) => RULES.flatMap((r) => keysOf(law[r]));
+
 /** End grants and whoever was in by them. The law's text and revision stay, and so does what waits. */
 function endGrants(s, grants, removed, seq) {
   const next = { ...s, ended: [...s.ended, ...grants], members: new Map(s.members) };
@@ -787,16 +794,20 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
       next.endedAt.push(s.endedAt[i]);
     }
   });
-  // Whoever was put out since gets nothing from the change, under any grant.
+  for (const m of s.members.values()) if (!stands(next.law, m.via)) ended.add(m.id);
+  next.law.grants = next.law.grants.filter((g) => !ended.has(g.id));
+  // Whoever was put out since gets nothing from the change, under any grant only they hold, or
+  // hold with others who are not in after it.
   const putOut = [...s.putOut].filter(([, seq]) => seq > signed).map(([id]) => id);
-  for (const g of next.law.grants)
-    if (heldOnlyBy(g, putOut) && !isEnded(next, s.library)(g)) {
+  const now = lawOf(next);
+  const isIn = (id) => now.grants.some((g) => g.id === id && g.acts.includes("member"));
+  const absent = [...s.known].filter((id) => !isIn(id) && !ruling(now).includes(id));
+  for (const g of now.grants)
+    if (heldOnlyBy(g, [...putOut, ...absent]) && keysOf(g.holder).some((id) => putOut.includes(id))) {
       next.ended.push({ account: s.library, grant: g.id, since: g.since });
       next.endedAt.push(entry.body.seq);
     }
   next.putOut = new Map();
-  for (const m of s.members.values()) if (!stands(next.law, m.via)) ended.add(m.id);
-  next.law.grants = next.law.grants.filter((g) => !ended.has(g.id));
   const own = [next.law.use, next.law.sensitive, next.law.amend].flatMap(keysOf);
   next.added = new Map(s.added);
   for (const c of brought) if (own.includes(c.id)) next.added.set(c.id, entry.body.seq);
@@ -816,6 +827,7 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
     need(!m.home || carries(next.law, m.id), "a home without its place");
     m.points.forEach((p) => take(points, p));
     next.members.set(m.id, { ...m, seq: entry.body.seq });
+    next.known = new Set([...next.known, m.id]);
   }
   next.links = new Map(s.links);
   for (const link of links.filter((l) => !left(l.body.member))) {
