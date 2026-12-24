@@ -584,6 +584,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
     }
+    /// The follow-along switch, on Apps & agents.
+    public enum FollowAlong {
+        public static let title = "Let Agents Follow Along"
+        public static func footer(device: String) -> String {
+            "Agents you’ve let in know what you play or open in your apps on this \(device) as it happens. Each one still sees only the parts of your library it can read. Nothing about it is kept in your library."
+        }
+    }
     public static let noAccess = "No other apps or agents can use your library."
     public enum Suggestions {
         public static let title = "Waiting for you"

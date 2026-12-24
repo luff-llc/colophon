@@ -27,6 +27,8 @@ import Observation
     public private(set) var protection: LibraryProtection
     public var isOffline = false
     public var passkeyNudgeDue = false
+    public var followAlong: Bool? = false
+    public func setFollowAlong(_ on: Bool) { followAlong = on }
     public internal(set) var canAskAnotherDevice = true
     /// Devices waiting at the home, for a preview of Let a Device In and the Library page's notice.
     public var waitingRequests: [LibraryJoinRequest] = []

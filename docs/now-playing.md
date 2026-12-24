@@ -86,6 +86,11 @@ player.onEvent = { event in /* §5 */ }
 first play over the stream the `Library` already keeps (`Library.onHomeStream`), takes the role when it is free, keeps
 it while it plays and lets it go when paused, and never touches the player. `colophon follow` hears it.
 
+It says nothing until the person turns on **Let Agents Follow Along** (`LibraryFlow.followAlong`, off by default, one
+switch for every app of the device's keychain group). An app whose person reads or writes rather than listens says what
+is open the same way, with `OpenItemPublisher` in ColophonHosts: `show(_:on:)` when a screen shows or changes an
+article, a book or a note, `close(_:)` when it goes ([§S13](../spec/colophon-0.6-sessions.md#s13-cell-namespaceopen)).
+
 ## 2. The anchor and presence
 
 The anchor is the cell's snapshot and the payload of each ordered message. Its bytes are the canonical JSON

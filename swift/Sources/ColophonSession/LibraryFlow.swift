@@ -689,6 +689,11 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Whether the app can find a library it hosts from the person's purchase or a rented home's setup code
     /// (`findHostedLibrary(setupCode:)`). Only where `canUseAnotherLibrary`.
     var canFindHostedLibrary: Bool { get }
+    /// Whether agents the person let in may know what they do in the apps on this device as it happens (what plays, what is
+    /// open), before anything is saved. One switch for every app on the device, off until the person turns it on. Nil while
+    /// this app tells nothing, so its screens show no switch.
+    var followAlong: Bool? { get }
+    func setFollowAlong(_ on: Bool)
 
     /// Reads the device and settles `state`. On a device with nothing, makes the library
     /// silently and ends in `.open(.created)`. If a passkey for a library is immediately
@@ -886,6 +891,8 @@ public extension LibraryFlow {
     var canUseAnotherLibrary: Bool { false }
     var canChangeKeys: Bool { true }
     var canFindHostedLibrary: Bool { false }
+    var followAlong: Bool? { nil }
+    func setFollowAlong(_ on: Bool) {}
     var canLetDevicesIn: Bool { canChangeKeys }
     func contentsIfSetAside() async -> LibraryContents? { nil }
     var signInNeedsLeaveFirst: Bool { false }
