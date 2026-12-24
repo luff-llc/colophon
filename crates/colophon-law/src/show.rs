@@ -26,7 +26,7 @@ pub struct Plain;
 impl Names for Plain {}
 
 /// A string as it is, unless that could be read as something else.
-fn word(s: &str) -> String {
+pub fn word(s: &str) -> String {
     let plain = s.chars().all(|c| c.is_alphanumeric() || "-_.:/+@#%".contains(c));
     if plain && !s.is_empty() && serde_json::from_str::<Value>(s).is_err() {
         s.to_owned()
@@ -248,7 +248,7 @@ pub fn edits(old: &Law, new: &Law, n: &dyn Names) -> Vec<String> {
         .collect();
     for (o, g) in &kept {
         for name in ["holder", "acts", "passOn", "reach", "expires", "cap", "budget"] {
-            let (was, is, id) = (field(o, name), field(g, name), &g.id);
+            let (was, is, id) = (field(o, name), field(g, name), word(&g.id));
             if was == is {
                 continue;
             }
@@ -258,8 +258,8 @@ pub fn edits(old: &Law, new: &Law, n: &dyn Names) -> Vec<String> {
         }
     }
     let order = |law: &Law| {
-        let ids: Vec<&str> = law.grants.iter().map(|g| g.id.as_str()).collect();
-        if ids.is_empty() { "none".to_owned() } else { ids.join(", ") }
+        let ids: Vec<String> = law.grants.iter().map(|g| word(&g.id)).collect();
+        if ids.is_empty() { "no grant".to_owned() } else { ids.join(", ") }
     };
     let (was, is) = (order(old), order(new));
     if was != is {

@@ -336,9 +336,22 @@ impl Law {
         self.revision < crate::file::LARGEST
     }
 
+    /// What is installed when `new` replaces `self`, or why nothing is: a law that no file can hold
+    /// could never be read back. Lean: `LawFile.installed`.
+    pub fn installed(&self, new: &Law) -> Result<Law, String> {
+        if !self.can_change() {
+            return Err("this law has its last revision".into());
+        }
+        let law = self.install(new);
+        crate::file::check_law(&law).map_err(|e| e.to_string())?;
+        Ok(law)
+    }
+
     /// Lean: `Law.install`: what is installed when `new` replaces `self`. The next revision,
     /// and every grant stamped: one exactly as it was keeps its `since`, any other is new as of
     /// this revision. The author's own `revision` and `since` are ignored.
+    ///
+    /// Whoever changes a world uses [`Law::installed`].
     pub fn install(&self, new: &Law) -> Law {
         let r = self.revision + 1;
         let grants = new
@@ -547,6 +560,8 @@ pub enum Refusal {
     NotAtAmendLevel(Validator),
     /// it has the last revision a file can hold, so nothing changes it any more
     LastRevision,
+    /// no law file could hold the new law, so nobody could read it back; this is why
+    Unreadable(String),
 }
 
 /// Change a law. Lean: `amend`. Happens only if the keys speak at the amend level of the law in
@@ -566,7 +581,7 @@ pub fn amend_checked(
     if !law.can_change() {
         return Err(Refusal::LastRevision);
     }
-    let installed = law.install(&new_law);
+    let installed = law.installed(&new_law).map_err(Refusal::Unreadable)?;
     let mut next = w.clone();
     next.accounts.insert(target.to_owned(), installed);
     Ok(next)
@@ -894,11 +909,13 @@ pub fn amend_statement_at(
         && s.seen.contains(&(s.target.clone(), law.revision))
         && s.what == What::Amend(digest.to_owned())
         && speaks(&w.restrict(&s.seen), &keys_for(ev, s), &law.amend);
-    ok.then(|| {
-        let mut next = w.clone();
-        next.accounts.insert(s.target.clone(), law.install(new_law));
-        next
-    })
+    if !ok {
+        return None;
+    }
+    let mut next = w.clone();
+    next.accounts
+        .insert(s.target.clone(), law.installed(new_law).ok()?);
+    Some(next)
 }
 
 /// Why one part of a law exists, with the whole validator it asks for. Lean `Tools`:
@@ -1077,7 +1094,7 @@ pub fn recover(w: &World, now: u64, p: &Proposal) -> Option<World> {
     {
         let mut next = w.clone();
         next.accounts
-            .insert(p.target.clone(), law.install(&p.new_law));
+            .insert(p.target.clone(), law.installed(&p.new_law).ok()?);
         Some(next)
     } else {
         None

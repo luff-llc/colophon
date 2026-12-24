@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use colophon_law::admission::{permits_outside, OutsideToken};
 use colophon_law::evidence::law_digest;
 use colophon_law::file::{
     check_law, law_json, open_law, parse_accounts, parse_grant, parse_json, parse_law, parse_link,
@@ -9,13 +10,14 @@ use colophon_law::file::{
 };
 use colophon_law::leaving::{Departure, LeaveStatement};
 use colophon_law::model::{
-    edges_into, requirements, warnings, Law, Reason, Source, Validator, Warning, World,
+    amend_checked, edges_into, enact, requirements, warnings, Law, Proposal, Reason, Refusal,
+    Source, Validator, Warning, World,
 };
 use colophon_law::modules::installed::{with_module, without_module};
 use colophon_law::modules::Refused;
 use colophon_law::rules::{
-    decided_anew, ruled_at, ruled_leave, ruled_speaks, ruled_via, rules_moved, turned, turns_on,
-    Answer, RuleUse, Says,
+    ask, decided_anew, ruled_at, ruled_leave, ruled_speaks, ruled_via, rules_moved, turned,
+    turns_on, Answer, Question, RuleUse, Says,
 };
 use colophon_law::sealing::readers;
 use colophon_law::signed::new_keys_proven;
@@ -138,6 +140,16 @@ fn answer(world: &World, v: &Value) -> Value {
                     .collect(),
             };
             json!(ruled_leave(world, &left(&v["left"]), &text(&v["domain"]), &keys(), &statement))
+        }
+        "outside" => {
+            let t = &v["token"];
+            let token = OutsideToken {
+                target: text(&t["target"]),
+                carrier: text(&t["carrier"]),
+                acts: texts(&t["acts"]),
+                expires: None,
+            };
+            json!(permits_outside(world, now(), &token, &target, &text(&v["act"])))
         }
         "readers" => json!(readers(world, &left(&v["left"]), now(), &target, &text(&v["act"]))),
         "requirements" => requirements(world, &target)
@@ -532,4 +544,55 @@ fn a_layer_of_another_version_is_read_from_no_object_either() {
         let layer = json!({ "version": version, "use": "nobody" });
         assert_eq!(colophon_law::file::parse_layer(&layer).is_ok(), fine);
     }
+}
+
+#[test]
+fn a_rule_that_is_given_two_answers_is_unknown_and_each_is_asked_once() {
+    let rule = RuleUse::new(&"1".repeat(64), &json!({})).expect("a rule");
+    let mut law = Law::single(Validator::Rule(rule.clone()));
+    law.amend = Validator::Nobody;
+    let world = World {
+        accounts: [("a".to_owned(), law)].into(),
+    };
+    let said = |answers: &[Answer]| {
+        let says = answers.iter().map(|a| (rule.voice().to_owned(), *a));
+        ruled_at(&world, 0, &says.collect(), &[], "a", "read")
+    };
+    let (yes, no) = (Answer::Yes, Answer::No);
+    assert_eq!([said(&[yes, yes]), said(&[no, no])], [yes, no]);
+    assert_eq!([said(&[yes, no]), said(&[no, yes])], [Answer::Unknown; 2]);
+    assert_eq!(said(&[yes, no, yes]), Answer::Unknown);
+    let question = Question {
+        act: "read".into(),
+        account: "a".into(),
+        at: 0,
+    };
+    assert_eq!(ask([rule.clone(), rule], |_| None, &question).len(), 1);
+}
+
+#[test]
+fn no_way_to_change_a_law_leaves_one_that_nobody_can_read() {
+    let mut deep = Validator::Key("k".into());
+    for _ in 0..80 {
+        deep = Validator::Either(Box::new(Validator::Nobody), Box::new(deep));
+    }
+    let old = Law::single(Validator::Key("k".into()));
+    let mut new = old.clone();
+    new.veto = deep;
+    let world = World {
+        accounts: [("a".to_owned(), old.clone())].into(),
+    };
+    let keys = ["k".to_owned()];
+    let refused = amend_checked(&world, &keys, "a", new.clone());
+    assert!(matches!(refused, Err(Refusal::Unreadable(_))));
+    let mut proposal = Proposal {
+        target: "a".into(),
+        new_law: new,
+        keys: keys.to_vec(),
+        made_at: 0,
+        revision: 0,
+    };
+    assert!(enact(&world, 0, &proposal).is_none());
+    proposal.new_law = old;
+    assert!(enact(&world, 0, &proposal).is_some());
 }

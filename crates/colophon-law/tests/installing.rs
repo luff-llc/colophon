@@ -197,12 +197,25 @@ fn a_module_that_asks_for_nothing_is_listed_and_can_leave() {
         m.remove("asks");
         m.remove("rules");
     });
-    w.ok(&install(&file, &[]));
+    let before = w.law();
+    assert!(w
+        .ok(&install(&file, &[]))
+        .contains("The law stays as it is"));
     assert!(w.ok(&["module", "list", "ada"]).starts_with("scribe ("));
     w.no(&["module", "remove", "ada", "scribe", "--as", "helper"]);
     assert!(w.ok(&["module", "list", "ada"]).starts_with("scribe ("));
-    w.ok(&["module", "remove", "ada", "scribe", "--as", "ada"]);
+    let out = w.ok(&["module", "remove", "ada", "scribe", "--as", "ada"]);
+    assert!(out.contains("the law stays as it is"));
     assert_eq!(w.ok(&["module", "list", "ada"]), "");
+    assert_eq!(w.law(), before);
+}
+
+#[test]
+fn no_question_is_about_a_time_no_file_can_hold() {
+    let w = World::new("last-time");
+    let at = |t: &'static str| ["check", "ada", "notes.read", "--as", "ada", "--at", t];
+    w.ok(&at("9007199254740991"));
+    assert!(w.no(&at("9007199254740992")).contains("at most"));
 }
 
 #[test]

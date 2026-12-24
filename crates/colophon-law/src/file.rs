@@ -103,7 +103,7 @@ fn scan(text: &str, deepest: usize) -> Result<(), FileError> {
 }
 
 /// The largest whole number a file can hold: 2^53 - 1.
-pub(crate) const LARGEST: u64 = 9_007_199_254_740_991;
+pub const LARGEST: u64 = 9_007_199_254_740_991;
 /// How many objects and lists of a law may stand inside one another, the law itself counted, both as
 /// it is written and in its normal form, where everything left out is written. So a law that can be
 /// read can be written and read again.

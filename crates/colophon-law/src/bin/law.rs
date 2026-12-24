@@ -19,7 +19,7 @@ use std::process::ExitCode;
 
 use colophon_law::evidence::{amend_statement_law, law_digest, DOMAIN};
 use colophon_law::exact::Speakers;
-use colophon_law::file::{check_law, read_law, write_law, FileError};
+use colophon_law::file::{check_law, read_law, write_law, FileError, LARGEST};
 use colophon_law::model::{
     cancel, enact, law_keys, permits_because, permits_statement, propose, propose_recovery, recover,
     AccountId, Because, Grant, KeyId, Law, Level, Proposal, Reason, Signed, Source, Statement, Validator,
@@ -30,7 +30,7 @@ use colophon_law::modules::without_holder;
 use colophon_law::rules::{
     decided_anew, ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
 };
-use colophon_law::show::{act_text, edits, mermaid, rule_text, validator_text, Names};
+use colophon_law::show::{act_text, edits, mermaid, rule_text, validator_text, word, Names};
 use colophon_law::store::{now, short, Store};
 
 /// What the rules of a law are asked about when the law itself is to change: one name for each
@@ -371,7 +371,7 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
         lines.push("  nothing changes for any key, alone or all together".into());
     }
     lines.push(
-        "  a statement signed before this counts afterwards only for an act at the use level".into(),
+        "  a statement signed before this counts afterwards only for an act at the use level or for leaving a grant".into(),
     );
     for r in new_law.rules() {
         match s.rule(r.digest()).map(|d| d.check()) {
@@ -382,12 +382,13 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     }
     for id in old.restamped(new_law) {
         lines.push(format!(
-            "  grant {id} becomes a new grant: links resting on it end, and a budget begins again"
+            "  grant {} becomes a new grant: links resting on it end, and a budget begins again",
+            word(&id)
         ));
     }
     for g in &old.grants {
         if new_law.grants.iter().all(|n| n.id != g.id) {
-            lines.push(format!("  grant {} goes: links resting on it end", g.id));
+            lines.push(format!("  grant {} goes: links resting on it end", word(&g.id)));
         }
     }
     lines.extend(warning_lines(s, &after, target));
@@ -907,7 +908,9 @@ fn run(a: &Args) -> Result<(), FileError> {
             let at = match a.flag("--at") {
                 Some(at) if *verb == "check" => at
                     .parse()
-                    .map_err(|_| FileError("--at takes a unix time".into()))?,
+                    .ok()
+                    .filter(|at| *at <= LARGEST)
+                    .ok_or_else(|| FileError(format!("--at takes a unix time, at most {LARGEST}")))?,
                 Some(_) => return Err(FileError("an act is done now: --at is for check".into())),
                 None => now(),
             };
@@ -1041,7 +1044,7 @@ fn run(a: &Args) -> Result<(), FileError> {
             let there = modules_of(&s, &t, &law).contains_key(&module.name);
             let next = with_module(&law, &module.mark(), grants).map_err(|e| FileError(e.0))?;
             s.keep_module(&document)?;
-            if law.amend_delay > 0 && law.stays(&next) {
+            if law.stays(&next) {
                 note_module(&mut s, &t, a.who()?, &module.name, Some(module.digest.clone()))?;
                 println!("Installed {}. The law stays as it is.", module.name);
                 return Ok(());
@@ -1058,7 +1061,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                 return Err(FileError(format!("{target} has no module {name}")));
             }
             let next = without_module(&law, &mark(name)).map_err(|e| FileError(e.0))?;
-            if law.amend_delay > 0 && law.stays(&next) {
+            if law.stays(&next) {
                 note_module(&mut s, &t, a.who()?, name, None)?;
                 println!("Removed {name}. It had no grants, so the law stays as it is.");
                 return Ok(());

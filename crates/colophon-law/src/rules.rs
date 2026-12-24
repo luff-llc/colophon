@@ -223,18 +223,18 @@ pub enum Answer {
 /// unknown, the same as one listed as [`Answer::Unknown`].
 pub type Says = Vec<(KeyId, Answer)>;
 
-/// Put one question to these rules. A rule whose document this reader does not have is unknown.
+/// Put one question to these rules, each once. A rule whose document this reader does not have is unknown.
 pub fn ask(
     rules: impl IntoIterator<Item = RuleUse>,
     document: impl Fn(&str) -> Option<RuleDocument>,
     question: &Question,
 ) -> Says {
-    rules
-        .into_iter()
-        .map(|r| {
+    let once: BTreeMap<KeyId, RuleUse> = rules.into_iter().map(|r| (r.voice.clone(), r)).collect();
+    once.into_iter()
+        .map(|(voice, r)| {
             let answer =
                 document(r.digest()).map_or(Answer::Unknown, |d| d.says(r.settings(), question));
-            (r.voice, answer)
+            (voice, answer)
         })
         .collect()
 }
@@ -258,14 +258,31 @@ pub fn settle(
     }
 }
 
-/// What each of these rules says, one that `says` leaves out being unknown.
+/// What each of these rules says. One that `says` leaves out, or gives two answers, is unknown.
 fn answered(named: impl IntoIterator<Item = RuleUse>, says: &Says) -> BTreeMap<KeyId, Answer> {
-    let mut rules: BTreeMap<KeyId, Answer> = named
-        .into_iter()
-        .map(|r| (r.voice, Answer::Unknown))
-        .collect();
-    rules.extend(says.iter().cloned());
+    let mut rules: BTreeMap<KeyId, Answer> = BTreeMap::new();
+    for (voice, answer) in says {
+        let said = rules.entry(voice.clone()).or_insert(*answer);
+        if said != answer {
+            *said = Answer::Unknown;
+        }
+    }
+    for r in named {
+        rules.entry(r.voice).or_insert(Answer::Unknown);
+    }
     rules
+}
+
+/// Nobody's key is named like a rule: a name like that is a rule's, whoever hands it over.
+pub(crate) fn is_key(name: &str) -> bool {
+    !name.starts_with(RULE_PREFIX)
+}
+
+/// These keys with these rules beside them. Whatever was handed over as a key under the name of a
+/// rule is left out. Lean: `keysAmong`.
+fn beside(keys: &[KeyId], rules: &[KeyId]) -> Vec<KeyId> {
+    let keys = keys.iter().filter(|k| is_key(k));
+    keys.chain(rules).cloned().collect()
 }
 
 /// The rules that say yes, and those that might.
@@ -310,7 +327,7 @@ pub fn ruled_at(
     act: &str,
 ) -> Answer {
     settle(w.rules(), says, |rules| {
-        permits_at(w, now, &[keys, rules].concat(), target, act)
+        permits_at(w, now, &beside(keys, rules), target, act)
     })
 }
 
@@ -329,7 +346,7 @@ pub fn ruled_via(
     let ended = link.expires.is_some_and(|e| now > e);
     settle(live.rules(), says, |rules| {
         let mut link = link.clone();
-        link.issuer.extend_from_slice(rules);
+        link.issuer = beside(&link.issuer, rules);
         !ended && permits_via(&live, keys, &link, target, act)
     })
 }
@@ -338,13 +355,14 @@ pub fn ruled_via(
 /// Lean: `ruledSpeaks`.
 pub fn ruled_speaks(w: &World, says: &Says, keys: &[KeyId], v: &Validator) -> Answer {
     let named = w.rules().into_iter().chain(v.rules());
-    settle(named, says, |rules| speaks(w, &[keys, rules].concat(), v))
+    settle(named, says, |rules| speaks(w, &beside(keys, rules), v))
 }
 
 /// May these keys leave a grant that is held through rules? Whoever would pass if every rule said
 /// yes may go. No rule is run, so none can keep anyone in and every reader agrees. One grant is
 /// different: if its rules together would hold it with no key at all, it is as good as anyone's, so
-/// only keys that hold it without any rule may leave it. Lean: `ruledLeave`.
+/// only keys that hold it without any rule may leave it. Whether it is one is looked up in all the
+/// laws in force, whatever the statement lists. Lean: `ruledLeave`.
 pub fn ruled_leave(
     w: &World,
     left: &[Departure],
@@ -354,7 +372,15 @@ pub fn ruled_leave(
 ) -> bool {
     let rules: Vec<KeyId> = w.rules().into_iter().map(|r| r.voice).collect();
     let may = |voices: &[KeyId]| may_leave(w, left, domain, voices, s);
-    may(&[keys, &rules].concat()) && (may(keys) || !may(&rules))
+    if !may(&beside(keys, &rules)) {
+        return false;
+    }
+    let now = w.after(left);
+    let held = now.law(&s.target).and_then(|law| {
+        let same = |g: &&Grant| g.id == s.grant && g.since == s.since;
+        law.grants.iter().find(same)
+    });
+    may(&beside(keys, &[])) || held.is_some_and(|g| !speaks(&now, &rules, &g.holder))
 }
 
 /// A way to do something: who must hold it, and the terms of the grant if it is one. A link or an

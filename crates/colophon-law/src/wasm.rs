@@ -13,7 +13,7 @@ use crate::file::{
 };
 use crate::model::{self, AccountId, Because, KeyId, Level, World};
 use crate::rules::{decided_anew, ruled_speaks, rules_moved, settle, turned, Answer};
-use crate::show::{act_text, edits, mermaid, validator_text, Names};
+use crate::show::{act_text, edits, mermaid, validator_text, word, Names};
 
 const LAST: &str = "this law has the last revision there is, so nothing changes it any more";
 
@@ -239,7 +239,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
             // every grant that is not there afterwards as the grant it was
             let is: Vec<_> = after.accounts[&t].grants.iter().map(|g| (&g.id, g.since)).collect();
             let ended = old.grants.iter().filter(|g| !is.contains(&(&g.id, g.since)));
-            let ended: Vec<&String> = ended.map(|g| &g.id).collect();
+            let ended: Vec<String> = ended.map(|g| word(&g.id)).collect();
             Ok(json!({"changes": out, "adoptionAsks": validator_text(&old.amend, &names), "rulesMoved": told(rules_moved(&before, &after)),
                 "decidedAnew": told(decided_anew(&before, &after)), "edits": edits(old, &new_law, &names), "linksEnd": ended, "waits": old.amend_delay,
                 "last": !after.accounts[&t].can_change()}))
@@ -271,6 +271,9 @@ fn handle(text: &str) -> Result<Value, FileError> {
                 ),
                 Err(model::Refusal::LastRevision) => Ok(
                     json!({"ok": false, "why": LAST}),
+                ),
+                Err(model::Refusal::Unreadable(why)) => Ok(
+                    json!({"ok": false, "why": why}),
                 ),
                 Err(model::Refusal::NoSuchAccount(a)) => {
                     Ok(json!({"ok": false, "why": format!("no account {a}")}))
