@@ -2,6 +2,9 @@
 //!
 //! Nothing here calls the verifier or the law crate. The expected law after each accepted entry
 //! is computed by [`install`] below, from the rule alone.
+mod ending;
+mod epochs;
+
 use crate::kit::*;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -169,7 +172,8 @@ struct Case {
     aside: Vec<(Value, &'static str)>,
     /// Entries of another history: neither in the branch nor set aside.
     unjudged: Vec<Value>,
-    held: Option<Value>,
+    /// The entry the history stops at, and what that is called.
+    stops: Option<(Value, &'static str)>,
     receipts: Vec<Value>,
     heads: Vec<Value>,
     libraries: BTreeMap<String, Vec<Value>>,
@@ -181,6 +185,10 @@ struct Case {
     /// The grants that ended without a change of law: account, id and `since`.
     ended: Vec<(String, String, u64)>,
     answers: Vec<Value>,
+    /// Each epoch, and the entry's own name for its key.
+    epochs: BTreeMap<String, Vec<String>>,
+    /// Who can open which epoch with what it was sent.
+    readers: Vec<Value>,
 }
 
 impl Case {
@@ -203,7 +211,7 @@ impl Case {
             chain,
             aside: vec![],
             unjudged: vec![],
-            held: None,
+            stops: None,
             receipts: vec![],
             heads: vec![],
             libraries: BTreeMap::new(),
@@ -214,6 +222,8 @@ impl Case {
             members: vec![],
             ended: vec![],
             answers: vec![],
+            epochs: BTreeMap::new(),
+            readers: vec![],
         }
     }
     fn id(&self) -> String {
@@ -438,7 +448,7 @@ impl Case {
     fn write(mut self, out: &mut Out, name: &str) {
         let mut entries = self.chain.envs.clone();
         entries.extend(self.aside.iter().map(|(e, _)| e.clone()));
-        entries.extend(self.unjudged.iter().cloned().chain(self.held.clone()));
+        entries.extend(self.unjudged.iter().cloned().chain(self.stops.iter().map(|(e, _)| e.clone())));
         let aside: Map<String, Value> = self
             .aside
             .iter()
@@ -454,7 +464,7 @@ impl Case {
         let mut case = json!({
             "title": self.title, "rule": self.rule, "now": ts(self.now), "entries": entries,
             "expect": {
-                "result": if self.held.is_some() { "held" } else { "ok" },
+                "result": self.stops.as_ref().map_or("ok", |(_, code)| code),
                 "library": self.id(),
                 "branch": self.chain.envs.iter().map(|e| sha(&body_of(e))).collect::<Vec<_>>(),
                 "setAside": aside, "law": self.law, "lawDigest": law_digest(&self.law),
@@ -462,6 +472,10 @@ impl Case {
                 "answers": self.answers,
             },
         });
+        if !self.epochs.is_empty() {
+            case["expect"]["epochs"] = json!(self.epochs);
+            case["expect"]["readers"] = json!(self.readers);
+        }
         self.ended.sort();
         if !self.ended.is_empty() {
             case["expect"]["ended"] = self
@@ -514,6 +528,8 @@ pub fn build(format: &Value) -> Out {
     joint_acts(&mut out);
     departures(&mut out);
     departures_while_waiting(&mut out);
+    ending::cases(&mut out);
+    epochs::cases(&mut out);
     members(&mut out);
     approvers(&mut out);
     links(&mut out);
@@ -1367,7 +1383,7 @@ fn delays(out: &mut Out) {
         let wanted = c.next(json!({"amend": key(&b)}));
         let p = c.propose("propose", &wanted, sg![a], SENT);
         prepare(&mut c, &home, &p);
-        c.held = Some(c.enact(&p, SEEN + 100));
+        c.stops = Some((c.enact(&p, SEEN + 100), "held"));
         c.now = now;
         c.write(out, name);
     }
@@ -1490,7 +1506,7 @@ fn acts(out: &mut Out) {
     c.write(out, "acts-refused");
 
     let (mut c, _) = setup("An act nobody recorded");
-    c.held = Some(c.sign(&c.act("act", "note", sg![b], 120)));
+    c.stops = Some((c.sign(&c.act("act", "note", sg![b], 120)), "held"));
     c.write(out, "act-unrecorded");
 }
 
@@ -1736,7 +1752,7 @@ fn joint_acts(out: &mut Out) {
     let mut wrong = c.leave(&me, "app:notes", 1, &seen, sg![app_key], 120);
     wrong.operation = "act";
     c.refuse(c.sign(&wrong), "malformed");
-    c.held = Some(c.sign(&c.together(&parts, &seen, sg![a, app_key], 120)));
+    c.stops = Some((c.sign(&c.together(&parts, &seen, sg![a, app_key], 120)), "held"));
     c.write(out, "joint-act-refused");
 }
 
@@ -2272,14 +2288,20 @@ fn fields(out: &mut Out, format: &Value) {
         let home = c.home(&a, 10);
         let l = c.next(json!({"recovery": key(&b), "amend": key(&a), "use": key(&a), "sensitive": key(&a),
                               "defaultLevel": "use"}));
-        let l = if operation == "leave" {
-            let mut l = l;
-            l["grants"].as_array_mut().unwrap().push(grant("own", key(&a), &["note"]));
-            l
-        } else {
-            l
-        };
-        c.amend_with(&l, vec![descriptor(&b, "Recovery")], sg![a], 60);
+        let mut l = l;
+        match operation.as_str() {
+            "leave" => l["grants"].as_array_mut().unwrap().push(grant("own", key(&a), &["note"])),
+            "end" => l["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K)),
+            _ => {}
+        }
+        let mut e = c.change("amend", &l, sg![a], 60);
+        e.keys = vec![descriptor(&b, "Recovery")];
+        if operation == "end" {
+            e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+            c.members.push(AGENT_K.id.clone());
+        }
+        let env = c.sign(&e);
+        c.installed(env, &l);
         let wanted = c.next(json!({"sensitive": key(&b)}));
         let proposal = c.sign(&c.change("propose", &wanted, sg![a], 70));
         if operation == "enact" {
@@ -2302,6 +2324,11 @@ fn fields(out: &mut Out, format: &Value) {
             let mut e = match operation.as_str() {
                 "cancel" | "act" => c.act(operation, if operation == "act" { "note" } else { "cancel" }, signers, 120),
                 "leave" => c.leave(&c.id(), "own", 2, &[(&c.id(), 2)], signers, 120),
+                "end" => {
+                    let mut e = c.act(operation, "member.remove", signers, 120);
+                    e.fields["removed"] = json!([nothing_kept(&AGENT_K)]);
+                    e
+                }
                 "admit" => {
                     let mut e = c.act(operation, "member.add", signers, 120);
                     e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
@@ -2355,6 +2382,7 @@ fn fields(out: &mut Out, format: &Value) {
             }
             "admit" => c.admitted(env, &AGENT_K),
             "leave" => c.left(env, &c.id(), "own", 2),
+            "end" => c.left(env, &c.id(), &AGENT_K.id, 2),
             _ => {
                 c.waiting.push(sha(&body_of(&env)));
                 c.accept(env);

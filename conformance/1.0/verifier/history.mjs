@@ -267,7 +267,7 @@ const CARRIED = ["accounts", "founded", "members", "access", "links", "removed",
 const OPERATIONS = {
   amend: [CHANGE, CARRIED], propose: [CHANGE, CARRIED], proposeRecovery: [CHANGE, CARRIED],
   admit: [VOTE, ["members", "access"]], cancel: [VOTE, ["proofs"]], act: [VOTE, []],
-  leave: [VOTE, ["removed", "retained"]], enact: [["proposal"], []],
+  end: [[...VOTE, "removed"], []], leave: [VOTE, ["removed", "retained"]], enact: [["proposal"], []],
 };
 
 function readOperation(e) {
@@ -524,6 +524,18 @@ function applyLaw(s, e, evidence, now) {
     const grants = [...s.law.grants, ...admitted.map((m) => ({ ...memberGrant(m), since }))];
     return { ...s, law: { ...s.law, grants }, points, members };
   }
+  if (operation === "end") {
+    need(b.keys.length === 0, "ending a member brings no keys");
+    need(permits(seen, signers, s.library, statement.act, seconds(e.issued)), "not permitted", "badSignature");
+    need(statement.act === "member.remove", "the act that ends members");
+    for (const id of removed) {
+      need(s.members.has(id), "a member that is not in");
+      need(!s.members.get(id).home, "a home goes by a change of law");
+    }
+    const theirs = (g) => removed.includes(g.id) || removed.some((id) => same(g.holder, { key: id }));
+    const grants = lawOf(s).grants.filter(theirs).map((g) => ({ account: s.library, grant: g.id, since: g.since }));
+    return endGrants(s, grants, removed, e.body.seq);
+  }
   if (operation === "cancel") {
     need(statement.act === "cancel", "a cancellation");
     need(speaks(seen, signers, s.law.amend) || speaks(seen, signers, s.law.veto), "may not cancel", "badSignature");
@@ -577,7 +589,7 @@ function applyTogether(s, e, statement, world, evidence, now) {
     allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, true), "domain or seen");
     const g = seen[target]?.grants.find((g) => g.id === leave.grant && g.since === leave.since);
     allowed(g && speaks(seen, signers, g.holder), "not its holder");
-    return endGrant(s, { account: target, grant: g.id, since: g.since }, removed, e.body.seq);
+    return endGrants(s, [{ account: target, grant: g.id, since: g.since }], removed, e.body.seq);
   }
   const signers = votes(e, s.keys);
   need(parts.every((p) => p.act !== "cancel"), "a cancellation");
@@ -593,9 +605,9 @@ function applyTogether(s, e, statement, world, evidence, now) {
   return s;
 }
 
-/** End a grant and whoever was in by it. The law's text and revision stay, and so does what waits. */
-function endGrant(s, grant, removed, seq) {
-  const next = { ...s, ended: [...s.ended, grant], members: new Map(s.members) };
+/** End grants and whoever was in by them. The law's text and revision stay, and so does what waits. */
+function endGrants(s, grants, removed, seq) {
+  const next = { ...s, ended: [...s.ended, ...grants], members: new Map(s.members) };
   const homes = (l) => l.grants.filter((g) => g.id.startsWith("home:") && g.acts.includes("home.carry")).length;
   need(homes(lawOf(next)) === homes(lawOf(s)), "a home's place goes by a change of law");
   const out = [];

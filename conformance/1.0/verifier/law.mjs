@@ -141,7 +141,7 @@ export function install(old, next) {
 
 /** The statements a law entry holds: the fields of each shape, and the operations it is for. */
 export const STATEMENTS = {
-  act: { fields: ["domain", "target", "seen", "act"], operations: ["act", "admit", "cancel"] },
+  act: { fields: ["domain", "target", "seen", "act"], operations: ["act", "admit", "cancel", "end"] },
   amend: { fields: ["domain", "target", "seen", "amend"], operations: ["amend", "propose", "proposeRecovery"] },
   joint: { fields: ["domain", "parts", "seen"], part: ["target", "act"], operations: ["act"] },
   leave: { fields: ["domain", "target", "seen", "leave"], leave: ["grant", "since"], operations: ["leave"] },

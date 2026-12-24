@@ -6,11 +6,6 @@
       "id": "epoch-key-sharers",
       "waitsFor": "Write and freeze the 1.0 format",
       "what": "A signed case for who may make or share an epoch key: a reader that holds the epoch, signing the whole step."
-    },
-    {
-      "id": "one-owner-ends-a-member",
-      "waitsFor": "Limit and expire agent grants",
-      "what": "A law operation by which one owner alone ends a member, where a change of law needs several."
     }
   ],
   "markers": {
@@ -19,7 +14,6 @@
     "colophon-cli/member/1": "local",
     "colophon-cli/session/1": "local",
     "colophon-cli/state/1": "local",
-    "colophon-cli/session/1": "local",
     "colophon-law/account/v1": "derived",
     "colophon-law/key/v1": "signed",
     "colophon-law/v1": "signed",
@@ -166,6 +160,15 @@
           "access"
         ]
       },
+      "end": {
+        "required": [
+          "keys",
+          "evidence",
+          "statement",
+          "removed"
+        ],
+        "optional": []
+      },
       "cancel": {
         "required": [
           "keys",
@@ -251,7 +254,8 @@
         "operations": [
           "act",
           "admit",
-          "cancel"
+          "cancel",
+          "end"
         ]
       },
       "amend": {
