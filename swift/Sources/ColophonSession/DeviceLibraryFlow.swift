@@ -1038,6 +1038,9 @@ import os
         guard !plan.canBringIn, !plan.importAccessNamespaces.isEmpty, !facts.keysHereSignAtOnce else { return nil }
         if case .finishing = plan.importRequest?.state { return nil }
         if case .ended = plan.importRequest?.state { return nil }
+        // The wait is over: a key here puts the permission in force itself (`refreshJourney`), with no choice left to make.
+        if case .pending = plan.importRequest?.state, let due = plan.importRequest?.due, due <= settings.now(),
+           facts.thisDeviceIsKey || facts.passkeyIsKey { return nil }
         let owner = (try? originalApp.keychain.hasOwnerKey()) == true
             ? try? await KeyCustody.keyID(of: originalApp.keychain.ownerKeys) : nil
         let computers = kept.libraryKeys.filter {
