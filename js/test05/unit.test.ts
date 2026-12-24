@@ -316,10 +316,10 @@ describe('private state', () => {
   test('the journal and the saved state round trip, and garbage is refused or ignored', async () => {
     const j = new SessionJournal();
     j.account = 'a'.repeat(64); j.shownSeq = 18446744073709551615n; j.seenActivations.add(9007199254740993n); j.routes.set('h', true);
-    j.signedChanges.set('d', '{"policy":{}}'); j.answeredRemovals.add(4n); j.shownTransitions = ['t'];
+    j.answeredRemovals.add(4n); j.shownTransitions = ['t'];
     const back = SessionJournal.decode(j.encode());
-    expect([back.account, back.shownSeq, [...back.seenActivations], back.routes.get('h'), back.signedChanges.get('d'), [...back.answeredRemovals], back.shownTransitions])
-      .toEqual([j.account, j.shownSeq, [9007199254740993n], true, '{"policy":{}}', [4n], ['t']]);
+    expect([back.account, back.shownSeq, [...back.seenActivations], back.routes.get('h'), [...back.answeredRemovals], back.shownTransitions])
+      .toEqual([j.account, j.shownSeq, [9007199254740993n], true, [4n], ['t']]);
     expect(() => SessionJournal.decode(bytes('[1]'))).toThrow(StorageError);
     const saved = { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', bytes: bytes('p') }] };
     expect(decodeSaved(encodeSaved(saved))).toEqual(saved);

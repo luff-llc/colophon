@@ -4,7 +4,6 @@ import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.HomeStatus
-import com.luff.colophon.Pending
 import com.luff.colophon.SignForm
 import com.luff.colophon.accountCheckLibraryExpiry
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -596,7 +595,7 @@ class DeviceLibraryFlow(
             pending.delete()
             waitingKeyFile.delete()
             if (!session.syncNow()) _notice.value = LibraryFlowNotice.NotSyncing
-        } else _notice.value = LibraryFlowNotice.KeyWaiting(name, session.notices.pending.addingAt(id))
+        } else _notice.value = LibraryFlowNotice.KeyWaiting(name, session.notices.waiting.addingAt(id))
         refreshDates(session)
         return done
     }
@@ -665,7 +664,7 @@ class DeviceLibraryFlow(
     }
 
     private fun keys(st: SessionState): List<LibraryKey> {
-        val pending = st.notices.pending
+        val waitingChanges = st.notices.waiting
         val dates = _entryDates.value
         val rows = st.libraryKeys.filter { !it.provisional }.map { c ->
             val kind = when {
@@ -673,7 +672,7 @@ class DeviceLibraryFlow(
                 c.id == deviceOwnerId -> LibraryKey.Kind.THIS_DEVICE
                 else -> LibraryKey.Kind.OTHER_DEVICE
             }
-            val removal = pending.firstOrNull { c.id in it.removes }
+            val removal = waitingChanges.firstOrNull { c.id in it.dropsKeys }
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended,
                 isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
@@ -683,7 +682,7 @@ class DeviceLibraryFlow(
         val waiting = waitingKey()
         if (waiting != null && rows.none { it.id == waiting.id }) {
             rows.add(LibraryKey(waiting.id, waiting.kind, waiting.name, null, changesKeys = false, isLastOwner = false,
-                isWaiting = true, waitingUntilMs = pending.addingAt(waiting.id)))
+                isWaiting = true, waitingUntilMs = waitingChanges.addingAt(waiting.id)))
         }
         return rows
     }
@@ -758,7 +757,7 @@ class DeviceLibraryFlow(
     private fun end(ms: Long?): Long? = ms?.takeIf { it < NO_END_MS }
 
     /** When the waiting change that adds key [id] takes effect, when known. */
-    private fun List<Pending>.addingAt(id: String): Long? = firstOrNull { id in it.adds }?.dueMs
+    private fun List<WaitingChange>.addingAt(id: String): Long? = firstOrNull { change -> change.addsKeys.any { it.id == id } }?.dueMs
 
     private class WaitingKey(val id: String, val name: String, val kind: LibraryKey.Kind)
     private fun waitingKey(): WaitingKey? {
@@ -958,7 +957,7 @@ class DeviceLibraryFlow(
         if (!orProposed(session) { session.removeLibraryKey(key.id, ownerKeys(session, setOf(key.id))) }) return
         if (session.homes.isNotEmpty()) session.syncNow()
         if (session.libraryKeys.any { it.id == key.id })
-            _notice.value = LibraryFlowNotice.KeyRemovalWaiting(key.name, session.notices.pending.firstOrNull { key.id in it.removes }?.dueMs)
+            _notice.value = LibraryFlowNotice.KeyRemovalWaiting(key.name, session.notices.waiting.firstOrNull { key.id in it.dropsKeys }?.dueMs)
     }
 
     // Homes
@@ -987,7 +986,7 @@ class DeviceLibraryFlow(
         }
         val synced = session.syncNow()
         if (outcome !is HomesAppointment.Done && homes(session.state.value).none { it.address.trimEnd('/') == endpoint }) {
-            _notice.value = LibraryFlowNotice.ChangeWaiting(session.notices.pending.maxOfOrNull { it.dueMs ?: 0L }?.takeIf { it > 0 })
+            _notice.value = LibraryFlowNotice.ChangeWaiting(session.notices.waiting.filter { it.homes }.maxOfOrNull { it.dueMs })
             return@act
         }
         if (!synced) _notice.value = LibraryFlowNotice.NotSyncing
@@ -1007,7 +1006,7 @@ class DeviceLibraryFlow(
     suspend fun makeMainHome(id: String) = act {
         val session = openSession()
         if (homes(session.state.value).none { it.id == id && !it.isMain }) return@act
-        proposeAndSay(session, Json.write(mapOf("policy" to mapOf("primaryHome" to id))))
+        changeHome(session, "home.main", id)
     }
 
     /** Removes home [id]; never the main or only home. */
@@ -1015,13 +1014,13 @@ class DeviceLibraryFlow(
         val session = openSession()
         val current = homes(session.state.value)
         if (current.size < 2 || current.none { it.id == id && !it.isMain }) { _notice.value = LibraryFlowNotice.HomeCannotRemove; return@act }
-        proposeAndSay(session, Json.write(mapOf("homes" to mapOf("revoke" to listOf(id)))))
+        changeHome(session, "home.remove", id)
     }
 
-    private suspend fun proposeAndSay(session: ColophonSession, change: String) {
-        val digest = session.proposeTransition(change)
+    private suspend fun changeHome(session: ColophonSession, act: String, id: String) {
+        session.performAct(act, Json.write(mapOf("home" to id)))
         session.syncNow()
-        session.notices.pending.firstOrNull { it.digest == digest }?.let { _notice.value = LibraryFlowNotice.ChangeWaiting(it.dueMs) }
+        session.notices.waiting.filter { it.homes }.maxOfOrNull { it.dueMs }?.let { _notice.value = LibraryFlowNotice.ChangeWaiting(it) }
     }
 
     private fun owner(): AsyncKeyProvider =

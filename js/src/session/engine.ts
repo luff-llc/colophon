@@ -85,9 +85,13 @@ export class ColophonEngine {
    * changes nothing and consumes the action. `then` runs with the finished stores before anything else may run: the
    * finish and the persistence of its stores are one step, which a cancelled caller cannot cut in half.
    */
-  async execute(custody: KeyCustody, begin: (engine: AccountEngine) => AccountAction, then?: (written: Written) => Promise<void>, signal?: AbortSignal): Promise<Written> {
+  execute(custody: KeyCustody, begin: (engine: AccountEngine) => AccountAction, then?: (written: Written) => Promise<void>, signal?: AbortSignal): Promise<Written>;
+  /** The same for an action there may be none of: then nothing happens. */
+  execute(custody: KeyCustody, begin: (engine: AccountEngine) => AccountAction | undefined, then?: (written: Written) => Promise<void>, signal?: AbortSignal): Promise<Written | undefined>;
+  async execute(custody: KeyCustody, begin: (engine: AccountEngine) => AccountAction | undefined, then?: (written: Written) => Promise<void>, signal?: AbortSignal): Promise<Written | undefined> {
     throwIfAborted(signal);
     const action = this.run(begin);
+    if (!action) return undefined;
     try {
       const denial = plain<AccountDenial | undefined>(action.denial());
       if (denial) throw makeFault('Denied', `denied:${denialReason(denial)}`, denial.detail, denialReason(denial));

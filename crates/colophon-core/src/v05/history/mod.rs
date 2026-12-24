@@ -17,8 +17,8 @@ pub mod work;
 mod stage1_tests;
 
 pub use state::{
-    check_pending_transition, check_pending_veto, Activation, Claim, CombinedLibrary, HomeStatus, MemberRecord,
-    NotCurrent, Principal, State, Suspension,
+    check_pending_transition, check_pending_veto, Activation, Claim, CombinedLibrary, HomeStatus,
+    MemberRecord, NotCurrent, Principal, State, Suspension,
 };
 pub(crate) use state::{check_pending_veto_with, check_transition, TCheck};
 
@@ -96,6 +96,7 @@ pub fn check_receipt(
 /// The members a transition's `change` would add, judged as at activation in `s` with
 /// `issued_ms` (§9.3 "A grant inside a transition"): the same function the verifier applies, so
 /// the write side refuses at prepare what a verifier would find void.
+#[cfg(feature = "v5-writers")]
 pub(crate) fn check_transition_members(
     s: &State,
     change: &serde_json::Map<String, serde_json::Value>,
@@ -155,7 +156,11 @@ pub struct Persisted {
 /// machines). An earlier build would drop them, so its checkpoints are folded again.
 /// 15: replay law changes to retire vault slots belonging to removed controllers.
 /// 16: a member keeps the approver's grant it was let in under.
-const CHECKPOINT_VERSION: u32 = 16;
+/// 18: 1.0 libraries, and a law that asks new keys for a proof.
+/// 19: homes, importers and links come in by a change of law, and a derived law names the acts
+/// that let members in and its recovery keys.
+/// 20: writing kept from a member that stays names chains by their heads.
+const CHECKPOINT_VERSION: u32 = 20;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
@@ -231,7 +236,10 @@ impl Persisted {
     }
 
     pub(crate) fn required_version(&self) -> Option<String> {
-        self.checkpoint.as_ref()?.required_version.clone()
+        self.checkpoint
+            .as_ref()?
+            .required_version
+            .clone()
             .filter(|version| newer_release(version))
     }
 
@@ -305,7 +313,13 @@ impl Persisted {
     }
 
     /// Pair a verifier result with the exact objects and clock it used.
-    fn from_verdict(all: Objects, previous: &Self, now_ms: i64, verdict: Verdict, resumed: bool) -> Self {
+    fn from_verdict(
+        all: Objects,
+        previous: &Self,
+        now_ms: i64,
+        verdict: Verdict,
+        resumed: bool,
+    ) -> Self {
         let high_water = previous
             .high_water
             .clone()
@@ -435,11 +449,15 @@ impl Persisted {
         else {
             return Self::checkpoint(objects, &Self::default(), now_ms);
         };
-        let marks = saved.get("head_marks").cloned()
+        let marks = saved
+            .get("head_marks")
+            .cloned()
             .and_then(|m| serde_json::from_value::<BTreeMap<String, (u64, String)>>(m).ok())
             .filter(|m| check_head_marks(m).is_ok())
             .unwrap_or_default();
-        let floor = saved.get("stop_floor").cloned()
+        let floor = saved
+            .get("stop_floor")
+            .cloned()
             .and_then(|f| serde_json::from_value::<Option<(u64, Option<u64>)>>(f).ok())
             .flatten();
         let previous = Self {
@@ -496,7 +514,9 @@ impl Persisted {
     /// folded here and there are no receipts or competing heads to reconsider.
     fn can_append_home_entry(&self, now_ms: i64) -> bool {
         resume_point(&Objects::default(), self, now_ms).is_some()
-            && self.objects().is_some_and(|o| o.heads.is_empty() && o.pending.is_empty())
+            && self
+                .objects()
+                .is_some_and(|o| o.heads.is_empty() && o.pending.is_empty())
     }
 
     /// Run the normal candidate fold over just the new entry. The caller has
@@ -720,8 +740,18 @@ impl Entry {
         self.is_law() && self.env.value["operation"] == "act"
     }
 
-    fn is_law(&self) -> bool {
-        self.env.value["protocol"] == law::PROTOCOL && self.kind == "law"
+    pub(crate) fn is_law(&self) -> bool {
+        self.protocol() == law::PROTOCOL && self.kind == "law"
+    }
+
+    /// Whether the entry carries the 1.0 marker.
+    pub(crate) fn is_v1(&self) -> bool {
+        self.protocol() == law::PROTOCOL
+    }
+
+    /// The marker the entry carries, one [`entry_from_envelope`] knows.
+    pub(crate) fn protocol(&self) -> &str {
+        self.env.value["protocol"].as_str().unwrap_or_default()
     }
 }
 
@@ -751,12 +781,22 @@ pub(crate) fn newer_release(version: &str) -> bool {
         }
         parts.next().is_none().then_some(numbers)
     }
-    let running = env!("CARGO_PKG_VERSION").split('+').next().unwrap_or_default();
-    let (base, prerelease) = running.split_once('-').map_or((running, false), |(base, _)| (base, true));
-    triplet(version).zip(triplet(base)).is_some_and(|(required, current)| {
-        required > current || (required == current && prerelease)
-    })
+    let running = env!("CARGO_PKG_VERSION")
+        .split('+')
+        .next()
+        .unwrap_or_default();
+    let (base, prerelease) = running
+        .split_once('-')
+        .map_or((running, false), |(base, _)| (base, true));
+    triplet(version)
+        .zip(triplet(base))
+        .is_some_and(|(required, current)| {
+            required > current || (required == current && prerelease)
+        })
 }
+
+/// The marker of a library founded before 1.0, on every entry but its law entries.
+pub(crate) const BEFORE_V1: &str = "colophon/authority/5";
 
 pub(crate) fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
     use crate::v05::encoding::bounds::AUTHORITY_BODY;
@@ -771,12 +811,8 @@ pub(crate) fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
 
 fn entry_from_envelope(env: AuthEnvelope, bytes: &[u8]) -> Result<Entry, Failure> {
     let (h, _) = crate::v05::members::AuthorityHeader::split(env.value.clone())?;
-    let expected = if h.kind == "law" {
-        law::PROTOCOL
-    } else {
-        "colophon/authority/5"
-    };
-    if h.protocol != expected {
+    // Whether the marker is this library's is judged in the state, which has read its genesis.
+    if h.protocol != law::PROTOCOL && (h.kind == "law" || h.protocol != BEFORE_V1) {
         return Err(crate::v05::malformed(
             "unknown authority entry version or kind",
         ));
@@ -1121,7 +1157,14 @@ impl Folder<'_> {
                             chosen_ok = Some((*e, next));
                             break;
                         }
-                        Err(state::Outcome::Fail(f)) if frozen || e.is_law() || e.kind == CombinedLibrary::KIND => {
+                        Err(state::Outcome::Fail(f))
+                            if frozen
+                                || e.is_law()
+                                || e.kind == CombinedLibrary::KIND
+                                || st.as_ref().is_some_and(|s| {
+                                    s.protocol() != e.protocol() || state::retired_in_v1(s, e)
+                                }) =>
+                        {
                             verdict
                                 .set_aside
                                 .insert(crate::v05::encoding::digest(&e.raw), f);
@@ -1383,11 +1426,15 @@ mod tests {
         let saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
         let bytes = saved.to_bytes().unwrap();
         assert!(resumes_unchanged(&Objects::default(), &saved, NOW));
-        let warm = verify_history(&Objects::default(), &saved, NOW).state.unwrap();
+        let warm = verify_history(&Objects::default(), &saved, NOW)
+            .state
+            .unwrap();
         assert!(warm.prepared.len() > 0);
         let restored = Persisted::from_bytes(&bytes).unwrap();
         assert!(!restored.folded_here);
-        let cold = verify_history(&Objects::default(), &restored, NOW).state.unwrap();
+        let cold = verify_history(&Objects::default(), &restored, NOW)
+            .state
+            .unwrap();
         assert_eq!(cold.prepared.len(), 0);
         assert_eq!(restored.to_bytes().unwrap(), bytes);
         assert_eq!(
@@ -1411,7 +1458,8 @@ mod tests {
         let state = verify_history(&objects, &Persisted::default(), now)
             .state
             .unwrap();
-        let home = home::HomeState::new(state.primary_home().unwrap(), &objects, vec![], now).unwrap();
+        let home =
+            home::HomeState::new(state.primary_home().unwrap(), &objects, vec![], now).unwrap();
         let retained = home.persisted().unwrap();
         assert!(retained.can_append_home_entry(now));
         let prefix = resume_point(&Objects::default(), &retained, now).unwrap();
@@ -1614,7 +1662,8 @@ mod tests {
     fn a_checkpoint_without_a_constitution_is_folded_again() {
         let objects = vector("f2-unknown-kind-single-approve");
         let saved = Persisted::checkpoint(&objects, &Persisted::default(), NOW);
-        let mut old: serde_json::Value = serde_json::from_slice(&saved.to_bytes().unwrap()).unwrap();
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&saved.to_bytes().unwrap()).unwrap();
         old["version"] = serde_json::json!(11);
         let state = old["state"].as_object_mut().unwrap();
         assert!(state.remove("constitution").is_some());
@@ -1759,7 +1808,14 @@ mod tests {
         assert_eq!(cp.stopped(), None);
         let resumed = Persisted::from_bytes(&cp.to_bytes().unwrap()).unwrap();
         let late = verify_history(&all, &resumed, NOW);
-        let accepted = resumed.checkpoint.as_ref().unwrap().state.as_ref().unwrap().history();
+        let accepted = resumed
+            .checkpoint
+            .as_ref()
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .history();
         assert!(!late.branch.starts_with(accepted));
         late.check_home_replay(accepted).unwrap();
         let full = verify_history(&all, &Persisted::default(), NOW);

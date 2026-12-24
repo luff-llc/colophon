@@ -98,11 +98,10 @@ keeping a library (in its own --dir):
                       make that home (its address, as `homes` lists it) the one that orders the
                       library's changes
   homes remove <home> [--yes] [--dry-run]
-                      a home stops keeping the library (not the main one, nor the last). With
-                      the library's key alone either change waits its recovery delay, with a date
+                      a home stops keeping the library (not the main one, nor the last)
   home add <https://host>
                       ask another home for a place and add it (COLOPHON_PROVISION_TOKEN is
-                      its setup code); with the library's key alone it waits the recovery delay
+                      its setup code)
   write <part> <kind> <json> [--propose]
                       write one record as the acting key (a suggestion with --propose)
   fill <part> --count <n> [--tag <t>] [--feed-base <url>] [--write-feeds <dir>]
@@ -142,6 +141,14 @@ keeping a library (in its own --dir):
                       set up an empty library with a separate importer, without moving records
                       expiry requires the staging home or a loopback home
   Each combine step previews by default. Repeat with --yes --review <review> to apply it.
+  upgrade --from <library-id> --rehearse [--with <library-id>]
+                      move this library's records into a new one kept only in a temporary
+                      folder, compare the two, and delete it. Nothing is sent or changed.
+                      --with then brings a second library's records in and checks both
+  upgrade --from <library-id> [--yes --review <review>]
+                      make a new library at the same home, move every record into it with its
+                      original writer and date, and compare the two. The old library stays open.
+                      Run the same command again to go on after an interruption
   import books <file|folder> [--dry-run]
   import saved <reader-export.json> [--dry-run]
                       bring an export in as this directory's device; a dry run reports
@@ -203,7 +210,7 @@ commands:
                       adopt a change now or propose it for later. If a change removes
                       permission to write or propose, law do, adopt and propose ask
                       before a final sync (--yes for scripts). Sync other devices first
-  law cancel | law enact <proposal> [--yes]
+  law cancel | law enact <proposal> [--drop-late-writes] [--yes]
                       call off waiting changes, or finish a waiting change after its delay
                       (`colophon changes` lists them with their dates). If it ends writing,
                       confirm a check for later edits
@@ -530,7 +537,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         },
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
-        "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
+        "create" | "copy" | "combine" | "upgrade" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
         | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "say" | "inbox" | "requests"
         | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"

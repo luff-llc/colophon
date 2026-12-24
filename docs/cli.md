@@ -195,8 +195,8 @@ colophon keys request "$address" --label 'Robin' --owner     # on Robin's comput
 colophon keys add "$line"                                    # where the library was made
 ```
 
-From then on letting anyone in, giving more access and changing the rules need each owner's
-signature. Such a command signs its half and prints a line; nothing has changed yet.
+From then on letting anyone in, changing or ending access (`colophon revoke`) and changing the
+rules need each owner's signature. Such a command signs its half and prints a line; nothing has changed yet.
 
 ```sh
 colophon approve "$request"             # yours: prints `colophon cosign <line>`
@@ -208,8 +208,7 @@ colophon cosign "$answer"               # yours: completes it
 starts with one line for you. The change is read against each computer's own copy of the library; if
 the library changed in between, make it again.
 
-Alone, each owner still reads and writes, and ends an agent's or a device's access
-(`colophon revoke`). `keys request` without `--owner` adds another computer of the owner who runs
+Alone, each owner still reads and writes. `keys request` without `--owner` adds another computer of the owner who runs
 `keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
 nothing that needs both can change unless the library is recovered, so give each owner a second
 key. Either owner alone calls off a change that waits, a recovery included. `keys remove` takes an owner
@@ -444,6 +443,34 @@ The local MCP tools are `combine_bring_in`, `combine_take_back` and
 `combine_close`. Pass `from` and use the member serving the tool as the
 kept key. Repeat with both `yes: true` and the returned `review` to apply.
 Scoped agent and relay connections do not offer these tools.
+
+### Move a whole library into a new one
+
+Rehearse first. This reads only what this computer holds, builds the new library in a
+temporary folder, compares the two and deletes it. It contacts no home and changes nothing:
+
+```sh
+colophon --json upgrade --from "$OLD" --rehearse
+```
+
+Add `--with "$SECOND"` to also rehearse bringing a second library's records in. Its result is
+under `with`: what arrived, what could not (`cantBringHere`), and what both hold.
+
+Parts that no key here can read are listed as `unread`. A rehearsal goes on without them and
+does not exit 0; the move itself refuses until a key here can read them.
+
+Then preview and apply with the returned `review`, as for `combine`:
+
+```sh
+colophon --json upgrade --from "$OLD"
+colophon --json upgrade --from "$OLD" --yes --review "$REVIEW"
+```
+
+It exits 0 only when the new library, as its home returns it, holds the same as the old one.
+After an interruption, or a later change to the old library, preview and apply again: it goes
+on with the same new library and moves only the rest. `toDoAgain` lists what cannot move:
+members ask to join again, other keys are added again, and the law and thresholds are set
+again. The old library stays open until you close it with `combine --close`.
 
 ### Ask the owner for temporary access
 

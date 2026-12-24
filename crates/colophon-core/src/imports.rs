@@ -1,6 +1,7 @@
 //! Encrypted import publication, immutable evidence and historical alternatives.
 //! The enclosing ordinary operation supplies encryption, signature, admission and namespace scope.
-use super::{Account, LawEvidence, PendingAction};
+use super::{Account, LawEvidence, PendingAction, UnprovenKey};
+use crate::v05::write::SignatureResult;
 use crate::{
     domain::{AuthorContext, DomainModule, ProjectionState},
     ensure,
@@ -23,6 +24,7 @@ pub const BATCH_KIND: &str = "colophon.importBatch";
 pub use super::take_back::TAKE_BACK_LIMIT;
 /// Maximum encoded publication size; large originals belong in blobs.
 pub const MAX_BATCH_BYTES: usize = 1024 * 1024;
+const REFUSED_AT_SOURCE: &str = "refused by the source library when it was written";
 
 /// One effective clean output, authenticated by the enclosing batch signature.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,6 +78,59 @@ pub struct ImportBatch {
     #[serde(default)]
     pub blobs: Vec<crate::blobs::BlobManifest>,
 }
+/// Who first wrote an imported record and when, carried in the batch's evidence as `written`.
+/// The fold shows and judges the record under it: without it a moved record would take the
+/// importer's date and name, and an agent's answer would be refused as the importer's.
+/// The import grant is what vouches for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Written {
+    /// The first writer's member ID.
+    pub author: String,
+    /// The writer's label in the source library.
+    pub label: String,
+    /// The writer's member kind there.
+    pub kind: crate::model::MemberKind,
+    /// The first operation's `created`, exactly as signed.
+    pub created: String,
+}
+impl Written {
+    /// The attribution `evidence` carries; `None` when it carries none.
+    pub fn of(evidence: &Value) -> Result<Option<Self>> {
+        let Some(value) = evidence.get("written") else {
+            return Ok(None);
+        };
+        let written: Self = serde_json::from_value(value.clone())?;
+        ensure(
+            crate::v05::encoding::is_lower_hex(&written.author, 32)
+                && written.label.len() <= 200
+                && (written.created.is_empty()
+                    || crate::v05::encoding::parse_date(&written.created).is_some()),
+            "Invalid import attribution",
+        )?;
+        Ok(Some(written))
+    }
+
+    /// The operation and context as the first writer's, keeping the import's own order.
+    fn attribute(&self, op: &mut OperationView, context: &mut AuthorContext) {
+        op.author = self.author.clone();
+        op.author_label = self.label.clone();
+        op.created = self.created.clone();
+        op.origin = if self.kind == crate::model::MemberKind::Agent { "ai" } else { "person" }.into();
+        context.kind = self.kind;
+    }
+}
+
+/// Evidence without its attribution, for telling whether two publications carry one source
+/// operation: an import made before attribution was carried is still that operation's import.
+fn without_written(evidence: &Value) -> Value {
+    let mut evidence = evidence.clone();
+    if let Some(map) = evidence.as_object_mut() {
+        map.remove("written");
+    }
+    evidence
+}
+
 fn check_blob_operation(kind: &str, payload: &Value) -> Result<()> {
     ensure(
         payload["reference"].as_str().is_some_and(|r| !r.is_empty()),
@@ -146,6 +201,11 @@ impl ImportState {
         self.batches.get(key)?.get("evidence")
     }
 
+    /// Operations this namespace admitted and refused to apply.
+    pub(crate) fn refused(&self) -> &BTreeSet<String> {
+        &self.invalid
+    }
+
     pub(crate) fn bind_admitted_prefix(&mut self, prefix: String) {
         self.revision = prefix;
     }
@@ -196,6 +256,7 @@ impl ImportState {
             batch.evidence.is_object(),
             "Import evidence must be an object",
         )?;
+        Written::of(&batch.evidence)?;
         ensure(
             batch.children.len() <= 1024
                 && batch.alternatives.len() <= 1024
@@ -320,6 +381,7 @@ impl ImportState {
             if self.batches.contains_key(&batch.key) {
                 return;
             }
+            let written = Written::of(&batch.evidence).ok().flatten();
             // All structural and reservation checks precede every mutation. Domain CAS failures
             // are retained normal alternatives, not a partially published transaction.
             let library = &context.library;
@@ -348,6 +410,10 @@ impl ImportState {
                 child_op.id = id.clone();
                 child_op.kind = child.kind.clone();
                 child_op.payload = child.payload.clone();
+                let mut child_context = context.clone();
+                if let Some(written) = &written {
+                    written.attribute(&mut child_op, &mut child_context);
+                }
                 if crate::imports::blob_kind(&child.kind) {
                     if self.apply_blob(&child_op, true).is_err() {
                         self.invalid.insert(op.id.clone());
@@ -369,7 +435,7 @@ impl ImportState {
                 {
                     invalid_operations.extend(state.apply_with_rejection(&child_op, kind));
                 } else {
-                    projection.apply_with_context(&child_op, context, child.baseline);
+                    projection.apply_with_context(&child_op, &child_context, child.baseline);
                 }
                 outputs.insert(child.key.clone(), id);
             }
@@ -684,6 +750,7 @@ pub struct VerifiedOperation {
     pub(crate) declared: bool,
     pub(crate) original: Option<Value>,
     pub(crate) omission: Option<&'static str>,
+    pub(crate) written: Written,
     pub(crate) order: Option<(u64, String, String)>,
 }
 
@@ -749,6 +816,15 @@ impl VerifiedOperation {
         )
     }
 
+    /// The file a blob operation is about.
+    pub(super) fn blob_digest(&self) -> Option<&str> {
+        match self.kind.as_str() {
+            "colophon.blobPublish" => self.payload["manifest"]["descriptor"]["digest"].as_str(),
+            "colophon.blobReference" => self.payload["digest"].as_str(),
+            _ => None,
+        }
+    }
+
     /// Namespace in which to publish this operation and track its translated revisions.
     pub fn namespace(&self) -> &str {
         &self.namespace
@@ -761,7 +837,11 @@ impl VerifiedOperation {
 
     fn evidence(&self) -> Value {
         if let Some(evidence) = &self.original {
-            return evidence.clone();
+            let mut evidence = evidence.clone();
+            if evidence.get("written").is_none() {
+                evidence["written"] = json!(self.written);
+            }
+            return evidence;
         }
         let mut evidence = source_tuple(
             &self.source_library,
@@ -776,6 +856,7 @@ impl VerifiedOperation {
             evidence["payload"]["manifest"] = self.payload["manifest"]["descriptor"].clone();
         }
         evidence["version"] = json!(self.version);
+        evidence["written"] = json!(self.written);
         if self.level == Level::Propose {
             evidence["proposal"] = json!("accepted");
         }
@@ -812,29 +893,19 @@ impl VerifiedOperation {
     }
 }
 
-fn map_revision(value: &mut Value, revisions: &BTreeMap<String, String>) {
+/// Replace every operation ID of `revisions` in `value`, except inside the fields named in `kept`.
+pub fn translate_revisions(value: &mut Value, kept: &[&str], revisions: &BTreeMap<String, String>) {
     match value {
         Value::String(id) => {
             if let Some(mapped) = revisions.get(id) {
                 *id = mapped.clone();
             }
         }
-        Value::Array(list) => list.iter_mut().for_each(|v| map_revision(v, revisions)),
-        Value::Object(map) => map.values_mut().for_each(|v| map_revision(v, revisions)),
+        Value::Array(list) => list.iter_mut().for_each(|v| translate_revisions(v, kept, revisions)),
+        Value::Object(map) => map.iter_mut()
+            .filter(|(field, _)| !kept.contains(&field.as_str()))
+            .for_each(|(_, v)| translate_revisions(v, kept, revisions)),
         _ => {}
-    }
-}
-
-/// Remap revision references in the payload fields selected by a domain module.
-pub fn translate_revision_fields(
-    payload: &mut Value,
-    fields: &[&str],
-    revisions: &BTreeMap<String, String>,
-) {
-    for field in fields {
-        if let Some(value) = payload.get_mut(*field) {
-            map_revision(value, revisions);
-        }
     }
 }
 
@@ -919,6 +990,9 @@ pub trait CombineHost {
         &mut self,
         batches: Vec<(String, ImportBatch)>,
     ) -> std::result::Result<(), Self::Error>;
+    /// The signature of a key the kept library takes over, by that key itself, over its
+    /// `statement`: it proves the key is held.
+    fn prove(&mut self, key: &UnprovenKey) -> std::result::Result<SignatureResult, Self::Error>;
     /// Sign and store a kept-library amendment.
     fn adopt(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error>;
     /// Publish the kept replica before closing the source.
@@ -946,6 +1020,37 @@ pub struct CopyPlan {
     operations: Vec<VerifiedOperation>,
     #[serde(skip)]
     source: String,
+}
+
+impl CopyPlan {
+    pub(super) fn operations(&self) -> &[VerifiedOperation] {
+        &self.operations
+    }
+
+    pub(super) fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// The files these operations publish: namespace and descriptor, each once.
+    pub fn files(&self) -> Vec<(String, crate::blobs::BlobDescriptor)> {
+        let mut seen = BTreeSet::new();
+        self.operations.iter()
+            .filter(|op| op.kind == "colophon.blobPublish")
+            .filter_map(|op| {
+                let descriptor: crate::blobs::BlobDescriptor =
+                    serde_json::from_value(op.payload["manifest"]["descriptor"].clone()).ok()?;
+                seen.insert((op.namespace.clone(), descriptor.digest.clone()))
+                    .then(|| (op.namespace.clone(), descriptor))
+            })
+            .collect()
+    }
+
+    /// Leave out files whose bytes are not here, for a rehearsal that reports them instead.
+    pub fn without_files(&mut self, absent: &BTreeSet<(String, String)>) {
+        self.operations.retain(|op| {
+            op.blob_digest().is_none_or(|d| !absent.contains(&(op.namespace.clone(), d.to_owned())))
+        });
+    }
 }
 
 /// A group of operations with the same namespace, kind, level and version.
@@ -1022,8 +1127,8 @@ impl ImportReport {
 }
 
 #[derive(Default)]
-struct PreparedImports {
-    writes: Vec<(String, ImportBatch)>,
+pub(super) struct PreparedImports {
+    pub(super) writes: Vec<(String, ImportBatch)>,
     shared: BTreeSet<(String, String, String)>,
     already_imported: usize,
     conflicts_expected: usize,
@@ -1031,19 +1136,10 @@ struct PreparedImports {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum ImportMode {
+pub(super) enum ImportMode {
     Copy,
     Combine,
     BringIn,
-}
-
-/// Whether import access comes from creation or from a subsequent grant.
-#[derive(Clone, Copy)]
-pub enum ImportDestination {
-    /// The initial device receives import access before the home is appointed.
-    New,
-    /// An existing library grants import access under its current policy.
-    Existing,
 }
 
 impl Account {
@@ -1124,6 +1220,17 @@ impl Account {
                 payload: p["payload"].clone(),
                 original: None,
                 omission: None,
+                written: {
+                    let member = self.d.auth.member(author);
+                    Written {
+                        author: author.into(),
+                        label: member.map_or_else(String::new, |m| m.request.label.clone()),
+                        kind: member.map_or(crate::model::MemberKind::Device, |m| {
+                            super::derived::model_kind(&m.request.kind)
+                        }),
+                        created: p["created"].as_str().unwrap_or_default().into(),
+                    }
+                },
                 order: None,
             });
             Ok(())
@@ -1185,6 +1292,19 @@ impl Account {
                 }
             }
         }
+        // What the source refused to apply must not take effect under an importer's access.
+        for ns in &readable {
+            let Some(folded) = self.d.folded.get(*ns) else { continue };
+            let refused = folded.fold.state.refused();
+            if refused.is_empty() {
+                continue;
+            }
+            for op in out.iter_mut().filter(|op| op.namespace == **ns && op.omission.is_none()) {
+                if refused.contains(&op.operation_id) {
+                    op.omission = Some(REFUSED_AT_SOURCE);
+                }
+            }
+        }
         out.sort_by(|a, b| {
             (&a.namespace, a.position(), &a.signed_body_digest).cmp(&(
                 &b.namespace,
@@ -1223,7 +1343,9 @@ impl Account {
     /// of its own on the same machine. The home still checks every imported write.
     pub fn combine_import_scope_of(&self, member: &str) -> Vec<String> {
         // Signed terms bound the request. A later member.limit can narrow them further.
-        let Some(current) = self.members().into_iter()
+        let Some(current) = self
+            .members()
+            .into_iter()
             .find(|m| m.member.id == member && m.member.revoked_at.is_none())
         else {
             return Vec::new();
@@ -1261,21 +1383,17 @@ impl Account {
         spaces
     }
 
-    /// An import access change still being considered for this exact signed request.
-    pub fn pending_combine_import(&self, request: &[u8]) -> Option<crate::v05::account::PendingTransition> {
-        use crate::v05::encoding::{decode_base64, digest, strict_parse};
-        let pending = self.pending();
-        self.objects().pending.iter().find_map(|envelope| {
-            let envelope = strict_parse(envelope).ok()?;
-            let body = decode_base64(envelope["body"].as_str()?, 1 << 22).ok()?;
-            let transition = strict_parse(&body).ok()?;
-            let held = decode_base64(transition["change"]["grant"]["request"].as_str()?, 1 << 16).ok()?;
-            if held != request || transition["change"]["grant"]["terms"]["import"] != true {
-                return None;
-            }
-            let id = digest(&body);
-            pending.iter().find(|p| p.digest == id).cloned()
-        })
+    /// The waiting change of law that lets in the key which signed this import request.
+    pub fn pending_combine_import(
+        &self,
+        request: &[u8],
+    ) -> Option<crate::v05::account::WaitingLaw> {
+        let member = crate::v05::members::Request::parse(request, false)
+            .ok()?
+            .member_id();
+        self.law_waiting()
+            .into_iter()
+            .find(|waiting| waiting.admits.iter().any(|(id, _)| *id == member))
     }
 
     /// Prepare one admitted operation for Engine::begin_import. A retry that finds the
@@ -1312,6 +1430,7 @@ impl Account {
                 self.id().as_str(),
                 batch.key
             ]))?);
+            // A detached copy says nothing of the library it came from, its writers included.
             batch.key = format!("copy-{token}");
             batch.evidence = json!({"copy":token,"kind":op.kind});
         }
@@ -1324,14 +1443,20 @@ impl Account {
             Some(published) => {
                 let bytes =
                     crate::records::canonical(&batch).map_err(|e| malformed(e.to_string()))?;
+                let mut unattributed = batch.clone();
+                unattributed.evidence = without_written(&batch.evidence);
+                let earlier = crate::records::canonical(&unattributed)
+                    .map_err(|e| malformed(e.to_string()))?;
                 require(
                     published == crate::records::digest(&bytes)
+                        || published == crate::records::digest(&earlier)
                         || (op.kind == "colophon.blobPublish"
                             && self.d.folded[&op.namespace]
                                 .fold
                                 .state
                                 .import_evidence(&key)
-                                == Some(&batch.evidence)),
+                                .map(without_written)
+                                == Some(unattributed.evidence)),
                     "source tuple already bound to another import",
                 )?;
                 None
@@ -1392,16 +1517,17 @@ impl Account {
             require(
                 op.version == 1
                     && !op.declared
-                    && self.modules().module(&op.namespace).is_some_and(|module| {
-                        module.operation_spec(&op.kind).is_some()
-                    }),
+                    && self
+                        .modules()
+                        .module(&op.namespace)
+                        .is_some_and(|module| module.operation_spec(&op.kind).is_some()),
                 "the kept library needs a supported source kind and version",
             )
         }
     }
 
     fn imported_children(&self, op: &VerifiedOperation) -> TransferResult<Vec<VerifiedOperation>> {
-        if op.kind != BATCH_KIND {
+        if op.kind != BATCH_KIND || op.omission.is_some() {
             return Ok(vec![op.clone()]);
         }
         require(
@@ -1426,6 +1552,8 @@ impl Account {
             "source import contains historical alternatives, baseline outputs or legacy blobs",
         )?;
         let current = preserves_identity(&batch, &op.namespace);
+        let written = Written::of(&batch.evidence).map_err(|e| malformed(e.to_string()))?;
+        let refused = self.d.folded[&op.namespace].fold.state.refused();
         batch
             .children
             .iter()
@@ -1448,6 +1576,8 @@ impl Account {
                     evidence
                 });
                 Ok(VerifiedOperation {
+                    omission: refused.contains(&id).then_some(REFUSED_AT_SOURCE),
+                    written: written.clone().unwrap_or_else(|| op.written.clone()),
                     operation_id: id,
                     kind: child.kind.clone(),
                     version: original
@@ -1533,7 +1663,9 @@ impl Account {
             if blob_kind(&op.kind) || op.kind == BATCH_KIND {
                 continue;
             }
-            let Some(id) = op.payload["id"].as_str() else { continue };
+            let Some(id) = op.payload["id"].as_str() else {
+                continue;
+            };
             let category = if op.declared {
                 op.kind.clone()
             } else {
@@ -1557,13 +1689,16 @@ impl Account {
                 // A device's decisions belong to the library it signed them in: never carried, never
                 // counted as left behind.
                 op.namespace != crate::catalog::DEVICE_DECISIONS.namespace
-                    && self.d
-                    .auth
-                    .member(self.identity().id())
-                    .and_then(|member| member.terms.records())
-                    .and_then(|terms| terms.iter().find(|entry| entry.namespace == op.namespace))
-                    .and_then(|entry| entry.kinds.as_ref())
-                    .is_none_or(|kinds| kinds.contains(&op.kind))
+                    && self
+                        .d
+                        .auth
+                        .member(self.identity().id())
+                        .and_then(|member| member.terms.records())
+                        .and_then(|terms| {
+                            terms.iter().find(|entry| entry.namespace == op.namespace)
+                        })
+                        .and_then(|entry| entry.kinds.as_ref())
+                        .is_none_or(|kinds| kinds.contains(&op.kind))
             }),
         )
     }
@@ -1615,21 +1750,17 @@ impl Account {
     }
 
     /// Preview a fresh kept library with the source's current namespace documents.
-    pub fn combine_new_plan(&self, readers: &[&Account], expires: Option<&crate::v05::account::LibraryExpiry>) -> TransferResult<CopyPlan> {
+    pub fn combine_new_plan(
+        &self,
+        readers: &[&Account],
+        expires: Option<&crate::v05::account::LibraryExpiry>,
+    ) -> TransferResult<CopyPlan> {
         self.check_combine_close()?;
         require(
             self.combined_into().is_none(),
             "the source already has a kept library",
         )?;
-        let (imports, operations) = self.combine_operations(readers)?;
-        let counts = self
-            .d
-            .auth
-            .namespaces()
-            .iter()
-            .map(|ns| (ns.clone(), BTreeMap::new()))
-            .collect();
-        let mut plan = self.preview_empty_destination(imports, operations, counts);
+        let mut plan = self.fresh_library_plan(readers, &[])?;
         if let Some(expiry) = expires {
             expiry.check_time(self.now_ms)?;
             plan.expires_at = Some(crate::v05::write::format_date(expiry.expires_ms() as i64));
@@ -1637,8 +1768,29 @@ impl Account {
         Ok(plan)
     }
 
+    /// Every operation of this library, checked against an empty library with its kinds.
+    pub(super) fn fresh_library_plan(
+        &self,
+        readers: &[&Account],
+        without: &[String],
+    ) -> TransferResult<CopyPlan> {
+        let (imports, operations) = self.combine_operations_without(readers, without)?;
+        let counts = self
+            .d
+            .auth
+            .namespaces()
+            .iter()
+            .map(|ns| (ns.clone(), BTreeMap::new()))
+            .collect();
+        Ok(self.preview_empty_destination(imports, operations, counts))
+    }
+
     /// The CLI and SDK preview of a combine into a new library.
-    pub fn combine_new_preview(&self, readers: &[&Account], expires: Option<&crate::v05::account::LibraryExpiry>) -> TransferResult<Value> {
+    pub fn combine_new_preview(
+        &self,
+        readers: &[&Account],
+        expires: Option<&crate::v05::account::LibraryExpiry>,
+    ) -> TransferResult<Value> {
         let mut value = json!(self.combine_new_plan(readers, expires)?);
         value["operations"] = value["counts"].take();
         value["intoNew"] = json!(true);
@@ -1649,32 +1801,55 @@ impl Account {
     }
 
     fn combine_known_kinds(&self) -> BTreeMap<String, Vec<String>> {
-        self.d.auth.namespaces().iter().filter_map(|space| {
-            let module = self.modules().module(space)?;
-            let kinds = module.cached_operations().iter().map(|operation| operation.name.clone()).collect();
-            Some((space.clone(), kinds))
-        }).collect()
+        self.d
+            .auth
+            .namespaces()
+            .iter()
+            .filter_map(|space| {
+                let module = self.modules().module(space)?;
+                let kinds = module
+                    .cached_operations()
+                    .iter()
+                    .map(|operation| operation.name.clone())
+                    .collect();
+                Some((space.clone(), kinds))
+            })
+            .collect()
     }
 
     // A screen names a library by the name its people gave it (`library.names`), never by the
     // label its first key was made with ("Owner", a device's name): with none, the app names
     // it by the app that made it and when.
     fn combine_source_label(&self, readers: &[&Account]) -> Option<String> {
-        readers.iter().filter(|reader| reader.id() == self.id() && reader.head() == self.head())
+        readers
+            .iter()
+            .filter(|reader| reader.id() == self.id() && reader.head() == self.head())
             .find_map(|reader| reader.library_display_label())
             .or_else(|| self.library_display_label())
     }
 
     fn combine_app_access(&self, kept: Option<&Account>) -> Vec<Value> {
-        self.d.auth.state().members().iter()
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
             .filter(|m| {
                 let id = m.request.member_id();
                 m.request.kind == crate::v05::members::MemberKind::App
                     && m.revoked_seq.is_none()
                     && m.expires_ms.is_none_or(|end| end >= self.now_ms)
-                    && self.d.auth.state().member_granted_at(&id, false, self.now_ms)
+                    && self
+                        .d
+                        .auth
+                        .state()
+                        .member_granted_at(&id, false, self.now_ms)
                     && kept.is_none_or(|into| {
-                        !into.d.auth.state().member_granted_at(&id, false, into.now_ms)
+                        !into
+                            .d
+                            .auth
+                            .state()
+                            .member_granted_at(&id, false, into.now_ms)
                     })
             })
             .map(|m| {
@@ -1684,12 +1859,9 @@ impl Account {
             .collect()
     }
 
-    /// Select the import grant wait from the destination's creation state.
-    pub fn import_grant_delay(&self, destination: ImportDestination) -> u64 {
-        match destination {
-            ImportDestination::New => 0,
-            ImportDestination::Existing => self.policy().recovery_delay,
-        }
+    /// The seconds the law makes an import grant wait: what it makes every change wait.
+    pub fn import_grant_delay(&self) -> u64 {
+        self.d.auth.state().law_in_force().amend_delay
     }
 
     /// Prepare the ordinary import publications for a marked copy. Hosts sign and store
@@ -1709,16 +1881,47 @@ impl Account {
         Ok(writes.writes)
     }
 
-    fn combine_operations(
+    /// The clock of every operation this library took in by import, by the operation's ID here.
+    pub(super) fn imported_clocks(&self, namespace: &str) -> TransferResult<Vec<(String, u64)>> {
+        let mut out = Vec::new();
+        for op in self.read_import_operations(false, Some(namespace))? {
+            if op.kind == BATCH_KIND && op.omission.is_none() {
+                out.extend(self.imported_children(&op)?.into_iter().map(|c| (c.operation_id, c.clock)));
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn combine_operations(
         &self,
         readers: &[&Account],
+    ) -> TransferResult<(ImportReport, Vec<VerifiedOperation>)> {
+        self.combine_operations_without(readers, &[])
+    }
+
+    /// Whether `reader` is at this replica's head and may read all of `namespace`.
+    pub(super) fn reads_all(&self, reader: &Account, namespace: &str) -> bool {
+        reader.head() == self.head()
+            && reader.scope.as_ref().is_none_or(|scope| scope.contains(namespace))
+            && reader.access(namespace).is_none()
+            && reader.d.auth.member(reader.identity().id()).is_none_or(|member| {
+                member.terms.records().is_some_and(|records| {
+                    records.iter().any(|entry| entry.namespace == namespace && entry.kinds.is_none())
+                })
+            })
+    }
+
+    /// The same, leaving out the namespaces in `without`.
+    pub(super) fn combine_operations_without(
+        &self,
+        readers: &[&Account],
+        without: &[String],
     ) -> TransferResult<(ImportReport, Vec<VerifiedOperation>)> {
         self.refuse_if_stopped()?;
         require(
             readers.iter().all(|reader| reader.id() == self.id()),
             "combine readers must belong to the source library",
         )?;
-        let head = self.head();
         let mut operations = Vec::new();
         let mut report = ImportReport {
             authority_history: self.d.auth.state().history().len(),
@@ -1726,20 +1929,11 @@ impl Account {
         };
         for namespace in self.d.auth.namespaces() {
             // Each library keeps its own device decisions: they are never carried or awaited.
-            if namespace.as_str() == crate::catalog::DEVICE_DECISIONS.namespace {
+            if namespace.as_str() == crate::catalog::DEVICE_DECISIONS.namespace || without.contains(namespace) {
                 continue;
             }
             let rows = readers.iter().copied()
-                .filter(|reader| {
-                    reader.head() == head
-                        && reader.scope.as_ref().is_none_or(|scope| scope.contains(namespace))
-                        && reader.access(namespace).is_none()
-                        && reader.d.auth.member(reader.identity().id()).is_none_or(|member| {
-                            member.terms.records().is_some_and(|records| {
-                                records.iter().any(|entry| &entry.namespace == namespace && entry.kinds.is_none())
-                            })
-                        })
-                })
+                .filter(|reader| self.reads_all(reader, namespace))
                 .find_map(|reader| reader.read_import_operations(false, Some(namespace)).ok()
                     .map(|rows| reader.scan_import(rows, |_| true)))
                 .ok_or_else(|| Failure::Unavailable(format!(
@@ -1780,9 +1974,7 @@ impl Account {
         }
         let app_access = from.combine_app_access(Some(into));
         if !app_access.is_empty() {
-            blockers.insert(
-                "Apps need to ask for access in the kept library.".into(),
-            );
+            blockers.insert("Apps need to ask for access in the kept library.".into());
         }
         let (mut imports, source_operations) = if from.is_combined_frozen() {
             (ImportReport::default(), Vec::new())
@@ -1803,24 +1995,35 @@ impl Account {
         let before = colophon_law::law_keys(into.d.auth.state().law_in_force());
         let after = colophon_law::law_keys(&draft);
         let newly_named = |id: &String| after.contains(id) && !before.contains(id);
-        let key_access = from.controllers().into_iter()
+        let key_access = from
+            .controllers()
+            .into_iter()
             .filter(|key| newly_named(&key.id))
             .map(|key| key.label)
             .collect::<BTreeSet<_>>()
-            .into_iter().collect();
-        let device_access = from.members().into_iter()
-            .filter(|item| item.member.kind == crate::model::MemberKind::Device && newly_named(&item.member.id))
+            .into_iter()
+            .collect();
+        let device_access = from
+            .members()
+            .into_iter()
+            .filter(|item| {
+                item.member.kind == crate::model::MemberKind::Device && newly_named(&item.member.id)
+            })
             .map(|item| item.member.label)
             .collect::<BTreeSet<_>>()
-            .into_iter().collect();
+            .into_iter()
+            .collect();
         Ok(CombinePlan {
             closing_library_name: from.combine_source_label(readers),
             kept_library_name: into.library_display_label(),
             key_access,
             device_access,
-            status: successor
-                .as_ref()
-                .map(|s| format!("Combined into {}", s.label.as_deref().unwrap_or("another library"))),
+            status: successor.as_ref().map(|s| {
+                format!(
+                    "Combined into {}",
+                    s.label.as_deref().unwrap_or("another library")
+                )
+            }),
             open_kept_library: successor
                 .as_ref()
                 .map(|s| format!("{} {}", s.into, s.address)),
@@ -1857,16 +2060,20 @@ impl Account {
             "verify both libraries before closing",
         )?;
         require(
-            !self.d.judgement.records.iter().any(|r| {
-                matches!(r.outcome, Outcome::Held(_) | Outcome::NewerFormat)
-            }),
+            !self
+                .d
+                .judgement
+                .records
+                .iter()
+                .any(|r| matches!(r.outcome, Outcome::Held(_) | Outcome::NewerFormat)),
             "some source records still need to be verified",
         )?;
         use crate::v05::live::LiveVerdict;
         require(
-            !self.live_verdicts().iter().any(|(_, v)| {
-                matches!(v, LiveVerdict::Quarantined(_) | LiveVerdict::Equivocation)
-            }),
+            !self
+                .live_verdicts()
+                .iter()
+                .any(|(_, v)| matches!(v, LiveVerdict::Quarantined(_) | LiveVerdict::Equivocation)),
             "verify the source's latest changes before closing",
         )?;
         let (report, operations) = self.combine_operations(&[self])?;
@@ -1874,7 +2081,10 @@ impl Account {
         let mut revisions = BTreeMap::new();
         for op in operations {
             if let Some(reason) = op.omission {
-                require(reason != "pending proposal has no accepted result", "resolve pending proposals before closing")?;
+                require(
+                    reason != "pending proposal has no accepted result",
+                    "resolve pending proposals before closing",
+                )?;
                 continue;
             }
             let prior = revisions.entry(op.namespace.clone()).or_default();
@@ -1942,7 +2152,8 @@ impl Account {
                 && into.write_denial(ns).is_none()
                 && entry.is_some_and(|e| {
                     e.kinds.as_ref().is_none_or(|kinds| {
-                        kinds.iter().any(|k| k == kind) && (!may_import || kinds.iter().any(|k| k == BATCH_KIND))
+                        kinds.iter().any(|k| k == kind)
+                            && (!may_import || kinds.iter().any(|k| k == BATCH_KIND))
                     })
                 })
                 && into.modules().role_allows(
@@ -1965,16 +2176,18 @@ impl Account {
         });
         source.retain(|op| {
             let admitted = may_write(&op.namespace, &op.kind)
-                && (!may_import || member.is_some_and(|m| m.terms.conditions().is_none())
+                && (!may_import
+                    || member.is_some_and(|m| m.terms.conditions().is_none())
                     || into.d.auth.kinds(&op.namespace).is_none())
                 && (blob_kind(&op.kind)
                     || match into.d.auth.kinds(&op.namespace) {
                         Some(kinds) => op.declared && kinds.get(&op.kind).is_some(),
                         None => {
                             !op.declared
-                                && into.modules().module(&op.namespace).is_some_and(|m| {
-                                    m.operation_spec(&op.kind).is_some()
-                                })
+                                && into
+                                    .modules()
+                                    .module(&op.namespace)
+                                    .is_some_and(|m| m.operation_spec(&op.kind).is_some())
                         }
                     });
             let counts = if admitted {
@@ -2023,12 +2236,31 @@ impl Account {
             && cant_bring_here.is_empty()
             && from.check_aside_copies(into).is_ok();
         let review = digest(&crate::v05::encoding::canonical(&json!([
-            "bring-in", from.id().as_str(), from.identity().id(), from.head(),
-            into.id().as_str(), into.identity().id(), into.head(), spaces,
-            source.iter().map(|op| &op.signed_body_digest).collect::<Vec<_>>(),
-            prepared.writes.iter().map(|(ns, batch)| (ns, &batch.key)).collect::<Vec<_>>(),
-            operations, cant_bring_here, blockers, imports, prepared.conflicts_expected,
-            prepared.already_imported, can_close_source, import_access_namespaces
+            "bring-in",
+            from.id().as_str(),
+            from.identity().id(),
+            from.head(),
+            into.id().as_str(),
+            into.identity().id(),
+            into.head(),
+            spaces,
+            source
+                .iter()
+                .map(|op| &op.signed_body_digest)
+                .collect::<Vec<_>>(),
+            prepared
+                .writes
+                .iter()
+                .map(|(ns, batch)| (ns, &batch.key))
+                .collect::<Vec<_>>(),
+            operations,
+            cant_bring_here,
+            blockers,
+            imports,
+            prepared.conflicts_expected,
+            prepared.already_imported,
+            can_close_source,
+            import_access_namespaces
         ]))?);
         Ok((
             CombinePlan {
@@ -2082,7 +2314,7 @@ impl Account {
             && (!member.terms.import() || allowed(&json!({"kind":BATCH_KIND,"payload":batch})))
     }
 
-    fn plan_writes(
+    pub(super) fn plan_writes(
         &self,
         operations: &[VerifiedOperation],
         mode: ImportMode,
@@ -2125,7 +2357,11 @@ impl Account {
                 }
             };
             if mode == ImportMode::BringIn && !self.permits_bring_in_batch(ns, &batch) {
-                *out.excluded.entry(ns.clone()).or_default().entry(op.kind.clone()).or_default() += 1;
+                *out.excluded
+                    .entry(ns.clone())
+                    .or_default()
+                    .entry(op.kind.clone())
+                    .or_default() += 1;
                 revisions.remove(&op.operation_id);
                 continue;
             }
@@ -2199,7 +2435,7 @@ impl Account {
                     before += conflicts(existing);
                     existing.clone()
                 });
-                let projected = crate::model::OperationView {
+                let mut projected = crate::model::OperationView {
                     id: revisions[&op.operation_id].clone(),
                     kind: op.kind.clone(),
                     author: author.into(),
@@ -2210,6 +2446,8 @@ impl Account {
                     created: self.now_text(),
                     payload: child.payload.clone(),
                 };
+                let mut context = context.clone();
+                op.written.attribute(&mut projected, &mut context);
                 if let ProjectionState::Kinds { state, .. } = projection {
                     let kind = self.d.auth.state().kind_at(ns, &op.kind, seq);
                     let controller = controller || is_display_name(ns, &op.kind);
@@ -2222,10 +2460,14 @@ impl Account {
                         continue;
                     };
                     if let Err(detail) =
-                        state.validate(kind, &projected.payload, author, controller)
+                        state.validate(kind, &projected.payload, &projected.author, controller)
                     {
                         if mode == ImportMode::BringIn {
-                            *out.excluded.entry(ns.clone()).or_default().entry(op.kind.clone()).or_default() += 1;
+                            *out.excluded
+                                .entry(ns.clone())
+                                .or_default()
+                                .entry(op.kind.clone())
+                                .or_default() += 1;
                             revisions.remove(&op.operation_id);
                         } else {
                             ImportReport::issue(&mut report.operation_blockers, op, &detail);
@@ -2262,7 +2504,7 @@ impl Account {
     ) -> std::result::Result<ImportReport, H::Error> {
         host.inspect(|_, _, into, _| {
             require(
-                into.import_grant_delay(ImportDestination::New) == 0
+                into.import_grant_delay() == 0
                     && into.records().is_empty()
                     && into
                         .d
@@ -2319,9 +2561,17 @@ impl Account {
             let (mut report, operations) = from.combine_operations(readers)?;
             let imports = into.plan_writes(&operations, ImportMode::Combine, &mut report);
             report.require_clear()?;
-            Ok(Some((into.id().clone(), source_signer, kept_signer, adoption, report, imports.writes)))
+            Ok(Some((
+                into.id().clone(),
+                source_signer,
+                kept_signer,
+                adoption,
+                report,
+                imports.writes,
+            )))
         })?;
-        let Some((destination, source_signer, kept_signer, adoption, report, writes)) = prepared else {
+        let Some((destination, source_signer, kept_signer, adoption, report, writes)) = prepared
+        else {
             host.publish_source()?;
             return Ok(ImportReport::default());
         };
@@ -2334,7 +2584,11 @@ impl Account {
             let adoption = host.inspect(|from, _, _, owner| {
                 Self::begin_combine_law_evidence(from, owner, labels, &kept_signer)
             })?;
-            if let Some(adoption) = adoption {
+            if let Some(mut adoption) = adoption {
+                for key in adoption.unproven_keys()? {
+                    let signature = host.prove(&key)?;
+                    adoption = adoption.prove_key(&key.id, &signature)?;
+                }
                 require(
                     prior.change() == adoption.change(),
                     "the kept library's law changed during import",

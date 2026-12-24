@@ -817,11 +817,8 @@ import os
             let key = try await importKey(pair, kept: kept, for: spaces)?.key
                 ?? originalApp.keychain.combineKey(for: importerScope(pair, namespaces: spaces.sorted()))
             try await checkAside(pair)
-            // The kept library's passkeys sign with this device's key when this device is one of its keys: together they
-            // can make a full set, so the permission needs no wait. One Face ID each, asked only now that the person allowed it.
-            let cosigners = lastKeptFacts?.keysHereSignAtOnce == true ? try otherOwnerKeys(in: kept) : []
             do {
-                try await kept.worker.requestImportAccess(key: key, spaces: spaces, label: importerLabel, cosigners: cosigners)
+                try await kept.worker.requestImportAccess(key: key, spaces: spaces, label: importerLabel)
             } catch CombineFailure.pendingAccess {
                 // The request reached the home. Only a fresh preview can confirm activation.
             }
@@ -865,7 +862,7 @@ import os
     /// waiting). The records revision alone misses an approval made on another device.
     private static func journeyMark(_ kept: ColophonSession) async -> String? {
         guard let head = try? await kept.acceptedAuthorityHead() else { return nil }
-        let pending = kept.notices.pending.map(\.digest).sorted().joined(separator: ",")
+        let pending = (kept.notices.pending.map(\.digest) + kept.notices.waiting.map(\.id)).sorted().joined(separator: ",")
         // The records by their published revisions, not `kept.revision`: that counter also moves when the reader locks
         // and opens again, which made the first poll back in the foreground always read in full.
         let records = kept.namespaceRevisions.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
@@ -930,7 +927,7 @@ import os
         updateJourney(pair, plan: plan)
         journey?.keptCounts = keptCounts
         journey?.bringInKeys = keyPath
-        journey?.keptDelay = facts.recoveryDelay
+        journey?.keptDelay = facts.delay
         if keyPath?.setup.next != .makeThisDeviceAKey { keyApproval = nil }
         return plan
     }
@@ -950,13 +947,11 @@ import os
         var catalogMissing: Bool { !missingCatalog.isEmpty }
         /// This device in the kept library.
         var member: String?
-        /// This device's key and the kept library's passkeys are all its current keys, at least two: signed together
-        /// here, a permission can take effect without the wait. The core decides when it records the change; this only
-        /// says beforehand what to expect.
+        /// This device can sign for the kept library, whose rules make no change wait: a permission takes effect at once.
         var keysHereSignAtOnce = false
-        /// The kept library's waiting period, in seconds: an importer's access ends this long plus 7 days after it is
+        /// How long the kept library's rules make a change wait, in seconds: an importer's access ends this long plus 7 days after it is
         /// allowed.
-        var recoveryDelay: TimeInterval?
+        var delay: TimeInterval?
         /// When each temporary key the kept library let in ends, by member.
         var accessEnds: [String: Date] = [:]
     }
@@ -976,10 +971,8 @@ import os
         facts.keyDevices = names
         facts.hasPasskey = keys.contains { $0.form == .webauthn }
         facts.passkeyIsKey = keys.contains { $0.form == .webauthn && $0.key.rp == settings.relyingParty }
-        let passkeys = keys.filter { $0.form == .webauthn && $0.key.rp == settings.relyingParty && $0.hasSlot }
-        facts.keysHereSignAtOnce = facts.thisDeviceIsKey && !passkeys.isEmpty
-            && keys.allSatisfy { $0.id == owner || passkeys.contains($0) }
-        facts.recoveryDelay = (try? await kept.worker.recoveryDelay()).map { TimeInterval($0) }
+        facts.delay = try? await kept.worker.lawDelay()
+        facts.keysHereSignAtOnce = (facts.thisDeviceIsKey || facts.passkeyIsKey) && facts.delay == 0
         for member in kept.members where member.grant?.import == true {
             if let ms = member.expiresMs { facts.accessEnds[member.id] = Date(timeIntervalSince1970: Double(ms) / 1000) }
         }
@@ -1017,13 +1010,13 @@ import os
     }
 
     /// What allowing the bring-in gives and when it takes effect: the collections, the access's end (the one the kept
-    /// library recorded, else the one it gets when allowed now) and whether two keys here sign it at once.
+    /// library recorded, else the one it gets when allowed now) and whether it needs no wait.
     nonisolated static func terms(_ approval: inout LibraryApproval, plan: CombinePlan, request: CombinePlan.ImportRequest?,
                                   facts: KeptFacts, now: Date) {
         approval.collections = plan.importAccessNamespaces.sorted()
         approval.atOnce = facts.keysHereSignAtOnce
         approval.accessEnds = request.flatMap { facts.accessEnds[$0.member] }
-            ?? facts.recoveryDelay.map { now.addingTimeInterval($0 + 7 * 86_400) }
+            ?? facts.delay.map { now.addingTimeInterval($0 + 7 * 86_400) }
     }
 
     /// Before the person confirms Bring Them In: what allowing it will give this device and whether it waits, for the
@@ -1040,11 +1033,14 @@ import os
     // MARK: Bringing in when the kept library's keys are on a computer
 
     /// The key path of a bring-in, from the kept library as just read: offered while the access isn't in place and a
-    /// computer is among the kept library's keys, since then nothing signed here alone avoids the wait.
+    /// computer is among the kept library's keys, and no key here can allow it.
     private func bringInKeys(_ kept: ColophonSession, facts: KeptFacts, plan: CombinePlan) async -> LibraryBringInKeys? {
         guard !plan.canBringIn, !plan.importAccessNamespaces.isEmpty, !facts.keysHereSignAtOnce else { return nil }
         if case .finishing = plan.importRequest?.state { return nil }
         if case .ended = plan.importRequest?.state { return nil }
+        // The wait is over: a key here puts the permission in force itself (`refreshJourney`), with no choice left to make.
+        if case .pending = plan.importRequest?.state, let due = plan.importRequest?.due, due <= settings.now(),
+           facts.thisDeviceIsKey || facts.passkeyIsKey { return nil }
         let owner = (try? originalApp.keychain.hasOwnerKey()) == true
             ? try? await KeyCustody.keyID(of: originalApp.keychain.ownerKeys) : nil
         let computers = kept.libraryKeys.filter {
@@ -1053,12 +1049,10 @@ import os
         guard let first = computers.first else { return nil }
         let setup = keySetup(in: kept)
         let now = settings.now()
-        let delay = facts.recoveryDelay
-        let atOnce = facts.thisDeviceIsKey ? await kept.worker.keyRemovalsTakeEffectAtOnce(computers.map(\.id)) : false
-        let pending = plan.importRequest?.state == .pending ? plan.importRequest?.due : nil
+        let delay = facts.delay
         return LibraryBringInKeys(setup: setup, computer: computerName(of: first, in: kept),
-                                  waitEnds: delay.map { Self.dueAfter(now, delay: $0) }, retireAtOnce: atOnce,
-                                  retireEnds: atOnce ? nil : delay.map { Self.dueAfter(now, delay: $0) }, pendingDue: pending)
+                                  waitEnds: delay.map { now.addingTimeInterval($0) },
+                                  pendingDue: plan.importRequest?.state == .pending ? plan.importRequest?.due : nil)
     }
 
     /// The card for the computer: one command makes this device a key of the kept library. Nothing comes back here.
@@ -1122,55 +1116,6 @@ import os
         _ = try? await previewCombineAside(pair)
     }
 
-    /// Keys Here: retires the computer's key (added first, checked, then retired, so the library always has two keys),
-    /// then this device and the passkey allow the bring-in together, at once. A permission already waiting is replaced,
-    /// not doubled. When the retirement itself waits, the notice says until when and nothing else is signed.
-    public func bringInWithKeysHere() async {
-        guard !isWorking, let pair = journey?.pair, let keyPath = journey?.bringInKeys, keyPath.setup.next == .done,
-              !keyPath.setup.retirable.isEmpty else { return }
-        isWorking = true
-        notice = nil
-        do {
-            try await checkAside(pair)
-            let kept = try await openAsideKept(pair.kept)
-            // This screen names one computer. It cannot authorize a second retirement.
-            guard keyPath.setup.retirable.count == 1, let row = keyPath.setup.retirable.first,
-                  row.kind == .computer, keySetup(in: kept) == keyPath.setup else {
-                throw SessionError.destinationChanged
-            }
-            if keyPath.pendingDue != nil {
-                guard let grant = try await journeyGrant(pair.kept),
-                      grant.member == journey?.plan?.importRequest?.member else { throw SessionError.destinationChanged }
-                try await checkAside(pair)
-                try await kept.worker.stopWaitingImport(grant.request, retiring: row.id, signingWith: try otherOwnerKeys(in: kept))
-                try await Self.syncForCombine(kept)
-            }
-            try await checkAside(pair)
-            guard keySetup(in: kept) == keyPath.setup,
-                  let key = keys(in: kept).first(where: { $0.id == row.id && !$0.isLastOwner && !$0.isWaiting }) else {
-                throw SessionError.destinationChanged
-            }
-            try await removeLibraryKey(key, in: kept, forBringIn: true)
-        } catch {
-            isWorking = false
-            notice = failed(error)
-            return
-        }
-        isWorking = false
-        // The keys changed under the kept library's reader: read it afresh, so the bring-in goes on at once instead of
-        // a stale reader's false "can't reach your home" (Taupe's walk, Dec 13).
-        await dropAsideReader(pair.kept)
-        var previewed = false
-        for _ in 0..<3 where !previewed {
-            previewed = (try? await previewCombineAside(pair)) != nil
-        }
-        guard previewed else { return }
-        journey?.failure = nil
-        guard lastKeptFacts?.keysHereSignAtOnce == true else { return }
-        await bringIn(pair)
-        if journey?.failure == nil, notice?.kind == .couldNotFinish { notice = nil }
-    }
-
     /// Forgets the kept library's held reader, so the next read opens it again with its keys as they are now.
     func dropAsideReader(_ id: String) async {
         guard let held = asideReaders.removeValue(forKey: id), held !== session else { return }
@@ -1178,46 +1123,8 @@ import os
         await held.lock()
     }
 
-    /// When a change signed now that waits `delay` comes due, as the core times it: its receipts may come up to five
-    /// minutes after it is issued, and the wait runs from the last of them. So the card, the sheet and the permission
-    /// name the same time (Taupe's walk, Dec 13: the card was 7 minutes early).
-    nonisolated static func dueAfter(_ now: Date, delay: TimeInterval) -> Date {
-        now.addingTimeInterval(receiptWindow + delay)
-    }
-    nonisolated static let receiptWindow: TimeInterval = 300
-
     /// What the library's keys see a bring-in request as: "Taupe on iPhone".
     var importerLabel: String { "\(settings.appName) on \(settings.deviceKind ?? Self.platformDeviceKind)" }
-
-    /// Sign on Both: the command for the computer. Saves this device's request first (never signing it alone here), so
-    /// the computer's `colophon approve` builds the permission and shows it for this device to sign too.
-    public func signOnBothCommand() async -> String? {
-        guard !isWorking, let pair = journey?.pair, journey?.bringInKeys?.canSignOnBoth == true,
-              let plan = reviewedAside, !plan.importAccessNamespaces.isEmpty else { return nil }
-        isWorking = true
-        defer { isWorking = false }
-        do {
-            let kept = try await checkedImportDestination(pair, reviewed: plan)
-            guard kept.libraryKeys.count == 2, keySetup(in: kept) == journey?.bringInKeys?.setup else {
-                throw SessionError.destinationChanged
-            }
-            let spaces = plan.importAccessNamespaces
-            let key = try await importKey(pair, kept: kept, for: spaces)?.key
-                ?? originalApp.keychain.combineKey(for: importerScope(pair, namespaces: spaces.sorted()))
-            try await checkAside(pair)
-            try await kept.worker.requestImportAccess(key: key, spaces: spaces, label: importerLabel, signHere: false)
-            try await checkAside(pair)
-            var record = decisions(pair) ?? PairDecisions(working: .earlier)
-            record.choice = .bringIn
-            await keepDecisions(record, for: pair)
-            guard let line = try await kept.worker.importRequestLine(key: key),
-                  let code = Self.approvalCode(line, member: kept.memberID) else { throw SessionError.notReady }
-            return "colophon approve \(code)"
-        } catch {
-            notice = failed(error)
-            return nil
-        }
-    }
 
     /// Keep the computer's key and wait: this device allows it alone; it takes effect after the library's delay, and
     /// the computer approves once more after that.
@@ -3820,9 +3727,9 @@ import os
                                       holder: session?.memberID, audiences: [])
             let controller = try accountControllerJson(controller: spec)
             guard let object = try JSONSerialization.jsonObject(with: Data(controller.utf8)) as? [String: Any] else { return nil }
-            // The proof that this device holds the key it asks to add: `colophon keys add` refuses a request without
-            // it when the library's law is in force, and any proof by another key.
-            let proof = try await app.keychain.ownerKeys.sign(body: Self.keyRequestProofBody(account: account, controller: object))
+            // The proof that this device holds the key it asks to add. The change of law that lets the key in carries
+            // it, so `colophon keys add` refuses a request without it, and any proof by another key.
+            let proof = try await app.keychain.ownerKeys.sign(body: try accountNewKeyStatement(account: account, controllerJson: controller))
             let request = try JSONSerialization.data(withJSONObject: ["keyRequest": 1, "account": account, "controller": object,
                                                                       "proof": proof.base64EncodedString()],
                                                      options: [.sortedKeys])
@@ -3831,136 +3738,6 @@ import os
             notice = LibraryNotice(kind: .couldNotFinish)
             return nil
         }
-    }
-
-    /// The bytes a key request's proof signs, exactly as the CLI's `key_request_proof_body` builds them: the purpose,
-    /// the library, the key's two points as the request spells them, its roles (sorted) and its label, one per line.
-    nonisolated static func keyRequestProofBody(account: String, controller: [String: Any]) -> Data {
-        let key = controller["key"] as? [String: Any] ?? [:]
-        let roles = (controller["roles"] as? [String] ?? []).sorted()
-        let lines = ["colophon/key-request/1", account, key["signing"] as? String ?? "", key["agreement"] as? String ?? "",
-                     roles.joined(separator: ","), controller["label"] as? String ?? ""]
-        return Data(lines.joined(separator: "\n").utf8)
-    }
-
-    /// Signs the change the computer shows after `keyRequest`, once it is checked to do exactly one thing: add this
-    /// device's own key to this library. Anything else (another library, another key, a second change) is refused and
-    /// nothing is signed. Returns the answer line to paste back on the computer.
-    public func signKeyChange(_ line: String) async -> String? {
-        let accounts = [session?.libraryID, journey?.pair.kept].compactMap { $0 }
-        guard allowsDeviceLibraryActions, session != nil,
-              let envelope = Self.requestEnvelope(line),
-              let change = try? JSONSerialization.jsonObject(with: envelope) as? [String: Any],
-              change["keyChange"] as? Int == 1, let account = change["account"] as? String, accounts.contains(account),
-              let signer = change["signer"] as? String,
-              let encoded = change["body"] as? String, let body = Data(base64Encoded: encoded) else {
-            notice = LibraryNotice(kind: .keyChangeNotForThisDevice)
-            return nil
-        }
-        do {
-            // The computer takes an answer within five minutes of the change's own time; a later one would only fail
-            // there, after this device signed.
-            if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-               let text = object["issued"] as? String, let issued = try? Date(text, strategy: .iso8601),
-               settings.now().timeIntervalSince(issued) > 300 {
-                notice = LibraryNotice(kind: .signOnBothTooLate)
-                return nil
-            }
-            let mine = try await app.keychain.ownerKeys.keyDescriptor()
-            let grant = try await journeyGrant(account)
-            let isGrant = Self.changeKind(body) == "grant"
-            let allowed = isGrant
-                ? grant.map { Self.grantsOwnImport(request: $0.request, account: account, body: body) } == true
-                : Self.addsOnly(signing: mine.signing, to: account, body: body)
-            guard allowed else {
-                Self.log.error("sign refused: \(isGrant ? (grant == nil ? "no saved bring-in request" : "not this bring-in's permission") : "not only this device's key", privacy: .public)")
-                notice = LibraryNotice(kind: isGrant ? .signOnBothNotThisBringIn : .keyChangeNotForThisDevice)
-                return nil
-            }
-            // Sign on Both over a permission the computer signed alone: the core takes its stop only from a key that
-            // didn't sign it, so this device signs the stop too. Only a stop of this bring-in's own waiting permission.
-            var fields: [String: Any] = ["keySignature": 1, "signer": signer]
-            if let encodedVeto = change["veto"] as? String {
-                guard let grant, let veto = Data(base64Encoded: encodedVeto),
-                      let stop = try? JSONSerialization.jsonObject(with: veto) as? [String: Any],
-                      stop["protocol"] as? String == "colophon/veto/5", stop["account"] as? String == account,
-                      stop["by"] as? String == signer, let digest = stop["transition"] as? String,
-                      let pair = journey?.pair, pair.kept == account,
-                      try await openAsideKept(pair.kept).worker.isWaitingImport(digest, for: grant.request) else {
-                    notice = LibraryNotice(kind: .keyChangeNotForThisDevice)
-                    return nil
-                }
-                fields["vetoSignature"] = try await app.keychain.ownerKeys.sign(body: veto).base64EncodedString()
-            }
-            fields["signature"] = try await app.keychain.ownerKeys.sign(body: body).base64EncodedString()
-            let answer = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
-            return SessionWorker.base64url(answer)
-        } catch {
-            notice = LibraryNotice(kind: .couldNotFinish)
-            return nil
-        }
-    }
-
-    /// The import permission this device asked the kept library for: its bring-in key, the reviewed collections, and
-    /// the request it saved (the bytes Sign on Both's grant must carry).
-    private func journeyGrant(_ account: String) async throws -> (member: String, spaces: [String], request: Data)? {
-        guard let pair = journey?.pair, pair.kept == account,
-              let spaces = (reviewedAside ?? journey?.plan)?.importAccessNamespaces, !spaces.isEmpty else { return nil }
-        let kept = try await openAsideKept(pair.kept)
-        let key: KeychainKeys
-        if let held = try await importKey(pair, kept: kept, for: spaces)?.key {
-            key = held
-        } else {
-            let scope = importerScope(pair, namespaces: spaces.sorted())
-            guard try originalApp.keychain.hasCombineKey(for: scope) else { return nil }
-            key = originalApp.keychain.combineKey(for: scope)
-        }
-        guard let request = try await kept.worker.savedImportRequest(key: key) else { return nil }
-        return (try await KeyCustody.keyID(of: key), spaces, request)
-    }
-
-    /// The top-level change a transition body makes ("grant", "keyring"…), nil when it isn't one change.
-    nonisolated static func changeKind(_ body: Data) -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              let change = object["change"] as? [String: Any], change.count == 1 else { return nil }
-        return change.keys.first
-    }
-
-    /// Whether `body` is a transition of `account` whose whole change is one import permission for exactly `request`
-    /// (the bring-in request this device saved, byte for byte), with the terms that request asked for plus `import`
-    /// and an end: what Sign on Both asks this device to co-sign. Nothing else is signed (Taupe's walk, Dec 13: the
-    /// key-only check refused it).
-    nonisolated static func grantsOwnImport(request: Data, account: String, body: Data) -> Bool {
-        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              object["protocol"] as? String == "colophon/transition/5", object["account"] as? String == account,
-              let change = object["change"] as? [String: Any], change.count == 1,
-              let grant = change["grant"] as? [String: Any], Set(grant.keys) == ["request", "terms"],
-              let encoded = grant["request"] as? String, Data(base64Encoded: encoded) == request,
-              OwnRequest.account(request) == account,
-              let asked = (try? accountRequestInfo(raw: request)).flatMap({ try? JSONSerialization.jsonObject(with: Data($0.termsJson.utf8)) }) as? [String: Any],
-              var terms = grant["terms"] as? [String: Any], terms["import"] as? Bool == true,
-              terms["expires"] is String else { return false }
-        terms["import"] = nil
-        terms["expires"] = nil
-        var wanted = asked
-        wanted["import"] = nil
-        wanted["expires"] = nil
-        // The same terms the request asked for (its collections, kinds and access), compared as JSON values.
-        let a = try? JSONSerialization.data(withJSONObject: terms, options: [.sortedKeys])
-        let b = try? JSONSerialization.data(withJSONObject: wanted, options: [.sortedKeys])
-        return a != nil && a == b
-    }
-
-    /// Whether `body` is a transition of `account` whose whole change adds one key, the one with `signing`.
-    nonisolated static func addsOnly(signing: Data, to account: String, body: Data) -> Bool {
-        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              object["protocol"] as? String == "colophon/transition/5", object["account"] as? String == account,
-              let change = object["change"] as? [String: Any], change.count == 1,
-              let keyring = change["keyring"] as? [String: Any], keyring.count == 1,
-              let added = keyring["add"] as? [[String: Any]], added.count == 1,
-              let key = added[0]["key"] as? [String: Any], let point = key["signing"] as? String,
-              Data(base64Encoded: point) == signing else { return false }
-        return true
     }
 
     @discardableResult public func openKeptLibrary() async -> LibraryState {

@@ -280,7 +280,7 @@ export class ColophonSession {
   /** Does one named act of the library's law, signed by the owner key on this device. */
   performAct(act: string, args: unknown): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.performAct(act, args, signal))); }
   revoke(memberId: string): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.revoke(memberId, signal))); }
-  /** Declares namespaces with kind documents. Open one to an existing member afterwards with widen. */
+  /** Declares namespaces with kind documents. Open one to an existing member afterwards with `performAct('member.access', …)`. */
   addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {
     return this.owner(signal => this.worker.addNamespaces(JSON.stringify(declarations), signal));
   }
@@ -393,12 +393,16 @@ export class ColophonSession {
 
   // Adding a device, pending changes
 
-  /** Adds a controller key (a second device's owner key, a passkey, a security key). The owner confirms. */
-  async addController(key: AsyncKeyProvider, label: string, roles: glue.ControllerRole[] = [glue.ControllerRole.Approve], immediate = true): Promise<void> {
+  /** Adds one of the library's own keys: a second device's owner key, or a passkey. With `Control` it may change the rules; without, only let others in. */
+  async addController(key: AsyncKeyProvider, label: string, roles: glue.ControllerRole[] = [glue.ControllerRole.Approve]): Promise<void> {
     this.worker.requireOwnerController();
     const descriptor = await keyDescriptorOf(key);
-    return this.owner(signal => this.worker.addController(descriptor, label, roles, immediate ? glue.AddMode.Immediate : glue.AddMode.Transition, key, signal));
+    return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal)));
   }
+  /** Puts a waiting change of law in force once it is due (`notices.waiting`). */
+  enactChange(id: string): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, signal))); }
+  /** Calls off every waiting change of law. */
+  cancelChanges(): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal))); }
   /** The existing device's half of "add a device": seals the vault seed to the new device. */
   async transferSeed(pairing: glue.AccountPairing): Promise<SealedSeed> { this.worker.requireOwnerController(); await this.restore(); return this.worker.transferSeed(pairing, this.life.signal); }
   /** The new device's half: takes the sealed seed and builds this controller's own slot. */
@@ -406,7 +410,7 @@ export class ColophonSession {
     return this.owner(signal => this.worker.acceptSeedTransfer(key, pairing, sealed, label, signal));
   }
   /** The removal follow-up (§17.5, `duties.removals`): revokes and removes in one action what a removed key admitted. */
-  removeFollowUp(seq: bigint): Promise<void> { return this.owner(signal => this.worker.removeFollowUp(seq, signal)); }
+  removeFollowUp(seq: bigint): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.removeFollowUp(seq, signal))); }
   /** The person keeps what a removed key admitted; the card is not shown again. */
   keepFollowUp(seq: bigint): Promise<void> { return this.owner(() => this.worker.keepFollowUp(seq)); }
   /** One call to veto a pending transition (§17.5): signs, stores, and submits to every home until each receipted it or 300 s passed. */
@@ -416,12 +420,6 @@ export class ColophonSession {
     // after which the other homes have nothing left to receipt).
     await this.submitted('veto', signal => this.worker.veto(transition, signal), () => !this.worker.isPending(transition));
   }
-  /** Proposes a change to the account (spec §8.7: homes, keyring, policy) signed with the owner's keys, and submits it. Returns its digest. */
-  proposeTransition(changeJson: string): Promise<string> { return this.submitted('transition', signal => this.worker.submitTransition(changeJson, signal)); }
-  /** Signs a dead transition this device signed again and submits the new one. */
-  resign(transition: string): Promise<string> { return this.submitted('transition', signal => this.worker.resign(transition, signal)); }
-  /** Suspends `key` while `transition` is pending (§8.7), and submits it like a veto. */
-  suspendKey(key: string, transition: string): Promise<string> { return this.submitted('suspend', signal => this.worker.suspend(key, transition, signal)); }
   private async submitted(kind: Submission['kind'], body: (signal: AbortSignal) => Promise<{ digest: string; snapshot: SessionSnapshot }>, settled?: () => boolean): Promise<string> {
     this.worker.requireOwnerController();
     await this.restore();

@@ -132,8 +132,13 @@ pub const MAX_ANCHOR_BYTES: usize = 1024;
 /// A `ref` value: a closed object naming a namespace, a kind, a record `id` and optionally an
 /// anchor object inside that record.
 pub fn valid_ref(value: &Value) -> bool {
-    let Some(map) = value.as_object() else { return false };
-    if !map.keys().all(|k| matches!(k.as_str(), "namespace" | "kind" | "id" | "anchor")) {
+    let Some(map) = value.as_object() else {
+        return false;
+    };
+    if !map
+        .keys()
+        .all(|k| matches!(k.as_str(), "namespace" | "kind" | "id" | "anchor"))
+    {
         return false;
     }
     let text = |k: &str, ok: fn(&str) -> bool| map.get(k).and_then(Value::as_str).is_some_and(ok);
@@ -174,9 +179,9 @@ impl Field {
             }),
             FieldType::Json => {
                 value.is_object()
-                    && self.max.is_none_or(|m| {
-                        canonical(value).is_ok_and(|bytes| bytes.len() as u64 <= m)
-                    })
+                    && self
+                        .max
+                        .is_none_or(|m| canonical(value).is_ok_and(|bytes| bytes.len() as u64 <= m))
             }
         }
     }
@@ -190,9 +195,7 @@ pub fn valid_id(s: &str) -> bool {
 /// A field name: 1 to 64 bytes of `A–Z a–z 0–9 _`. `id` is the record's identity and cannot be
 /// declared.
 fn valid_field_name(s: &str) -> bool {
-    byte_len_in(s, 1, 64)
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && s != "id"
+    byte_len_in(s, 1, 64) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && s != "id"
 }
 
 /// One kind document, parsed. Never stored in this form: see [`Kinds`].
@@ -216,9 +219,9 @@ pub struct Kind {
 }
 impl Kind {
     pub(crate) fn can_retract(&self, payload: &Value, author: &str, controller: bool) -> bool {
-        self.rules.can_retract(payload, self.merge, author, controller)
+        self.rules
+            .can_retract(payload, self.merge, author, controller)
     }
-
 
     /// Parse one kind document.
     pub fn parse(document: Value) -> Result<Self> {
@@ -813,7 +816,8 @@ impl KindState {
                     Some(v) => uint(v, "limit")
                         .ok()
                         .filter(|n| (1..=200).contains(n))
-                        .ok_or_else(|| bad("limit is 1 to 200"))? as usize,
+                        .ok_or_else(|| bad("limit is 1 to 200"))?
+                        as usize,
                 };
                 let cursor = match args.get("cursor") {
                     None => None,
@@ -872,7 +876,8 @@ impl KindState {
                     Some(v) => uint(v, "limit")
                         .ok()
                         .filter(|n| (1..=100).contains(n))
-                        .ok_or_else(|| bad("limit is 1 to 100"))? as usize,
+                        .ok_or_else(|| bad("limit is 1 to 100"))?
+                        as usize,
                 };
                 let only = match args.get("kind") {
                     None => None,
@@ -886,7 +891,11 @@ impl KindState {
                 let needle = text.trim().to_lowercase();
                 let mut found = Vec::new();
                 let mut more = false;
-                'kinds: for kind in self.kinds.iter().filter(|k| only.is_none_or(|o| o.name == k.name)) {
+                'kinds: for kind in self
+                    .kinds
+                    .iter()
+                    .filter(|k| only.is_none_or(|o| o.name == k.name))
+                {
                     for record in self.all(kind) {
                         if contains_text(&record["value"], &needle) {
                             if found.len() == limit {
@@ -1024,20 +1033,30 @@ mod tests {
 
     #[test]
     fn search_finds_text_at_any_depth_and_stops_at_the_limit() {
-        let mut state = KindState::new(Arc::new(Kinds::parse(vec![doc("card", "fields")]).unwrap()));
+        let mut state =
+            KindState::new(Arc::new(Kinds::parse(vec![doc("card", "fields")]).unwrap()));
         for (i, title) in ["Buy milk", "Read Dune", "milk again"].iter().enumerate() {
             let id = format!("c{i}");
-            state.apply(&op("card", i as u64 + 1, "a", &format!("o{i}"),
-                json!({"id": id, "title": title, "tags": ["Kitchen"]})));
+            state.apply(&op(
+                "card",
+                i as u64 + 1,
+                "a",
+                &format!("o{i}"),
+                json!({"id": id, "title": title, "tags": ["Kitchen"]}),
+            ));
         }
         let hits = state.query("search", &json!({"text": "MILK"})).unwrap();
         assert_eq!(hits["items"].as_array().unwrap().len(), 2);
         assert_eq!(hits["more"], json!(false));
-        let tag = state.query("search", &json!({"text": "kitchen", "limit": 1})).unwrap();
+        let tag = state
+            .query("search", &json!({"text": "kitchen", "limit": 1}))
+            .unwrap();
         assert_eq!(tag["items"].as_array().unwrap().len(), 1);
         assert_eq!(tag["more"], json!(true));
         assert!(state.query("search", &json!({"text": " "})).is_err());
-        assert!(state.query("search", &json!({"text": "x", "other": 1})).is_err());
+        assert!(state
+            .query("search", &json!({"text": "x", "other": 1}))
+            .is_err());
     }
 
     #[test]
@@ -1196,16 +1215,22 @@ mod tests {
 
     #[test]
     fn a_ref_is_a_closed_object_checked_for_shape_only() {
-        let kind = Kind::parse(json!({"name": "connection", "version": 1, "merge": "fields",
+        let kind = Kind::parse(
+            json!({"name": "connection", "version": 1, "merge": "fields",
             "fields": {"from": {"type": "ref"}, "to": {"type": "ref"},
                 "also": {"type": "list", "of": "ref", "max": 2}},
-            "required": ["from", "to"], "maxBytes": 8192}))
+            "required": ["from", "to"], "maxBytes": 8192}),
+        )
         .unwrap();
         let note = json!({"namespace": "notes", "kind": "note", "id": "n1"});
         let passage = json!({"namespace": "reading.saved", "kind": "item", "id": "a",
             "anchor": {"start": 10, "end": 42}});
-        assert!(kind.check(&json!({"id": "c", "from": note, "to": passage})).is_ok());
-        assert!(kind.check(&json!({"id": "c", "from": note, "to": note, "also": [passage]})).is_ok());
+        assert!(kind
+            .check(&json!({"id": "c", "from": note, "to": passage}))
+            .is_ok());
+        assert!(kind
+            .check(&json!({"id": "c", "from": note, "to": note, "also": [passage]}))
+            .is_ok());
         let big = json!({"namespace": "notes", "kind": "note", "id": "n",
             "anchor": {"x": "y".repeat(MAX_ANCHOR_BYTES)}});
         for bad in [
@@ -1217,7 +1242,11 @@ mod tests {
             json!({"namespace": "notes", "kind": "note", "id": ""}),
             big,
         ] {
-            assert!(kind.check(&json!({"id": "c", "from": bad, "to": note})).is_err(), "{bad}");
+            assert!(
+                kind.check(&json!({"id": "c", "from": bad, "to": note}))
+                    .is_err(),
+                "{bad}"
+            );
         }
     }
 
@@ -1227,7 +1256,9 @@ mod tests {
         let replace = Kind::parse(doc("item", "replace")).unwrap();
         let append = Kind::parse(doc("item", "append")).unwrap();
         assert!(fields.check(&json!({"id": "a", "state": "open"})).is_ok());
-        assert!(replace.check(&json!({"id": "a", "title": "T", "count": -3})).is_ok());
+        assert!(replace
+            .check(&json!({"id": "a", "title": "T", "count": -3}))
+            .is_ok());
         assert!(append
             .check(&json!({"title": "T", "tags": ["x", "y"], "blob": "AQID",
                 "updated": "2026-12-03T10:00:00.000Z", "extra": {"any": [1, null]}}))
@@ -1242,7 +1273,10 @@ mod tests {
             (&fields, json!({"id": "a", "tags": ["a", "b", "c", "d"]})),
             (&fields, json!({"id": "a", "tags": ["a", 1]})),
             (&fields, json!({"id": "a", "count": 1.5})),
-            (&fields, json!({"id": "a", "count": 9_007_199_254_740_992u64})),
+            (
+                &fields,
+                json!({"id": "a", "count": 9_007_199_254_740_992u64}),
+            ),
             (&fields, json!({"id": "a", "updated": "yesterday"})),
             (&fields, json!({"id": "a", "blob": "AQIDBAU="})),
             (&fields, json!({"id": "a", "blob": "not base64"})),
@@ -1270,10 +1304,28 @@ mod tests {
             .unwrap(),
         );
         let ops = [
-            op("card", 1, "ann", "o1", json!({"id": "c", "title": "First", "state": "open"})),
+            op(
+                "card",
+                1,
+                "ann",
+                "o1",
+                json!({"id": "c", "title": "First", "state": "open"}),
+            ),
             op("card", 2, "bob", "o2", json!({"id": "c", "state": "doing"})),
-            op("card", 2, "ann", "o3", json!({"id": "c", "title": "Second"})),
-            op("page", 3, "ann", "o4", json!({"id": "p", "title": "Old", "count": 1})),
+            op(
+                "card",
+                2,
+                "ann",
+                "o3",
+                json!({"id": "c", "title": "Second"}),
+            ),
+            op(
+                "page",
+                3,
+                "ann",
+                "o4",
+                json!({"id": "p", "title": "Old", "count": 1}),
+            ),
             op("page", 3, "bob", "o5", json!({"id": "p", "title": "New"})),
             op("note", 1, "bob", "o6", json!({"title": "one"})),
             op("note", 1, "ann", "o7", json!({"title": "two"})),
@@ -1294,7 +1346,10 @@ mod tests {
         assert_eq!(card["value"], json!({"title": "Second", "state": "doing"}));
         assert_eq!(card["updated"]["operation"], "o2");
         // `replace` keeps the latest operation whole: the earlier count is gone.
-        assert_eq!(first["records"]["page"][0]["value"], json!({"title": "New"}));
+        assert_eq!(
+            first["records"]["page"][0]["value"],
+            json!({"title": "New"})
+        );
         let notes: Vec<_> = first["records"]["note"]
             .as_array()
             .unwrap()
@@ -1336,14 +1391,20 @@ mod tests {
         let expected = fold_bare(&[0, 1, 2, 3, 4]);
         assert_eq!(expected["records"]["bare"][0]["value"], json!({}));
         assert_eq!(expected["records"]["bare"][0]["updated"]["operation"], "b1");
-        assert_eq!(expected["records"]["bare"][1]["value"], json!({"title": "kept"}));
+        assert_eq!(
+            expected["records"]["bare"][1]["value"],
+            json!({"title": "kept"})
+        );
         for order in permutations(bare_ops.len()) {
             assert_eq!(fold_bare(&order), expected, "{order:?}");
         }
         // Stored kinds are their documents, parsed again on load.
         let stored = serde_json::to_value(bare_kinds.as_ref()).unwrap();
         assert_eq!(stored, json!(bare_kinds.documents()));
-        assert_eq!(serde_json::from_value::<Kinds>(stored.clone()).unwrap(), *bare_kinds);
+        assert_eq!(
+            serde_json::from_value::<Kinds>(stored.clone()).unwrap(),
+            *bare_kinds
+        );
         let mut tampered = stored;
         tampered[0]["script"] = json!("run()");
         assert!(serde_json::from_value::<Kinds>(tampered).is_err());
@@ -1357,32 +1418,93 @@ mod tests {
 
     #[test]
     fn a_record_is_listed_once_it_holds_its_required_fields_and_lists_page() {
-        let kinds = Arc::new(Kinds::parse(vec![doc("card", "fields"), doc("note", "append")]).unwrap());
+        let kinds =
+            Arc::new(Kinds::parse(vec![doc("card", "fields"), doc("note", "append")]).unwrap());
         let mut state = KindState::new(kinds);
-        state.apply(&op("card", 1, "ann", "o1", json!({"id": "b", "state": "open"})));
-        assert_eq!(state.query("get", &json!({"kind": "card", "id": "b"})).unwrap(), Value::Null);
-        state.apply(&op("card", 2, "ann", "o2", json!({"id": "b", "title": "B"})));
-        state.apply(&op("card", 3, "ann", "o3", json!({"id": "a", "title": "A"})));
-        state.apply(&op("card", 4, "ann", "o4", json!({"id": "c", "title": "C"})));
-        let got = state.query("get", &json!({"kind": "card", "id": "b"})).unwrap();
+        state.apply(&op(
+            "card",
+            1,
+            "ann",
+            "o1",
+            json!({"id": "b", "state": "open"}),
+        ));
+        assert_eq!(
+            state
+                .query("get", &json!({"kind": "card", "id": "b"}))
+                .unwrap(),
+            Value::Null
+        );
+        state.apply(&op(
+            "card",
+            2,
+            "ann",
+            "o2",
+            json!({"id": "b", "title": "B"}),
+        ));
+        state.apply(&op(
+            "card",
+            3,
+            "ann",
+            "o3",
+            json!({"id": "a", "title": "A"}),
+        ));
+        state.apply(&op(
+            "card",
+            4,
+            "ann",
+            "o4",
+            json!({"id": "c", "title": "C"}),
+        ));
+        let got = state
+            .query("get", &json!({"kind": "card", "id": "b"}))
+            .unwrap();
         assert_eq!(got["value"], json!({"state": "open", "title": "B"}));
-        let page = state.query("list", &json!({"kind": "card", "limit": 2})).unwrap();
+        let page = state
+            .query("list", &json!({"kind": "card", "limit": 2}))
+            .unwrap();
         assert_eq!(page["items"].as_array().unwrap().len(), 2);
         assert_eq!(page["nextCursor"], "b");
-        let rest = state.query("list", &json!({"kind": "card", "cursor": "b"})).unwrap();
+        let rest = state
+            .query("list", &json!({"kind": "card", "cursor": "b"}))
+            .unwrap();
         assert_eq!(rest["items"][0]["id"], "c");
         assert_eq!(rest["nextCursor"], Value::Null);
         for i in 0..3u64 {
-            state.apply(&op("note", i, "ann", &format!("n{i}"), json!({"title": "t"})));
+            state.apply(&op(
+                "note",
+                i,
+                "ann",
+                &format!("n{i}"),
+                json!({"title": "t"}),
+            ));
         }
-        let page = state.query("list", &json!({"kind": "note", "limit": 2})).unwrap();
+        let page = state
+            .query("list", &json!({"kind": "note", "limit": 2}))
+            .unwrap();
         let cursor = page["nextCursor"].as_str().unwrap().to_string();
-        let rest = state.query("list", &json!({"kind": "note", "cursor": cursor})).unwrap();
+        let rest = state
+            .query("list", &json!({"kind": "note", "cursor": cursor}))
+            .unwrap();
         assert_eq!(rest["items"][0]["id"], "n2");
         assert_eq!(rest["nextCursor"], Value::Null);
-        assert_eq!(state.query("get", &json!({"kind": "note", "id": "n1"})).unwrap()["id"], "n1");
+        assert_eq!(
+            state
+                .query("get", &json!({"kind": "note", "id": "n1"}))
+                .unwrap()["id"],
+            "n1"
+        );
         assert!(state.query("list", &json!({"kind": "nope"})).is_err());
-        assert!(state.query("list", &json!({"kind": "note", "offset": 1})).is_err());
-        assert_eq!(state.query("kinds", &json!({})).unwrap().as_array().unwrap().len(), 2);
+        assert!(state
+            .query("list", &json!({"kind": "note", "offset": 1}))
+            .is_err());
+        assert_eq!(
+            state
+                .query("kinds", &json!({}))
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 }

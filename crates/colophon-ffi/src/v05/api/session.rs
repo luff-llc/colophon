@@ -1,12 +1,12 @@
 //! Account lifecycle, pairing transfer, links and calls.
 use super::action::AccountAction;
 use super::convert as cv;
-use super::fault::AccountError;
-use super::pairing::{AccountPairing, PairingTransferKey};
-use super::types::*;
-use super::guard;
-use super::tools::ToolProposal;
 use super::engine::{seeds32, AccountEngine};
+use super::fault::AccountError;
+use super::guard;
+use super::pairing::{AccountPairing, PairingTransferKey};
+use super::tools::ToolProposal;
+use super::types::*;
 use colophon_core::v05::account::{CallTarget as CoreTarget, ToolCall};
 use colophon_core::v05::vault::SealedBox;
 #[cfg(feature = "native05")]
@@ -282,7 +282,8 @@ impl AccountEngine {
         key: Vec<u8>,
         entropy: Vec<u8>,
     ) -> Result<Arc<AccountAction>, AccountError> {
-        self.exchange_call_inner(home, ticket, key, entropy).map(Arc::new)
+        self.exchange_call_inner(home, ticket, key, entropy)
+            .map(Arc::new)
     }
     /// Prepare the call for a request the host itself makes, outside a pass, to the home at base
     /// URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)

@@ -167,9 +167,9 @@ fn fixture() -> (
     let receipt = decode(&value["transitionReceipts"][0]);
     let veto = decode(&value["veto"]);
     let mut keys = BTreeMap::new();
-    let software: Value = serde_json::from_slice(
-        include_bytes!("../../../tests/v5_candidate/key-material.json"),
-    )
+    let software: Value = serde_json::from_slice(include_bytes!(
+        "../../../tests/v5_candidate/key-material.json"
+    ))
     .expect("valid test fixture");
     for value in software["software"].as_array().expect("valid test fixture") {
         keys.insert(

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import ColophonKeys
 import ColophonSavedKit
-import ColophonSession
+@testable import ColophonSession
 
 /// One device of a test account: a session over a shared medium, with software keys.
 @MainActor final class Device {
@@ -60,4 +60,38 @@ import ColophonSession
 @MainActor func approveByScan(joining: ColophonSession, approving: ColophonSession, grant: RecordGrantOptions? = nil) async throws {
     let scanned = try await approving.scanRequest(try await joining.exportRequest())
     try await approving.approve(scanned.request, pairing: scanned.pairing, grant: grant)
+}
+
+// MARK: Changes of law
+
+/// Makes this library's changes of law wait `seconds`; the device's owner key may call them off.
+@MainActor func makeChangesWait(_ session: ColophonSession, owner: any AsyncKeyProvider, seconds: Int = 3_600) async throws {
+    let veto = try await KeyCustody.keyID(of: owner)
+    try await session.performAct("delay.set", arguments: Data(#"{"seconds":\#(seconds),"veto":{"key":"\#(veto)"}}"#.utf8))
+}
+
+/// The library's laptop key alone lets in another home, from outside this device's session: this device holds no key
+/// that signed it. The engine is the owner's (it holds the owner's slot); every signature is the laptop's.
+@MainActor func changeAsLaptop(_ device: Device, laptop: SoftwareKeys, home: String = "https://second.example") async throws {
+    let ownerID = try await KeyCustody.keyID(of: device.owner), laptopID = try await KeyCustody.keyID(of: laptop)
+    let account = try #require(device.session.libraryID)
+    let now = Int64(Date().timeIntervalSince1970 * 1000)
+    let listing = try device.medium.listing().map { ListedPath(path: $0.path, version: $0.version) }
+    let engine = try await ColophonEngine.open(source: MediumSource(device.medium), listing: listing,
+        identity: AccountIdentity(kind: .controller, id: ownerID), account: account, namespaces: ["reading.saved"],
+        deviceKey: try SecretBytes.random(count: 32), nowMs: now)
+    let custody = try await KeyCustody([device.owner, laptop])
+    let slot = try #require(try await engine.run { try $0.slots() }.first { $0.controllers.contains { $0.id == ownerID } })
+    let inputs = try await engine.run { try $0.beginUnlockSlot(index: slot.index) }
+    _ = try await engine.finishUnlockSlot(index: slot.index, secrets: try await custody.answer(unlock: inputs))
+    let raw = try SimHome(base: home).memberRequest(account: account, createdMs: now - 5_000)
+    let act: [String: Any] = ["act": "home.add", "args": ["request": raw.base64EncodedString(), "terms": ["serves": ["home"]]]]
+    let change = try #require(SessionWorker.canonicalJSON(["operation": "do", "acts": [act]]))
+    let statement = try await engine.run { try $0.lawStatement(changeJson: change, keysJson: [], signers: [laptopID]) }
+    let vote = try await custody.sign(statement, by: laptopID, form: laptop.form, challenge: "")
+    let written = try await engine.execute(custody: custody) { engine in
+        try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [laptopID], evidence: [vote], entropy: $0) }
+    }
+    try device.medium.write(written.stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) })
+    await engine.lock()
 }

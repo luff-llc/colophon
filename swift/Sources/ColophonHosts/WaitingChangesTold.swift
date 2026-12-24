@@ -18,7 +18,7 @@ final class WaitingChangesTold: Sendable {
     func untold(_ waiting: [WaitingChange], library: String, now: Date = Date()) -> [WaitingChange] {
         let entry = lock.withLock { read()[library] } ?? Entry()
         guard !entry.pushed else { return [] }
-        return waiting.filter { !entry.told.contains($0.id) && ($0.due ?? .distantFuture) > now }
+        return waiting.filter { !entry.told.contains($0.id) && $0.due > now }
     }
 
     func mark(_ change: WaitingChange, library: String) throws {
@@ -44,9 +44,11 @@ final class WaitingChangesTold: Sendable {
 }
 
 extension WaitingChange {
-    var title: String { kind == .keys ? "Your library's keys are changing" : "Access to your library is changing" }
+    var due: Date { Date(timeIntervalSince1970: Double(dueMs) / 1000) }
+    /// The change is to the library's own keys or homes, not to who else can use it.
+    private var changesKeys: Bool { recovery || homes || !addsKeys.isEmpty || !dropsKeys.isEmpty }
+    var title: String { changesKeys ? "Your library's keys are changing" : "Access to your library is changing" }
     var message: String {
-        guard let due else { return "Open the app to see the change, and stop it if it isn't yours." }
-        return "It takes effect \(due.formatted(date: .abbreviated, time: .shortened)). Open the app to stop it if it isn't yours."
+        "It takes effect \(due.formatted(date: .abbreviated, time: .shortened)). Open the app to stop it if it isn't yours."
     }
 }

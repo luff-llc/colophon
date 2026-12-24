@@ -333,9 +333,6 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .expiryDurationInvalid: return LibraryExpiryFailure.duration.message
         case .needsHomeFirst: return "Your library needs a home before you can add a security key."
         case .notAvailableYet: return "This key isn’t available on this device yet."
-        case .signOnBothNotThisBringIn: return "That code isn’t the permission \(thisDevice) asked for, so nothing was signed. Run the command shown here again on your computer, then paste its new code."
-        case .keyChangeNotForThisDevice: return "That isn’t a change that only adds \(thisDevice) to your library, so nothing was signed."
-        case .signOnBothTooLate: return "More than five minutes passed since your computer showed that code, so it no longer takes an answer. Nothing was signed. Run the command on your computer again."
         case .ownerChangesKeys: return "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
         case .keyPending: return "This change waits your library’s waiting period, so a stolen key can’t make it unseen. Try again after that to finish."
         case .keyWaiting(let name, let until):
@@ -458,11 +455,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let byAddress = "By Its Address"
         // This device becomes a key of the library, from the computer that made it.
         public static let becomeKey = "Make This Device a Key"
-        public static let becomeKeyLine = "On the computer that made your library, run colophon keys add with this request. If it shows a change, paste it below: this device checks it only adds itself before signing. If it says this device is a key now, you’re done."
-        public static let keyChangeField = "Change from the computer"
-        public static let signKeyChange = "Check and Sign"
-        public static let copyAnswer = "Copy Answer"
-        public static let keyAnswerLine = "Paste this answer on the computer. With one key, the change takes effect after your library’s waiting period, and the computer says when."
+        public static let becomeKeyLine = "On the computer that made your library, run colophon keys add with this request."
         public static let waitingForKey = "Waiting for this device to become a key. Keep this open, or come back to Keys later."
     }
     /// The Library row: where the library is kept, or what stops it syncing.

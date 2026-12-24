@@ -32,25 +32,34 @@ fn has_alternative(existing: &Validator, wanted: &Validator) -> bool {
 impl Account {
     /// The library's display label, or the label in the verified genesis entry.
     pub fn library_label(&self) -> Option<String> {
-        self.library_display_label().or_else(|| self.genesis_label())
+        self.library_display_label()
+            .or_else(|| self.genesis_label())
     }
 
     pub(crate) fn library_display_label(&self) -> Option<String> {
         use crate::v05::names;
-        match self.query(names::NAMESPACE, "get", names::record_args()).ok()? {
-            crate::model::Outcome::Success { value, .. } => names::verified_label(&value, self.id().as_str()),
+        match self
+            .query(names::NAMESPACE, "get", names::record_args())
+            .ok()?
+        {
+            crate::model::Outcome::Success { value, .. } => {
+                names::verified_label(&value, self.id().as_str())
+            }
             _ => None,
         }
     }
 
-    fn genesis_label(&self) -> Option<String> {
+    pub(crate) fn genesis_label(&self) -> Option<String> {
         let genesis = self.branch_digests().first()?;
         self.objects().entries.iter().find_map(|bytes| {
             let entry = crate::v05::history::parse_entry(bytes).ok()?;
             if &entry.env.digest != genesis {
                 return None;
             }
-            entry.env.value["label"].as_str().filter(|label| !label.trim().is_empty()).map(str::to_owned)
+            entry.env.value["label"]
+                .as_str()
+                .filter(|label| !label.trim().is_empty())
+                .map(str::to_owned)
         })
     }
 
@@ -428,7 +437,10 @@ impl Account {
         expected: Option<&AccountId>,
     ) -> std::result::Result<(), H::Error> {
         let (destination, signers, action) = host.libraries(|from, into| {
-            require(expected.is_none_or(|id| id == into.id()), "the kept library changed during import")?;
+            require(
+                expected.is_none_or(|id| id == into.id()),
+                "the kept library changed during import",
+            )?;
             // The full combine has already used all its readers and published its
             // checked imports. A standalone close needs its own complete proof.
             if expected.is_none() && !from.is_combined_frozen() {

@@ -189,7 +189,7 @@ impl<S: RecordSource> Engine<S> {
                 malformed(
                 "not live state: only a passive position sample without a seek may be replaceable",
             )
-        })?;
+            })?;
         require(payload.is_object(), "operation payload must be an object")?;
         if let Some(module) = self.account.modules().module(namespace) {
             if let Some(spec) = module.operation_spec(kind) {

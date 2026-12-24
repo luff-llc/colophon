@@ -6,7 +6,7 @@
 //! original builder, which tried every held object and verified the history for each.
 #![allow(clippy::unwrap_used)]
 use super::{decode, handle, held, view, waiting};
-use crate::support::{
+use crate::support::{before_v1, 
     controller_engine, engine_finish, pending_path, Fixture, Host, MemSource, HOUR, T0,
 };
 use crate::support_relay::{appoint_homes, create_with, entries_json, HomeKeys, BASE_A};
@@ -126,6 +126,7 @@ struct World {
 }
 impl World {
     fn new() -> Self {
+        before_v1();
         let keys = HomeKeys::new(0x77);
         let mut f = create_with(&[NS], "public", 1);
         appoint_homes(&mut f, &[(&keys, BASE_A)]);

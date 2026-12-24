@@ -1,5 +1,5 @@
 @testable import ColophonHosts
-@testable import ColophonSession
+import ColophonSession
 import Foundation
 import Testing
 
@@ -9,9 +9,11 @@ struct WaitingChangesToldTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("told.json")
         let now = Date()
-        let key = WaitingChange(id: "k1", kind: .keys, due: now.addingTimeInterval(3600))
-        let access = WaitingChange(id: "a1", kind: .access, due: nil)
-        let past = WaitingChange(id: "p1", kind: .access, due: now.addingTimeInterval(-1))
+        func change(_ id: String, in seconds: Int64, drops: [String] = []) -> WaitingChange {
+            WaitingChange(id: id, by: "owner", issuedMs: 0, dueMs: (Int64(now.timeIntervalSince1970) + seconds) * 1000, dropsKeys: drops)
+        }
+        let key = change("k1", in: 3600, drops: ["old"]), access = change("a1", in: 7200), past = change("p1", in: -60)
+        #expect(key.title != access.title)
 
         let told = WaitingChangesTold(file: file)
         #expect(told.untold([key, access, past], library: "one", now: now) == [key, access])

@@ -45,8 +45,13 @@ mod verify;
 mod websocket;
 
 pub use action::AccountAction;
-pub use create::{account_check_library_expiry, account_default_policy, AccountCreation};
-pub use device::{device_decisions, device_home_refusal, device_pair_write, device_reason_info, device_step};
+pub use create::{
+    account_check_library_expiry, account_controller_json, account_default_policy,
+    account_new_key_statement, account_proven_key_json, AccountCreation,
+};
+pub use device::{
+    device_decisions, device_home_refusal, device_pair_write, device_reason_info, device_step,
+};
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
 pub use fault::{AccountError, REFUSAL_REASONS};
 pub use gateway::*;
@@ -60,10 +65,10 @@ pub use sessions::{
 pub use stream::{stream_default_config, stream_redact_url, HomeStream};
 pub use tools::*;
 pub use types::*;
-#[cfg(feature = "web05")]
-pub(crate) use {convert::authority_objects, session::target_of};
 pub use verify::*;
 pub use websocket::*;
+#[cfg(feature = "web05")]
+pub(crate) use {convert::authority_objects, session::target_of};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -282,7 +287,10 @@ impl<T> Cell<T> {
     /// The lock if it is free now: a call from the thread that holds it is `Reentered`
     /// (`reentered`), and a call while another thread holds it is refused with `busy()` instead
     /// of waiting, so two calls never interleave and none is queued behind another.
-    pub(crate) fn lock_now(&self, busy: impl FnOnce() -> AccountError) -> Result<Held<'_, T>, AccountError> {
+    pub(crate) fn lock_now(
+        &self,
+        busy: impl FnOnce() -> AccountError,
+    ) -> Result<Held<'_, T>, AccountError> {
         use std::sync::TryLockError;
         let me = THREAD.with(|t| *t);
         if self.owner.load(Ordering::Acquire) == me {

@@ -25,6 +25,7 @@
 //!   supplies nothing, the highest lower valid one stays.
 //! * A head whose body is also an admitted immutable record (an exact retained copy) is folded
 //!   once, as that record.
+use super::history::law::Retained;
 use super::ids::AccountId;
 use super::records::{EpochKeys, HeldRecord, Judgement, Level, OperationHeader, Outcome};
 use super::terms::Access;
@@ -131,7 +132,10 @@ fn judge_one(
     let Some(member) = auth.member(&hd.author) else {
         return Err(LiveVerdict::Refused("notGranted"));
     };
-    let vk = super::records::verified_key(&super::records::bytes_digest(&h.bytes), &member.request.signing);
+    let vk = super::records::verified_key(
+        &super::records::bytes_digest(&h.bytes),
+        &member.request.signing,
+    );
     let known = cache.as_ref().is_some_and(|c| c.sig_known(&vk));
     if !skip_signature && !known {
         if OperationHeader::verify(&env, &member.request.signing).is_err() {
@@ -157,6 +161,7 @@ fn judge_one(
         hd.authority,
         hd.created.1,
         &body,
+        |_| None,
     );
     if closed.is_none()
         && !(state.member_granted(&hd.author, false)
@@ -212,7 +217,7 @@ fn judge_one(
     // checks needed to compare and replace the slot, but can never be a head.
     // Only the approved, admitted immutable copy supplies a position.
     if let Some(approved) = closed {
-        return Err(if approved && durable.retains(&body) {
+        return Err(if approved == Retained::Kept && durable.retains(&body) {
             LiveVerdict::Retained
         } else {
             LiveVerdict::Superseded

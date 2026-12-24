@@ -56,7 +56,10 @@ impl Session {
     /// holds, or it expired). Its window or candidacy ends; a window closing marks the member,
     /// so the key reopens only through a new challenge (§S3, revision 17).
     pub fn close_window(&mut self, member: &str, key: &str) {
-        let had = self.windows.remove(&(member.to_owned(), key.to_owned())).is_some();
+        let had = self
+            .windows
+            .remove(&(member.to_owned(), key.to_owned()))
+            .is_some();
         if let Some(order) = self.window_order.get_mut(member) {
             order.retain(|k| k != key);
         }
@@ -94,7 +97,15 @@ impl Session {
             self.gate = None;
             self.took_wanting = false;
             self.persist(&mut out);
-            self.send(&mut out, None, false, Body::Bye { claim, leaving: false });
+            self.send(
+                &mut out,
+                None,
+                false,
+                Body::Bye {
+                    claim,
+                    leaving: false,
+                },
+            );
             Self::event(&mut out, Event::HolderChanged { claim: None });
         }
         for id in ids {

@@ -13,20 +13,6 @@ public struct DeliveryRoute: Equatable, Hashable, Sendable {
     public init(kind: Kind, address: String, reaches: String) { self.kind = kind; self.address = address; self.reaches = reaches }
 }
 
-/// One change signed and waiting to take effect (`ColophonSession.waitingChanges`).
-public struct WaitingChange: Equatable, Hashable, Sendable {
-    public enum Kind: String, Equatable, Hashable, Sendable {
-        /// The library's keys or homes.
-        case keys
-        /// Who can use the library and what they can do, or its rules.
-        case access
-    }
-    public let id: String
-    public let kind: Kind
-    /// When it takes effect; nil while its homes have not all recorded it.
-    public let due: Date?
-}
-
 /// Whether a home holds this host's delivery routes, as a value the UI shows.
 public struct RouteState: Equatable, Sendable {
     public let home: String
@@ -39,10 +25,10 @@ public struct RouteState: Equatable, Sendable {
     }
 }
 
-/// The outcome of submitting a transition, veto or `suspend` to every current home (§17.5): retried until each home has
+/// The outcome of submitting a veto to every current home (§17.5): retried until each home has
 /// acknowledged it, the change settles or 300 s have passed.
 public struct Submission: Equatable, Sendable {
-    public enum Kind: String, Equatable, Sendable { case transition, veto, suspend }
+    public enum Kind: String, Equatable, Sendable { case veto }
     public let object: String
     public let kind: Kind
     public let receipted: Int
@@ -55,22 +41,8 @@ public struct Submission: Equatable, Sendable {
     public var complete: Bool { homes > 0 && receipted >= homes }
     public var words: String {
         if homes == 0 { return "No home has it yet." }
-        if kind == .veto { return homes == 1 ? (receipted == 1 ? "Your home has your no." : "Your home doesn’t have your no yet.")
-                                              : "\(receipted) of \(homes) homes have your no." }
-        if complete { return homes == 1 ? "Your home has the change." : "All \(homes) homes have the change." }
-        return "\(receipted) of \(homes) homes have the change."
-    }
-}
-
-/// A transition that fewer than `headQuorum` homes receipted within 300 s of its `issued`: dead (§17.5). It can be signed
-/// again when this device signed it and kept its change.
-public struct DeadTransition: Equatable, Sendable {
-    public let digest: String
-    public let receipted: Int
-    public let quorum: Int
-    public let canResign: Bool
-    public init(digest: String, receipted: Int, quorum: Int, canResign: Bool) {
-        self.digest = digest; self.receipted = receipted; self.quorum = quorum; self.canResign = canResign
+        return homes == 1 ? (receipted == 1 ? "Your home has your no." : "Your home doesn’t have your no yet.")
+                          : "\(receipted) of \(homes) homes have your no."
     }
 }
 
@@ -104,7 +76,6 @@ public struct HostDuties: Equatable, Sendable {
     public var routes: [RouteState] = []
     /// The latest submissions this session made, with their receipts.
     public var submissions: [Submission] = []
-    public var deadTransitions: [DeadTransition] = []
     /// Removals whose follow-up the person has not answered yet.
     public var removals: [RemovalFollowUp] = []
     /// Home labels by ID, for receipt times.

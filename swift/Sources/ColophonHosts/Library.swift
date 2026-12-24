@@ -206,7 +206,7 @@ public final class Library: Sendable {
         #if os(iOS) || os(macOS) || os(visionOS)
         // The notification center exists only for an app, not for a test runner or a command line tool.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-        let fresh = told.untold(await handle.session.waitingChanges(), library: handle.libraryID)
+        let fresh = told.untold(handle.session.notices.waiting, library: handle.libraryID)
         guard !fresh.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
         guard [.authorized, .provisional].contains(await center.notificationSettings().authorizationStatus) else { return }

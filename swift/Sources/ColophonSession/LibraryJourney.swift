@@ -114,20 +114,8 @@ public struct LibraryApproval: Sendable, Equatable {
 }
 
 /// Bringing records into a library whose keys are on a computer: this device becomes a key (one command on the
-/// computer), then the person picks one way to bring them in. Built from the kept library's history at each preview.
+/// computer) and then allows it itself. Built from the kept library's history at each preview.
 public struct LibraryBringInKeys: Sendable, Equatable {
-    /// One way to bring them in once this device is a key.
-    public enum Way: Sendable, Equatable {
-        /// This device and a passkey become the library's keys and the computer's key is retired; then both sign the
-        /// permission, which takes effect at once. The computer keeps reading and writing as a device.
-        case keysHere
-        /// The computer stays a key and signs the permission with this device now: one command there, one code
-        /// pasted here and one answer pasted back, within five minutes.
-        case signOnBoth
-        /// The computer stays a key; the permission signed here waits the library's delay, and the computer approves
-        /// once more after it.
-        case wait
-    }
     /// Where the kept library's keys stand: whether this device is a key yet, and its passkey.
     public var setup: LibraryKeySetup
     /// The computer that holds the key, by the name it has among the library's devices, else "the computer that made
@@ -135,28 +123,10 @@ public struct LibraryBringInKeys: Sendable, Equatable {
     public var computer: String
     /// When a permission signed here alone would take effect (now plus the library's delay). Nil if unknown.
     public var waitEnds: Date?
-    /// Retiring the computer's key takes effect at once (the library's rules allow it). Otherwise it waits until
-    /// `retireEnds`, and Keep the Computer's Key and Sign on Both is the quicker way.
-    public var retireAtOnce: Bool
-    public var retireEnds: Date?
-    /// A permission for this bring-in that is already waiting, and when it takes effect. A way that brings them in
-    /// sooner replaces it; it never blocks or doubles the bring-in.
+    /// A permission for this bring-in that is already waiting, and when it takes effect.
     public var pendingDue: Date?
-    /// A computer and this device cannot replace a waiting permission on behalf of a third key.
-    public var canSignOnBoth: Bool {
-        setup.keys.count == 2 && setup.keys.contains { $0.kind == .thisDevice && $0.checked }
-            && setup.keys.contains { $0.kind == .computer }
-    }
-    public var recommended: Way {
-        if retireAtOnce && setup.keys.filter({ $0.kind == .computer || $0.kind == .device }).count == 1
-            && setup.computerCanApprove { return .keysHere }
-        return canSignOnBoth ? .signOnBoth : .wait
-    }
-
-    public init(setup: LibraryKeySetup, computer: String, waitEnds: Date?, retireAtOnce: Bool, retireEnds: Date?,
-                pendingDue: Date? = nil) {
-        self.setup = setup; self.computer = computer; self.waitEnds = waitEnds
-        self.retireAtOnce = retireAtOnce; self.retireEnds = retireEnds; self.pendingDue = pendingDue
+    public init(setup: LibraryKeySetup, computer: String, waitEnds: Date?, pendingDue: Date? = nil) {
+        self.setup = setup; self.computer = computer; self.waitEnds = waitEnds; self.pendingDue = pendingDue
     }
 }
 

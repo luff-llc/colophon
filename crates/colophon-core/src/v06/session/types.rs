@@ -20,7 +20,8 @@ pub const MAX_REASON: usize = 64;
 /// `refuse.reason` (§S3, revision 15): at most 64 bytes of `a–z 0–9 -`.
 pub fn valid_reason(s: &str) -> bool {
     s.len() <= MAX_REASON
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// A 16-byte id or `fresh` value, unpadded base64url in JSON (§S3, revision 4).
@@ -338,10 +339,15 @@ impl Body {
                 Body::Msg { seq, payload, .. } => int(*seq) && size(payload),
                 Body::Submit { payload, .. } | Body::Presence { payload } => size(payload),
                 Body::Pass {
-                    next, seq, snapshot, ..
+                    next,
+                    seq,
+                    snapshot,
+                    ..
                 } => next.well_formed() && int(*seq) && size(snapshot),
                 Body::Yielded {
-                    claim, seq, snapshot,
+                    claim,
+                    seq,
+                    snapshot,
                 } => claim.well_formed() && int(*seq) && size(snapshot),
                 Body::Ack { yielded, passed } => match (yielded, passed) {
                     (Some(c), None) | (None, Some(c)) => c.well_formed(),
@@ -474,7 +480,10 @@ impl Fold {
         let b = &state.0;
         let mut i = 0usize;
         while i < b.len() {
-            let Some(len) = b.get(i..i + 4).map(|h| u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as usize) else {
+            let Some(len) = b
+                .get(i..i + 4)
+                .map(|h| u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as usize)
+            else {
                 return vec![state.clone()];
             };
             let Some(body) = b.get(i + 4..i + 4 + len) else {

@@ -13,8 +13,9 @@ pub const UPKEEP: &str = "owners.upkeep:";
 
 /// What each owner may still do alone when the owners decide together: seal what the law
 /// already lets someone read, change the lock after a key left, give a key of the law its own
-/// way in, and take access away from a member. None of these lets anyone in.
-pub const UPKEEP_ACTS: [&str; 5] = ["rekey", "vault", "keyring", "revoke", "endSessions"];
+/// way in, and end a member's sessions. None of these lets anyone in. Ending a member is a
+/// change of law, so it takes every owner.
+pub const UPKEEP_ACTS: [&str; 4] = ["rekey", "vault", "keyring", "endSessions"];
 
 /// What a device may do once it is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,8 +143,8 @@ pub fn key_beside(law: &Law, id: &str, who: &str, levels: &[Level]) -> Result<La
 }
 
 /// `owner.add`: another person's key joins the owners, and from then on they decide together.
-/// Each still reads, and keeps house alone ([`UPKEEP_ACTS`]); letting anyone in, giving more
-/// access and changing the rules take every owner.
+/// Each still reads, and keeps house alone ([`UPKEEP_ACTS`]); letting anyone in, ending
+/// or widening access and changing the rules take every owner.
 pub fn owner_add(law: &Law, id: &str) -> Result<Law, Refused> {
     let k = key(id)?;
     if law.amend.closed() {
@@ -329,7 +330,7 @@ mod tests {
         old.grants.push(Grant {
             id: "old".into(),
             holder: Validator::Key("a".into()),
-            acts: vec!["grant".into()],
+            acts: vec!["member.add".into()],
             pass_on: true,
             expires: None,
             reach: Level::Sensitive,

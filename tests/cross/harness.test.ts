@@ -12,22 +12,27 @@ test("Apple provenance changes for edited crates and Cargo.lock, and refuses a m
     return { code: await p.exited, out: await new Response(p.stdout).text() };
   }
   try {
-    await mkdir(join(root, "crates/a"), { recursive: true });
-    await writeFile(join(root, "crates/a/lib.rs"), "one");
-    await writeFile(join(root, "Cargo.lock"), "lock one");
-    await writeFile(join(root, "Cargo.toml"), "workspace");
+    // A workspace of its own: the hash asks Cargo which crates the framework links.
+    const crate = join(root, "crates/colophon-ffi"), lock = 'version = 4\n\n[[package]]\nname = "colophon-ffi"\nversion = "0.0.0"\n';
+    await mkdir(join(crate, "src"), { recursive: true });
+    await mkdir(join(root, "kinds"));
+    await writeFile(join(root, "kinds/a.kinds.json"), "{}");
+    await writeFile(join(root, "Cargo.toml"), '[workspace]\nresolver = "2"\nmembers = ["crates/colophon-ffi"]\n');
+    await writeFile(join(crate, "Cargo.toml"), '[package]\nname = "colophon-ffi"\nversion = "0.0.0"\nedition = "2021"\n');
+    await writeFile(join(crate, "src/lib.rs"), "// one\n");
+    await writeFile(join(root, "Cargo.lock"), lock);
     const first = await run("hash"); expect(first.code).toBe(0);
     expect((await run("check")).code).toBe(1);
     await mkdir(join(root, "sdk/apple/ColophonFFI.xcframework"), { recursive: true });
     expect((await run("check")).code).toBe(1);
     await writeFile(join(root, "sdk/apple/ColophonFFI.source-hash"), first.out);
     expect((await run("check")).code).toBe(0);
-    await writeFile(join(root, "crates/a/lib.rs"), "two");
+    await writeFile(join(crate, "src/lib.rs"), "// two\n");
     expect((await run("check")).code).toBe(1);
     const second = await run("hash"); expect(second.out).not.toBe(first.out);
     await writeFile(join(root, "sdk/apple/ColophonFFI.source-hash"), second.out);
     expect((await run("check")).code).toBe(0);
-    await writeFile(join(root, "Cargo.lock"), "lock two");
+    await writeFile(join(root, "Cargo.lock"), "# edited\n" + lock);
     expect((await run("check")).code).toBe(1);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

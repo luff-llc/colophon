@@ -576,7 +576,12 @@ mod cursor_tests {
 
     #[test]
     fn stream_opens_without_oversized_saved_cursor() {
-        let stream = HomeStream::new_inner("h".into(), "https://h".into(), stream_default_config(), Some("x".repeat(257)));
+        let stream = HomeStream::new_inner(
+            "h".into(),
+            "https://h".into(),
+            stream_default_config(),
+            Some("x".repeat(257)),
+        );
         assert!(matches!(stream.and_then(|s| s.cursor()), Ok(None)));
     }
 }

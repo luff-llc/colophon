@@ -18,8 +18,8 @@
 #![allow(clippy::unwrap_used)]
 use colophon_core::v06::bridge::{Bridge, LinkId, Wire};
 use colophon_core::v06::session::{Body, Frame};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 struct Rng(u64);
 impl Rng {
@@ -65,7 +65,11 @@ fn topologies() -> Vec<Topology> {
         ("ring6", 6, ring(6)),
         ("star5", 5, star(5)),
         // Two triangles joined at member 2 (a cut vertex).
-        ("cut-vertex", 5, vec![(0, 1), (1, 2), (0, 2), (2, 3), (3, 4), (2, 4)]),
+        (
+            "cut-vertex",
+            5,
+            vec![(0, 1), (1, 2), (0, 2), (2, 3), (3, 4), (2, 4)],
+        ),
         ("complete4", 4, complete(4)),
     ]
 }
@@ -140,7 +144,8 @@ impl Net {
         for _ in 0..copies {
             let delay = 1 + self.rng.below(50);
             self.seq += 1;
-            self.queue.push(Reverse((self.now + delay, self.seq, link, wire.clone())));
+            self.queue
+                .push(Reverse((self.now + delay, self.seq, link, wire.clone())));
         }
     }
     fn originate(&mut self, from: usize, content: u64, n: u64) {
@@ -171,12 +176,18 @@ impl Net {
         let r = self.bridges[to].receive(back, wire);
         if let Some(w) = r.deliver {
             let inc = self.incarnation[to];
-            *self.deliveries.entry((to, inc, w.key.clone(), w.n)).or_default() += 1;
+            *self
+                .deliveries
+                .entry((to, inc, w.key.clone(), w.n))
+                .or_default() += 1;
             self.have.entry(content_of(&w)).or_default().insert(to);
         }
         for (l, w) in r.forward {
             let inc = self.incarnation[to];
-            *self.forwards.entry((to, inc, w.key.clone(), w.n, l)).or_default() += 1;
+            *self
+                .forwards
+                .entry((to, inc, w.key.clone(), w.n, l))
+                .or_default() += 1;
             self.transmit(l, w);
         }
         true
@@ -191,7 +202,10 @@ fn run(name: &str, n: usize, edges: &[(usize, usize)], seed: u64) -> Result<(), 
     let mut net = Net::new(n, edges, seed);
     let directed = 2 * edges.len() as u64;
     let contents = 3 + net.rng.below(4);
-    let restart_at = net.rng.chance(300).then(|| (net.rng.below(n as u64) as usize, 1 + net.rng.below(3)));
+    let restart_at = net
+        .rng
+        .chance(300)
+        .then(|| (net.rng.below(n as u64) as usize, 1 + net.rng.below(3)));
     let mut restarts = 0u64;
     let mut next_n = vec![1u64; n];
     for c in 1..=contents {
@@ -202,7 +216,9 @@ fn run(name: &str, n: usize, edges: &[(usize, usize)], seed: u64) -> Result<(), 
         loop {
             rounds += 1;
             if rounds > 500 {
-                return Err(format!("{name} seed {seed}: content {c} never reached everyone"));
+                return Err(format!(
+                    "{name} seed {seed}: content {c} never reached everyone"
+                ));
             }
             let k = next_n[origin];
             next_n[origin] += 1;
@@ -226,7 +242,9 @@ fn run(name: &str, n: usize, edges: &[(usize, usize)], seed: u64) -> Result<(), 
     }
     for ((m, inc, key, nn), count) in &net.deliveries {
         if *count > 1 {
-            return Err(format!("{name} seed {seed}: m{m} (incarnation {inc}) got {key}#{nn} {count} times"));
+            return Err(format!(
+                "{name} seed {seed}: m{m} (incarnation {inc}) got {key}#{nn} {count} times"
+            ));
         }
     }
     for ((m, inc, key, nn, l), count) in &net.forwards {
@@ -237,14 +255,19 @@ fn run(name: &str, n: usize, edges: &[(usize, usize)], seed: u64) -> Result<(), 
     for ((key, nn), count) in &net.tx {
         let bound = directed * (1 + restarts);
         if *count > bound {
-            return Err(format!("{name} seed {seed}: {key}#{nn} transmitted {count} times > {bound}"));
+            return Err(format!(
+                "{name} seed {seed}: {key}#{nn} transmitted {count} times > {bound}"
+            ));
         }
     }
     Ok(())
 }
 
 fn seeds() -> u64 {
-    std::env::var("COLOPHON_BRIDGE_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(200)
+    std::env::var("COLOPHON_BRIDGE_SEEDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200)
 }
 
 /// Delivery assumption: links lose (up to 30 %), duplicate (up to 20 %) and reorder, and
@@ -257,7 +280,10 @@ fn bridged_delivery_on_connected_graphs() {
             run(name, n, &edges, seed).unwrap_or_else(|e| panic!("{e}"));
             max_tx = max_tx.max(2 * edges.len());
         }
-        println!("bridge {name}: {} seeds pass (directed edges {max_tx})", seeds());
+        println!(
+            "bridge {name}: {} seeds pass (directed edges {max_tx})",
+            seeds()
+        );
     }
 }
 
@@ -307,7 +333,16 @@ fn same_n_resend_does_not_cross_a_bridge() {
 use colophon_core::v06::session::{Command, Input, Output, Policy, Session};
 
 fn wire(from: &str, key: &str, n: u64, t: u64) -> Wire {
-    Wire { key: key.into(), n, frame: Frame { from: from.into(), to: None, retain: false, body: Body::Ping { t } } }
+    Wire {
+        key: key.into(),
+        n,
+        frame: Frame {
+            from: from.into(),
+            to: None,
+            retain: false,
+            body: Body::Ping { t },
+        },
+    }
 }
 
 /// (a) A bridge forwards a verified frame from an origin it has no freshness window with;
@@ -325,15 +360,36 @@ fn forwards_without_own_window() {
             from: "ma".into(),
             to: None,
             retain: false,
-            body: Body::Beat { claim: colophon_core::v06::session::Claim::new(1, 0, "ma"), seq: 0 },
+            body: Body::Beat {
+                claim: colophon_core::v06::session::Claim::new(1, 0, "ma"),
+                seq: 0,
+            },
         },
     };
     let r = b.receive(0, beat.clone());
-    assert_eq!(r.forward.iter().map(|(l, _)| *l).collect::<Vec<_>>(), vec![1]);
-    let mut s = Session::new("mb", true, Policy::default(), None).with_fresh_seed([3; 16]).with_entitled(["ma", "mb"]);
-    s.handle(Input::App { command: Command::Join { state: None } }, 0);
+    assert_eq!(
+        r.forward.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+        vec![1]
+    );
+    let mut s = Session::new("mb", true, Policy::default(), None)
+        .with_fresh_seed([3; 16])
+        .with_entitled(["ma", "mb"]);
+    s.handle(
+        Input::App {
+            command: Command::Join { state: None },
+        },
+        0,
+    );
     let w = r.deliver.unwrap();
-    let outs = s.handle(Input::Frame { frame: w.frame, writer: true, key: Some(w.key), n: Some(w.n) }, 10);
+    let outs = s.handle(
+        Input::Frame {
+            frame: w.frame,
+            writer: true,
+            key: Some(w.key),
+            n: Some(w.n),
+        },
+        10,
+    );
     // It does not act on the frame; it only probes the origin with a hello (finding B5).
     let only_probe = outs.iter().all(|o| matches!(o, Output::Send { frame } if matches!(frame.body, Body::Hello { .. }) && frame.to.as_deref() == Some("ma")));
     assert!(only_probe && s.accepted().is_none() && s.windows_for("ma") == 0);
@@ -353,17 +409,29 @@ fn replays_are_bounded() {
     for n in 1..=300 {
         assert_eq!(b.receive(0, wire("ma", "k-ma", n, n)).forward.len(), 1);
     }
-    let again: usize = (1..=300).map(|n| b.receive(0, wire("ma", "k-ma", n, n)).forward.len()).sum();
+    let again: usize = (1..=300)
+        .map(|n| b.receive(0, wire("ma", "k-ma", n, n)).forward.len())
+        .sum();
     assert_eq!(again, 0, "no re-flood within or below the window");
     b.restart();
-    let first: usize = (1..=300).map(|n| b.receive(0, wire("ma", "k-ma", n, n)).forward.len()).sum();
-    let second: usize = (1..=300).map(|n| b.receive(0, wire("ma", "k-ma", n, n)).forward.len()).sum();
-    assert!(first <= 300, "at most once per frame after a restart: {first}");
+    let first: usize = (1..=300)
+        .map(|n| b.receive(0, wire("ma", "k-ma", n, n)).forward.len())
+        .sum();
+    let second: usize = (1..=300)
+        .map(|n| b.receive(0, wire("ma", "k-ma", n, n)).forward.len())
+        .sum();
+    assert!(
+        first <= 300,
+        "at most once per frame after a restart: {first}"
+    );
     assert_eq!(second, 0);
     // Replayed in descending order after a restart, only frames within 128 of the first
     // replayed one are forwarded.
     b.restart();
-    let desc: usize = (1..=300).rev().map(|n| b.receive(0, wire("ma", "k-ma", n, n)).forward.len()).sum();
+    let desc: usize = (1..=300)
+        .rev()
+        .map(|n| b.receive(0, wire("ma", "k-ma", n, n)).forward.len())
+        .sum();
     assert_eq!(desc, 129);
 }
 
@@ -379,19 +447,32 @@ fn key_cycling_is_bounded() {
     b.add_link(1);
     for k in 0..10 {
         for n in 1..=5 {
-            assert_eq!(b.receive(0, wire("ma", &format!("k{k}"), n, n)).forward.len(), 1);
+            assert_eq!(
+                b.receive(0, wire("ma", &format!("k{k}"), n, n))
+                    .forward
+                    .len(),
+                1
+            );
         }
     }
     assert_eq!(b.forwarding_keys(), 4);
     let kept: usize = (6..10)
         .flat_map(|k| (1..=5).map(move |n| (k, n)))
-        .map(|(k, n)| b.receive(0, wire("ma", &format!("k{k}"), n, n)).forward.len())
+        .map(|(k, n)| {
+            b.receive(0, wire("ma", &format!("k{k}"), n, n))
+                .forward
+                .len()
+        })
         .sum();
     assert_eq!(kept, 0, "kept keys are not re-flooded");
     // Replaying an evicted key re-admits it (and evicts the oldest kept one): each of its
     // frames once.
-    let evicted: usize = (1..=5).map(|n| b.receive(0, wire("ma", "k0", n, n)).forward.len()).sum();
-    let again: usize = (1..=5).map(|n| b.receive(0, wire("ma", "k0", n, n)).forward.len()).sum();
+    let evicted: usize = (1..=5)
+        .map(|n| b.receive(0, wire("ma", "k0", n, n)).forward.len())
+        .sum();
+    let again: usize = (1..=5)
+        .map(|n| b.receive(0, wire("ma", "k0", n, n)).forward.len())
+        .sum();
     assert_eq!((evicted, again), (5, 0));
     assert_eq!(b.forwarding_keys(), 4);
     b.forget_key("k0");
@@ -422,17 +503,36 @@ fn forwarding_is_rate_limited_per_origin() {
         del += usize::from(r.deliver.is_some());
     }
     assert!(fwd <= 100, "forwarded {fwd} in one second");
-    assert_eq!(del, 500, "rate limiting never drops delivery to this member");
+    assert_eq!(
+        del, 500,
+        "rate limiting never drops delivery to this member"
+    );
     assert!(b.rate_dropped() >= 400);
-    let other: usize = (1..=10u64).map(|n| b.receive_at(0, wire("mc", "k-mc", n, n), true, Some(1_000)).forward.len()).sum();
+    let other: usize = (1..=10u64)
+        .map(|n| {
+            b.receive_at(0, wire("mc", "k-mc", n, n), true, Some(1_000))
+                .forward
+                .len()
+        })
+        .sum();
     assert_eq!(other, 10);
-    let later: usize = (501..=540u64).map(|n| b.receive_at(0, wire("ma", "k-ma", n, n), true, Some(3_000)).forward.len()).sum();
+    let later: usize = (501..=540u64)
+        .map(|n| {
+            b.receive_at(0, wire("ma", "k-ma", n, n), true, Some(3_000))
+                .forward
+                .len()
+        })
+        .sum();
     assert_eq!(later, 40);
     // The byte budget: frames of ~64 KiB, at most 4 a second.
     let big = |n: u64| Wire {
         key: "k-md".into(),
         n,
-        frame: Frame { from: "md".into(), to: None, retain: false, body: Body::Msg {
+        frame: Frame {
+            from: "md".into(),
+            to: None,
+            retain: false,
+            body: Body::Msg {
                 claim: colophon_core::v06::session::Claim::new(1, 0, "md"),
                 seq: n,
                 origin: "md".into(),
@@ -441,7 +541,9 @@ fn forwarding_is_rate_limited_per_origin() {
             },
         },
     };
-    let bytes: usize = (1..=20u64).map(|n| b.receive_at(0, big(n), true, Some(10_000)).forward.len()).sum();
+    let bytes: usize = (1..=20u64)
+        .map(|n| b.receive_at(0, big(n), true, Some(10_000)).forward.len())
+        .sum();
     assert!(bytes <= 4, "forwarded {bytes} large frames at once");
 }
 
@@ -451,12 +553,20 @@ fn forwarding_is_rate_limited_per_origin() {
 /// other than hellos, and the group agrees on the holder. Delivery assumption: independent
 /// 20 % loss per hop, FIFO, no retransmission by the harness: every repeat comes from the
 /// session machines (probes, beats, hellos on contact).
-fn handshake_chain(n: usize, seed: u64, fixes: colophon_core::v06::session::Fixes) -> Result<(), String> {
+fn handshake_chain(
+    n: usize,
+    seed: u64,
+    fixes: colophon_core::v06::session::Fixes,
+) -> Result<(), String> {
     let ids: Vec<String> = (0..n).map(|i| format!("{:02x}", i * 0x11)).collect();
     let mut s: Vec<Session> = ids
         .iter()
         .enumerate()
-        .map(|(i, id)| Session::with_fixes(id, true, Policy::default(), None, fixes).with_fresh_seed([i as u8 + 1; 16]).with_entitled(ids.clone()))
+        .map(|(i, id)| {
+            Session::with_fixes(id, true, Policy::default(), None, fixes)
+                .with_fresh_seed([i as u8 + 1; 16])
+                .with_entitled(ids.clone())
+        })
         .collect();
     let mut b: Vec<Bridge> = ids.iter().map(|id| Bridge::new(id)).collect();
     // link 2i: i -> i+1, 2i+1: i+1 -> i
@@ -466,30 +576,54 @@ fn handshake_chain(n: usize, seed: u64, fixes: colophon_core::v06::session::Fixe
     }
     let dest = |l: u32| -> (usize, u32) {
         let i = (l / 2) as usize;
-        if l % 2 == 0 { (i + 1, l + 1) } else { (i, l - 1) }
+        if l % 2 == 0 {
+            (i + 1, l + 1)
+        } else {
+            (i, l - 1)
+        }
     };
     let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut counters = vec![0u64; n];
     let mut queue: Vec<(u32, Wire)> = Vec::new();
     let mut now = 0u64;
     let mut spoke = vec![false; n];
-    let route = |i: usize, outs: Vec<Output>, b: &mut Vec<Bridge>, counters: &mut Vec<u64>, queue: &mut Vec<(u32, Wire)>, ids: &Vec<String>, spoke: &mut Vec<bool>| {
+    let route = |i: usize,
+                 outs: Vec<Output>,
+                 b: &mut Vec<Bridge>,
+                 counters: &mut Vec<u64>,
+                 queue: &mut Vec<(u32, Wire)>,
+                 ids: &Vec<String>,
+                 spoke: &mut Vec<bool>| {
         for o in outs {
             if let Output::Send { frame } = o {
                 if !matches!(frame.body, Body::Hello { .. }) {
                     spoke[i] = true;
                 }
                 counters[i] += 1;
-                let w = Wire { key: format!("k-{}", ids[i]), n: counters[i], frame };
+                let w = Wire {
+                    key: format!("k-{}", ids[i]),
+                    n: counters[i],
+                    frame,
+                };
                 queue.extend(b[i].send(w));
             }
         }
     };
     for i in 0..n {
-        let outs = s[i].handle(Input::App { command: Command::Join { state: None } }, now);
+        let outs = s[i].handle(
+            Input::App {
+                command: Command::Join { state: None },
+            },
+            now,
+        );
         route(i, outs, &mut b, &mut counters, &mut queue, &ids, &mut spoke);
     }
-    let outs = s[0].handle(Input::App { command: Command::Take { state: None } }, now);
+    let outs = s[0].handle(
+        Input::App {
+            command: Command::Take { state: None },
+        },
+        now,
+    );
     route(0, outs, &mut b, &mut counters, &mut queue, &ids, &mut spoke);
     // Each probe round trip crosses up to 2 × 4 lossy hops, so give it ten minutes.
     while now < 600_000 {
@@ -507,16 +641,39 @@ fn handshake_chain(n: usize, seed: u64, fixes: colophon_core::v06::session::Fixe
             let r = b[to].receive(back, w);
             queue.extend(r.forward);
             if let Some(w) = r.deliver {
-                let dbg = std::env::var("COLOPHON_BRIDGE_DEBUG").is_ok() && matches!(w.frame.body, Body::Hello { .. });
-                let desc = format!("{} <- {} {:?} n={}", ids[to], w.frame.from, w.frame.body, w.n);
+                let dbg = std::env::var("COLOPHON_BRIDGE_DEBUG").is_ok()
+                    && matches!(w.frame.body, Body::Hello { .. });
+                let desc = format!(
+                    "{} <- {} {:?} n={}",
+                    ids[to], w.frame.from, w.frame.body, w.n
+                );
                 let outs = s[to].handle(
-                    Input::Frame { frame: w.frame, writer: true, key: Some(w.key), n: Some(w.n) },
+                    Input::Frame {
+                        frame: w.frame,
+                        writer: true,
+                        key: Some(w.key),
+                        n: Some(w.n),
+                    },
                     now,
                 );
                 if dbg {
-                    println!("t={now} {desc} -> {} outs, windows {:?}", outs.len(), (0..n).map(|j| s[to].windows_for(&ids[j])).collect::<Vec<_>>());
+                    println!(
+                        "t={now} {desc} -> {} outs, windows {:?}",
+                        outs.len(),
+                        (0..n)
+                            .map(|j| s[to].windows_for(&ids[j]))
+                            .collect::<Vec<_>>()
+                    );
                 }
-                route(to, outs, &mut b, &mut counters, &mut queue, &ids, &mut spoke);
+                route(
+                    to,
+                    outs,
+                    &mut b,
+                    &mut counters,
+                    &mut queue,
+                    &ids,
+                    &mut spoke,
+                );
             }
         }
         now += 500;
@@ -529,7 +686,10 @@ fn handshake_chain(n: usize, seed: u64, fixes: colophon_core::v06::session::Fixe
         for j in 0..n {
             // Every member that sent anything but hellos is heard by everyone.
             if i != j && spoke[j] && s[i].windows_for(&ids[j]) == 0 {
-                return Err(format!("{} never opened a window for {}'s key", ids[i], ids[j]));
+                return Err(format!(
+                    "{} never opened a window for {}'s key",
+                    ids[i], ids[j]
+                ));
             }
         }
     }
@@ -549,7 +709,12 @@ fn handshake_across_bridges_under_loss() {
                 fails.push((seed, e));
             }
         }
-        println!("handshake chain{n} ({} bridges): {}/100 seeds fail; first {:?}", n - 2, fails.len(), fails.first());
+        println!(
+            "handshake chain{n} ({} bridges): {}/100 seeds fail; first {:?}",
+            n - 2,
+            fails.len(),
+            fails.first()
+        );
         assert!(fails.is_empty(), "chain{n}: {:?}", fails.first());
     }
 }

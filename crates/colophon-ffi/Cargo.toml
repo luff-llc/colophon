@@ -41,3 +41,4 @@ workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+colophon-core = { path = "../colophon-core", features = ["v5-writers"] }

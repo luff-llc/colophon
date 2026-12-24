@@ -108,7 +108,7 @@ struct SyncOutcome: Sendable {
     private func logChanges() {
         guard let session else { return }
         let now = ("\(session.phase)", session.lastError, "\(session.syncState)", session.homeFaults.count, session.homeIssues.count,
-                   session.notices.pending.count, session.members.count, session.requests.count)
+                   session.notices.waiting.count, session.members.count, session.requests.count)
         let before = seen
         seen = now
         if before?.phase != now.0 { record("phase \(now.0)") }
@@ -137,6 +137,18 @@ struct SyncOutcome: Sendable {
     enum Words {
         static let stopped = "This account was moved to a newer format; update the app. What this device holds is still readable here."
         static let waitingForApproval = "Waiting for approval: this device asked to join and is not approved yet (the home answers refused:revoked until then)."
+    }
+    /// What a waiting change would do, by the parts it has.
+    static func describe(_ change: WaitingChange) -> String {
+        var parts: [String] = []
+        if change.recovery { parts.append("recovery") }
+        if !change.admits.isEmpty { parts.append("lets in \(change.admits.map(\.label).joined(separator: ", "))") }
+        if !change.removes.isEmpty { parts.append("removes \(change.removes.count) member(s)") }
+        if !change.widens.isEmpty { parts.append("gives \(change.widens.count) member(s) more") }
+        if !change.addsKeys.isEmpty { parts.append("adds key \(change.addsKeys.map(\.label).joined(separator: ", "))") }
+        if !change.dropsKeys.isEmpty { parts.append("removes \(change.dropsKeys.count) key(s)") }
+        if change.homes { parts.append("changes the homes") }
+        return parts.isEmpty ? "changes the rules" : parts.joined(separator: ", ")
     }
     static func describe(_ fault: HomeFault) -> String {
         let f = fault.fault
@@ -383,11 +395,11 @@ struct SyncOutcome: Sendable {
         }
     }
 
-    func veto(_ pending: Pending) async {
-        await perform("Veto") {
+    func cancelChanges() async {
+        await perform("Cancel changes") {
             guard let session else { throw SessionError.notReady }
-            try await session.veto(pending.digest)
-            record("vetoed \(pending.digest)")
+            try await session.cancelChanges()
+            record("cancelled the waiting changes")
         }
     }
 

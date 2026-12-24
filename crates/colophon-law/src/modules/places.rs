@@ -8,6 +8,7 @@
 //! A lookup service that says where a library lives is a hint. After opening, the answer is
 //! checked against the homes the law names; a home the law does not name is not one of its places.
 
+use super::grants::member_grant;
 use super::{drop_grant, grant, put_grant, refuse, Refused};
 use crate::model::{Grant, Law, Level, Validator};
 
@@ -84,10 +85,24 @@ pub fn home_main(law: &Law, home: &str) -> Result<Law, Refused> {
     Ok(next)
 }
 
-/// `home.remove`: stop naming a home. If it ordered, the longest-standing remaining home does.
+/// A law that names no places, naming `homes` (the first orders): the homes that already carry
+/// the account. Naming one of them alone would drop the others.
+pub fn homes_named(law: &Law, homes: &[String]) -> Result<Law, Refused> {
+    let mut next = law.clone();
+    for home in homes {
+        next = home_add(&next, home)?;
+    }
+    Ok(next)
+}
+
+/// `home.remove`: stop naming a home, and end its membership if the law carries one. If it
+/// ordered, the longest-standing remaining home does.
 pub fn home_remove(law: &Law, home: &str) -> Result<Law, Refused> {
     let mut next = law.clone();
     drop_grant(&mut next, &grant_id(home))?;
+    if member_grant(&next, home).is_some() {
+        drop_grant(&mut next, home)?;
+    }
     if main_home(&next).is_none() {
         if let Some(first) = homes(&next).first() {
             put_grant(&mut next, home_grant(first, true));

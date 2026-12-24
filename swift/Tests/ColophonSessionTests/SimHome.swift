@@ -59,6 +59,18 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         if account == nil, let a = inner["account"] as? String { account = a }
         return (inner["seq"] as? NSNumber)?.uint64Value
     }
+    /// Like the relay, a signed receipt for each change of law and act, by sequence: a waiting change's delay counts from it.
+    private var lawReceipts: [UInt64: Any] = [:]
+    private func recordLaw(_ entry: Data, seq: UInt64) {
+        guard let account, let object = try? JSONSerialization.jsonObject(with: entry) as? [String: Any], let text = object["body"] as? String,
+              let body = Data(base64Encoded: text), let inner = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              inner["kind"] as? String == "law", ["propose", "proposeRecovery", "act"].contains(inner["operation"] as? String ?? "") else { return }
+        let received = max(now(), Self.parseDate((inner["issued"] as? String) ?? "") ?? now())
+        let receiptBody = Self.canonical(["protocol": "colophon/receipt/5", "account": account, "object": Self.hex(body),
+                                          "received": (try? accountFormatDate(ms: received)) ?? "", "by": id])
+        guard let signature = try? key.signature(for: receiptBody).rawRepresentation else { return }
+        lawReceipts[seq] = ["body": receiptBody.base64EncodedString(), "signature": signature.base64EncodedString()]
+    }
     // Like the relay, serve the stored signature. Two witnesses of the same
     // head must embed identical evidence when they independently record final.
     private var signedHead: (body: Data, envelope: Data)?
@@ -117,7 +129,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                 let limit = min(64, Int(query(queryText, "limit") ?? "64") ?? 64)
                 let all = entries.keys.sorted().filter { $0 > after }
                 let page = all.prefix(limit).compactMap { entries[$0] }.compactMap { try? JSONSerialization.jsonObject(with: $0) }
-                return response(200, ["entries": page, "receipts": [Any](), "more": all.count > limit])
+                return response(200, ["entries": page, "receipts": all.prefix(limit).compactMap { lawReceipts[$0] }, "more": all.count > limit])
             case ("POST", "/authority"):
                 guard let object = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any], let incoming = object["entries"] as? [Any] else { return response(422) }
                 // Admission: the history these entries extend must verify.
@@ -132,16 +144,18 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                    report.account == nil {
                     return response(422, ["result": report.code])
                 }
+                var taken: [UInt64] = []
                 for entry in incoming {
                     let bytes = Self.canonical(entry)
                     guard let seq = entrySeq(bytes) else { return response(422, ["result": "malformed"]) }
+                    taken.append(seq)
                     if let existing = entries[seq], existing != bytes {
                         return HttpAnswer(status: 409, headers: [], body: headEnvelope() ?? Self.canonical([String: Any]()))
                     }
-                    if entries[seq] == nil { entries[seq] = bytes; store("authority/" + String(format: "%08llu", seq) + ".json", bytes) }
+                    if entries[seq] == nil { entries[seq] = bytes; recordLaw(bytes, seq: seq); store("authority/" + String(format: "%08llu", seq) + ".json", bytes) }
                 }
                 let head = headEnvelope().flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? NSNull()
-                return response(200, ["head": head, "receipts": [Any]()])
+                return response(200, ["head": head, "receipts": taken.compactMap { lawReceipts[$0] }])
             case ("GET", "/pending"):
                 let after = Int(query(queryText, "after") ?? "0") ?? 0
                 let page = pendingList.filter { ($0["seq"] as? Int ?? 0) > after }

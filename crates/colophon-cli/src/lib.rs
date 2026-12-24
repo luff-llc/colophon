@@ -32,6 +32,7 @@ pub mod second_key;
 pub mod sessions;
 pub mod state;
 pub mod transport;
+mod upgrade;
 pub mod words;
 
 /// Data modules shipped with the Colophon CLI.

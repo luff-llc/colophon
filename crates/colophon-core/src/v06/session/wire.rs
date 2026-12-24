@@ -16,9 +16,7 @@
 //! `delegation` and `signature`. `to`, `retain` and `delegation` are omitted when absent;
 //! `retain` is present only as `true`.
 use super::types::{Body, MAX_INT};
-use crate::v05::encoding::{
-    canonical, decode_base64, encode_base64, is_lower_hex, strict_parse,
-};
+use crate::v05::encoding::{canonical, decode_base64, encode_base64, is_lower_hex, strict_parse};
 use crate::v05::ids::is_key_id;
 use crate::v05::terms::valid_namespace;
 use serde_json::{Map, Value};
@@ -112,8 +110,7 @@ impl std::fmt::Display for DropReason {
 /// `cell` grammar (§S1): 1–64 bytes of `a–z 0–9 . -`.
 pub fn valid_cell(s: &str) -> bool {
     (1..=64).contains(&s.len())
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
 }
 
@@ -418,7 +415,9 @@ pub fn encode_body(body: &Body) -> Result<Vec<u8>, String> {
 pub fn decode_body(bytes: &[u8], max_payload: u64) -> Result<Body, DropReason> {
     let value = strict_parse(bytes).map_err(|e| DropReason::Plaintext(e.to_string()))?;
     let Value::Object(o) = &value else {
-        return Err(DropReason::Plaintext("the plaintext is not an object".into()));
+        return Err(DropReason::Plaintext(
+            "the plaintext is not an object".into(),
+        ));
     };
     let Some(Value::String(kind)) = o.get("kind") else {
         return Err(DropReason::Plaintext("kind is missing".into()));

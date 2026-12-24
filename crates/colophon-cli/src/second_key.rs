@@ -10,7 +10,8 @@ use crate::dir::{list_members, MemberDir, Replica};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{identity_of, Env, Session};
 use crate::join::{fetch_head, parse_invite, read_history};
-use crate::owner::{proof_body, make_device, DEVICE, OWNER};
+use crate::owner::{make_device, DEVICE, OWNER};
+use colophon_core::v05::account::new_key_statement;
 use crate::state::{KeyFile, MemberFile};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -106,7 +107,10 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
                 ));
             }
             let asked: Value = serde_json::from_slice(&m.request_bytes()?).unwrap_or_default();
-            if m.label != label || m.terms["roles"] != json!(roles) || (asked["together"] == true) != together {
+            if m.label != label
+                || m.terms["roles"] != json!(roles)
+                || crate::owner::asks_to_share(&asked["controller"]) != together
+            {
                 return Err(usage(
                     "this computer already asked that library for another key: \
                      `colophon --as owner leave` first",
@@ -128,17 +132,17 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
             let key = KeyFile::generate()?;
             let identity = identity_of(&key)?;
             let p = identity.public();
-            let controller = json!({
+            let mut controller = json!({
                 "key": {"form": "raw", "signing": STANDARD.encode(&p.signing),
                         "agreement": STANDARD.encode(&p.agreement)},
                 "label": label, "roles": roles,
             });
-            let proof = identity.sign(&proof_body(&account, &controller, together));
-            let mut line = json!({"keyRequest": 1, "account": account, "controller": controller,
-                                  "proof": STANDARD.encode(proof)});
             if together {
-                line["together"] = json!(true);
+                controller["holder"] = json!(identity.id());
             }
+            let proof = identity.sign(&new_key_statement(&account, &controller)?);
+            let line = json!({"keyRequest": 1, "account": account, "controller": controller,
+                                  "proof": STANDARD.encode(proof)});
             key.create(&dir)?;
             // The library's ID is the digest of its first entry, which every copy of its
             // history holds: the one head this computer can name before it has read any.

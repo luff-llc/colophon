@@ -1,5 +1,6 @@
 // Freeze package, stream W3-G, under Bun: a stopped account in the session (spec §1 "A stop"), a home's refusals shown raw
 // (§14, §19), and a joining device that is waiting for approval rather than revoked.
+import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   gateContent, glue, homeRefusal, HomeWords, init, isResultCode, MemoryDeviceSecrets, MemoryMedium, MemoryPrivateStore, StoppedWords,
@@ -18,6 +19,34 @@ const hex = async (bytes: Uint8Array): Promise<string> =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes).buffer as ArrayBuffer))].map(b => b.toString(16).padStart(2, '0')).join('');
 /** A home's error body: the result, and bytes a session must never echo. */
 const refusalBody = (result: string): Uint8Array => utf8(JSON.stringify({ result, detail: 'SECRET-BODY-BYTES' }));
+
+type FixtureKey = { private: string; public: string };
+const fixture = JSON.parse(readFileSync(new URL('../../crates/colophon-ffi/tests/host-library.json', import.meta.url).pathname, 'utf8')) as
+  { records: Record<string, string>; owner: { signing: FixtureKey; agreement: FixtureKey }; member: { signing: FixtureKey; agreement: FixtureKey } };
+const bytesOf = (text: string): Uint8Array => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+async function fixtureKeys(of: 'owner' | 'member'): Promise<WebCryptoKeyProvider> {
+  const url = (bytes: Uint8Array): string => b64(bytes).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+  const pair = async (key: FixtureKey, name: string, use: KeyUsage, open: KeyUsage[]): Promise<CryptoKeyPair> => {
+    const point = bytesOf(key.public);
+    const jwk = { kty: 'EC', crv: 'P-256', x: url(point.slice(1, 33)), y: url(point.slice(33)) };
+    const algorithm = { name, namedCurve: 'P-256' };
+    return {
+      privateKey: await crypto.subtle.importKey('jwk', { ...jwk, d: url(bytesOf(key.private)) }, algorithm, false, [use]),
+      publicKey: await crypto.subtle.importKey('jwk', jwk, algorithm, true, open),
+    };
+  };
+  return WebCryptoKeyProvider.from({
+    signing: await pair(fixture[of].signing, 'ECDSA', 'sign', ['verify']),
+    agreement: await pair(fixture[of].agreement, 'ECDH', 'deriveBits', []),
+  });
+}
+/** The library from before 1.0 that `crates/colophon-ffi/tests/v05_stopped.rs` writes: only such a library can be
+ *  stopped. Its member may write `notes`. */
+async function earlier(): Promise<{ medium: MemoryMedium; member: WebCryptoKeyProvider; owner: WebCryptoKeyProvider }> {
+  const medium = new MemoryMedium();
+  await medium.write(Object.entries(fixture.records).map(([path, bytes]) => ({ path, bytes: bytesOf(bytes) })));
+  return { medium, member: await fixtureKeys('member'), owner: await fixtureKeys('owner') };
+}
 
 /**
  * **Test-only, below the 0.5 builders**: a transition raising the account's layout to `layout` (spec §20 "The upgrade
@@ -42,15 +71,15 @@ export async function raiseLayout(device: Device, layout = 3, nowMs = Date.now()
 
 describe('a stopped account', () => {
   test('a final raise stops the account: readable, nothing written, no exchange, kept across relaunch; lock and sign-out work', async () => {
-    const medium = new MemoryMedium(); const privateStore = new MemoryPrivateStore(); const secrets = new MemoryDeviceSecrets();
-    const member = await WebCryptoKeyProvider.generate(); const owner = await WebCryptoKeyProvider.generate();
+    const { medium, member, owner } = await earlier();
+    const privateStore = new MemoryPrivateStore(); const secrets = new MemoryDeviceSecrets();
     let sent = 0;
     // A home is configured (so a sync loop exists) but not appointed: the raise is final at once. Any request fails.
     const transport: HomeTransport = { send: async () => { sent++; return { status: 500, headers: [], body: new Uint8Array() }; } };
     const homes: HomeConfiguration[] = [{ endpoint: 'https://home.example/', transport }];
     const make = () => Device.make({ medium, privateStore, secrets, member, owner, homes, createWithoutHome: true });
     const device = await make();
-    await device.session.create();
+    await device.session.restore();
     expect(device.session.phase.kind).toBe('ready');
     await note(device.session, 'before');
     expect(await admitted(device.session)).toBe(1);
@@ -91,10 +120,10 @@ describe('a stopped account', () => {
   });
 
   test('a stop survives its evidence going missing: a store without the raise relaunches stopped and writes nothing', async () => {
-    const medium = new MemoryMedium(); const privateStore = new MemoryPrivateStore(); const secrets = new MemoryDeviceSecrets();
-    const member = await WebCryptoKeyProvider.generate(); const owner = await WebCryptoKeyProvider.generate();
+    const { medium, member, owner } = await earlier();
+    const privateStore = new MemoryPrivateStore(); const secrets = new MemoryDeviceSecrets();
     const device = await Device.make({ medium, privateStore, secrets, member, owner });
-    await device.session.create();
+    await device.session.restore();
     await note(device.session, 'kept');
     const before = new Set(medium.listing().map(e => e.path));
     await raiseLayout(device);
@@ -115,9 +144,9 @@ describe('a stopped account', () => {
   });
 
   test('a record that arrives after the stop is not admitted', async () => {
-    const member = await WebCryptoKeyProvider.generate(); const owner = await WebCryptoKeyProvider.generate();
-    const device = await Device.make({ member, owner });
-    await device.session.create();
+    const { medium, member, owner } = await earlier();
+    const device = await Device.make({ medium, member, owner });
+    await device.session.restore();
     await note(device.session, 'one');
     const copyMedium = new MemoryMedium();
     await copyMedium.write(device.medium.listing().map(e => ({ path: e.path, bytes: device.medium.read(e.path) })));
@@ -141,8 +170,8 @@ describe('a stopped account', () => {
   test('an entry this version cannot read never hides the library: a write says to update, and reads go on', async () => {
     // Galley issue 178, gap 1 (6 Dec): after an entry it could not read arrived, every write a client made failed as "The
     // library is not ready", with no hint to update. A write now says what is needed, and reads go on.
-    const device = await Device.make({ createWithoutHome: true });
-    await device.session.create();
+    const device = await Device.make({ ...await earlier(), createWithoutHome: true });
+    await device.session.restore();
     device.session.stopSync();
     await note(device.session, 'before');
     await raiseLayout(device);
@@ -157,8 +186,8 @@ describe('a stopped account', () => {
   });
 
   test('a raise that is not yet recorded stops nothing', async () => {
-    const device = await Device.make();
-    await device.session.create();
+    const device = await Device.make(await earlier());
+    await device.session.restore();
     await raiseLayout(device, 3, Date.now() + 3_600_000);
     await device.session.flushExternalChanges();
     expect(device.session.phase.kind).not.toBe('stopped');
@@ -185,7 +214,7 @@ describe("a home's refusals", () => {
     return { relay, transport, answer, sent };
   }
 
-  test('an owner-signed namespace.add.v2 leaves record sync running and is retried after the home upgrades', async () => {
+  test('an owner-signed namespace.add a home cannot read leaves record sync running and is retried after the home upgrades', async () => {
     const { relay, transport, answer, sent } = await world();
     let clockOffset = 0;
     const homes: HomeConfiguration[] = [{
@@ -216,7 +245,7 @@ describe("a home's refusals", () => {
       if (request.method === 'PUT' && request.url.includes('/records/ops/')) records.add(request.url);
       if (request.method !== 'POST' || !request.url.endsWith('/authority')) return;
       const { entries } = JSON.parse(new TextDecoder().decode(request.body)) as { entries: { body: string }[] };
-      const entry = entries.find(e => JSON.parse(atob(e.body)).kind === 'namespace.add.v2');
+      const entry = entries.find(e => JSON.parse(atob(e.body)).kind === 'namespace.add');
       if (!entry) return;
       uploads.push(entry.body);
       if (refusal) return {
@@ -236,7 +265,7 @@ describe("a home's refusals", () => {
     expect(device.session.homeFaults).toEqual([]);
     expect(device.session.homeIssues).toEqual([{
       home: relay.id, problem: { kind: 'authorityDeferred',
-        warning: 'Home https://home.test needs Colophon 0.6.0 or later to read the refused entry. This device will retry the upload.' },
+        warning: 'Home https://home.test needs Colophon 0.8.0 or later to read the refused entry. This device will retry the upload.' },
     }]);
     expect(device.session.phase.kind).toBe('ready');
     expect(await admitted(device.session)).toBe(1);

@@ -317,10 +317,23 @@ fn access_ended_and_released_stop_reconnecting_until_the_history_changes() {
     // A body takes precedence. A socket without one needs a single, exact result.
     let revoked = ("Colophon-Result".to_string(), "refused:revoked".to_string());
     let ticket_error = ("colophon-result".to_string(), "refused:ticket".to_string());
-    let list = ("colophon-result".into(), "refused:revoked, refused:ticket".into());
+    let list = (
+        "colophon-result".into(),
+        "refused:revoked, refused:ticket".into(),
+    );
     for (code, body, headers, blocked) in [
-        (403, r#"{"result":"refused:revoked"}"#, vec![ticket_error.clone()], true),
-        (403, r#"{"result":"refused:ticket"}"#, vec![revoked.clone()], false),
+        (
+            403,
+            r#"{"result":"refused:revoked"}"#,
+            vec![ticket_error.clone()],
+            true,
+        ),
+        (
+            403,
+            r#"{"result":"refused:ticket"}"#,
+            vec![revoked.clone()],
+            false,
+        ),
         (403, "", vec![revoked.clone()], true),
         (403, "", vec![revoked.clone(), ticket_error], false),
         (403, "", vec![revoked.clone(), revoked.clone()], false),
@@ -1322,7 +1335,10 @@ fn a_session_frame_is_carried_byte_for_byte() {
             format!("{{\"type\":\"session\",\"id\":\"{id}\",\"frame\":{frame}}}")
         );
         let parsed: Value = serde_json::from_str(&msg).unwrap();
-        assert_eq!(parsed["frame"], serde_json::from_str::<Value>(frame).unwrap());
+        assert_eq!(
+            parsed["frame"],
+            serde_json::from_str::<Value>(frame).unwrap()
+        );
         let bare = s.session_frame(frame, None).unwrap();
         assert_eq!(bare, format!("{{\"type\":\"session\",\"frame\":{frame}}}"));
     }
@@ -1347,12 +1363,24 @@ fn a_ticket_request_or_a_socket_that_never_answers_times_out_and_backs_off() {
     assert_eq!(s.next(0), StreamStep::NeedTicketCall);
     s.ticket_request(b"c", 10).unwrap();
     assert_eq!(s.next(11), StreamStep::Waiting);
-    assert_eq!(s.wake_at(), Some(10 + OPEN_TIMEOUT_MS), "a deadline while the request is out");
+    assert_eq!(
+        s.wake_at(),
+        Some(10 + OPEN_TIMEOUT_MS),
+        "a deadline while the request is out"
+    );
     let step = s.next(10 + OPEN_TIMEOUT_MS);
-    assert!(matches!(step, StreamStep::Sleep { until: Some(_) }), "{step:?}");
+    assert!(
+        matches!(step, StreamStep::Sleep { until: Some(_) }),
+        "{step:?}"
+    );
     assert!(matches!(s.status(), StreamStatus::Backoff(_)));
-    assert!(s.on_ticket(Some(&ok_ticket(&ticket(1))), 10 + OPEN_TIMEOUT_MS + 1).is_empty());
-    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "the late ticket is ignored");
+    assert!(s
+        .on_ticket(Some(&ok_ticket(&ticket(1))), 10 + OPEN_TIMEOUT_MS + 1)
+        .is_empty());
+    assert!(
+        matches!(s.status(), StreamStatus::Backoff(_)),
+        "the late ticket is ignored"
+    );
 
     // The socket is asked for and never opens nor ends: it is closed, and its close backs off.
     let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
@@ -1361,12 +1389,23 @@ fn a_ticket_request_or_a_socket_that_never_answers_times_out_and_backs_off() {
     assert!(s.on_ticket(Some(&ok_ticket(&ticket(2))), 0).is_empty());
     assert!(matches!(s.next(5), StreamStep::Connect { .. }));
     assert_eq!(s.next(6), StreamStep::Waiting);
-    assert_eq!(s.wake_at(), Some(5 + OPEN_TIMEOUT_MS), "a deadline while the socket opens");
-    assert_eq!(s.next(5 + OPEN_TIMEOUT_MS), StreamStep::Close { code: CLOSE_IDLE });
+    assert_eq!(
+        s.wake_at(),
+        Some(5 + OPEN_TIMEOUT_MS),
+        "a deadline while the socket opens"
+    );
+    assert_eq!(
+        s.next(5 + OPEN_TIMEOUT_MS),
+        StreamStep::Close { code: CLOSE_IDLE }
+    );
     s.on_open(5 + OPEN_TIMEOUT_MS + 1);
     assert_ne!(s.status(), StreamStatus::Live, "a late open is ignored");
     s.on_closed(None, 5 + OPEN_TIMEOUT_MS + 2);
-    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
+    assert!(
+        matches!(s.status(), StreamStatus::Backoff(_)),
+        "{:?}",
+        s.status()
+    );
 }
 
 #[test]
@@ -1381,15 +1420,36 @@ fn a_close_the_host_never_reports_is_taken_as_reported_and_the_stream_backs_off(
     let asked = OPEN_TIMEOUT_MS;
     assert_eq!(s.next(asked), StreamStep::Close { code: CLOSE_IDLE });
     assert_eq!(s.next(asked + 1), StreamStep::Waiting);
-    assert_eq!(s.wake_at(), Some(asked + OPEN_TIMEOUT_MS), "a deadline while the close is unreported");
+    assert_eq!(
+        s.wake_at(),
+        Some(asked + OPEN_TIMEOUT_MS),
+        "a deadline while the close is unreported"
+    );
     let step = s.next(asked + OPEN_TIMEOUT_MS);
-    assert!(matches!(step, StreamStep::Sleep { until: Some(_) }), "{step:?}");
-    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
-    assert!(s.on_closed(Some(1000), asked + OPEN_TIMEOUT_MS + 1).is_empty(), "a late close changes nothing");
+    assert!(
+        matches!(step, StreamStep::Sleep { until: Some(_) }),
+        "{step:?}"
+    );
+    assert!(
+        matches!(s.status(), StreamStatus::Backoff(_)),
+        "{:?}",
+        s.status()
+    );
+    assert!(
+        s.on_closed(Some(1000), asked + OPEN_TIMEOUT_MS + 1)
+            .is_empty(),
+        "a late close changes nothing"
+    );
     // A late frame from that socket changes nothing either (the hosts never pass one on once
     // they replaced the socket; the core ignores one that arrives with no connection open).
-    assert!(s.on_frame(&hello(1, "c.1"), asked + OPEN_TIMEOUT_MS + 2).is_empty());
-    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
+    assert!(s
+        .on_frame(&hello(1, "c.1"), asked + OPEN_TIMEOUT_MS + 2)
+        .is_empty());
+    assert!(
+        matches!(s.status(), StreamStatus::Backoff(_)),
+        "{:?}",
+        s.status()
+    );
 
     // An idle connection is closed by the stream; that close is never reported either.
     let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
@@ -1406,7 +1466,11 @@ fn a_close_the_host_never_reports_is_taken_as_reported_and_the_stream_backs_off(
     };
     assert_eq!(s.wake_at(), Some(closed_at + OPEN_TIMEOUT_MS));
     let _ = s.next(closed_at + OPEN_TIMEOUT_MS);
-    assert!(matches!(s.status(), StreamStatus::Backoff(_)), "{:?}", s.status());
+    assert!(
+        matches!(s.status(), StreamStatus::Backoff(_)),
+        "{:?}",
+        s.status()
+    );
 }
 
 #[test]
@@ -1418,8 +1482,16 @@ fn one_ticket_call_at_a_time_with_a_timeout_and_a_wake_while_signing() {
     for t in 1..1_000 {
         assert_eq!(s.next(t), StreamStep::Waiting, "no second call at {t}");
     }
-    assert_eq!(s.wake_at(), Some(SIGN_TIMEOUT_MS), "ask again when the call times out");
-    assert_eq!(s.unstable_mints(), 0, "nothing counted while the call is out");
+    assert_eq!(
+        s.wake_at(),
+        Some(SIGN_TIMEOUT_MS),
+        "ask again when the call times out"
+    );
+    assert_eq!(
+        s.unstable_mints(),
+        0,
+        "nothing counted while the call is out"
+    );
     s.ticket_request(b"c", 1_000).unwrap();
     assert_eq!(s.unstable_mints(), 1);
 
@@ -1427,10 +1499,16 @@ fn one_ticket_call_at_a_time_with_a_timeout_and_a_wake_while_signing() {
     let mut s = HomeStream::new("h", BASE, StreamConfig::default(), None);
     assert_eq!(s.next(0), StreamStep::NeedTicketCall);
     let step = s.next(SIGN_TIMEOUT_MS);
-    assert!(matches!(step, StreamStep::Sleep { until: Some(_) }), "{step:?}");
+    assert!(
+        matches!(step, StreamStep::Sleep { until: Some(_) }),
+        "{step:?}"
+    );
     assert!(matches!(s.status(), StreamStatus::Backoff(_)));
     assert_eq!(s.unstable_mints(), 1);
-    assert!(s.ticket_request(b"c", SIGN_TIMEOUT_MS + 1).is_err(), "a late answer is refused");
+    assert!(
+        s.ticket_request(b"c", SIGN_TIMEOUT_MS + 1).is_err(),
+        "a late answer is refused"
+    );
 
     // A wake that falls due while a call is being signed is reported on time.
     let cfg = StreamConfig {
@@ -1446,6 +1524,10 @@ fn one_ticket_call_at_a_time_with_a_timeout_and_a_wake_while_signing() {
     assert_eq!(s.next(1_010), StreamStep::NeedTicketCall);
     assert_eq!(s.wake_at(), Some(1_250), "the coalesced wake comes first");
     assert_eq!(s.next(1_100), StreamStep::Waiting);
-    assert_eq!(s.next(1_250), StreamStep::Wake, "reported while the call is signed");
+    assert_eq!(
+        s.next(1_250),
+        StreamStep::Wake,
+        "reported while the call is signed"
+    );
     assert_eq!(s.next(1_251), StreamStep::Waiting, "and still one call");
 }
