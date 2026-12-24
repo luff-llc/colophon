@@ -461,6 +461,16 @@ pub struct Record<'a> {
     pub operation: Option<&'a str>,
 }
 
+/// How a record is taken out of view, and brought back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Removal {
+    /// What to write to the original. Empty if it is out of view already.
+    pub write: Fields,
+    /// What to write to it to take that back. Whoever does adds the `basis`, if the kind has one and
+    /// these fields need it: the operation that last wrote the record by then.
+    pub undo: Fields,
+}
+
 /// Translations used one after the other.
 #[derive(Clone, Copy, Debug)]
 pub struct Row<'a>(&'a [&'a Installed]);
@@ -528,7 +538,7 @@ impl<'a> Row<'a> {
 
     /// What to write to the original so that it is not shown any more: what the last translation
     /// says, passed back through the ones before it like any other change.
-    pub fn remove(&self, record: Record<'_>) -> Result<Fields, Refused> {
+    pub fn remove(&self, record: Record<'_>) -> Result<Removal, Refused> {
         let seen = self.views_before(record)?;
         let (last, before) = self.0.split_last().expect("a row has a step");
         let mut change = last.translation.remove.clone();
@@ -537,7 +547,21 @@ impl<'a> Row<'a> {
         }
         change.retain(|name, v| !seen[before.len()].reads_as(name, v));
         last.accepts(&change)?;
-        self.pass_back(before, &seen, record, change)
+        let write = self.pass_back(before, &seen, record, change)?;
+        let kind = &self.0[0].from;
+        let undo = match kind.merge {
+            Merge::Replace if write.is_empty() => Fields::new(),
+            Merge::Replace => over(record.value, &Fields::new()),
+            _ => write
+                .keys()
+                .filter(|name| kind.basis() != Some(name.as_str()))
+                .map(|name| {
+                    let earlier = record.value.get(name).cloned();
+                    (name.clone(), earlier.unwrap_or(Value::Null))
+                })
+                .collect(),
+        };
+        Ok(Removal { write, undo })
     }
 
     /// How each kind on the way sees a record that is about to be changed.

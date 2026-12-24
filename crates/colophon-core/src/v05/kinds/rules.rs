@@ -362,7 +362,9 @@ impl KindState {
                             Some(&context.source(kind, operation)),
                         )
                         .err()?;
-                    json!({"code": "rule", "detail": detail})
+                    // The word a writer is refused with who has seen the other write already.
+                    let outdated = detail.starts_with("basis: ");
+                    json!({"code": if outdated { "outdated" } else { "rule" }, "detail": detail})
                 }
             },
         };

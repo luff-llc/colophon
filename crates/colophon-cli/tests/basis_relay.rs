@@ -56,6 +56,31 @@ fn two_agents_race_for_a_request_and_the_loser_is_told() {
         "fields": {"text": text, "taker": text, "basis": {"type": "id"}, "removed": {"type": "boolean"}},
         "rules": {"basis": "basis", "basisFree": ["removed"]},
     }]).to_string()).unwrap();
+    // Whatever is signed is what was read: a name given twice is refused wherever JSON is handed over.
+    let twice = tmp.join("twice.json");
+    let text = std::fs::read_to_string(&kinds).unwrap();
+    std::fs::write(&twice, text.replacen('{', r#"{"maxBytes":9,"#, 1)).unwrap();
+    for asked in [
+        vec![
+            "namespace",
+            "add",
+            "work",
+            "--kinds",
+            twice.to_str().unwrap(),
+        ],
+        vec![
+            "sign",
+            "--audience",
+            "https://a.example",
+            "--purpose",
+            "test",
+            "--args",
+            r#"{"a":1,"a":2}"#,
+        ],
+    ] {
+        let refused = try_run(&owner, p, &asked).unwrap_err();
+        assert_eq!(refused.reason(), "usage", "{asked:?} {refused:?}");
+    }
     run(
         &owner,
         p,
@@ -169,6 +194,27 @@ fn two_agents_race_for_a_request_and_the_loser_is_told() {
                 Err(e) => assert_eq!(e.reason(), "outdated", "{e:?}"),
             }
         }
+
+        // Kept on this computer, a write says that it is not known yet whether it counts.
+        let kept = run(
+            &agents[1],
+            p,
+            &[
+                "call",
+                "work__request",
+                "--no-sync",
+                "--input",
+                &format!(r#"{{"id":"k{round}","text":"Tea"}}"#),
+            ],
+        );
+        assert_eq!(kept["published"], false, "{kept}");
+        assert!(
+            kept["detail"]
+                .as_str()
+                .unwrap()
+                .contains("invalidOperations"),
+            "{kept}"
+        );
 
         // An agent that decides on the first state again is told before anything is signed.
         let late = write(&agents[0], &id, json!({"taker": "late", "basis": basis})).unwrap_err();

@@ -2477,7 +2477,7 @@ pub(crate) fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]
                     .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
                 1 << 20,
             )?;
-            let mut kinds: Vec<Value> = match serde_json::from_str::<Value>(&text) {
+            let mut kinds: Vec<Value> = match crate::args::parse_json(&text) {
                 Ok(Value::Array(k)) if !k.is_empty() && k.iter().all(|d| d["name"].is_string()) => {
                     k
                 }
@@ -2709,7 +2709,7 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         return Err(usage("write <namespace> <kind> <json>"));
     };
     let payload: Value =
-        serde_json::from_str(payload).map_err(|_| usage("the payload is a JSON object"))?;
+        crate::args::parse_json(payload).map_err(|e| usage(format!("the payload is a JSON object: {e}")))?;
     let level = if o.has("--propose") {
         colophon_core::v05::records::Level::Propose
     } else {
@@ -2943,8 +2943,8 @@ fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
         }
         [ns, query] | [ns, query, _] => {
             let args: Value = match o.positionals.get(2) {
-                Some(a) => serde_json::from_str(a)
-                    .map_err(|_| usage("the query's input is a JSON object"))?,
+                Some(a) => crate::args::parse_json(a)
+                    .map_err(|e| usage(format!("the query's input is a JSON object: {e}")))?,
                 None => json!({}),
             };
             serde_json::to_value(s.engine.query(ns, query, args)?)
@@ -2969,7 +2969,7 @@ fn sign(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply
         .get("--purpose")
         .ok_or_else(|| usage("sign needs --purpose"))?;
     let args: Value = match o.get("--args") {
-        Some(a) => serde_json::from_str(a).map_err(|_| usage("--args is a JSON object"))?,
+        Some(a) => crate::args::parse_json(a).map_err(|e| usage(format!("--args is a JSON object: {e}")))?,
         None => json!({}),
     };
     if !args.is_object() {
@@ -3317,7 +3317,7 @@ fn kinds_update(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
         1 << 20,
     )?;
-    let document: Value = match serde_json::from_str::<Value>(&text) {
+    let document: Value = match crate::args::parse_json(&text) {
         Ok(d @ Value::Object(_)) if d["name"].is_string() => d,
         _ => return Err(usage("the file holds one kind document, with a name")),
     };

@@ -284,11 +284,16 @@ pub fn call_tool(
         let read = matches!(result, CallResult::Read { .. });
         return Ok(if publish && !read { publish_write(env, s, value) } else { Reply::ok(value) });
     };
+    let kind = tool.rsplit_once("__").map_or(tool, |(_, kind)| kind);
     if !publish {
+        let mut value = value;
+        value["published"] = json!(false);
+        if has_basis(s, namespace, kind) {
+            value["detail"] = json!("Saved on this computer. Someone else's change can still come first: sync, and look at `invalidOperations` before acting on it.");
+        }
         return Ok(Reply::ok(value));
     }
     let reply = publish_write(env, s, value);
-    let kind = tool.rsplit_once("__").map_or(tool, |(_, kind)| kind);
     Ok(accepted(env, s, reply, namespace, kind, operation))
 }
 

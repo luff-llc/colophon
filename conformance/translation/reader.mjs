@@ -138,13 +138,31 @@ function readRule(rule) {
   if (how[0] === "ref") readEnd(rule.ref);
 }
 
-/** A document from its text. Once parsed, `1.0` cannot be told from `1`, and only the second is a whole
- *  number, so where the text is at hand read it with this. */
+/** `JSON.parse` keeps the last of two members with one name and says nothing. */
+function namesOnce(text) {
+  const open = [];
+  for (const [token, name] of text.matchAll(/("(?:[^"\\]|\\.)*")\s*:|"(?:[^"\\]|\\.)*"|[{}[\]]/g)) {
+    if (name !== undefined) {
+      const read = JSON.parse(name);
+      malformed(!open.at(-1)?.has(read), `${name} is given twice`);
+      open.at(-1)?.add(read);
+    } else if (token === "{" || token === "[") {
+      malformed(open.push(new Set()) <= DEEPEST, `it nests over ${DEEPEST} deep`);
+    } else if (token === "}" || token === "]") open.pop();
+  }
+}
+
+/** A document from its text. Once parsed, `1.0` cannot be told from `1`, nor a name given twice from one
+ *  given once, so where the text is at hand read it with this. Needs `source` in a reviver (Node 21, Chrome 114, Firefox 135, Safari 18.4). */
 export function parseTranslation(text) {
   try {
-    return JSON.parse(text, (_, v, { source }) => {
-      malformed(typeof v !== "number" || /^-?[0-9]+$/.test(source), `${source} is not a whole number`);
-      return v;
+    JSON.parse(text); // Only text that is JSON is walked: in any other, an open string is searched again and again.
+    namesOnce(text);
+    return JSON.parse(text, (name, v, { source }) => {
+      malformed(isText(name) && (typeof v !== "string" || isText(v)), "a text that is not Unicode");
+      malformed(typeof v !== "number" || Number.isFinite(v), `${source} is too large`);
+      // Only a newer reader may know what to do with a fraction, so it is left for `readTranslation`.
+      return typeof v === "number" && !/^-?[0-9]+$/.test(source) ? NaN : v;
     });
   } catch (error) {
     if (error instanceof Refused) throw error;
@@ -416,7 +434,10 @@ export function write(row, kinds, record, change) {
   return passBack(steps[0].from, steps, seen, original, record, change);
 }
 
-/** What to write to the original so that it is not shown any more: what the last translation says. */
+/**
+ * What to `write` to the original so that it is not shown any more: what the last translation says. And
+ * `undo`, what to write to it to take that back, still without a `basis`.
+ */
 export function remove(row, kinds, record) {
   const steps = open(row, kinds);
   const { original, seen } = toChange(row, steps, record);
@@ -424,7 +445,13 @@ export function remove(row, kinds, record) {
   need(document.remove, "it does not say how a record is removed");
   const asked = Object.fromEntries(Object.entries(document.remove).filter(([name, v]) => !readsAs(seen.at(-2), name, v)));
   for (const [name, v] of Object.entries(asked)) need(takes(from, name, v), `${name} does not hold that`);
-  return passBack(steps[0].from, steps.slice(0, -1), seen, original, record, asked);
+  const kind = steps[0].from;
+  const { write: written } = passBack(kind, steps.slice(0, -1), seen, original, record, asked);
+  const names = Object.keys(written).filter((name) => name !== kind.rules?.basis);
+  const undo = kind.merge === "fields"
+    ? Object.fromEntries(names.map((name) => [name, get(record.value, name) ?? null]))
+    : names.length > 0 ? over(record.value, {}) : {};
+  return { write: written, undo };
 }
 
 /** The write to the original, of `kind`, that the last of `steps` reads as `change` made and nothing else. */

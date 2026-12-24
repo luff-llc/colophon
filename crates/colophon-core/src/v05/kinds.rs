@@ -1375,7 +1375,8 @@ mod tests {
                 if let Some(row) = rejected {
                     let reason = &row["reason"];
                     let rule = reason["detail"].as_str().unwrap().split(':').next().unwrap();
-                    let why = if reason["code"] == "rule" { json!(rule) } else { reason["code"].clone() };
+                    let named = reason["code"] == "rule" || reason["code"] == "outdated";
+                    let why = if named { json!(rule) } else { reason["code"].clone() };
                     refused.insert(text("id").into(), why);
                 }
             }

@@ -490,7 +490,7 @@ pub fn write(
 
 /// The arguments of a named act: one JSON object.
 fn read_args(text: &str) -> CliResult<serde_json::Value> {
-    serde_json::from_str(text)
+    crate::args::parse_json(text)
         .map_err(|e| CliError::local(format!("the act's arguments are one JSON object: {e}")))
 }
 

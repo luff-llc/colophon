@@ -111,12 +111,17 @@ tested against the owner's own library.
    - `kind.update` needs the control rule and carries the namespace and complete replacement
      document. A higher version can add optional fields, widen bounds, or add allowed
      transitions and writers. The merge rule, required fields and existing conditions stay
-     fixed. From 0.7 a `kind.update` can also add a kind the namespace does not declare yet (at
+     fixed. What was accepted before must be accepted after, so a new rule can only name a field
+     added in the same version: `once`, `transitions`, `writers` (but for `any`) and `requiredWhen`
+     (by the field it tests) are refused for a field that was there. `basis` is given in the
+     kind's first version or never. `basisFree` can gain names and lose none. From 0.7 a `kind.update` can also add a kind the namespace does not declare yet (at
      most 64 per namespace); records citing authority before it find no such kind. Each operation uses the document at its cited authority. Updates in the v2 format
      can use versions 3 and higher. A v1-only reader answers `newerFormat` on the new entry kinds.
    - Queries are `read`, `kinds`, `get {kind, id}`, `list {kind, limit, cursor}` and
      `invalidOperations {}`. The last query lists each operation the kind fold rejected,
-     with its ID, record, author, kind and reason, in fold order. These results can change
+     with its ID, record, author, kind and reason, in fold order. The reason's `code` is
+     `outdated` (another write to a record with a `basis` came first), `rule`, `payload` or
+     `unknownKind`. These results can change
      when a reader learns of an earlier concurrent operation.
    - The four built-in domains are still compiled into the core and are chosen by namespace
      name when a namespace has no kind documents. Converting them is not done.
