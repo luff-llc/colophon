@@ -482,6 +482,12 @@ pub(super) fn operations() -> Vec<Spec> {
             &["id", "publication", "status", "plan"],
         ),
         operation(
+            "setQueue",
+            "Replace the ordered listening queue of saved items at its exact revision; null when there is none yet",
+            vec![("items", array(id(), 200)), ("expect", expect())],
+            &["items", "expect"],
+        ),
+        operation(
             "retainSourceMetadata",
             "Retain a typed source-only record and immutable raw provenance",
             vec![
@@ -606,6 +612,7 @@ pub(super) fn queries() -> Vec<Spec> {
             vec![("id", id()), ("revision", id())],
         ),
         ("subscriptions", &[], vec![("publication", id())]),
+        ("queue", &[], vec![]),
         (
             "conflicts",
             &["object"],

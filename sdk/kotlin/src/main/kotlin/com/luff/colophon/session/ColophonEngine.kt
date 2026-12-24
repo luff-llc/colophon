@@ -14,6 +14,7 @@ import com.luff.colophon.Written
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 
 /** The typed code of every engine error (`malformed`, `refused:<reason>`, `denied:<reason>`, ...). */
@@ -49,6 +50,11 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
     @Suppress("OPT_IN_USAGE")
     private val lane: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1, label)
     @Volatile private var engine: AccountEngine? = null
+    /**
+     * The device's own engine, for an owner engine: only it has talked to the homes, so only it knows which versions the
+     * library's devices use. Null: this engine judges its own writes.
+     */
+    @Volatile @get:JvmSynthetic @set:JvmSynthetic internal var follower: ColophonEngine? = null
 
     companion object {
         /** Opens the engine over `source` on its own lane. See `AccountEngine.open` for the arguments. */
@@ -133,6 +139,8 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
                 val answers = custody.answer(requests)
                 try { run { e -> answers.withRecords { e.providePrf(action, it) } } } finally { answers.closeAll() }
             }
+            // Asked before any signature, so a change the person turns down costs no prompt and changes nothing.
+            judge(action)
             val signatures = custody.sign(run { action.steps() })
             // The finish and what the caller does with its stores (`then`: persist them) are one uncancellable step: a
             // cancelled caller never leaves the engine ahead of the disk. Waiting on the person above stays cancellable.
@@ -144,6 +152,20 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
         } finally {
             action.close()
         }
+    }
+
+    /**
+     * Refuses a write that would leave someone behind, unless the person saw them and chose it ([leavingBehind]): so what
+     * an app writes by itself is left out.
+     */
+    private suspend fun judge(action: AccountAction) {
+        val own = follower
+        val judge = own?.takeIf { !it.isLocked } ?: this
+        val left = LibraryLeftBehind.list(judge.run { it.leftBehindJson(action) })
+        val chosen = currentCoroutineContext()[LeavingBehindChosen]?.ids.orEmpty()
+        if (left.any { it.id !in chosen }) throw SessionError.LeavesBehind(left)
+        // With nobody left behind, this only answers for an owner engine, which has no home's word and would refuse.
+        if (left.isNotEmpty() || judge !== this) run { action.leaveBehind() }
     }
 }
 

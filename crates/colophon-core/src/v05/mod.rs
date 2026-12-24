@@ -27,6 +27,7 @@ pub mod members;
 pub mod names;
 pub mod pairing;
 pub mod prescan;
+pub mod readers;
 pub mod records;
 pub mod replay;
 pub mod signature;

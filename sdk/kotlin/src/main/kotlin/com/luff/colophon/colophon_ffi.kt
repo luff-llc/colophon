@@ -901,6 +901,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountaction_kind(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountaction_leave_behind(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountaction_prf_requests(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountaction_steps(
@@ -999,6 +1001,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_cannot_follow_since(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_close_aside_keys_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_combine_import_pending(
@@ -1073,11 +1077,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_ledger_json(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_left_behind_json(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_live_heads(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_live_verdicts(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_load(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_may_pack(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_me(
     ): Int
@@ -1113,6 +1121,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_read_blob(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_readers_json(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_receipted_by(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_record_verdict(
@@ -1134,6 +1144,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_save(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_save_for_next_open(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_set_app(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_slots(
     ): Int
@@ -1550,6 +1562,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountaction_kind(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountaction_leave_behind(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountaction_prf_requests(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountaction_steps(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1664,6 +1678,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_budget_scope_unavailable(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_cannot_follow_since(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_close_aside_keys_json(`ptr`: Long,`held`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_combine_import_pending(`ptr`: Long,`request`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1738,12 +1754,16 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_ledger_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_left_behind_json(`ptr`: Long,`action`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_live_heads(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_live_verdicts(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_load(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_may_pack(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_me(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_member_link_proof_json(`ptr`: Long,`member`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1778,6 +1798,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_read_blob(`ptr`: Long,`namespace`: RustBuffer.ByValue,`digest`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_readers_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_receipted_by(`ptr`: Long,`object`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_record_verdict(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1800,6 +1822,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_save_for_next_open(`ptr`: Long,`nonceSeed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_set_app(`ptr`: Long,`app`: RustBuffer.ByValue,`version`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_slots(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_stale_live(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2569,6 +2593,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountaction_kind() and 0xFFFF) != 33519) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountaction_leave_behind() and 0xFFFF) != 14856) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountaction_prf_requests() and 0xFFFF) != 3397) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2716,6 +2743,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable() and 0xFFFF) != 8162) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_cannot_follow_since() and 0xFFFF) != 22268) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_close_aside_keys_json() and 0xFFFF) != 25478) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2827,6 +2857,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_ledger_json() and 0xFFFF) != 46252) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_left_behind_json() and 0xFFFF) != 45364) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_live_heads() and 0xFFFF) != 7503) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2834,6 +2867,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_load() and 0xFFFF) != 36821) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_may_pack() and 0xFFFF) != 46991) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_me() and 0xFFFF) != 55437) {
@@ -2887,6 +2923,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_read_blob() and 0xFFFF) != 64929) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_readers_json() and 0xFFFF) != 8984) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_receipted_by() and 0xFFFF) != 47253) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2918,6 +2957,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_save_for_next_open() and 0xFFFF) != 52725) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_set_app() and 0xFFFF) != 31050) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_slots() and 0xFFFF) != 4053) {
@@ -3969,6 +4011,12 @@ public interface AccountActionInterface {
     fun `kind`(): ActionKind
     
     /**
+     * Finish this action even though it leaves members behind: only once a person was shown them
+     * (`AccountEngine::left_behind_json`) and went ahead. Nothing once finished or denied.
+     */
+    fun `leaveBehind`()
+    
+    /**
      * The PRF assertions to make before the bodies exist; empty when none.
      */
     fun `prfRequests`(): List<PrfRequest>
@@ -4153,6 +4201,23 @@ open class AccountAction: Disposable, AutoCloseable, AccountActionInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Finish this action even though it leaves members behind: only once a person was shown them
+     * (`AccountEngine::left_behind_json`) and went ahead. Nothing once finished or denied.
+     */
+    @Throws(AccountException::class)override fun `leaveBehind`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountaction_leave_behind(
+        it,
+        _status)
+}
+    }
+    
     
 
     
@@ -5274,6 +5339,12 @@ public interface AccountEngineInterface {
     fun `budgetScopeUnavailable`(): List<kotlin.String>
     
     /**
+     * Since when this engine has got no further though a home has more of the history
+     * (milliseconds), or none. Say so after an hour: a newer version of the app usually helps.
+     */
+    fun `cannotFollowSince`(): kotlin.Long?
+    
+    /**
      * The local keys selected for closing this source, or the reason it needs more authority.
      */
     fun `closeAsideKeysJson`(`held`: List<kotlin.String>): kotlin.String
@@ -5473,6 +5544,14 @@ public interface AccountEngineInterface {
     fun `ledgerJson`(): kotlin.String
     
     /**
+     * Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
+     * "version", "lastMs"}`, empty for almost every action. Show them to a person and call the
+     * action's `leave_behind` when they go ahead; finishing is refused otherwise
+     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead.
+     */
+    fun `leftBehindJson`(`action`: AccountAction): kotlin.String
+    
+    /**
      * The live heads the verifier accepted.
      */
     fun `liveHeads`(): List<LiveHead>
@@ -5488,6 +5567,11 @@ public interface AccountEngineInterface {
      * needed the records already loaded, once).
      */
     fun `load`(): Changes
+    
+    /**
+     * Whether every version in use on the library's devices reads the packed storage format.
+     */
+    fun `mayPack`(): kotlin.Boolean
     
     /**
      * What this session is in the verified history.
@@ -5578,6 +5662,13 @@ public interface AccountEngineInterface {
     fun `readBlob`(`namespace`: kotlin.String, `digest`: kotlin.String): kotlin.ByteArray
     
     /**
+     * Everyone in the library its homes have noted, newest call first: an array of `{"id",
+     * "key", "label", "app", "version", "lastMs", "behind", "sinceMs", "follows"}`, `follows`
+     * one of `current`, `away`, `stuck` and `needsUpdate`. Empty until a home has said.
+     */
+    fun `readersJson`(): kotlin.String
+    
+    /**
      * Homes whose verified receipt of `object` the account holds.
      */
     fun `receiptedBy`(`object`: kotlin.String): List<kotlin.String>
@@ -5637,6 +5728,12 @@ public interface AccountEngineInterface {
      * folds (`query_saved_json`). Run it when the app leaves the foreground or locks.
      */
     fun `saveForNextOpen`(`nonceSeed`: kotlin.ByteArray): SavedState
+    
+    /**
+     * Name the app this engine runs in (its name and version), for homes that keep who follows
+     * the library. Set once, right after the engine opens.
+     */
+    fun `setApp`(`app`: kotlin.String, `version`: kotlin.String)
     
     /**
      * The slots of the current vault.
@@ -6726,6 +6823,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Since when this engine has got no further though a home has more of the history
+     * (milliseconds), or none. Say so after an hour: a newer version of the app usually helps.
+     */
+    @Throws(AccountException::class)override fun `cannotFollowSince`(): kotlin.Long? {
+            return FfiConverterOptionalLong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_cannot_follow_since(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The local keys selected for closing this source, or the reason it needs more authority.
      */
     @Throws(AccountException::class)override fun `closeAsideKeysJson`(`held`: List<kotlin.String>): kotlin.String {
@@ -7406,6 +7521,27 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
+     * "version", "lastMs"}`, empty for almost every action. Show them to a person and call the
+     * action's `leave_behind` when they go ahead; finishing is refused otherwise
+     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead.
+     */
+    @Throws(AccountException::class)override fun `leftBehindJson`(`action`: AccountAction): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_left_behind_json(
+        it,
+        
+        FfiConverterTypeAccountAction.lower(`action`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The live heads the verifier accepted.
      */
     @Throws(AccountException::class)override fun `liveHeads`(): List<LiveHead> {
@@ -7449,6 +7585,23 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_load(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether every version in use on the library's devices reads the packed storage format.
+     */
+    @Throws(AccountException::class)override fun `mayPack`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_may_pack(
         it,
         _status)
 }
@@ -7771,6 +7924,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Everyone in the library its homes have noted, newest call first: an array of `{"id",
+     * "key", "label", "app", "version", "lastMs", "behind", "sinceMs", "follows"}`, `follows`
+     * one of `current`, `away`, `stuck` and `needsUpdate`. Empty until a home has said.
+     */
+    @Throws(AccountException::class)override fun `readersJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_readers_json(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Homes whose verified receipt of `object` the account holds.
      */
     @Throws(AccountException::class)override fun `receiptedBy`(`object`: kotlin.String): List<kotlin.String> {
@@ -7968,6 +8140,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Name the app this engine runs in (its name and version), for homes that keep who follows
+     * the library. Set once, right after the engine opens.
+     */
+    @Throws(AccountException::class)override fun `setApp`(`app`: kotlin.String, `version`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_set_app(
+        it,
+        
+        FfiConverterString.lower(`app`),
+        FfiConverterString.lower(`version`),_status)
+}
+    }
+    
     
 
     

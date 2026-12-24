@@ -12,6 +12,8 @@ public struct DeviceApp: Sendable {
     public var homeTransport: (any HomeTransport)?
     /// Every session opened for this app runs its background work here (`LibraryScheduler`).
     public var scheduler = LibraryScheduler()
+    /// `SessionConfiguration.appName` of every session opened for this app.
+    public var appName: String?
 
     public init(deviceLabel: String, namespaces: [String], deviceNamespaces: [String], libraryNamespaces: [String],
                 records: StorageLocation, privateContainer: URL, keychain: DeviceKeychain,
@@ -28,6 +30,7 @@ public struct DeviceApp: Sendable {
             ownerController: owner, recoveryKeys: recoveryKeys, homes: home.map { [$0] } ?? [], createWithoutHome: home == nil, additionalControllers: additionalControllers,
             deviceSecrets: keychain.secrets, now: now)
         configuration.scheduler = scheduler
+        configuration.appName = appName
         return configuration
     }
 }

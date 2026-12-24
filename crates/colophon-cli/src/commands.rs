@@ -1,12 +1,13 @@
 //! The commands, as functions of an [`Env`] that return what to print and the exit code.
 use crate::args::{read_input, Args, Command, USAGE};
+use crate::behind::Consent;
 use crate::dir::{list_members, lock, select_member};
 use crate::error::{CliError, CliResult, EXIT_NOT_JOINED, EXIT_OK};
-use crate::host::{Env, Session};
+use crate::host::{Env, Reading, Session};
 use crate::state::{self, MemberFile};
 use colophon_core::domain::Effect;
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::Account;
+use colophon_core::v05::account::CallResult;
 use serde_json::{json, Value};
 
 /// What a command prints, and how it exits.
@@ -69,11 +70,51 @@ pub fn wanted_member(args: &Args) -> Option<String> {
     })
 }
 
+/// Whether a command only reads: it never signs or renews anything in the library, nor takes up
+/// a key that was let in. `call` reads or writes as its tool does, and an MCP server as each call does.
+fn only_reads(command: &Command) -> bool {
+    match command {
+        Command::Help | Command::Version | Command::Status | Command::Tools | Command::Log { .. } => true,
+        Command::Call { read_only, .. } => *read_only,
+        Command::Join { .. } | Command::Mcp | Command::Sync | Command::Leave { .. } | Command::Migrate { .. } => false,
+        Command::Ext { name, rest } => crate::owner::only_reads(name, rest),
+    }
+}
+
+/// A `--dry-run` previews: for as long as the command runs, nothing syncs, signs or is sent.
+fn is_dry_run(command: &Command) -> bool {
+    matches!(command, Command::Ext { rest, .. } if rest.iter().any(|a| a == "--dry-run"))
+}
+
+/// Whether a person asks for a change with this command, so they may also choose to leave
+/// someone behind. What `sync` does by itself and what an MCP client asks never may.
+pub(crate) fn a_person_changes(command: &Command) -> bool {
+    !only_reads(command)
+        && !matches!(command, Command::Sync | Command::Mcp)
+        && !matches!(command, Command::Ext { name, .. } if name.starts_with("mcp"))
+}
+
 /// Run a parsed command line.
 pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
-    // A `--dry-run` previews: for as long as the command runs, nothing syncs, signs or is sent.
-    let dry = matches!(&args.command, Command::Ext { rest, .. } if rest.iter().any(|a| a == "--dry-run"));
-    let _preview = crate::host::Preview::begin(dry);
+    let _reading = Reading::begin(only_reads(&args.command));
+    let _consent = if a_person_changes(&args.command) {
+        Consent::begin(args.leave_behind, env.confirm.clone())
+    } else {
+        Consent::never()
+    };
+    let mut reply = run_command(env, args)?;
+    let left = crate::behind::shown();
+    if !left.is_empty() {
+        reply.value["leavesBehind"] = crate::behind::rows(&left);
+        if is_dry_run(&args.command) {
+            env.say(&crate::behind::text(&left));
+        }
+    }
+    Ok(reply)
+}
+
+fn run_command(env: &mut Env, args: &Args) -> CliResult<Reply> {
+    let _preview = crate::host::Preview::begin(is_dry_run(&args.command));
     let wanted = wanted_member(args);
     let wanted = wanted.as_deref();
     match &args.command {
@@ -161,6 +202,8 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             let input = read_input(input)?;
             let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
             if !no_sync {
+                // Only a write that follows does upkeep, when it is published.
+                let _reading = Reading::begin(true);
                 s.sync(env)?;
             }
             let (tool, effect) = if tool.contains("__") {
@@ -197,7 +240,8 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             };
             Ok(Reply::ok(json!({
                 "ok": true, "stored": synced.stored, "changed": synced.changed,
-                "faults": synced.faults, "warnings": synced.warnings, "standing": s.state.standing,
+                "faults": synced.faults, "warnings": synced.warnings, "upkeep": synced.upkeep,
+                "standing": s.state.standing,
             }))
             .with_text(text))
         }
@@ -266,19 +310,36 @@ pub fn call_tool(
     publish: bool,
     pairing: Option<&str>,
 ) -> CliResult<Reply> {
+    let payload = tool.starts_with("reading.saved__").then(|| input.clone());
     let result = s.call(tool, input, request_id, pairing).map_err(|e| {
-        if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
+        if e.reason() == "notGranted" && crate::has_tool(tool) {
             CliError::refused("outOfScope", "That tool isn't part of the access this key was given.")
         } else {
             e
         }
     })?;
     let value = json!({"ok": true, "tool": tool, "result": result});
-    let wrote = !matches!(result, colophon_core::v05::account::CallResult::Read { .. });
-    if wrote && publish {
-        return Ok(publish_write(env, s, value));
+    let wrote = !matches!(result, CallResult::Read { .. });
+    let mut reply = if wrote && publish {
+        publish_write(env, s, value)
+    } else {
+        Reply::ok(value)
+    };
+    // The write is signed either way; say when the library kept it aside, which `written` alone hides.
+    if let (Some(payload), CallResult::Written { operation, .. }) = (payload, &result) {
+        if let Ok(Some(reason)) = colophon_saved::host::set_aside(&s.engine, &payload, operation) {
+            reply.value["applied"] = json!(false);
+            reply.value["reason"] = json!(reason);
+            reply.value["detail"] = json!(match reason.as_str() {
+                "stale" => "Nothing changed: `expect` was not the newest revision. Read it again before trying again.",
+                "duplicate" => "Nothing changed: the library already has this ID.",
+                "deleted" => "Nothing changed: the item was deleted.",
+                "itemNotFound" => "Nothing changed: the library has no item with this ID.",
+                _ => "Nothing changed: the library kept this aside.",
+            });
+        }
     }
-    Ok(Reply::ok(value))
+    Ok(reply)
 }
 
 /// The local write is durable even when its publication fails. Keep the receipt
@@ -324,6 +385,15 @@ fn resolve_short_tool(s: &Session, tool: &str) -> CliResult<(String, Option<Effe
 /// Where one key on this computer stands, in a state code (for `--json`) and a sentence:
 /// what it may do and until when, or what it waits for and where, or why it ended.
 pub(crate) fn access_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (&'static str, String) {
+    let (code, mut text) = standing_words(m, st, now);
+    if st.not_following_ms.is_some() {
+        text.push(' ');
+        text.push_str(&crate::words::not_following(st.not_following_ms, st.last_sync_ms));
+    }
+    (code, text)
+}
+
+fn standing_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (&'static str, String) {
     use crate::words::when;
     if !m.joined {
         return ("awaitingApproval", crate::join::awaiting_text(m));
@@ -410,16 +480,22 @@ fn status(env: &mut Env) -> CliResult<Reply> {
             ));
             continue;
         };
+        let mut let_in = None;
         if !m.joined {
             // Let in since the last command? Look, quietly: status still answers offline.
-            if crate::join::open(env, d.clone()).is_ok() {
-                m = MemberFile::load(&d)?;
+            match crate::join::open(env, d.clone()) {
+                Ok(_) => m = MemberFile::load(&d)?,
+                Err(e) if e.reason() == crate::second_key::LET_IN => let_in = Some(e.detail().to_owned()),
+                Err(_) => {}
             }
         }
         let st = state::load(&d).unwrap_or_default();
         let standing = st.standing.clone().unwrap_or(Value::Null);
         let expires = standing["expires_ms"].as_i64();
-        let (state_word, sentence) = access_words(&m, &st, env.now());
+        let (state_word, sentence) = match let_in {
+            Some(words) => (crate::second_key::LET_IN, words),
+            None => access_words(&m, &st, env.now()),
+        };
         lines.push(format!(
             "{} (library {}, `{}`):\n  {}",
             m.label,
@@ -435,6 +511,7 @@ fn status(env: &mut Env) -> CliResult<Reply> {
                 b.saturating_sub(standing["member"]["writes"].as_u64().unwrap_or(0))
             }),
             "lastSyncMs": st.last_sync_ms, "backoffUntilMs": st.backoff_until_ms,
+            "notFollowingSinceMs": st.not_following_ms,
             "ledger": st.ledger.len(),
         }));
     }

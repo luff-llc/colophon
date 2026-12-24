@@ -54,7 +54,7 @@ extension DeviceLibraryFlow {
             notice = LibraryNotice(kind: .cannotLetIn)
             return
         }
-        await manage { session in
+        await manage { [self] session in
             if let approval = pendingApproval, approval.asking.id == request.id {
                 pendingApproval = nil
                 try? await session.abandonApproval(approval.scanned.pairing)
@@ -288,7 +288,7 @@ extension DeviceLibraryFlow {
             return false
         }
         var started = false, saved = false
-        await manage { session in
+        await manage { [self] session in
             started = true
             guard let approval = pendingApproval, approval.asking.reviewID == asking.reviewID,
                   approval.asking.id == asking.id, approval.context == session.context else {
@@ -299,8 +299,18 @@ extension DeviceLibraryFlow {
             let grant = asking.ends.map {
                 RecordGrantOptions(namespaces: nil, access: nil, expires: Self.termsDate($0), writeBudget: nil)
             }
-            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
+            do {
+                try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
+            } catch SessionError.leavesBehind(let who) {
+                // The confirmed code is spent whatever the answer. The same request is read again, so the change can run
+                // again when the person goes ahead.
+                if let again = try? await session.scanRequest(approval.scanned.request.record) {
+                    pendingApproval = (approval.asking, again, approval.context)
+                }
+                throw SessionError.leavesBehind(who)
+            }
             saved = true
+            allowedReview = asking.reviewID
             waitingRequests.removeAll { $0.id == asking.id }
             if session.hasConfiguredHomes {
                 await session.syncNow()
@@ -312,13 +322,15 @@ extension DeviceLibraryFlow {
         return saved
     }
 
+    public func wasAllowed(_ asking: DeviceAsking) -> Bool { allowedReview == asking.reviewID }
+
     /// A date as terms write it (spec 0.5 §2: UTC `YYYY-MM-DDTHH:mm:ssZ`).
     nonisolated static func termsDate(_ date: Date) -> String {
         date.formatted(Date.ISO8601FormatStyle())
     }
 
     public func refuse(_ asking: DeviceAsking) async {
-        await manage { session in
+        await manage { [self] session in
             guard let approval = pendingApproval, approval.asking.reviewID == asking.reviewID,
                   approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged

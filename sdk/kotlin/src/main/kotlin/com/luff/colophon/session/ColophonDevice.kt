@@ -100,6 +100,8 @@ class DeviceApp(
      * lets a removed key in again, so an app that was removed asks with a new one. Null: it can't ask to be let back in.
      */
     private val newMemberKeys: (() -> AsyncKeyProvider)? = null,
+    /** The app's version ("1.4"), told to the library's homes with [appName]. */
+    val appVersion: String = "",
 ) {
     @Volatile private var memberKeys: AsyncKeyProvider = memberKeys
     internal fun replaceMemberKey() { memberKeys = (newMemberKeys ?: throw SessionError.NotReady("This app can't make a new key."))() }
@@ -116,7 +118,7 @@ class DeviceApp(
         SessionConfiguration(memberLabel = memberLabel, memberKind = AccountMemberKind.DEVICE, namespaces = namespaces,
             libraryNamespaces = libraryNamespaces, medium = medium, privateDirectory = privateDirectory, keys = memberKeys,
             ownerController = owner, recoveryKeys = recoveryKeys, homes = listOfNotNull(home), createWithoutHome = home == null,
-            additionalControllers = additional, deviceSecrets = deviceSecrets, now = now)
+            additionalControllers = additional, deviceSecrets = deviceSecrets, now = now, appName = appName, appVersion = appVersion)
 }
 
 /** What [ColophonDevice.openOwn] found: this app's library open, or this app not let in yet. */

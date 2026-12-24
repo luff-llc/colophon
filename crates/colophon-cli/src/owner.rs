@@ -68,15 +68,31 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
     }
 }
 
+/// Whether an owner command only reads the library. Anything not named here is taken to change it.
+pub(crate) fn only_reads(name: &str, rest: &[String]) -> bool {
+    let first = rest.first().map(String::as_str);
+    match name {
+        "namespaces" | "requests" | "purchases" | "address" | "proposals" | "read" | "check" | "inbox" | "sign"
+        | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => true,
+        "members" | "homes" | "keys" => matches!(first, None | Some("list")),
+        "changes" => first != Some("refuse"),
+        "conflicts" => first != Some("keep"),
+        "cosign" => rest.is_empty(),
+        "tier" | "law" => !changes_library(name, rest),
+        "lookup" => first != Some("covers") || rest.iter().any(|a| a == "--check"),
+        _ => false,
+    }
+}
+
 /// The answer to a preview: `--yes` goes ahead; otherwise the person is asked on the terminal,
 /// and with no terminal nothing happens, so a script never applies what it printed unasked.
 pub(crate) fn agree(env: &mut Env, yes: bool, question: &str, refused: &str) -> CliResult<()> {
     if yes {
         return Ok(());
     }
-    match env.confirm.as_mut() {
+    match env.confirm.as_ref() {
         Some(ask) => {
-            if ask(question) {
+            if (ask.borrow_mut())(question) {
                 Ok(())
             } else {
                 Err(usage(refused))
@@ -1045,7 +1061,9 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
             "Remove {address}? It stops keeping a copy of the library; the other homes keep theirs."
         ));
     }
+    let act = if main { "home.main" } else { "home.remove" };
     if o.has("--dry-run") {
+        s.foresee(act, &json!({"home": home.id}))?;
         return Ok(dry_run());
     }
     agree(
@@ -1060,7 +1078,6 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
         format!("{address} stops being a home")
     };
     let value = json!({"ok": true, "home": address, "id": home.id, "main": main});
-    let act = if main { "home.main" } else { "home.remove" };
     let done = crate::law::do_act(env, &mut s, act, &json!({"home": home.id}))?;
     if let Some(proposal) = done.proposal {
         return Ok(held(&s, value, &what, &proposal));
@@ -1859,6 +1876,12 @@ fn approve_import(
     });
     let subject = json!([digest(&info.raw), account.head(), writer_head, writer_id]);
     if !crate::combine::reviewed("approve-import", subject, &mut result, review)? {
+        if o.has("--dry-run") && existing.is_none() && pending.is_none() {
+            let mut terms = info.terms.clone();
+            terms["import"] = json!(true);
+            terms["expires"] = json!(format_date((env.now() / 1000 + seconds as i64) * 1000));
+            owner.foresee("member.add", &json!({"request": STANDARD.encode(&info.raw), "terms": terms}))?;
+        }
         return Ok(Reply {
             value: result,
             text: None,
@@ -2326,6 +2349,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     preview.push_str(&format!("\n  Its key: {}", info.member));
     env.say(&preview);
     if o.has("--dry-run") {
+        s.foresee("member.add", &json!({"request": STANDARD.encode(&raw), "terms": terms}))?;
         return Ok(dry_run());
     }
     agree(env, o.yes(), "Let it in? [y/N] ", "not let in")?;
@@ -3208,6 +3232,47 @@ pub(crate) fn reader(env: &mut Env, wanted: Option<&str>) -> CliResult<(Session,
     Ok((d, synced))
 }
 
+/// Who follows the library, as its homes noted it. Empty when no home keeps that.
+struct Seen(Vec<colophon_core::v05::readers::Reader>);
+
+impl Seen {
+    fn of(s: &Session) -> Self {
+        Seen(s.engine.readers())
+    }
+
+    /// Add what is known of the key or member `id` to its row and its line: per app, when it was
+    /// last seen and whether it still follows. One that is merely away has only its date.
+    fn add(&self, id: &str, row: &mut Value, line: &mut String) {
+        use colophon_core::v05::readers::Follows;
+        let mine: Vec<_> = self.0.iter().filter(|r| r.id == id).collect();
+        if mine.is_empty() {
+            return;
+        }
+        for r in &mine {
+            line.push_str(&format!(", last seen {}", crate::words::when(r.last_ms)));
+            if let Some(app) = crate::behind::app_words(&r.app, &r.version) {
+                line.push_str(&format!(" ({app})"));
+            }
+            let since = r.since_ms.map_or(String::new(), |at| format!(" since {}", crate::words::day(at)));
+            match r.follows {
+                Follows::Stuck => line.push_str(&match r.since_ms {
+                    Some(at) => format!(", stopped following on {}", crate::words::day(at)),
+                    None => ", stopped following".into(),
+                }),
+                Follows::NeedsUpdate => line.push_str(&format!(", needs a newer version{since}")),
+                Follows::Current | Follows::Away => {}
+            }
+        }
+        row["seen"] = mine
+            .iter()
+            .map(|r| {
+                json!({"app": r.app, "version": r.version, "lastSeenAt": format_date(r.last_ms),
+                       "follows": r.follows, "since": r.since_ms.map(format_date)})
+            })
+            .collect();
+    }
+}
+
 fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let (s, synced) = reader(env, wanted)?;
     if let Err(e) = synced {
@@ -3272,6 +3337,10 @@ fn members(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
                 .map(|(audience, purposes)| json!({"audience": audience, "purposes": purposes}))
                 .collect();
         }
+    }
+    let seen = Seen::of(&s);
+    for (i, m) in list.iter().enumerate() {
+        seen.add(&m.member.id, &mut value[i], &mut lines[i]);
     }
     // A member linked to a person: their proof, checked again against the person's history.
     for (i, m) in list.iter().enumerate() {
@@ -3791,17 +3860,23 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             crate::words::parts(&lost_reading)
         ));
     }
-    if o.has("--dry-run") {
-        return Ok(dry_run());
-    }
-    agree(env, o.yes(), "Change its access? [y/N] ", "nothing changed")?;
-    let mut proposals = Vec::new();
-    if !widen.is_empty() || renew.is_some() {
-        // More access, or access for longer, is one change of law that carries the new terms.
+    // More access, or access for longer, is one change of law that carries the new terms.
+    let more = (!widen.is_empty() || renew.is_some()).then(|| {
         let mut args = json!({"member": id, "records": widen});
         if let Some(at) = renew {
             args["expires"] = json!(format_date(at));
         }
+        args
+    });
+    if o.has("--dry-run") {
+        if let Some(args) = &more {
+            s.foresee("member.access", args)?;
+        }
+        return Ok(dry_run());
+    }
+    agree(env, o.yes(), "Change its access? [y/N] ", "nothing changed")?;
+    let mut proposals = Vec::new();
+    if let Some(args) = more {
         if let Some(p) = crate::law::do_act(env, &mut s, "member.access", &args)?.proposal {
             proposals.push(p);
         }
@@ -4083,15 +4158,6 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             "this library has no rules of its own yet, so its owners can't decide together",
         ));
     }
-    if o.has("--dry-run") {
-        return Ok(dry_run());
-    }
-    agree(
-        env,
-        o.yes(),
-        "Make it a key of this library? [y/N] ",
-        "nothing changed",
-    )?;
     let standing = match () {
         _ if roles.iter().any(|r| r == "control") => "owner",
         _ if roles.iter().any(|r| r == "approve") => "approve",
@@ -4104,6 +4170,16 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     } else {
         ("device.add", json!({"key": key, "standing": standing}))
     };
+    if o.has("--dry-run") {
+        s.foresee(act, &args)?;
+        return Ok(dry_run());
+    }
+    agree(
+        env,
+        o.yes(),
+        "Make it a key of this library? [y/N] ",
+        "nothing changed",
+    )?;
     let done = crate::law::do_act(env, &mut s, act, &args)?;
     if let Some(proposal) = done.proposal {
         return Ok(held(&s, waits, &what, &proposal));
@@ -4163,6 +4239,7 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     }
     env.say(&preview);
     if o.has("--dry-run") {
+        s.foresee("approver.add", &args)?;
         return Ok(dry_run());
     }
     agree(env, o.yes(), "Let it approve that much? [y/N] ", "nothing changed")?;
@@ -4243,6 +4320,7 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     let seqs: std::collections::BTreeSet<u64> = keys.iter().map(|k| k.added_seq).collect();
     let issued = account.entry_issued_ms(&seqs);
     let me = s.id().to_string();
+    let seen = Seen::of(&s);
     let mut rows = Vec::new();
     let mut lines = Vec::new();
     for k in &keys {
@@ -4276,10 +4354,14 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         if let Some(at) = &removing {
             line.push_str(&format!(", being removed: gone at {at}"));
         }
+        if let Some(row) = rows.last_mut() {
+            seen.add(&k.id, row, &mut line);
+        }
         lines.push(line);
     }
     for (key, grant) in crate::second_key::approver_grants(account) {
-        let (row, line) = crate::second_key::approver_row(account, &key, &grant, &me);
+        let (mut row, mut line) = crate::second_key::approver_row(account, &key, &grant, &me);
+        seen.add(&key, &mut row, &mut line);
         rows.push(row);
         lines.push(line);
     }
@@ -4351,13 +4433,14 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
         key_kind(&key.form),
         key.id
     ));
-    if o.has("--dry-run") {
-        return Ok(dry_run());
-    }
-    agree(env, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
     // Where owners decide together, one who leaves takes their voice along: the others
     // decide without them, instead of waiting for a signature nobody can give.
     let act = if crate::cosign::together(s.engine.account()) { "owner.remove" } else { "key.remove" };
+    if o.has("--dry-run") {
+        s.foresee(act, &json!({"key": key.id}))?;
+        return Ok(dry_run());
+    }
+    agree(env, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
     let done = crate::law::do_act(env, &mut s, act, &json!({"key": key.id}))?;
     let removed = done.proposal.is_none();
     let value = json!({"ok": true, "key": key.id, "label": label, "removed": removed});
@@ -4373,6 +4456,7 @@ fn remove_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &s
         "Remove \"{label}\" ({id})? It will let nobody in any more, and whoever it let in loses access."
     ));
     if o.has("--dry-run") {
+        s.foresee("approver.remove", &json!({"key": id}))?;
         return Ok(dry_run());
     }
     agree(env, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
@@ -4395,7 +4479,14 @@ fn open_device(env: &Env, wanted: Option<&str>) -> CliResult<Session> {
 fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--namespace"], &[])?;
     no_more(&o.positionals)?;
-    let mut s = open_device(env, wanted)?;
+    // Where no library's key is kept, the key here lists what it can read, its own suggestions included.
+    let mut s = match dirs(env, wanted) {
+        Ok((_, device)) => Session::open(env, device)?,
+        Err(e) if e.reason() == "noOwnerController" => {
+            crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?
+        }
+        Err(e) => return Err(e),
+    };
     s.sync(env)?;
     let spaces = match o.get("--namespace") {
         Some(n) => vec![n.to_string()],

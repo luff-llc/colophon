@@ -483,6 +483,16 @@ pub(super) fn query(s: &SavedState, name: &str, args: &Value) -> Result<Value> {
                     v
                 }),
         )?,
+        "queue" => {
+            let items: Vec<_> = arr(&s.queue["items"])
+                .iter()
+                .filter_map(|id| s.items.get(id.as_str()?))
+                .map(|i| &i.value)
+                .filter(|v| v["deleted"] != true)
+                .map(|v| json!({"id":v["id"],"title":v["title"],"url":v["url"]}))
+                .collect();
+            json!({"revision":s.queue["revision"],"items":items})
+        }
         "conflicts" => {
             let object = strv(args, "object");
             let mut rows: Vec<_> = s
@@ -546,7 +556,8 @@ fn item_bucket(s: &SavedState, q: &Value, sort: &str) -> (String, usize) {
         .into_iter()
         .map(|f| index_key(visibility, &f))
         .min_by_key(|b| {
-            shelf.item_order
+            shelf
+                .item_order
                 .get(b)
                 .and_then(|indexes| indexes.get(sort))
                 .map(BTreeSet::len)

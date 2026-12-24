@@ -3038,6 +3038,8 @@ fn finish_entry(previous: &State, n: &mut State, e: &Entry) -> Step<()> {
 }
 
 fn record_entry(n: &mut State, e: &Entry) {
+    // A new kind or law operation is raised in `readers` in the change that adds it here.
+    debug_assert!(crate::v05::readers::needs(&e.env.value) <= crate::v05::readers::READS);
     n.digests.push(e.env.digest.clone());
     n.issued.push(e.issued);
     let ids = match n.keyring_at.last() {

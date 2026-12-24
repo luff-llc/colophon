@@ -1,0 +1,651 @@
+//! Who still follows the library, and who a change would leave behind.
+//!
+//! A library's history grows by entries every key and member has to read. A build that meets an
+//! entry it doesn't know stops there, and nobody else hears of it. Three things close that gap:
+//!
+//! - **What a build reads.** [`READS`] is one number for this build. [`needs`] is the number an
+//!   entry asks of its reader. Whoever adds an entry older builds can't read raises both, here.
+//! - **Who follows.** A signed call already names how far its signer has read (`asOf`). A home
+//!   that keeps readers notes that place per key and app, with what the app says of itself in the
+//!   [`HEADER`] of its requests, and lists it to the library's keys and devices (`GET /readers`).
+//!   It is a home's word: shown to people and used to ask them, never to decide who has access.
+//! - **Who a change would leave behind.** [`left_behind`] names every current member that could
+//!   read the library until now and couldn't read this entry. The engine refuses to finish such
+//!   an action until the host says a person chose it (`PendingAction::leave_behind`).
+use super::account::{Account, Identity, MemberInfo};
+use super::history::{law, parse_entry, CombinedLibrary};
+use crate::model::MemberKind;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What this build reads. 0 is 0.7.0, and what every build that doesn't say counts as: it reads the
+/// history of a library made before 1.0 and its law. 1 is the development builds after it, which
+/// say nothing either but show by the entries they followed that they read the fields law entries
+/// gained since. 2 reads what 1.0 added.
+pub const READS: u32 = 2;
+/// What a reader of the packed storage format says at least: every build that says anything reads it.
+pub const PACKS: u32 = 2;
+/// The request header a build says this in: `<reads>; <app>/<version>`, or `<reads>` alone. A home
+/// that keeps readers answers with its own `<reads>` under the same name, and only then is it sent.
+pub const HEADER: &str = "Colophon-Reads";
+/// The most readers a home lists, and an engine takes.
+pub const MAX_READERS: usize = 512;
+/// The most apps listed under one key, so that no member can push the others off the list.
+const MAX_APPS: usize = 16;
+/// The longest a reader may keep calling from the same earlier place before it counts as stuck.
+pub const STUCK_MS: i64 = 3_600_000;
+/// A reader that never named itself is taken for an earlier version of a named one with the same
+/// key once it has been silent this much longer.
+const REPLACED_MS: i64 = 7 * 86_400_000;
+/// How long a version counts as in use after its last call.
+pub const IN_USE_MS: i64 = 30 * 86_400_000;
+
+/// What an entry of the history asks of its reader: the least [`READS`] that follows it.
+/// `body` is the entry's body. What this build doesn't know itself asks for more than it reads;
+/// what it folds never does (`history::state` asserts that in debug builds).
+pub fn needs(body: &Value) -> u32 {
+    /// What a law entry may carry that 0.7.0 refuses, and what the builds before 1.0 refuse.
+    const SINCE_0_7: [&str; 5] = ["accounts", "members", "access", "removed", "retained"];
+    const SINCE_1_0: [&str; 3] = ["links", "founded", "proofs"];
+    let carries = |fields: &[&str]| fields.iter().any(|f| body.get(f).is_some());
+    let marker = body["protocol"].as_str().unwrap_or_default();
+    match body["kind"].as_str().unwrap_or_default() {
+        "law" => match body["operation"].as_str().unwrap_or_default() {
+            "admit" => 2,
+            "amend" | "propose" | "proposeRecovery" | "cancel" | "act" | "enact" => {
+                // A passkey's or security key's vote; 0.7.0 reads only a raw key's.
+                let passkey_vote = || {
+                    let votes = body["evidence"].as_object();
+                    votes.is_some_and(|v| v.values().any(Value::is_object))
+                };
+                if carries(&SINCE_1_0) || body["law"].get("proveNewKeys").is_some() {
+                    2
+                } else {
+                    u32::from(carries(&SINCE_0_7) || passkey_vote())
+                }
+            }
+            _ => READS + 1,
+        },
+        "genesis" | "grant" | "renew" | "widen" | "revoke" | "endSessions" | "rekey"
+        | "member.link" | "kind.update" | "namespace.add" | "namespace.add.v2" | "keyring"
+        | "vault" | "activate" | "vetoed" | "final" | "suspend" | CombinedLibrary::KIND => {
+            2 * u32::from(marker == law::PROTOCOL)
+        }
+        _ => READS + 1,
+    }
+}
+
+/// One line of a home's list: the last place one app under one key said it had read to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    /// `member:<ID>` or `controller:<ID>`.
+    pub signer: String,
+    /// The app's name; empty when it didn't say.
+    #[serde(default)]
+    pub app: String,
+    /// The app's version; empty when it didn't say.
+    #[serde(default)]
+    pub version: String,
+    /// What it reads; 0 when it didn't say.
+    #[serde(default)]
+    pub reads: u32,
+    /// The entry it had read to.
+    pub seq: u64,
+    /// Its last call.
+    pub at: i64,
+    /// Since when it has called from `seq` while the home held more; absent when it was up to date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_since: Option<i64>,
+}
+
+/// A home's answer to `GET /readers`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    /// Since when the home keeps readers of this library.
+    pub since: i64,
+    /// Its rows.
+    pub readers: Vec<Row>,
+}
+
+/// A name as [`HEADER`] carries it, and so as a home's list gives it back.
+pub(crate) fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || " .-_()+".contains(*c))
+        .take(40)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// The value of [`HEADER`] for an app: letters, digits, spaces and `.-_()+` of its name and
+/// version, each at most 40 characters.
+pub fn header_value(app: &str, version: &str) -> String {
+    let (app, version) = (clean(app), clean(version));
+    if app.is_empty() {
+        READS.to_string()
+    } else {
+        format!("{READS}; {app}/{version}")
+    }
+}
+
+/// A [`HEADER`]'s value read back: `(reads, app, version)`. Anything unreadable says nothing.
+pub fn parse_header(value: &str) -> (u32, String, String) {
+    let mut parts = value.splitn(2, ';');
+    let Some(reads) = parts
+        .next()
+        .and_then(|n| n.trim().parse::<u32>().ok())
+        .filter(|_| value.len() <= 128)
+    else {
+        return (0, String::new(), String::new());
+    };
+    let (app, version) = parts
+        .next()
+        .and_then(|who| who.trim().split_once('/'))
+        .unwrap_or_default();
+    let plain = |s: &str| {
+        if s.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+            s.to_owned()
+        } else {
+            String::new()
+        }
+    };
+    (reads, plain(app), plain(version))
+}
+
+/// The rows after a call: `row` as its signer now stands (`at` the call, `behind_since` unset),
+/// `head` what the home holds. A home keeps what this returns.
+pub fn note(rows: &mut Vec<Row>, mut row: Row, head: u64) {
+    let same = |r: &Row| r.signer == row.signer && r.app == row.app;
+    let earlier = rows.iter().position(same).map(|i| rows.remove(i));
+    if let Some(e) = &earlier {
+        // Calls of one pass can arrive out of order: a place read stays read.
+        if e.version == row.version && e.reads == row.reads {
+            row.seq = row.seq.max(e.seq);
+        }
+        row.at = row.at.max(e.at);
+    }
+    row.behind_since = (row.seq < head).then(|| {
+        earlier
+            .filter(|e| e.seq == row.seq)
+            .and_then(|e| e.behind_since)
+            .unwrap_or(row.at)
+    });
+    let signer = row.signer.clone();
+    rows.push(row);
+    let mut drop_oldest = |most: usize, of: &dyn Fn(&Row) -> bool| {
+        let among: Vec<usize> = (0..rows.len()).filter(|&i| of(&rows[i])).collect();
+        if among.len() > most {
+            if let Some(i) = among.into_iter().min_by_key(|&i| rows[i].at) {
+                rows.remove(i);
+            }
+        }
+    };
+    drop_oldest(MAX_APPS, &|r| r.signer == signer);
+    drop_oldest(MAX_READERS, &|_| true);
+}
+
+/// How a reader stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Follows {
+    /// It has read everything.
+    Current,
+    /// It hasn't called since the library changed: nothing wrong is known.
+    Away,
+    /// It keeps calling and gets no further.
+    Stuck,
+    /// What came after its place asks for a newer version than it has.
+    NeedsUpdate,
+}
+
+/// One app under one key, as the owner is shown it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reader {
+    /// The member or key ID.
+    pub id: String,
+    /// A key of the library rather than a member.
+    pub key: bool,
+    /// Its name in the library.
+    pub label: String,
+    /// The app's name; empty when it didn't say.
+    pub app: String,
+    /// The app's version; empty when it didn't say.
+    pub version: String,
+    /// Its last call.
+    pub last_ms: i64,
+    /// How many changes of the library it hasn't read.
+    pub behind: u64,
+    /// When it last stood at the library's newest change, as far as is known: the time of the
+    /// first change it hasn't read, when it is behind.
+    pub since_ms: Option<i64>,
+    /// How it stands.
+    pub follows: Follows,
+}
+
+/// A member a change would leave behind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftBehind {
+    /// The member or key ID.
+    pub id: String,
+    /// Its name in the library.
+    pub label: String,
+    /// The app's name; empty when it didn't say.
+    pub app: String,
+    /// The app's version; empty when it didn't say.
+    pub version: String,
+    /// Its last call; none when no home has noted one.
+    pub last_ms: Option<i64>,
+    /// When it was let in, for one no home has noted.
+    #[serde(skip)]
+    joined_ms: Option<i64>,
+}
+
+/// What each entry of the verified history asks, and when it was issued, in order.
+struct Asked(Vec<(u32, i64)>);
+impl Asked {
+    fn of(account: &Account) -> Self {
+        let held: BTreeMap<_, _> = account
+            .objects()
+            .entries
+            .iter()
+            .filter_map(|b| parse_entry(b).ok())
+            .map(|e| (e.env.digest.clone(), (needs(&e.env.value), e.issued)))
+            .collect();
+        Self(
+            account
+                .branch_digests()
+                .iter()
+                .map(|d| held.get(d).copied().unwrap_or((0, 0)))
+                .collect(),
+        )
+    }
+    /// The most any of the first `seq` entries asks: whoever read them reads at least this.
+    fn through(&self, seq: u64) -> u32 {
+        self.0
+            .iter()
+            .take(usize::try_from(seq).unwrap_or(usize::MAX))
+            .map(|(n, _)| *n)
+            .max()
+            .unwrap_or(0)
+    }
+    fn after(&self, seq: u64) -> u32 {
+        self.0
+            .iter()
+            .skip(usize::try_from(seq).unwrap_or(usize::MAX))
+            .map(|(n, _)| *n)
+            .max()
+            .unwrap_or(0)
+    }
+    fn issued(&self, seq: u64) -> Option<i64> {
+        let i = usize::try_from(seq.checked_sub(1)?).ok()?;
+        self.0.get(i).map(|(_, ms)| *ms)
+    }
+}
+
+/// The rows of one signer that still stand for something in use: a row that never named itself is
+/// dropped once a named one with the same key called well after it.
+fn standing<'a>(rows: &'a [Row], signer: &str) -> Vec<&'a Row> {
+    let mine: Vec<&Row> = rows.iter().filter(|r| r.signer == signer).collect();
+    let named = mine
+        .iter()
+        .filter(|r| !r.app.is_empty())
+        .map(|r| r.at)
+        .max();
+    mine.into_iter()
+        .filter(|r| {
+            !r.app.is_empty() || named.is_none_or(|at| at.saturating_sub(r.at) < REPLACED_MS)
+        })
+        .collect()
+}
+
+/// The current members, homes left out.
+fn current(account: &Account) -> Vec<MemberInfo> {
+    let now = account.now_ms();
+    account
+        .members()
+        .into_iter()
+        .filter(|m| {
+            m.member.revoked_at.is_none()
+                && !m.home
+                && !m.provisional
+                && m.expires_ms.is_none_or(|e| now <= e)
+        })
+        .collect()
+}
+
+/// The keys that call for themselves (never a passkey), by ID with their label.
+fn keys(account: &Account) -> Vec<(String, String)> {
+    account
+        .controllers()
+        .into_iter()
+        .map(|c| (c.id, c.label))
+        .collect()
+}
+
+/// Everyone in the library a home has noted, newest call first.
+pub fn readers(account: &Account, rows: &[Row]) -> Vec<Reader> {
+    let asked = Asked::of(account);
+    let head = account.head().0;
+    let members = current(account).into_iter().map(|m| {
+        (
+            format!("member:{}", m.member.id),
+            m.member.id,
+            m.member.label,
+            false,
+        )
+    });
+    let keys = keys(account)
+        .into_iter()
+        .map(|(id, label)| (format!("controller:{id}"), id, label, true));
+    let mut out = Vec::new();
+    for (signer, id, label, key) in members.chain(keys) {
+        for r in standing(rows, &signer) {
+            let seq = r.seq.min(head);
+            let follows = if seq == head {
+                Follows::Current
+            } else if asked.after(seq) > r.reads.max(asked.through(seq)) {
+                Follows::NeedsUpdate
+            } else if r
+                .behind_since
+                .is_some_and(|s| r.at.saturating_sub(s) >= STUCK_MS)
+            {
+                Follows::Stuck
+            } else {
+                Follows::Away
+            };
+            out.push(Reader {
+                id: id.clone(),
+                key,
+                label: label.clone(),
+                app: r.app.clone(),
+                version: r.version.clone(),
+                last_ms: r.at,
+                behind: head - seq,
+                since_ms: asked.issued(seq + 1),
+                follows,
+            });
+        }
+    }
+    out.sort_by(|a, b| b.last_ms.cmp(&a.last_ms).then_with(|| a.id.cmp(&b.id)));
+    out
+}
+
+/// Who reads the library now and couldn't read an entry that asks for `need`. `me` is this app's
+/// own name: another app under this device's key counts, this one doesn't. Nobody is named twice for
+/// what already left them behind.
+pub fn left_behind(account: &Account, rows: &[Row], me: &str, need: u32) -> Vec<LeftBehind> {
+    if need == 0 {
+        return Vec::new();
+    }
+    let asked = Asked::of(account);
+    let head = account.head().0;
+    let whole = asked.through(head);
+    if need <= whole {
+        return Vec::new();
+    }
+    let own = account.identity().id().to_owned();
+    let mut out = Vec::new();
+    let mut judge = |signer: String, id: String, label: String, joined: Option<u64>| {
+        let rows = standing(rows, &signer);
+        if rows.is_empty() {
+            // Never noted: it read the library as it was when it was let in, and no more is known.
+            if let Some(joined) = joined.filter(|_| id != own) {
+                if need > asked.through(joined) {
+                    out.push(LeftBehind {
+                        id,
+                        label,
+                        app: String::new(),
+                        version: String::new(),
+                        last_ms: None,
+                        joined_ms: asked.issued(joined),
+                    });
+                }
+            }
+            return;
+        }
+        for r in rows {
+            let reads = r.reads.max(asked.through(r.seq.min(head)));
+            if (id == own && r.app == me) || reads >= need || reads < whole {
+                continue;
+            }
+            out.push(LeftBehind {
+                id: id.clone(),
+                label: label.clone(),
+                app: r.app.clone(),
+                version: r.version.clone(),
+                last_ms: Some(r.at),
+                joined_ms: None,
+            });
+        }
+    };
+    for m in current(account) {
+        let id = m.member.id;
+        judge(
+            format!("member:{id}"),
+            id,
+            m.member.label,
+            Some(m.member.since),
+        );
+    }
+    for (id, label) in keys(account) {
+        judge(format!("controller:{id}"), id, label, None);
+    }
+    out
+}
+
+/// The time to measure silence at: the newest call the homes noted, never later than `now`. A
+/// device whose clock is ahead, or that was away itself and still has an old list, would
+/// otherwise take everybody for silent.
+fn noted_until(listed: &Listed, now: i64) -> i64 {
+    let newest = listed.readers.iter().map(|r| r.at).max();
+    newest.map_or(now, |at| at.min(now))
+}
+
+/// Whether somebody `left` names was here within [`IN_USE_MS`], or may have been: what no person
+/// chose is refused for them only. A device silent for longer is still named to a person, but
+/// can't hold up for ever what an app writes by itself.
+pub fn any_in_use(left: &[LeftBehind], listed: Option<&Listed>, now: i64) -> bool {
+    let Some(listed) = listed else {
+        return !left.is_empty();
+    };
+    let until = noted_until(listed, now);
+    let recent = |at: i64| until.saturating_sub(at) < IN_USE_MS;
+    left.iter().any(|l| match l.last_ms {
+        Some(at) => recent(at),
+        None => recent(listed.since) || l.joined_ms.is_none_or(recent),
+    })
+}
+
+/// Whether every version in use on the library's devices and keys says it reads at least `level`:
+/// false while a home has kept readers for less than [`IN_USE_MS`], since one it hasn't met may be
+/// there.
+pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
+    let until = noted_until(listed, account.now_ms());
+    if until.saturating_sub(listed.since) < IN_USE_MS || listed.readers.is_empty() {
+        return false;
+    }
+    let devices: BTreeSet<String> = current(account)
+        .into_iter()
+        .filter(|m| m.member.kind == MemberKind::Device)
+        .map(|m| format!("member:{}", m.member.id))
+        // A device that founded a library may call with its key.
+        .chain(keys(account).into_iter().map(|(id, _)| format!("controller:{id}")))
+        .collect();
+    listed
+        .readers
+        .iter()
+        .filter(|r| devices.contains(&r.signer) && until.saturating_sub(r.at) < IN_USE_MS)
+        .all(|r| r.reads >= level)
+}
+
+/// Whether `me` may read a home's list ([`super::inbox::may_answer_requests`]: the library's keys
+/// and devices).
+pub(crate) fn may_list(account: &Account) -> bool {
+    let signer = match account.identity() {
+        Identity::Member(id) => format!("member:{id}"),
+        Identity::Controller(id) => format!("controller:{id}"),
+    };
+    super::inbox::may_answer_requests(
+        account.record_authority().state(),
+        &signer,
+        account.now_ms(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(app: &str, seq: u64, at: i64) -> Row {
+        Row {
+            signer: "member:a".into(),
+            app: app.into(),
+            version: String::new(),
+            reads: 0,
+            seq,
+            at,
+            behind_since: None,
+        }
+    }
+
+    #[test]
+    fn a_header_reads_back_and_junk_says_nothing() {
+        assert_eq!(
+            parse_header(&header_value("Taupe", "1.3.0 (76)")),
+            (READS, "Taupe".into(), "1.3.0 (76)".into())
+        );
+        assert_eq!(
+            parse_header(&header_value("", "1")),
+            (READS, "".into(), "".into())
+        );
+        assert_eq!(header_value("a/b;c\n", "1"), format!("{READS}; abc/1"));
+        for junk in ["", "x", "-1", "; a/b", "99999999999"] {
+            assert_eq!(parse_header(junk).0, 0, "{junk}");
+        }
+    }
+
+    #[test]
+    fn a_reader_is_behind_only_while_it_stays_at_one_place() {
+        let mut rows = Vec::new();
+        note(&mut rows, row("", 5, 10), 5);
+        assert_eq!(rows[0].behind_since, None);
+        note(&mut rows, row("", 5, 20), 6);
+        note(&mut rows, row("", 5, 90), 7);
+        assert_eq!((rows[0].behind_since, rows[0].at), (Some(20), 90));
+        note(&mut rows, row("", 6, 95), 7);
+        assert_eq!(rows[0].behind_since, Some(95));
+        note(&mut rows, row("", 7, 99), 7);
+        assert_eq!((rows.len(), rows[0].behind_since), (1, None));
+    }
+
+    #[test]
+    fn a_row_without_a_name_gives_way_to_the_named_one_after_a_week() {
+        let old = row("", 1, 0);
+        let near = [old.clone(), row("Taupe", 1, REPLACED_MS - 1)];
+        let far = [old, row("Taupe", 1, REPLACED_MS)];
+        assert_eq!(standing(&near, "member:a").len(), 2);
+        assert_eq!(standing(&far, "member:a").len(), 1);
+    }
+
+    #[test]
+    fn entries_ask_for_what_reads_them() {
+        let old = "colophon/authority/5";
+        assert_eq!(needs(&json!({"protocol": old, "kind": "grant"})), 0);
+        assert_eq!(
+            needs(&json!({"protocol": law::PROTOCOL, "kind": "law", "operation": "act"})),
+            0
+        );
+        assert_eq!(
+            needs(&json!({"protocol": law::PROTOCOL, "kind": "law", "operation": "admit"})),
+            2
+        );
+        assert_eq!(
+            needs(
+                &json!({"protocol": law::PROTOCOL, "kind": "law", "operation": "amend", "proofs": []})
+            ),
+            2
+        );
+        assert_eq!(
+            needs(&json!({"protocol": law::PROTOCOL, "kind": "genesis"})),
+            2
+        );
+        assert_eq!(needs(&json!({"protocol": old, "kind": "library.combined"})), 0);
+        for later in [
+            json!({"protocol": old, "kind": "later"}),
+            json!({"protocol": law::PROTOCOL, "kind": "law", "operation": "later"}),
+            json!({"protocol": "later", "kind": 1}),
+        ] {
+            assert_eq!(needs(&later), READS + 1, "{later}");
+        }
+    }
+
+    #[test]
+    fn a_law_entry_0_7_0_refuses_asks_for_more() {
+        let law = |more: Value| {
+            let mut body = json!({"protocol": law::PROTOCOL, "kind": "law", "operation": "amend",
+                "law": {"use": "x"}, "evidence": {"key": "c2ln"}});
+            for (k, v) in more.as_object().into_iter().flatten() {
+                body[k] = v.clone();
+            }
+            needs(&body)
+        };
+        assert_eq!(law(json!({})), 0);
+        for field in ["accounts", "members", "access", "removed", "retained"] {
+            assert_eq!(law(json!({field: []})), 1, "{field}");
+        }
+        for field in ["links", "founded", "proofs"] {
+            assert_eq!(law(json!({field: [], "access": []})), 2, "{field}");
+        }
+        assert_eq!(law(json!({"law": {"use": "x", "proveNewKeys": false}})), 2);
+        assert_eq!(law(json!({"evidence": {"key": {"signature": "c2ln"}}})), 1);
+    }
+
+    #[test]
+    fn one_key_cannot_push_the_others_off_the_list() {
+        let mut rows = Vec::new();
+        let other = Row { signer: "member:b".into(), ..row("Taupe", 1, 0) };
+        note(&mut rows, other.clone(), 1);
+        for i in 0..2 * MAX_READERS as i64 {
+            note(&mut rows, row(&format!("app{i}"), 1, i + 1), 1);
+        }
+        assert_eq!((rows.len(), &rows[0]), (MAX_APPS + 1, &other));
+        for i in 0..2 * MAX_READERS as i64 {
+            let signer = format!("member:{i}");
+            note(&mut rows, Row { signer, ..row("", 1, 5_000 + i) }, 1);
+        }
+        assert_eq!(rows.len(), MAX_READERS);
+    }
+
+    #[test]
+    fn only_who_was_here_lately_holds_up_what_nobody_chose() {
+        let left = |last_ms, joined_ms| {
+            [LeftBehind {
+                id: "a".into(),
+                label: String::new(),
+                app: String::new(),
+                version: String::new(),
+                last_ms,
+                joined_ms,
+            }]
+        };
+        let day = 86_400_000;
+        let listed = |since: i64| Listed { since, readers: vec![row("Taupe", 1, 100 * day)] };
+        let old = listed(0);
+        let held = |l: &[LeftBehind], listed: &Listed| any_in_use(l, Some(listed), 100 * day);
+        assert!(held(&left(Some(71 * day), None), &old));
+        assert!(!held(&left(Some(70 * day), None), &old));
+        // Never noted: only once the home would have, and only when it was let in long ago.
+        assert!(!held(&left(None, Some(10 * day)), &old));
+        assert!(held(&left(None, Some(90 * day)), &old));
+        assert!(held(&left(None, Some(10 * day)), &listed(90 * day)));
+        // No home has said, or this device's clock is a year ahead.
+        assert!(any_in_use(&left(None, Some(0)), None, 100 * day));
+        assert!(any_in_use(&left(Some(99 * day), None), Some(&old), 465 * day));
+        assert!(!any_in_use(&[], None, 0));
+    }
+}

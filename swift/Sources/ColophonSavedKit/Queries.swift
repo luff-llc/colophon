@@ -630,6 +630,27 @@ public struct SubscriptionsQuery: SavedDomainQuery, PagedDomainQuery {
     }
 }
 
+public struct QueueQuery: SavedDomainQuery, PagedDomainQuery {
+    public static let name = "queue"
+    public typealias Value = ReadingQueue
+    public var cursor: String?
+    public var limit: Int?
+    public init(cursor: String? = nil, limit: Int? = nil) {
+        self.cursor = cursor
+        self.limit = limit
+    }
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: DomainCodingKey.self)
+        cursor = c.contains(.init("cursor")) ? try c.decode(String.self, forKey: .init("cursor")) : nil
+        limit = c.contains(.init("limit")) ? try c.decode(Int.self, forKey: .init("limit")) : nil
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: DomainCodingKey.self)
+        try c.encodeIfPresent(cursor, forKey: .init("cursor"))
+        try c.encodeIfPresent(limit, forKey: .init("limit"))
+    }
+}
+
 public struct ConflictsQuery: SavedDomainQuery, PagedDomainQuery {
     public static let name = "conflicts"
     public typealias Value = DomainPage<ConflictRow>

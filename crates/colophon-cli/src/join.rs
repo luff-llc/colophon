@@ -319,8 +319,8 @@ fn start(
         env.say(&format!("The home names {shown}."));
         if !accept_unpinned {
             let asked = "Join it anyway, trusting this home? [y/N] ".to_string();
-            let yes = match env.confirm.as_mut() {
-                Some(ask) => ask(&asked),
+            let yes = match env.confirm.as_ref() {
+                Some(ask) => (ask.borrow_mut())(&asked),
                 None => {
                     return Err(CliError::Usage(
                         "a home's address needs --accept-unpinned when there is no terminal to \

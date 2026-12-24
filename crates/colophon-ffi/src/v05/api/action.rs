@@ -116,6 +116,16 @@ impl AccountAction {
                 .unwrap_or_default())
         })
     }
+    /// Finish this action even though it leaves members behind: only once a person was shown them
+    /// (`AccountEngine::left_behind_json`) and went ahead. Nothing once finished or denied.
+    pub fn leave_behind(&self) -> Result<(), AccountError> {
+        guard(|| {
+            if let Some(p) = self.st.lock()?.pending.as_mut() {
+                p.leave_behind();
+            }
+            Ok(())
+        })
+    }
     /// The PRF assertions to make before the bodies exist; empty when none.
     pub fn prf_requests(&self) -> Result<Vec<PrfRequest>, AccountError> {
         guard(|| {

@@ -1203,7 +1203,7 @@ fn a_bare_home_url_is_trusted_only_when_the_person_accepts() {
     for (answer, joined) in [(false, false), (true, true)] {
         let a = args::parse(&bare.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
         let mut env = rig.env();
-        env.confirm = Some(Box::new(move |_| answer));
+        env.confirm = Some(std::rc::Rc::new(std::cell::RefCell::new(move |_: &str| answer)));
         let r = run(&mut env, &a);
         assert_eq!(r.is_ok(), joined, "{answer}");
     }

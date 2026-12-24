@@ -8,6 +8,7 @@
 #![deny(missing_docs)]
 
 pub mod args;
+mod behind;
 mod changes;
 mod combine;
 mod conflicts;
@@ -45,4 +46,9 @@ pub fn modules() -> colophon_core::domain::ModuleRegistry {
         .with(&colophon_listening::ListeningPodcasts)
         .with(&colophon_notes::Notes)
         .with(&colophon_books::ReadingBooks)
+}
+
+/// Whether a tool exists, regardless of what a member may call: a domain's, or one this host answers.
+pub(crate) fn has_tool(tool: &str) -> bool {
+    tool == colophon_saved::host::TEXT_TOOL || colophon_core::v05::account::Account::has_tool(&modules(), tool)
 }

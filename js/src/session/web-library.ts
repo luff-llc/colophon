@@ -84,6 +84,8 @@ export interface WebLibraryRenderer {
 export interface WebLibraryOptions {
   /** The app's name, as the person knows it ("Sepia"). */
   appName: string;
+  /** The app's version, told to the library's home with its name. */
+  appVersion?: string;
   /** Names this app's storage in the browser: `<prefix>.library` and the `<prefix>-<attempt>-<store>` databases. */
   storagePrefix: string;
   /** What the app asks to read and write, and how its parts are named in a sentence ("your books"). */
@@ -273,6 +275,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     screen({ id: 'join.opening', tone: 'working', title: words.opening, lines: [], busy: true });
     const session = new ColophonSession({
       memberLabel: `${options.appName} on the web`, memberKind: glue.AccountMemberKind.App,
+      appName: options.appName, appVersion: options.appVersion,
       namespaces: options.records.map(r => r.namespace),
       medium: await IndexedDBMedium.open(database(locator.id, 'records')),
       privateStore: new IndexedDBPrivateStore(database(locator.id, 'private')),

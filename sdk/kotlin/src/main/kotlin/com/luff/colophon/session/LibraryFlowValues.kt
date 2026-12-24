@@ -63,6 +63,46 @@ sealed class LibraryFlowNotice {
     data object CouldNotFinish : LibraryFlowNotice()
 }
 
+/** How far a device, app or agent follows the library. */
+sealed class LibraryFollowing {
+    /** It read everything. */
+    data object Current : LibraryFollowing()
+    /** It hasn't been here since the last change; nothing wrong is known, so say when it was last seen and never warn. */
+    data object Away : LibraryFollowing()
+    /** It keeps calling and gets no further, since [sinceMs] when known. */
+    data class Stopped(val sinceMs: Long?) : LibraryFollowing()
+    /** What came after asks for a newer version, since [sinceMs] when known. */
+    data class NeedsUpdate(val sinceMs: Long?) : LibraryFollowing()
+
+    internal companion object {
+        /** The worst row of member [id] (its app that follows least); null when no home has said. */
+        fun worst(readers: List<LibraryReader>, id: String): LibraryReader? =
+            readers.filter { !it.isKey && it.id == id }.maxByOrNull { when (it.follows) {
+                LibraryReader.Follows.CURRENT -> 0
+                LibraryReader.Follows.AWAY -> 1
+                LibraryReader.Follows.STUCK -> 2
+                LibraryReader.Follows.NEEDS_UPDATE -> 3
+            } }
+        fun of(row: LibraryReader): LibraryFollowing = when (row.follows) {
+            LibraryReader.Follows.CURRENT -> Current
+            LibraryReader.Follows.AWAY -> Away
+            LibraryReader.Follows.STUCK -> Stopped(row.sinceMs)
+            LibraryReader.Follows.NEEDS_UPDATE -> NeedsUpdate(row.sinceMs)
+        }
+        /** When key [id] last called a home, when one has said. */
+        fun lastSeen(readers: List<LibraryReader>, id: String): Long? = readers.filter { it.id == id }.maxOfOrNull { it.lastMs }
+    }
+}
+
+/** A change that waits for the person's word, because [who] couldn't follow the library after it. */
+data class LibraryLeavingBehind(val who: List<LibraryLeftBehind>)
+
+/**
+ * This app may no longer use its own part of the library, though the device is still in it. [removed]: someone took the
+ * access away; otherwise it ran out. [canGiveBack]: a key here can give it back ([DeviceLibraryFlow.giveOwnAccessBack]).
+ */
+data class LibraryOwnAccessEnded(val removed: Boolean, val sinceMs: Long?, val canGiveBack: Boolean)
+
 /** One key that opens the library, as a person would name it. */
 data class LibraryKey(
     val id: String,
@@ -80,6 +120,8 @@ data class LibraryKey(
     /** A removal of this key waits; it stops being a key at [removingAtMs], when known. */
     val isBeingRemoved: Boolean = false,
     val removingAtMs: Long? = null,
+    /** When it was last used with a home, when one has said. */
+    val lastUsedMs: Long? = null,
 ) {
     enum class Kind { THIS_DEVICE, OTHER_DEVICE, PASSKEY, SECURITY_KEY }
 }
@@ -115,6 +157,10 @@ data class LibraryDevice(
     val suggests: List<String> = listOf(),
     /** When its access ends, if it was let in for a while. */
     val endsMs: Long? = null,
+    /** The worst of its apps, and that app's name when it said one; null when no home has said. */
+    val following: LibraryFollowing? = null,
+    val followingApp: String? = null,
+    val lastSeenMs: Long? = null,
 )
 
 /** An app or agent that was given access. [hasEnded]: its end passed; it stays listed so it can be given access again. */
@@ -126,6 +172,9 @@ data class LibraryAccess(
     val suggests: List<String> = listOf(),
     val endsMs: Long? = null,
     val hasEnded: Boolean = false,
+    val following: LibraryFollowing? = null,
+    val followingApp: String? = null,
+    val lastSeenMs: Long? = null,
 )
 
 /** A home the library names. [isMain]: it puts changes to keys and homes in order. */
@@ -208,4 +257,7 @@ data class LibraryPageFacts(
     val accessParts: List<String>,
     /** How this app's own key can become a key of the library; null when it is one, or its change waits. */
     val becomeKey: BecomeKey? = null,
+    /** Since when this app can't read the newest changes, once that has lasted an hour: say so and offer the update. */
+    val cannotFollowSinceMs: Long? = null,
+    val ownAccessEnded: LibraryOwnAccessEnded? = null,
 )
