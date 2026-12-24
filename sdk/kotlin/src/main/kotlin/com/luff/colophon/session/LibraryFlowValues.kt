@@ -39,7 +39,7 @@ sealed class LibraryFlowNotice {
     /** The checks on the two devices haven't been compared yet ([DeviceLibraryFlow.confirmCheck]). */
     data class CompareCheckFirst(val name: String) : LibraryFlowNotice()
     /** The person said the two checks differ: the request was turned down. */
-    data class ChecksDiffered(val name: String) : LibraryFlowNotice()
+    data class ChecksDiffered(val name: String, val kind: DeviceAsking.Kind) : LibraryFlowNotice()
     /** A security key needs the library to have a home first (add a passkey, which gives it one). */
     data object NeedsHomeFirst : LibraryFlowNotice()
     /** This device can't make that kind of key (no security key support here). */

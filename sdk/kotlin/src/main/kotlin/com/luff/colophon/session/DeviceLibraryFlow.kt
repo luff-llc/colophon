@@ -843,7 +843,7 @@ class DeviceLibraryFlow(
     /** They Don't Match: the request is turned down and counts toward the five an hour; nothing is signed. */
     suspend fun checksDiffer(asking: DeviceAsking) = act {
         turnDown(asking)
-        _notice.value = LibraryFlowNotice.ChecksDiffered(asking.name)
+        _notice.value = LibraryFlowNotice.ChecksDiffered(asking.name, asking.kind)
     }
 
     /**

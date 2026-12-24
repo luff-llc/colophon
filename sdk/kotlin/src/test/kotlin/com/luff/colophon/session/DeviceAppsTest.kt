@@ -328,7 +328,13 @@ class DeviceAppsTest {
             owner.allow(wrong)
             assertEquals(LibraryFlowNotice.CompareCheckFirst("Sepia on Test phone"), owner.notice.value)
             owner.checksDiffer(wrong)
-            assertEquals(LibraryFlowNotice.ChecksDiffered("Sepia on Test phone"), owner.notice.value)
+            assertEquals(LibraryFlowNotice.ChecksDiffered("Sepia on Test phone", DeviceAsking.Kind.DEVICE), owner.notice.value)
+            // Only an agent runs the colophon command; anything else that shows no check is updated itself.
+            for (kind in DeviceAsking.Kind.entries) {
+                val agent = kind == DeviceAsking.Kind.AGENT
+                assertEquals(agent, "colophon command" in words.notice(LibraryFlowNotice.ChecksDiffered("Sepia", kind)))
+                assertEquals(agent, words.asking(wrong.copy(kind = kind)).lines.any { "colophon command" in it })
+            }
             owner.allow(wrong)
             assertEquals(1, session.state.value.members.count { it.kind == com.luff.colophon.AccountMemberKind.DEVICE }, "turned down for good")
 

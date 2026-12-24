@@ -136,7 +136,8 @@ class LibraryFlowWords(
         is LibraryFlowNotice.LetInNotSent -> "${kind.name} was let in, but the change hasn’t reached your library’s home yet. It gets in once $thisDevice syncs."
         LibraryFlowNotice.CannotLetIn -> "Only a device that can change your library’s keys lets another device in. Use the device where you made your library, or its passkey."
         is LibraryFlowNotice.CompareCheckFirst -> "Not let in yet. First check that “${kind.name}” shows the same as $thisDevice."
-        is LibraryFlowNotice.ChecksDiffered -> "“${kind.name}” wasn’t let in: the two devices didn’t show the same. Don’t let it in if it asks again this way. Scan the code on the other device with this camera instead. If it showed nothing to compare, update the colophon command there and ask again."
+        is LibraryFlowNotice.ChecksDiffered -> "“${kind.name}” wasn’t let in: the two devices didn’t show the same. Don’t let it in if it asks again this way. Scan the code on the other device with this camera instead. If it showed nothing to compare, " +
+            (if (kind.kind == DeviceAsking.Kind.AGENT) "update the colophon command there" else "update it") + " and ask again."
         LibraryFlowNotice.NeedsHomeFirst -> "Add a passkey first: it gives your library a home, which a security key needs."
         LibraryFlowNotice.NotAvailableYet -> "Security keys can’t be added on $thisDevice yet. Add one from an iPhone or Mac that has your library."
         LibraryFlowNotice.HomeNeedsSecondKey -> "Add a second key first, such as a passkey. With one key, a home that went away could never be removed."
@@ -252,7 +253,11 @@ class LibraryFlowWords(
                 if (a.comparesCheck) "“${a.name}” must show $it. Look at it there, and let it in only if it shows the same."
                 else "If “${a.name}” asks, both devices show $it."
             },
-            if (a.comparesCheck && a.kind != DeviceAsking.Kind.DEVICE) "If it shows nothing to compare, update the colophon command where it runs, then ask again." else null))
+            if (!a.comparesCheck) null else when (a.kind) {
+                DeviceAsking.Kind.DEVICE -> null
+                DeviceAsking.Kind.APP -> "If it shows nothing to compare, update it, then ask again."
+                DeviceAsking.Kind.AGENT -> "If it shows nothing to compare, update the colophon command where it runs, then ask again."
+            }))
     }
 
     fun letInIntro(): List<String> = listOf(
