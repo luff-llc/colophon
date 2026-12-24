@@ -239,7 +239,9 @@ data class WaitingChange(
     /** The key that signed it. */
     val by: String,
     val issuedMs: Long,
-    /** The earliest it can take effect. The delay counts from the home's recording, so it may be a little later. */
+    /** A home recorded it, which is what its delay counts from: [dueMs] is exact. Before that it is the earliest it can be. */
+    val recorded: Boolean,
+    /** When it can take effect. */
     val dueMs: Long,
     /** A recovery: it waits the recovery delay. */
     val recovery: Boolean,
@@ -267,7 +269,7 @@ data class WaitingChange(
         fun list(json: String): List<WaitingChange> = (Json.parse(json) as List<Map<String, Any?>>).map { m ->
             fun texts(name: String) = m[name] as List<String>
             fun keys(name: String) = (m[name] as List<List<String>>).map { (id, label) -> Key(id, label) }
-            WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), (m["due_ms"] as Number).toLong(),
+            WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), m["recorded"] as Boolean, (m["due_ms"] as Number).toLong(),
                 m["recovery"] as Boolean, keys("admits"), texts("removes"), texts("widens"), keys("adds_keys"), texts("adds_owners"), texts("drops_keys"),
                 m["homes"] as Boolean, texts("home_endpoints"))
         }

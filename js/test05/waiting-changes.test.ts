@@ -1,24 +1,24 @@
 // Changes that wait out the library's delay: when one takes effect it leaves nothing owed (the reader has the keys, the
 // lock a removed key opened is replaced), and a device that can't store it says so.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { glue, init, keyIdOf, MemoryMedium, WebCryptoKeyProvider } from '../src/session/index.js';
+import { type AdditionalController, glue, init, keyIdOf, MemoryMedium, WebCryptoKeyProvider } from '../src/session/index.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
-import { admitted, approveByCode, Device, equal, note, RelayHome } from './support.ts';
+import { admitted, approveByCode, Device, equal, note, RelayHome, sleep, SoftPasskey } from './support.ts';
 
 const host = new BunRelayHost();
 beforeAll(async () => { await init(); });
 afterAll(async () => { await host.stopAll(); });
 
 /** One owner device with a home on a clock the test moves, whose changes wait an hour. */
-async function library(more: { medium?: MemoryMedium; tablet?: WebCryptoKeyProvider } = {}) {
+async function library(more: { medium?: MemoryMedium; additional?: AdditionalController[] } = {}) {
   let now = Date.parse('2026-11-20T09:00:00Z');
   const clock = (): number => now;
   const relay = await RelayHome.make(host, `https://home.test/v1/accounts/waiting-${crypto.randomUUID().slice(0, 8)}`, clock);
   const homes = [{ endpoint: `${relay.base}/`, transport: relay.transport(),
     request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }];
   const owner = await Device.make({ now: clock, namespaces: ['notes', 'tasks'], homes, medium: more.medium,
-    additional: more.tablet ? [{ provider: more.tablet, label: 'Tablet' }] : [] });
+    additional: more.additional });
   const settle = async (device: Device): Promise<void> => {
     for (let n = 0; n < 8; n++) {
       now += 1000;
@@ -61,10 +61,37 @@ test('a member given more while changes wait has the keys once the change takes 
   } finally { owner.close(); reader.close(); }
 }, 60_000);
 
+test('a change stays waiting where this device can’t hand out the keys it gives', async () => {
+  const { owner, relay, clock, settle, later } = await library();
+  const reader = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes', 'tasks'],
+    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+  const upkeep = glue.AccountEngine.prototype.begin_upkeep;
+  try {
+    await reader.session.restore();
+    reader.session.stopSync();
+    await approveByCode(reader.session, owner.session, '{"records":[{"access":"read","namespace":"notes"}]}');
+    await settle(owner);
+    await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
+    await owner.session.performAct('member.access', { member: reader.session.memberId, records: [{ namespace: 'tasks', access: 'read' }] });
+    await settle(owner);
+    later(3_700_000);
+    let tries = 0;
+    // A law may leave handing out keys to another key.
+    glue.AccountEngine.prototype.begin_upkeep = () => { tries++; return undefined; };
+    for (let n = 0; n < 2; n++) equal((await owner.session.worker.recordDue()).notices.waiting.length, 1, 'it stays waiting');
+    equal(tries, 1, 'and the owner’s key is not tried again until the library changes');
+    await expect(owner.session.enactChange(owner.session.notices.waiting[0]!.id)).rejects.toThrow('Finish it on a device that can');
+    glue.AccountEngine.prototype.begin_upkeep = upkeep;
+    await owner.session.enactChange(owner.session.notices.waiting[0]!.id);
+    equal(owner.session.notices.waiting.length, 0, 'a key that can finishes it');
+    expect(owner.session.notices.owed).toEqual([]);
+  } finally { glue.AccountEngine.prototype.begin_upkeep = upkeep; owner.close(); reader.close(); }
+}, 60_000);
+
 test('a key removed while changes wait takes its lock with it, by itself and at once', async () => {
   for (const waits of [true, false]) {
     const tablet = await WebCryptoKeyProvider.generate();
-    const { owner, settle, later } = await library({ tablet });
+    const { owner, settle, later } = await library({ additional: [{ provider: tablet, label: 'Tablet' }] });
     try {
       if (waits) await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
       await owner.session.performAct('key.remove', { key: await keyIdOf(tablet) });
@@ -83,16 +110,46 @@ test('a key removed while changes wait takes its lock with it, by itself and at 
   }
 }, 60_000);
 
+test('a passkey that stays confirms the new lock, and only when the person finishes the change', async () => {
+  const tablet = await WebCryptoKeyProvider.generate(), passkey = await SoftPasskey.make();
+  const additional: AdditionalController[] = [{ provider: tablet, label: 'Tablet' }, { provider: passkey, label: 'Passkey' }];
+  const { owner, settle, later } = await library({ additional });
+  try {
+    await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
+    await owner.session.performAct('key.remove', { key: await keyIdOf(tablet) });
+    await settle(owner);
+    later(3_700_000);
+    // As after a relaunch: the session was not given the passkey.
+    additional.length = 0;
+    const asked = passkey.asked;
+    equal((await owner.session.worker.recordDue()).notices.waiting.length, 1, 'nothing happens in the background');
+    const change = owner.session.notices.waiting[0]!;
+    equal(change.recorded, true, 'its date is exact');
+    await expect(owner.session.enactChange(change.id)).rejects.toThrow('other passkeys');
+    equal(passkey.asked, asked, 'nobody was asked');
+    await owner.session.enactChange(change.id, [passkey]);
+    equal(owner.session.notices.waiting.length, 0, 'the removal is in force');
+    equal(owner.session.notices.vaultRetiring, false, 'under a new lock');
+    expect(passkey.asked).toBeGreaterThan(asked);
+  } finally { owner.close(); }
+}, 60_000);
+
 test('a due change this device cannot store stays waiting, and the person is told', async () => {
   const medium = new MemoryMedium();
-  const { owner, settle, later } = await library({ medium });
+  // The session's own timer, which nobody waits for.
+  const every = globalThis.setInterval;
+  let tick: (() => void) | undefined;
+  globalThis.setInterval = ((body: () => void) => { tick = body; return 0; }) as unknown as typeof setInterval;
+  const { owner, settle, later } = await library({ medium }).finally(() => { globalThis.setInterval = every; });
   try {
     await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
     await owner.session.addController(await WebCryptoKeyProvider.generate(), 'Tablet', [glue.ControllerRole.Approve]);
     await settle(owner);
     later(3_700_000);
     medium.failNextWrite = new Error('the disk is full');
-    await expect(owner.session.worker.recordDue()).rejects.toThrow('the disk is full');
+    tick!();
+    for (let n = 0; n < 100 && owner.session.lastError === undefined; n++) await sleep(20);
+    expect(owner.session.lastError).toContain('the disk is full');
     await owner.session.refresh();
     equal(owner.session.notices.waiting.length, 1, 'nothing was half done');
     equal((await owner.session.worker.recordDue()).notices.waiting.length, 0, 'the next pass finishes it');

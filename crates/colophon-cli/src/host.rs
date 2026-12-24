@@ -449,7 +449,7 @@ impl Session {
     }
 
     pub(crate) fn commit_actions(&mut self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
-        self.replica.store(stores)?;
+        self.replica.store_together(stores)?;
         self.persist()
     }
 

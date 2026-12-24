@@ -802,8 +802,9 @@ import Observation
     /// law the owner signs with the new key's own proof. It takes effect at once: the new key then builds its own slot, so
     /// it unlocks alone, and this session starts syncing with the homes (no relaunch; pass the same homes in
     /// `SessionConfiguration.homes` on the next launch). Where the library's law makes changes wait it answers
-    /// `.pending(changes:)`; this session then keeps the request in memory (never the key's secrets, which stay with its
-    /// provider) and finishes it after a sync pass once the change is due. A key whose change was called off drops it.
+    /// `.pending(changes:)`. For a key that asks nobody, this session then keeps the request in memory (never the key's
+    /// secrets, which stay with its provider) and finishes it after a sync pass once the change is due; a key whose change was
+    /// called off drops it. A passkey is asked only when the person is there: call this again once the change is due.
     ///
     /// Idempotent: called again after a crash or a `.pending`, it finishes what the account shows is not done, and never
     /// adds the key or lets in a home twice. A home's `request` is called only while no current or waiting home names its
@@ -824,19 +825,20 @@ import Observation
         if !homes.isEmpty, !homesConfigured { homesConfigured = true; syncState = .idle }
         startSyncLoop()
         if let added, let id = try? KeyCustody.keyID(of: added.spec) {
-            if case .pending = outcome { waitingSlots[id] = WaitingSlot(key: added.key, spec: added.spec) }
+            if case .pending = outcome, added.key.form == .raw { waitingSlots[id] = WaitingSlot(key: added.key, spec: added.spec) }
             else { waitingSlots[id] = nil }
         }
         if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         return outcome
     }
     /// A key `appointHomes` added whose own slot waits for the key to be current. In memory only: a relaunch drops it.
+    /// Never a passkey: a pass in the background asks nobody.
     private struct WaitingSlot { let key: any AsyncKeyProvider; let spec: ControllerSpec }
     @ObservationIgnored private var waitingSlots: [String: WaitingSlot] = [:]
     /// After a sync pass: one attempt for each waiting key that is now current with no slot of its own (step 3 of
     /// `appointHomes`, which signs nothing twice). A failure keeps the request for the next pass, with the error shown.
     private func finishWaitingSlots() async {
-        guard !waitingSlots.isEmpty, phase == .ready else { return }
+        guard !waitingSlots.isEmpty, phase == .ready, await worker.ownerIsSilent() else { return }
         for (id, waiting) in waitingSlots {
             do {
                 switch try await worker.addedKey(id) {

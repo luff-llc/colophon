@@ -1606,10 +1606,14 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
         let row = all.iter().find(|m| m["member"]["id"] == tablet.as_str()).expect("the tablet");
         (row["readable"].clone(), row["writable"].clone())
     };
+    // This home hands a recording only to a device that asks soon after.
+    let listens = || drop(rig.agent(&["--as", "tablet", "sync"]));
+    listens();
     let waiting = || rig.owner_ok(&["changes"])["rules"].as_array().map_or(0, Vec::len);
 
     let held = rig.owner_ok(&["access", &tablet, "--write", "notes", "--none", "reading.books", "--yes"]);
     assert_eq!(held["held"], true, "{held}");
+    listens();
     assert_eq!(waiting(), 1, "one change, not two that compete");
     assert_eq!(access(), (json!(["notes", "reading.books"]), json!([])));
     rig.clock.set(rig.clock.get() + HOUR + 60 * SEC);
@@ -1618,32 +1622,99 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--drop-late-writes", "--yes"]);
     assert_eq!(access(), (json!(["notes"]), json!(["notes"])));
 
+    let later = |held: &Value| {
+        assert_eq!(held["held"], true, "{held}");
+        listens();
+        rig.clock.set(rig.clock.get() + HOUR + 60 * SEC);
+    };
+    // A change that ends its writing goes through as signed, without what it wrote while the change waited.
+    let write = |id: &str| {
+        rig.clock.set(rig.clock.get() + 60 * SEC);
+        let payload = json!({"id": id, "title": id}).to_string();
+        rig.agent_ok(&["--as", "tablet", "write", "notes", "createNotebook", &payload]);
+        rig.clock.set(rig.clock.get() + 60 * SEC);
+        let _ = rig.owner(&["sync"]);
+    };
+    write("before");
+    let held = rig.owner_ok(&["access", &tablet, "--read", "notes", "--yes"]);
+    write("late");
+    later(&held);
+    let proposal = held["proposal"].as_str().unwrap();
+    assert!(rig.owner(&["law", "enact", proposal, "--yes"]).is_err(), "later writing needs a word from the owner");
+    rig.owner_ok(&["law", "enact", proposal, "--drop-late-writes", "--yes"]);
+    let kept = rig.owner_ok(&["read", "notes"]).to_string();
+    assert!(kept.contains("before") && !kept.contains("late"), "{kept}");
+    let held = rig.owner_ok(&["access", &tablet, "--write", "notes", "--yes"]);
+    later(&held);
+    rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--yes"]);
+    assert_eq!(access(), (json!(["notes"]), json!(["notes"])));
+
     // Its access ends, and is given again: that waits too, which is no failure.
     rig.clock.set(rig.clock.get() + 25 * HOUR);
     let held = rig.owner_ok(&["access", &tablet, "--until", "5d", "--yes"]);
     assert_eq!(held["held"], true, "{held}");
+    listens();
     rig.clock.set(rig.clock.get() + HOUR + 60 * SEC);
     rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--yes"]);
     assert_eq!(access(), (json!(["notes"]), json!(["notes"])));
 
-    let key = colophon_cli::state::KeyFile::generate().unwrap();
-    let phone = colophon_cli::host::identity_of(&key).unwrap();
-    let public = phone.public();
-    let controller = json!({
-        "key": {"form": "raw", "signing": STANDARD.encode(&public.signing),
-                "agreement": STANDARD.encode(&public.agreement)},
-        "label": "Phone", "roles": ["approve", "control", "recover"], "holder": tablet,
-    });
-    let proof = phone.sign(&colophon_core::v05::account::new_key_statement(&account, &controller).unwrap());
-    let request = URL_SAFE_NO_PAD.encode(
-        json!({"keyRequest": 1, "account": account, "controller": controller, "proof": STANDARD.encode(proof)})
-            .to_string(),
-    );
+    // The rules end it before its own terms do: it is listed as ended all the same, and can be given again.
+    let held = rig.owner_ok(&["access", &tablet, "--until", "1d", "--yes"]);
+    later(&held);
+    rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--yes"]);
+    rig.clock.set(rig.clock.get() + 25 * HOUR);
+    assert_eq!(access(), (json!([]), json!([])));
+    let held = rig.owner_ok(&["access", &tablet, "--until", "20d", "--yes"]);
+    later(&held);
+    rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--yes"]);
+    assert_eq!(access(), (json!(["notes"]), json!(["notes"])));
+
+    let asks = |label: &str, roles: &[&str]| {
+        let key = colophon_cli::state::KeyFile::generate().unwrap();
+        let device = colophon_cli::host::identity_of(&key).unwrap();
+        let public = device.public();
+        let controller = json!({
+            "key": {"form": "raw", "signing": STANDARD.encode(&public.signing),
+                    "agreement": STANDARD.encode(&public.agreement)},
+            "label": label, "roles": roles, "holder": tablet,
+        });
+        let proof = device.sign(&colophon_core::v05::account::new_key_statement(&account, &controller).unwrap());
+        let request = json!({"keyRequest": 1, "account": account, "controller": controller, "proof": STANDARD.encode(proof)});
+        (device.id().to_owned(), URL_SAFE_NO_PAD.encode(request.to_string()))
+    };
+    let key_row = |id: &str| {
+        let keys = rig.owner_ok(&["keys"]);
+        keys["keys"].as_array().unwrap().iter().find(|k| k["key"] == id).cloned()
+    };
+    let everything = ["approve", "control", "recover"];
+    let (phone, request) = asks("Phone", &everything);
     let held = rig.owner_ok(&["keys", "add", &request, "--yes"]);
     assert_eq!(held["held"], true, "{held}");
-    let keys = rig.owner_ok(&["keys"]);
-    let all = keys["keys"].as_array().unwrap();
-    let row = all.iter().find(|k| k["key"] == phone.id().as_str()).expect("the waiting key is listed");
+    let row = key_row(&phone).expect("the waiting key is listed");
     assert_eq!((&row["willChangeKeys"], &row["changesKeys"]), (&json!(true), &json!(false)), "{row}");
     assert!(row["waitingUntil"].is_string(), "{row}");
+    // Asked again, the same change waits. Once it is due, the same command makes it a key that opens the library itself.
+    assert_eq!(rig.owner_ok(&["keys", "add", &request, "--yes"])["proposal"], held["proposal"]);
+    later(&held);
+    assert_eq!(rig.owner_ok(&["keys", "add", &request, "--yes"])["done"], true);
+    assert_eq!(key_row(&phone).unwrap()["hasSlot"], true);
+    // So does putting the change in force.
+    let (desk, request) = asks("Desk", &everything);
+    let held = rig.owner_ok(&["keys", "add", &request, "--yes"]);
+    later(&held);
+    rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--yes"]);
+    assert_eq!(key_row(&desk).unwrap()["hasSlot"], true);
+
+    // A key that waits with limits is not the same as one without, or with others.
+    let (_, request) = asks("Lead", &["approve"]);
+    let add = |more: &[&str]| rig.owner(&[&["keys", "add", &request, "--yes"], more].concat());
+    let limits = ["--service", "https://relay.example", "--purposes", "chat", "--expires"];
+    let held = add(&[&limits[..], &["30d"]].concat()).unwrap().value;
+    assert_eq!(held["held"], true, "{held}");
+    rig.clock.set(rig.clock.get() + 60 * SEC);
+    let again = add(&[&limits[..], &["30d"]].concat()).unwrap().value;
+    assert_eq!((&again["proposal"], &again["limits"]), (&held["proposal"], &held["limits"]));
+    for other in [vec!["--unlimited"], [&limits[..], &["60d"]].concat(), [&limits[..], &["10d"]].concat()] {
+        assert_eq!(add(&other).unwrap_err().reason(), "conflict", "{other:?}");
+    }
 }

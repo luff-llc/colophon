@@ -543,6 +543,9 @@ actor SessionWorker {
         return account
     }
 
+    /// This device's owner key signs without asking anybody.
+    func ownerIsSilent() -> Bool { ownerController.form == .raw }
+
     /// Where a key `appointHomes` added stands: still `waiting`, `current` (in, or due to be) with no slot of its own yet,
     /// `slotted`, or `gone` (neither a key of the library nor in a waiting change).
     enum AddedKey: Sendable { case waiting, current, slotted, gone }
@@ -556,7 +559,7 @@ actor SessionWorker {
                     return try engine.slots().contains { $0.controllers.map(\.id) == [id] } ? .slotted : .current
                 }
                 guard let change = try Self.waitingChanges(engine).first(where: { $0.addsKeys.contains { $0.id == id } }) else { return .gone }
-                return change.dueMs > at ? .waiting : .current
+                return change.dueMs > at || !change.recorded ? .waiting : .current
             }
         }
     }
@@ -1528,9 +1531,8 @@ actor SessionWorker {
         if existing == nil {
             let at = nowMs
             if let waiting = try await engine.run({ try Self.waitingChanges($0) }).first(where: { $0.admits.contains { $0.id == id } }) {
-                guard waiting.dueMs <= at else { return }
-                let enacted = try await engine.execute(custody: owner.custody) { try $0.beginLawEnact(proposal: waiting.id, entropy: Data()) }
-                try await persist(enacted, on: engine)
+                guard waiting.recorded, waiting.dueMs <= at else { return }
+                try await enact(waiting.id, owner: engine, custody: owner.custody, ownerID: owner.keyID)
             } else {
                 let expires = try accountFormatDate(ms: at + Int64(try await lawDelay(engine) * 1_000) + 7 * 86_400_000)
                 let records = spaces.map { ["namespace": $0, "access": "write"] }
@@ -1856,7 +1858,11 @@ actor SessionWorker {
         func retiring() async throws -> Bool {
             try await owner.run { try $0.notices(shownSeq: 0, shownTransitions: [], localKeys: []).vaultRetiring }
         }
-        let retired = try await retiring()
+        func owed() async throws -> Set<[String]> {
+            Set(try await owner.run { try $0.owedShares() }.filter { !$0.provisional }.map { [$0.member, $0.namespace, String($0.epoch)] })
+        }
+        let retired = try await retiring(), owedBefore = try await owed()
+        let waited = try await owner.run { try Self.waitingChanges($0) }.count
         var stores = try await change().stores
         if try await retiring() {
             let slots = try await owner.run { try $0.slots() }
@@ -1870,7 +1876,12 @@ actor SessionWorker {
                 throw SessionError.invalidCommand("Use a device that can confirm the library’s other passkeys to remove this key.")
             }
         }
-        return stores + (try await upkeep(owner, custody: custody, ownerID: ownerID))
+        stores += try await upkeep(owner, custody: custody, ownerID: ownerID)
+        // A change that waited stays waiting until a key that can also hand out what it gives puts it in force.
+        if try await owner.run({ try Self.waitingChanges($0) }).count < waited, try await !owed().isSubset(of: owedBefore) {
+            throw SessionError.invalidCommand("This device can’t open everything the change gives. Finish it on a device that can.")
+        }
+        return stores
     }
     /// The passkeys a new vault would ask for, once the keys `without` are gone: a slot they are part of goes too.
     private static func slotPasskeys(_ engine: ColophonEngine, without: [String] = []) async throws -> [String] {
@@ -1920,39 +1931,42 @@ actor SessionWorker {
     }
     /// The changes this device's owner key signed take effect here once their delay has passed, with what they leave
     /// owed. One device does it, so two never race to record the same change. One that would ask a person for a passkey
-    /// waits for `enactChange`. Answers whether any took effect.
-    private func enactOwnDue(_ engine: ColophonEngine) async throws -> Bool {
-        guard try await engine.run({ try Self.waitingChanges($0) }).contains(where: { $0.dueMs <= nowMs }),
-              let id = try? await KeyCustody.keyID(of: ownerController),
-              try await engine.run({ try $0.controllers() }).first(where: { $0.id == id })?.form == .raw,
-              try await engine.run({ try $0.slots() }).contains(where: { $0.controllers.map(\.id) == [id] }),
-              try await enactable(engine, ownerID: id, holds: { _ in false }) != nil else { return false }
-        try await withOwner { owner, custody, ownerID in
-            try await enactOwnDue(owner, custody: custody, ownerID: ownerID, holds: { _ in false })
-        }
-        return true
-    }
-    /// The same on an owner engine already unlocked, with the passkeys `holds` names at hand.
-    private func enactOwnDue(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String, holds: (String) -> Bool) async throws {
+    /// waits for `enactChange`. Answers the library as it is then, if any took effect.
+    private func enactOwnDue(_ engine: ColophonEngine) async throws -> SessionSnapshot? {
+        guard ownerController.form == .raw, let ownerID = try? await KeyCustody.keyID(of: ownerController),
+              try await engine.run({ try $0.slots() }).contains(where: { $0.controllers.map(\.id) == [ownerID] }) else { return nil }
+        var snapshot: SessionSnapshot?
         // Each is judged by the library as the one before left it.
-        while let change = try await enactable(owner, ownerID: ownerID, holds: holds) {
-            try await enact(change.id, owner: owner, custody: custody, ownerID: ownerID)
-        }
-    }
-    /// A due change `ownerID` signed that can take effect now, asking for no passkey but those `holds` names.
-    private func enactable(_ engine: ColophonEngine, ownerID: String, holds: (String) -> Bool) async throws -> WaitingChange? {
-        for change in try await engine.run({ try Self.waitingChanges($0) })
-        where change.dueMs <= nowMs && change.by == ownerID && !change.dropsKeys.contains(ownerID) {
-            if !change.dropsKeys.isEmpty, try await !Self.slotPasskeys(engine, without: change.dropsKeys).allSatisfy(holds) { continue }
+        while let engine = self.engine {
+            let head = try await engine.run { try $0.headDigest() }
+            guard let change = try await due(engine, ownerID: ownerID, holds: { _ in false }).first(where: { notHere[$0.id] != head })
+            else { break }
             do {
-                try await engine.run { _ = try $0.beginLawEnact(proposal: change.id, entropy: Data()) }
-                return change
-            } catch let refused as AccountError {
-                // The delay counts from the home's recording, so it may not be over yet; or the change can't be made as signed.
+                try await withOwner { try await enact(change.id, owner: $0, custody: $1, ownerID: $2) }
+                snapshot = try await reconcile()
+            } catch let refused where Self.staysWaiting(refused) {
+                // It can't be made as signed, or not by this key alone. It is tried again once the library has changed.
+                notHere[change.id] = head
                 NSLog("[colophon] a due change of the library's rules did not take effect: %@", String(reflecting: refused))
             }
         }
-        return nil
+        return snapshot
+    }
+    /// The due changes this key could not put in force, and the library's head when it tried.
+    private var notHere: [String: String] = [:]
+    private static func staysWaiting(_ error: any Error) -> Bool {
+        if case SessionError.invalidCommand = error { return true }
+        return error is AccountError
+    }
+    /// The changes `ownerID` signed whose delay is over, that ask for no passkey but those `holds` names.
+    private func due(_ engine: ColophonEngine, ownerID: String, holds: (String) -> Bool) async throws -> [WaitingChange] {
+        var due: [WaitingChange] = []
+        for change in try await engine.run({ try Self.waitingChanges($0) })
+        where change.recorded && change.dueMs <= nowMs && change.by == ownerID && !change.dropsKeys.contains(ownerID) {
+            if !change.dropsKeys.isEmpty, try await !Self.slotPasskeys(engine, without: change.dropsKeys).allSatisfy(holds) { continue }
+            due.append(change)
+        }
+        return due
     }
     /// One named act of the library's law (`device.add`, `app.add`, `agent.add`, `home.main` …) with its arguments, as
     /// the JSON the core takes for a preview (`{"act", "args"}`) or a change (`{"operation": "do", "act", "args"}`).
@@ -2539,9 +2553,14 @@ actor SessionWorker {
                 func isCurrent(_ configured: HomeConfiguration, in current: [Home]) -> Bool {
                     current.contains { $0.status == .home && covers($0.endpoints, configured) }
                 }
-                // Changes of this owner that are due take effect; the others say what they already let in.
+                // What this owner signed for these homes and this key takes effect once due; until then it says what it lets in.
                 let atHand = custody.providers
-                try await enactOwnDue(owner, custody: custody, ownerID: ownerID, holds: { atHand[$0] != nil })
+                for change in try await due(owner, ownerID: ownerID, holds: { atHand[$0] != nil })
+                where change.addsKeys.contains(where: { $0.id == addedID }) || homes.contains(where: { covers(change.homeEndpoints, $0) }) {
+                    // One that can't be made as signed stays waiting, and is answered so.
+                    guard (try? await owner.run({ _ = try $0.beginLawEnact(proposal: change.id, entropy: Data()) })) != nil else { continue }
+                    try await enact(change.id, owner: owner, custody: custody, ownerID: ownerID)
+                }
                 let mine = try await owner.run { try Self.waitingChanges($0) }.filter { $0.by == ownerID }
                 var inFlight: [String] = []
                 // 1. Each home neither current nor waiting: its request for this account, checked, and the terms it asks.
@@ -3796,7 +3815,7 @@ actor SessionWorker {
             guard let engine, !locked else { return try await reconcile() }
             try await advance(engine, to: nowMs)
             try await persistDueWrites(engine)
-            if try await enactOwnDue(engine) { return try await reconcile() }
+            if let changed = try await enactOwnDue(engine) { return changed }
             try await unlockIfPossible()
             return try await build()
         }

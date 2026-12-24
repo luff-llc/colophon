@@ -335,6 +335,10 @@ impl Account {
             &change
         {
             st.check_wait(law, &carried.members)?;
+            if !matches!(change, LawChange::Amend(_)) {
+                let recovery = matches!(change, LawChange::ProposeRecovery(_));
+                st.check_can_come_due(&carried.access, recovery, issued_ms)?;
+            }
             let scopes = self.writing_scopes(law, &carried.accounts);
             if !scopes.is_empty() {
                 (carried.retained, copies) = self.final_writes(scopes)?;
@@ -836,6 +840,11 @@ impl Account {
     /// Namespaces requiring a new epoch after installing a draft directly.
     pub fn law_ends_reading(&self, draft: &Law) -> Vec<String> {
         self.ended_readers(draft, &BTreeMap::new())
+    }
+
+    /// The law a waiting change would put in force.
+    pub fn waiting_law(&self, id: &str) -> Result<Law> {
+        Ok(*self.d.auth.state().proposed_law(id)?.0)
     }
 
     /// Namespaces to rekey on enactment and whether to check for new writing first.

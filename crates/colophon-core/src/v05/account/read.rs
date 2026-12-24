@@ -179,6 +179,8 @@ pub struct WaitingLaw {
     pub adds_keys: Vec<(String, String)>,
     /// Those of `adds_keys` that may change the law; the others only let someone in.
     pub adds_owners: Vec<String>,
+    /// Those of `adds_keys` that may let others in only within limits of their own.
+    pub adds_limited: Vec<String>,
     /// The library's own keys it removes.
     pub drops_keys: Vec<String>,
     /// It changes which homes keep the library, or which one orders it.
@@ -822,6 +824,14 @@ impl Account {
             .find(|level| self.record_allowed(id, entry, *level))
     }
 
+    /// Whether the law lets a member in, or did until its time limit there ran out.
+    fn granted_or_ran_out(&self, id: &str) -> bool {
+        let st = self.d.auth.state();
+        let granted = |at| st.member_granted_at(id, false, at);
+        granted(self.now_ms)
+            || self.member_law_end_ms(id).is_some_and(|end| end < self.now_ms && granted(end))
+    }
+
     /// Preview a date-only renewal. Keep the signed restrictions, including kind lists,
     /// but show only declared records allowed by the current law. The old expiry is
     /// unchanged. This is never a check of current access.
@@ -835,7 +845,7 @@ impl Account {
         if m.revoked_seq.is_some()
             || m.provisional.is_some()
             || m.terms.import()
-            || !st.member_granted_at(id, false, self.now_ms)
+            || !self.granted_or_ran_out(id)
         {
             return None;
         }
@@ -868,13 +878,18 @@ impl Account {
             .iter()
             .filter_map(|m| {
                 let id = m.request.member_id();
-                if m.revoked_seq.is_none() && !st.member_granted_at(&id, false, self.now_ms) {
+                let revoked = m.revoked_seq.is_some();
+                if !revoked && !self.granted_or_ran_out(&id) {
                     return None;
                 }
+                // It ends when its terms or the law say so, whichever is first.
+                let law_end = self.member_law_end_ms(&id).filter(|_| !revoked);
+                let ends_ms = m.expires_ms.into_iter().chain(law_end).min();
                 // A revoked row keeps its own terms, never a later grant to the same ID.
-                let active = m.revoked_seq.is_none()
+                let active = !revoked
                     && m.provisional.is_none()
-                    && m.expires_ms.is_none_or(|end| self.now_ms <= end);
+                    && m.expires_ms.is_none_or(|end| self.now_ms <= end)
+                    && st.member_granted_at(&id, false, self.now_ms);
                 let mut declared_writable = Vec::new();
                 let mut readable = Vec::new();
                 let mut writable = Vec::new();
@@ -918,7 +933,7 @@ impl Account {
                     proposal_only,
                     // A renew to the last date there is (9999-12-31T23:59:59Z) is how a member is
                     // given no end after it had one: shown as none, like a member that never had one.
-                    expires_ms: m.expires_ms.filter(|at| *at < NO_END_MS),
+                    expires_ms: ends_ms.filter(|at| *at < NO_END_MS),
                     provisional: m.provisional.is_some(),
                     home: m.home != HomeStatus::NotHome,
                     session: m.end_sessions.len() as u64,
@@ -1793,10 +1808,21 @@ impl Account {
                     let added = adds_keys.iter().map(|(id, _)| id.clone());
                     added.filter(|id| owners.contains(id)).collect()
                 });
+                let adds_limited = proposed.as_ref().map_or_else(Vec::new, |next| {
+                    use colophon_law::modules::approvers::approver_id;
+                    let added = adds_keys.iter().map(|(id, _)| id.clone());
+                    added.filter(|id| next.grants.iter().any(|g| g.id == approver_id(id))).collect()
+                });
                 let drops_keys = proposed.as_ref().map_or_else(Vec::new, |next| {
                     own_keys(law).difference(&own_keys(next)).cloned().collect()
                 });
-                let homes = proposed.is_some_and(|next| moves_homes(law, &next));
+                let next_law = proposed.map(|next| *next);
+                let homes = next_law.as_ref().is_some_and(|next| moves_homes(law, next));
+                // Given more by the entry, or let up by the law to what its terms already give.
+                let mut widens: Vec<String> = ids("access");
+                widens.extend(st.members_let_up(&next_law.unwrap_or_else(|| law.clone())));
+                widens.sort_unstable();
+                widens.dedup();
                 let recorded_ms = recorded.get(&id).copied();
                 WaitingLaw {
                     id,
@@ -1809,9 +1835,10 @@ impl Account {
                     recovery,
                     admits,
                     removes: ids("removed"),
-                    widens: ids("access"),
+                    widens,
                     adds_keys,
                     adds_owners,
+                    adds_limited,
                     drops_keys,
                     homes,
                     home_endpoints: requests

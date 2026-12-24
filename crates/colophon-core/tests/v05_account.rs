@@ -6778,6 +6778,56 @@ fn access_gives_back_what_only_the_law_held_down() {
 }
 
 #[test]
+fn asking_for_what_the_terms_already_give_signs_only_the_rest() {
+    let (mut f, writer) = with_writer();
+    let now = f.account.now_ms();
+    let end = |hours: i64| colophon_core::v05::write::format_date(now + hours * HOUR);
+    limit_writer(&mut f, &writer, 2, "read");
+    let args = |hours, access: &str| {
+        json!({"member": writer, "records": [{"namespace": "notes", "access": access}], "expires": end(hours)})
+    };
+    // Its terms end later than either: only the law's own limit moves.
+    let members = |f: &Fixture| f.account.members().into_iter().find(|m| m.member.id == writer).unwrap();
+    assert_eq!(members(&f).expires_ms, Some(now / 1000 * 1000 + 2 * HOUR));
+    assert!(!do_act(&mut f, "member.access", args(4, "write")));
+    assert_eq!(members(&f).writable, ["notes"]);
+}
+
+#[test]
+fn access_the_law_ended_is_listed_as_ended_and_can_be_renewed() {
+    let (mut f, writer) = with_writer();
+    limit_writer(&mut f, &writer, 2, "write");
+    let ends = f.account.member_law_end_ms(&writer).unwrap();
+    let row = |f: &Fixture| f.account.members().into_iter().find(|m| m.member.id == writer).unwrap();
+    assert_eq!((row(&f).expires_ms, row(&f).writable), (Some(ends), vec!["notes".to_owned()]));
+    f.account.advance(f.account.now_ms() + 3 * HOUR).unwrap();
+    assert_eq!((row(&f).expires_ms, row(&f).writable), (Some(ends), vec![]));
+    assert!(f.account.renewal_scope(&writer).is_some());
+}
+
+#[test]
+fn a_change_is_only_made_to_wait_if_it_can_take_effect() {
+    let refused = |f: &Fixture, change: LawChange| {
+        let refused = f.account.begin_law_evidence(change, vec![], std::slice::from_ref(&f.d));
+        refused.unwrap_err().detail().to_owned()
+    };
+    let f = create_one_controller_no_home();
+    assert!(refused(&f, LawChange::Propose(law_in_force(&f))).contains("add a home first"));
+
+    // More time that would be over before the change could be in force.
+    let (mut f, writer) = with_writer();
+    appoint_home(&mut f);
+    delay_changes(&mut f, 14 * 24 * 3_600);
+    let until = |days: i64| {
+        let end = colophon_core::v05::write::format_date(f.account.now_ms() + days * 24 * HOUR);
+        let args = json!({"member": writer, "expires": end});
+        f.account.begin_act("member.access", &args, vec![], std::slice::from_ref(&f.d), None)
+    };
+    assert!(until(10).unwrap_err().detail().contains("choose a later one"));
+    assert!(until(20).is_ok());
+}
+
+#[test]
 fn a_waiting_change_is_due_a_wait_after_its_home_recorded_it() {
     let mut f = create(&["notes"]);
     let home = appoint_home(&mut f);

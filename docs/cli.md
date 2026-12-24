@@ -227,7 +227,8 @@ A phone or tablet that was let in can open the library but not change its keys. 
    itself as a key when it syncs, so an agent or script finishes this in one run (`--yes`).
 4. The key works at once, unless the library's law makes such changes wait (see "Changes that
    wait"). Then the reply says the date (`dueAt` with `--json`): run the same command again after
-   it to let the phone open the library on its own.
+   it, which finishes the change if nothing did yet and lets the phone open the library on its own.
+   While it waits, asking again with other limits is refused: call the change off first.
 
 `colophon keys` lists every key: its name, whether it is a device key or a passkey or security key,
 when it was added, whether it can change the library's keys, and the date a waiting change takes

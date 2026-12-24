@@ -162,6 +162,39 @@ fn a_higher_generation_replaces_a_lower_one_replays_do_not() {
     assert_eq!(value["value"]["row"]["seconds"], 20.0);
 }
 
+/// The owner holds a writer to `level` until `until`, as signed at `now`.
+fn limit(s: &mut Shared, id: &str, level: &str, now: i64, until: i64) {
+    let owner = s.f.d.clone();
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, now);
+    let args = json!({"member": id, "scope": {(LISTEN): level}, "expires": until / 1000});
+    let ends = ctl.account().act_preview("member.limit", &args).unwrap().value["endsWriting"].clone();
+    let evidence = ctl
+        .account()
+        .begin_act("member.limit", &args, vec![], std::slice::from_ref(&owner), None)
+        .unwrap()
+        .approve_final_sync(ends.as_array().unwrap())
+        .unwrap();
+    let vote = s.host.vote(&evidence);
+    let change = ctl.account().begin_law(evidence, vote).unwrap();
+    engine_finish(&mut ctl, &s.host, &s.src, change);
+}
+
+#[test]
+fn a_last_position_written_in_time_survives_the_end_of_its_writers_access() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    limit(&mut s, &id, "write", NOW, NOW + HOUR);
+    let mut e = s.engine(&id);
+    s.live(&mut e, position("e1", 20.0));
+    let later = NOW + 3 * HOUR;
+    limit(&mut s, &id, "read", later, later + 48 * HOUR);
+    let reader = member_engine(&s.f, &s.host, &s.src, &id, later);
+    let Outcome::Success { value, .. } = reader.query(LISTEN, "episode", json!({"id": "e1"})).unwrap() else {
+        panic!("missing last position");
+    };
+    assert_eq!(value["value"]["row"]["seconds"], 20.0);
+}
+
 #[test]
 fn only_a_passive_position_may_be_live_and_a_caveated_writer_may_not() {
     let mut s = shared(&[LISTEN]);

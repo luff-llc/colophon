@@ -183,8 +183,9 @@ that holds its own verified revocation is `denied`, as before.
   the homes (no relaunch; pass the same homes in `SessionConfiguration.homes` from the next launch). The answer is
   `HomesAppointment.done`.
   * **Where the law makes changes wait** the call answers `.pending(changes:)` with the sorted IDs of this owner's waiting
-    changes that carry what was asked (`notices.waiting` says until when). The session that asked finishes by itself after a
-    sync once the change is due, slot included; after a relaunch, call it again with the same arguments.
+    changes that carry what was asked (`notices.waiting` says until when). A device key gets its slot by itself
+    after a sync once the change is due. For a passkey, and after a relaunch, call it again with the same arguments: nothing
+    asks a person in the background.
   * **Idempotent, and bound to what was asked.** What is done is read from the account, never from local memory: a call
     after a crash between any two steps, or after `.pending`, finishes the rest and never signs any part twice. A home is
     done when a current home, or one a waiting change of this owner lets in, names its configured endpoint, whatever member
@@ -202,7 +203,8 @@ that holds its own verified revocation is `denied`, as before.
   the library's law and its arguments, such as `performAct("home.remove", arguments:)` with `{"home": id}`.
   * **A change that waited** is put in force by the device that signed it, with everything it leaves owed (new epochs, the
     keys of whoever may now read, a new vault after a removed key), in one save. One that needs a person to confirm a
-    passkey stays in `notices.waiting` until `enactChange(_:keeping:)` is called with the library's other passkeys.
+    passkey stays in `notices.waiting` until `enactChange(_:keeping:)` is called with the library's other passkeys. One that
+    gives what this device's key can't open stays there too, for a device whose key can.
 
 ## Refresh and the exchange with each home
 

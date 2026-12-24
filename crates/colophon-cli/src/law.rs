@@ -133,6 +133,11 @@ impl Session {
         mut binding: Option<&mut Done>,
     ) -> CliResult<()> {
         let already_retiring = self.engine.account().retiring_vault_namespaces().is_some();
+        let owed = |s: &Self| -> std::collections::BTreeSet<_> {
+            let owed = s.engine.account().owed_shares().into_iter().filter(|o| !o.provisional);
+            owed.map(|o| (o.member, o.namespace, o.epoch)).collect()
+        };
+        let (waited, owed_before) = (self.engine.account().law_waiting().len(), owed(self));
         let mut stores = self.stage_action_with(action, others)?;
         let me = self.id().to_owned();
         let signers = std::slice::from_ref(&me);
@@ -179,6 +184,15 @@ impl Session {
                 .begin_rekey(&ends, signers, fresh()?)?;
             stores.extend(self.stage_action(rekey)?);
         }
+        // A change that waited stays waiting until a key that can also hand out what it gives
+        // puts it in force. Nothing is stored yet.
+        let enacts = self.engine.account().law_waiting().len() < waited;
+        if enacts && binding.is_some() && !owed(self).is_subset(&owed_before) {
+            return Err(CliError::refused(
+                "unavailable",
+                "this key can't open everything the change gives: put it in force with a key that can",
+            ));
+        }
         if let Some(done) = binding {
             done.rekeyed = !ends.is_empty();
             done.ends = ends;
@@ -189,7 +203,7 @@ impl Session {
         self.commit_actions(&stores).map_err(|e| {
             e.with_detail(|d| {
                 format!(
-                    "{d}. Local save incomplete. Review the library before repeating this change."
+                    "{d}. Look at the library before repeating this change: a save that began is finished by the next command."
                 )
             })
         })
@@ -411,6 +425,12 @@ pub fn write(
             };
             let account = s.engine.account();
             let before = account.law_revision();
+            let added: Vec<(String, String)> = account
+                .law_waiting()
+                .into_iter()
+                .find(|w| w.id == *proposal)
+                .map(|w| w.adds_keys)
+                .unwrap_or_default();
             let mut binding = Done {
                 ends,
                 ..Done::default()
@@ -429,6 +449,17 @@ pub fn write(
                     "unavailable",
                     "the change or its vault rotation is still pending",
                 ));
+            }
+            // A key that is in now gets its own way to open the library, as `keys add` gives it
+            // when nothing waits. A passkey's comes from the device that holds it.
+            let me = s.id().to_owned();
+            for (id, label) in added {
+                let lacks = s.engine.account().controllers().into_iter().any(|c| {
+                    c.id == id && !c.has_slot && c.form == "raw"
+                });
+                if lacks {
+                    crate::owner::give_key_slot(env, &mut s, &me, &id, &label)?;
+                }
             }
             return Ok(ok(
                 json!({"ok": true, "revision": rev}),

@@ -135,7 +135,7 @@ pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Report, u
             w.id
         ));
         rules.push(json!({
-            "proposal": w.id, "by": w.by, "dueAt": format_date(w.due_ms),
+            "proposal": w.id, "by": w.by, "dueAt": format_date(w.due_ms), "recorded": w.recorded,
             "admits": w.admits.iter().map(|(id, label)| json!({"id": id, "label": label})).collect::<Vec<_>>(),
             "removes": w.removes, "widens": w.widens, "recovery": w.recovery,
         }));

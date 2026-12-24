@@ -277,8 +277,10 @@ export class ColophonSession {
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
   /** What one named act of the library's law would change, before anyone signs. `args` is the act's one object. */
   async previewAct(act: string, args: unknown): Promise<string> { await this.restore(); return this.worker.previewAct(act, args); }
-  /** Does one named act of the library's law, signed by the owner key on this device. */
-  performAct(act: string, args: unknown): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.performAct(act, args, signal))); }
+  /** Does one named act of the library's law, signed by the owner key on this device. `keeping`: as for `enactChange`. */
+  performAct(act: string, args: unknown, keeping: readonly AsyncKeyProvider[] = []): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.performAct(act, args, signal, false, keeping)));
+  }
   revoke(memberId: string): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.revoke(memberId, signal))); }
   /** Declares namespaces with kind documents. Open one to an existing member afterwards with `performAct('member.access', …)`. */
   addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {
@@ -399,8 +401,13 @@ export class ColophonSession {
     const descriptor = await keyDescriptorOf(key);
     return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal)));
   }
-  /** Puts a waiting change of law in force once it is due (`notices.waiting`). */
-  enactChange(id: string): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, signal))); }
+  /**
+   * Puts a waiting change of law in force once it is due (`notices.waiting`). Where it removes a key, the lock that key
+   * opened is replaced, so every passkey that stays has to be asked: `keeping` names those the configuration doesn't.
+   */
+  enactChange(id: string, keeping: readonly AsyncKeyProvider[] = []): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, keeping, signal)));
+  }
   /** Calls off every waiting change of law. */
   cancelChanges(): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal))); }
   /** The existing device's half of "add a device": seals the vault seed to the new device. */

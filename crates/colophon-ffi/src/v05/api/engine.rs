@@ -1606,7 +1606,8 @@ impl AccountEngine {
                 serde_json::json!({
                     "account": a.id().as_str(), "member": member, "since": row.member.since,
                     "name": row.member.label, "expires": row.expires_ms,
-                    "limit": a.member_law_end_ms(&member),
+                    // A limit that ran out is what a renewal lifts, not a bound on it.
+                    "limit": a.member_law_end_ms(&member).filter(|end| *end >= a.now_ms()),
                     "records": scope.records().unwrap_or_default(),
                     "agentOptions": a.agent_edit_options(&member),
                     "services": scope.services().unwrap_or_default(),

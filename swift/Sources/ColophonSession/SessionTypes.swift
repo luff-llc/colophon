@@ -405,7 +405,9 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     /// The key that signed it.
     public let by: String
     public let issuedMs: Int64
-    /// The earliest it can take effect. The delay counts from the home's recording, so it may be a little later.
+    /// A home recorded it, which is what its delay counts from: `dueMs` is exact. Before that it is the earliest it can be.
+    public let recorded: Bool
+    /// When it can take effect.
     public let dueMs: Int64
     /// A recovery: it waits the recovery delay.
     public let recovery: Bool
@@ -425,9 +427,9 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let homes: Bool
     /// The addresses of the homes it lets in.
     public let homeEndpoints: [String]
-    public init(id: String, by: String, issuedMs: Int64, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [],
+    public init(id: String, by: String, issuedMs: Int64, recorded: Bool = true, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [],
                 widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], dropsKeys: [String] = [], homes: Bool = false, homeEndpoints: [String] = []) {
-        self.id = id; self.by = by; self.issuedMs = issuedMs; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
+        self.id = id; self.by = by; self.issuedMs = issuedMs; self.recorded = recorded; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
         self.removes = removes; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.dropsKeys = dropsKeys; self.homes = homes
         self.homeEndpoints = homeEndpoints
     }

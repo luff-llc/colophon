@@ -3582,7 +3582,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         if end_ms.is_none() || !named.is_empty() || !none.is_empty() {
             return Err(usage("access ended. Review renewal with --until alone. To grant a different scope instead, review a new request."));
         }
-        if law_end.zip(end_ms).is_some_and(|(limit, end)| end > limit) {
+        if law_end.filter(|limit| *limit >= now).zip(end_ms).is_some_and(|(limit, end)| end > limit) {
             return Err(usage("choose an end within the library's current time limit"));
         }
         Some(account.renewal_scope(&id).ok_or_else(|| {
@@ -3681,6 +3681,7 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let after_end = match (earlier, renew) {
         (Some(at), _) => Some(at),
         (None, Some(at)) => Some(at),
+        (None, None) if lift_law_end => end_ms,
         (None, None) => current_end,
     };
     let mut lost_reading: Vec<&String> = have.keys().filter(|ns| !want.contains_key(*ns)).collect();
@@ -3981,9 +3982,23 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     }
     let waits = json!({"ok": true, "key": id, "label": label, "waiting": true});
     let what = format!("\"{label}\" becomes a key of this library");
-    let waiting = s.engine.account().law_waiting();
-    if let Some(w) = waiting.iter().find(|w| w.adds_keys.iter().any(|(added, _)| *added == id)) {
-        return Ok(held(&s, waits, &what, &w.id));
+    if let Some(w) = waiting_for_key(&s, &id) {
+        if w.adds_owners.contains(&id) == approve_only || w.adds_limited.contains(&id) {
+            return Err(waits_otherwise(&label, &w.id));
+        }
+        // Its wait is over: the same command finishes what it began, unless the change does more.
+        let account = s.engine.account();
+        let due = w.recorded && w.due_ms <= account.now_ms();
+        if !due || account.proposal_effects(&w.id)?.1 {
+            return Ok(held(&s, waits, &what, &w.id));
+        }
+        if o.has("--dry-run") {
+            return Ok(dry_run());
+        }
+        agree(env, o.yes(), "Its wait is over. Make it a key of this library now? [y/N] ", "nothing changed")?;
+        s.enact(&w.id, &mut crate::law::Done::default())?;
+        crate::law::publish_law(env, &mut s)?;
+        return give_key_slot(env, &mut s, &me, &id, &label);
     }
 
     let shared = crate::cosign::together(s.engine.account());
@@ -4046,6 +4061,21 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     give_key_slot(env, &mut s, &me, &id, &label)
 }
 
+/// The waiting change that adds key `id`.
+fn waiting_for_key(s: &Session, id: &str) -> Option<colophon_core::v05::account::WaitingLaw> {
+    let adds = |w: &colophon_core::v05::account::WaitingLaw| w.adds_keys.iter().any(|(added, _)| added == id);
+    s.engine.account().law_waiting().into_iter().find(adds)
+}
+fn waits_otherwise(label: &str, proposal: &str) -> CliError {
+    CliError::refused(
+        "conflict",
+        &format!(
+            "\"{label}\" is being added already, with what was asked then ({proposal}). To ask for \
+             something else, call that off first: colophon law cancel"
+        ),
+    )
+}
+
 /// `keys add` with limits: the key may let others in to one service, and only so far. Run for a key
 /// that is an approver already, the new limits replace the old and whoever it let in is out.
 fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str, controller: Value) -> CliResult<Reply> {
@@ -4079,18 +4109,34 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         args["longest"] = json!(longest.div_euclid(1_000));
     }
     let replaces = crate::second_key::approver_grant(account, id).is_some();
+    let limits = |law: &colophon_law::Law| {
+        let grant = colophon_law::modules::approvers::approver_id(id);
+        law.grants.iter().find(|g| g.id == grant).cloned()
+    };
     // The words come from the grant the act would really install.
     let (me, world) = account.law_world();
     let mut named = args.clone();
     named["key"] = json!(id);
-    let words = colophon_law::modules::named::build(&world.accounts[&me], &me, "approver.add", &named)
-        .map_err(|e| usage(e.0))?
-        .law
-        .grants
-        .iter()
-        .find(|g| g.id == colophon_law::modules::approvers::approver_id(id))
-        .map(crate::second_key::grant_words)
-        .unwrap_or_default();
+    let built = colophon_law::modules::named::build(&world.accounts[&me], &me, "approver.add", &named)
+        .map_err(|e| usage(e.0))?;
+    let asked = limits(&built.law);
+    let words = asked.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
+    if let Some(w) = waiting_for_key(s, id) {
+        // The same request again, its end counted from now as "30d" is, or the same date.
+        let waits = limits(&account.waiting_law(&w.id)?);
+        let since = u64::try_from((now - w.issued_ms).div_euclid(1_000)).unwrap_or(0) + 1;
+        let same = waits.as_ref().zip(asked).is_some_and(|(have, mut asked)| {
+            let later = asked.expires.zip(have.expires).and_then(|(a, b)| a.checked_sub(b));
+            asked.expires = have.expires;
+            asked == *have && later.is_some_and(|later| later <= since)
+        });
+        if !same {
+            return Err(waits_otherwise(label, &w.id));
+        }
+        let words = waits.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
+        let value = json!({"ok": true, "key": id, "label": label, "approver": true, "limits": words, "waiting": true});
+        return Ok(held(s, value, &format!("\"{label}\" may let others in"), &w.id));
+    }
     let mut preview = format!("\"{label}\" may let others in, only to: {words}.\n  Its key: {id}");
     if replaces {
         preview.push_str("\n  It is an approver already: this replaces its limits, and whoever it let in so far loses access.");

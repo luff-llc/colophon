@@ -676,7 +676,7 @@ class DeviceLibraryFlow(
             }
             val removal = waitingChanges.firstOrNull { c.id in it.dropsKeys }
             // In the library but without its own way to unlock it: not finished until Finish gives it one.
-            val unfinished = c.id == waiting?.id && !c.hasSlot
+            val unfinished = c.id == waiting?.id && setOf(c.id) !in st.libraryOwnerSlots
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended && !unfinished, isWaiting = unfinished, isUnfinished = unfinished,
                 isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
@@ -728,7 +728,7 @@ class DeviceLibraryFlow(
 
     private fun protection(keys: List<LibraryKey>, st: SessionState): LibraryProtection {
         // A passkey or security key brings the library back only once it can unlock it alone.
-        val unlocks = st.libraryKeys.filter { it.form != SignForm.WEBAUTHN || it.hasSlot }.map { it.id }.toSet()
+        val unlocks = st.libraryKeys.map { it.id }.filter { setOf(it) in st.libraryOwnerSlots }.toSet()
         val owners = keys.filter { it.changesKeys && !it.isWaiting && it.id in unlocks }
         return when {
             owners.any { it.kind == LibraryKey.Kind.PASSKEY } -> LibraryProtection.PASSKEY

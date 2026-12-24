@@ -1922,6 +1922,36 @@ impl State {
         self.preview_law(law, &BTreeMap::new()).check_wait_has_home(members.iter().any(home))
     }
 
+    /// A change that waits is only worth signing if it can take effect: a home has to record it,
+    /// and what it gives must not be over by then.
+    pub(crate) fn check_can_come_due(
+        &self,
+        access: &[Value],
+        recovery: bool,
+        issued_ms: i64,
+    ) -> Result<()> {
+        if !self.is_v1() {
+            return Ok(());
+        }
+        require(
+            self.law_recording_home().is_some(),
+            "a change can wait only while a home records it: add a home first",
+        )?;
+        let law = self.law_in_force();
+        let delay = if recovery { law.recovery_delay } else { law.amend_delay };
+        let due = i64::try_from(delay.saturating_mul(1000))
+            .map_or(i64::MAX, |delay| issued_ms.saturating_add(delay));
+        for item in access {
+            if let Some(ends) = item["expires"].as_str() {
+                require(
+                    crate::v05::encoding::date(ends, "expires")? > due,
+                    "that end comes before the change can take effect: choose a later one",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// A wait counts from when the ordering home recorded the change. With no home, or once that
     /// home's access has ended, no change would ever come due, not even the one that brings a
     /// home or ends the wait.

@@ -183,7 +183,8 @@ extension DeviceLibraryFlow {
 
     public var pendingKey: LibraryPendingKey? {
         guard let held = pendingKeyHeld, let session else { return nil }
-        if session.libraryKeys.contains(where: { $0.id == held.id && $0.hasSlot && !$0.provisional }), held.note.replacing == nil {
+        // Its own lock: one it shares with another key doesn't let it open the library alone.
+        if session.libraryOwnerSlots.contains([held.id]), held.note.replacing == nil {
             return nil
         }
         let waiting = session.notices.waiting.first { $0.addsKeys.contains { $0.id == held.id } }
@@ -210,7 +211,7 @@ extension DeviceLibraryFlow {
         let held = HeldKey(note: note, id: id, kind: descriptor.relyingParty == settings.relyingParty ? .passkey : .securityKey)
         // Finished elsewhere (another app on this device, or a sync that built its slot): nothing is left to do.
         if note.replacing == nil, let session, let account = session.libraryID,
-           session.libraryKeys.contains(where: { $0.id == id && $0.hasSlot && !$0.provisional }) {
+           session.libraryOwnerSlots.contains([id]) {
             try? clearPendingKey(note, account: account)
             pendingKeyHeld = nil
             return
@@ -470,6 +471,11 @@ extension DeviceLibraryFlow {
             try await session.renewAccess(memberID: review.member, until: newEnd, reviewed: review)
             if session.hasConfiguredHomes, !(await session.syncNow()) {
                 notice = LibraryNotice(kind: .notSyncing)
+                return
+            }
+            if let change = session.notices.waiting.last(where: { $0.widens.contains(review.member) }) {
+                notice = LibraryNotice(kind: .accessWaiting(name: review.name, until: Self.date(change.dueMs)))
+                outcome = .waiting
                 return
             }
             let result = try await session.worker.renewalReview(member: review.member)

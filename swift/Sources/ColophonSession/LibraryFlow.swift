@@ -443,7 +443,8 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
 /// Review of one grant under the current law. While expired these are the rights
 /// that would return, never evidence of current access.
 public struct LibraryRenewal: Sendable, Equatable, Decodable {
-    public enum Result: Sendable, Equatable { case confirmed, reviewAgain, unconfirmed }
+    /// `waiting`: signed, and in force once the library's own delay is over.
+    public enum Result: Sendable, Equatable { case confirmed, waiting, reviewAgain, unconfirmed }
     public struct Record: Sendable, Equatable, Decodable {
         public enum Level: String, Sendable, Decodable { case read = "Read", propose = "Propose", write = "Write" }
         public let namespace: String

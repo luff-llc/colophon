@@ -303,9 +303,9 @@ import ColophonSavedKit
         try await settle(first, relay, clock)
     }
 
-    /// (5b) The same where changes wait: while it waits the session builds no slot and asks neither key for anything more;
-    /// once it is due this session puts it in force and builds the slot by itself.
-    @Test func aKeyThatWaitsGetsItsSlotByItselfOnceItIsDue() async throws {
+    /// (5b) The same where changes wait: while it waits the session builds no slot and asks neither key for anything more.
+    /// Once it is due this session puts it in force. A device key then gets its slot by itself, a passkey on the next call.
+    @Test func aDeviceKeyThatWaitedGetsItsSlotByItselfAndAPasskeyWhenThePersonIsThere() async throws {
         let clock = TestClock(Self.t0)
         let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-adopt-waits", clock: { clock.now })
         defer { relay.stop() }
@@ -320,16 +320,21 @@ import ColophonSavedKit
         try await makeChangesWait(first.session, owner: first.owner)
 
         let adopted = TestPasskey(credential: Data([4, 5, 6]))
+        let tablet = SoftwareKeys()
         try await first.session.addController(adopted, label: "New passkey", roles: [.approve, .control])
+        try await first.session.addController(tablet, label: "Tablet", roles: [.approve, .control])
         first.session.stopSync()
         let prompts = (adopted.assertCount + adopted.prfRequests, passkey.assertCount + passkey.prfRequests)
         for _ in 0..<3 { try await settle(first, relay, clock) }
-        #expect(first.session.notices.waiting.count == 1, "waiting out the delay: \(describe(first))")
+        #expect(first.session.notices.waiting.count == 2, "waiting out the delay: \(describe(first))")
         #expect(!(try await unlocksAlone(first.medium, passkey: adopted, account: account, clock: clock)), "no slot while it waits")
         #expect((adopted.assertCount + adopted.prfRequests, passkey.assertCount + passkey.prfRequests) == prompts, "no further prompts while it waits")
         clock.advance(3_601_000)
-        for _ in 0..<2 { try await settle(first, relay, clock) }
+        for _ in 0..<3 { try await settle(first, relay, clock) }
         #expect(first.session.notices.waiting.isEmpty, "\(describe(first))")
+        #expect(first.session.libraryOwnerSlots.contains([try await KeyCustody.keyID(of: tablet)]), "a device key asks nobody")
+        #expect((adopted.assertCount + adopted.prfRequests, passkey.assertCount + passkey.prfRequests) == prompts, "no passkey is asked in the background")
+        #expect(try await first.session.appointHomes([], adding: (key: adopted, label: "New passkey", roles: [.approve, .control])) == .done)
         #expect(try await unlocksAlone(first.medium, passkey: adopted, account: account, clock: clock), "the new key unlocks alone")
     }
 

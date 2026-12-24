@@ -755,12 +755,13 @@ export class SessionWorker {
   }
 
   /** Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it. */
-  private async withOwner<T>(signal: AbortSignal | undefined, body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => Promise<T>): Promise<T> {
+  private async withOwner<T>(signal: AbortSignal | undefined, body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => Promise<T>,
+    keeping: readonly AsyncKeyProvider[] = []): Promise<T> {
     const controller = this.requireOwnerController();
     const account = this.accountId;
     if (account === undefined) throw new SessionError('notReady');
     const waiting = this.waiting(signal);
-    const custody = await this.ownerCustody(controller);
+    const custody = await this.ownerCustody(controller, keeping);
     const ownerId = await keyIdOf(controller);
     const key = await this.configuration.deviceSecrets.key(account);
     let owner: ColophonEngine;
@@ -773,8 +774,10 @@ export class SessionWorker {
       this.release(owner);
     }
   }
-  private async ownerCustody(controller: AsyncKeyProvider): Promise<KeyCustody> {
-    return KeyCustody.of([controller, ...(this.configuration.recoveryKeys ? [this.configuration.recoveryKeys] : [])]);
+  /** The owner's key, the library's other keys this session was given, and `keeping`, those given for this one operation. */
+  private async ownerCustody(controller: AsyncKeyProvider, keeping: readonly AsyncKeyProvider[] = []): Promise<KeyCustody> {
+    const { recoveryKeys, additionalControllers = [] } = this.configuration;
+    return KeyCustody.of([...keeping, ...additionalControllers.map(c => c.provider), ...(recoveryKeys ? [recoveryKeys] : []), controller]);
   }
   /** Opens the controller's own slot with the owner's key (a PRF ceremony for a passkey, a silent ECDH for a device key). */
   private async unlockOwner(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal): Promise<void> {
@@ -789,10 +792,11 @@ export class SessionWorker {
     return chosen.length > 0 ? chosen : [ownerId];
   }
   /** One gated owner operation, followed by a fresh snapshot. */
-  private ownerOperation(signal: AbortSignal | undefined, body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => Promise<void>): Promise<SessionSnapshot> {
+  private ownerOperation(signal: AbortSignal | undefined, body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => Promise<void>,
+    keeping: readonly AsyncKeyProvider[] = []): Promise<SessionSnapshot> {
     return this.gated(async () => {
       if (!this.engine) await this.reconcile(signal);
-      await this.withOwner(signal, body);
+      await this.withOwner(signal, body, keeping);
       return this.reconcile(signal);
     });
   }
@@ -833,7 +837,11 @@ export class SessionWorker {
       if (written) stores.push(...written.stores);
       return written !== undefined;
     };
-    const retired = this.vaultRetiring(owner);
+    const notices = (): Notices => plain<Notices>(owner.run(e => e.notices(0n, [], [])));
+    const owed = (): string[] => notices().owed.filter(o => !o.provisional).map(o => JSON.stringify([o.member, o.namespace, String(o.epoch)]));
+    const waited = waitingChanges(owner).length;
+    const before = notices();
+    const owedBefore = new Set(owed());
     await run(change);
     if (this.vaultRetiring(owner)) {
       const slots = plain<SlotInfo[]>(owner.run(e => e.slots()));
@@ -841,9 +849,13 @@ export class SessionWorker {
       if (slots.length > 0 && asked.every(c => custody.holds(c.id))) {
         // The default plan keeps sealed slots only. Name every surviving slot.
         await run(e => withEntropy(64, entropy => e.begin_rotate_vault(ownerId, true, slots.map(s => new glue.SlotPlan(s.controllers.map(c => c.id), s.label)), entropy)));
-      } else if (!retired) throw new SessionError('invalidCommand', { message: 'Use a device that can confirm the library’s other passkeys to remove this key.' });
+      } else if (!before.vaultRetiring) throw new SessionError('invalidCommand', { message: 'Use a device that can confirm the library’s other passkeys to remove this key.' });
     }
     while (await run(e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy))));
+    // A change that waited stays waiting until a key that can also hand out what it gives puts it in force.
+    if (waitingChanges(owner).length < waited && owed().some(o => !owedBefore.has(o))) {
+      throw new SessionError('invalidCommand', { message: 'This device can’t open everything the change gives. Finish it on a device that can.' });
+    }
     throwIfAborted(waiting);
     check();
     await this.persist(stores, owner);
@@ -865,30 +877,39 @@ export class SessionWorker {
    * `enactChange`.
    */
   private async enactOwnDue(engine: ColophonEngine): Promise<void> {
-    const due = waitingChanges(engine).filter(c => c.dueMs <= this.nowMs);
+    const due = waitingChanges(engine).filter(c => c.recorded && c.dueMs <= this.nowMs);
     const controller = this.configuration.ownerController;
     if (due.length === 0 || !controller) return;
     const ownerId = await keyIdOf(controller).catch(() => undefined);
     if (ownerId === undefined || this.formOf(engine, ownerId) !== glue.SignForm.Raw) return;
-    for (const change of due) if (change.by === ownerId && this.enactsAlone(engine, change, ownerId)) {
-      await this.withOwner(undefined, (owner, custody, id, waiting) => this.settled(owner, custody, id, waiting, e => e.begin_law_enact(change.id, NOTHING)));
+    for (const change of due) if (change.by === ownerId && this.asksNobody(engine, change, ownerId)) {
+      const head = this.removalHead(engine);
+      if (this.notHere.get(change.id) === head) continue;
+      try {
+        await this.withOwner(undefined, (owner, custody, id, waiting) => this.settled(owner, custody, id, waiting, e => e.begin_law_enact(change.id, NOTHING)));
+      } catch (error) {
+        // It can't be made as signed, or not by this key alone. It stays waiting, and is tried again once the library has changed.
+        if (!isAccountFault(error) && !(error instanceof SessionError && error.code === 'invalidCommand')) throw error;
+        this.notHere.set(change.id, head);
+        continue;
+      }
       // The next one is judged by the library as it is now.
       await this.reconcile();
       if (this.engine) engine = this.engine; else return;
     }
   }
-  /** Whether a due change can take effect now, by the owner's silent key alone. */
-  private enactsAlone(engine: ColophonEngine, change: WaitingChange, ownerId: string): boolean {
+  /** The due changes this key could not put in force, and the library's head when it tried. */
+  private readonly notHere = new Map<string, string>();
+  /** Whether a due change takes the owner's silent key alone. */
+  private asksNobody(engine: ColophonEngine, change: WaitingChange, ownerId: string): boolean {
     const slots = plain<SlotInfo[]>(engine.run(e => e.slots()));
     if (change.dropsKeys.includes(ownerId) || !slots.some(s => s.controllers.length === 1 && s.controllers[0]!.id === ownerId)) return false;
-    if (change.dropsKeys.length > 0 && slots.some(s => s.kind !== glue.SlotKind.Sealed && !s.controllers.some(c => change.dropsKeys.includes(c.id)))) return false;
-    // Refused: the delay counts from the home's recording, so it may not be over yet; or the change can't be made as signed.
-    try { engine.run(e => e.begin_law_enact(change.id, NOTHING)).free(); return true; } catch (error) { if (isAccountFault(error)) return false; throw error; }
+    return change.dropsKeys.length === 0 || slots.every(s => s.kind === glue.SlotKind.Sealed || s.controllers.some(c => change.dropsKeys.includes(c.id)));
   }
-  /** Puts a waiting change of law in force once its delay has passed (`notices.waiting`), with what it leaves owed. */
-  enactChange(id: string, signal?: AbortSignal): Promise<SessionSnapshot> {
+  /** Puts a waiting change of law in force once its delay has passed (`notices.waiting`), with what it leaves owed. `keeping`: the library's other passkeys, where it removes a key. */
+  enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, (owner, custody, ownerId, waiting) =>
-      this.settled(owner, custody, ownerId, waiting, e => e.begin_law_enact(id, NOTHING)));
+      this.settled(owner, custody, ownerId, waiting, e => e.begin_law_enact(id, NOTHING)), keeping);
   }
   /** Calls off every waiting change of law, signed by the owner key. */
   cancelChanges(signal?: AbortSignal): Promise<SessionSnapshot> {
@@ -900,7 +921,7 @@ export class SessionWorker {
     return this.requireEngine().run(e => e.law_preview_json(JSON.stringify({ act, args })));
   }
   /** Does one named act (`device.add`, `app.add`, `agent.add`, `home.main` …): the owner key signs the statement, then the entry. */
-  async performAct(act: string, args: unknown, signal?: AbortSignal, immediate = false): Promise<SessionSnapshot> {
+  async performAct(act: string, args: unknown, signal?: AbortSignal, immediate = false, keeping: readonly AsyncKeyProvider[] = []): Promise<SessionSnapshot> {
     const change = JSON.stringify({ operation: 'do', act, args });
     const preview = (engine: ColophonEngine) => {
       const plan = JSON.parse(engine.run(e => e.law_preview_json(change))) as {
@@ -947,7 +968,7 @@ export class SessionWorker {
       }
       await this.byLaw(owner, custody, ownerId, change, waiting, checkInputs);
     };
-    if (!review?.homes.size) return this.ownerOperation(signal, sign);
+    if (!review?.homes.size) return this.ownerOperation(signal, sign, keeping);
 
     // The owner can read namespaces this device's ordinary member grant cannot. Run the existing
     // exchange outside the gate, then keep the final check and the signature in one gated step.
@@ -969,7 +990,7 @@ export class SessionWorker {
         }
       }
       throw new SessionError('notReady', { message: 'Sync with every home before removing a member.' });
-    });
+    }, keeping);
   }
 
   private removalHead(engine: ColophonEngine): string {
