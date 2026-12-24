@@ -405,7 +405,18 @@ import ColophonHosts
         let full = try await complete.previewCombineAside(pair)
         #expect(full.canBringIn)
         #expect(full.itemsThatCannotBeCarried.isEmpty)
+        // The app shows its earlier library while the rest comes in: the kept one takes its place in one step, and what
+        // the person has open never gives way to a launch or lock screen.
+        let earlierSession = try #require(complete.session)
+        #expect(complete.continuedLibrary == nil)
+        let watch = FlowWatch(complete)
         await complete.combineAside(pair)
+        #expect(watch.notOpen.isEmpty, "the content went away: \(watch.notOpen)")
+        #expect(watch.sessions == [ObjectIdentifier(earlierSession), ObjectIdentifier(try #require(complete.session))],
+                "one library, then the other, once")
+        #expect(complete.session?.libraryID == destination)
+        #expect(complete.continuedLibrary == left)
+        #expect(earlierSession.phase == .locked && !earlierSession.holdsWrites)
         let ready = try await complete.previewCombineAside(pair)
         try #require(ready.canCloseSource)
         if interrupt {
@@ -3660,6 +3671,25 @@ import ColophonHosts
         #expect(arrived.libraryID == keptID)
         #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved before".utf8)) != nil)
         await arrived.lock()
+    }
+
+    /// What an app built on the flow sees change: each session it is handed, and every moment its content would go.
+    @MainActor final class FlowWatch {
+        private(set) var sessions: [ObjectIdentifier] = []
+        private(set) var notOpen: [String] = []
+        private let flow: DeviceLibraryFlow
+
+        init(_ flow: DeviceLibraryFlow) { self.flow = flow; look() }
+
+        private func look() {
+            withObservationTracking {
+                if case .open = flow.state {} else { notOpen.append("\(flow.state)") }
+                if flow.session?.phase == .locked { notOpen.append("locked") }
+                if let id = flow.session.map(ObjectIdentifier.init), sessions.last != id { sessions.append(id) }
+            } onChange: { [weak self] in
+                Task { @MainActor in self?.look() }
+            }
+        }
     }
 
     actor FlowHome: HomeTransport {

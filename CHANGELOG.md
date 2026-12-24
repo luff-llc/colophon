@@ -2,6 +2,8 @@
 
 ## 0.8.0 (unreleased)
 
+- **A finished bring-in no longer looks like a second launch.** The earlier library stays open and readable while the last records are copied, and the kept library takes its place in one step. `DeviceLibraryFlow.continuedLibrary` names the library the open one continues, so an app can keep its place. Changes made meanwhile wait in the outbox and go into the kept library.
+
 ## 0.7.0 (10 December 2026)
 
 - **Much faster.** These are Register medians on one Mac mini against 0.7.0-dev at 67f9af08; the records are in `register/records/` and the method is in the perf doc.

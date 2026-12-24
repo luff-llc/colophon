@@ -83,6 +83,7 @@ public actor LibraryOutbox {
     private var watchers: [UUID: AsyncStream<OutboxChange>.Continuation] = [:]
     private var draining: Task<Void, Never>?
     private var drainAgain = false
+    private var drainingContext: UUID?
 
     /// `folder` is the app's private container (never the shared records). `capacity` bounds what may wait.
     public init(folder: URL, secrets: any DeviceSecretStore, capacity: Int = 4_096) {
@@ -149,23 +150,32 @@ public actor LibraryOutbox {
 
     /// Applies what waits, in order, into `session`, as far as it can take them now. Returns when this pass stops: all
     /// applied, or the library can't take the next one yet (it is kept, and the next pass starts from it). A call while
-    /// a pass runs makes that pass look again before it ends.
-    public func drain(into session: ColophonSession) async {
+    /// a pass runs makes that pass look again before it ends, unless it runs for another session: then this one follows.
+    /// `continuing`: a library whose records are all in the open one now (`DeviceLibraryFlow.continuedLibrary`): a change
+    /// made there goes into the open library, never refused as another library's.
+    public func drain(into session: ColophonSession, continuing earlier: String? = nil) async {
+        let context = await session.context
+        while let draining {
+            let same = drainingContext == context
+            if same { drainAgain = true }
+            await draining.value
+            if same { return }
+        }
         drainAgain = true
-        if let draining { await draining.value; return }
-        let task = Task { await self.runDrain(session) }
+        drainingContext = context
+        let task = Task { await self.runDrain(session, continuing: earlier) }
         draining = task
         await task.value
     }
 
-    private func runDrain(_ session: ColophonSession) async {
+    private func runDrain(_ session: ColophonSession, continuing earlier: String?) async {
         defer { draining = nil }
         loadIfNeeded()
         while drainAgain {
             drainAgain = false
             var attempts = 0
             while let run = nextRun(), attempts < 3 {
-                switch await apply(run, into: session) {
+                switch await apply(run, into: session, continuing: earlier) {
                 case .progressed: attempts = 0
                 case .retry: attempts += 1
                 case .blocked: return
@@ -188,15 +198,16 @@ public actor LibraryOutbox {
         return run
     }
 
-    private func apply(_ run: [Entry], into session: ColophonSession) async -> RunResult {
+    private func apply(_ run: [Entry], into session: ColophonSession, continuing earlier: String?) async -> RunResult {
         let (open, library, observed) = await MainActor.run {
             (session.hasUsableContent, session.libraryID, session.observedRevision)
         }
         guard open, let library else { return .blocked }
         var run = run
-        // Bind changes made before the library was known; refuse those made for another library.
+        // Bind changes made before the library was known, or in the library this one took the place of; refuse those
+        // made for another library.
         for (index, entry) in run.enumerated().reversed() {
-            if entry.library == nil { bind(entry.id, to: library); run[index].library = library }
+            if entry.library == nil || (earlier != nil && entry.library == earlier) { bind(entry.id, to: library); run[index].library = library }
             else if entry.library != library {
                 finish(entry.id, .refused(.forAnotherLibrary))
                 run.remove(at: index)

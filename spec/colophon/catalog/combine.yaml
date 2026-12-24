@@ -106,6 +106,8 @@
       result: The app keeps using the earlier library and shows how to finish approval on the other device.
     - trigger: The owner runs colophon approve CODE again for the same request and confirms it.
       result: Once the permission syncs, the app brings in the records, catches up with edits made during the wait and switches to the kept library.
+    - trigger: A bring-in that waited finishes while the person uses the app, such as soon after a launch.
+      result: What is on screen stays. The kept library takes the earlier one's place in one step, and changes made during it go into the kept library.
     - trigger: Choose Take Them Out Again and confirm the reviewed removal.
       result: The app stays on the kept library until the removal syncs. If interrupted, it checks what remains before returning to the earlier library.
     - trigger: Relaunch at any step.
@@ -137,7 +139,7 @@
     swift:
       status: partial
       source: [swift/Sources/ColophonSession/LibraryJourney.swift, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#refreshJourney]
-      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#theJourneyKeepsTheEarlierLibraryWorkingUntilTheRecordsArrive]
+      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#theJourneyKeepsTheEarlierLibraryWorkingUntilTheRecordsArrive, swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#bringsInAsideUsingExistingAccessThenClosesAndRequestsKeptLibrary, swift/Tests/ColophonSessionTests/LibraryContinuationTests.swift#aChangeLeftForTheEarlierLibraryGoesIntoTheOneThatTookItsPlace]
   acceptance:
     - given: Two libraries on one device and the kept library's only key on another device.
       when: The person chooses Not Now, then Bring Them In. The owner starts approval on the key device. The person saves records before and after relaunch during the wait.
@@ -145,6 +147,9 @@
     - given: The safety period has ended and the owner has reviewed and confirmed the same request again on the key device.
       when: The app receives permission and finishes bringing in the records.
       then: The kept library opens with the original records and both edits. It stays selected after relaunch.
+    - given: The app is open on its earlier library when a waiting bring-in finishes.
+      when: The kept library takes its place, or can't open.
+      then: The app never leaves its open state. It is handed the kept library's session once, or keeps the earlier library, writable. No change is lost or made twice.
     - given: The person confirmed Take Them Out Again and the upload stopped after local removal.
       when: The person reopens the app, restores sync and checks the removal.
       then: The kept library stays selected until sync succeeds. If no records remain to remove, the person can return to the earlier library without signing a second removal.
