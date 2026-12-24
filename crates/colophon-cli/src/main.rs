@@ -107,7 +107,7 @@ fn main() {
             if json {
                 let _ = writeln!(out, "{}", e.to_json());
             }
-            eprintln!("colophon: {}", colophon_core::v05::names::shown_text(&e.detail()));
+            eprintln!("colophon: {}", colophon_core::v05::names::shown_text(e.detail()));
             if matches!(e, CliError::Usage(_)) {
                 eprintln!("(colophon help lists the commands)");
             }

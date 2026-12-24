@@ -29,6 +29,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Paths in the replica, each with its bytes.
+type Stores = Vec<(String, Vec<u8>)>;
+
 /// The members' root: `COLOPHON_HOME`, else `~/.colophon`.
 pub fn default_root() -> CliResult<PathBuf> {
     if let Some(r) = std::env::var_os("COLOPHON_HOME").filter(|v| !v.is_empty()) {
@@ -772,7 +775,7 @@ impl Replica {
         self.dir.write_atomic(TOGETHER, &list)?;
         self.finish_together()
     }
-    fn unfinished_save(&self) -> CliResult<Option<Vec<(String, Vec<u8>)>>> {
+    fn unfinished_save(&self) -> CliResult<Option<Stores>> {
         let Some(list) = self.dir.read(TOGETHER, MAX_TOGETHER)? else {
             return Ok(None);
         };

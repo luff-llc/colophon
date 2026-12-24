@@ -6781,7 +6781,7 @@ fn giving_more_with_an_earlier_end_is_refused() {
         let args = json!({"member": writer, "records": [{"namespace": "notes", "access": "write"}], "expires": end});
         f.account.begin_act("member.access", &args, vec![], std::slice::from_ref(&f.d), Some([7; 32]))
     };
-    let refused = give(&f, date(&f, 24)).err().expect("an earlier end");
+    let refused = give(&f, date(&f, 24)).expect_err("an earlier end");
     assert!(refused.detail().contains("before its access ends now"), "{refused:?}");
     let later = give(&f, date(&f, 72)).unwrap();
     sign_law(&mut f, later);

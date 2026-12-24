@@ -1825,7 +1825,7 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     let said = rig.diag.borrow().join("\n");
     assert!(said.contains("shares its limits with \"Desk\""), "{said}");
     // With the rules as they were it goes on as before.
-    let mut draft = plain;
+    let draft = plain;
     std::fs::write(&file, draft.to_string()).unwrap();
     let held = rig.owner_ok(&["law", "propose", file.to_str().unwrap(), "--yes"]);
     later(&json!({"held": true}));

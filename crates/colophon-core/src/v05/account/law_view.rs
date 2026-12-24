@@ -352,7 +352,7 @@ fn rules_changed(before: Option<&Law>, after: &Law, n: &Labels) -> Vec<String> {
             None => format!("no level of its own ({})", level(l.default_level)),
         };
         if before.map(|l| l.levels.get(act)) != Some(levels.get(act)) {
-            say(&format!("\"{act}\" needs"), before.map(&at), at(after));
+            say(&format!("\"{act}\" needs"), before.map(at), at(after));
         }
     }
     let old: &[Grant] = before.map_or(&[], |l| &l.grants);
