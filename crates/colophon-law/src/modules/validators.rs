@@ -329,7 +329,7 @@ mod tests {
         old.grants.push(Grant {
             id: "old".into(),
             holder: Validator::Key("a".into()),
-            acts: vec!["grant".into()],
+            acts: vec!["member.add".into()],
             pass_on: true,
             expires: None,
             reach: Level::Sensitive,

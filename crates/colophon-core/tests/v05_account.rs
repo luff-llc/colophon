@@ -5929,6 +5929,7 @@ fn combine_frozen_law_denies_new_writes_and_amendments() {
 // ---- what a change of law does to who can read and what is kept ----------------------------------
 
 fn sign_law(f: &mut Fixture, evidence: LawEvidence) -> Finished {
+    let evidence = prove_keys(&f.host, evidence);
     let proofs = f.host.vote(&evidence);
     let action = f.account.begin_law(evidence, proofs).unwrap();
     run(&mut f.account, &f.host, action)

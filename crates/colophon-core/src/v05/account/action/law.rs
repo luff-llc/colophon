@@ -523,7 +523,11 @@ impl Account {
             "only member.add and member.access admit",
         )?;
         let st = self.d.auth.state();
-        if model::speaks(&st.world(), signers, &st.law_in_force().amend) {
+        let amend = &st.law_in_force().amend;
+        // An owner who decides with others starts the change, and they complete it.
+        let shares = !st.permits_at(signers, act, self.now_ms)
+            && amend.keys().iter().any(|key| signers.contains(key));
+        if shares || model::speaks(&st.world(), signers, amend) {
             return self.begin_act(act, args, Vec::new(), signers, seed);
         }
         let (_, carried) = self.act_members(act, args, seed, &mut Vec::new())?;

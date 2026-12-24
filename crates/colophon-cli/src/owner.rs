@@ -3722,7 +3722,16 @@ fn parse_owner_request(line: &str) -> CliResult<(String, Value, bool)> {
         .filter(|a| colophon_core::v05::encoding::is_lower_hex(a, 64))
         .ok_or_else(bad)?
         .to_string();
-    Ok((account, v["controller"].clone(), v["together"] == true))
+    let controller = v["controller"].clone();
+    let together = asks_to_share(&controller);
+    Ok((account, controller, together))
+}
+
+/// Whether the key asks as another owner, who decides with the others: its descriptor names a
+/// `holder` of its own. The key's proof covers the descriptor, so nobody on the way can turn it
+/// into a key that decides alone.
+pub(crate) fn asks_to_share(controller: &Value) -> bool {
+    controller["holder"].is_string()
 }
 
 /// The key a request asks to add, with the device's proof that it holds it (`proof`, over

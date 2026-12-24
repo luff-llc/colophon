@@ -1690,6 +1690,10 @@ fn later(n: u8, ms: i64) -> authority::Carried {
 
 /// An entry that lets members in without changing the law, by `by` alone.
 fn admission(st: &State, act: &str, carried: &authority::Carried, by: &Key) -> Vec<u8> {
+    admission_at(st, act, carried, by, T0 + SEC)
+}
+
+fn admission_at(st: &State, act: &str, carried: &authority::Carried, by: &Key, at: i64) -> Vec<u8> {
     let statement = authority::act_statement(st, act);
     let proofs = BTreeMap::from([(by.id.clone(), evidence::sign(&by.sk, &statement))]);
     let body = authority::signed_body_with(
@@ -1700,7 +1704,7 @@ fn admission(st: &State, act: &str, carried: &authority::Carried, by: &Key) -> V
         &[],
         &proofs,
         &by.id,
-        T0 + SEC,
+        at,
     )
     .unwrap();
     sign_body(&body, &[by])
@@ -1914,10 +1918,15 @@ fn owned_together() -> (Chain, Host, [Key; 4], EpochKeys) {
         "expires": format_date(at + 3_600 * SEC),
     });
     let asked = request(&chain.account(), &agent, &key(22), "Agent", "agent", terms.clone());
-    let ids = [approver.id.clone()];
-    let batch =
-        records::prepare_grant(&chain.objects, at, &ids, at, &asked, terms, &epochs, [2; 32]).unwrap();
-    chain.run(&host, batch);
+    let (_, _, member) =
+        records::admitted_member(&chain.objects, at, &asked, terms, &epochs, Some([2; 32]))
+            .unwrap();
+    let carried = authority::Carried {
+        members: vec![member],
+        ..Default::default()
+    };
+    let entry = admission_at(&chain.state(), "member.add", &carried, &approver, at);
+    chain.objects.entries.push(entry);
     (chain, host, [one, two, approver, agent], epochs)
 }
 
