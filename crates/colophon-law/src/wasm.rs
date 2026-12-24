@@ -67,7 +67,8 @@ impl Names for JsonNames<'_> {
 /// The act a question is about: a question that names none has no answer.
 fn act(j: &Value) -> Result<&str, FileError> {
     j.as_str()
-        .ok_or_else(|| FileError("an act must be a name".into()))
+        .filter(|act| crate::file::written_as_is(act))
+        .ok_or_else(|| FileError("an act must be a name that needs no escape".into()))
 }
 
 fn u(j: &Value, k: &str) -> Result<AccountId, FileError> {
@@ -76,8 +77,10 @@ fn u(j: &Value, k: &str) -> Result<AccountId, FileError> {
         .ok_or_else(|| FileError(format!("\"{k}\" must be a name")))
 }
 
+/// The keys a question names. What is named like a rule is no key, and counts for nobody.
 fn keys(j: &Value, k: &str) -> Result<Vec<KeyId>, FileError> {
-    j[k].as_array()
+    let named: Vec<KeyId> = j[k]
+        .as_array()
         .ok_or_else(|| FileError(format!("\"{k}\" must be a list of keys")))?
         .iter()
         .map(|x| {
@@ -85,7 +88,8 @@ fn keys(j: &Value, k: &str) -> Result<Vec<KeyId>, FileError> {
                 .map(str::to_owned)
                 .ok_or_else(|| FileError("a key must be a name".into()))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(named.into_iter().filter(|k| crate::rules::is_key(k)).collect())
 }
 
 /// The time to answer at (seconds since 1970): the page has the clock, so it must say.

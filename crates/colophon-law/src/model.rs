@@ -218,6 +218,13 @@ impl Grant {
         self.acts.iter().any(|a| a == act) && lvl.rank() <= self.reach.rank()
     }
 
+    /// Does it give this act under this law? The level of the act decides, and a grant never reaches
+    /// the amend level.
+    pub fn reaches(&self, law: &Law, act: &str) -> bool {
+        let level = law.level_of(act);
+        level != Level::Amend && self.covers(level, act)
+    }
+
     /// Lean `Bounds.lean`: `Grant.within`: is this amount within the grant's bounds, given
     /// what was spent before?
     pub fn within(&self, amount: u64, spent: u64) -> bool {
@@ -488,7 +495,7 @@ pub enum Because {
 /// A grant never reaches the amend level: an amend-level act is decided by the law's amend
 /// validator alone, exactly as the amendment itself is (Lean `amend_agrees_with_permits`).
 pub fn permits_because(w: &World, keys: &[KeyId], target: &str, act: &str) -> Option<Because> {
-    let law = w.law(target)?;
+    let law = w.law(target).filter(|_| nameable(act))?;
     let s = crate::exact::Speakers::compute(w, keys);
     let lvl = law.level_of(act);
     if s.speaks(keys, law.validator(lvl)) {
@@ -501,6 +508,12 @@ pub fn permits_because(w: &World, keys: &[KeyId], target: &str, act: &str) -> Op
         .iter()
         .position(|g| g.covers(lvl, act) && s.speaks(keys, &g.holder))
         .map(Because::Grant)
+}
+
+/// Could a law name this act? One whose name needs an escape can stand in no law file, so nobody may
+/// do it. Lean: `LawFile.asIs`.
+fn nameable(act: &str) -> bool {
+    crate::file::written_as_is(act)
 }
 
 /// "Is it allowed?" Lean: `permits`.
@@ -535,7 +548,7 @@ impl Link {
 /// An act done through a link. Lean: `permitsVia`. Counts only against the one grant of the one
 /// account the link names, and never for an act at the amend level.
 pub fn permits_via(w: &World, keys: &[KeyId], link: &Link, target: &str, act: &str) -> bool {
-    let Some(law) = w.law(target) else {
+    let Some(law) = w.law(target).filter(|_| nameable(act)) else {
         return false;
     };
     let lvl = law.level_of(act);
@@ -1174,7 +1187,7 @@ pub fn permits_amount(
     spent: &Ledger,
 ) -> bool {
     let live = w.at(now);
-    let Some(law) = live.law(target) else {
+    let Some(law) = live.law(target).filter(|_| nameable(act)) else {
         return false;
     };
     speaks(&live, keys, law.validator(law.level_of(act)))

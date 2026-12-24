@@ -2,16 +2,17 @@
 
 use std::collections::BTreeMap;
 
-use colophon_law::admission::{permits_outside, OutsideToken};
+use colophon_law::admission::{admitted_may, permits_outside, Admission, OutsideToken};
 use colophon_law::evidence::law_digest;
 use colophon_law::file::{
     check_law, law_json, open_law, parse_accounts, parse_grant, parse_json, parse_law, parse_link,
     resolve_texts, Reading,
 };
-use colophon_law::leaving::{Departure, LeaveStatement};
+use colophon_law::leaving::{permits_joint, Departure, LeaveStatement};
 use colophon_law::model::{
-    amend_checked, edges_into, enact, requirements, warnings, Law, Proposal, Reason, Refusal,
-    Source, Validator, Warning, World,
+    amend_checked, edges_into, enact, permits_amount, permits_statement, permits_via, requirements,
+    warnings, Law, Level, Link, Proposal, Reason, Refusal, Signed, Source, Statement, Validator,
+    Warning, World,
 };
 use colophon_law::modules::installed::{with_module, without_module};
 use colophon_law::modules::Refused;
@@ -20,7 +21,8 @@ use colophon_law::rules::{
     turns_on, Answer, Question, RuleUse, Says,
 };
 use colophon_law::sealing::readers;
-use colophon_law::signed::new_keys_proven;
+use colophon_law::show::{acts_text, validator_text, Plain};
+use colophon_law::signed::{new_keys_proven, Signable};
 use serde_json::{json, Value};
 
 fn text(v: &Value) -> String {
@@ -31,7 +33,8 @@ fn texts(v: &Value) -> Vec<String> {
 }
 fn says(v: &Value) -> Says {
     let row = |r: &Value| {
-        let used = RuleUse::new(&text(&r["rule"]), &r["with"]).expect("rule reads");
+        let used = RuleUse::new(&text(&r["rule"]), r.get("with").unwrap_or(&json!({})))
+            .expect("rule reads");
         let answer = match text(&r["says"]).as_str() {
             "yes" => Answer::Yes,
             "no" => Answer::No,
@@ -108,6 +111,13 @@ fn installed(old: &Law, new: &Law) -> Value {
     }
 }
 
+fn single(v: &Value) -> Statement {
+    match Signable::parse(v) {
+        Ok(Signable::Single(s)) => s,
+        other => panic!("not an act: {other:?}"),
+    }
+}
+
 fn answer(world: &World, v: &Value) -> Value {
     let target = v["target"].as_str().unwrap_or_default().to_owned();
     let keys = || texts(&v["keys"]);
@@ -141,15 +151,47 @@ fn answer(world: &World, v: &Value) -> Value {
             };
             json!(ruled_leave(world, &left(&v["left"]), &text(&v["domain"]), &keys(), &statement))
         }
+        "statement" => {
+            let row = |e: &Value| Signed {
+                key: text(&e["key"]),
+                statement: single(&e["statement"]),
+            };
+            let rows: Vec<Signed> = v["evidence"].as_array().expect("rows").iter().map(row).collect();
+            json!(permits_statement(world, now(), &text(&v["domain"]), &rows, &single(&v["statement"])))
+        }
+        "joint" => {
+            let Ok(Signable::Joint(s)) = Signable::parse(&v["statement"]) else {
+                panic!("not a joint statement: {v}");
+            };
+            json!(permits_joint(world, now(), &text(&v["domain"]), &keys(), &s))
+        }
+        "admitted" => {
+            let m = &v["admission"];
+            let number = |name: &str| m[name].as_u64().expect("a number");
+            let admission = Admission {
+                target: text(&m["target"]),
+                grant: text(&m["grant"]),
+                since: number("since"),
+                issuer: texts(&m["issuer"]),
+                member: text(&m["member"]),
+                acts: texts(&m["acts"]),
+                issued: number("issued"),
+                ends: number("ends"),
+            };
+            let (door, act) = (text(&v["letIn"]), text(&v["act"]));
+            let left = left(&v["left"]);
+            json!(admitted_may(world, world, &left, now(), &door, &keys(), &admission, &target, &act))
+        }
         "outside" => {
             let t = &v["token"];
             let token = OutsideToken {
                 target: text(&t["target"]),
                 carrier: text(&t["carrier"]),
                 acts: texts(&t["acts"]),
-                expires: None,
+                expires: t.get("expires").map(|e| e.as_u64().expect("a time")),
             };
-            json!(permits_outside(world, now(), &token, &target, &text(&v["act"])))
+            let world = world.after(&left(&v["left"]));
+            json!(permits_outside(&world, now(), &token, &target, &text(&v["act"])))
         }
         "readers" => json!(readers(world, &left(&v["left"]), now(), &target, &text(&v["act"]))),
         "requirements" => requirements(world, &target)
@@ -559,9 +601,10 @@ fn a_rule_that_is_given_two_answers_is_unknown_and_each_is_asked_once() {
         ruled_at(&world, 0, &says.collect(), &[], "a", "read")
     };
     let (yes, no) = (Answer::Yes, Answer::No);
-    assert_eq!([said(&[yes, yes]), said(&[no, no])], [yes, no]);
-    assert_eq!([said(&[yes, no]), said(&[no, yes])], [Answer::Unknown; 2]);
-    assert_eq!(said(&[yes, no, yes]), Answer::Unknown);
+    assert_eq!([said(&[yes]), said(&[no])], [yes, no]);
+    for twice in [[yes, no], [no, yes], [yes, yes], [no, no]] {
+        assert_eq!(said(&twice), Answer::Unknown);
+    }
     let question = Question {
         act: "read".into(),
         account: "a".into(),
@@ -595,4 +638,56 @@ fn no_way_to_change_a_law_leaves_one_that_nobody_can_read() {
     assert!(enact(&world, 0, &proposal).is_none());
     proposal.new_law = old;
     assert!(enact(&world, 0, &proposal).is_some());
+}
+
+#[test]
+fn what_no_file_can_hold_is_neither_an_act_nor_a_time() {
+    let world = World {
+        accounts: [("a".to_owned(), Law::single(Validator::Anyone))].into(),
+    };
+    let at = |now, act| ruled_at(&world, now, &vec![], &[], "a", act);
+    assert_eq!(at(9_007_199_254_740_991, "read"), Answer::Yes);
+    assert_eq!(at(9_007_199_254_740_992, "read"), Answer::Unknown);
+    for act in ["a\"b", "a\\b", "a\nb", "a\0b"] {
+        assert_eq!(at(0, act), Answer::No);
+        let link = Link {
+            target: "a".into(),
+            grant: "g".into(),
+            issuer: vec![],
+            to: "k".into(),
+            acts: vec![act.into()],
+            since: 0,
+            pass_on: false,
+            expires: None,
+        };
+        assert!(!permits_via(&world, &["k".into()], &link, "a", act));
+        assert!(!permits_amount(
+            &world,
+            0,
+            &[],
+            "a",
+            act,
+            1,
+            &BTreeMap::new()
+        ));
+    }
+}
+
+#[test]
+fn a_name_is_never_shown_as_something_else() {
+    let key = |k: &str| validator_text(&Validator::Key(k.into()), &Plain);
+    assert_eq!(key("phoneKey"), "phoneKey");
+    assert_eq!(key("Mike's phone"), "Mike's phone");
+    assert_eq!(key("anyone"), "key \"anyone\"");
+    assert_eq!(key("both(a, b)"), "key \"both(a, b)\"");
+    let account = |a: &str| validator_text(&Validator::Account(a.into(), Level::Use), &Plain);
+    assert_eq!(account("mike at amend"), "account \"mike at amend\"");
+    let acts = |acts: &[&str]| acts_text(&acts.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+    let told = [
+        acts(&["read, pay"]),
+        acts(&["read", "pay"]),
+        acts(&[""]),
+        acts(&[]),
+    ];
+    assert_eq!(told, ["\"read, pay\"", "read, pay", "\"\"", "nothing"]);
 }

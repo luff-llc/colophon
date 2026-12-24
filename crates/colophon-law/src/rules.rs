@@ -258,14 +258,14 @@ pub fn settle(
     }
 }
 
-/// What each of these rules says. One that `says` leaves out, or gives two answers, is unknown.
+/// What each of these rules says. One that `says` leaves out, or lists twice, is unknown.
 fn answered(named: impl IntoIterator<Item = RuleUse>, says: &Says) -> BTreeMap<KeyId, Answer> {
     let mut rules: BTreeMap<KeyId, Answer> = BTreeMap::new();
     for (voice, answer) in says {
-        let said = rules.entry(voice.clone()).or_insert(*answer);
-        if said != answer {
-            *said = Answer::Unknown;
-        }
+        rules
+            .entry(voice.clone())
+            .and_modify(|said| *said = Answer::Unknown)
+            .or_insert(*answer);
     }
     for r in named {
         rules.entry(r.voice).or_insert(Answer::Unknown);
@@ -317,7 +317,8 @@ pub fn turns_on(
     rules.into_keys().collect()
 }
 
-/// "Is it allowed, now?" in a law that uses rules. Lean: `ruledAt`.
+/// "Is it allowed, now?" in a law that uses rules. Of a time that no file can hold, nobody can tell.
+/// Lean: `ruledAt`.
 pub fn ruled_at(
     w: &World,
     now: u64,
@@ -326,6 +327,9 @@ pub fn ruled_at(
     target: &str,
     act: &str,
 ) -> Answer {
+    if now > LARGEST {
+        return Answer::Unknown;
+    }
     settle(w.rules(), says, |rules| {
         permits_at(w, now, &beside(keys, rules), target, act)
     })
@@ -342,6 +346,9 @@ pub fn ruled_via(
     target: &str,
     act: &str,
 ) -> Answer {
+    if now > LARGEST {
+        return Answer::Unknown;
+    }
     let live = w.at(now);
     let ended = link.expires.is_some_and(|e| now > e);
     settle(live.rules(), says, |rules| {

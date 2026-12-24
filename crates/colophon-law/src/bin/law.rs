@@ -30,7 +30,7 @@ use colophon_law::modules::without_holder;
 use colophon_law::rules::{
     decided_anew, ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
 };
-use colophon_law::show::{act_text, edits, mermaid, rule_text, validator_text, word, Names};
+use colophon_law::show::{act_text, acts_text, edits, mermaid, rule_text, validator_text, word, Names};
 use colophon_law::store::{now, short, Store};
 
 /// What the rules of a law are asked about when the law itself is to change: one name for each
@@ -655,7 +655,7 @@ fn show(s: &Store, id: &str) {
             "  grant {}  {} may {}{extra}",
             g.id,
             validator_text(&g.holder, &n),
-            g.acts.join(", ")
+            acts_text(&g.acts)
         );
     }
     for p in s.proposals.iter().filter(|p| p.target == id) {
@@ -748,7 +748,7 @@ fn module_text(m: &Module) -> String {
             format!(", held to {}", names.join(" and "))
         };
         let more = powers(ask.reach, ask.pass_on);
-        out += &format!("  asks to do {}{more}{held}\n", ask.acts.join(", "));
+        out += &format!("  asks to do {}{more}{held}\n", acts_text(&ask.acts));
     }
     out
 }
@@ -1024,7 +1024,14 @@ fn run(a: &Args) -> Result<(), FileError> {
                 let mark = mark(&name);
                 for g in law.grants.iter().filter(|g| g.id.starts_with(&mark)) {
                     let more = powers(g.reach, g.pass_on);
-                    println!("  {} may {}{more}", validator_text(&g.holder, &N(&s)), g.acts.join(", "));
+                    let beyond: Vec<String> =
+                        g.acts.iter().filter(|a| !g.reaches(&law, a)).cloned().collect();
+                    let beyond = if beyond.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", but it does not reach {}", acts_text(&beyond))
+                    };
+                    println!("  {} may {}{more}{beyond}", validator_text(&g.holder, &N(&s)), acts_text(&g.acts));
                 }
             }
         }

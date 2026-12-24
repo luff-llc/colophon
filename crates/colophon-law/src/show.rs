@@ -55,12 +55,31 @@ pub fn rule_text(r: &RuleUse, n: &dyn Names) -> String {
     }
 }
 
+/// A name in a description of who may do something. One that would read as another part of the
+/// description says what it is, in quotes.
+fn told_apart(what: &str, name: String) -> String {
+    let taken = ["", "anyone", "nobody"].contains(&name.as_str())
+        || ["rule ", "at least ", "key ", "account "].iter().any(|p| name.starts_with(p))
+        || name.contains(" at ")
+        || name.contains(['(', ')', ',', '"']);
+    if taken { format!("{what} {}", Value::from(name)) } else { name }
+}
+
+/// Acts as a list. One whose name would read as several, or as none, is quoted.
+pub fn acts_text(acts: &[String]) -> String {
+    let told: Vec<String> = acts
+        .iter()
+        .map(|a| if a.is_empty() || a.contains(',') { Value::from(a.as_str()).to_string() } else { a.clone() })
+        .collect();
+    if told.is_empty() { "nothing".to_owned() } else { told.join(", ") }
+}
+
 pub fn validator_text(v: &Validator, n: &dyn Names) -> String {
     match v {
-        Validator::Key(k) => n.key(k),
+        Validator::Key(k) => told_apart("key", n.key(k)),
         Validator::Rule(r) => rule_text(r, n),
-        Validator::Account(a, Level::Use) => n.account(a),
-        Validator::Account(a, l) => format!("{} at {}", n.account(a), l.name()),
+        Validator::Account(a, Level::Use) => told_apart("account", n.account(a)),
+        Validator::Account(a, l) => format!("{} at {}", told_apart("account", n.account(a)), l.name()),
         Validator::Both(x, y) => {
             format!("both({}, {})", validator_text(x, n), validator_text(y, n))
         }
@@ -199,7 +218,7 @@ pub fn mermaid(w: &World, n: &dyn Names) -> String {
         for g in &law.grants {
             let label = format!(
                 "grant: {}{}",
-                g.acts.join(", "),
+                acts_text(&g.acts),
                 if g.pass_on { " (may pass on)" } else { "" }
             );
             m.flow(&g.holder, &into, &label);
