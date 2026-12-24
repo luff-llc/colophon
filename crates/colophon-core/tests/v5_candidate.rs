@@ -110,7 +110,8 @@ fn self_check(out: &Out) -> usize {
 }
 
 /// Files under the vector directory that the generator does not produce and that are not one of
-/// the hand-kept sources: `README.md` and `probes/swift-der/**`.
+/// the sources kept apart from it: `README.md`, `probes/swift-der/**` and `host-library.json`,
+/// which the FFI crate's `v05_stopped` test writes.
 fn strays(out: &Out, dir: &Path) -> Vec<String> {
     fn walk(dir: &Path, base: &Path, found: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(dir) else {
@@ -135,7 +136,9 @@ fn strays(out: &Out, dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     walk(dir, dir, &mut found);
     found.retain(|rel| {
-        rel != "README.md" && !rel.starts_with("probes/swift-der/") && !out.contains_key(rel)
+        !matches!(rel.as_str(), "README.md" | "host-library.json")
+            && !rel.starts_with("probes/swift-der/")
+            && !out.contains_key(rel)
     });
     found.sort();
     found
