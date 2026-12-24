@@ -1,7 +1,7 @@
 // Changes that wait out the library's delay: when one takes effect it leaves nothing owed (the reader has the keys, the
 // lock a removed key opened is replaced), and a device that can't store it says so.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { type AdditionalController, glue, init, keyIdOf, MemoryMedium, plain, WebCryptoKeyProvider } from '../src/session/index.js';
+import { type AdditionalController, glue, HomeTransportError, init, keyIdOf, MemoryMedium, plain, WebCryptoKeyProvider } from '../src/session/index.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { admitted, approveByCode, Device, equal, note, RelayHome, sleep, SoftPasskey } from './support.ts';
@@ -125,6 +125,33 @@ test('a removal that waited takes in what the homes hold first, and stays waitin
   } finally { owner.close(); phone.close(); }
 }, 60_000);
 
+test('every change that waited hears each home first, even one that ends nobody’s writing', async () => {
+  const { owner, relay, clock, settle, later } = await library();
+  const phone = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes', 'tasks'],
+    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+  const touch = relay.touch.bind(relay);
+  try {
+    await phone.session.restore();
+    phone.session.stopSync();
+    await approveByCode(phone.session, owner.session, '{"records":[{"access":"write","namespace":"notes"}]}');
+    await settle(owner); await settle(phone);
+    await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
+    await owner.session.performAct('member.access', { member: phone.session.memberId, records: [{ namespace: 'tasks', access: 'read' }] });
+    equal(owner.session.notices.waiting[0]!.endsWriting, false, 'nothing here says anyone’s writing ends');
+    await settle(owner); await settle(phone);
+    await note(phone.session, 'late');
+    await settle(phone);
+    later(3_700_000);
+    // While the home can’t be heard, what someone wrote there can’t be ruled out: it waits.
+    relay.touch = () => Promise.reject(new HomeTransportError('offline', 'no network'));
+    equal((await owner.session.worker.recordDue()).notices.waiting.length, 1, 'it stays waiting');
+    relay.touch = touch;
+    later(3_700_000);
+    equal((await owner.session.worker.recordDue()).notices.waiting.length, 0, 'in force once the home was heard');
+    equal(await admitted(owner.session), 1, 'and what the phone wrote came in first');
+  } finally { relay.touch = touch; owner.close(); phone.close(); }
+}, 60_000);
+
 test('the last playback position of a device that is removed reaches every other device', async () => {
   const podcasts = 'listening.podcasts';
   const { owner, relay, clock, settle } = await library({ namespaces: [podcasts] });
@@ -142,15 +169,22 @@ test('the last playback position of a device that is removed reaches every other
     await settle(phone);
     // What a player saves while it plays: one slot, replaced each time.
     const { worker } = phone.session, engine = worker.engineForTests()!;
-    const live = engine.run(e => e.begin_live_write(podcasts, 'position', '{"id":"e1","show":"show","seconds":10.0}', crypto.getRandomValues(new Uint8Array(32))));
-    const signature = await phone.member.sign(live.step().body);
-    await worker.persistStores(plain<{ stores: glue.Store[] }>(engine.run(e => e.finish_live_write(live, new glue.Signature(signature)))).stores);
-    await phone.session.refresh();
-    await settle(phone);
+    const play = async (seconds: number): Promise<void> => {
+      const live = engine.run(e => e.begin_live_write(podcasts, 'position', `{"id":"e1","show":"show","seconds":${seconds}.5}`, crypto.getRandomValues(new Uint8Array(32))));
+      const signature = await phone.member.sign(live.step().body);
+      await worker.persistStores(plain<{ stores: glue.Store[] }>(engine.run(e => e.finish_live_write(live, new glue.Signature(signature)))).stores);
+      await phone.session.refresh();
+      await settle(phone);
+    };
+    await play(10);
+    await settle(owner);
+    await play(25); // Only the home has this one.
 
     await owner.session.revoke(phone.session.memberId!);
     await settle(owner); await settle(reader); await settle(reader);
     equal(await admitted(reader.session, podcasts), 1, 'kept as a record, by a device that never saw the phone play');
+    expect(reader.session.worker.view(podcasts)).toContain('25.5');
+    expect(reader.session.worker.view(podcasts)).not.toContain('10.5');
     await settle(owner);
   } finally { owner.close(); phone.close(); reader.close(); }
 }, 60_000);

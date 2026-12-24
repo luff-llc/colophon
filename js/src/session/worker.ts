@@ -911,14 +911,14 @@ export class SessionWorker {
   }
   /**
    * Puts a waiting change of law in force once its delay has passed (`notices.waiting`), with what it leaves owed.
-   * `keeping`: the library's other passkeys, where it removes a key. One that ends someone's writing takes in what every
-   * home holds first, and is refused if they wrote since it was signed; `asSigned` leaves that out instead.
+   * `keeping`: the library's other passkeys, where it removes a key. It takes in what every home holds first, whatever the
+   * change looks like from here: it may take back what someone let in meanwhile, or whose access changes by itself, wrote.
+   * Then it is refused. `asSigned` leaves that out instead, and is the way when a home is gone for good.
    */
   async enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], signal?: AbortSignal, asSigned = false): Promise<SessionSnapshot> {
     const review = await this.gated(async () => {
       await this.reconcile(signal);
-      const change = waitingChanges(this.requireEngine()).find(c => c.id === id);
-      return change?.endsWriting && !asSigned ? this.finalReview() : undefined;
+      return asSigned ? undefined : this.finalReview();
     });
     return this.withFinalSync(signal, review, keeping, (owner, custody, ownerId, waiting, check) => this.settled(owner, custody, ownerId, waiting,
       e => asSigned ? e.begin_law_enact_as_signed(id, NOTHING) : e.begin_law_enact(id, NOTHING), check));
@@ -957,17 +957,17 @@ export class SessionWorker {
     }, change);
   }
 
-  /** The library as it stands before someone's writing ends. Every home must be reachable from here. */
+  /** The library as it stands before a change that can end someone's writing. Every home must be reachable from here. */
   private finalReview(): FinalReview {
     const device = this.requireEngine();
     const homes = plain<Home[]>(device.run(e => e.exchange_homes()));
     if (homes.some(h => h.status !== glue.HomeStatus.Home || !this.transportFor(h)?.isAllowed || this.retryFor(h.id))) {
-      throw new SessionError('notReady', { message: 'Sync with every home before removing a member.' });
+      throw new SessionError('notReady', { message: 'Sync with every home first.' });
     }
     return { device, head: this.removalHead(device), homes: new Set(homes.map(h => h.id)) };
   }
   /**
-   * One owner operation. With a `review` it ends someone's writing, so the owner key takes in what every home holds first,
+   * One owner operation. With a `review` it can end someone's writing, so the owner key takes in what every home holds first,
    * and gives every home the last live positions `change` keeps: this device alone may not send another's record later.
    */
   private async withFinalSync(signal: AbortSignal | undefined, review: FinalReview | undefined, keeping: readonly AsyncKeyProvider[],
@@ -1003,11 +1003,12 @@ export class SessionWorker {
         const before = this.signingInputs();
         const settled = new Set<string>();
         const sweep = await this.exchange(waiting, 1, undefined, { engine: owner, custody, id: ownerId, settled });
-        if (sweep.failed || sweep.stopped || sweep.unauthorized || sweep.homeUnavailable || sweep.issues.length ||
+        // A long list of changes is read in parts, and a pass takes a bounded number of steps: the next goes on from there.
+        const short = sweep.issues.length > 0 && sweep.issues.every(i => i.problem.kind === 'tooManySteps');
+        if (sweep.stopped || sweep.unauthorized || sweep.homeUnavailable || (!short && (sweep.failed || sweep.issues.length)) ||
             sweep.faults.some(f => f.fault.kind !== glue.ExchangeFaultKind.More)) break;
         if (this.removalHead(owner) !== review.head) throw new SessionError('staleRevision');
-        // A long list of changes is read in parts.
-        if (sweep.faults.length) continue;
+        if (short || sweep.faults.length) continue;
         // A later home may have supplied work that the first home has not seen yet.
         if (settled.size === review.homes.size && [...settled].every(id => review.homes.has(id)) && before === this.signingInputs()) {
           const last = change === undefined ? [] : plain<Store[]>(owner.run(e => e.law_last_positions(change, [ownerId])));
@@ -1022,7 +1023,7 @@ export class SessionWorker {
           });
         }
       }
-      throw new SessionError('notReady', { message: 'Sync with every home before removing a member.' });
+      throw new SessionError('notReady', { message: 'Sync with every home first.' });
     }, keeping);
   }
 
@@ -1746,7 +1747,7 @@ export class SessionWorker {
       tried.add(id);
       try { await this.enactChange(id); } catch (error) {
         // A home could not be heard, or the library moved on meanwhile: it stays waiting for the next time.
-        if (error instanceof SessionError && (error.code === 'notReady' || error.code === 'staleRevision')) continue;
+        if (error instanceof HomeTransportError || (error instanceof SessionError && (error.code === 'notReady' || error.code === 'staleRevision'))) continue;
         // It can't be made as signed, or not by this key alone. It stays waiting, and is tried again once this device holds more.
         if (!isAccountFault(error) && !(error instanceof SessionError && error.code === 'invalidCommand')) throw error;
         const engine = this.engine;

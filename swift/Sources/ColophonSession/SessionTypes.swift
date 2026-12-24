@@ -415,7 +415,7 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let admits: [Key]
     /// The members whose access it ends.
     public let removes: [String]
-    /// It ends someone's writing: `enactChange` syncs with every home first, and is refused if they wrote since it was signed.
+    /// It ends someone's writing, as far as this device can tell now. What they wrote since it was signed is not taken back unasked (`enactChange`).
     public let endsWriting: Bool
     /// The members it gives more.
     public let widens: [String]

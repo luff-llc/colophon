@@ -4148,15 +4148,14 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     let words = asked.as_ref().map(crate::second_key::grant_words).unwrap_or_default();
     if let Some(w) = waiting_for_key(s, id) {
         // The same request again: its length, counted from when the waiting one was signed, comes
-        // to the same end. Signing came a little after the command began.
+        // to the same end, but for the rounding to a second. Another length is another request.
         let waits = limits(&account.waiting_law(&w.id)?);
         let length = (end - now).div_euclid(1_000);
-        let slack = (length / 20).clamp(2, 600);
         let same = waits.as_ref().zip(asked).is_some_and(|(have, mut asked)| {
             let signed = w.issued_ms.div_euclid(1_000) + length;
             let ends = have.expires.and_then(|at| i64::try_from(at).ok());
             asked.expires = have.expires;
-            asked == *have && ends.is_some_and(|at| (-2..=slack).contains(&(signed - at)))
+            asked == *have && ends.is_some_and(|at| (-2..=2).contains(&(signed - at)))
         });
         if !same {
             return Err(waits_otherwise(label, &w.id));
@@ -4166,6 +4165,12 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         let over = w.recorded && w.due_ms <= now && !w.ends_writing;
         let value = json!({"ok": true, "key": id, "label": label, "approver": true, "limits": words, "waiting": !over});
         if over {
+            if waits.as_ref().and_then(|g| g.expires).is_some_and(|at| i64::try_from(at).is_ok_and(|at| at <= now.div_euclid(1_000))) {
+                return Err(CliError::refused(
+                    "expired",
+                    &format!("what \"{label}\" was to approve ended while it waited. Call it off (colophon law cancel) and ask again"),
+                ));
+            }
             if o.has("--dry-run") {
                 return Ok(dry_run());
             }

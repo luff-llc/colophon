@@ -207,9 +207,11 @@ that holds its own verified revocation is `denied`, as before.
     gives what this device's key can't open stays there too, for a device whose key can (at once, such a change is refused).
   * **A device key that may change the library** has its own slot from the save that brings it in. A passkey's is made with
     the person there, by `appointHomes`.
-  * **A change that ends someone's writing** (`endsWriting`) takes in what every home holds before it takes effect. While a
-    home can't be heard it waits. If they wrote since it was signed, it stays waiting: `cancelChanges()` and make it again to
-    keep that, or `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing.
+  * **Every change that waited** takes in what every home holds before it takes effect, whatever it does: someone let in
+    meanwhile, or whose access changed by itself, may have written what it would take back. While a home can't be heard it
+    waits. If it would take back what someone wrote, it stays waiting: `cancelChanges()` and make it again to keep that, or
+    `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing. That is also the
+    way when a home is gone for good. `endsWriting` says when a change is likely to end someone's writing.
   * **A removal never waits for new keys.** When the key that signs it may not give the parts the member read a new epoch,
     the removal takes effect all the same: homes stop serving the member at once, and what is written next stays under the old
     epoch until an owner that may make one next changes the library, or syncs it from the command line. Refusing would leave

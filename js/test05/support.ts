@@ -127,7 +127,7 @@ export class RelayHome {
     return new RelayHome(host, base, await host.freePort(), signing,
       new Uint8Array(await crypto.subtle.exportKey('raw', signing.publicKey)), new Uint8Array(await crypto.subtle.exportKey('raw', agreement.publicKey)), clock);
   }
-  private async touch(): Promise<void> {
+  async touch(): Promise<void> {
     if (this.clock && this.host.setClock) await this.host.setClock(this.port, this.clock()); else await this.host.touchClock(this.port);
   }
   /** One scheduler pass of the relay, on its clock, finished: the deterministic way to publish heads. */

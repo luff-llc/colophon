@@ -249,7 +249,7 @@ data class WaitingChange(
     val admits: List<Key>,
     /** The members whose access it ends. */
     val removes: List<String>,
-    /** It ends someone's writing: `enactChange` syncs with every home first, and is refused if they wrote since it was signed. */
+    /** It ends someone's writing, as far as this device can tell now. What they wrote since it was signed is not taken back unasked (`enactChange`). */
     val endsWriting: Boolean,
     /** The members it gives more. */
     val widens: List<String>,

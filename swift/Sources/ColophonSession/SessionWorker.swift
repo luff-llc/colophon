@@ -1897,15 +1897,16 @@ actor SessionWorker {
     }
     /// Puts a waiting change of law in force once its delay has passed (`notices.waiting`), with what it leaves owed.
     /// `keeping` are the library's other passkeys and security keys, asked for to rebuild their slots when it removes a key.
-    /// One that ends someone's writing takes in what every home holds first, and is refused if they wrote since it was
-    /// signed; `asSigned` leaves that out instead.
+    /// It takes in what every home holds first, whatever the change looks like from here: it may take back what someone let
+    /// in meanwhile, or whose access changes by itself, wrote. Then it is refused. `asSigned` leaves that out instead, and
+    /// is the way when a home is gone for good.
     func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = [], asSigned: Bool = false) async throws -> SessionSnapshot {
         let retained = try await KeyCustody(keys)
         let review = try await gated { () -> FinalSync? in
             guard !combining, !locked else { throw SessionError.notReady }
             _ = try await reconcile()
             let device = try await requireOpenEngine()
-            guard !asSigned, try await device.run({ try Self.waitingChanges($0) }).contains(where: { $0.id == id && $0.endsWriting }) else { return nil }
+            guard !asSigned else { return nil }
             let homes = try await device.run { try $0.exchangeHomes() }
             return homes.isEmpty ? nil : try await finalReview(device, homes: homes)
         }
@@ -2185,7 +2186,7 @@ actor SessionWorker {
         }
     }
 
-    /// The library as it stands before someone's writing ends. Every home must be reachable from here.
+    /// The library as it stands before a change that can end someone's writing. Every home must be reachable from here.
     private func finalReview(_ device: ColophonEngine, homes: [Home], preview: Data = Data(), scopes: [[String: String]] = []) async throws -> FinalSync {
         guard phaseIsReady, homes.allSatisfy({ home in
             home.status == .home && transport(for: home)?.isAllowed == true && !waiting(for: home.id)
@@ -2213,9 +2214,11 @@ actor SessionWorker {
             let signer = CombineSigningSession(engine: owner, custody: custody, keyID: ownerID)
             var inputs = try await settleForSigning(signer, homes: review.homes)
             if let change {
-                for _ in 0..<HomeLimits.passes {
+                // Signed only once a sync brought nothing new to keep.
+                for round in 0... {
                     let last = try await owner.run { try $0.lawLastPositions(changeJson: change, signers: [ownerID]) }
                     if last.isEmpty { break }
+                    guard round < HomeLimits.combinePasses else { throw SessionError.syncRequired }
                     try await gated { try await persist(last, on: owner) }
                     inputs = try await settleForSigning(signer, homes: review.homes)
                 }
@@ -2473,7 +2476,7 @@ actor SessionWorker {
     /// and every key the removed key let in, one change of law each, then records the follow-up as answered. What
     /// the engine lists now is what is removed: an item already gone is not touched again.
     func removeFollowUp(seq: UInt64) async throws -> SessionSnapshot {
-        let follow = try await gated { () -> RemovalFollowUp? in
+        let follow = try await gated { () -> ColophonKit.RemovalFollowUp? in
             if engine == nil { _ = try await reconcile() }
             guard let engine else { throw SessionError.notReady }
             return try await engine.run { try $0.removalFollowUp() }.first { $0.seq == seq }
@@ -2571,6 +2574,29 @@ actor SessionWorker {
     struct AppointStopped: Error {}
     private func reached(_ step: AppointStep) throws { if appointStopForTests == step { throw AppointStopped() } }
 
+    private func covers(_ endpoints: [String], _ configured: HomeConfiguration) -> Bool {
+        endpoints.contains { Self.base($0) == Self.base(configured.endpoint.absoluteString) }
+    }
+    /// The due changes that let in these homes or this key. A key already here, or waiting, with another label or standing
+    /// is refused.
+    private func dueToAppoint(_ homes: [HomeConfiguration], adding spec: ControllerSpec?, id addedID: String?) async throws -> [String] {
+        guard let engine else { throw SessionError.notReady }
+        guard let ownerID = try? await KeyCustody.keyID(of: ownerController) else { return [] }
+        let waiting = try await engine.run { try Self.waitingChanges($0) }.filter { $0.by == ownerID }
+        if let spec, let addedID {
+            for change in waiting where change.addsKeys.contains(where: { $0.id == addedID }) {
+                guard change.addsKeys.contains(where: { $0.id == addedID && $0.label == spec.label }),
+                      change.addsOwners.contains(addedID) == spec.roles.contains(.control) else { throw SessionError.invalidCommand }
+            }
+            if let held = try await engine.run({ try $0.controllers() }).first(where: { $0.id == addedID }) {
+                guard held.label == spec.label, held.roles.contains(.control) == spec.roles.contains(.control)
+                else { throw SessionError.invalidCommand }
+            }
+        }
+        return try await due(engine, ownerID: ownerID, holds: { $0 == addedID || $0 == ownerID }).filter { change in
+            change.addsKeys.contains { $0.id == addedID } || homes.contains { covers(change.homeEndpoints, $0) }
+        }.map(\.id)
+    }
     /// Lets in `homes` (each one's request for this account, with its terms) and, with `adding`, adds that key, in ONE
     /// change of law the owner signs with the new key's own proof; builds the new key's own slot once it is in; and makes
     /// this session reach the homes. The change takes effect at once, unless the library's law has a delay: then the
@@ -2585,39 +2611,27 @@ actor SessionWorker {
     /// before anything is signed.
     func appointHomes(_ homes: [HomeConfiguration], adding: (spec: ControllerSpec, key: any AsyncKeyProvider)?)
         async throws -> (HomesAppointment, SessionSnapshot) {
-        try await gated {
-            guard homes.allSatisfy(\.isAllowed) else { throw SessionError.insecureHome }
+        guard homes.allSatisfy(\.isAllowed) else { throw SessionError.insecureHome }
+        let addedID = try adding.map { try KeyCustody.keyID(of: $0.spec) }
+        // What this owner signed for these homes and this key takes effect once due. One that can't yet stays waiting, and
+        // is answered so.
+        let due = try await gated { () -> [String] in
             if engine == nil { _ = try await reconcile() }
+            return try await dueToAppoint(homes, adding: adding?.spec, id: addedID)
+        }
+        for id in due {
+            do { _ = try await enactChange(id, keeping: adding.map { [$0.key] } ?? []) }
+            catch let refused where Self.staysWaiting(refused) {}
+            catch SessionError.syncRequired, SessionError.staleRevision, SessionError.notReady, SessionError.destinationChanged, HomeTransportError.offline {}
+        }
+        return try await gated {
+            _ = try await dueToAppoint(homes, adding: adding?.spec, id: addedID) // Its refusals again: the library may have moved on.
             guard let account = accountID else { throw SessionError.notReady }
-            let addedID = try adding.map { try KeyCustody.keyID(of: $0.spec) }
             let outcome = try await withOwner { owner, ownerCustody, ownerID -> HomesAppointment in
                 var custody = ownerCustody
                 if let adding, let addedID { custody = KeyCustody(providers: custody.providers.merging([addedID: adding.key]) { _, new in new }) }
-                func covers(_ endpoints: [String], _ configured: HomeConfiguration) -> Bool {
-                    endpoints.contains { Self.base($0) == Self.base(configured.endpoint.absoluteString) }
-                }
                 func isCurrent(_ configured: HomeConfiguration, in current: [Home]) -> Bool {
                     current.contains { $0.status == .home && covers($0.endpoints, configured) }
-                }
-                // What this owner signed for these homes and this key takes effect once due; until then it says what it lets in.
-                func same(_ change: WaitingChange) -> Bool {
-                    guard let adding, let addedID, change.addsKeys.contains(where: { $0.id == addedID }) else { return true }
-                    return change.addsKeys.contains { $0.id == addedID && $0.label == adding.spec.label }
-                        && change.addsOwners.contains(addedID) == adding.spec.roles.contains(.control)
-                }
-                guard try await owner.run({ try Self.waitingChanges($0) }).filter({ $0.by == ownerID }).allSatisfy(same)
-                else { throw SessionError.invalidCommand }
-                if let adding, let held = try await owner.run({ try $0.controllers() }).first(where: { $0.id == addedID }) {
-                    guard held.label == adding.spec.label, held.roles.contains(.control) == adding.spec.roles.contains(.control)
-                    else { throw SessionError.invalidCommand }
-                }
-                let atHand = custody.providers
-                for change in try await due(owner, ownerID: ownerID, holds: { atHand[$0] != nil })
-                // One that ends someone's writing syncs first, which `enactChange` does.
-                where !change.endsWriting && (change.addsKeys.contains(where: { $0.id == addedID }) || homes.contains(where: { covers(change.homeEndpoints, $0) })) {
-                    // One that can't be made as signed stays waiting, and is answered so.
-                    guard (try? await owner.run({ _ = try $0.beginLawEnact(proposal: change.id, entropy: Data()) })) != nil else { continue }
-                    try await enact(change.id, owner: owner, custody: custody, ownerID: ownerID)
                 }
                 let mine = try await owner.run { try Self.waitingChanges($0) }.filter { $0.by == ownerID }
                 var inFlight: [String] = []
@@ -3878,7 +3892,7 @@ actor SessionWorker {
                 // It can't be made as signed, or not by this key alone. It is tried again once this device holds more.
                 if let engine { notHere[id] = try await gated { try await heldNow(engine) } }
                 NSLog("[colophon] a due change of the library's rules did not take effect: %@", String(reflecting: refused))
-            } catch SessionError.syncRequired, SessionError.staleRevision, SessionError.notReady, SessionError.destinationChanged {
+            } catch SessionError.syncRequired, SessionError.staleRevision, SessionError.notReady, SessionError.destinationChanged, HomeTransportError.offline {
                 // A home could not be heard, or the library moved on meanwhile: it stays waiting for the next time.
             }
             next = try await gated { try await nextOwnDue(besides: tried) }

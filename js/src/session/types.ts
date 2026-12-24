@@ -198,7 +198,7 @@ export interface WaitingChange {
   admits: { id: string; label: string }[];
   /** The members whose access it ends. */
   removes: string[];
-  /** It ends someone's writing: `enactChange` syncs with every home first, and is refused if they wrote since it was signed. */
+  /** It ends someone's writing, as far as this device can tell now. What they wrote since it was signed is not taken back unasked (`enactChange`). */
   endsWriting: boolean;
   /** The members it gives more. */
   widens: string[];

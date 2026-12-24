@@ -404,8 +404,8 @@ export class ColophonSession {
   /**
    * Puts a waiting change of law in force once it is due (`notices.waiting`). Where it removes a key, the lock that key
    * opened is replaced, so every passkey that stays has to be asked: `keeping` names those the configuration doesn't.
-   * Where it ends someone's writing, it syncs with every home first and is refused if they wrote since the change was
-   * signed. Call it off and make it again to keep that, or pass `asSigned` to leave it out.
+   * It syncs with every home first, and is refused if it would take back what someone wrote while it waited.
+   * Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
    */
   enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], asSigned = false): Promise<void> {
     return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, keeping, signal, asSigned)));

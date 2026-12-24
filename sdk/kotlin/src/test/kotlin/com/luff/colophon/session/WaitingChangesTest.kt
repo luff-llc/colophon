@@ -7,6 +7,7 @@ import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -47,7 +48,7 @@ class WaitingChangesTest {
             val reader = Device(medium = MemoryMedium(owner.medium.snapshot().filterKeys { it.startsWith("authority/") }), namespaces = names,
                 homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())), createWithoutHome = false, now = clock).also { devices.add(it) }
             reader.session.restore(); reader.session.stopSync()
-            approveByCode(reader.session, owner.session, """{"records":[{"access":"read","namespace":"notes"}]}""")
+            approveByCode(reader.session, owner.session, """{"records":[{"access":"write","namespace":"notes"}]}""")
             settle(owner, relay); settle(reader, relay); settle(reader, relay)
             assertFailsWith<Exception> { admitted(reader.session, "tasks") }
 
@@ -56,10 +57,17 @@ class WaitingChangesTest {
             assertEquals(1, owner.session.notices.waiting.size)
             settle(owner, relay)
             assertEquals(1, owner.session.worker.recordDue().notices.waiting.size, "not before its time")
+            // Whatever a change does, what was written while it waited comes in from every home first.
+            assertFalse(owner.session.notices.waiting.single().endsWriting)
+            settle(reader, relay)
+            note(reader.session, "late")
+            settle(reader, relay)
+            assertEquals(0, admitted(owner.session, "notes"))
             now.addAndGet(3_700_000)
             val after = owner.session.worker.recordDue()
             assertTrue(after.notices.waiting.isEmpty(), "in force without a tap")
             assertTrue(after.notices.notices.owed.isEmpty(), "and nothing is owed")
+            assertEquals(1, admitted(owner.session, "notes"), "what the member wrote came in first")
             settle(owner, relay); settle(reader, relay); settle(reader, relay)
             assertEquals(1, admitted(reader.session, "tasks"), "the reader opens what was written before")
         } finally { devices.forEach { it.close() }; relay.stop() }

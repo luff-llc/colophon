@@ -478,8 +478,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /**
      * Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by
      * itself, unless the change removes a key and [keeping], the library's other passkeys, must confirm their new lock.
-     * Where it ends someone's writing, it syncs with every home first and is refused if they wrote since the change was
-     * signed. Call it off and make it again to keep that, or pass [asSigned] to leave it out.
+     * It syncs with every home first, and is refused if it would take back what someone wrote while it waited.
+     * Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
      */
     suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf(), asSigned: Boolean = false) =
         syncMutex.withLock { owner { worker.enactChange(id, keeping, asSigned) } }

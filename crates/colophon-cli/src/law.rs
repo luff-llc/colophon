@@ -242,8 +242,10 @@ pub fn do_acts_after_final_sync(
     let plan = s.engine.account().acts_preview(acts)?;
     let sync = sync_before_change(env, s, device, yes, plan)?;
     let ends = s.engine.account().acts_end_reading(acts)?;
-    let me = [s.id().to_owned()];
-    let evidence = s.engine.account().begin_acts(acts, vec![], &me, Some(fresh()?))?;
+    let evidence = send_last_positions(env, s, |s| {
+        let me = [s.id().to_owned()];
+        Ok(s.engine.account().begin_acts(acts, vec![], &me, Some(fresh()?))?)
+    })?;
     signed(env, s, evidence, ends, Some(&sync))
 }
 
@@ -257,8 +259,31 @@ fn named(
 ) -> CliResult<Done> {
     let account = s.engine.account();
     let ends = account.act_ends_reading(act, args)?;
-    let evidence = s.act_evidence(act, args)?;
+    let evidence = send_last_positions(env, s, |s| s.act_evidence(act, args))?;
     signed(env, s, evidence, ends, approval)
+}
+
+/// The change `make` prepares, once every home holds the last live positions it keeps of whoever it
+/// takes writing from: a home that has no room for them is found out before anything is signed.
+fn send_last_positions(
+    env: &mut Env,
+    s: &mut Session,
+    make: impl Fn(&Session) -> CliResult<LawEvidence>,
+) -> CliResult<LawEvidence> {
+    for _ in 0..16 {
+        let evidence = make(s)?;
+        if evidence.copies().is_empty() {
+            return Ok(evidence);
+        }
+        let copies: Vec<_> = evidence.copies().iter().map(|r| (r.path.clone(), r.bytes.clone())).collect();
+        s.commit_actions(&copies)?;
+        s.sync_required(env)
+            .map_err(|e| e.with_detail(|d| format!("{d}. Nothing was signed: their last playback positions must reach every home first")))?;
+    }
+    Err(CliError::refused(
+        "unavailable",
+        "a playback position keeps changing: try again once it has stopped. Nothing was signed",
+    ))
 }
 
 fn signed(
@@ -399,7 +424,7 @@ pub fn write(
                 ));
             } else if !ends.is_empty() {
                 text.push_str(&format!(
-                    "\nA reader leaves {} when this takes effect; a new key starts there then.",
+                    "\nA reader leaves {} when this takes effect. A new key starts there then, if the key that puts it in force may start one.",
                     ends.join(", ")
                 ));
             }
@@ -487,6 +512,10 @@ pub fn write(
         }
         _ => return Err(usage(USE)),
     };
+    let me = [s.id().to_owned()];
+    let evidence = send_last_positions(env, &mut s, |s| {
+        Ok(s.engine.account().begin_law_evidence(action.clone(), vec![], &me)?)
+    })?;
     let account = s.engine.account();
     let before = account.law_revision();
     // An empty list still needs the share pass when a reader gains access.
@@ -497,7 +526,6 @@ pub fn write(
         }),
         _ => None,
     };
-    let evidence = account.begin_law_evidence(action, vec![], &[s.id().to_owned()])?;
     s.sign_and_install(evidence, approval.as_ref(), binding.as_mut())?;
     let proposal = (done == "propose").then(|| s.engine.account().head().1);
     let rev = publish_law(env, &mut s)?;

@@ -407,17 +407,29 @@ import ColophonSavedKit
         await reader.session.restore()
         reader.session.stopSync()
         try await approveByCode(joining: reader.session, approving: first.session,
-                                grant: RecordGrantOptions(namespaces: ["reading.saved"], access: [.read], expires: nil, writeBudget: nil))
+                                grant: RecordGrantOptions(namespaces: ["reading.saved"], access: [.read, .write], expires: nil, writeBudget: nil))
         try await settle(first, relay, clock)
         for _ in 0..<2 { try await settle(reader, relay, clock) }
         let member = try #require(reader.session.memberID)
         try await makeChangesWait(first.session, owner: first.owner)
         try await first.session.performAct("member.access", arguments: Data(#"{"member":"\#(member)","records":[{"namespace":"notes","access":"read"}]}"#.utf8))
         #expect(first.session.notices.waiting.map(\.widens) == [[member]])
+        #expect(first.session.notices.waiting.map(\.endsWriting) == [false])
         try await settle(first, relay, clock)
+        // Whatever a change does, what was written while it waited comes in from every home first.
+        try await settle(reader, relay, clock)
+        try await save(reader, "late")
+        try await settle(reader, relay, clock)
+        let late = Data("https://example.org/late".utf8), slashed = Data(#"https:\/\/example.org\/late"#.utf8)
+        func hasLate() async throws -> Bool {
+            let view = try await first.session.view(namespace: "reading.saved")
+            return view.range(of: late) != nil || view.range(of: slashed) != nil
+        }
+        #expect(try await !hasLate())
         clock.advance(3_700_000)
         let due = try await first.session.worker.recordDue()
         #expect(due.notices.waiting.isEmpty && due.notices.notices.owed.isEmpty, "in force without a tap, and nothing is owed")
+        #expect(try await hasLate(), "what the member wrote came in first")
         try await settle(first, relay, clock)
         for _ in 0..<2 { try await settle(reader, relay, clock) }
         #expect(try await reader.session.view(namespace: "notes").range(of: Data("Earlier notebook".utf8)) != nil, "the reader opens what was written before")

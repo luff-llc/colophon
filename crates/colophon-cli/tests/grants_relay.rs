@@ -310,6 +310,19 @@ fn two_owners_decide_together() {
     std::fs::write(&draft, law.to_string()).unwrap();
     let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
     both(&line(&half, "cosign"), &one, &two);
+    // A change that touches nothing anyone may do today is still shown: who may change the rules, and the waits.
+    let keys = run(&one, p, &["keys"]);
+    let first = keys["keys"].as_array().unwrap().iter().find(|k| k["label"] != "Robin").unwrap()["key"].clone();
+    let mut alone = run(&one, p, &["law", "show"])["law"].clone();
+    alone["amend"] = serde_json::json!({"key": first});
+    alone["amendDelay"] = 9.into();
+    alone["veto"] = serde_json::json!({"key": first});
+    std::fs::write(&draft, alone.to_string()).unwrap();
+    let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
+    let shown = run(&two, p, &["cosign", &line(&half, "cosign"), "--dry-run"])["shows"]["rules"].to_string();
+    for rule in ["who may change the rules", "who may cancel a waiting change", "a change of the rules waits"] {
+        assert!(shown.contains(rule), "{shown}");
+    }
     let gone = run(&two, p, &["revoke", "Agent one"]);
     assert_eq!(gone["sharedGrants"], serde_json::json!(["hands"]), "{gone}");
     let out = serde_json::json!({"key": id("Agent one")}).to_string();

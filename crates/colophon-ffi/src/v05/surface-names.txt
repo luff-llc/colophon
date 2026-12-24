@@ -96,6 +96,7 @@ AccountEngine.is_unlocked
 AccountEngine.latest_epoch
 AccountEngine.law_check_json
 AccountEngine.law_graph_json
+AccountEngine.law_last_positions
 AccountEngine.law_preview_json
 AccountEngine.law_show_json
 AccountEngine.law_statement

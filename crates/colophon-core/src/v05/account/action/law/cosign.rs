@@ -39,6 +39,17 @@ impl LawEvidence {
     pub fn keys(&self) -> &[Value] {
         &self.keys
     }
+
+    /// The id and the label of each key the change brings in.
+    pub fn new_keys(&self) -> Result<Vec<(String, String)>> {
+        self.keys
+            .iter()
+            .map(|k| {
+                let c = crate::v05::descriptor::Controller::parse(k.clone(), "keys[]")?;
+                Ok((c.id(), c.label().to_owned()))
+            })
+            .collect()
+    }
 }
 
 impl Account {
