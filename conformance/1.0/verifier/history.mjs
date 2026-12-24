@@ -620,8 +620,7 @@ function makeEpochs(s, e, world) {
     need(Array.isArray(b.namespaces), "namespaces");
     need(Object.keys(s.epochs).length + b.namespaces.length <= 64, "too many namespaces");
     b.namespaces.forEach((n) => {
-      const { newer, rules } = readDeclaration(n);
-      if (rules) throw new NotRead("a kind's rules");
+      const { newer } = readDeclaration(n);
       if (newer.length > 0) newerKinds[n.namespace] = newer;
       need(!Object.hasOwn(s.epochs, n.namespace), "a namespace that is there");
     });

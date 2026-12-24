@@ -19,7 +19,7 @@ crates/colophon-law/web/build.sh              # the phone page: target/law-page.
 | `src/modules/` | The six modules of a law (validators, grants, guards, recovery, actors, places) and the named acts that change them: pure functions from the law in force to the next law. `modules::named::build` reaches each act by its one name |
 | `src/leaving.rs`, `src/admission.rs`, `src/sealing.rs` | Leaving.lean and Joint.lean; Admission.lean; Sealing.lean: ending one's own grant, acts that need several accounts, letting a key in for a time, who can open what |
 | `src/signed.rs` | Signatures.lean, Possession.lean and Sessions.lean: from public keys and signatures to answers. What a place offers: `permits_signed`, `amend_signed`, `admits_signed`, `permits_session`, and the `*_proven` changes of law |
-| `src/rules.rs`, `src/modules/installed.rs` | Rules.lean and Modules.lean: rules a law asks wherever it may name a key, the three answers, and the module: one document that brings kinds of record, rules and what it asks to do. `examples/modules/` has one |
+| `src/rules.rs`, `src/modules/installed.rs` | Rules.lean and Modules.lean: rules a law asks wherever it may name a key, the three answers, and the module: one document that brings kinds of record, translations between kinds, an agent, rules and what it asks to do. `examples/modules/` has one |
 | `src/evidence.rs` | P-256 signatures over statements; the chained evidence log |
 | `src/store.rs`, `src/bin/law.rs` | A single-device world on disk and the `law` command |
 | `src/wasm.rs`, `web/` | The checker as WebAssembly (JSON in, JSON out) and the page that uses it |
@@ -48,6 +48,7 @@ law module read examples/modules/scribe.json
 law module install ada examples/modules/scribe.json --for helper --set hours.from=8h --as ada
 law check ada notes.write --as helper          # only in the hours the law says
 law module remove ada scribe --as ada          # its grants go; what it recorded stays
+colophon module read examples/modules/scribe.json   # its kinds and translations too, as a library checks them
 ```
 
 Not here: sync, homes, encryption at rest. Those stay in colophon-core, which decides authority

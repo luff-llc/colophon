@@ -69,16 +69,24 @@ tested against the owner's own library.
    - Merge rules: `replace` (one record per `id`; the latest operation holds all of it),
      an operation that carries no field still replaces what was there),
      `fields` (one record per `id`; each field holds the value of the latest operation that
-     carried it; the record is listed once it holds every required field) and `append` (every
+     carried it; the record is listed once it holds every required field; `null` for a field that
+     is not required takes its value away) and `append` (every
      operation is its own item, never merged). "Latest" is the fold order the core already
      has: clock, then author, then operation ID. `set` and `counter` are not in the format.
    - After 0.6.0, version 2 adds an optional closed `rules` object. `transitions` maps a field
      to previous values and allowed next values. The empty source supplies the initial choices
      when the prior field is absent or holds an empty string. Allowed next values are nonempty.
      `requiredWhen` maps `field=value` to fields that must exist in the resulting record.
-     `writers` maps a field to member IDs, `any`, or `controllers`. A member proves controller
+     `writers` maps a field to member IDs, `any`, `controllers`, or `maker`: the author of the
+     record's first accepted write. A member proves controller
      standing with a same-account member link. The authority cited by the operation determines
      that standing. A replace cannot clear a transition field or bypass its writer rule.
+     `basis` names a declared `id` field, in a `fields` kind only. Each write to a record that
+     exists carries there the operation that last wrote it (`updated.operation` in answers), and
+     the first write of a record leaves it out. A write based on anything else is rejected, so of
+     two agents that take the same request one gets it and the other is told. Rejected writes and
+     withdrawn imports are no basis. Until a home has ordered the write, an earlier one can still
+     arrive and win, so treat a claim as settled only then.
    - Every reader with the namespace key checks the rules at the operation's position in fold order. An SDK
      refuses an invalid write before signing. An invalid signed payload increments `invalid`
      and leaves the record alone. Homes verify the signed kind authority without opening records.

@@ -209,6 +209,13 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             crate::tiers::cli(env, wanted, &o.positionals, o.yes())
         }
         "read" => read_namespace(env, wanted, rest),
+        "module" => {
+            let o = Opts::parse(rest, &["--into"], &[])?;
+            match o.positionals.as_slice() {
+                [read, file] if read == "read" => crate::module::read(file, o.get("--into")),
+                _ => Err(usage("module read <file> [--into <part>]")),
+            }
+        }
         "law" if changes_library(name, rest) => {
             let (owner, device) = dirs(env, wanted)?;
             let late = crate::cosign::LATE;

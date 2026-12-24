@@ -519,7 +519,7 @@ impl Account {
             ));
         }
         if let Some(kind) = kinds.as_ref().and_then(|k| k.get(name)) {
-            if let Err(why) = kind.check(&input) {
+            if let Err(why) = kind.payload_of(&mut input).and_then(|()| kind.check(&input)) {
                 return Ok(deny("invalidPayload", why));
             }
         }

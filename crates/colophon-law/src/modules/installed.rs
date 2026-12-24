@@ -4,6 +4,9 @@
 //!
 //! * `kinds`: the records it keeps, by namespace. They belong to the account and stay when the
 //!   module goes.
+//! * `translations`: how records of one kind read as records of another, each by its name. They are
+//!   documents of `conformance/translation`, kept in the library like its other records.
+//! * `agent`: what an agent that works for it is told and may touch.
 //! * `rules`: programs its grants are held to, each a [`RuleDocument`], by a name used only here.
 //! * `asks`: what it wants to do. Whoever installs it says which key or account does it.
 //!
@@ -15,6 +18,13 @@
 //!     { "id": "read", "acts": ["notes.read"] },
 //!     { "id": "write", "acts": ["notes.write"], "rules": { "hours": { "from": 9, "to": 17 } } } ] }
 //! ```
+//!
+//! A module that fits more than one app does not name the section it works in: `@` where a namespace
+//! or an act begins is the section it is put into (`@`, `@.tidy`, `@.write`). The document and its
+//! digest are the same everywhere, and its mark says where it went (`module:scribe@stock/`).
+//!
+//! A translation and an agent are kept here as they are written. Their own readers judge them, and
+//! whoever installs the module asks those before anything is signed.
 //!
 //! Only the asks and the rules touch the law, as grants whose ids begin with the module's mark
 //! (`module:scribe/`). So putting a module in, upgrading it and taking it out are ordinary changes
@@ -49,8 +59,12 @@ pub struct Module {
     pub name: String,
     pub about: String,
     pub kinds: Map<String, Value>,
+    pub translations: Map<String, Value>,
+    pub agent: Option<Map<String, Value>>,
     pub rules: BTreeMap<String, RuleDocument>,
     pub asks: Vec<Ask>,
+    /// The section it was put into, if it leaves that open.
+    pub section: Option<String>,
     /// The SHA-256 of its canonical text: which module this is, whatever it calls itself.
     pub digest: String,
 }
@@ -116,7 +130,16 @@ impl Module {
         let m = crate::file::obj(j, "a module")?;
         only_fields(
             m,
-            &["format", "name", "about", "kinds", "rules", "asks"],
+            &[
+                "format",
+                "name",
+                "about",
+                "kinds",
+                "translations",
+                "agent",
+                "rules",
+                "asks",
+            ],
             "a module",
         )?;
         if m.get("format").and_then(Value::as_str) != Some(MODULE_FORMAT) {
@@ -133,6 +156,19 @@ impl Module {
             }
             kinds.insert(ns.clone(), documents.clone());
         }
+        let mut translations = Map::new();
+        for (called, document) in object(m.get("translations"), "\"translations\"")? {
+            if document.get("name").and_then(Value::as_str) != Some(called) {
+                return Err(FileError(format!(
+                    "the translation {called} calls itself something else"
+                )));
+            }
+            translations.insert(called.clone(), document.clone());
+        }
+        let agent = match m.get("agent") {
+            None => None,
+            Some(agent) => Some(crate::file::obj(agent, "\"agent\"")?.clone()),
+        };
         let mut rules = BTreeMap::new();
         for (rule, document) in object(m.get("rules"), "\"rules\"")? {
             plain_name(rule)?;
@@ -156,16 +192,82 @@ impl Module {
                 .get("about")
                 .map_or(Ok(String::new()), |a| name(a, "\"about\""))?,
             kinds,
+            translations,
+            agent,
             rules,
             asks,
+            section: None,
             digest: crate::evidence::digest(canonical(j).as_bytes()),
         })
+    }
+
+    /// Whether it leaves open which section it works in.
+    pub fn is_open(&self) -> bool {
+        let ends = self
+            .translations
+            .values()
+            .flat_map(|t| [&t["from"], &t["to"]]);
+        let sections = ends.filter_map(|end| end["namespace"].as_str());
+        let acts = self.asks.iter().flat_map(|a| &a.acts);
+        (self
+            .kinds
+            .keys()
+            .chain(acts)
+            .map(String::as_str)
+            .chain(sections))
+        .any(|s| placed(s, "").is_some())
+    }
+
+    /// The module as it is in this section.
+    pub fn put_into(mut self, section: &str) -> Result<Module, Refused> {
+        let plain =
+            |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_');
+        if !(1..=128).contains(&section.len()) || !section.bytes().all(plain) {
+            return refuse(format!("{section:?} is not a section's name"));
+        }
+        if !self.is_open() {
+            return refuse(format!("{} names the sections it works in", self.name));
+        }
+        let mut kinds = Map::new();
+        for (ns, documents) in std::mem::take(&mut self.kinds) {
+            let ns = placed(&ns, section).unwrap_or(ns);
+            if kinds.contains_key(&ns) {
+                return refuse(format!("{} brings the kinds of {ns} twice", self.name));
+            }
+            kinds.insert(ns, documents);
+        }
+        self.kinds = kinds;
+        for act in self.asks.iter_mut().flat_map(|a| &mut a.acts) {
+            if let Some(there) = placed(act, section) {
+                *act = there;
+            }
+        }
+        for t in self.translations.values_mut() {
+            for end in ["from", "to"] {
+                let ns = t.get_mut(end).and_then(|end| end.get_mut("namespace"));
+                if let Some(Value::String(ns)) = ns {
+                    if let Some(there) = placed(ns, section) {
+                        *ns = there;
+                    }
+                }
+            }
+        }
+        self.section = Some(section.to_owned());
+        Ok(self)
+    }
+
+    /// What an account calls it: its name, and the section it was put into.
+    pub fn called(&self) -> String {
+        match &self.section {
+            Some(section) => format!("{}@{section}", self.name),
+            None => self.name.clone(),
+        }
     }
 
     /// What its grants' ids begin with. Two versions of one module share it, so putting the later
     /// one in replaces the earlier.
     pub fn mark(&self) -> String {
-        mark(&self.name)
+        mark(&self.called())
     }
 
     /// The grants it gets when `actor` does its asks. `settings` replaces what the module suggests,
@@ -175,6 +277,9 @@ impl Module {
         actor: &Validator,
         settings: &BTreeMap<String, Map<String, Value>>,
     ) -> Result<Vec<Grant>, Refused> {
+        if self.is_open() {
+            return refuse(format!("{} has to be put into a section", self.name));
+        }
         if let Some(rule) = settings.keys().find(|r| !self.rules.contains_key(*r)) {
             return refuse(format!("{} brings no rule called {rule}", self.name));
         }
@@ -213,7 +318,13 @@ impl Module {
     }
 }
 
-/// `module:NAME/`.
+/// A namespace or an act that begins with `@`, in the section it is put into.
+fn placed(name: &str, section: &str) -> Option<String> {
+    let rest = name.strip_prefix('@')?;
+    (rest.is_empty() || rest.starts_with('.')).then(|| format!("{section}{rest}"))
+}
+
+/// `module:NAME/`, where `NAME` is what [`Module::called`] says.
 pub fn mark(name: &str) -> String {
     format!("module:{name}/")
 }

@@ -90,6 +90,7 @@ impl Removals {
                 && may_remove(
                     auth,
                     &request.signer,
+                    record.author.as_ref() == Some(&request.signer),
                     request.authority,
                     &request.namespace,
                     &plain["payload"],
@@ -103,6 +104,7 @@ impl Removals {
 fn may_remove(
     auth: &RecordAuthority,
     signer: &str,
+    made: bool,
     seq: u64,
     namespace: &str,
     batch: &Value,
@@ -126,7 +128,7 @@ fn may_remove(
                             .state()
                             .kind_at(namespace, kind, seq)
                             .is_some_and(|document| {
-                                document.can_retract(&child["payload"], signer, linked)
+                                document.can_retract(&child["payload"], signer, linked, made)
                             }))
             })
         })
@@ -200,6 +202,7 @@ impl Account {
                 || !may_remove(
                     &self.d.auth,
                     self.identity().id(),
+                    record.author.as_deref() == Some(self.identity().id()),
                     self.d.auth.authority_seq(),
                     ns,
                     batch,

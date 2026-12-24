@@ -24,6 +24,7 @@ mod lookup;
 mod requests;
 pub mod mcp;
 pub mod migrate;
+pub mod module;
 pub mod owner;
 mod purchases;
 pub mod relay;
