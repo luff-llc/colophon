@@ -180,7 +180,7 @@ struct LibraryFollowingTests {
         #expect(said.title == "Update Tawny to keep syncing")
     }
 
-    @Test func aNoticeCardSaysWhyNothingChanged() {
+    @Test @MainActor func aNoticeCardSaysWhyNothingChanged() {
         #expect(LibraryActionModel.words(for: SessionError.leavesBehind([])) == NoticeWords.leavesBehind)
     }
 }
