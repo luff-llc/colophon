@@ -6,6 +6,7 @@
 use super::{malformed, require, Failure, Result, Unknown};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 
@@ -51,6 +52,31 @@ pub mod bounds {
     }
     /// Largest integer in a field defined by the spec (§2.2): 2^53 − 1.
     pub const MAX_INTEGER: u64 = (1 << 53) - 1;
+}
+
+/// Read signed JSON into a type, refusing a list that stands for an object. A derived reader
+/// takes the fields of a struct from a list too, by position, which no other reader of the
+/// format does: the two would disagree about the same bytes.
+pub(crate) fn from_signed<T: DeserializeOwned + Serialize>(
+    value: &Value,
+) -> std::result::Result<T, serde_json::Error> {
+    fn listed(given: &Value, read: &Value) -> bool {
+        match (given, read) {
+            (Value::Object(given), Value::Object(read)) => given
+                .iter()
+                .any(|(name, value)| read.get(name).is_some_and(|read| listed(value, read))),
+            (Value::Array(given), Value::Array(read)) => {
+                given.iter().zip(read).any(|(given, read)| listed(given, read))
+            }
+            (Value::Array(_), Value::Object(_)) => true,
+            _ => false,
+        }
+    }
+    let read: T = serde_json::from_value(value.clone())?;
+    if listed(value, &serde_json::to_value(&read)?) {
+        return Err(serde::de::Error::custom("a list stands for an object"));
+    }
+    Ok(read)
 }
 
 /// Encode a JSON value canonically (§2.1): object keys sorted recursively by their UTF-8 bytes,
@@ -588,6 +614,23 @@ pub fn compare_numbers(a: &Number, b: &Number) -> Option<std::cmp::Ordering> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_list_never_stands_for_a_signed_object() {
+        use crate::v05::{slots::Slot, vault::SealedBox};
+        use serde_json::json;
+        let (a, b) = ("QUFB", "QkJC");
+        let seal = json!({"enc": a, "ciphertext": b});
+        let slot = |sealed: Value| json!({"kind": "sealed", "controllers": ["c"], "label": "l", "sealed": sealed});
+        assert!(from_signed::<SealedBox>(&seal).is_ok());
+        assert!(from_signed::<Slot>(&slot(seal)).is_ok());
+        assert!(from_signed::<SealedBox>(&json!([a, b])).is_err());
+        assert!(from_signed::<Slot>(&slot(json!([a, b]))).is_err());
+        assert!(from_signed::<Slot>(&json!(["sealed", ["c"], "l", {"enc": a, "ciphertext": b}])).is_err());
+        let child = json!({"key": "k", "kind": "note", "payload": {}});
+        let batch = |child: Value| json!({"key": "k", "evidence": {}, "children": [child]});
+        assert!(from_signed::<crate::imports::ImportBatch>(&batch(child)).is_ok());
+        assert!(from_signed::<crate::imports::ImportBatch>(&batch(json!(["k", "note", {}, false]))).is_err());
+    }
     #[test]
     fn canonical_accepts_only_exact_bytes() {
         for ok in [

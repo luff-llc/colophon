@@ -163,7 +163,8 @@ pub struct Persisted {
 /// 21: grants end without a change of law.
 /// 22: a member keeps every share it was given, and an epoch names its key.
 /// 23: who was ended without a change of law, until the next one.
-const CHECKPOINT_VERSION: u32 = 23;
+/// 24: the documents of the rules a law names, and records held by one.
+const CHECKPOINT_VERSION: u32 = 24;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
@@ -1162,7 +1163,9 @@ impl Folder<'_> {
                         }
                         Err(state::Outcome::Fail(f))
                             if frozen
-                                || e.is_law()
+                                // A law entry its signers may make, in a newer format, stops
+                                // this reader: past it the law here would not be the law.
+                                || (e.is_law() && !matches!(f, Failure::NewerFormat(_)))
                                 || e.kind == CombinedLibrary::KIND
                                 || st.as_ref().is_some_and(|s| {
                                     s.protocol() != e.protocol() || state::retired_in_v1(s, e)

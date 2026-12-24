@@ -52,7 +52,7 @@ fn line(v: &Value) -> String {
 }
 
 fn digest(change: &Value) -> String {
-    colophon_law::evidence::digest(change.to_string().as_bytes())
+    colophon_law::evidence::digest(colophon_law::file::canonical(change).as_bytes())
 }
 
 fn labels(account: &Account, ids: &[String]) -> Vec<String> {

@@ -34,10 +34,23 @@ export function canonical(v) {
 }
 export const same = (a, b) => canonical(a) === canonical(b);
 
+/** Plain JSON whose numbers are whole and not negative, so that every reader reads them alike. */
+const isPlain = (v) => (typeof v === "number" ? isNat(v) : v === null || typeof v !== "object" || Object.values(v).every(isPlain));
+/** A rule speaks beside the keys, under a name made of its digest and its settings. */
+const VOICE = "rule:";
+export const voiceOf = ({ rule, with: settings }) => VOICE + canonical({ rule, with: settings });
+
 function checkRule(v) {
   if (v === "anyone" || v === "nobody") return;
   need(isObject(v), "unknown rule");
-  if ("key" in v) need(typeof closed(v, ["key"]).key === "string", "key is text");
+  if ("key" in v) {
+    need(typeof closed(v, ["key"]).key === "string", "key is text");
+    need(!v.key.startsWith(VOICE), "a key named like a rule");
+  } else if ("rule" in v) {
+    closed(v, ["rule"], ["with"]);
+    need(typeof v.rule === "string" && /^[0-9a-f]{64}$/.test(v.rule), "a rule by its digest");
+    need(v.with === undefined || (isObject(v.with) && isPlain(v.with)), "settings");
+  }
   else if ("account" in v) {
     closed(v, ["account", "level"]);
     need(typeof v.account === "string" && LEVELS.includes(v.level), "an account at a level");
@@ -52,6 +65,15 @@ function checkRule(v) {
     v[op].forEach(checkRule);
   }
 }
+
+/** With the settings written out: `{}` where there were none. */
+const settled = (v) => {
+  if (!isObject(v)) return v;
+  if (v.rule !== undefined) return { rule: v.rule, with: v.with ?? {} };
+  if (v.of) return { ...v, of: v.of.map(settled) };
+  if (v.both) return { both: v.both.map(settled) };
+  return v.either ? { either: v.either.map(settled) } : v;
+};
 
 export const RULES = ["use", "sensitive", "amend", "veto", "recovery"];
 
@@ -70,6 +92,7 @@ export function readLaw(file) {
   const law = { levels: {}, grants: [], revision: 0, amendDelay: 0, veto: "nobody", recovery: "nobody",
     recoveryDelay: 0, version: 1, ...file };
   RULES.forEach((r) => checkRule(law[r]));
+  RULES.forEach((r) => { law[r] = settled(law[r]); });
   need(LEVELS.includes(law.defaultLevel), "defaultLevel");
   need(isObject(law.levels) && Object.values(law.levels).every((l) => LEVELS.includes(l)), "levels");
   for (const f of ["revision", "amendDelay", "recoveryDelay"]) need(isNat(law[f]), f);
@@ -80,6 +103,7 @@ export function readLaw(file) {
     closed(given, ["id", "holder", "acts"], ["passOn", "reach", "since", "expires", "cap", "budget"]);
     const g = { passOn: false, reach: "use", since: 0, ...given };
     checkRule(g.holder);
+    g.holder = settled(g.holder);
     need(typeof g.id === "string" && typeof g.passOn === "boolean" && LEVELS.includes(g.reach), "a grant");
     need(Array.isArray(g.acts) && g.acts.every((a) => typeof a === "string"), "acts");
     for (const f of ["since", "expires", "cap", "budget"]) need(!(f in g) || isNat(g[f]), f);
@@ -93,6 +117,22 @@ export function readLaw(file) {
 const parts = (rule) => rule.of ?? rule.both ?? rule.either ?? [];
 export const keysOf = (rule) => (rule.key !== undefined ? [rule.key] : parts(rule).flatMap(keysOf));
 export const accountsOf = (rule) => (rule.account !== undefined ? [rule.account] : parts(rule).flatMap(accountsOf));
+export const rulesOf = (rule) => (rule.rule !== undefined ? [rule] : parts(rule).flatMap(rulesOf));
+/** Every rule a law asks, in its own rules and in who holds its grants. */
+export const rulesIn = (law) => [...RULES.map((r) => law[r]), ...law.grants.map((g) => g.holder)].flatMap(rulesOf);
+
+/**
+ * "yes", "no" or "unknown" to a question that depends on which rules say yes: `holds` is given
+ * their voices. `says` answers for one rule; a rule is asked only if its answer can matter. */
+export function settle(rules, says, holds) {
+  const voices = (list) => list.map(voiceOf);
+  const none = holds([]);
+  if (none || rules.length === 0 || !holds(voices(rules))) return none ? "yes" : "no";
+  const said = rules.map((r) => [r, says(r)]);
+  const saying = (...answers) => voices(said.filter(([, a]) => answers.includes(a)).map(([r]) => r));
+  if (holds(saying("yes"))) return "yes";
+  return holds(saying("yes", "unknown")) ? "unknown" : "no";
+}
 
 /** Do `keys` together meet `rule`? An account speaks when its own law, at that level, is met. */
 export function speaks(world, keys, rule) {
@@ -101,6 +141,7 @@ export function speaks(world, keys, rule) {
     if (r === "anyone") return true;
     if (r === "nobody") return false;
     if (r.key !== undefined) return keys.includes(r.key);
+    if (r.rule !== undefined) return keys.includes(voiceOf(r));
     if (r.account !== undefined) return met.has(`${r.level} ${r.account}`);
     if (r.both) return r.both.every(holds);
     if (r.either) return r.either.some(holds);

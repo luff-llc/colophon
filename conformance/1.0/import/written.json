@@ -208,6 +208,11 @@
       "why": "text in its place",
       "written": "Kitchen iPad",
       "expect": "malformed"
+    },
+    {
+      "why": "the fields as a list, in order",
+      "written": ["0123456789abcdef0123456789abcdef", "Kitchen iPad", "device", "2024-02-29T23:59:59Z"],
+      "expect": "malformed"
     }
   ]
 }

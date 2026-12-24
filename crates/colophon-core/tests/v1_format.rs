@@ -27,6 +27,7 @@ use colophon_core::v05::records::RecordAuthority;
 use colophon_core::v05::vault::EcdhOutput;
 use colophon_core::v05::Failure;
 use colophon_law::file;
+use colophon_law::rules::Answer;
 use kit::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -323,7 +324,10 @@ fn answer(case: &Value) -> Value {
             let keys: Vec<String> = strings(&q["keys"]).into_iter().collect();
             let at = parse_date(q["at"].as_str().unwrap()).unwrap();
             let mut q = q.clone();
-            q["allowed"] = json!(state.permits_at(&keys, q["act"].as_str().unwrap(), at));
+            q["allowed"] = match state.answer_at(&keys, q["act"].as_str().unwrap(), at) {
+                Answer::Unknown => json!("cannot tell"),
+                answer => json!(answer == Answer::Yes),
+            };
             q
         })
         .collect();

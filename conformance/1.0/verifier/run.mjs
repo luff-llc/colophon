@@ -4,7 +4,7 @@ import { EPOCH, openEpoch } from "./epochs.mjs";
 import { KIND } from "./kinds.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { memberGranted, readWritten, sha, verify } from "./history.mjs";
+import { answer, memberGranted, readWritten, sha, verify } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -40,6 +40,28 @@ for (const line of readFileSync(at(`${model}vectors.jsonl`), "utf8").split("\n")
 if (judged === 0) wrong.push("no law vector was judged");
 console.log(`law: ${judged} reference answers judged; ${passed} of kinds this reader does not answer`);
 
+// ---- what installed rules change ---------------------------------------------------------------
+const ruled = Object.fromEntries(Object.entries(json(`${model}rules-worlds.json`).worlds)
+  .map(([name, w]) => [name, Object.fromEntries(Object.entries(w).map(([id, l]) => [id, law.readLaw(l)]))]));
+const settled = (v, w, holds) => {
+  const said = new Map(v.says.map((s) => [law.voiceOf(s), s.says]));
+  return law.settle(Object.values(w).flatMap(law.rulesIn), (r) => said.get(law.voiceOf(r)) ?? "unknown",
+    (rules) => holds([...v.keys, ...rules]));
+};
+const ruledAnswers = {
+  ruled: (v, w) => settled(v, w, (keys) => law.permits(w, keys, v.target, v.act, v.now)),
+  ruledAmend: (v, w) => settled(v, w, (keys) => law.speaks(w, keys, w[v.target].amend)),
+};
+let asked = 0;
+for (const line of readFileSync(at(`${model}rules.jsonl`), "utf8").split("\n")) {
+  const v = line && JSON.parse(line);
+  if (!ruledAnswers[v?.kind]) continue;
+  asked += 1;
+  expectSame(line.slice(0, 200), ruledAnswers[v.kind](v, ruled[v.world]), v.expect);
+}
+if (asked === 0) wrong.push("no answer about a rule was judged");
+console.log(`rules: ${asked} reference answers judged`);
+
 // ---- the signed cases -------------------------------------------------------------------------
 const cases = readdirSync(at("../law/")).filter((f) => f.endsWith(".json")).sort();
 let entries = 0;
@@ -66,7 +88,8 @@ for (const file of cases) {
       readers: c.expect.readers?.map((q) => ({ ...q, opens: openEpoch(s, q) !== undefined })),
       members: [...s.members.keys()].filter((id) => memberGranted(s, v.world, id, s.issued)).sort(),
       answers: c.expect.answers.map((q) => ({
-        ...q, allowed: law.permits(v.world, q.keys, s.library, q.act, Math.floor(Date.parse(q.at) / 1000)),
+        ...q, allowed: { yes: true, no: false, unknown: "cannot tell" }[answer(s, v.world, q.act, s.library, Date.parse(q.at),
+          (rules) => law.permits(v.world, [...q.keys, ...rules], s.library, q.act, Math.floor(Date.parse(q.at) / 1000)))],
       })),
     };
   } catch (error) {

@@ -1,6 +1,7 @@
 //! Encrypted import publication, immutable evidence and historical alternatives.
 //! The enclosing ordinary operation supplies encryption, signature, admission and namespace scope.
 use super::{Account, LawEvidence, PendingAction, UnprovenKey};
+use crate::v05::encoding::from_signed;
 use crate::v05::write::SignatureResult;
 use crate::{
     domain::{AuthorContext, DomainModule, ProjectionState},
@@ -100,7 +101,7 @@ impl Written {
         let Some(value) = evidence.get("written") else {
             return Ok(None);
         };
-        let written: Self = serde_json::from_value(value.clone())?;
+        let written: Self = from_signed(value)?;
         ensure(
             crate::v05::encoding::is_lower_hex(&written.author, 32)
                 && written.label.len() <= 200
@@ -137,7 +138,7 @@ fn check_blob_operation(kind: &str, payload: &Value) -> Result<()> {
         "Invalid blob reference",
     )?;
     if kind == "colophon.blobPublish" {
-        serde_json::from_value::<crate::blobs::BlobManifest>(payload["manifest"].clone())?
+        from_signed::<crate::blobs::BlobManifest>(&payload["manifest"])?
             .validate()?;
     } else {
         ensure(
@@ -247,7 +248,7 @@ impl ImportState {
             canonical(payload)?.len() <= MAX_BATCH_BYTES,
             "Import batch exceeds 1 MiB",
         )?;
-        let batch: ImportBatch = serde_json::from_value(payload.clone())?;
+        let batch: ImportBatch = from_signed(payload)?;
         ensure(
             !batch.key.is_empty() && batch.key.len() <= 8192,
             "Invalid import identity",
@@ -525,7 +526,7 @@ impl ImportState {
         if op.kind == "colophon.blobPublish" {
             ensure(!reference.is_empty(), "Invalid blob reference")?;
             let manifest: crate::blobs::BlobManifest =
-                serde_json::from_value(op.payload["manifest"].clone())?;
+                from_signed(&op.payload["manifest"])?;
             manifest.validate()?;
             let digest = manifest.descriptor.digest.clone();
             ensure(
@@ -1038,7 +1039,7 @@ impl CopyPlan {
             .filter(|op| op.kind == "colophon.blobPublish")
             .filter_map(|op| {
                 let descriptor: crate::blobs::BlobDescriptor =
-                    serde_json::from_value(op.payload["manifest"]["descriptor"].clone()).ok()?;
+                    from_signed(&op.payload["manifest"]["descriptor"]).ok()?;
                 seen.insert((op.namespace.clone(), descriptor.digest.clone()))
                     .then(|| (op.namespace.clone(), descriptor))
             })
@@ -1534,7 +1535,7 @@ impl Account {
             op.level == Level::Write && op.version == 1,
             "unsupported import envelope version",
         )?;
-        let batch: ImportBatch = serde_json::from_value(op.payload.clone())
+        let batch: ImportBatch = from_signed(&op.payload)
             .map_err(|_| malformed("invalid source import"))?;
         let bytes = crate::records::canonical(&batch).map_err(|e| malformed(e.to_string()))?;
         require(
@@ -2372,8 +2373,8 @@ impl Account {
             let child = &batch.children[0];
             let fold = &self.d.folded[ns].fold;
             if child.kind == "colophon.blobPublish" {
-                let Ok(descriptor) = serde_json::from_value::<crate::blobs::BlobDescriptor>(
-                    child.payload["manifest"]["descriptor"].clone(),
+                let Ok(descriptor) = from_signed::<crate::blobs::BlobDescriptor>(
+                    &child.payload["manifest"]["descriptor"],
                 ) else {
                     ImportReport::issue(
                         &mut report.operation_blockers,

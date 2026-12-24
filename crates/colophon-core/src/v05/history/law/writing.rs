@@ -102,8 +102,8 @@ impl State {
                     if entry.access < need {
                         continue;
                     }
-                    let before = was && self.law_allows_records_at(&id, ns, need, at_ms);
-                    let after = is && next.law_allows_records_at(&id, ns, need, at_ms);
+                    let before = was && self.could_write(&id, ns, need, at_ms);
+                    let after = is && next.could_write(&id, ns, need, at_ms);
                     if before != after {
                         changes.insert(
                             (id.clone(), ns.clone(), need == Access::Propose),

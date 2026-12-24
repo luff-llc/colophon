@@ -5,6 +5,7 @@
 mod ending;
 mod epochs;
 mod kinds;
+mod rules;
 
 use crate::kit::*;
 use serde_json::{json, Map, Value};
@@ -192,6 +193,8 @@ struct Case {
     newer_kinds: BTreeMap<String, Vec<String>>,
     /// Who can open which epoch with what it was sent.
     readers: Vec<Value>,
+    /// What the engine says to each question a reader has to ask it.
+    engine: Vec<Value>,
 }
 
 impl Case {
@@ -228,6 +231,7 @@ impl Case {
             epochs: BTreeMap::new(),
             newer_kinds: BTreeMap::new(),
             readers: vec![],
+            engine: vec![],
         }
     }
     fn id(&self) -> String {
@@ -491,7 +495,7 @@ impl Case {
                 .map(|(account, grant, since)| json!({"account": account, "grant": grant, "since": since}))
                 .collect();
         }
-        for (field, list) in [("receipts", &self.receipts), ("heads", &self.heads)] {
+        for (field, list) in [("receipts", &self.receipts), ("heads", &self.heads), ("engine", &self.engine)] {
             if !list.is_empty() {
                 case[field] = json!(list);
             }
@@ -538,6 +542,7 @@ pub fn build(format: &Value) -> Out {
     ending::cases(&mut out);
     epochs::cases(&mut out);
     kinds::cases(&mut out);
+    rules::cases(&mut out);
     members(&mut out);
     approvers(&mut out);
     links(&mut out);
@@ -750,14 +755,11 @@ fn laws(out: &mut Out) {
 
     let mut c = Case::new(
         "A law in a later version of the language",
-        "A later version is newerFormat only when the signers could have made the change; the law in force stays, and the history goes on.",
+        "A later version is newerFormat only when the signers could have made the change; the history stops there, for past it the law this reader has is not the law.",
         &a,
     );
     let later = with(&law(key(&a)), json!({"version": 2, "somethingNew": true}));
-    c.refuse(
-        c.sign(&c.change("amend", &later, sg![a], 60)),
-        "newerFormat",
-    );
+    c.stops = Some((c.sign(&c.change("amend", &later, sg![a], 60)), "newerFormat"));
     let mut e = c.change("amend", &later, sg![a], 60);
     e.statement = c.statement(json!({"amend": law_digest(&law(key(&a)))}));
     c.refuse(c.sign(&e), "malformed");
@@ -1956,16 +1958,18 @@ fn members(out: &mut Out) {
         carry(&c, &l, "members", json!([good, good]), 60),
         "malformed",
     );
-    c.refuse(
-        carry(
-            &c,
-            &l,
-            "members",
-            json!([with(&good, json!({"note": "more"}))]),
-            60,
-        ),
-        "newerFormat",
+    let mut later = Case::new(
+        "A member written in a later version",
+        "A field of a member this reader does not know is newerFormat, and the history stops there, only when the signers could have let a member in.",
+        &a,
     );
+    let more = json!([with(&good, json!({"note": "more"}))]);
+    later.stops = Some((carry(&later, &l, "members", more.clone(), 60), "newerFormat"));
+    let mut e = later.change("amend", &l, sg![B], 60);
+    e.keys = vec![descriptor(&*B, "Other")];
+    e.fields["members"] = more;
+    later.refuse(later.sign(&e), "badSignature");
+    later.write(out, "member-later-version");
     c.refuse(
         carry(
             &c,

@@ -47,6 +47,7 @@ use super::signature::RawEnvelope;
 use super::terms::{valid_namespace, Access};
 use super::vault::{EcdhOutput, SealedBox, VaultPublic, VaultSeed};
 use super::{bad_signature, malformed, require, Failure, Reason, Result, Unknown};
+use colophon_law::rules::Answer;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -857,7 +858,7 @@ impl RecordAuthority {
                         continue;
                     };
                     for (rid, sb) in seals {
-                        if let Ok(sb) = serde_json::from_value::<SealedBox>(sb.clone()) {
+                        if let Ok(sb) = super::encoding::from_signed::<SealedBox>(sb) {
                             // Every one is kept: a later share repairs a bad one, and
                             // never takes the place of a good one.
                             let held = recipients.entry(rid.clone()).or_default();
@@ -1876,14 +1877,20 @@ fn judge_candidate(
     // A revoked author still has to pass the separate signed revocation below.
     // For a continuing member the law checked at the cited interval applies.
     // Its current membership was checked above in both open and closed intervals.
-    if interval == Some(Retained::Lost)
-        || (member.revoked_seq.is_none()
-            && interval.is_none()
-            && !auth
-                .state()
-                .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1))
-    {
-        j.outcome = Outcome::Refused("notGranted");
+    let allowed = if interval == Some(Retained::Lost) {
+        Answer::No
+    } else if member.revoked_seq.is_none() && interval.is_none() {
+        auth.state()
+            .law_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
+    } else {
+        Answer::Yes
+    };
+    if allowed != Answer::Yes {
+        // A record that turns on a rule this version cannot run is held alone.
+        j.outcome = match allowed {
+            Answer::Unknown => Outcome::NewerFormat,
+            _ => Outcome::Refused("notGranted"),
+        };
         return j;
     }
     let entry = member.record_entry_at(&hd.namespace, hd.authority);

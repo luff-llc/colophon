@@ -491,7 +491,7 @@ impl State {
                     || self.controller_provisional(id).is_some()
                     || self.suspended(id, issued)
             })
-            || !colophon_law::model::speaks(&self.world(), signers, &self.law_in_force().amend)
+            || !self.may_combine(signers, issued)?
         {
             return Err(bad_signature(
                 "the left library's amend rule must sign the successor",
@@ -3587,7 +3587,7 @@ fn vault_entry(s: &State, e: &Entry) -> Step<State> {
         },
         suspended_ok: false,
     };
-    let ok = (!s.adopted() || s.permits_at(std::slice::from_ref(&e.by), "vault", e.issued))
+    let ok = (!s.adopted() || s.decides_at(std::slice::from_ref(&e.by), "vault", e.issued)?)
         && s.current_principal(&e.by, claim, e.issued).is_ok()
         && s.retiring
             .as_ref()
@@ -3907,7 +3907,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
         s.check_combined_signers(&signers, e.issued)?;
     } else if e.kind != "keyring" || s.adopted() {
         let act = match e.kind.as_str() {
-            "renew" => s.renew_act(v.get("expires").is_some(), &signers, e.issued),
+            "renew" => s.renew_act(v.get("expires").is_some(), &signers, e.issued)?,
             kind => kind,
         };
         s.check_immediate_votes(act, &signers, e.issued)?;
@@ -3984,9 +3984,9 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }
-            let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued);
+            let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued)?;
             if act == "rekey" {
-                let alone = |id: &String| s.permits_at(std::slice::from_ref(id), "read", e.issued);
+                let alone = |id: &String| s.permits_by_keys(std::slice::from_ref(id), "read", e.issued);
                 if s.is_v1() && !signers.iter().any(alone) {
                     return Err(bad_signature(
                         "renew: an owner alone seals only what both may read",
@@ -3994,7 +3994,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     .into());
                 }
                 crate::v05::require(
-                    s.permits_at(&signers, "read", e.issued)
+                    s.permits_by_keys(&signers, "read", e.issued)
                         && r.shares.iter().all(|share| {
                             s.law_allows_records_at(
                                 &r.member,

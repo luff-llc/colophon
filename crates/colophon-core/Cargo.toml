@@ -8,6 +8,9 @@ rust-version.workspace = true
 [features]
 default = ["parallel"]
 parallel = []
+# Run the rules an account installs. A reader without it holds what turns on one as from a newer
+# version.
+rules = ["colophon-law/cedar"]
 # Per-thread counts of history verifications and recording-entry builds, for tests that bound
 # work by counting (v05::history::work). Off in every shipped build.
 work-counters = []

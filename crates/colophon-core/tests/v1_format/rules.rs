@@ -1,0 +1,414 @@
+//! Rules an account installs: small programs a law asks wherever it may name a key.
+//!
+//! The core runs them. The second reader has no engine, so a case lists what the engine says to
+//! each question that matters (`engine`): written here by hand, as everything else is.
+
+use super::epochs::{epoch, library, made, plain, NS};
+use super::*;
+
+const CARRIED: &str = "A law names a rule by the SHA-256 of its document and the settings it is used under. The entry that first brings a law naming it, for the library or an account it owns, carries the document in rules, by that digest. rules holds nothing its laws do not name, and is left out when it would be empty. The history keeps every document it carried. A document is any JSON object that says its format and its engine as text, with whole numbers, in at most 65536 bytes.";
+const ASKED: &str = "A rule says yes or no to an act on an account at a time: the entry's, or for a recorded act the time its home recorded it. It speaks beside the signers, never in their place unless the law says so. What it says of law.amend, law.recover and law.veto counts for a change of law, when it is proposed and again when it is enacted. A rule that fails says no.";
+const UNKNOWN: &str = "A reader that cannot run a rule, for its engine or its format is another, never guesses. Where the answer cannot matter it reads on. An entry that turns on it is newerFormat, and the history stops there.";
+const READS: &str = "A rule never makes a reader: whoever makes an epoch or seals one alone must be able to read with every rule saying no.";
+
+const HOURS: &str = "permit(principal, action, resource) when {\n  context.now.offset(duration(context.settings.offset)).toTime() >= duration(context.settings.from) &&\n  context.now.offset(duration(context.settings.offset)).toTime() < duration(context.settings.to)\n};";
+/// Before nine, and after. The cases begin at eight.
+const EARLY: i64 = 600;
+const OPEN: i64 = 4_000;
+
+fn hours() -> Value {
+    json!({"format": "colophon/rule/1", "engine": "cedar/4", "source": HOURS})
+}
+/// A rule no reader of 1.0 can run.
+fn foreign() -> Value {
+    json!({"format": "colophon/rule/1", "engine": "abacus/9", "beads": 100})
+}
+fn digest(document: &Value) -> String {
+    sha(&canonical(document))
+}
+fn office() -> Value {
+    json!({"rule": digest(&hours()), "with": {"from": "9h", "offset": "0h", "to": "17h"}})
+}
+fn unknown() -> Value {
+    json!({"rule": digest(&foreign()), "with": {}})
+}
+fn both(a: Value, b: Value) -> Value {
+    json!({"both": [a, b]})
+}
+fn either(a: Value, b: Value) -> Value {
+    json!({"either": [a, b]})
+}
+fn documents(of: &[Value]) -> Value {
+    Value::Object(of.iter().map(|d| (digest(d), d.clone())).collect())
+}
+
+/// The owner alone decides. K1 is a helper with no grant yet, and the agent is in.
+fn plain_library(title: &'static str, rule: &'static str) -> Case {
+    let mut c = Case::new(title, rule, &A);
+    let mut l = c.next(json!({"defaultLevel": "amend"}));
+    l["levels"]["member.remove"] = json!("sensitive");
+    l["levels"]["notes.write"] = json!("use");
+    l["grants"].as_array_mut().unwrap().extend([member_grant(&AGENT_K), grant("helper", key(&*K1), &["help"])]);
+    let mut e = c.change("amend", &l, sg![A], 60);
+    e.keys = vec![descriptor(&*K1, "Helper")];
+    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(AGENT_K.id.clone());
+    c
+}
+fn granting(c: &Case, more: impl IntoIterator<Item = Value>) -> Value {
+    let mut l = c.law.clone();
+    l["grants"].as_array_mut().unwrap().extend(more);
+    l
+}
+fn bring(c: &Case, operation: &str, l: &Value, rules: Value, at: i64) -> Value {
+    let mut e = c.change(operation, l, sg![A], at);
+    e.fields["rules"] = rules;
+    c.sign(&e)
+}
+/// What the office hours say, wherever the case needs it.
+fn says(c: &mut Case, act: &str, at: i64) {
+    let open = (3_600..32_400).contains(&at);
+    let mut q = with(&office(), json!({"act": act, "at": T0_SECONDS + at, "says": if open { "yes" } else { "no" }}));
+    q["account"] = json!(c.id());
+    c.engine.push(q);
+}
+fn ends(c: &Case, member: &Key, signers: &[&dyn Signer], at: i64) -> Value {
+    let mut e = c.act("end", "member.remove", signers, at);
+    e.fields = json!({"removed": [nothing_kept(member)]});
+    c.sign(&e)
+}
+fn remover(holder: Value) -> Value {
+    with(&grant("remover", holder, &["member.remove"]), json!({"reach": "sensitive"}))
+}
+
+pub fn cases(out: &mut Out) {
+    carried(out);
+    asked(out);
+    doors(out);
+    not_runnable(out);
+    endings(out);
+    readers(out);
+    written(out);
+}
+
+fn carried(out: &mut Out) {
+    let mut c = plain_library("A law that names a rule brings its document", CARRIED);
+    let l = granting(&c, [grant("desk", both(key(&*K1), office()), &["notes.write"])]);
+    c.refuse(c.sign(&c.change("amend", &l, sg![A], 120)), "malformed");
+    let padded = |n: usize| with(&hours(), json!({"note": "x".repeat(n)}));
+    let room = 65_536 - canonical(&padded(0)).len();
+    let bad = [
+        json!({}),
+        json!([hours()]),
+        json!(null),
+        json!({digest(&foreign()): hours()}),
+        documents(&[hours(), foreign()]),
+        documents(&[foreign()]),
+        json!({digest(&hours()): HOURS}),
+    ];
+    for rules in bad {
+        c.refuse(bring(&c, "amend", &l, rules, 120), "malformed");
+    }
+    // What is no document at all is refused under its own digest too.
+    for document in [
+        json!({"engine": "cedar/4", "source": HOURS}),
+        json!({"format": "colophon/rule/1", "source": HOURS}),
+        json!({"format": 1, "engine": "cedar/4", "source": HOURS}),
+        with(&hours(), json!({"note": -1})),
+        with(&hours(), json!({"note": 1.5})),
+        padded(room + 1),
+    ] {
+        let rule = json!({"rule": digest(&document), "with": {}});
+        let l = granting(&c, [grant("desk", both(key(&*K1), rule), &["notes.write"])]);
+        c.refuse(bring(&c, "amend", &l, documents(&[document]), 120), "malformed");
+    }
+    let mut act = c.act("end", "member.remove", sg![A], 120);
+    act.fields = json!({"removed": [nothing_kept(&AGENT_K)], "rules": documents(&[hours()])});
+    c.refuse(c.sign(&act), "malformed");
+    let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
+    c.installed(env, &l);
+    // Kept: named again without it, under other settings, or after a law that did without.
+    let mut other = office();
+    other["with"]["to"] = json!("12h");
+    let l = granting(&c, [grant("mornings", both(key(&*K1), other), &["notes.write"])]);
+    c.amend(&l, sg![A], 130);
+    let without = with(&c.law, json!({"grants": [member_grant(&AGENT_K)]}));
+    c.amend(&without, sg![A], 140);
+    let l = granting(&c, [grant("desk", both(key(&*K1), office()), &["notes.write"])]);
+    c.amend(&l, sg![A], 150);
+    // The largest document there may be, and one already there may come again.
+    let large = padded(room);
+    let l = granting(&c, [grant("large", both(key(&*K1), json!({"rule": digest(&large), "with": {}})), &["notes.write"])]);
+    let env = bring(&c, "amend", &l, documents(&[hours(), large]), 160);
+    c.installed(env, &l);
+    c.write(out, "rule-carried");
+
+    let mut c = plain_library("The law of an owned account names a rule", CARRIED);
+    let owned = with(&law(both(key(&*K1), office())), json!({"amend": account(&c.id(), "amend")}));
+    let id = account_of(&owned, "app");
+    let l = granting(&c, [grant("app", account(&id, "use"), &["notes.write"])]);
+    let founding = |c: &Case, rules: Option<Value>| {
+        let mut e = c.change("amend", &l, sg![A], 120);
+        e.fields["accounts"] = json!({id.clone(): owned.clone()});
+        e.fields["founded"] = json!({id.clone(): "app"});
+        if let Some(rules) = rules {
+            e.fields["rules"] = rules;
+        }
+        c.sign(&e)
+    };
+    c.refuse(founding(&c, None), "malformed");
+    let env = founding(&c, Some(documents(&[hours()])));
+    c.installed(env, &l);
+    c.owned.insert(id.clone(), owned.clone());
+    for (at, open) in [(EARLY, false), (OPEN, true)] {
+        says(&mut c, "notes.write", at);
+        c.answer(sg![K1], "notes.write", at, open);
+    }
+    c.write(out, "rule-owned-account");
+}
+
+fn asked(out: &mut Out) {
+    let mut c = plain_library("A grant held in office hours", ASKED);
+    let l = granting(&c, [
+        grant("desk", both(key(&*K1), office()), &["notes.write"]),
+        remover(both(key(&*K1), office())),
+        grant("anyone", office(), &["notes.write"]),
+    ]);
+    let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
+    c.installed(env, &l);
+    for act in ["member.remove", "notes.write"] {
+        says(&mut c, act, EARLY);
+        says(&mut c, act, OPEN);
+        says(&mut c, act, 32_399);
+        says(&mut c, act, 32_400);
+    }
+    // Before nine the owner still may: a rule holds only the grant that names it.
+    c.refuse(ends(&c, &AGENT_K, sg![K1], EARLY), "badSignature");
+    c.refuse(ends(&c, &AGENT_K, sg![B], OPEN), "badSignature");
+    let env = ends(&c, &AGENT_K, sg![K1], OPEN);
+    let (me, agent) = (c.id(), AGENT_K.id.clone());
+    c.left(env, &me, &agent, 1);
+    c.answer(sg![K1], "member.remove", EARLY, false);
+    c.answer(sg![K1], "member.remove", 32_399, true);
+    c.answer(sg![K1], "member.remove", 32_400, false);
+    c.answer(sg![], "member.remove", OPEN, false);
+    // A rule alone in a door opens it to whoever comes in time.
+    c.answer(sg![], "notes.write", OPEN, true);
+    c.answer(sg![], "notes.write", EARLY, false);
+    c.write(out, "rule-hours");
+
+    let mut c = plain_library("A rule that fails says no", ASKED);
+    // The settings lack what its text asks for.
+    let broken = json!({"rule": digest(&hours()), "with": {}});
+    let l = granting(&c, [remover(both(key(&*K1), broken.clone()))]);
+    let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
+    c.installed(env, &l);
+    let me = c.id();
+    c.engine.push(with(&broken, json!({"account": me, "act": "member.remove", "at": T0_SECONDS + OPEN, "says": "no"})));
+    c.refuse(ends(&c, &AGENT_K, sg![K1], OPEN), "badSignature");
+    c.write(out, "rule-fails");
+}
+
+fn doors(out: &mut Out) {
+    let mut c = plain_library("The law changes in office hours only", ASKED);
+    let l = with(&c.law, json!({"amend": both(key(&*A), office())}));
+    let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
+    c.installed(env, &l);
+    says(&mut c, "law.amend", EARLY);
+    says(&mut c, "law.amend", OPEN);
+    let wanted = with(&c.law, json!({"use": key(&*K1)}));
+    c.refuse(c.sign(&c.change("amend", &wanted, sg![A], EARLY)), "badSignature");
+    c.amend(&wanted, sg![A], OPEN);
+    c.write(out, "rule-amend");
+
+    // Changes wait 100 s. The rule is asked when one is proposed and again when it is enacted.
+    let mut c = Case::new("A change that waits is asked about twice", ASKED, &A);
+    let home = c.home(&A, 10);
+    let l = c.next(json!({"amend": both(key(&*A), office()), "amendDelay": 100, "veto": both(key(&*K1), office()),
+        "recovery": both(key(&*K1), office()), "recoveryDelay": 100}));
+    let mut e = c.change("amend", &l, sg![A], 60);
+    e.keys = vec![descriptor(&*K1, "Watcher")];
+    e.fields["rules"] = documents(&[hours()]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    const LAST: i64 = 32_390;
+    for at in [EARLY, OPEN, OPEN + 10, OPEN + 20, LAST, LAST + 120, LAST + 130] {
+        for act in ["law.amend", "law.recover", "law.veto"] {
+            says(&mut c, act, at);
+        }
+    }
+    let wanted = c.next(json!({"use": key(&*K1)}));
+    for operation in ["propose", "proposeRecovery"] {
+        let signer = if operation == "propose" { sg![A] } else { sg![K1] };
+        c.refuse(c.sign(&c.change(operation, &wanted, signer, EARLY)), "badSignature");
+    }
+    c.propose("propose", &wanted, sg![A], OPEN);
+    c.refuse(c.sign(&c.act("cancel", "cancel", sg![K1], OPEN)), "malformed");
+    // The watcher takes it back, in office hours.
+    let env = c.sign(&c.act("cancel", "cancel", sg![K1], OPEN + 10));
+    c.accept(env);
+    c.law["revision"] = json!(c.revision() + 1);
+    c.waiting.clear();
+    let recovery = c.propose("proposeRecovery", &wanted, sg![K1], LAST);
+    c.receipts.push(c.receipt(&home, &recovery, LAST));
+    // It came due after hours.
+    c.refuse(c.enact(&recovery, LAST + 120), "badSignature");
+    c.refuse(c.sign(&c.act("cancel", "cancel", sg![K1], LAST + 130)), "badSignature");
+    c.now = 200_000;
+    let morning = 86_400 + OPEN;
+    c.engine.push(with(&office(), json!({"account": c.id(), "act": "law.recover", "at": T0_SECONDS + morning, "says": "yes"})));
+    let env = c.enact(&recovery, morning);
+    c.installed(env, &wanted);
+    c.write(out, "rule-waiting-change");
+}
+
+fn not_runnable(out: &mut Out) {
+    let setup = |title: &'static str, more: Vec<Value>, documents_of: &[Value]| {
+        let mut c = plain_library(title, UNKNOWN);
+        let l = granting(&c, more);
+        let env = bring(&c, "amend", &l, documents(documents_of), 120);
+        c.installed(env, &l);
+        c
+    };
+    let mut c = setup("A rule for another engine, where it cannot matter", vec![
+        remover(both(key(&*K1), unknown())),
+        grant("desk", both(key(&*K1), unknown()), &["notes.write"]),
+    ], &[foreign()]);
+    // Its signer could not do this whatever the rule said.
+    c.refuse(ends(&c, &AGENT_K, sg![B], 130), "badSignature");
+    // And the owner may, whatever it says.
+    let env = ends(&c, &AGENT_K, sg![A], 140);
+    let (me, agent) = (c.id(), AGENT_K.id.clone());
+    c.left(env, &me, &agent, 1);
+    c.answer(sg![A], "member.remove", 150, true);
+    c.answer(sg![B], "member.remove", 150, false);
+    c.answers.push(json!({"keys": [K1.id], "act": "notes.write", "at": ts(150), "allowed": "cannot tell"}));
+    c.write(out, "rule-unknown-unneeded");
+
+    let later = with(&hours(), json!({"format": "colophon/rule/2"}));
+    let more = with(&hours(), json!({"note": "a field this format does not have"}));
+    for (name, title, document) in [
+        ("rule-unknown-engine", "An entry that turns on another engine", foreign()),
+        ("rule-later-format", "An entry that turns on a rule in a later format", later),
+        ("rule-unknown-field", "An entry that turns on a rule with a field more", more),
+    ] {
+        let used = json!({"rule": digest(&document), "with": {}});
+        let mut c = setup(title, vec![remover(both(key(&*K1), used))], &[document]);
+        c.stops = Some((ends(&c, &AGENT_K, sg![K1], OPEN), "newerFormat"));
+        c.write(out, name);
+    }
+
+    let mut c = plain_library("A change of law that turns on another engine", UNKNOWN);
+    let l = with(&c.law, json!({"amend": both(key(&*A), unknown())}));
+    let env = bring(&c, "amend", &l, documents(&[foreign()]), 120);
+    c.installed(env, &l);
+    let wanted = with(&c.law, json!({"use": key(&*K1)}));
+    c.refuse(c.sign(&c.change("amend", &wanted, sg![K1], 130)), "badSignature");
+    c.stops = Some((c.sign(&c.change("amend", &wanted, sg![A], 130)), "newerFormat"));
+    c.write(out, "rule-unknown-amend");
+}
+
+fn endings(out: &mut Out) {
+    const RULE: &str = "Ending members and leaving ask no rule anything, so every reader agrees: a rule is taken to say yes. A grant that only a member and a rule hold together ends with the member; one the rule alone would open stays. Whoever would hold a grant if every rule said yes may leave it, and rules alone leave nothing.";
+    let agent = || key(&*AGENT_K);
+    let mut c = plain_library("What a member held with a rule ends with it", RULE);
+    let l = granting(&c, [
+        grant("held", both(agent(), unknown()), &["notes.write"]),
+        grant("open", either(agent(), unknown()), &["notes.write"]),
+        grant("counted", at_least(2, &[agent(), unknown(), office()]), &["notes.write"]),
+    ]);
+    let env = bring(&c, "amend", &l, documents(&[foreign(), hours()]), 120);
+    c.installed(env, &l);
+    let env = ends(&c, &AGENT_K, sg![A], 130);
+    let (me, id) = (c.id(), AGENT_K.id.clone());
+    c.left(env, &me, &id, 1);
+    c.ended.push((me, "held".into(), 2));
+    c.write(out, "rule-end");
+
+    let mut c = plain_library("Leaving a grant held with a rule", RULE);
+    let l = granting(&c, [
+        grant("held", both(key(&*K1), unknown()), &["notes.write"]),
+        grant("either", either(key(&*K1), unknown()), &["notes.write"]),
+        grant("ruled", unknown(), &["notes.write"]),
+    ]);
+    let env = bring(&c, "amend", &l, documents(&[foreign()]), 120);
+    c.installed(env, &l);
+    let me = c.id();
+    let seen = [(me.as_str(), c.revision())];
+    for (id, signer) in [("held", sg![A]), ("either", sg![A]), ("ruled", sg![K1])] {
+        c.refuse(c.sign(&c.leave(&me, id, 2, &seen, signer, 130)), "badSignature");
+    }
+    for (id, at) in [("held", 130), ("either", 140)] {
+        let env = c.sign(&c.leave(&me, id, 2, &seen, sg![K1], at));
+        c.left(env, &me, id, 2);
+    }
+    c.write(out, "rule-leave");
+}
+
+fn readers(out: &mut Out) {
+    let mut c = library("A key made by who reads only in office hours", READS);
+    made(&mut c, "namespace.add", sg![A], 120);
+    let mut l = granting(&c, [with(&grant("reads", both(key(&*K1), office()), &["read"]), json!({"reach": "sensitive"}))]);
+    l["levels"]["read"] = json!("sensitive");
+    let mut e = c.change("amend", &l, sg![A, B], 130);
+    e.fields["rules"] = documents(&[hours()]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    says(&mut c, "read", OPEN);
+    says(&mut c, "rekey", OPEN);
+    c.answer(sg![K1], "read", OPEN, true);
+    c.answer(sg![K1], "rekey", OPEN, true);
+    let env = plain(&c, "rekey", json!({"epochs": [epoch(&c, 2)]}), sg![K1], OPEN);
+    c.stops = Some((env, "badSignature"));
+    c.write(out, "rule-makes-no-reader");
+
+    // The rule may hold the act itself: an owner makes keys in office hours.
+    let mut c = library("Keys made in office hours", READS);
+    made(&mut c, "namespace.add", sg![A], 120);
+    let mut l = granting(&c, [with(&grant("hours", both(key(&*A), office()), &["rekey"]), json!({"reach": "sensitive"}))]);
+    l["levels"]["rekey"] = json!("sensitive");
+    l["levels"]["read"] = json!("use");
+    l["sensitive"] = at_least(2, &[key(&*A), key(&*B)]);
+    let grants = l["grants"].as_array_mut().unwrap();
+    grants.retain(|g| g["id"] != "colophon.rekey");
+    let mut e = c.change("amend", &l, sg![A, B], 130);
+    e.fields["rules"] = documents(&[hours()]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    says(&mut c, "rekey", OPEN);
+    says(&mut c, "rekey", 32_500);
+    made(&mut c, "rekey", sg![A], OPEN);
+    let env = plain(&c, "rekey", json!({"epochs": [epoch(&c, 3)]}), sg![A], 32_500);
+    c.stops = Some((env, "badSignature"));
+    assert_eq!(c.epochs[NS].len(), 2);
+    c.write(out, "rule-rekey");
+}
+
+fn written(out: &mut Out) {
+    let mut c = plain_library(
+        "How a law writes a rule",
+        "A rule stands wherever a law may name a key: {\"rule\": digest, \"with\": settings}. The settings are always written, plain JSON with whole numbers. No key is named like a rule.",
+    );
+    let good = office();
+    for holder in [
+        json!({"rule": good["rule"]}),
+        json!({"rule": fstr_of(&good, "rule").to_uppercase(), "with": {}}),
+        json!({"rule": "hours", "with": {}}),
+        json!({"rule": 9, "with": {}}),
+        json!({"rule": good["rule"], "with": []}),
+        json!({"rule": good["rule"], "with": null}),
+        json!({"rule": good["rule"], "with": {"from": 1.5}}),
+        json!({"rule": good["rule"], "with": {"from": -1}}),
+        json!({"rule": good["rule"], "with": {}, "note": "more"}),
+        json!({"key": "rule:hours"}),
+    ] {
+        let l = granting(&c, [grant("desk", both(key(&*K1), holder), &["notes.write"])]);
+        c.refuse(bring(&c, "amend", &l, documents(&[hours()]), 120), "malformed");
+    }
+    let l = with(&c.law, json!({"use": either(key(&*A), office()), "sensitive": both(key(&*A), either(key(&*K1), office()))}));
+    let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
+    c.installed(env, &l);
+    c.write(out, "rule-in-a-law");
+}

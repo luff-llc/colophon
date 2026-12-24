@@ -5,14 +5,16 @@
 //! A later law that repeats the grant as it was keeps the `since`, so it stays ended.
 
 use super::{
-    carries_member, evidence, model_time, removed_members, Entry, Level, MemberRecord, Obj,
+    carries_member, evidence, removed_members, Entry, Level, MemberRecord, Obj,
     State,
 };
 use crate::v05::descriptor::Controller;
 use crate::v05::history::state::{HeadSet, HomeStatus, Outcome, Pending};
 use crate::v05::{bad_signature, malformed, require, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use colophon_law::leaving::{may_leave, permits_joint, Departure, JointStatement, LeaveStatement};
+use super::ruling::{permitted, ruled_open};
+use colophon_law::leaving::{Departure, JointStatement, LeaveStatement};
+use colophon_law::rules::ruled_leave;
 use colophon_law::modules::grant;
 use colophon_law::signed::Signable;
 use colophon_law::{Grant, Law, World};
@@ -109,13 +111,13 @@ pub fn joint_statement(state: &State, parts: &BTreeMap<String, String>) -> Resul
 }
 
 /// Whether nobody else holds a grant: it names keys, all of them `theirs`, no account, and is
-/// not open to anyone.
+/// not open to anyone at any hour: a rule is taken to say yes.
 fn held_only_by(g: &Grant, theirs: impl Fn(&String) -> bool) -> bool {
     let keys = g.holder.keys();
     !keys.is_empty()
         && keys.iter().all(theirs)
         && g.holder.accounts().is_empty()
-        && !g.holder.open()
+        && !ruled_open(&g.holder)
 }
 
 /// Whether the law's own rules, its grants aside, name a key.
@@ -446,7 +448,7 @@ impl State {
             Signable::Leave(s) => {
                 held_here(s.seen.iter().map(|(a, _)| a).chain([&s.target]).collect())?;
                 // The grants that ended are already out of `world`.
-                if !may_leave(&world, &[], evidence::DOMAIN, &keys, s) {
+                if !ruled_leave(&world, &[], evidence::DOMAIN, &keys, s) {
                     return Err(bad_signature("only its holder ends a grant this way").into());
                 }
                 let grant = (s.target.clone(), s.grant.clone(), s.since);
@@ -466,11 +468,11 @@ impl State {
                     "law revision does not match",
                 )?;
                 let received = self.act_time(entry, pending, heads, now_ms)?;
-                if keys.iter().any(|id| self.suspended(id, received))
-                    || !permits_joint(&world, model_time(received), evidence::DOMAIN, &keys, s)
-                {
-                    return Err(bad_signature("a part of the joint act is not permitted").into());
+                let refusal = "a part of the joint act is not permitted";
+                if keys.iter().any(|id| self.suspended(id, received)) {
+                    return Err(bad_signature(refusal).into());
                 }
+                permitted(self.answer_joint(&keys, s, received), refusal)?;
                 Ok(self.clone())
             }
             _ => Err(malformed("expected a joint act or a departure").into()),
