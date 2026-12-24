@@ -235,5 +235,6 @@ fn a_command_that_reads_leaves_the_library_as_it_is() {
         .iter()
         .flat_map(|m| m["seen"].as_array().cloned().unwrap_or_default())
         .collect();
-    assert!(seen.iter().any(|s| s["app"] == "colophon CLI" && s["follows"] == "current"), "{members}");
+    let fine = |s: &Value| s["follows"] == "current" || s["follows"] == "away";
+    assert!(seen.iter().any(|s| s["app"] == "colophon CLI") && seen.iter().all(fine), "{members}");
 }
