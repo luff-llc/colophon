@@ -214,14 +214,14 @@ fn who_follows_is_listed_to_the_librarys_keys_and_devices_only() {
 #[test]
 fn a_signed_call_says_how_far_its_signer_has_read_and_the_host_keeps_its_last_word() {
     let l = library();
-    assert_eq!(call(json!({"op": "limits"}))["reads"], 1);
+    assert_eq!(call(json!({"op": "limits"}))["reads"], 2);
     let device = Some(("member", l.device.as_str()));
     let says = |reads| l.access_to("changes", "GET", None, device, reads);
-    let named = says(Some("1; Notes/1.2"));
+    let named = says(Some("2; Notes/1.2"));
     let head = l.f.account.head().0;
     assert_eq!((&named["allowed"], &named["head"]), (&json!(true), &json!(head)));
     let row = json!({"signer": format!("member:{}", l.device), "app": "Notes", "version": "1.2",
-                     "reads": 1, "seq": head, "at": NOW});
+                     "reads": 2, "seq": head, "at": NOW});
     assert_eq!(named["reader"], row);
     // A build that doesn't say, and one that says something unreadable, are noted without a name.
     for silent in [None, Some("x; Notes/1.2")] {
