@@ -1087,6 +1087,7 @@ pub struct Layer {
     pub default_level: Option<Level>,
     pub levels: BTreeMap<Act, Level>,
     pub grants: Vec<Grant>,
+    pub prove_new_keys: Option<bool>,
     /// ids of grants from farther layers that this layer removes
     pub drop: Vec<String>,
 }
@@ -1135,6 +1136,6 @@ pub fn resolve(layers: &[Layer]) -> Option<Law> {
         veto: first(layers, |l| &l.veto).unwrap_or(Validator::Nobody),
         recovery: first(layers, |l| &l.recovery).unwrap_or(Validator::Nobody),
         recovery_delay: first(layers, |l| &l.recovery_delay).unwrap_or(0),
-        prove_new_keys: true,
+        prove_new_keys: first(layers, |l| &l.prove_new_keys).unwrap_or(true),
     })
 }
