@@ -1528,6 +1528,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func exchangeProvideCall(home: String, ticket: UInt64, call: Data) throws 
     
     /**
+     * When `home` may be asked again (ms on the engine's clock), when it answered a request busy
+     * (429, or 503 with `Retry-After`) and that time is still ahead: the home's wait, capped and
+     * jittered by the engine. The pass that met it has ended; run the next pass with this home
+     * then, and not before.
+     */
+    func exchangeRetryAt(home: String) throws  -> UInt64?
+    
+    /**
      * Queue the pulls of the chunks of a blob this device lacks. Returns how many.
      */
     func exchangeWantBlob(home: String, namespace: String, digest: String) throws  -> UInt64
@@ -2860,6 +2868,22 @@ open func exchangeProvideCall(home: String, ticket: UInt64, call: Data)throws   
         FfiConverterData.lower(call),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * When `home` may be asked again (ms on the engine's clock), when it answered a request busy
+     * (429, or 503 with `Retry-After`) and that time is still ahead: the home's wait, capped and
+     * jittered by the engine. The pass that met it has ended; run the next pass with this home
+     * then, and not before.
+     */
+open func exchangeRetryAt(home: String)throws  -> UInt64?  {
+    return try  FfiConverterOptionUInt64.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_exchange_retry_at(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(home),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -23469,6 +23493,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call() != 55178) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_retry_at() != 23429) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_want_blob() != 40897) {

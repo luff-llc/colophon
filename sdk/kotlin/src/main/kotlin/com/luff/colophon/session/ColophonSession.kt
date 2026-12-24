@@ -73,6 +73,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
 
     private var restoreJob: Deferred<Unit>? = null
     private var syncJob: Job? = null
+    /** The soonest time (ms) a home asked to be contacted again, from the last exchange (the engine's time for a busy home). */
+    @Volatile private var homeRetryAtMs: Long? = null
     private var dueJob: Job? = null
     private var watchJob: Job? = null
     private var batchJob: Job? = null
@@ -601,6 +603,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         set { copy(syncState = HomeSyncState.Syncing) }
         return try {
             val result = worker.exchange()
+            homeRetryAtMs = result?.retryAtMs
             // Locking can discard the engine after the phase check. Keep the last real exchange.
             if (result == null || phase == SessionPhase.Locked) {
                 set { copy(syncState = previous) }
@@ -638,13 +641,16 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         syncJob = scope.launch {
             var failures = 0
             while (isActive) {
+                homeRetryAtMs = null
                 val ok = syncNow()
                 // Stopped: no timer and no backoff. Only an event wakes the loop, and each pass returns at once without
                 // contacting a home.
                 if (phase.isStopped) { syncSignal.receive(); continue }
                 failures = if (ok) 0 else failures + 1
-                // Success: poll after duties.pollIntervalMs or when a local change arrives. Failure: capped, jittered backoff.
-                val wait = if (ok) duties.pollIntervalMs else (minOf(60.0, Math.pow(2.0, maxOf(0, failures - 1).toDouble())) * Random.nextDouble(0.5, 1.0) * 1000).toLong()
+                // Success: poll after duties.pollIntervalMs or when a local change arrives. Failure: capped, jittered backoff,
+                // or, when a home asked for time (`Retry-After`; the engine caps and jitters a busy home's), that time.
+                val retryAt = homeRetryAtMs
+                val wait = if (ok) duties.pollIntervalMs else if (retryAt != null) maxOf(0L, retryAt - worker.configuration.now()) else (minOf(60.0, Math.pow(2.0, maxOf(0, failures - 1).toDouble())) * Random.nextDouble(0.5, 1.0) * 1000).toLong()
                 withTimeoutOrNull(wait) { syncSignal.receive() }
             }
         }
