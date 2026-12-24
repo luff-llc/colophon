@@ -938,6 +938,74 @@ fn keys(out: &mut Out) {
     }
     c.amend(&wanted, sg![passkey], 180);
     c.write(out, "passkey");
+    client_data(out);
+}
+
+/// What a passkey signs is JSON that a browser wrote: read strictly, in whatever spelling.
+fn client_data(out: &mut Out) {
+    let pass = passkey();
+    let mut c = Case::new(
+        "What a passkey signs is read strictly",
+        "clientData is one JSON object in UTF-8 of at most 8,192 bytes, with no name twice at any depth, no half of a surrogate pair, no number too large for a double and at most 64 levels. crossOrigin is false or left out. Its spelling is free, and so are fields nobody knows. An envelope whose assertion is longer is malformed.",
+        &A,
+    );
+    c.amend_with(&law(key(&pass)), vec![descriptor(&pass, "Passkey")], sg![A], 60);
+    let client = |over: &[u8], tail: &[u8]| {
+        let mut text = format!(
+            r#"{{"type":"webauthn.get","challenge":"{}","origin":"https://id.example""#,
+            b64url(&sha_raw(over))
+        )
+        .into_bytes();
+        text.extend(tail);
+        text
+    };
+    let filled = |most: usize, tail: &str| {
+        let short = client(b"", tail.replace('~', "").as_bytes()).len();
+        tail.replace('~', &"x".repeat(most - short)).into_bytes()
+    };
+    let deep = |levels: usize| format!(r#","a":{}{}"#, "[".repeat(levels - 1), "]".repeat(levels - 1));
+    let wanted = law(at_least(1, &[key(&pass)]));
+    // Both assertions of the entry, or one of them, over a `clientData` that ends this way.
+    let signs = |c: &Case, tail: &[u8], inside: bool, outside: bool| {
+        let mut e = c.change("amend", &wanted, sg![pass], 120);
+        let (der, assertion) = pass.sign_client(&client(&canonical(&e.statement), tail), PLAIN);
+        let (id, odd) = (pass.id.clone(), with(&assertion, json!({"signature": b64(&der)})));
+        if inside {
+            e.edit = Box::new(move |body| body["evidence"][&id] = odd.clone());
+        }
+        let mut env = c.sign(&e);
+        if outside {
+            let (der, assertion) = pass.sign_client(&client(&body_of(&env), tail), PLAIN);
+            env["signature"] = json!(b64(&der));
+            env["assertion"] = assertion;
+        }
+        env
+    };
+    let refused: Vec<Vec<u8>> = vec![
+        br#","crossOrigin":true}"#.to_vec(),
+        br#","crossOrigin":null}"#.to_vec(),
+        br#","crossOrigin":0}"#.to_vec(),
+        br#","origin":"https://id.example"}"#.to_vec(),
+        br#","a":[{"b":1,"\u0062":2}]}"#.to_vec(),
+        br#","a":"\ud800"}"#.to_vec(),
+        br#","\udc00":1}"#.to_vec(),
+        br#","a":1e999}"#.to_vec(),
+        b",\"a\":\"\xff\"}".to_vec(),
+        br#","a":1} {}"#.to_vec(),
+        format!("{}}}", deep(65)).into_bytes(),
+    ];
+    for tail in &refused {
+        for inside in [true, false] {
+            c.refuse(signs(&c, tail, inside, !inside), "badSignature");
+        }
+    }
+    let long = filled(8_193, r#","a":"~"}"#);
+    c.refuse(signs(&c, &long, true, false), "badSignature");
+    c.refuse(signs(&c, &long, false, true), "malformed");
+    let free = format!("{} , \"crossOrigin\" : false,\n\"b\":[1.5e300,\"\\ud83d\\ude00 é\",{{\"a\":{{\"b\":null}}}}],\"c\":\"~\"}}", deep(64));
+    let env = signs(&c, &filled(8_192, &free), true, true);
+    c.installed(env, &wanted);
+    c.write(out, "passkey-client-data");
 }
 
 fn key_proofs(out: &mut Out) {
@@ -2215,6 +2283,7 @@ fn approvers(out: &mut Out) {
     let env = lets_in(&c, &a, asks(&c.id(), &late, &late_agree, reads(90_000)), 3_700);
     c.admitted(env, &late);
     c.write(out, "approver");
+    whole_service(out);
 
     let (mut c, _) = setup(
         "Dropping an approver's grant ends whoever it let in",
@@ -2256,6 +2325,9 @@ fn approvers(out: &mut Out) {
         e.fields["members"] = json!([brings, other]);
         c.refuse(c.sign(&e), "malformed");
     }
+    // Nor can a change that brings one key in as an owner's and as a member's.
+    e.fields["members"] = json!([asks(&c.id(), &late, &new_owner, reads(90_000))]);
+    c.refuse(c.sign(&e), "malformed");
     e.fields["members"] = json!([brings]);
     let p = c.sign(&e);
     c.accept(p.clone());
@@ -2332,6 +2404,44 @@ fn approvers(out: &mut Out) {
     done.write(out, "leave-then-recovery");
 }
 
+/// An approver that holds every purpose at a service, but for what the law names there.
+fn whole_service(out: &mut Out) {
+    let (ci, late, late_agree) = (K1.clone(), derived("v1/late"), derived("v1/late/agreement"));
+    let mut c = Case::new(
+        "A purpose the law names is not given under the whole service",
+        "A grant of every purpose at a service gives each of them, but one the law names a level for only where the grant reaches that level, and never one kept for whoever changes the law. It gives every purpose at once only where it gives each that is named.",
+        &A,
+    );
+    let mut l = c.next(json!({
+        "use": key(&*A), "sensitive": key(&*A), "amend": key(&*A), "defaultLevel": "use",
+        "levels": {"member": "use", "member.add": "use", format!("{AUD}#task.write"): "amend",
+                   format!("{AUD}#task.admin"): "sensitive", format!("{AUD}#task.list"): "use"},
+    }));
+    l["grants"].as_array_mut().unwrap().push(json!({"id": format!("approver:{}", ci.id), "holder": key(&ci),
+        "acts": ["member.add", format!("{AUD}#*")], "passOn": true, "reach": "use", "since": 0}));
+    c.amend_with(&l, vec![descriptor(&*K1, "CI")], sg![A], 60);
+    let lets_in = |c: &Case, (member, agreement): (&Key, &Key), purposes: &[&str], at: i64| {
+        let terms = json!({"services": [{"audience": AUD, "purposes": purposes}], "expires": ts(at + 100)});
+        let mut e = c.act("admit", "member.add", sg![K1], at);
+        e.fields["members"] = json!([asks(&c.id(), member, agreement, terms)]);
+        c.sign(&e)
+    };
+    let (first, second) = ((&*AGENT_K, &*AGENT_A), (&late, &late_agree));
+    for purposes in [&["task.write"][..], &["task.admin"], &["*"], &["task.read", "task.write"]] {
+        c.refuse(lets_in(&c, first, purposes, 120), "badSignature");
+    }
+    let env = lets_in(&c, first, &["task.list", "task.read"], 120);
+    c.admitted(env, &AGENT_K);
+    // The law no longer keeps anything back that the grant does not reach.
+    let mut l = c.law.clone();
+    let levels = l["levels"].as_object_mut().unwrap();
+    levels.retain(|act, level| act.starts_with("member") || level == "use");
+    c.amend(&l, sg![A], 130);
+    let env = lets_in(&c, second, &["*"], 140);
+    c.admitted(env, &late);
+    c.write(out, "approver-of-a-whole-service");
+}
+
 fn links(out: &mut Out) {
     let (a, b, stranger) = (A.clone(), B.clone(), derived("v1/stranger"));
     let mut c = Case::new(
@@ -2394,6 +2504,35 @@ fn links(out: &mut Out) {
     let env = c.sign(&e);
     c.installed(env, &next);
     c.write(out, "member-link");
+
+    let mut c = Case::new(
+        "A key links from when it speaks for the library",
+        "A key that signs a link was one of those the law's use, sensitive or amend rule names at the entry the link cites. One that came earlier, for recovery alone, was not yet.",
+        &a,
+    );
+    let mut l = c.next(json!({"use": key(&a), "sensitive": key(&a), "amend": key(&a),
+                              "defaultLevel": "use", "recovery": key(&b)}));
+    l["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K));
+    let mut e = c.change("amend", &l, sg![a], 60);
+    e.keys = vec![descriptor(&b, "Recovery")];
+    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(AGENT_K.id.clone());
+    let l = c.next(json!({"amend": at_least(1, &[key(&a), key(&b)])}));
+    c.amend(&l, sg![a], 120);
+    let link = |c: &Case, seq: usize| {
+        let link = json!({"protocol": "colophon/member.link/1", "person": c.id(), "project": c.id(),
+            "member": AGENT_K.id, "home": "https://home.example/v1", "by": B.id,
+            "seq": seq, "head": sha(&body_of(&c.chain.envs[seq - 1]))});
+        let mut e = c.change("amend", &l, sg![A], 180);
+        e.fields["links"] = json!([envelope(&link, &B)]);
+        c.sign(&e)
+    };
+    c.refuse(link(&c, 2), "malformed");
+    let env = link(&c, 3);
+    c.installed(env, &l);
+    c.write(out, "member-link-by-a-key-that-came-to-speak");
 }
 
 /// For every operation: each required field left out, and every field that is not its own put in.

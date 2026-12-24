@@ -33,6 +33,8 @@ const EARLIER = "colophon/authority/5";
 const KEY_ID = /^[0-9a-f]{32}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const WINDOW = 300_000;
+/** Most bytes of what a passkey signs. */
+const CLIENT_DATA = 8_192;
 const LEAD = 60_000;
 /** Objects and lists inside one another in anything that is signed, the outermost counted. */
 const NESTING = 64;
@@ -58,6 +60,25 @@ function readBody(raw, bound) {
   }
   need(isShallow(value, NESTING), "nested too deep");
   need(Buffer.from(canonical(value)).equals(raw), "not canonical");
+  return value;
+}
+
+/** The value of JSON text that others wrote: strict, but in any spelling. It throws. */
+function strictJson(raw) {
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
+  const value = JSON.parse(text);
+  canonical(value); // refuses half a surrogate pair
+  const names = [];
+  for (const [token, colon] of text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?|[{}[\]]|-?\d[\d.eE+-]*/g)) {
+    if (token === "{" || token === "[") need(names.push(new Set()) <= 64, "too deep");
+    else if (token === "}" || token === "]") names.pop();
+    else if (colon) {
+      const name = JSON.parse(token.slice(0, -colon.length));
+      need(!names.at(-1).has(name), "a name given twice");
+      names.at(-1).add(name);
+    } else if (token[0] !== '"') need(Number.isFinite(Number(token)), "a number too large");
+  }
+  need(isObject(value), "an object");
   return value;
 }
 
@@ -87,14 +108,15 @@ function checkSignature(controller, message, signature, assertion, present = fal
     bad(signature.length === 64 && signed(point, message, signature, "ieee-p1363"), "signature");
     return;
   }
+  bad(assertion.clientData.length <= CLIENT_DATA, "clientData");
   let client;
   try {
-    client = JSON.parse(assertion.clientData.toString("utf8"));
+    client = strictJson(assertion.clientData);
   } catch {
     bad(false, "clientData");
   }
   const data = assertion.authenticatorData;
-  bad(client.type === "webauthn.get" && (client.crossOrigin ?? false) === false, "clientData");
+  bad(client.type === "webauthn.get" && (!Object.hasOwn(client, "crossOrigin") || client.crossOrigin === false), "clientData");
   bad(client.challenge === createHash("sha256").update(message).digest("base64url"), "challenge");
   if (key.authorityOrigins) throw new NotRead("a key that signs from other origins");
   const listed = isPlatformOrigin(client.origin) && (key.origins ?? []).includes(client.origin);
@@ -110,6 +132,13 @@ function readAssertion(a, code) {
   if (a === undefined) return undefined;
   closed(a, ["authenticatorData", "clientData"]);
   return { authenticatorData: bytes(a.authenticatorData, code), clientData: bytes(a.clientData, code) };
+}
+
+/** The assertion an envelope carries: its parts are bounded, so that it can be read at all. */
+function enveloped(a) {
+  const read = readAssertion(a);
+  need(!read || Object.values(read).every((part) => part.length <= CLIENT_DATA), "an assertion too long");
+  return read;
 }
 
 const sized = (t, most) => typeof t === "string" && Buffer.byteLength(t) >= 1 && Buffer.byteLength(t) <= most;
@@ -149,7 +178,7 @@ function readEnvelope(env) {
   closed(env, ["body"], ["signature", "assertion", "cosignatures", "additions"]);
   const raw = bytes(env.body);
   const body = readBody(raw, 1_048_576);
-  const item = (i) => ({ signer: i.signer, signature: bytes(i.signature), assertion: readAssertion(i.assertion) });
+  const item = (i) => ({ signer: i.signer, signature: bytes(i.signature), assertion: enveloped(i.assertion) });
   const items = (list) => {
     if (list === undefined) return [];
     need(Array.isArray(list) && list.length > 0, "an empty list is left out");
@@ -261,7 +290,7 @@ function genesis(e, now) {
   const ring = e.body.keyring;
   open(ring, ["controllers", "threshold", "recoverThreshold", "addThreshold", "countBy", "policy", "vault", "slots"], later);
   need(sized(e.body.label, 200), "label");
-  need(Array.isArray(ring.controllers) && Array.isArray(e.body.namespaces), "lists");
+  need([ring.controllers, ring.slots, e.body.namespaces].every(Array.isArray), "lists");
   if (ring.controllers.length !== 1 || e.body.namespaces.length > 0 || ring.countBy === "holders" || ring.policy?.memberRule === "control")
     throw new NotRead("a genesis with several keys, holders or namespaces");
   need(typeof ring.countBy === "string", "countBy");
@@ -287,7 +316,8 @@ function genesis(e, now) {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
     keys: new Map(controllers.map((c) => [c.id, c.value])), added: new Map(controllers.map((c) => [c.id, 1])),
     links: new Map(), points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
-    vault: keyId(bytes(ring.vault.signing)), putOut: new Map(), newerKinds: {}, epochs: {}, sent: [], adopted: false,
+    vault: keyId(bytes(ring.vault.signing)), opens: ring.slots.flatMap((slot) => slot?.controllers ?? []), retiring: false,
+    putOut: new Map(), newerKinds: {}, epochs: {}, sent: [], adopted: false,
     rate: ring.policy.rate, day: [],
   };
 }
@@ -331,8 +361,8 @@ const stands = (law, via, now) => via === undefined ||
     (now === undefined || g.expires === undefined || now <= g.expires));
 
 /** Does the grant list the act, and reach the level the act has? */
-const covers = (law, g, act) => g.acts.includes(act) && levelOf(law, act) !== "amend" &&
-  LEVELS.indexOf(levelOf(law, act)) <= LEVELS.indexOf(g.reach);
+const reaches = (g, level) => level !== "amend" && LEVELS.indexOf(level) <= LEVELS.indexOf(g.reach);
+const covers = (law, g, act) => g.acts.includes(act) && reaches(g, levelOf(law, act));
 
 export function memberGranted(s, world, id, ms) {
   const law = lawOf(s);
@@ -513,6 +543,7 @@ function makeEpochs(s, e, world) {
   const signers = signersOf(s, e);
   const may = (act) => permitted(s, world, signers, s.library, act, e.issued);
   decided(may(b.kind), "not permitted");
+  need(!s.retiring, "no epoch until the library has a new vault");
   // Whoever makes a key knows it, so reading must not take two of them.
   need(signers.some((id) => readsAlone(s, world, id, e.issued) || speaks(world, [id], s.law.amend)),
     "a key by who may not read alone", "badSignature");
@@ -683,7 +714,7 @@ function readLinks(s, items) {
     need(Number.isSafeInteger(body.seq) && body.seq >= 1, "seq");
     need(typeof body.home === "string" && body.home.length <= 512 && HOME.test(body.home), "a home's address");
     need(body.project === s.library, "a link to another library");
-    return { raw, body, signature: bytes(env.signature), assertion: readAssertion(env.assertion) };
+    return { raw, body, signature: bytes(env.signature), assertion: enveloped(env.assertion) };
   });
 }
 const HOME = new RegExp(`^https://${HOST}(/[!-~]*)?$(?<!/)(?<![?#@\\\\].*)`);
@@ -733,12 +764,20 @@ function handedUnder(s, world, signers, act, terms, issued) {
   if (speaks(world, signers, s.law[levelOf(s.law, act)])) return undefined;
   if (terms.records) throw new NotRead("records given under a grant");
   const now = seconds(issued);
-  const calls = readTerms(terms).services.flatMap(({ audience, purposes }) =>
-    purposes.map((p) => [`${audience}#${p}`, `${audience}#*`]));
+  const calls = readTerms(terms).services.flatMap(({ audience, purposes }) => purposes.map((p) => [audience, p]));
+  // A service as a whole covers a purpose there, but a level the law names for that very purpose
+  // still counts: one it keeps for its amenders is not handed out under "*".
+  const { levels } = s.law;
+  const hands = (g, [audience, purpose]) => {
+    const [act, whole] = [`${audience}#${purpose}`, `${audience}#*`];
+    const named = (a) => !Object.hasOwn(levels, a) || reaches(g, levels[a]);
+    if (act !== whole) return covers(s.law, g, act) || (covers(s.law, g, whole) && named(act));
+    return covers(s.law, g, whole) && Object.keys(levels).filter((a) => a.startsWith(`${audience}#`)).every(named);
+  };
   const ends = terms.expires === undefined ? undefined : date(terms.expires);
   const g = lawOf(s).grants.find((g) =>
     (g.expires === undefined || now <= g.expires) && covers(s.law, g, act) && speaks(world, signers, g.holder) &&
-    g.passOn && g.budget === undefined && calls.every((names) => names.some((n) => covers(s.law, g, n))) &&
+    g.passOn && g.budget === undefined && calls.every((call) => hands(g, call)) &&
     ends !== undefined && (g.expires === undefined || Math.ceil(ends / 1000) <= g.expires) &&
     (g.cap === undefined || Math.ceil((ends - issued) / 1000) <= g.cap));
   need(g, "no grant of theirs allows this", "badSignature");
@@ -1126,7 +1165,10 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
   next.putOut = new Map();
   const ruled = [next.law.use, next.law.sensitive, next.law.amend].flatMap(keysOf);
   next.added = new Map(s.added);
-  for (const c of brought) if (ruled.includes(c.id)) next.added.set(c.id, entry.body.seq);
+  for (const id of ruled) if (keys.has(id) && !next.added.has(id)) next.added.set(id, entry.body.seq);
+  // Whoever opens the vault and is in the law no longer takes the vault along.
+  const names = (l) => [...ruling(l), ...l.grants.flatMap((g) => keysOf(g.holder))];
+  next.retiring = s.retiring || s.opens.some((id) => names(s.law).includes(id) && !names(next.law).includes(id));
 
   const granted = (l, id) => l.grants.some((g) => g.id === id && g.acts.includes("member"));
   next.members = new Map(s.members);

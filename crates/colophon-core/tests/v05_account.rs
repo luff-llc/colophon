@@ -6647,6 +6647,159 @@ fn a_member_whose_grant_stays_without_the_act_keeps_what_it_wrote() {
     assert!(notebooks(&f).contains("Plans") && !notebooks(&f).contains("Too late"));
 }
 
+/// A change may leave a member's grant and still make it hold nothing. What it says is kept of
+/// the member's writing stays, nothing later is let in, and the member is back with the old law.
+#[test]
+fn writing_is_kept_when_a_change_leaves_a_grant_that_holds_nothing() {
+    use colophon_law::{Level, Validator};
+    type Change = fn(&mut colophon_law::Law, &str, &str);
+    let changes: [(&str, Change); 4] = [
+        ("held by nobody", |law, id, _| grant_of(law, id).holder = Validator::Nobody),
+        ("held by another", |law, id, owner| grant_of(law, id).holder = Validator::Key(owner.into())),
+        ("only for owners", |law, _, _| {
+            law.levels.insert("member".into(), Level::Amend);
+        }),
+        ("out of reach", |law, id, _| {
+            law.levels.insert("member".into(), Level::Sensitive);
+            grant_of(law, id).reach = Level::Use;
+        }),
+    ];
+    for (what, change) in changes {
+        let (mut f, writer) = with_writer();
+        let mut late = member_session(&f, &writer);
+        let late = write_note(&mut late, &mut f.host, "late", "Too late");
+        let before = law_in_force(&f);
+        let mut law = before.clone();
+        change(&mut law, &writer, &f.d);
+        let ends = f.account.law_preview(&law).unwrap().value["endsWriting"].clone();
+        let me = std::slice::from_ref(&f.d);
+        let evidence = f.account.begin_law_evidence(LawChange::Amend(law), vec![], me).unwrap();
+        sign_law(&mut f, evidence.approve_final_sync(ends.as_array().unwrap()).unwrap());
+        assert!(notebooks(&f).contains("Plans"), "{what}");
+        let now = f.account.now_ms();
+        f.account.merge(Incoming { objects: Objects::default(), records: late.records }, now).unwrap();
+        assert!(notebooks(&f).contains("Plans") && !notebooks(&f).contains("Too late"), "{what}");
+        assert!(f.account.members().iter().all(|m| m.member.id != writer || m.readable.is_empty()), "{what}");
+        assert_eq!(f.account.namespaces_to_rekey(), ["notes"], "{what}");
+        change_law(&mut f, LawChange::Amend(before));
+        assert!(notebooks(&f).contains("Plans") && !notebooks(&f).contains("Too late"), "{what}");
+        member_writes(&mut f, &writer, "b3", "Back");
+        assert!(notebooks(&f).contains("Back"), "{what}");
+    }
+}
+
+/// The law with one owner, whose key comes in with it.
+fn owned_by(f: &Fixture, owner: &str) -> colophon_law::Law {
+    let mut law = law_in_force(f);
+    let key = colophon_law::Validator::Key(owner.into());
+    for own in law.grants.iter_mut().filter(|g| g.id.starts_with("colophon.") || g.id == "helper") {
+        own.holder = key.clone();
+    }
+    (law.use_, law.sensitive, law.amend) = (key.clone(), key.clone(), key);
+    law
+}
+
+fn changes(f: &mut Fixture, change: LawChange, keys: &[&str], signer: &str) {
+    let keys = keys.iter().map(|id| f.host.raw_controller(id, "Key", &["approve", "control"])).collect();
+    let evidence = f.account.begin_law_evidence(change, keys, &[signer.to_owned()]).unwrap();
+    sign_law(f, evidence);
+}
+
+/// The vault gets a new seed, sealed to this key alone, and then the key's own slot.
+fn takes_the_vault(f: &mut Fixture, owner: &str) {
+    let own = |label: &str| SlotPlan { controllers: vec![owner.to_owned()], label: label.into() };
+    let (seed, entropy) = (f.host.fresh(), f.host.fresh());
+    let rotate = f.account.begin_rotate_vault(owner, seed, Some(vec![own("New")]), entropy).unwrap();
+    run(&mut f.account, &f.host, rotate);
+    let seed = f.host.fresh();
+    let rekey = f.account.begin_rekey(&["notes".into()], &[owner.to_owned()], seed).unwrap();
+    run(&mut f.account, &f.host, rekey);
+    let entropy = f.host.fresh();
+    let slot = f.account.begin_add_slot(owner, own("Another"), entropy).unwrap();
+    run(&mut f.account, &f.host, slot);
+    assert_eq!(slots_of(f, owner), 2);
+}
+
+fn slots_of(f: &Fixture, id: &str) -> usize {
+    let slots = f.account.slots().unwrap();
+    slots.iter().filter(|s| s.controllers.iter().any(|(c, _)| c == id)).count()
+}
+
+#[test]
+fn the_seventieth_owner_key_gets_into_the_vault_like_the_first() {
+    let mut f = create(&["notes"]);
+    let mut last = f.d.clone();
+    for n in 100..170 {
+        let next = f.host.identity(n);
+        let law = owned_by(&f, &next);
+        changes(&mut f, LawChange::Amend(law), &[&next], &last);
+        last = next;
+        f.account.advance(f.account.now_ms() + HOUR).unwrap();
+    }
+    takes_the_vault(&mut f, &last);
+    // The keys the library was founded with, and those its law names.
+    assert!(f.account.controllers().len() <= 4);
+}
+
+/// A key the law knew in another part comes to own the library: it opens the vault like any owner.
+#[test]
+fn a_key_the_law_had_already_gets_into_the_vault_once_it_owns_the_library() {
+    use colophon_law::{Grant, Level, Validator};
+    type Part = fn(&mut colophon_law::Law, Validator);
+    let parts: [(&str, Part); 3] = [
+        ("recovery", |law, key| law.recovery = key),
+        ("veto", |law, key| law.veto = key),
+        ("a grant", |law, holder| law.grants.push(Grant {
+            id: "helper".into(), holder, acts: vec!["publish".into()], pass_on: false, reach: Level::Use,
+            expires: None, since: 0, cap: None, budget: None,
+        })),
+    ];
+    for (what, part) in parts {
+        let mut f = create(&["notes"]);
+        let (owner, key) = (f.d.clone(), f.host.identity(60));
+        let mut law = law_in_force(&f);
+        part(&mut law, Validator::Key(key.clone()));
+        changes(&mut f, LawChange::Amend(law), &[&key], &owner);
+        let own = SlotPlan { controllers: vec![key.clone()], label: "Early".into() };
+        let entropy = f.host.fresh();
+        assert!(f.account.begin_add_slot(&key, own.clone(), entropy).is_err(), "{what}");
+
+        let mut law = law_in_force(&f);
+        let both = Validator::AtLeast(1, vec![law.amend.clone(), Validator::Key(key.clone())]);
+        law.amend = both;
+        changes(&mut f, LawChange::Amend(law), &[], &owner);
+        let entropy = f.host.fresh();
+        let slot = f.account.begin_add_slot(&key, own, entropy).unwrap();
+        run(&mut f.account, &f.host, slot);
+        assert_eq!(slots_of(&f, &key), 1, "{what}");
+
+        let law = owned_by(&f, &key);
+        changes(&mut f, LawChange::Amend(law), &[], &key);
+        takes_the_vault(&mut f, &key);
+    }
+}
+
+#[test]
+fn a_key_that_recovers_the_library_opens_its_vault() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let (owner, key) = (f.d.clone(), f.host.identity(60));
+    let mut law = law_in_force(&f);
+    law.recovery = colophon_law::Validator::Key(key.clone());
+    changes(&mut f, LawChange::Amend(law), &[&key], &owner);
+    let law = owned_by(&f, &key);
+    changes(&mut f, LawChange::ProposeRecovery(law), &[], &key);
+    let proposal = record_head(&mut f, &home);
+    f.account.advance(f.account.now_ms() + 30 * 24 * HOUR).unwrap();
+    let enact = f.account.begin_law_enact(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    takes_the_vault(&mut f, &key);
+}
+
+fn grant_of<'a>(law: &'a mut colophon_law::Law, id: &str) -> &'a mut colophon_law::Grant {
+    law.grants.iter_mut().find(|g| g.id == id).unwrap()
+}
+
 #[test]
 fn a_member_that_leaves_does_not_block_a_change_that_waits_for_it() {
     let (mut f, writer) = with_writer();

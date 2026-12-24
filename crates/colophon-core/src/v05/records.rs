@@ -1842,14 +1842,6 @@ fn judge_candidate(
         j.outcome = Outcome::Refused("notGranted");
         return j;
     };
-    if member.revoked_seq.is_none()
-        && !auth
-            .state()
-            .member_granted_at(&hd.author, false, hd.created.1)
-    {
-        j.outcome = Outcome::Refused("notGranted");
-        return j;
-    }
     let needed = match hd.level {
         Level::Write => Access::Write,
         Level::Propose => Access::Propose,
@@ -1875,15 +1867,18 @@ fn judge_candidate(
         return j;
     }
     // A revoked author still has to pass the separate signed revocation below.
-    // For a continuing member the law checked at the cited interval applies.
-    // Its current membership was checked above in both open and closed intervals.
+    // For a continuing member the law checked at the cited interval applies. What a change
+    // of law said is kept stays, also where that change left its grant and made it hold
+    // nothing: with another holder, out of its reach, or at the level only owners have.
+    let state = auth.state();
     let allowed = if interval == Some(Retained::Lost) {
         Answer::No
-    } else if member.revoked_seq.is_none() && interval.is_none() {
-        auth.state()
-            .law_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
-    } else {
+    } else if member.revoked_seq.is_some() || interval.is_some() {
         Answer::Yes
+    } else if state.member_granted_at(&hd.author, false, hd.created.1) {
+        state.law_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
+    } else {
+        Answer::No
     };
     if allowed != Answer::Yes {
         // A record that turns on a rule this version cannot run is held alone.

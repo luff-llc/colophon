@@ -57,8 +57,8 @@ impl Keyring {
     pub fn parse(value: Value, min_slots: usize) -> Result<Self> {
         Self::parse_of(value, min_slots, MAX_CONTROLLERS)
     }
-    /// The keyring a library keeps beside its law. It still names keys that are gone, which would
-    /// sooner or later leave no room for a new one, so how many it names is no reason to refuse it.
+    /// The keyring a library keeps beside its law. It names the keys the law does, so how many
+    /// it names is no reason to refuse it.
     pub fn parse_kept(value: Value, min_slots: usize, v1: bool) -> Result<Self> {
         Self::parse_of(value, min_slots, if v1 { usize::MAX } else { MAX_CONTROLLERS })
     }

@@ -4,11 +4,11 @@
 //! validating constructor, so a value of these types always satisfies its section's rules.
 //! Unknown content found while parsing is part of the value ([`KeyDescriptor::unknown`],
 //! [`Controller::unknown`], [`Policy::unknown`]); it is never an out-parameter.
-use super::encoding::{byte_len_in, Obj};
+use super::encoding::{byte_len_in, encode_base64, Obj};
 use super::ids::key_id;
 use super::terms::valid_audience;
 use super::{malformed, require, Result, Unknown};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// A validated uncompressed P-256 point (65 bytes, `0x04 ‖ x ‖ y`, on the curve).
 pub fn valid_point(bytes: &[u8]) -> bool {
@@ -377,6 +377,35 @@ impl Controller {
     /// Unknown content: unknown fields, roles, and the descriptor's unknown content.
     pub fn unknown(&self) -> &Unknown {
         &self.unknown
+    }
+    /// The controller object this was read from, but for content this version does not know.
+    pub fn value(&self) -> Value {
+        let form = if self.key.webauthn().is_some() { "webauthn" } else { "raw" };
+        let mut key = json!({"form": form, "signing": encode_base64(self.key.signing())});
+        if let Some(agreement) = self.key.agreement() {
+            key["agreement"] = json!(encode_base64(agreement));
+        }
+        if let Some(w) = self.key.webauthn() {
+            key["rp"] = json!(w.rp());
+            key["credential"] = json!(encode_base64(w.credential()));
+            if !w.origins().is_empty() {
+                key["origins"] = json!(w.origins());
+            }
+            if let Some(origins) = w.authority_origins() {
+                key["authorityOrigins"] = json!(origins);
+            }
+        }
+        let mut value = json!({"label": self.label, "roles": self.roles, "key": key});
+        if self.verification {
+            value["verification"] = json!(true);
+        }
+        if let Some(holder) = &self.holder {
+            value["holder"] = json!(holder);
+        }
+        if let Some(audiences) = &self.audiences {
+            value["audiences"] = json!(audiences);
+        }
+        value
     }
     /// Parse and validate a controller object (§6.1).
     pub fn parse(value: Value, path: &str) -> Result<Self> {
