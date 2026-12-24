@@ -1,4 +1,4 @@
-import { throwIfAborted } from './errors.js';
+import { LeavesBehindError, throwIfAborted, type LeftBehind } from './errors.js';
 import { closeAll } from './secrets.js';
 import { descriptorView, toEpochAnswers, toPrfAnswers, toSignatures, toUnlockSecrets, type HostEpochAnswer, type HostUnlockSecret, type KeyCustody } from './keys.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
@@ -33,6 +33,13 @@ export const denialReason = (d: AccountDenial): string => d.reasonRaw ?? wire[d.
  */
 export class ColophonEngine {
   private engine: AccountEngine | undefined;
+  /**
+   * The device's own engine, for an owner engine: only it has talked to the homes, so only it knows which versions the
+   * library's devices use. Undefined: this engine judges its own writes.
+   */
+  follower: ColophonEngine | undefined;
+  /** Who the person was shown and chose to leave behind, for the one operation this engine was opened for. */
+  chosen: readonly LeftBehind[] = [];
   private constructor(readonly account: string, readonly identity: Identity, engine: AccountEngine) { this.engine = engine; }
 
   /** Opens the engine over `medium`. See `AccountEngine.open` for the arguments. The device key is lent for the call. */
@@ -100,6 +107,8 @@ export class ColophonEngine {
         const answers = await custody.answer(requests, signal);
         try { this.run(e => e.provide_prf(action, toPrfAnswers(answers))); } finally { closeAll(answers); }
       }
+      // Asked before any signature, so a change the person turns down costs no prompt and changes nothing.
+      this.judge(action);
       const signatures = await custody.sign(plain<SigningStep[]>(action.steps()), signal);
       throwIfAborted(signal);
       const written = plain<Written>(this.run(e => e.finish(action, toSignatures(signatures))));
@@ -108,6 +117,16 @@ export class ColophonEngine {
     } finally {
       try { action.free(); } catch { /* consumed */ }
     }
+  }
+
+  /** Refuses a write that would leave someone behind, unless the person chose it: so what an app writes by itself is left out. */
+  private judge(action: AccountAction): void {
+    const own = this.follower;
+    const judge = own && !own.isLocked ? own : this;
+    const left = JSON.parse(judge.run(e => e.left_behind_json(action))) as LeftBehind[];
+    if (left.some(l => !this.chosen.some(c => c.id === l.id))) throw new LeavesBehindError(left);
+    // With nobody left behind, this only answers for an owner engine, which has no home's word and would refuse.
+    if (left.length > 0 || judge !== this) action.leave_behind();
   }
 }
 
