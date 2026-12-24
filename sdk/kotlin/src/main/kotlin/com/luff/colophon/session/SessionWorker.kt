@@ -773,18 +773,43 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val signer = slotSigner(key.id, owner, custody, ownerId) ?: continue
             stores += owner.execute(custody) { e -> withEntropy(32) { e.beginAddSlot(signer, SlotPlan(listOf(key.id), key.label), it) } }.stores
         }
-        // The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and
-        // the epochs a reader has not been given. It may refuse some for now, as past the day's limit: the change is kept,
-        // and a later sync makes the rest.
-        try {
-            while (true) stores += (owner.executeIfAny(custody) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } ?: break).stores
-        } catch (_: AccountException.Refused) {
-        } catch (_: AccountException.Malformed) {
-        }
+        // What the library refuses for now, the first clean sync that can makes ([keepUp]): the change is kept.
+        upkeep(owner, custody, ownerId) { stores += it.stores }
         // Only a key that can also hand out what a change gives makes it.
         if (!beyondBefore.containsAll(beyond()))
             throw SessionError.InvalidCommand("This device can’t open everything the change gives. Finish it on a device that can.")
         return stores
+    }
+    /**
+     * The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and the
+     * epochs a reader has not been given. Ends early where the library refuses one for now, as past the day's limit.
+     */
+    private suspend fun upkeep(owner: ColophonEngine, custody: KeyCustody, ownerId: String, then: suspend (Written) -> Unit) {
+        try {
+            while (true) owner.executeIfAny(custody, then) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } ?: break
+        } catch (_: AccountException.Refused) {
+        } catch (_: AccountException.Malformed) {
+        }
+    }
+    /**
+     * After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody.
+     * Whether anything was made, which the next exchange publishes.
+     */
+    suspend fun keepUp(): Boolean = gated {
+        val engine = engine
+        if (engine == null || locked) return@gated false
+        val ownerId = silentOwner(engine) ?: return@gated false
+        // The device's own engine says whether anything is due, so the owner's is opened only then.
+        if (!engine.run { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) }?.use { true } ?: false }) return@gated false
+        var made = false
+        withOwner { owner, custody, id -> upkeep(owner, custody, id) { persist(it, owner); made = true } }
+        made
+    }
+    /** This device's owner key, if it opens the library alone and asks nobody. */
+    private suspend fun silentOwner(engine: ColophonEngine): String? {
+        val ownerId = ownerId() ?: return null
+        if (engine.run { it.controllers() }.firstOrNull { it.id == ownerId }?.form != SignForm.RAW) return null
+        return ownerId.takeIf { engine.run { it.slots() }.any { s -> s.controllers.map { it.id } == listOf(ownerId) } }
     }
     /** Who signs a slot of [key]'s own: this owner key, unless that asks a person or is not enough and [key] is here itself. */
     private suspend fun slotSigner(key: String, owner: ColophonEngine, custody: KeyCustody, ownerId: String): String? {
@@ -799,9 +824,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      */
     private suspend fun nextOwnDue(tried: Set<String>): String? {
         val engine = engine ?: return null
-        val ownerId = ownerId() ?: return null
-        if (engine.run { it.controllers() }.firstOrNull { it.id == ownerId }?.form != SignForm.RAW) return null
-        if (engine.run { it.slots() }.none { s -> s.controllers.map { it.id } == listOf(ownerId) }) return null
+        val ownerId = silentOwner(engine) ?: return null
         val due = due(engine, ownerId) { false }.filter { it.id !in tried }.ifEmpty { return null }
         val held = heldNow(engine)
         return due.firstOrNull { notHere[it.id] != held }?.id

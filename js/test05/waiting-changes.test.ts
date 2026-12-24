@@ -61,6 +61,30 @@ test('a member given more while changes wait has the keys once the change takes 
   } finally { owner.close(); reader.close(); }
 }, 60_000);
 
+test('access that ran out leaves a new key owed, and the next sync of the owner makes it once', async () => {
+  const { owner, relay, clock, settle, later } = await library();
+  const guest = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes', 'tasks'],
+    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+  try {
+    await guest.session.restore();
+    guest.session.stopSync();
+    const ends = new Date(Math.floor((clock() + 3_600_000) / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+    await approveByCode(guest.session, owner.session, `{"expires":"${ends}","records":[{"access":"read","namespace":"notes"}]}`);
+    await settle(owner); await settle(guest);
+    const entries = (): number => owner.medium.listing().filter(e => e.path.startsWith('authority/')).length;
+    const before = entries();
+    await settle(owner);
+    equal(entries(), before, 'nothing is owed while the access lasts');
+    later(3_700_000);
+    await settle(owner);
+    equal(entries(), before + 1, 'one new key');
+    equal(await owner.session.worker.keepUp(), false, 'and nothing more is owed');
+    await settle(owner);
+    equal(entries(), before + 1, 'still one');
+    equal(owner.session.lastError, undefined, 'without an error');
+  } finally { owner.close(); guest.close(); }
+}, 60_000);
+
 test('a member who loses one section keeps the others open', async () => {
   const { owner, relay, clock, settle } = await library();
   const reader = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes', 'tasks'],

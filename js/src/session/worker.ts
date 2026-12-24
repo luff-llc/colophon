@@ -879,10 +879,8 @@ export class SessionWorker {
       const signer = custody.holds(key.id) && !(single && this.formOf(owner, ownerId) === glue.SignForm.Raw) ? key.id : single ? ownerId : undefined;
       if (signer !== undefined) await run(e => withEntropy(32, entropy => e.begin_add_slot(signer, new glue.SlotPlan([key.id], key.label), entropy)));
     }
-    // The library may refuse some keys for now, as past the day's limit: the change is kept, and a later sync makes the rest.
-    try { while (await run(e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy)))); } catch (error) {
-      if (!isAccountFault(error) || (error.kind !== 'Malformed' && error.kind !== 'Refused')) throw error;
-    }
+    // What the library refuses for now, the first clean sync that can makes (`keepUp`): the change is kept.
+    await this.upkeep(owner, custody, ownerId, waiting, async written => { stores.push(...written.stores); });
     // Only a key that can also hand out what a change gives makes it.
     if (beyond().some(o => !beyondBefore.has(o))) {
       throw new SessionError('invalidCommand', { message: 'This device can’t open everything the change gives. Finish it on a device that can.' });
@@ -890,6 +888,43 @@ export class SessionWorker {
     throwIfAborted(waiting);
     check();
     await this.persist(stores, owner);
+  }
+  /**
+   * The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and the
+   * epochs a reader has not been given. Ends early where the library refuses one for now, as past the day's limit.
+   */
+  private async upkeep(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal, then: (written: Written) => Promise<void>): Promise<void> {
+    try { while (await owner.execute(custody, e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy)), then, waiting)); } catch (error) {
+      if (!isAccountFault(error) || (error.kind !== 'Malformed' && error.kind !== 'Refused')) throw error;
+    }
+  }
+  /**
+   * After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody.
+   * Whether anything was made, which the next exchange publishes.
+   */
+  keepUp(signal?: AbortSignal): Promise<boolean> {
+    return this.gated(async () => {
+      const engine = this.engine;
+      const ownerId = engine && await this.silentOwner(engine);
+      if (!engine || ownerId === undefined) return false;
+      // The device's own engine says whether anything is due, so the owner's is opened only then.
+      const due = engine.run(e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy)));
+      if (!due) return false;
+      due.free();
+      let made = false;
+      await this.withOwner(signal, (owner, custody, id, waiting) => this.upkeep(owner, custody, id, waiting, async written => {
+        await this.persistOn(owner)(written);
+        made = true;
+      }));
+      return made;
+    });
+  }
+  /** This device's owner key, if it opens the library alone and asks nobody. */
+  private async silentOwner(engine: ColophonEngine): Promise<string | undefined> {
+    const controller = this.configuration.ownerController;
+    const ownerId = controller && await keyIdOf(controller).catch(() => undefined);
+    if (ownerId === undefined || !plain<Controller[]>(engine.run(e => e.controllers())).some(c => c.id === ownerId && c.form === glue.SignForm.Raw)) return;
+    return plain<SlotInfo[]>(engine.run(e => e.slots())).some(s => s.controllers.length === 1 && s.controllers[0]!.id === ownerId) ? ownerId : undefined;
   }
   private vaultRetiring(engine: ColophonEngine): boolean {
     return plain<Notices>(engine.run(e => e.notices(0n, [], []))).vaultRetiring;
@@ -908,12 +943,11 @@ export class SessionWorker {
    */
   private async nextOwnDue(tried: ReadonlySet<string>): Promise<string | undefined> {
     const engine = this.engine;
-    const controller = this.configuration.ownerController;
-    if (!engine || !controller) return;
+    if (!engine) return;
     const due = waitingChanges(engine).filter(c => c.recorded && c.dueMs <= this.nowMs && !tried.has(c.id));
     if (due.length === 0) return;
-    const ownerId = await keyIdOf(controller).catch(() => undefined);
-    if (ownerId === undefined || this.formOf(engine, ownerId) !== glue.SignForm.Raw) return;
+    const ownerId = await this.silentOwner(engine);
+    if (ownerId === undefined) return;
     const held = this.heldNow(engine);
     return due.find(c => c.by === ownerId && this.asksNobody(engine, c, ownerId) && this.notHere.get(c.id) !== held)?.id;
   }
@@ -927,10 +961,10 @@ export class SessionWorker {
   }
   /** The due changes this key could not put in force, and `heldNow` when it tried. */
   private readonly notHere = new Map<string, string>();
-  /** Whether a due change takes the owner's silent key alone. */
+  /** Whether a due change takes `silentOwner` alone. */
   private asksNobody(engine: ColophonEngine, change: WaitingChange, ownerId: string): boolean {
     const slots = plain<SlotInfo[]>(engine.run(e => e.slots()));
-    if (change.dropsKeys.includes(ownerId) || !slots.some(s => s.controllers.length === 1 && s.controllers[0]!.id === ownerId)) return false;
+    if (change.dropsKeys.includes(ownerId)) return false;
     return change.dropsKeys.length === 0 || slots.every(s => s.kind === glue.SlotKind.Sealed || s.controllers.some(c => change.dropsKeys.includes(c.id)));
   }
   /**

@@ -25,6 +25,30 @@ import Testing
         #expect(second.session.namespaceRevisions.isEmpty)
     }
 
+    /// Nobody acts when access runs out: the owner's device makes the new key itself, once (after a clean sync).
+    @Test func accessThatRanOutLeavesAKeyTheOwnersDeviceMakesOnce() async throws {
+        let clock = ReadinessClock()
+        let owner = Device(namespaces: ["notes"], clock: { clock.now })
+        await owner.session.create()
+        try #require(owner.session.phase == .ready)
+        let guest = Device(medium: owner.medium, namespaces: ["notes"], clock: { clock.now })
+        await guest.session.restore()
+        let expiry = Date(timeIntervalSince1970: floor(clock.now.timeIntervalSince1970) + 3600)
+        let scanned = try await owner.session.scanRequest(try await guest.session.exportRequest())
+        try await owner.session.approve(scanned.request, pairing: scanned.pairing,
+                                        grant: RecordGrantOptions(namespaces: nil, access: nil, expires: ISO8601DateFormatter().string(from: expiry), writeBudget: nil))
+        let entries = { try owner.medium.listing().filter { $0.path.hasPrefix("authority/") }.count }
+        let before = try entries()
+        #expect(try await owner.session.worker.keepUp() == false)
+        #expect(try entries() == before, "nothing is owed while the access lasts")
+        clock.advance(by: 3700)
+        await owner.session.refresh()
+        #expect(try await owner.session.worker.keepUp())
+        #expect(try entries() == before + 1)
+        #expect(try await owner.session.worker.keepUp() == false)
+        #expect(owner.session.phase == .ready, "\(owner.session.phase)")
+    }
+
     @Test func provisionalAndRevokedMembersAreDeniedAndMissingEpochKeysStayUnavailable() async throws {
         let device = Device(namespaces: ["notes"])
         await device.session.create()

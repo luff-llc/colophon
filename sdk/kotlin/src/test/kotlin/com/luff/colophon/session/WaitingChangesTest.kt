@@ -73,6 +73,35 @@ class WaitingChangesTest {
         } finally { devices.forEach { it.close() }; relay.stop() }
     }
 
+    /** Access that ran out leaves a new key owed, and nobody acts then: the owner's next sync makes it, once. */
+    @Test fun aSyncMakesTheKeyThatIsOwedOnceAccessRanOut() = runBlocking<Unit> {
+        val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-owed", clockSource = clock)
+        val devices = ArrayList<Device>()
+        try {
+            val owner = Device(homes = listOf(home(relay)), createWithoutHome = false, now = clock).also { devices.add(it) }
+            owner.session.create(); owner.session.stopSync()
+            settle(owner, relay)
+            val guest = Device(medium = MemoryMedium(owner.medium.snapshot().filterKeys { it.startsWith("authority/") }),
+                homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())), createWithoutHome = false, now = clock).also { devices.add(it) }
+            guest.session.restore(); guest.session.stopSync()
+            val ends = Instant.ofEpochMilli(now.get() + 3_600_000)
+            approveByCode(guest.session, owner.session, """{"expires":"$ends","records":[{"access":"read","namespace":"notes"}]}""")
+            settle(owner, relay); settle(guest, relay)
+            fun entries() = owner.medium.snapshot().keys.count { it.startsWith("authority/") }
+            val before = entries()
+            settle(owner, relay)
+            assertEquals(before, entries(), "nothing is owed while the access lasts")
+            now.addAndGet(3_700_000)
+            settle(owner, relay)
+            assertEquals(before + 1, entries(), "one new key")
+            assertFalse(owner.session.worker.keepUp(), "and nothing more is owed")
+            note(owner.session, "after")
+            settle(owner, relay)
+            assertEquals(before + 1, entries(), "still one")
+            assertEquals(null, owner.session.lastError)
+        } finally { devices.forEach { it.close() }; relay.stop() }
+    }
+
     /** A removal takes in what the homes hold first. It waits while it would lose something, unless the owner says so. */
     @Test fun aRemovalLosesNothingTheHomesHoldUnlessTheOwnerSaysSo() = runBlocking<Unit> {
         val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-removal", clockSource = clock)

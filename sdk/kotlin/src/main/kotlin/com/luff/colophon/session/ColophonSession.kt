@@ -624,6 +624,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
                 lastSyncedMs = if (status == HomeSyncState.Idle) System.currentTimeMillis() else lastSyncedMs) }
             if (result.changed || phase != SessionPhase.Ready) refresh(true)
             else try { apply(worker.currentSnapshot()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) keepUp()
             status == HomeSyncState.Idle
         } catch (e: CancellationException) { throw e
         } catch (e: HomeTransportException.Offline) { set { copy(syncState = HomeSyncState.Offline(e.reason)) }; false
@@ -632,6 +633,12 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             if (e is AccountException.NewerFormat) fail(e)
             false
         } catch (e: Exception) { set { copy(syncState = HomeSyncState.Error(e.message ?: e.javaClass.simpleName)) }; false }
+    }
+
+    /** The library's own keys a day's limit or an end of access left owed. They are not what this sync was for, so a failure doesn't fail it. */
+    private suspend fun keepUp() {
+        try { if (phase == SessionPhase.Ready && worker.keepUp()) { refresh(true); requestSync() } } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { set { copy(lastError = e.message) } }
     }
 
     /** Wakes the background exchange loop (a local change, the network came back). */

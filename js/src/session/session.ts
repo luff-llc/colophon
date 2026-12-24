@@ -552,6 +552,7 @@ export class ColophonSession {
           : result.homeUnavailable ? { kind: 'offline', reason: HomeWords.unavailable } : { kind: 'idle' } });
       if (result.changed || this.phase.kind !== 'ready') await this.refreshKeeping(true);
       else { try { this.apply(await this.worker.currentSnapshot()); } catch { /* the next refresh shows it */ } }
+      if (ok && !more && result.faults.length === 0 && result.issues.length === 0) await this.keepUp(signal);
       return { ok, more };
     } catch (error) {
       if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return { ok: false, more }; }
@@ -560,6 +561,13 @@ export class ColophonSession {
       if (isAccountFault(error) && (error.kind === 'NewerFormat' || error.kind === 'Locked')) this.fail(error);
       return { ok: false, more };
     }
+  }
+
+  /** The library's own keys a day's limit or an end of access left owed. They are not what this sync was for, so a failure doesn't fail it. */
+  private async keepUp(signal: AbortSignal): Promise<void> {
+    if (this.phase.kind !== 'ready') return;
+    try { if (await this.worker.keepUp(signal)) { await this.refreshKeeping(true); this.requestSync(); } }
+    catch (error) { if (!signal.aborted) this.handleCommandError(error); }
   }
 
   /** Wakes the background exchange loop (a local change, the network came back). */

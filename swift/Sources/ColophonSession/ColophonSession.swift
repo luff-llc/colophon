@@ -1100,7 +1100,9 @@ import Observation
             if phase != .ready { await refresh() }
             else if result.changed || result.owesRefresh { await refresh(coalescing: true) }
             else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot) }
-            return !result.unauthorized && !result.failed && !offline
+            let ok = !result.unauthorized && !result.failed && !offline
+            if ok, result.faults.isEmpty, result.issues.isEmpty { await keepUp(lease, generation) }
+            return ok
         } catch SessionError.notReady {
             if canPublish(lease, generation) { syncState = stateBeforeExchange }
             return false
@@ -1124,6 +1126,18 @@ import Observation
             syncState = .error(reason: error.localizedDescription)
             await refreshOwed()
             return false
+        }
+    }
+    /// The library's own keys a day's limit or an end of access left owed. They are not what this sync was for, so a
+    /// failure doesn't fail it.
+    private func keepUp(_ lease: UUID, _ generation: UInt64) async {
+        guard phase == .ready, canPublish(lease, generation) else { return }
+        do {
+            guard try await worker.keepUp() else { return }
+            await refresh()
+            requestSync()
+        } catch {
+            if canPublish(lease, generation) { lastError = error.localizedDescription }
         }
     }
     /// An exchange that failed after a folder hint was answered during it: the refresh that hint skipped runs now.

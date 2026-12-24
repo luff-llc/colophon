@@ -1875,12 +1875,8 @@ actor SessionWorker {
                 try withEntropy(32) { try engine.beginAddSlot(signer: signer, plan: SlotPlan(controllers: [key.id], label: key.label), entropy: $0) }
             }.stores
         }
-        // The library may refuse some keys for now, as past the day's limit: the change is kept, and a later sync makes the rest.
-        do {
-            try await upkeep(owner, custody: custody, ownerID: ownerID) { stores += $0.stores }
-        } catch ColophonError.malformed(_, let detail), ColophonError.refused(_, _, let detail) {
-            NSLog("[colophon] some of the library's new keys wait for a later sync: %@", detail)
-        }
+        // What the library refuses for now, the first clean sync that can makes (`keepUp`): the change is kept.
+        try await upkeepForNow(owner, custody: custody, ownerID: ownerID) { stores += $0.stores }
         // Only a key that can also hand out what a change gives makes it.
         if try await !beyond().isSubset(of: beyondBefore) {
             throw SessionError.invalidCommand("This device can’t open everything the change gives. Finish it on a device that can.")
@@ -1905,6 +1901,40 @@ actor SessionWorker {
         while let written = try await owner.executeIfAny(custody: custody, { engine in
             try withEntropy(32) { try engine.beginUpkeep(signers: [ownerID], entropy: $0) }
         }) { try await then(written) }
+    }
+    /// `upkeep` that ends early where the library refuses a key for now, as past the day's limit.
+    private func upkeepForNow(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String, then: (Written) async throws -> Void) async throws {
+        do {
+            try await upkeep(owner, custody: custody, ownerID: ownerID, then: then)
+        } catch ColophonError.malformed(_, let detail), ColophonError.refused(_, _, let detail) {
+            NSLog("[colophon] some of the library's new keys wait for a later sync: %@", detail)
+        }
+    }
+    /// After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody.
+    /// Whether anything was made, which the next exchange publishes.
+    func keepUp() async throws -> Bool {
+        try await gated {
+            guard let engine, !locked, !combining, let ownerID = try await silentOwner(engine) else { return false }
+            // The device's own engine says whether anything is due, so the owner's is opened only then.
+            let due = try await engine.run { account in
+                try withEntropy(32) { try account.beginUpkeep(signers: [ownerID], entropy: $0) } != nil
+            }
+            guard due else { return false }
+            var made = false
+            try await withOwner { owner, custody, id in
+                try await upkeepForNow(owner, custody: custody, ownerID: id) {
+                    try await persist($0, on: owner)
+                    made = true
+                }
+            }
+            return made
+        }
+    }
+    /// This device's owner key, if it opens the library alone and asks nobody.
+    private func silentOwner(_ engine: ColophonEngine) async throws -> String? {
+        guard ownerController.form == .raw, let ownerID = try? await KeyCustody.keyID(of: ownerController),
+              try await engine.run({ try $0.slots() }).contains(where: { $0.controllers.map(\.id) == [ownerID] }) else { return nil }
+        return ownerID
     }
     private nonisolated static func waitingChanges(_ engine: AccountEngine) throws -> [WaitingChange] {
         try WaitingChange.list(try engine.lawWaitingJson())
@@ -1981,8 +2011,7 @@ actor SessionWorker {
     /// The next change this device's owner key signed whose delay has passed. One device does it, so two never race to
     /// record the same change. One that would ask a person for a passkey waits for `enactChange`.
     private func nextOwnDue(besides tried: Set<String>) async throws -> String? {
-        guard let engine, !locked, !combining, ownerController.form == .raw, let ownerID = try? await KeyCustody.keyID(of: ownerController),
-              try await engine.run({ try $0.slots() }).contains(where: { $0.controllers.map(\.id) == [ownerID] }) else { return nil }
+        guard let engine, !locked, !combining, let ownerID = try await silentOwner(engine) else { return nil }
         let due = try await due(engine, ownerID: ownerID, holds: { _ in false }).filter { !tried.contains($0.id) }
         guard !due.isEmpty else { return nil }
         let held = try await heldNow(engine)
