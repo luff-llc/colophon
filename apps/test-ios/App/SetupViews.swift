@@ -70,7 +70,7 @@ struct SetupView: View {
                 Button("Reset this device", role: .destructive) { confirmReset = true }.accessibilityIdentifier("resetSetup")
                     .confirmationDialog("Reset this device?", isPresented: $confirmReset) {
                         Button("Reset", role: .destructive) { Task { await model.resetDevice(); show(model.settings); invite = "" } }
-                    } message: { Text("Its records, keys, settings and log are deleted.") }
+                    } message: { Text("Its records, keys and settings are deleted. If this device created a library, that includes its owner key, possibly the only one.") }
             }
         }
         .navigationTitle("Colophon test")

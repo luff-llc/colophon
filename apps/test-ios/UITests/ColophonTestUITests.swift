@@ -41,6 +41,13 @@ import XCTest
         if env("COLOPHON_USE_STAGING") != nil {
             wait(app.buttons["useStaging"], 20)
             app.buttons["useStaging"].tap()
+            // Choosing a home clears the token of the one before: give this one its own.
+            if let token = env("COLOPHON_PROVISIONER_TOKEN") {
+                let field = app.secureTextFields["provisionerToken"]
+                wait(field, 10)
+                field.tap()
+                field.typeText(token + "\n")
+            }
         }
         let create = app.buttons["createSoftware"]
         // The setup form is longer than the screen: scroll until the button is there.

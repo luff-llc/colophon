@@ -24,9 +24,14 @@ The project (`ColophonTest.xcodeproj`) is checked in and small: the `App` and `U
 so a new Swift file needs no project edit. It depends on the repository's root package (`ColophonSession`,
 `ColophonKeys`). No signing team or profile is checked in.
 
-A build from before the app had its own Keychain group keeps its records here, but not the keys that open them. It is a
-test tool, so nothing is carried over: sync in the old build if you need its notes, install, then Reset from the setup screen (or delete the
-app) and join again.
+A build from before the app had its own Keychain group keeps its records here, but not the keys that open them, and
+nothing is carried over. What to do depends on the device:
+
+* **It joined a library**: sync in the old build if you need its notes, install the new one, Reset from the setup screen
+  and join again.
+* **It created a library**: do not Reset it while you need that library. Reset deletes its owner key, possibly the only
+  one, and without an owner nobody can let a device in again. Make another device an owner first, while
+  the old build still runs. This app has no screen for that, so if you can't do it another way, keep the old build.
 
 ## Point it at a home
 
