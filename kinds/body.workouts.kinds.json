@@ -1,0 +1,24 @@
+[
+  {
+    "name": "workout",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "title": { "type": "string", "max": 400 },
+      "activity": { "type": "string", "max": 32 },
+      "started": { "type": "timestamp" },
+      "finished": { "type": "timestamp" },
+      "seconds": { "type": "integer" },
+      "day": { "type": "string", "max": 10 },
+      "utcOffset": { "type": "integer" },
+      "summary": { "type": "string", "max": 400 },
+      "note": { "type": "string", "max": 16000 },
+      "exercises": { "type": "json", "max": 200000 },
+      "plan": { "type": "string", "max": 256 },
+      "device": { "type": "string", "max": 200 },
+      "removed": { "type": "boolean" }
+    },
+    "required": ["day", "finished", "seconds", "started", "title"],
+    "maxBytes": 262144
+  }
+]

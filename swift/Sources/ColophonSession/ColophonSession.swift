@@ -646,6 +646,13 @@ import Observation
         guard let snapshot = try await worker.ensureCatalog(catalog) else { return }
         if lease == context { apply(snapshot) }
     }
+    /// `ensureCatalog` for the parts an app keeps itself: the app's own entry in the library's rules grows with the key.
+    func ensureParts(_ parts: [CatalogNamespace], app: String, asking: Bool) async throws {
+        await restore()
+        let lease = context
+        guard let snapshot = try await worker.ensureCatalog(parts, app: app, asking: asking) else { return }
+        if lease == context { apply(snapshot) }
+    }
     func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
         await restore()
         let lease = context

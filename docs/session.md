@@ -51,6 +51,15 @@ case .noAccount: showCreateOrJoin()
 
 The group holds the device member's keys, the account note and the per-account key that seals saved state. Apps keep
 their own records and private session files. The grant covers `deviceNamespaces` and this app opens `namespaces`.
+
+A part only some apps keep (`body.workouts`, `body.plans`; `kinds/README.md`) is not in every library. List it in `namespaces`
+only, never in `deviceNamespaces` or `libraryNamespaces`: the apps of one publisher share a device's key and its one request,
+and a library that lacks the part refuses the whole request. When the library is open, call
+`flow.openParts(LibraryCatalog.parts(["body.workouts"]))`. It adds the part and gives this app access to it when this device's
+key can sign without asking, and its `PartsAccess` says what is needed otherwise; pass `asking: true` from a button to let it
+use a passkey. Changes for the part wait in the outbox until then. In Kotlin each app has its own key: list the part in
+`namespaces` and `libraryNamespaces`, and the SDK declares it when the library is made or the app is let in.
+
 `ColophonDevice.create` takes the controller separately. Pass the account ID and home to `ColophonDevice.join`,
 then call `open` again after approval.
 

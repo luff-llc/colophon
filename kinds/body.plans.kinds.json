@@ -1,0 +1,32 @@
+[
+  {
+    "name": "exercise",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "name": { "type": "string", "max": 400 },
+      "measure": { "type": "string", "max": 32 },
+      "muscles": { "type": "list", "of": "string", "max": 16 },
+      "equipment": { "type": "string", "max": 32 },
+      "note": { "type": "string", "max": 4000 },
+      "removed": { "type": "boolean" }
+    },
+    "required": ["measure", "name"],
+    "maxBytes": 16384
+  },
+  {
+    "name": "plan",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "name": { "type": "string", "max": 400 },
+      "note": { "type": "string", "max": 4000 },
+      "items": { "type": "json", "max": 60000 },
+      "position": { "type": "integer" },
+      "archived": { "type": "boolean" },
+      "removed": { "type": "boolean" }
+    },
+    "required": ["items", "name"],
+    "maxBytes": 65536
+  }
+]

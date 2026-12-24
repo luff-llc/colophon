@@ -6,6 +6,8 @@
 /// What a person calls a namespace (`LibraryFlowWords.part`).
 pub fn part(namespace: &str) -> String {
     match namespace {
+        "body.plans" => "workout plans",
+        "body.workouts" => "workouts",
         "listening.podcasts" => "podcasts",
         "reading.saved" => "saved articles",
         "reading.books" => "books",

@@ -31,6 +31,9 @@
 - **Several finishes wait together (Swift).** An `OutboxRule` keeps the heads a waiting change names in step with the changes this device made before it. `PlaybackCompletionRule` does so for `completePlayback`, so episodes that finish while the library is closed are all saved; pass it to `Library(app:settings:ceremonies:outboxRules:)`. A newer place or state from another device still refuses a finish.
 - **A finished bring-in no longer looks like a second launch.** The earlier library stays open and readable while the last records are copied, and the kept library takes its place in one step. `DeviceLibraryFlow.continuedLibrary` names the library the open one continues, so an app can keep its place. Changes made meanwhile wait in the outbox and go into the kept library.
 - **An app can add to a collection it doesn't open (Swift).** `DeviceLibraryFlow.add(_:allowing:)` opens the collection for one change and closes it again, so an episode or article can suggest a book without the app reading every book at launch. It widens this device's access only after the person agrees.
+- **Workouts and workout plans are shared kinds** (`body.workouts`, `body.plans`; `kinds/README.md`). A library doesn't have them until an app that keeps them opens it: `DeviceLibraryFlow.openParts` in Swift adds them and answers with what is needed when this device can't (`PartsAccess`), and the Kotlin SDK declares them when an app that lists them makes the library or is let in. Other apps' updates never add them.
+- **An app that comes second to a device can open its own part (Swift).** Once a library's rules listed one app on a device's key, a later app given a new part was still refused there, and its library showed as closed. `openParts` signs the key's access and the app's entry as one change.
+- **Changes for a part that isn't open yet wait (Swift).** The outbox refused them for good; it now keeps them until the part opens.
 
 ## 0.7.0 (10 December 2026)
 

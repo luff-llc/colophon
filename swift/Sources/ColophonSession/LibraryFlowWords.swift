@@ -30,6 +30,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// A part of the library as a person names it, mid-sentence. Parts outside this list show their own name.
     public static func part(_ namespace: String) -> String {
         switch namespace {
+        case "body.plans": "workout plans"
+        case "body.workouts": "workouts"
         case "listening.podcasts": "podcasts"
         case "reading.saved": "saved articles"
         case "reading.books": "books"

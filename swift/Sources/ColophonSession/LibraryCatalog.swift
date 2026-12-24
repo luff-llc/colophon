@@ -25,6 +25,8 @@ public enum LibraryCatalog {
     public static let tiers = CatalogNamespace(namespace: "library.tiers", kindsJSON: #"[{"fields":{"tier":{"max":16,"type":"string"}},"maxBytes":1024,"merge":"replace","name":"tier","required":["tier"],"rules":{"transitions":{"tier":{"":["local","public","tailnet","tunnel"],"local":["public","tailnet","tunnel"],"public":["local","tailnet","tunnel"],"tailnet":["local","public","tunnel"],"tunnel":["local","public","tailnet"]}},"writers":{"tier":["controllers"]}},"version":2}]"#)
 
     public static let namespaces: [CatalogNamespace] = [
+        CatalogNamespace(namespace: "body.plans", kindsJSON: #"[{"fields":{"equipment":{"max":32,"type":"string"},"measure":{"max":32,"type":"string"},"muscles":{"max":16,"of":"string","type":"list"},"name":{"max":400,"type":"string"},"note":{"max":4000,"type":"string"},"removed":{"type":"boolean"}},"maxBytes":16384,"merge":"fields","name":"exercise","required":["measure","name"],"version":1},{"fields":{"archived":{"type":"boolean"},"items":{"max":60000,"type":"json"},"name":{"max":400,"type":"string"},"note":{"max":4000,"type":"string"},"position":{"type":"integer"},"removed":{"type":"boolean"}},"maxBytes":65536,"merge":"fields","name":"plan","required":["items","name"],"version":1}]"#),
+        CatalogNamespace(namespace: "body.workouts", kindsJSON: #"[{"fields":{"activity":{"max":32,"type":"string"},"day":{"max":10,"type":"string"},"device":{"max":200,"type":"string"},"exercises":{"max":200000,"type":"json"},"finished":{"type":"timestamp"},"note":{"max":16000,"type":"string"},"plan":{"max":256,"type":"string"},"removed":{"type":"boolean"},"seconds":{"type":"integer"},"started":{"type":"timestamp"},"summary":{"max":400,"type":"string"},"title":{"max":400,"type":"string"},"utcOffset":{"type":"integer"}},"maxBytes":262144,"merge":"fields","name":"workout","required":["day","finished","seconds","started","title"],"version":1}]"#),
         CatalogNamespace(namespace: "connections", kindsJSON: #"[{"fields":{"from":{"type":"ref"},"reason":{"max":2000,"type":"string"},"relation":{"max":32,"type":"string"},"to":{"type":"ref"},"via":{"max":32,"type":"string"}},"maxBytes":8192,"merge":"fields","name":"connection","required":["from","to"],"version":1}]"#),
         CatalogNamespace(namespace: "library.devices", kindsJSON: #"[{"fields":{"bringing":{"type":"boolean"},"broughtIn":{"type":"boolean"},"choice":{"max":16,"type":"string"},"closed":{"max":128,"type":"string"},"earlier":{"max":200,"type":"string"},"working":{"max":8,"type":"string"}},"maxBytes":2048,"merge":"fields","name":"pair","required":["earlier"],"version":1},{"fields":{"count":{"type":"integer"},"lastMs":{"type":"integer"}},"maxBytes":1024,"merge":"fields","name":"nudge","required":["count"],"version":1}]"#),
         CatalogNamespace(namespace: "library", kindsJSON: #"[{"fields":{"link":{"max":2048,"type":"string"},"name":{"max":200,"type":"string"},"publisher":{"max":200,"type":"string"}},"maxBytes":8192,"merge":"fields","name":"app","required":["link","name","publisher"],"version":1},{"fields":{"app":{"type":"id"}},"maxBytes":4096,"merge":"replace","name":"default","required":["app"],"version":1}]"#),
@@ -34,6 +36,18 @@ public enum LibraryCatalog {
         CatalogNamespace(namespace: "reading.projects", kindsJSON: #"[{"fields":{"about":{"max":4000,"type":"string"},"archived":{"type":"boolean"},"form":{"max":16,"type":"string"},"name":{"max":200,"type":"string"}},"maxBytes":8192,"merge":"fields","name":"project","required":["name"],"version":1},{"fields":{"item":{"type":"ref"},"note":{"max":2000,"type":"string"},"position":{"type":"integer"},"project":{"type":"id"},"removed":{"type":"boolean"}},"maxBytes":4096,"merge":"fields","name":"entry","required":["item","project"],"version":1}]"#),
     ]
 
+    /// Parts only the apps that keep them declare, when one first opens on a device that may (`DeviceLibraryFlow.openParts`).
+    /// Never by default: a new part changes the library's rules, and a library should not get one from an update to an app
+    /// that doesn't use it. One name a line, in order, so that apps can be added side by side.
+    static let appParts: Set<String> = [
+        "body.plans",
+        "body.workouts",
+    ]
+
     /// Catalog namespaces installed by the normal device flow.
-    public static let defaultNamespaces = namespaces.filter { $0 != displayNames && $0 != tiers }
+    public static let defaultNamespaces = namespaces.filter { $0 != displayNames && $0 != tiers && !appParts.contains($0.namespace) }
+
+    /// The catalog namespaces with these names, in catalog order: what an app passes to `DeviceLibraryFlow.openParts`.
+    /// A name the catalog doesn't hold is left out.
+    public static func parts(_ names: [String]) -> [CatalogNamespace] { namespaces.filter { names.contains($0.namespace) } }
 }

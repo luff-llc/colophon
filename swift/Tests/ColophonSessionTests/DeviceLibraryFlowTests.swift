@@ -99,6 +99,53 @@ import ColophonHosts
         #expect(session.staysOpen)
     }
 
+    /// A workout app comes second to a device whose first app is already listed in the library's rules. Its parts open in one
+    /// change, no other app loses anything, and a change made before that waits instead of being refused.
+    @Test func anAppOpensItsOwnPartsInALibraryAnotherAppMade() async throws {
+        let fixture = try Fixture()
+        let first = fixture.flow(fixture.app("Maker", folder: true), named: "Reader")
+        await first.start()
+        let made = try #require(first.session)
+        await first.keepEverydayUse(made)
+        let before = Set(made.everydayNamespaces)
+        #expect(!before.isEmpty)
+        made.stopSync()
+
+        var app = fixture.app("Maker", folder: true)
+        app.namespaces = ["body.plans", "body.workouts"]
+        let flow = fixture.flow(app, named: "Workouts")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        #expect(session.libraryID == made.libraryID)
+        #expect(session.hasUsableContent)
+
+        let outbox = LibraryOutbox(folder: app.privateContainer, secrets: app.keychain.secrets)
+        let plan = try DomainCommand(namespace: "body.plans", kind: "plan",
+                                     payloadJSON: Data(#"{"id":"3f0d2c52-6a0e-4a57-9d58-0c1f5a7f1b11","items":{"items":[],"v":1},"name":"Push"}"#.utf8))
+        let ticket = await outbox.add(plan)
+        await outbox.drain(into: session)
+        let early = await outbox.fate(of: ticket.id)
+        #expect(early == .waiting)
+
+        let parts = LibraryCatalog.parts(["body.plans", "body.workouts"])
+        let access = await flow.openParts(parts)
+        #expect(access == .open)
+        #expect(session.hasUsableContent)
+        #expect(before.isSubset(of: Set(session.everydayNamespaces)))
+        let entry = try #require(try await session.worker.lawApp(nonce: "workouts"))
+        #expect(entry.scope["body.workouts"] == "write")
+        await outbox.drain(into: session)
+        let late = await outbox.fate(of: ticket.id)
+        if case .applied = late {} else { Issue.record("the plan was not saved: \(String(describing: late))") }
+
+        let head = try await session.acceptedAuthorityHead().sequence
+        let again = await flow.openParts(parts)
+        #expect(again == .open)
+        let after = try await session.acceptedAuthorityHead().sequence
+        #expect(head == after)
+    }
+
     /// An app whose entry was written before its key was given more (a section added and granted later) is kept in step
     /// at the next open through `app.access`: a second `app.add` would be refused. The entry only grows, and the key
     /// then writes the new section as everyday use.

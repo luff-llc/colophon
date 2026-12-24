@@ -1839,6 +1839,11 @@ actor SessionWorker {
         // A key here declares the catalog first, so the device gets the namespace it asked for instead of having it dropped.
         do { _ = try await ensureCatalog(LibraryCatalog.defaultNamespaces) }
         catch { NSLog("[colophon] approve: declaring the catalog failed (%@); dropping device records", String(reflecting: error)) }
+        // A device may ask for a part only its app keeps (workouts), which this library may not have yet. Declared for that
+        // device alone: this one gets no access to it here. If it can't be declared the approval below is refused by name.
+        let asked = LibraryCatalog.parts(Self.recordNamespaces(terms).filter { LibraryCatalog.appParts.contains($0) })
+        do { _ = try await ensureCatalog(asked, declareOnly: true, asking: true) }
+        catch { NSLog("[colophon] approve: declaring the parts asked for failed (%@)", String(reflecting: error)) }
         return try await gated {
             if engine == nil { _ = try await reconcile() }
             // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it.
@@ -2222,17 +2227,22 @@ actor SessionWorker {
     /// catalog namespaces its grant does not cover (`widen`), signed by the owner key this device holds. Only for an owner
     /// key that signs without asking (a device key): a passkey owner is never prompted for this, and nothing is done. Nil
     /// when nothing was needed or possible; otherwise the snapshot after both entries.
-    func ensureCatalog(_ catalog: [CatalogNamespace], reviewedMember: String? = nil) async throws -> SessionSnapshot? {
+    ///
+    /// `app`: the app opening parts of its own (`DeviceLibraryFlow.openParts`). Once the law lists an app on this key, the
+    /// key acts only within what its apps are listed for, so the wider terms and the app's entry are signed together.
+    /// `declareOnly`: no access for this device. `asking`: the person asked for this, so a passkey may be used.
+    func ensureCatalog(_ catalog: [CatalogNamespace], reviewedMember: String? = nil, app: String? = nil,
+                       declareOnly: Bool = false, asking: Bool = false) async throws -> SessionSnapshot? {
         let started = ContinuousClock.now
         defer { OpenTiming.note("catalog.ensure", since: started) }
-        guard ownerController.form == .raw, !catalog.isEmpty else { return nil }
+        guard asking || ownerController.form == .raw, !catalog.isEmpty else { return nil }
         // Every open asks; almost every open finds nothing to do and costs one local read.
         guard try await gated({ () -> Bool in
             _ = try await reconcile()
             guard let engine else { return false }
-            return try await catalogPlan(catalog, on: engine) != nil
+            return try await catalogPlan(catalog, on: engine, declareOnly: declareOnly) != nil
         }) else { return nil }
-        do { return try await declareCatalog(catalog, reviewedMember: reviewedMember) }
+        do { return try await declareCatalog(catalog, reviewedMember: reviewedMember, app: app, declareOnly: declareOnly) }
         catch {
             // Another app or device declared it from the same head and the home (or the device's shared copy) took
             // theirs: nothing of ours was saved. Catch up and check again, once; declareCatalog reconciles, which
@@ -2240,7 +2250,7 @@ actor SessionWorker {
             NSLog("[colophon] catalog: not taken (%@); checking again", String(reflecting: error))
             if !homeConfigurations.isEmpty { _ = try? await exchange() }
             guard reviewedMember == nil else { throw error }
-            return try await declareCatalog(catalog, reviewedMember: nil)
+            return try await declareCatalog(catalog, reviewedMember: nil, app: app, declareOnly: declareOnly)
         }
     }
 
@@ -2253,7 +2263,7 @@ actor SessionWorker {
     }
 
     /// What `declareCatalog` would write; nil when nothing.
-    private func catalogPlan(_ catalog: [CatalogNamespace], on engine: ColophonEngine) async throws -> CatalogPlan? {
+    private func catalogPlan(_ catalog: [CatalogNamespace], on engine: ColophonEngine, declareOnly: Bool = false) async throws -> CatalogPlan? {
         guard let member = memberID else { return nil }
         let declared = try Self.declaredNames(try await engine.run { try $0.namespacesJson() })
         let members = try await engine.run { try $0.members() }
@@ -2262,7 +2272,7 @@ actor SessionWorker {
         // even if it happens to include every collection declared so far.
         guard let grant = current?.grant, !grant.limited, !grant.import, grant.writeBudget == nil else { return nil }
         let missing = catalog.filter { !declared.contains($0.namespace) }
-        let unreachable = catalog.map(\.namespace).filter { !grant.namespaces.contains($0) }
+        let unreachable = declareOnly ? [] : catalog.map(\.namespace).filter { !grant.namespaces.contains($0) }
         // Every other device keeps its own decisions here too: one approved before the library declared that namespace
         // had it dropped from its grant, so this key gives it back once the namespace is (or is about to be) declared.
         let devices = ColophonSession.deviceNamespace
@@ -2281,12 +2291,13 @@ actor SessionWorker {
     /// The entries are made in a separate owner engine and held (`Staging`). With no home they go into the device's
     /// shared copy by compare-and-swap before they are saved, so two apps declaring from the same head never leave the
     /// loser holding an entry no one else has. With a home they are saved at once.
-    private func declareCatalog(_ catalog: [CatalogNamespace], reviewedMember: String?) async throws -> SessionSnapshot? {
+    private func declareCatalog(_ catalog: [CatalogNamespace], reviewedMember: String?, app: String? = nil,
+                                declareOnly: Bool = false) async throws -> SessionSnapshot? {
         // One gate for the whole change, as every other owner act here: an act between the plan and the save (the
         // everyday-use app.add at open) would sign the same position.
         try await gated {
             _ = try await reconcile()
-            guard let engine, let plan = try await catalogPlan(catalog, on: engine) else { return nil }
+            guard let engine, let plan = try await catalogPlan(catalog, on: engine, declareOnly: declareOnly) else { return nil }
             if let reviewedMember {
                 guard plan.member == reviewedMember, plan.missing == catalog else { throw SessionError.destinationChanged }
             }
@@ -2296,10 +2307,14 @@ actor SessionWorker {
             let devices = ColophonSession.deviceNamespace
             let declarations = try Self.declarationsJSON(missing)
             let records = try Self.writeRecordsJSON(unreachable)
+            // Read as this device's member: the law's app entries are named by the key that runs them.
+            let entry: AppEntry?
+            if let app, !unreachable.isEmpty { entry = try await appEntry(app, member: member, adding: unreachable, on: engine) }
+            else { entry = nil }
             try await withOwner { owner, custody, ownerID in
                 // A different app can update the shared library between the device read and the owner open.
                 guard try await verifiedHead(engine) == verifiedHead(owner),
-                      try await catalogPlan(catalog, on: owner) == plan else { throw SessionError.staleRevision }
+                      try await catalogPlan(catalog, on: owner, declareOnly: declareOnly) == plan else { throw SessionError.staleRevision }
                 staging = Staging(owner: owner, stores: [])
                 defer { staging = nil }
                 if !missing.isEmpty {
@@ -2309,7 +2324,12 @@ actor SessionWorker {
                     }
                     try await persist(written, on: owner)
                 }
-                if !unreachable.isEmpty {
+                if let entry {
+                    // Both stand or fall together: terms the law doesn't let the key use would close the app's library.
+                    let widen: [String: Any] = ["act": "member.access",
+                        "args": ["member": member, "records": unreachable.map { ["namespace": $0, "access": "write"] }]]
+                    try await doActs([widen, entry.act], owner: owner, custody: custody, ownerID: ownerID)
+                } else if !unreachable.isEmpty {
                     // More access for a member already in is a change of law that carries its new terms.
                     let arguments = Data(#"{"member":"\#(member)","records":\#(records)}"#.utf8)
                     try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
@@ -2339,6 +2359,40 @@ actor SessionWorker {
             }
             return try await reconcile()
         }
+    }
+    /// What the law should list for an app on this key: a new entry, or a wider scope for the one it has.
+    private struct AppEntry: Sendable {
+        /// The entry's account, or nil for a new one.
+        let account: String?
+        let member: String
+        let nonce: String
+        let scope: [String: String]
+        var act: [String: Any] {
+            if let account { return ["act": "app.access", "args": ["account": account, "scope": scope]] }
+            return ["act": "app.add", "args": ["keys": [member], "nonce": nonce, "scope": scope]]
+        }
+    }
+    /// The entry that lets `app` write `parts` on this key, or nil while the law lists no app on it: the key's own terms
+    /// are enough then, and the app's everyday use is written after (`DeviceLibraryFlow.keepEverydayUse`).
+    private func appEntry(_ app: String, member: String, adding parts: [String], on engine: ColophonEngine) async throws -> AppEntry? {
+        struct Shown: Decodable { let everyday: [String]? }
+        let nonce = app.lowercased()
+        let existing = try await lawApp(nonce: nonce)
+        let shown = try JSONDecoder().decode(Shown.self, from: Data(try await engine.run { try $0.lawShowJson() }.utf8))
+        guard existing != nil || !(shown.everyday ?? []).isEmpty,
+              let grant = try await engine.run({ try $0.members() })
+                  .first(where: { $0.id == member && $0.revokedAt == nil && !$0.provisional })?.grant else { return nil }
+        // A new entry lists all the key has now, as every app's does: one device key serves every app on the device.
+        var scope = existing?.scope ?? DeviceLibraryFlow.everydayScope(grant)
+        for part in parts { scope[part] = "write" }
+        return AppEntry(account: existing?.account, member: member, nonce: nonce, scope: scope)
+    }
+    /// Whether the owner key signs without asking the person (a device key, not a passkey).
+    func ownerSignsSilently() -> Bool { ownerController.form == .raw }
+    /// The collections some terms ask for; empty when they don't parse (the core then refuses them itself).
+    private nonisolated static func recordNamespaces(_ terms: String) -> [String] {
+        let object = (try? JSONSerialization.jsonObject(with: Data(terms.utf8))) as? [String: Any]
+        return (object?["records"] as? [[String: Any]] ?? []).compactMap { $0["namespace"] as? String }
     }
     /// Operations per collection in this device's copy (`ops/<author>/<collection>/…`), for a person's counts.
     func operationCounts() throws -> [String: Int] {
