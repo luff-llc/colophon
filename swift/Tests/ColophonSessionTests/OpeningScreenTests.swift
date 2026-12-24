@@ -27,6 +27,8 @@ import ColophonKitStorage
         await flow.start()
         let session = try #require(flow.session)
         try await add("First", to: session)
+        // The save every write asks for a second later goes first, so none runs while a test looks at the files.
+        try await Task.sleep(for: .milliseconds(1_300))
         await session.saveForNextOpen()
         // The flow adds the collections every app reads: that is the scope the rows are sealed for.
         return (flow.app, flow, session, try #require(session.libraryID))
