@@ -1,3 +1,4 @@
+import ColophonKit
 import Foundation
 
 /// The app's own kinds of data are its everyday use: open, play, save a place, sync, a widget, all without a person.
@@ -68,10 +69,55 @@ extension DeviceLibraryFlow {
             return false
         }
         guard self.session === session else { return false }
-        try await session.performAct("app.access", arguments: access)
+        try await LeavingBehindWord.withheld { try await session.performAct("app.access", arguments: access) }
         Self.log.notice("everyday use widened to \(wider.count, privacy: .public) collections")
         everydayUseWhyNot = nil
         return true
+    }
+
+    /// What this device was let in with, as an act's scope. Unlike `everydayScope`, it still lists what the library's rules
+    /// no longer let the key use.
+    nonisolated static func declaredScope(_ grant: AccountGrant) -> [String: String] {
+        var scope = everydayScope(grant)
+        for namespace in grant.declaredWritable { scope[namespace] = "write" }
+        return scope
+    }
+
+    public var ownAccessEnded: LibraryOwnAccessEnded? {
+        // Only what the library itself says: not while it opens, and not before its home was heard.
+        guard case .open = state, let session, let lost = session.ownAccess,
+              [.ready, .refreshing, .denied].contains(session.phase),
+              !session.hasConfiguredHomes || (session.lastSynced != nil && !isOffline) else { return nil }
+        return LibraryOwnAccessEnded(removed: lost.removed, since: nil, canGiveBack: canChangeKeys)
+    }
+
+    /// The same act everyday use writes, asked for by the person: the app's entry with everything this device was let in
+    /// with, so the key's other apps lose nothing.
+    public func giveOwnAccessBack() async {
+        guard ownAccessEnded?.canGiveBack == true else { return unavailableAction() }
+        await manage { [self] session in
+            guard let member = session.memberID,
+                  let grant = session.members.first(where: { $0.id == member && $0.revokedAt == nil })?.grant
+            else { throw SessionError.notReady }
+            let app = settings.appName, scope = Self.declaredScope(grant)
+            let act: String, arguments: Data
+            if let entry = try await session.worker.lawApp(nonce: app.lowercased()) {
+                act = "app.access"
+                arguments = try Self.everydayAccessArguments(account: entry.account,
+                                                             scope: Self.everydayAccessScope(entry: entry.scope, key: scope) ?? entry.scope)
+            } else {
+                act = "app.add"
+                arguments = try Self.everydayUseArguments(member: member, app: app, scope: scope)
+            }
+            let preview = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct(act, arguments: arguments))
+            guard preview.takesNothing else { throw SessionError.invalidCommand }
+            let delay = await session.changeDelay()
+            try await session.performAct(act, arguments: arguments)
+            if session.hasConfiguredHomes { await session.syncNow() }
+            if delay > 0 {
+                notice = LibraryNotice(kind: .accessWaiting(name: app, until: settings.now().addingTimeInterval(delay)))
+            }
+        }
     }
 
     /// Writes the app's everyday use once per library and key, when it's missing and this device can sign it at once, and
@@ -134,7 +180,7 @@ extension DeviceLibraryFlow {
                 }
                 guard self?.session === session else { return false }
                 do {
-                    try await session.performAct("app.add", arguments: arguments)
+                    try await LeavingBehindWord.withheld { try await session.performAct("app.add", arguments: arguments) }
                 } catch SessionError.invalidCommand {
                     // The key's access grew between the read and the act (the shared catalog added at open): the act
                     // would then narrow it. Read the access again and write once more, still only if it ends nothing.
@@ -146,10 +192,15 @@ extension DeviceLibraryFlow {
                         self?.everydayUseWhyNot = "it would end some access"
                         return false
                     }
-                    try await session.performAct("app.add", arguments: again)
+                    try await LeavingBehindWord.withheld { try await session.performAct("app.add", arguments: again) }
                 }
                 Self.log.notice("everyday use written for \(namespaces.count, privacy: .public) collections")
                 return true
+            } catch SessionError.leavesBehind(let who) {
+                // Nobody asked for it, so nobody is left behind for it; the next attempt finds out again.
+                Self.log.notice("everyday use left out: \(who.count, privacy: .public) couldn't follow the library after it")
+                self?.everydayUseWhyNot = "some devices couldn't follow the library after it"
+                return false
             } catch {
                 // Refused (a library with no law of its own, or rules that hold app changes back): the session stays
                 // open and writes as a device; only the law doesn't name the app.

@@ -33,7 +33,7 @@ extension DeviceLibraryFlow {
     public func decline(_ suggestion: LibrarySuggestion) async { await resolve(suggestion, accept: false) }
 
     private func resolve(_ suggestion: LibrarySuggestion, accept: Bool) async {
-        await manage { session in
+        await manage { [self] session in
             let observed = session.observedRevision
             let waiting = try await session.suggestions(in: suggestion.namespace)
             let current = await Self.review(waiting, session: session)

@@ -21,6 +21,8 @@ import Observation
             NoticeWords.offline
         case SessionError.ownerRequired: NoticeWords.needsKey
         case SessionError.staleRevision, SessionError.destinationChanged: NoticeWords.changed
+        // These cards have no way to ask, so the change stays undone.
+        case SessionError.leavesBehind: NoticeWords.leavesBehind
         default: NoticeWords.didNotFinish
         }
     }

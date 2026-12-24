@@ -80,6 +80,8 @@ public enum LibraryRefusal: Sendable, Equatable {
     case notPaidFor
     /// The access that paid for the home ended: the library can be read there but not changed.
     case accessEnded
+    /// The library has changes this version of the app can't read; they arrive after an update.
+    case updateNeeded
     /// Another refusal.
     case other
 
@@ -415,6 +417,10 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     public var suggests: [String] = []
     /// When its access ends, if it was let in for a while.
     public var ends: Date?
+    /// How it keeps up with the library: the worst of its apps. Nil while no home has said.
+    public var following: LibraryFollowing?
+    /// The app `following` is about, when it said its name.
+    public var followingApp: String?
     public init(id: String, name: String, isThisDevice: Bool, added: Date?, lastSeen: Date?) {
         self.id = id; self.name = name; self.isThisDevice = isThisDevice; self.added = added; self.lastSeen = lastSeen
     }
@@ -431,6 +437,11 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var ends: Date?
     /// Its access ended (`ends` passed): it stays listed so it can be given access again.
     public var hasEnded = false
+    /// When a home last saw it. Nil while none has.
+    public var lastSeen: Date?
+    /// How it keeps up with the library, and the app that is about: as `LibraryDevice` has them.
+    public var following: LibraryFollowing?
+    public var followingApp: String?
     var account: String?
     public internal(set) var isAgent = false
     var grantSequence: UInt64?
@@ -586,6 +597,19 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var isOffline: Bool { get }
     /// How the open library's sync stands, with when it last synced.
     var syncStatus: LibrarySyncStatus { get }
+    /// A change the person started that waits for their word, because some devices couldn't follow the library after it.
+    /// Nothing changed yet.
+    var leavingBehind: LibraryLeavingBehind? { get }
+    /// The person said go ahead: runs that change again.
+    func continueLeavingBehind() async
+    /// The person said no: nothing changed.
+    func keepEveryone()
+    /// This app's own access to its data was removed or ran out, while this device is still in the library.
+    var ownAccessEnded: LibraryOwnAccessEnded? { get }
+    /// Gives this app its access back. Only when `ownAccessEnded` says it can.
+    func giveOwnAccessBack() async
+    /// Since when the library has had changes this version of the app can't read. Set only after an hour of it.
+    var cannotFollowSince: Date? { get }
     /// The one-key nudge is due (enough items or days, not asked too often).
     var passkeyNudgeDue: Bool { get }
     /// Whether a device can ask to be let in with a code.
@@ -818,6 +842,12 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 public extension LibraryFlow {
     var testLibraryEnds: Date? { nil }
     var syncStatus: LibrarySyncStatus { isOffline ? .offline(lastSynced: nil) : home == nil ? .deviceOnly : .synced(at: nil) }
+    var leavingBehind: LibraryLeavingBehind? { nil }
+    func continueLeavingBehind() async {}
+    func keepEveryone() {}
+    var ownAccessEnded: LibraryOwnAccessEnded? { nil }
+    func giveOwnAccessBack() async {}
+    var cannotFollowSince: Date? { nil }
     var waitingCheckedAt: Date? { nil }
     var keySetup: LibraryKeySetup? { nil }
     var keyApproval: LibraryKeyApproval? { nil }

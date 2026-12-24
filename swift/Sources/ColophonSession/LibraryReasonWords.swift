@@ -121,6 +121,9 @@ extension LibraryFlowWords {
         case .homeRefusedChanges(.needsAccess): "Your home needs access to keep this"
         case .homeRefusedChanges(.unnamed): "Your library’s home didn’t take the latest changes"
         case .updateRequired: "Update \(appName) to open your library"
+        case .cannotFollow(let since): cannotFollow(since: since).title
+        case .appAccessEnded(let since, let removed):
+            ownAccessEnded(LibraryOwnAccessEnded(removed: removed, since: since, canGiveBack: false), now: now).title
         case .keysUnavailable: "\(appName) can’t use \(thisDevice)’s keys right now"
         case .deviceFull: "\(capitalThisDevice) is full"
         case .storageUnavailable: "\(appName) couldn’t read its storage"
