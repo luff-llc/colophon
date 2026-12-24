@@ -418,6 +418,14 @@ pub fn admit_opened(
                 }
             }
         }
+        // An older batch lists files beside its children: each publishes one.
+        for manifest in payload["blobs"].as_array().into_iter().flatten() {
+            let published = serde_json::json!({"kind": "colophon.blobPublish", "payload": {"manifest": manifest}});
+            let admission = admit_opened(&published, entry, terms);
+            if admission != Admission::Admitted {
+                return admission;
+            }
+        }
     }
     match terms.conditions_on(payload) {
         super::terms::Truth::True => Admission::Admitted,
@@ -1978,6 +1986,13 @@ fn judge_candidate(
                         {
                             j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
                         }
+                        Some(pt)
+                            if auth.state.is_v1()
+                                && pt["kind"] == crate::imports::BATCH_KIND
+                                && crate::imports::read_batch(&hd.namespace, hd.level == Level::Propose, &pt["payload"]).is_err() =>
+                        {
+                            j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
+                        }
                         Some(pt) => {
                             let scope = match entry {
                                 Some(e) => admit_opened(&pt, e, &member.terms),
@@ -2047,6 +2062,25 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
             ((id, Some(index)), set)
         }))
         .collect()
+}
+
+/// What a member's removal kept, walked over the records of several copies of the library.
+/// None when the member was not removed.
+pub(crate) fn kept_by_removal<'a>(
+    auth: &RecordAuthority,
+    member: &str,
+    held: impl Iterator<Item = &'a Judged>,
+) -> Option<KeptSet> {
+    let info = auth.revokes.get(member)?;
+    let walkable = held
+        .filter_map(|j| Some((j.digest.clone()?, Walk {
+            author: j.author.clone()?,
+            namespace: j.namespace.clone()?,
+            previous: j.previous.clone(),
+            live: j.live,
+        })))
+        .collect();
+    Some(kept_set(&info.kept, &info.heads, member, &walkable))
 }
 
 /// What the cache remembers of one held record's stage one, with what it was valid for.

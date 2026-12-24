@@ -35,6 +35,7 @@
 //!   (the devices waiting at the home to be let in), `library_purchases` (no receipts) and `library_conflicts`, all reads. None lets a key in
 //!   or changes keys.
 //! - Standard output carries only protocol messages. Diagnostics go to standard error.
+use crate::agent::Reach;
 use crate::commands::{call_tool, Report};
 use crate::dir::{select_member, MemberDir};
 use crate::error::{CliError, CliResult};
@@ -63,6 +64,10 @@ pub struct MemberTools<'a> {
     pub session: Session,
     /// Last catch-up (ms). A device can share it across a short burst of reads.
     pub synced_ms: Option<i64>,
+    /// Serve a standing agent's tools for this app instead of the member's own.
+    pub agent: Option<colophon_agent::Brief>,
+    /// That agent talks with the person itself, and its word on what they said counts (`--save`).
+    pub hears: bool,
 }
 
 /// How long a catch-up serves the reads after it. Writes always catch up first.
@@ -70,6 +75,9 @@ pub const READ_SYNC_MS: i64 = 5_000;
 
 impl Surface for MemberTools<'_> {
     fn list(&mut self) -> Vec<Spec> {
+        if self.agent.is_some() {
+            return crate::agent::tools(self.reach(None));
+        }
         if let Err(e) = self.session.sync(self.env) {
             self.env.say(&format!(
                 "listing the tools from this machine's copy; the sync failed: {e}"
@@ -84,6 +92,33 @@ impl Surface for MemberTools<'_> {
 }
 
 impl MemberTools<'_> {
+    /// How far the standing agent goes for whoever calls: a chat app as far as its pairing says, an
+    /// agent on this computer as far as the key does.
+    fn reach<'a>(&self, chat: Option<&'a GatewayCall>) -> Reach<'a> {
+        let ns = self.agent.as_ref().map_or("", |b| &b.namespace);
+        match chat {
+            Some(call) => Reach { saves: call.from.allowed.saves(ns), hears: Some(&call.from.name) },
+            None => Reach { saves: true, hears: self.hears.then_some("agent") },
+        }
+    }
+
+    /// The tools of a chat app: the reads it was given and, as its pairing allows, suggestions or the
+    /// standing agent's work.
+    pub(crate) fn offered_to(&mut self, call: &GatewayCall, namespaces: Option<&[String]>) -> Vec<Spec> {
+        let allowed = &call.from.allowed;
+        let Some(brief) = self.agent.clone() else {
+            return pairing_tools(&self.list(), allowed.propose, namespaces);
+        };
+        if let Err(e) = self.session.sync(self.env) {
+            self.env.say(&format!("listing the tools from this machine's copy; the sync failed: {e}"));
+        }
+        let mut tools = pairing_tools(&self.session.tools(), false, Some(std::slice::from_ref(&brief.namespace)));
+        if allowed.propose || allowed.saves(&brief.namespace) {
+            tools.extend(crate::agent::tools(self.reach(Some(call))));
+        }
+        tools
+    }
+
     pub(crate) fn dispatch(
         &mut self,
         tool: &str,
@@ -91,6 +126,21 @@ impl MemberTools<'_> {
         request_id: Option<&str>,
         chat: Option<(&GatewayCall, Option<&[String]>)>,
     ) -> Called {
+        let mut own = None;
+        if let Some(brief) = &self.agent {
+            let given = |(call, _): (&GatewayCall, _)| call.from.allowed.propose || call.from.allowed.saves(&brief.namespace);
+            if chat.is_none() || tool.starts_with("agent_") {
+                if !chat.is_none_or(given) {
+                    return Called::refused("outOfScope", "this chat app may not call that tool");
+                }
+                let reach = self.reach(chat.map(|(call, _)| call));
+                return crate::agent::mcp_call(self.env, &mut self.session, brief, tool, &input, reach);
+            }
+            // Beside the agent's tools a chat app only reads, and only this app.
+            own = Some([brief.namespace.clone()]);
+        }
+        let propose = |call: &GatewayCall| own.is_none() && call.from.allowed.propose;
+        let chat = chat.map(|(call, served)| (call, own.as_ref().map(|n| n.as_slice()).or(served)));
         // Project only this spec. A refused chat request must not contact the
         // home. A catch-up may narrow the grant, so repeat the check afterwards.
         let offered = |session: &Session| {
@@ -98,7 +148,7 @@ impl MemberTools<'_> {
                 return session.effect_of(tool);
             };
             let spec = session.tools().into_iter().find(|s| s.name == tool)?;
-            pairing_tools(&[spec], call.propose, namespaces).first()?.effect
+            pairing_tools(&[spec], propose(call), namespaces).first()?.effect
         };
         let refused = || Called::refused("outOfScope", "this chat app may not call that tool");
         let effect = offered(&self.session);
@@ -127,7 +177,7 @@ impl MemberTools<'_> {
                 return refused();
             }
         }
-        let pairing = chat.map(|(call, _)| call.pairing.as_str());
+        let pairing = chat.map(|(call, _)| call.from.id.as_str());
         match call_tool(self.env, &mut self.session, tool, input, request_id, true, pairing) {
             Ok(r) => Called::Reply(r.value),
             Err(e) => Called::Failed(e.to_json()),
@@ -211,7 +261,7 @@ fn status_of(env: &Env, s: &Session) -> Value {
 
 impl LocalTools<'_> {
     fn library_call(&mut self, tool: &str) -> Option<Called> {
-        let MemberTools { env, session, synced_ms } = &mut self.0;
+        let MemberTools { env, session, synced_ms, .. } = &mut self.0;
         if !LIBRARY_TOOLS.iter().any(|(n, _)| *n == tool) {
             return None;
         }
@@ -322,7 +372,7 @@ impl<'a> Gate<'a> {
                         "colophon mcp: `{}` is let in; serving its tools",
                         session.member.name
                     ));
-                    self.open = Some(LocalTools(MemberTools { env, session, synced_ms: None }));
+                    self.open = Some(LocalTools(MemberTools { env, session, synced_ms: None, agent: None, hears: false }));
                 }
                 Err(e) => {
                     self.why = waiting_json(env, &self.dir, &e);

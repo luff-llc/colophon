@@ -128,6 +128,19 @@ free_fn! {
         })
     }
 
+    /// One rule of the standing agent (`colophon_agent::rule`, where the names and inputs are listed): JSON
+    /// in, JSON out. An app that answers a chat app which may save, or runs an agent of its own, decides
+    /// with these and never with a copy.
+    pub fn agent_rule(name: String, input_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            if input_json.len() > 16 << 20 {
+                return Err(AccountError::bound("a rule's input larger than 16 MiB"));
+            }
+            let input: Value = serde_json::from_str(&input_json).map_err(|_| AccountError::bad("rule input JSON"))?;
+            colophon_agent::rule(&name, &input).map(|v| v.to_string()).map_err(AccountError::bad)
+        })
+    }
+
     /// The answer to a read: `value_json` is the query's value.
     pub fn library_tools_read(call_id_json: String, tool: String, value_json: String) -> Result<String, AccountError> {
         guard(|| {

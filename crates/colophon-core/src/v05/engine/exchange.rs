@@ -388,6 +388,8 @@ struct Home {
     retry_pending: bool,
     /// What the home holds: path to SHA-256 hex.
     remote: BTreeMap<String, String>,
+    /// Blob chunks the home answered it does not hold, when last asked.
+    lacks: BTreeSet<String>,
     /// The highest seq the home is known to hold verified.
     acked: u64,
     advertised_version: Option<String>,
@@ -454,6 +456,7 @@ impl Default for Home {
             retry_changes: false,
             retry_pending: false,
             remote: BTreeMap::new(),
+            lacks: BTreeSet::new(),
             acked: 0,
             advertised_version: None,
             deferred_authority: None,
@@ -1235,6 +1238,10 @@ impl<S: RecordSource> Engine<S> {
 
     /// Whether this session's standing and grants cover a PUT at the home's resolved endpoint.
     fn can_push_path(&self, endpoint: &str, http_path: &str) -> bool {
+        // Its homes take no more records once the library is closing.
+        if self.account.is_closing() {
+            return false;
+        }
         let identity = self.account.identity();
         let claim = match identity {
             Identity::Member(_) => Claim::Member,
@@ -1684,7 +1691,16 @@ impl<S: RecordSource> Engine<S> {
                 self.source.read_blob(&c.path),
                 Ok(crate::blobs::BlobRead::Available(_))
             );
-            if !held && self.home_may_hold(&remote, &c.path) {
+            if held {
+                continue;
+            }
+            let may_hold = self.home_may_hold(&remote, &c.path);
+            let lacks = &mut self.home_mut(home).lacks;
+            if !may_hold {
+                lacks.insert(c.path.clone());
+            } else {
+                // Only an answer to this request counts.
+                lacks.remove(&c.path);
                 self.enqueue(
                     home,
                     Tag::PullBlob {
@@ -1699,6 +1715,17 @@ impl<S: RecordSource> Engine<S> {
             }
         }
         Ok(n)
+    }
+
+    /// Whether `home` answered, since [`Engine::exchange_want_blob`] asked it, that it does not hold a
+    /// chunk of this blob that is not here either.
+    pub fn exchange_lacks_blob(&self, home: &str, namespace: &str, digest: &str) -> Result<bool> {
+        let crate::model::Outcome::Success { value, .. } = self.blob_manifest(namespace, digest)? else {
+            return Ok(false);
+        };
+        let lacks = self.exchange.homes.get(home).map(|h| &h.lacks);
+        Ok(value.chunks.iter().any(|c| lacks.is_some_and(|lacks| lacks.contains(&c.path))
+            && !matches!(self.source.read_blob(&c.path), Ok(crate::blobs::BlobRead::Available(_)))))
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1968,6 +1995,11 @@ impl<S: RecordSource> Engine<S> {
             // A head that names an entry we do not hold yet is `unavailable`, not wrong: the
             // pass pulls the history first, and a head that is ahead of it waits for the next.
             if code == "unavailable" {
+                continue;
+            }
+            // The entry that closes a library ends its homes' own standing, so no head over it can
+            // be checked: whoever just read that entry has all there is to read.
+            if self.account.is_combined_frozen() && !code.contains("rollback") && !code.contains("fork") {
                 continue;
             }
             report.faults.push(if code.contains("rollback") {
@@ -3495,9 +3527,19 @@ impl<S: RecordSource> Engine<S> {
 
     fn on_pull_blob(&mut self, home: &str, path: &str, r: &Response, report: &mut Report) {
         let name = path.strip_prefix("blobs/").unwrap_or_default();
-        if r.status == 404 && !self.home_mut(home).remote.contains_key(path) {
-            // Asked for directly (a namespace-scoped feed lists no chunk): not there yet.
-            return;
+        if r.status == 404 {
+            let scoped = !self.options.namespaces.is_empty();
+            let h = self.home_mut(home);
+            h.lacks.insert(path.into());
+            if scoped {
+                // A namespace-scoped feed lists no chunk, so all that spoke for this one is that it
+                // was sent there once. Whoever still has it sends it again.
+                h.remote.remove(path);
+            }
+            if !h.remote.contains_key(path) {
+                // Asked for directly: not there yet.
+                return;
+            }
         }
         if r.status != 200 {
             report.faults.push(Fault::Status {

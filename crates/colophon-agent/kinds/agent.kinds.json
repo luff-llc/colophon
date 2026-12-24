@@ -1,0 +1,98 @@
+[
+  {
+    "name": "agent",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "about": { "type": "string", "max": 500 },
+      "label": { "type": "string", "max": 100 },
+      "looks": { "type": "integer" }
+    },
+    "required": ["label", "looks"],
+    "maxBytes": 2048
+  },
+  {
+    "name": "allow",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "agent": { "type": "id" },
+      "fields": { "type": "list", "of": "string", "max": 64 },
+      "kind": { "type": "string", "max": 128 },
+      "make": { "type": "boolean" },
+      "off": { "type": "boolean" },
+      "until": { "type": "timestamp" }
+    },
+    "required": ["agent", "fields", "kind"],
+    "maxBytes": 8192,
+    "rules": {
+      "writers": {
+        "agent": ["controllers"],
+        "fields": ["controllers"],
+        "kind": ["controllers"],
+        "make": ["controllers"],
+        "off": ["controllers"],
+        "until": ["controllers"]
+      }
+    }
+  },
+  {
+    "name": "answer",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "answer": { "type": "string", "max": 16 }
+    },
+    "required": ["answer"],
+    "maxBytes": 1024,
+    "rules": {
+      "transitions": {
+        "answer": {
+          "": ["accepted", "declined", "undone"],
+          "accepted": ["undone"],
+          "declined": ["accepted"],
+          "undone": ["accepted"]
+        }
+      }
+    }
+  },
+  {
+    "name": "request",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "about": { "type": "ref" },
+      "at": { "type": "timestamp" },
+      "by": { "type": "id" },
+      "changes": { "type": "json", "max": 200000 },
+      "day": { "type": "string", "max": 10 },
+      "heard": { "type": "string", "max": 120 },
+      "left": { "type": "integer" },
+      "problem": { "type": "string", "max": 32 },
+      "removed": { "type": "boolean" },
+      "reply": { "type": "string", "max": 4000 },
+      "since": { "type": "timestamp" },
+      "status": { "type": "string", "max": 16 },
+      "text": { "type": "string", "max": 8000 },
+      "tries": { "type": "integer" }
+    },
+    "required": ["at", "status"],
+    "maxBytes": 262144,
+    "rules": {
+      "transitions": {
+        "status": {
+          "": ["new", "working"],
+          "done": [],
+          "failed": ["new"],
+          "new": ["working", "failed"],
+          "working": ["new", "done", "failed"]
+        }
+      },
+      "requiredWhen": {
+        "status=done": ["changes"],
+        "status=failed": ["problem"],
+        "status=working": ["by", "since"]
+      }
+    }
+  }
+]

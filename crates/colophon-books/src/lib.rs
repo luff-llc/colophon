@@ -524,7 +524,8 @@ impl ReadingBooks {
             let shown = state.active_plan_alternatives(id);
             shown.is_empty() || op.payload["resolves"] != json!(shown)
         };
-        if book.deleted || stale(op, &book.heads[component]) || wrong_set {
+        // A position states none, so one that carries an `expect` of its own means nothing by it.
+        if book.deleted || (op.kind != "position" && stale(op, &book.heads[component])) || wrong_set {
             let head = book.heads[component].clone();
             state.conflict(op, component, head);
             return;
@@ -738,7 +739,7 @@ impl BooksState {
                 let reference = json!({
                     "namespace": "reading.books", "kind": "book", "id": s(v, "book"), "anchor": {"note": id}
                 });
-                mark(
+                let mut mark = mark(
                     reference,
                     id,
                     v["quote"].as_str(),
@@ -750,9 +751,13 @@ impl BooksState {
                         author_label: &v["authorLabel"],
                         origin: s(v, "origin"),
                         clock: n.added.0 .0,
+                        revision: &n.added.2 .0,
                         at: v.get("created").cloned().unwrap_or(Value::Null),
                     },
-                )
+                );
+                // By who added it, not by who changed it last.
+                mark.order.1.clone_from(&n.added.1 .0);
+                mark
             })
             .collect()
     }

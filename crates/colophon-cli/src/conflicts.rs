@@ -298,7 +298,7 @@ fn keep(env: &mut Env, mut s: Session, choice: &str, review: &str, yes: bool) ->
         Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
     };
     s.act(action)?;
-    let result = s.sync_required(env);
+    let result = s.sync_required(env).and_then(|()| s.require_open());
     let mut reply = publication_result(
         env,
         json!({"ok": true, "namespace": BOOKS, "kind": kind, "object": object}),

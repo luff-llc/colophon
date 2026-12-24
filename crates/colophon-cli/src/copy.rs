@@ -5,7 +5,9 @@ use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::owner::{split_home, DEVICE, OWNER};
 use crate::transport::{home_result, HttpRequest};
-use colophon_core::v05::account::CopyPlan;
+use colophon_core::v05::account::{imports::{LINKS_PAST, WRITER_ONLY}, CopyPlan};
+use crate::combine::other_copies;
+use crate::upgrade::behind_text;
 use colophon_core::v05::encoding::{encode_base64url, is_lower_hex};
 use colophon_core::v05::engine::exchange::Method;
 use colophon_core::v05::write::format_date;
@@ -79,15 +81,26 @@ fn copy_text(v: &Value) -> Option<String> {
         .as_object()
         .map(|c| c.keys().cloned().collect())
         .unwrap_or_default();
+    let left_out: u64 = v["notices"].as_array().into_iter().flatten()
+        .filter(|n| n["reasons"].as_array().is_some_and(|r| r.iter().any(|r| r == WRITER_ONLY || r == LINKS_PAST)))
+        .filter_map(|n| n["count"].as_u64())
+        .sum();
+    let behind = behind_text(v);
+    let left_out = if left_out == 0 {
+        String::new()
+    } else {
+        format!("\nLeft out: {left_out} changes that only their writer may make, or that need a record this key can't read.")
+    };
     match (v["copy"].as_str(), end) {
         (Some(id), Some(end)) => Some(format!(
             "Made test library {id} with a copy of {}.\nIts address: {}\nIts home deletes it {end}; \
-             `colophon copy --delete {id}` removes it sooner.",
+             `colophon copy --delete {id}` removes it sooner. It names no writers: every record in it \
+             reads as this computer's, made today.{left_out}{behind}",
             crate::words::parts(&parts),
             v["address"].as_str().unwrap_or_default()
         )),
         (None, Some(end)) => Some(format!(
-            "A test copy would hold {} and be deleted {end}. Nothing was copied (dry run).",
+            "A test copy would hold {} and be deleted {end}. Nothing was copied (dry run).{left_out}{behind}",
             crate::words::parts(&parts)
         )),
         _ => None,
@@ -190,10 +203,22 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
     let now = env.now();
     let end = crate::owner::library_expiry_ms(duration, now)?;
     if opts.dry_run {
-        let plan = source.engine.account().copy_plan()?;
+        let (plan, left_out) = plan_beside(env, source)?;
         let mut value = json!(plan);
+        if !left_out.is_empty() {
+            value["keysLeftOut"] = json!(left_out);
+        }
         value["expiresAt"] = json!(format_date(end as i64));
-        return Ok(reply(value));
+        let mut out = reply(value);
+        let blocked: Vec<_> = out.value["operationBlockers"].as_array().into_iter().flatten()
+            .map(|issue| format!("Can't copy {} of {} in {}", issue["count"],
+                issue["kind"].as_str().unwrap_or_default(), issue["namespace"].as_str().unwrap_or_default()))
+            .collect();
+        if !blocked.is_empty() {
+            out.text = Some(format!("A test copy can't be made as this library is now.\n{}", blocked.join("\n")));
+            out.exit = 1;
+        }
+        return Ok(out);
     }
     let (source_origin, _) = split_home(&source.member.home)?;
     let staging = std::env::var("COLOPHON_STAGING_PREFIX").ok();
@@ -254,11 +279,18 @@ fn with_resume_hint(
 
 fn synced_plan(env: &mut Env, source: &mut Session) -> CliResult<CopyPlan> {
     source.sync_import(env).map_err(source_error)?;
-    source
-        .engine
-        .account()
-        .copy_plan()
-        .map_err(|error| source_error(error.into()))
+    let (plan, left_out) = plan_beside(env, source).map_err(source_error)?;
+    for name in left_out {
+        env.say(&format!("The key {name} kept here could not be read, so its own changes may be missing."));
+    }
+    Ok(plan)
+}
+
+/// What a copy would hold, and the names of the library's other keys here that can't be read.
+fn plan_beside(env: &Env, source: &Session) -> CliResult<(CopyPlan, Vec<String>)> {
+    let (others, left_out) = other_copies(env, &source.dir)?;
+    let copies: Vec<_> = others.iter().map(|s| s.engine.account()).collect();
+    Ok((source.engine.account().copy_plan(&copies)?, left_out))
 }
 
 fn source_error(error: CliError) -> CliError {

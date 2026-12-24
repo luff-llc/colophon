@@ -82,10 +82,14 @@ pub enum Asks {
     Approver,
 }
 
-/// The name of the device that comes with the key `label`: the key's own where a longer one would not fit.
+/// The device beside a key called `label`: at most the 200 bytes a label may have.
 pub(crate) fn device_name(label: &str) -> String {
-    let name = format!("{label}'s device");
-    if name.len() > 200 { label.to_owned() } else { name }
+    const OF: &str = "'s device";
+    let mut end = label.len().min(200 - OF.len());
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{OF}", &label[..end])
 }
 
 /// `keys request <address> --label <name> [--owner | --approver]`. Running it again prints the same line.
