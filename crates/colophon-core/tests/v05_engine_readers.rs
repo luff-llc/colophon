@@ -109,7 +109,7 @@ impl World {
         let act = self
             .owner
             .account()
-            .begin_act("home.add", &appoint, vec![], &[self.s.f.d.clone()], Some(seed))
+            .begin_act("home.add", &appoint, vec![], std::slice::from_ref(&self.s.f.d), Some(seed))
             .unwrap();
         let votes = self.s.f.host.vote(&act);
         self.owner.account().begin_law(act, votes).unwrap()
@@ -300,7 +300,7 @@ fn an_engine_that_meets_an_entry_it_does_not_know_says_so_also_after_a_restart()
         assert!(laptop_pass(&mut w, &mut e, &src, (false, false), NOW).is_empty());
         let seed = w.s.f.host.fresh();
         let d = w.s.f.d.clone();
-        let rekey = w.owner.account().begin_rekey(&[NOTES.to_string()], &[d.clone()], seed).unwrap();
+        let rekey = w.owner.account().begin_rekey(&[NOTES.to_string()], std::slice::from_ref(&d), seed).unwrap();
         let mut body: Value = serde_json::from_slice(rekey.steps()[0].body()).unwrap();
         body["protocol"] = json!(marker);
         body["kind"] = json!(kind);
