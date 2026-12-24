@@ -7,7 +7,7 @@ mod epochs;
 
 use crate::kit::*;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const DOMAIN: &str = "colophon-law/v1";
 const PLAIN: u8 = 0x05;
@@ -712,7 +712,8 @@ fn laws(out: &mut Out) {
     );
     let good = law(key(&a));
     let mut bad: Vec<Value> = vec![];
-    for field in good.as_object().unwrap().keys() {
+    let fields: BTreeSet<&String> = good.as_object().unwrap().keys().collect();
+    for field in fields {
         let mut l = good.clone();
         l.as_object_mut().unwrap().remove(field);
         bad.push(l);
