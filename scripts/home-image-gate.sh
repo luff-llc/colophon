@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# May this commit's home image be published? Waits until the Colophon CI jobs that cover the image (Rust, web and home;
+# the image holds no Swift) have settled in the newest CI run of GITHUB_SHA, and succeeds only when all of them passed.
+# .github/workflows/home-image.yml asks before every write to the registry, so a job re-run on its own is judged by
+# what CI says now, not by an earlier answer. Tested by scripts/test-home-image-gate.py.
+set -euo pipefail
+
+: "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
+required=(rust-core wasm-and-js home-and-relay)
+actions="repos/$GITHUB_REPOSITORY/actions"
+# The newest run for this commit from a branch push or a manual run; a pull request's run tests a merge that is not
+# this commit. Run numbers only grow, and a re-run keeps its number and raises its attempt.
+newest='[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | max_by(.run_number)
+        | if . == null then "none" else "\(.id) \(.run_attempt) \(.status)" end'
+
+refuse() { echo "::error::$1"; exit 1; }
+read_run() { gh api "$actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" --jq "$newest"; }
+read_jobs() {
+  gh api "$actions/runs/$1/attempts/$2/jobs?per_page=100" \
+    --jq '.jobs[] | "\(.name) \(.status) \(.conclusion // "none")"'
+}
+
+# Prints "passed", "waiting" or "refused <why>" for the jobs of one attempt.
+judge() {
+  local status="$1" jobs="$2" job line state conclusion waiting=""
+  for job in "${required[@]}"; do
+    state=missing conclusion=none
+    while read -r line; do
+      if [[ "${line%% *}" == "$job" ]]; then read -r _ state conclusion <<< "$line"; fi
+    done <<< "$jobs"
+    if [[ "$state $conclusion" == "completed success" ]]; then continue; fi
+    # A job the run does not list yet may still start; once the run is over it never will.
+    if [[ "$state" == completed || "$status" == completed ]]; then
+      echo "refused Colophon CI's $job is $state ($conclusion) on this commit"; return
+    fi
+    waiting=1
+  done
+  if [[ -n "$waiting" ]]; then echo waiting; else echo passed; fi
+}
+
+failures=0
+for _ in $(seq 1 180); do
+  # An answer counts only if the same attempt is still the newest, in the same state, after its jobs were read.
+  if run="$(read_run)" && { [[ "$run" == none ]] || {
+    read -r id attempt status <<< "$run" && jobs="$(read_jobs "$id" "$attempt")" && again="$(read_run)"; }; }; then
+    failures=0
+    if [[ -z "$run" ]]; then refuse "GitHub's answer about Colophon CI could not be read"; fi
+    if [[ "$run" != none && "$again" == "$run" ]]; then
+      verdict="$(judge "$status" "$jobs")"
+      case "$verdict" in
+        passed) echo "Colophon CI run $id (attempt $attempt): ${required[*]} passed"; exit 0 ;;
+        waiting) ;;
+        refused\ *) refuse "${verdict#refused }" ;;
+        *) refuse "no verdict on Colophon CI" ;;
+      esac
+    fi
+  else
+    failures=$((failures + 1))
+    if ((failures >= 10)); then refuse "Colophon CI could not be read from GitHub"; fi
+  fi
+  sleep 30
+done
+refuse "Colophon CI's ${required[*]} did not finish on this commit in time"
