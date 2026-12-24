@@ -1888,8 +1888,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func unlockEpochsBeforeLoad(answers: [EpochAnswer]) throws  -> Changes
     
     /**
-     * The key whose device does the library's upkeep in the background: of those that may do it,
-     * the one that signed the latest change of law, so two devices never race to record it.
+     * The key whose device does the library's upkeep in the background: of those that can
+     * do it with nobody asked, the one that signed the latest change of law, or the first by its
+     * ID, so two devices never race to record it. Never a passkey.
      */
     func upkeepFallsTo() throws  -> String?
     
@@ -3772,8 +3773,9 @@ open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
 }
     
     /**
-     * The key whose device does the library's upkeep in the background: of those that may do it,
-     * the one that signed the latest change of law, so two devices never race to record it.
+     * The key whose device does the library's upkeep in the background: of those that can
+     * do it with nobody asked, the one that signed the latest change of law, or the first by its
+     * ID, so two devices never race to record it. Never a passkey.
      */
 open func upkeepFallsTo()throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -23804,7 +23806,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() != 45303) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() != 8873) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() != 13329) {

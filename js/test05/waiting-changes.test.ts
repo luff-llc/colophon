@@ -111,6 +111,7 @@ test('a change stays waiting where this device can’t hand out the keys it give
   const reader = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes', 'tasks'],
     homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
   const upkeep = glue.AccountEngine.prototype.begin_upkeep;
+  const held = Object.getOwnPropertyDescriptor(glue.Owed.prototype, 'held')!;
   try {
     await reader.session.restore();
     reader.session.stopSync();
@@ -121,16 +122,18 @@ test('a change stays waiting where this device can’t hand out the keys it give
     await settle(owner);
     later(3_700_000);
     let tries = 0;
-    // A law may leave handing out keys to another key.
+    // This device lacks a key that the change gives.
+    Object.defineProperty(glue.Owed.prototype, 'held', { ...held, get: () => false });
     glue.AccountEngine.prototype.begin_upkeep = () => { tries++; return undefined; };
     for (let n = 0; n < 2; n++) equal((await owner.session.worker.recordDue()).notices.waiting.length, 1, 'it stays waiting');
     equal(tries, 1, 'and the owner’s key is not tried again until the library changes');
     await expect(owner.session.enactChange(owner.session.notices.waiting[0]!.id)).rejects.toThrow('Finish it on a device that can');
     glue.AccountEngine.prototype.begin_upkeep = upkeep;
+    Object.defineProperty(glue.Owed.prototype, 'held', held);
     await owner.session.enactChange(owner.session.notices.waiting[0]!.id);
     equal(owner.session.notices.waiting.length, 0, 'a key that can finishes it');
     expect(owner.session.notices.owed).toEqual([]);
-  } finally { glue.AccountEngine.prototype.begin_upkeep = upkeep; owner.close(); reader.close(); }
+  } finally { glue.AccountEngine.prototype.begin_upkeep = upkeep; Object.defineProperty(glue.Owed.prototype, 'held', held); owner.close(); reader.close(); }
 }, 60_000);
 
 test('a removal that waited takes in what the homes hold first, and stays waiting if the member wrote since', async () => {

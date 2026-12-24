@@ -519,7 +519,7 @@ describe('a session without a home', () => {
 
       const second = await add('Second');
       offline = true;
-      await expect(session.enactChange(second)).rejects.toMatchObject({ code: 'notReady' });
+      await expect(session.enactChange(second)).rejects.toThrow('no network');
       expect(session.notices.waiting.length).toBe(1);
       offline = false;
       await session.enactChange(second);

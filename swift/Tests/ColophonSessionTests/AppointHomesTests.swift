@@ -35,6 +35,23 @@ import ColophonSavedKit
             return try relay.memberRequest(account: account)
         }, transport: relay.transport())
     }
+    /// A home that records what it was given before it answers the next request, as one with its own scheduler does: a
+    /// removal checks within one step that the home holds it.
+    private struct Prompt: HomeTransport {
+        let relay: RelayHome, inner: any HomeTransport
+        func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            let answer = try await inner.send(request)
+            if request.method != .get { try await relay.tick() }
+            return answer
+        }
+    }
+    private func prompt(_ relay: RelayHome) -> HomeConfiguration {
+        let once = Once()
+        return HomeConfiguration(endpoint: URL(string: relay.base + "/")!, label: "Relay home", request: { account in
+            try once.run { try relay.start(account: account) }
+            return try relay.memberRequest(account: account)
+        }, transport: Prompt(relay: relay, inner: relay.transport()))
+    }
     private func joining(_ relay: RelayHome) -> HomeConfiguration { HomeConfiguration(endpoint: URL(string: relay.base + "/")!, transport: relay.transport()) }
     private func describe(_ device: Device) -> String {
         "phase \(device.session.phase) error \(device.session.lastError ?? "-") issues \(device.session.homeIssues) faults \(device.session.homeFaults.map { "\($0.fault.kind) \($0.fault.status.map(String.init) ?? "")" })"
@@ -444,7 +461,7 @@ import ColophonSavedKit
         let clock = TestClock(Self.t0)
         let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-removal-\(wroteLate)", clock: { clock.now })
         defer { relay.stop() }
-        let first = Device(homes: [appointable(relay)], createWithoutHome: false, clock: { clock.date })
+        let first = Device(homes: [prompt(relay)], createWithoutHome: false, clock: { clock.date })
         await first.session.create()
         first.session.stopSync()
         try #require(first.session.phase == .ready, "\(describe(first))")

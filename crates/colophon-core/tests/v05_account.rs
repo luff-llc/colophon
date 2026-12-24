@@ -6907,6 +6907,19 @@ fn new_epochs_leave_a_quarter_of_the_day_for_ending_a_member() {
     assert!(f.account.namespaces_to_rekey().is_empty());
 }
 
+/// A passkey asks its person, so what its change leaves owed falls to a key that asks nobody.
+#[test]
+fn upkeep_falls_to_a_key_that_asks_nobody() {
+    let (mut f, writer) = with_writer();
+    let passkey = [f.p.clone()];
+    let end = f.account.begin_end_member(&writer, &passkey).unwrap();
+    sign_law(&mut f, end);
+    assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);
+    assert_eq!(f.account.upkeep_falls_to().as_ref(), Some(&f.d));
+    assert!(upkeep(&mut f));
+    assert!(f.account.namespaces_to_rekey().is_empty());
+}
+
 /// A library with a home and an approver who may give writing for ten days.
 fn with_approver() -> (Fixture, String, String) {
     let mut f = create(&["notes"]);
