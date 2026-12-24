@@ -831,6 +831,11 @@ int8_t uniffi_colophon_ffi_fn_method_accountengine_is_unlocked(uint64_t ptr, Rus
 uint64_t uniffi_colophon_ffi_fn_method_accountengine_latest_epoch(uint64_t ptr, RustBuffer namespace, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_LAW_APP_JSON
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_LAW_APP_JSON
+RustBuffer uniffi_colophon_ffi_fn_method_accountengine_law_app_json(uint64_t ptr, RustBuffer nonce, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_LAW_CHECK_JSON
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_LAW_CHECK_JSON
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_law_check_json(uint64_t ptr, RustBuffer draft_json, RustCallStatus *_Nonnull out_status
@@ -3301,6 +3306,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_LATEST_EPOCH
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_LATEST_EPOCH
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_LAW_APP_JSON
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_LAW_APP_JSON
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_law_app_json(void
     
 );
 #endif

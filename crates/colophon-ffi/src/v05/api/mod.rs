@@ -177,6 +177,7 @@ impl colophon_core::engine::RecordSource for Source {
             colophon_core::Error(e.detail_text())
         })
     }
+    #[allow(clippy::useless_conversion)] // a `Block` is a `Vec<u8>` in the web build
     fn read_many(&self, paths: &[String]) -> Vec<colophon_core::Result<Vec<u8>>> {
         let _in = InHost::enter(&self.busy);
         let failed = |e: &AccountError| colophon_core::Error(e.detail_text());
@@ -184,7 +185,7 @@ impl colophon_core::engine::RecordSource for Source {
             Ok(answers) => answers
                 .into_iter()
                 .map(|a| match a.error {
-                    None => Ok(a.bytes),
+                    None => Ok(a.bytes.into()),
                     Some(detail) => {
                         let e = AccountError::host(detail);
                         self.note(&e);

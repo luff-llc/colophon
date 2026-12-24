@@ -52,14 +52,23 @@ extension ColophonSession {
     /// let in with it.
     var keepsDeviceRecords: Bool { namespaceRevisions[Self.deviceNamespace] != nil }
 
+    /// How long a refused read of a decision waits before each further try: about 3 s in all.
+    nonisolated static let deviceReadWaits: [Duration] = [.zero, .milliseconds(50), .milliseconds(150), .milliseconds(400), .milliseconds(900), .milliseconds(1500)]
+    /// Tests only: how many of a library's next reads of a device record are refused, as a refresh landing in one did.
+    static var deviceReadRefusalsForTests: [String: Int] = [:]
+    private struct ReadRefusal: Decodable { let ok: Bool; let reason: String }
+
     /// This device's decisions for the ordered pair, from records it signed here. Nil when
-    /// this library keeps no device records or holds none for the pair.
-    func pairDecisions(_ pair: LibraryPair) async -> PairDecisions? {
+    /// this library keeps no device records or holds none for the pair; throws when that couldn't be read.
+    func pairDecisions(_ pair: LibraryPair) async throws -> PairDecisions? {
         // No `keepsDeviceRecords` check: a reader opened for every collection its key can read (the earlier library's
         // aside copy) lists no namespace revisions, yet its records answer the query.
-        guard let member = memberID else { return nil }
+        guard let member = memberID else {
+            if hasUsableContent { return nil }
+            throw SessionError.notReady
+        }
         let id = "pair:\(member):\(pair.source):\(pair.kept)"
-        guard let record = await deviceRecord(kind: "pair", id: id),
+        guard let record = try await deviceRecord(kind: "pair", id: id, waits: Self.deviceReadWaits),
               let input = try? JSONSerialization.data(withJSONObject: ["member": member, "earlier": pair.source, "kept": pair.kept, "records": [record]]),
               let output = try? deviceDecisions(inputJson: String(decoding: input, as: UTF8.self)),
               let decisions = try? JSONDecoder().decode(PairDecisions.self, from: Data(output.utf8))
@@ -98,10 +107,10 @@ extension ColophonSession {
         return await writeDeviceRecord(output, observed: missingAt)
     }
 
-    /// The passkey nudge this device recorded in this library.
-    func deviceNudge() async -> DeviceNudge {
+    /// The passkey nudge this device recorded in this library; throws when that couldn't be read.
+    func deviceNudge() async throws -> DeviceNudge {
         guard let member = memberID,
-              let record = await deviceRecord(kind: "nudge", id: "nudge:\(member)"),
+              let record = try await deviceRecord(kind: "nudge", id: "nudge:\(member)"),
               let fields = record["fields"] as? [String: Any] else { return DeviceNudge() }
         let lastMs = (fields["lastMs"] as? NSNumber)?.doubleValue
         return DeviceNudge(count: (fields["count"] as? NSNumber)?.intValue ?? 0,
@@ -135,14 +144,40 @@ extension ColophonSession {
         catch { DeviceLibraryFlow.trace("device records: catalog not declared: \(DeviceLibraryFlow.kind(of: error))") }
     }
 
-    /// One record in the core's `{id, author, fields}` shape, read only when this device signed its latest change.
-    private func deviceRecord(kind: String, id: String) async -> [String: Any]? {
-        guard let arguments = try? JSONSerialization.data(withJSONObject: ["kind": kind, "id": id]) else { return nil }
-        let data: Data
-        do { data = try await query(namespace: Self.deviceNamespace, name: "get", arguments: arguments) }
-        catch {
-            DeviceLibraryFlow.trace("device record \(id) unread in \(libraryID ?? "-"): \(DeviceLibraryFlow.kind(of: error))")
-            return nil
+    /// One record in the core's `{id, author, fields}` shape, read only when this device signed its latest change. Nil
+    /// only when the library answered and holds none for this device. Throws when it couldn't be read, which says nothing
+    /// about what was decided: a caller waits or stops, and never asks the person again.
+    private func deviceRecord(kind: String, id: String, waits: [Duration] = []) async throws -> [String: Any]? {
+        let arguments = try JSONSerialization.data(withJSONObject: ["kind": kind, "id": id])
+        var waits = waits.makeIterator()
+        var data = Data()
+        while true {
+            do {
+                if let account = libraryID, let left = Self.deviceReadRefusalsForTests[account], left > 0 {
+                    Self.deviceReadRefusalsForTests[account] = left - 1
+                    throw SessionError.staleRevision
+                }
+                // Not refused by a refresh that lands during it: this device's own record is right as of the read.
+                data = try await queryObserving(namespace: Self.deviceNamespace, name: "get", arguments: arguments).result
+                // The engine answered, but had nothing to answer from yet.
+                if let refusal = try? JSONDecoder().decode(ReadRefusal.self, from: data), refusal.reason == "unavailable" {
+                    throw SessionError.notReady
+                }
+                break
+            } catch ColophonError.denied(_, let reason, _, _) where reason != .unavailable {
+                // The library's own answer: this key reads no device records there.
+                DeviceLibraryFlow.trace("device record \(id): not readable in \(libraryID ?? "-") (\(reason))")
+                return nil
+            } catch let error where !(error is CancellationError) {
+                // A locked library stays locked: nothing here may open it again.
+                guard phase != .locked, let wait = waits.next() else {
+                    DeviceLibraryFlow.trace("device record \(id) couldn't be read in \(libraryID ?? "-"): \(DeviceLibraryFlow.kind(of: error))")
+                    throw error
+                }
+                DeviceLibraryFlow.trace("device record \(id): \(DeviceLibraryFlow.kind(of: error)), reading again")
+                try await Task.sleep(for: wait)
+                await refresh()
+            }
         }
         guard let found = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let value = found["value"] as? [String: Any],

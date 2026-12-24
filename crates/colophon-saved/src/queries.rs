@@ -556,7 +556,8 @@ fn item_bucket(s: &SavedState, q: &Value, sort: &str) -> (String, usize) {
         .into_iter()
         .map(|f| index_key(visibility, &f))
         .min_by_key(|b| {
-            shelf.item_order
+            shelf
+                .item_order
                 .get(b)
                 .and_then(|indexes| indexes.get(sort))
                 .map(BTreeSet::len)

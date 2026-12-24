@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-pub mod import;
 pub mod host;
+pub mod import;
 mod item_index;
 mod order_index;
 mod queries;
@@ -111,7 +111,9 @@ pub(crate) struct Shelf {
 struct ShelfCell(std::sync::Mutex<(Arc<Shelf>, BTreeSet<String>)>);
 impl ShelfCell {
     fn inner(&self) -> std::sync::MutexGuard<'_, (Arc<Shelf>, BTreeSet<String>)> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 impl Clone for ShelfCell {
@@ -122,13 +124,21 @@ impl Clone for ShelfCell {
 }
 // Stored up to date: `ModuleState::checkpoint` brings the shelf up to date first.
 impl Serialize for ShelfCell {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         self.inner().0.serialize(serializer)
     }
 }
 impl<'de> Deserialize<'de> for ShelfCell {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        Ok(Self(std::sync::Mutex::new((Arc::new(Shelf::deserialize(deserializer)?), BTreeSet::new()))))
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        Ok(Self(std::sync::Mutex::new((
+            Arc::new(Shelf::deserialize(deserializer)?),
+            BTreeSet::new(),
+        ))))
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -312,11 +322,14 @@ impl DomainModule for ReadingSaved {
         Box::new(SavedState::default())
     }
 
-    fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
-        let state = serde_json::from_value::<SavedState>(checkpoint)?;
+    fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
+        let state = serde_json::from_str::<SavedState>(checkpoint)?;
         // An older build stored this and passed over operations of a kind this one folds: fold them all again.
         ensure(
-            !state.unsupported.iter().any(|kind| operation_spec(kind).is_some()),
+            !state
+                .unsupported
+                .iter()
+                .any(|kind| operation_spec(kind).is_some()),
             "checkpointPredatesKind",
         )?;
         Ok(Box::new(state))
@@ -535,15 +548,25 @@ impl SavedState {
         self.annotations
             .iter()
             .filter(|(_, g)| !g.deleted)
-            .filter(|(_, g)| self.items.get(&g.item).is_some_and(|i| i.value["deleted"] != true))
+            .filter(|(_, g)| {
+                self.items
+                    .get(&g.item)
+                    .is_some_and(|i| i.value["deleted"] != true)
+            })
             .filter_map(|(thread, g)| {
                 let node = g
                     .heads
                     .iter()
                     .filter_map(|h| g.nodes.get(h))
-                    .max_by_key(|n| (n["clock"].as_u64().unwrap_or(0), strv(n, "author").to_owned()))?;
+                    .max_by_key(|n| {
+                        (
+                            n["clock"].as_u64().unwrap_or(0),
+                            strv(n, "author").to_owned(),
+                        )
+                    })?;
                 let anchor = &node["anchor"];
-                let mut reference = json!({"namespace": "reading.saved", "kind": "item", "id": g.item});
+                let mut reference =
+                    json!({"namespace": "reading.saved", "kind": "item", "id": g.item});
                 let kind = strv(anchor, "kind");
                 if anchor.is_object() && kind != "item" {
                     reference["anchor"] = anchor.clone();
@@ -1758,7 +1781,10 @@ impl SavedState {
         if arr(&p["parents"]).is_empty() {
             for endpoint in [&p["source"], &p["target"]] {
                 ensure(
-                    !self.items.get(strv(endpoint, "item")).is_some_and(|item| item.value["deleted"] == true),
+                    !self
+                        .items
+                        .get(strv(endpoint, "item"))
+                        .is_some_and(|item| item.value["deleted"] == true),
                     "connection endpoint item is deleted",
                 )?;
             }

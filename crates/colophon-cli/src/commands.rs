@@ -71,6 +71,9 @@ pub fn wanted_member(args: &Args) -> Option<String> {
 
 /// Run a parsed command line.
 pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
+    // A `--dry-run` previews: for as long as the command runs, nothing syncs, signs or is sent.
+    let dry = matches!(&args.command, Command::Ext { rest, .. } if rest.iter().any(|a| a == "--dry-run"));
+    let _preview = crate::host::Preview::begin(dry);
     let wanted = wanted_member(args);
     let wanted = wanted.as_deref();
     match &args.command {

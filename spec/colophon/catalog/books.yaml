@@ -167,6 +167,101 @@
     ]
   },
   {
+    "id": "books.agent-questions",
+    "title": "Answer questions about a person's reading",
+    "summary": "One read-only query, `findBooks` (MCP `reading.books__findBooks`), answers an agent's questions about a person's reading: what they are reading now, what they have read (in a year), what is at hand or away, what is paused or set aside, and which book a remembered note is about. Filters combine: any of several statuses, the finish year, the holding's place and words in the book's live notes. Rows are compact book rows; a notes match adds the count and the newest matching note's preview. Mike, 24 Dec 2026: the gaps to fill before the reset expires.",
+    "surfaces": [
+      "books",
+      "agent"
+    ],
+    "interactions": [
+      {
+        "trigger": "An agent calls `reading.books__findBooks` with statuses, finishedYear, place or notes",
+        "result": "The matching books, newest added first, paged, with nothing changed"
+      }
+    ],
+    "states": [
+      "matches",
+      "no matches",
+      "invalid filter"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "books.place"
+    ],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-books/src/query.rs#find_books"
+        ],
+        "tests": [
+          "crates/colophon-books/tests/domain_books.rs#find_books_answers_questions_about_reading"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/LibraryTools.swift"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/mcp.rs"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A library with books reading, finished in 2025 and 2026, paused and abandoned",
+        "when": "An agent asks findBooks with statuses finished and doneEnough and finishedYear 2025",
+        "then": "Only the book finished in 2025 is returned"
+      },
+      {
+        "given": "Books whose holdings are at hand, away or a named place",
+        "when": "An agent asks findBooks with place atHand",
+        "then": "Only the books kept at hand are returned"
+      },
+      {
+        "given": "A book with two notes that mention a word",
+        "when": "An agent asks findBooks with notes set to that word in any case",
+        "then": "That book is returned with matchedNotes count 2 and the newest note's preview"
+      },
+      {
+        "given": "An empty statuses list, a repeated status, an unknown status or an empty place or notes",
+        "when": "An agent asks findBooks",
+        "then": "The query is refused with invalidArgument"
+      }
+    ]
+  },
+  {
     "id": "books.lookup",
     "title": "Find a book's edition and cover",
     "summary": "One lookup asks every catalogue source (Open Library; Google Books with a key; WeRead planned as a plug-in) with only the title, author and ISBN, merges results that share an ISBN and ranks them sure (ISBN), likely (same main title and a shared author, Chinese marks and roles folded) or unsure, after calibre's metadata sources. A person picks in Edit Book; an automatic fill takes only sure or likely matches, fills blanks only and lists every write. Keeping a chosen cover waits on a cover reference (a URL or blob) on editBook, proposed for 0.7. Mike, 7 Dec 2026.",
@@ -270,6 +365,112 @@
         "given": "One book has no cover and a likely match, one has no match, one already has a cover",
         "when": "lookup covers runs with --check",
         "then": "Only the blank cover and catalogue key of the first book are written; the second is listed as needing a look and the third as doubtful"
+      }
+    ]
+  },
+  {
+    "id": "books.suggested",
+    "title": "A book suggested by an episode or a saved article",
+    "summary": "An agent or app adds a book to reading.books as a candidate with `suggestedBy` {ref {namespace, kind, id}, label, url?}: the episode in listening.podcasts or the item in reading.saved that mentioned it, a short label (show and episode title, or article title) and its address. The book's plan stays unplanned until the person keeps it (setPlan wantToRead, `suggestedBy` stays as where it came from) or dismisses it (deleteBook). A field on the book rather than a new plan status, so readings, conflicts and apps at older pins are unchanged. Owner's gap list, 24 Dec 2026.",
+    "surfaces": [
+      "books"
+    ],
+    "interactions": [
+      {
+        "trigger": "Run colophon books suggest --title T --author A --from listening.podcasts:<episode> --label L",
+        "result": "An unplanned book with suggestedBy; the same suggestion again adds nothing"
+      },
+      {
+        "trigger": "Keep a suggestion in a books app",
+        "result": "setPlan wantToRead; the book still says what suggested it"
+      },
+      {
+        "trigger": "Dismiss a suggestion in a books app",
+        "result": "deleteBook"
+      }
+    ],
+    "states": [
+      "candidate (unplanned with suggestedBy)",
+      "kept",
+      "dismissed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books books (rows carry suggestedBy)",
+        "reading.books book"
+      ],
+      "writes": [
+        "reading.books addBook (suggestedBy)",
+        "reading.books editBook (suggestedBy, null clears)",
+        "reading.books setPlan wantToRead",
+        "reading.books deleteBook"
+      ]
+    },
+    "copy": [
+      "Suggested by <label>"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-books/src/specs.rs",
+          "crates/colophon-books/src/lib.rs",
+          "crates/colophon-books/src/query.rs"
+        ],
+        "tests": [
+          "crates/colophon-books/tests/domain_books.rs#a_suggested_book_carries_its_source_until_kept_or_dismissed"
+        ]
+      },
+      "swift": {
+        "status": "partial",
+        "source": [
+          "swift/Sources/ColophonBooksKit/SuggestedBy.swift",
+          "swift/Sources/ColophonSession/BookSuggestion.swift"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/owner.rs"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "An episode in listening.podcasts mentions a book",
+        "when": "An agent runs books suggest with that episode and a label",
+        "then": "reading.books has the book unplanned with suggestedBy naming the episode and the label"
+      },
+      {
+        "given": "A suggested book",
+        "when": "The person keeps it",
+        "then": "Its plan is want to read and it still shows what suggested it"
+      },
+      {
+        "given": "A suggestedBy with no ref, a blank label or a non-http address",
+        "when": "It is written",
+        "then": "The write is refused as an invalid payload"
       }
     ]
   }

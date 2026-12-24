@@ -211,7 +211,20 @@ public struct DeviceKeychain: Sendable {
         try writeNote(new, replacing: old)
     }
 
+    private var followAlongItem: KeychainItem { KeychainItem(service: Self.service, account: "followAlong", accessGroup: accessGroup) }
+
+    /// Whether the person lets agents follow along with what they do on this device, in every app of the group. Off until
+    /// they turn it on.
+    func followsAlong() throws -> Bool { try items.read(followAlongItem) != nil }
+
+    func setFollowsAlong(_ on: Bool) throws {
+        guard on else { return try items.remove(followAlongItem) }
+        let status = items.add(followAlongItem, secret: SecretBytes(copying: Data([1])), tag: nil)
+        guard status == errSecSuccess || status == errSecDuplicateItem else { throw StorageError.unavailable("Keychain: \(status)") }
+    }
+
     public func forget() throws {
+        try items.remove(followAlongItem)
         try items.remove(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service + ".combine", account: nil, accessGroup: accessGroup))

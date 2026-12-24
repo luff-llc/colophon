@@ -341,7 +341,7 @@ The table describes the tools and agent policy for [reading.books](domains/readi
 
 | Tool | Agent policy | Notes |
 | --- | --- | --- |
-| `books`, `book`, `bookCounts`, `bookNotes`, `searchNotes`, `note`, `readings`, `catalogMembership`, `conflicts` | read | Use `books` with `ownership` to filter declared holdings and `fields: "compact"` for shelf rows. `searchNotes` matches the current text of notes across live books. |
+| `books`, `findBooks`, `book`, `bookCounts`, `bookNotes`, `searchNotes`, `note`, `readings`, `catalogMembership`, `conflicts` | read | Use `books` with `ownership` to filter declared holdings and `fields: "compact"` for shelf rows. `searchNotes` matches the current text of notes across live books. `findBooks` answers questions about reading: any of several statuses, finish year, `place` and words in notes. |
 | `addBook` | Allowed | Creates a book with an unplanned reading and an undeclared holding. |
 | `setPlan` | Allowed | Start, pause, finish, read again. Covered by `expect`. |
 | `setHolding` | Allowed | Declare copy ownership, format and source. Covered by `expect`. |

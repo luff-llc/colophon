@@ -364,6 +364,7 @@ pub(crate) fn identity_of(i: &AccountIdentity) -> R<colophon_core::v05::account:
         AccountIdentityKind::Member => Identity::Member(i.id.clone()),
     })
 }
+#[allow(clippy::useless_conversion)] // a `Block` is a `Vec<u8>` in the web build
 impl AccountEngine {
     fn save_with(
         &self,
@@ -382,12 +383,12 @@ impl AccountEngine {
                 e.save(n)?
             };
             Ok(SavedState {
-                verifier: s.verifier,
-                checkpoint: s.checkpoint,
+                verifier: s.verifier.into(),
+                checkpoint: s.checkpoint.into(),
                 parts: s
                     .parts
                     .into_iter()
-                    .map(|(namespace, bytes)| SavedPart { namespace, bytes })
+                    .map(|(namespace, bytes)| SavedPart { namespace, bytes: bytes.into() })
                     .collect(),
                 kept: s.kept.into_iter().collect(),
             })
@@ -397,6 +398,7 @@ impl AccountEngine {
     }
 }
 
+#[allow(clippy::useless_conversion)] // as above
 fn saved_in(s: SavedState) -> R<Option<Saved>> {
     if s.verifier.is_empty() && s.checkpoint.is_empty() {
         return Ok(None);
@@ -406,12 +408,12 @@ fn saved_in(s: SavedState) -> R<Option<Saved>> {
         return Err(AccountError::bound("too many saved parts"));
     }
     Ok(Some(Saved {
-        verifier: s.verifier,
-        checkpoint: s.checkpoint,
+        verifier: s.verifier.into(),
+        checkpoint: s.checkpoint.into(),
         parts: s
             .parts
             .into_iter()
-            .map(|p| (p.namespace, p.bytes))
+            .map(|p| (p.namespace, p.bytes.into()))
             .collect(),
         kept: Default::default(),
     }))
@@ -1661,6 +1663,12 @@ impl AccountEngine {
     /// The law in force: `{"law", "text"}`, the rules as data and in words.
     pub fn law_show_json(&self) -> Result<String, AccountError> {
         self.run_early(|e| law_view(e.account().law_show()))
+    }
+    /// This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
+    /// or `None` while the law has none. The app keeps it in step with the key's access by
+    /// `app.access`.
+    pub fn law_app_json(&self, nonce: String) -> Result<Option<String>, AccountError> {
+        self.run_early(|e| Ok(e.account().law_app(&nonce)?.map(|v| v.to_string())))
     }
     /// The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
     pub fn law_graph_json(&self) -> Result<String, AccountError> {

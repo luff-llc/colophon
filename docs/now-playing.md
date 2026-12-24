@@ -81,6 +81,16 @@ player.onEvent = { event in /* §5 */ }
 - **`state` is eventual.** It changes when the core's step that changed it has been carried out, after the call that
   caused it returns. The player is the immediate truth of what plays here.
 
+**Only saying what plays.** An app that wants its playback heard, and doesn't hand playback over, makes one
+`NowPlayingPublisher(library:label:folder:)` and calls `update(_:)` when its player changes. It joins the cell at the
+first play over the stream the `Library` already keeps (`Library.onHomeStream`), takes the role when it is free, keeps
+it while it plays and lets it go when paused, and never touches the player. `colophon follow` hears it.
+
+It says nothing until the person turns on **Let Agents Follow Along** (`LibraryFlow.followAlong`, off by default, one
+switch for every app of the device's keychain group). An app whose person reads or writes rather than listens says what
+is open the same way, with `OpenItemPublisher` in ColophonHosts: `show(_:on:)` when a screen shows or changes an
+article, a book or a note, `close(_:)` when it goes ([§S13](../spec/colophon-0.6-sessions.md#s13-cell-namespaceopen)).
+
 ## 2. The anchor and presence
 
 The anchor is the cell's snapshot and the payload of each ordered message. Its bytes are the canonical JSON

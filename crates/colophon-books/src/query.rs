@@ -3,9 +3,9 @@ use std::ops::Bound::{Excluded, Unbounded};
 const CAP: usize = 1024 * 1024;
 const PREVIEW: usize = 512;
 pub(super) fn specs() -> Vec<Spec> {
-    ["read","books","book","bookCounts","bookNotes","searchNotes","note","readings","catalogMembership","conflicts","openConflicts","invalid"].into_iter().map(|name|{
+    ["read","books","findBooks","book","bookCounts","bookNotes","searchNotes","note","readings","catalogMembership","conflicts","openConflicts","invalid"].into_iter().map(|name|{
         let mut props=json!({});let mut required=vec![];
-        if ["books","bookNotes","searchNotes","readings","conflicts","openConflicts","invalid"].contains(&name){props=json!({"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}});}
+        if ["books","findBooks","bookNotes","searchNotes","readings","conflicts","openConflicts","invalid"].contains(&name){props=json!({"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}});}
         match name {
             "books"=>{
                 props["status"]=json!({"type":"string","enum":specs::STATUSES});
@@ -14,6 +14,13 @@ pub(super) fn specs() -> Vec<Spec> {
                 props["ownership"]=json!({"type":"string","enum":specs::OWNERSHIPS,"description":"Filter by declared copy ownership"});
                 props["fields"]=json!({"type":"string","enum":["compact"],"description":"Return only identity, reading status, ownership, where the copy is kept, component heads, finish date and year, and note count"});
             },
+            "findBooks"=>{
+                props["statuses"]=json!({"type":"array","minItems":1,"maxItems":specs::STATUSES.len(),"uniqueItems":true,"items":{"type":"string","enum":specs::STATUSES},"description":"Any of these reading statuses: reading for now, finished and doneEnough for read, paused and abandoned for set aside"});
+                props["finishedYear"]=json!({"type":["integer","null"],"minimum":1,"maximum":9999,"description":"The year the book was finished; explicit null selects books with no finish date"});
+                props["place"]=json!({"type":"string","minLength":1,"maxLength":256,"description":"Where the copy is kept, exactly as stored: atHand, away or a place's name"});
+                props["notes"]=json!({"type":"string","minLength":1,"maxLength":4096,"description":"Case-insensitive substring in the current text of the book's live notes"});
+                props["search"]=json!({"type":"string","maxLength":4096,"description":"Case-insensitive substring in title, creator, or ISBN"});
+            },
             "book"|"note"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("id");},
             "bookNotes"|"readings"=>{props["book"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("book");if name=="bookNotes"{props["order"]=json!({"type":"string","enum":["oldest","newest"],"default":"newest"});}},
             "searchNotes"=>{props["search"]=json!({"type":"string","maxLength":4096});required.push("search");},
@@ -21,7 +28,7 @@ pub(super) fn specs() -> Vec<Spec> {
             "catalogMembership"=>{props["keys"]=json!({"type":"array","maxItems":100,"items":{"type":"string","maxLength":4096}});required.push("keys");},
             _=>{},
         }
-        Spec{name:name.into(),description:match name{"books"=>"Page books by immutable addition order, newest first; explicit null year selects undated","book"=>"Book detail and component heads without notes or reading history","bookCounts"=>"Maintained shelf status, finished-year and conflict counts","bookNotes"=>"Bounded note previews for one book","searchNotes"=>"Match a case-insensitive substring in the current text of live notes on live books; excludes quotes, locations and alternatives. Results are newest first.","note"=>"Full note editor value without alternatives","readings"=>"Reading history, newest first","catalogMembership"=>"Batch catalog membership, at most 100 keys and IDs per key","conflicts"=>"Attributed alternatives and retained conflict history for one object","openConflicts"=>"Every book part with alternatives kept aside and not yet settled, library-wide: the book, the part (plan, metadata, holding, note text ...), its current head and the alternatives a resolve names (resolvePlan for a plan, resolveNote for a note)","invalid"=>"Page invalid operation diagnostics",_=>"Compatibility full projection; use bounded queries for UI"}.into(),input_schema:json!({"type":"object","properties":props,"required":required,"additionalProperties":false}),effect:None}
+        Spec{name:name.into(),description:match name{"findBooks"=>"Find books by any mix of reading statuses, finish year, where the copy is kept and words in the book's notes, newest added first. Rows are compact book rows; with notes, each also carries matchedNotes (how many notes match and the newest one's preview). Answers what is being read now, what was read (in a year), what is at hand or away, what is paused or set aside, and which book a remembered note is about","books"=>"Page books by immutable addition order, newest first; explicit null year selects undated","book"=>"Book detail and component heads without notes or reading history","bookCounts"=>"Maintained shelf status, finished-year and conflict counts","bookNotes"=>"Bounded note previews for one book","searchNotes"=>"Match a case-insensitive substring in the current text of live notes on live books; excludes quotes, locations and alternatives. Results are newest first.","note"=>"Full note editor value without alternatives","readings"=>"Reading history, newest first","catalogMembership"=>"Batch catalog membership, at most 100 keys and IDs per key","conflicts"=>"Attributed alternatives and retained conflict history for one object","openConflicts"=>"Every book part with alternatives kept aside and not yet settled, library-wide: the book, the part (plan, metadata, holding, note text ...), its current head and the alternatives a resolve names (resolvePlan for a plan, resolveNote for a note)","invalid"=>"Page invalid operation diagnostics",_=>"Compatibility full projection; use bounded queries for UI"}.into(),input_schema:json!({"type":"object","properties":props,"required":required,"additionalProperties":false}),effect:None}
     }).collect()
 }
 fn failure(reason: &str) -> Value {
@@ -48,6 +55,18 @@ fn normalize(name: &str, args: &Value) -> Option<Value> {
             "status" => v.as_str().is_some_and(|s| specs::STATUSES.contains(&s)),
             "ownership" => v.as_str().is_some_and(|s| specs::OWNERSHIPS.contains(&s)),
             "fields" => v == "compact",
+            "statuses" => v.as_array().is_some_and(|a| {
+                !a.is_empty()
+                    && a.iter()
+                        .all(|v| v.as_str().is_some_and(|s| specs::STATUSES.contains(&s)))
+                    && a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                        == a.len()
+            }),
+            "place" => v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 256),
+            "notes" => v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 4096),
             "finishedYear" => v.is_null() || v.as_u64().is_some_and(|n| (1..=9999).contains(&n)),
             "search" => v.as_str().is_some_and(|s| s.len() <= 4096),
             "order" => v == "oldest" || v == "newest",
@@ -166,6 +185,7 @@ fn book_row(state: &BooksState, b: &Book, compact: bool) -> Value {
         // Component heads, so a sync can tell which books changed from one paged query.
         row["heads"] = json!(b.heads);
         row["finishedYear"] = json!(year(b.current()));
+        patch(&mut row, &b.value, &["suggestedBy"]);
         return row;
     }
     row["fraction"] = b.value.get("fraction").cloned().unwrap_or(json!(0));
@@ -175,7 +195,11 @@ fn book_row(state: &BooksState, b: &Book, compact: bool) -> Value {
         .copied()
         .unwrap_or(0));
     row["revision"] = b.value["revision"].clone();
-    patch(&mut row, &b.value, &["isbn", "coverID", "cover", "page", "pages"]);
+    patch(
+        &mut row,
+        &b.value,
+        &["isbn", "coverID", "cover", "suggestedBy", "page", "pages"],
+    );
     patch(&mut row, b.current(), &["started"]);
     if let Some(holding) = &b.holding {
         row["holding"] = holding.clone();
@@ -186,6 +210,69 @@ fn note_row(n: &Note) -> Value {
     let (text, t) = preview(&n.value["text"]);
     let (quote, q) = preview(&n.value["quote"]);
     json!({"id":n.value["id"],"textPreview":text,"quotePreview":quote,"location":n.value["location"],"revision":n.value["revision"],"alternativeCount":n.alternatives.len(),"authorLabel":n.value["authorLabel"],"truncated":t||q})
+}
+/// Books matching every filter given: any of the statuses, the finish year, the place the copy
+/// is kept and words in the book's live notes. Read-only, paged like `books`.
+fn find_books(state: &BooksState, args: &Value, page: &Page) -> Value {
+    let year = args.get("finishedYear").map(Value::as_i64);
+    let statuses: Vec<&str> = args["statuses"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let keys: Vec<String> = if statuses.is_empty() {
+        vec![year.map_or_else(|| "all".into(), |y| format!("year:{y:?}"))]
+    } else {
+        statuses
+            .iter()
+            .map(|s| {
+                year.map_or_else(
+                    || format!("status:{s}"),
+                    |y| format!("status:{s}/year:{y:?}"),
+                )
+            })
+            .collect()
+    };
+    let place = args["place"].as_str();
+    let search = s(args, "search").to_lowercase();
+    let words = s(args, "notes").to_lowercase();
+    // Per book: how many live notes match, and the newest of them.
+    let mut matched: BTreeMap<&str, (usize, &Note)> = BTreeMap::new();
+    if !words.is_empty() {
+        for n in state.notes.values() {
+            if n.deleted || !s(&n.value, "text").to_lowercase().contains(&words) {
+                continue;
+            }
+            let entry = matched.entry(s(&n.value, "book")).or_insert((0, n));
+            entry.0 += 1;
+            if n.added < entry.1.added {
+                entry.1 = n;
+            }
+        }
+    }
+    let found: BTreeSet<Order> = keys
+        .iter()
+        .filter_map(|k| state.indexes.get(k))
+        .flatten()
+        .filter(|k| {
+            let b = &state.books[&k.3];
+            place.is_none_or(|p| b.holding.as_ref().is_some_and(|h| h["place"] == p))
+                && (words.is_empty() || matched.contains_key(k.3.as_str()))
+                && (search.is_empty()
+                    || ["title", "creator", "isbn"]
+                        .iter()
+                        .any(|f| s(&b.value, f).to_lowercase().contains(&search)))
+        })
+        .cloned()
+        .collect();
+    page.set(Some(&found), false, |k| {
+        let mut row = book_row(state, &state.books[&k.3], true);
+        if let Some((count, newest)) = matched.get(k.3.as_str()) {
+            let (text, _) = preview(&newest.value["text"]);
+            row["matchedNotes"] =
+                json!({"count":count,"newest":{"id":newest.value["id"],"textPreview":text}});
+        }
+        row
+    })
 }
 pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> colophon_core::Result<Value> {
     let Some(normal) = normalize(name, args) else {
@@ -215,7 +302,7 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> colophon_co
             return Ok(failure("staleCursor"));
         }
         let after = cursor["after"].clone();
-        if if ["books", "bookNotes", "searchNotes"].contains(&name) {
+        if if ["books", "findBooks", "bookNotes", "searchNotes"].contains(&name) {
             serde_json::from_value::<Order>(after.clone()).is_err()
         } else {
             after.as_u64().is_none()
@@ -296,6 +383,7 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> colophon_co
                 page.set(Some(&filtered), false, row)
             }
         }
+        "findBooks" => find_books(state, args, &page),
         "bookCounts" => {
             json!({"total":state.indexes.get("all").map_or(0,BTreeSet::len),"byStatus":state.by_status.iter().filter(|(_,n)|**n>0).collect::<BTreeMap<_,_>>(),"finishedYears":state.years.iter().rev().filter(|(_,n)|**n>0).map(|(y,n)|json!({"year":y.parse::<i64>().ok(),"count":n})).collect::<Vec<_>>(),"conflicts":state.active_conflicts})
         }

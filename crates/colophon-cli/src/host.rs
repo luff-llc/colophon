@@ -158,6 +158,43 @@ pub fn identity_of(key: &KeyFile) -> CliResult<SoftwareIdentity> {
     .map_err(|e| CliError::local(format!("the member key is unusable: {e:?}")))
 }
 
+thread_local! {
+    static PREVIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, this thread runs a preview (`--dry-run`): a sync reads nothing from a home
+/// and publishes nothing, and nothing that changes the library is signed or stored. A preview
+/// shows this computer's copy of the library.
+pub struct Preview(bool);
+
+impl Preview {
+    /// Start a preview on this thread when `on`; the earlier state comes back when it drops.
+    pub fn begin(on: bool) -> Self {
+        Preview(PREVIEW.with(|p| p.replace(on)))
+    }
+    /// Whether this thread is running a preview.
+    pub fn active() -> bool {
+        PREVIEW.with(|p| p.get())
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        PREVIEW.with(|p| p.set(self.0));
+    }
+}
+
+/// A dry run changes nothing in the library: no write, change of access or upkeep is signed.
+fn refuse_in_preview() -> CliResult<()> {
+    if Preview::active() {
+        return Err(CliError::refused(
+            "preview",
+            "a dry run changes nothing: run it again without --dry-run to make the change",
+        ));
+    }
+    Ok(())
+}
+
 /// Sign steps that the member key must sign, raw. A step for any other signer, or one that
 /// needs a passkey assertion, is refused: this host holds no other key.
 pub fn sign_steps(id: &SoftwareIdentity, steps: &[SigningStep]) -> CliResult<Vec<SignatureResult>> {
@@ -435,6 +472,7 @@ impl Session {
             self.commit_ledger()?;
         }
         at(CallStep::Reserved)?;
+        refuse_in_preview()?;
         let signatures = sign_steps(&self.identity, pending.steps())?;
         let (written, result) = self.engine.finish_tool_call(pending, signatures)?;
         at(CallStep::Signed)?;
@@ -484,6 +522,7 @@ impl Session {
         action: PendingAction,
         others: &[(String, Vec<u8>)],
     ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        refuse_in_preview()?;
         let me = self.identity.id();
         let signatures = action
             .steps()
@@ -516,6 +555,7 @@ impl Session {
     /// Prepare signed stores in this session without making a partial change durable.
     /// Drop the session on any failure before committing the batch.
     pub(crate) fn stage_action(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+        refuse_in_preview()?;
         let signatures = sign_steps(&self.identity, action.steps())?;
         self.finish_action(action, signatures)
     }
@@ -596,17 +636,25 @@ impl Session {
         self.persist()
     }
 
+    /// This key's public signing point, which names it in a call.
+    pub fn signing_key(&self) -> Vec<u8> {
+        self.identity.public().signing.to_vec()
+    }
+
     /// This device key's raw signature (`r ‖ s`) over exact bytes: a law statement's evidence.
     pub fn sign_raw(&self, bytes: &[u8]) -> Vec<u8> {
         self.identity.sign(bytes).to_vec()
     }
 
-    /// Sign and persist an action that returns an envelope, such as a proof or service call.
+    /// Sign and persist an action that returns an envelope, such as a proof or service call. A
+    /// dry run may still sign a call that reads (the requests waiting at a home), but keeps nothing.
     pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        self.persist()?;
+        if !Preview::active() {
+            self.replica.store(&written.stores)?;
+            self.persist()?;
+        }
         written
             .artifact
             .ok_or_else(|| CliError::local("the action returned no envelope"))
@@ -768,6 +816,13 @@ impl Session {
     /// that the home does not. Honours a home's `Retry-After`. A key of the library then does
     /// what is due (`Account::begin_upkeep`) and publishes that too.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
+        // A preview neither catches up nor publishes: a catch-up would do what is due (a key
+        // of the library renews keys, for one) and send it, which a dry run must never do.
+        if Preview::active() {
+            env.say(&self.preview_note());
+            let stopped = self.engine.stopped().is_some().then(|| self.engine.status().detail).flatten();
+            return Ok(Synced { stopped, ..Synced::default() });
+        }
         let mut out = self.exchange(env)?;
         // Access given since this member joined: open those parts too, and read them.
         if out.stopped.is_none() && self.open_new_parts(env)? {
@@ -780,6 +835,17 @@ impl Session {
             out.warnings.extend(after.warnings);
         }
         Ok(out)
+    }
+
+    /// What a preview shows: this computer's copy, as of its last sync.
+    fn preview_note(&self) -> String {
+        match self.state.last_sync_ms {
+            Some(ms) => format!(
+                "Dry run: nothing is synced, signed or sent. This shows this computer's copy of the library as of its last sync ({}).",
+                crate::words::when(ms)
+            ),
+            None => "Dry run: nothing is synced, signed or sent. This computer's copy of the library was never synced.".into(),
+        }
     }
 
     /// Whether anything was due.

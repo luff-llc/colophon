@@ -68,7 +68,11 @@ pub fn answers(namespace: &str, name: &str, args: &Value) -> bool {
 }
 
 /// Answer a query [`answers`] names, in the domain's own shape: `{"revision", "value"}`.
-pub fn answer<S: RecordSource>(engine: &Engine<S>, name: &str, args: &Value) -> Result<Outcome<Value>> {
+pub fn answer<S: RecordSource>(
+    engine: &Engine<S>,
+    name: &str,
+    args: &Value,
+) -> Result<Outcome<Value>> {
     let known;
     let schema = if name == "text" {
         known = text_spec();
@@ -92,7 +96,11 @@ pub fn answer<S: RecordSource>(engine: &Engine<S>, name: &str, args: &Value) -> 
 
 /// Why a write this device just made did not take effect, if it did not: the reason the fold kept it aside
 /// (`stale`, `duplicate`, `deleted`) or refused it. `input` is the write's payload, `operation` its ID.
-pub fn set_aside<S: RecordSource>(engine: &Engine<S>, input: &Value, operation: &str) -> Result<Option<String>> {
+pub fn set_aside<S: RecordSource>(
+    engine: &Engine<S>,
+    input: &Value,
+    operation: &str,
+) -> Result<Option<String>> {
     let objects = ["id", "item", "thread", "publication", "view", "connection"]
         .iter()
         .filter_map(|key| input[key].as_str())
@@ -108,7 +116,11 @@ pub fn set_aside<S: RecordSource>(engine: &Engine<S>, input: &Value, operation: 
                 return Ok(None);
             };
             let rows = value["value"]["rows"].as_array();
-            if let Some(row) = rows.into_iter().flatten().find(|r| r["operation"] == operation) {
+            if let Some(row) = rows
+                .into_iter()
+                .flatten()
+                .find(|r| r["operation"] == operation)
+            {
                 return Ok(Some(strv(row, "reason").to_owned()));
             }
             cursor = value["value"]["next"].clone();
@@ -118,7 +130,13 @@ pub fn set_aside<S: RecordSource>(engine: &Engine<S>, input: &Value, operation: 
         }
     }
     // A refused write is among the latest: records are folded in order and this one was just made.
-    let invalid = |offset: u64| engine.query(NAMESPACE, "invalid", json!({"limit": 100, "offset": offset}));
+    let invalid = |offset: u64| {
+        engine.query(
+            NAMESPACE,
+            "invalid",
+            json!({"limit": 100, "offset": offset}),
+        )
+    };
     let Outcome::Success { value, .. } = invalid(0)? else {
         return Ok(None);
     };
@@ -211,11 +229,23 @@ pub(crate) enum NoText {
 impl NoText {
     fn value(self, source: Option<&str>) -> Value {
         let (reason, detail) = match self {
-            Self::NotSaved => ("noTextSaved", "No text is saved for this item yet, only what its row says. \
-                Saving it is up to the person's app."),
-            Self::Pdf => ("pdf", "The saved copy is a PDF, and its text isn't kept as passages."),
-            Self::NotHere => ("notOnThisDevice", "A copy is saved, but its text hasn't reached this device. Sync and ask again."),
-            Self::Unreadable => ("unknownFormat", "A copy is saved, but its text isn't in a form this tool reads."),
+            Self::NotSaved => (
+                "noTextSaved",
+                "No text is saved for this item yet, only what its row says. \
+                Saving it is up to the person's app.",
+            ),
+            Self::Pdf => (
+                "pdf",
+                "The saved copy is a PDF, and its text isn't kept as passages.",
+            ),
+            Self::NotHere => (
+                "notOnThisDevice",
+                "A copy is saved, but its text hasn't reached this device. Sync and ask again.",
+            ),
+            Self::Unreadable => (
+                "unknownFormat",
+                "A copy is saved, but its text isn't in a form this tool reads.",
+            ),
         };
         let mut value = json!({"outcome": "unavailable", "reason": reason, "detail": detail});
         if let Some(source) = source {
@@ -226,7 +256,10 @@ impl NoText {
 }
 
 /// A source's metadata blob, unless the source is one that holds no passages or the blob isn't here.
-pub(crate) fn copy<S: RecordSource>(engine: &Engine<S>, manifest: &Value) -> Result<std::result::Result<Vec<u8>, NoText>> {
+pub(crate) fn copy<S: RecordSource>(
+    engine: &Engine<S>,
+    manifest: &Value,
+) -> Result<std::result::Result<Vec<u8>, NoText>> {
     if manifest["mediaType"] == "application/pdf" {
         return Ok(Err(NoText::Pdf));
     }
@@ -242,7 +275,11 @@ pub(crate) fn copy<S: RecordSource>(engine: &Engine<S>, manifest: &Value) -> Res
 }
 
 /// The manifest of one of an item's retained sources.
-pub(crate) fn manifest<S: RecordSource>(engine: &Engine<S>, item: &str, source: &str) -> Result<Outcome<Value>> {
+pub(crate) fn manifest<S: RecordSource>(
+    engine: &Engine<S>,
+    item: &str,
+    source: &str,
+) -> Result<Outcome<Value>> {
     let args = json!({"item": item, "kind": "versions", "source": source, "limit": 1});
     Ok(match engine.query(NAMESPACE, "sources", args)? {
         Outcome::Success { value, .. } => Outcome::success(value["value"]["rows"][0].clone()),
@@ -264,7 +301,11 @@ pub(crate) use answered;
 fn text<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result<Outcome<Value>> {
     let item = strv(args, "item");
     let detail = answered!(engine.query(NAMESPACE, "item", json!({"id": item}))?);
-    let reply = |value: Value| Ok(Outcome::success(json!({"revision": detail["revision"], "value": value})));
+    let reply = |value: Value| {
+        Ok(Outcome::success(
+            json!({"revision": detail["revision"], "value": value}),
+        ))
+    };
     let found = &detail["value"];
     if found.get("outcome").is_some() {
         return reply(found.clone());
@@ -272,7 +313,10 @@ fn text<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result<Outcome<Val
     // Where to start: a passage, and how many UTF-16 units of it came before. The copy never changes, so a
     // cursor holds for as long as the copy does.
     let (mut at, mut skip) = (args["offset"].as_u64().unwrap_or(0), 0);
-    let mut source = args["source"].as_str().or(found["selectedSource"].as_str()).map(str::to_owned);
+    let mut source = args["source"]
+        .as_str()
+        .or(found["selectedSource"].as_str())
+        .map(str::to_owned);
     if let Some(cursor) = args["cursor"].as_str() {
         let Some((of, passage, units)) = decoded::<(String, u64, u64)>(cursor) else {
             return Ok(refused("Unknown cursor"));
@@ -299,10 +343,15 @@ fn text<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result<Outcome<Val
     let limit = args["limit"].as_u64().unwrap_or(50) as usize;
     let (passages, next) = page(&article.body, at, skip, limit);
     let saved = &found["item"];
-    let title = saved["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(&article.metadata.title);
+    let title = saved["title"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&article.metadata.title);
     // A file the person added has no address: its name on their device is not one.
     let web = |address: &str| address.starts_with("https://") || address.starts_with("http://");
-    let address = Some(article.address.as_ref()).filter(|a| web(a)).or(saved["url"].as_str());
+    let address = Some(article.address.as_ref())
+        .filter(|a| web(a))
+        .or(saved["url"].as_str());
     reply(json!({
         "item": item, "source": source, "title": title,
         "byline": saved["creator"].as_str().or(article.metadata.author.as_deref()),
@@ -335,7 +384,11 @@ fn page(body: &Body<'_>, at: u64, mut skip: u64, limit: usize) -> (Vec<Value>, O
             return (rows, Some((index as u64, skip)));
         }
         let mut row = json!({"id": passage.id, "text": &text[..end]});
-        if let Some(section) = body.sections.iter().find(|s| s.id == passage.id && s.level > 0) {
+        if let Some(section) = body
+            .sections
+            .iter()
+            .find(|s| s.id == passage.id && s.level > 0)
+        {
             row["heading"] = json!(section.level);
         }
         if skip > 0 || !whole {

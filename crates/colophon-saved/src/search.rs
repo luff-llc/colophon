@@ -3,7 +3,9 @@
 //!
 //! A page stops at its `limit` or after [`SCAN_BYTES`] of text, and `next` goes on from there, so paging
 //! through every match reads each article once whatever the library's size.
-use crate::host::{answered, copy, decoded, encoded, manifest, refused, Article, NoText, NAMESPACE};
+use crate::host::{
+    answered, copy, decoded, encoded, manifest, refused, Article, NoText, NAMESPACE,
+};
 use crate::strv;
 use colophon_core::model::Outcome;
 use colophon_core::v05::engine::{Engine, RecordSource};
@@ -21,7 +23,9 @@ const SNIPPET: usize = 240;
 
 /// Whether the query needs the host: the fold holds no text to search.
 pub(crate) fn asked(query: &Value) -> bool {
-    !strv(query, "search").is_empty() || !strv(query, "source").is_empty() || query["availability"] == "savedText"
+    !strv(query, "search").is_empty()
+        || !strv(query, "source").is_empty()
+        || query["availability"] == "savedText"
 }
 
 /// Where a scan goes on, and what it has seen so far.
@@ -55,7 +59,11 @@ pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result
         }
     }
     let binding = crate::hash(query.to_string().as_bytes());
-    let mut scan = Scan { binding: binding.clone(), at: args["offset"].as_u64().unwrap_or(0), ..Default::default() };
+    let mut scan = Scan {
+        binding: binding.clone(),
+        at: args["offset"].as_u64().unwrap_or(0),
+        ..Default::default()
+    };
     if let Some(cursor) = args["cursor"].as_str() {
         scan = match decoded(cursor) {
             Some(scan) => scan,
@@ -66,12 +74,18 @@ pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result
     let mut rows = Vec::new();
     let mut read = 0;
     let more = 'scan: loop {
-        let page = answered!(engine.query(NAMESPACE, "items", json!({"query": rest, "limit": 100, "offset": scan.at}))?);
+        let page = answered!(engine.query(
+            NAMESPACE,
+            "items",
+            json!({"query": rest, "limit": 100, "offset": scan.at})
+        )?);
         if scan.revision.is_empty() {
             scan.revision = strv(&page, "revision").into();
         }
         if page["revision"] != scan.revision || scan.binding != binding {
-            return Ok(Outcome::success(json!({"revision": page["revision"], "value": {"outcome": "staleCursor"}})));
+            return Ok(Outcome::success(
+                json!({"revision": page["revision"], "value": {"outcome": "staleCursor"}}),
+            ));
         }
         let page = &page["value"];
         for row in page["rows"].as_array().into_iter().flatten() {
@@ -79,14 +93,24 @@ pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result
                 break 'scan true;
             }
             scan.at += 1;
-            let detail = answered!(engine.query(NAMESPACE, "item", json!({"id": row["id"], "includeDeleted": true}))?);
+            let detail = answered!(engine.query(
+                NAMESPACE,
+                "item",
+                json!({"id": row["id"], "includeDeleted": true})
+            )?);
             let detail = &detail["value"];
             let bytes = match detail["selectedSource"].as_str() {
                 None => Err(NoText::NotSaved),
-                Some(source) => copy(engine, &answered!(manifest(engine, strv(row, "id"), source)?))?,
+                Some(source) => copy(
+                    engine,
+                    &answered!(manifest(engine, strv(row, "id"), source)?),
+                )?,
             };
             read += bytes.as_ref().map_or(0, Vec::len);
-            let article = bytes.as_ref().map_err(|why| *why).and_then(|b| Article::read(b).ok_or(NoText::Unreadable));
+            let article = bytes
+                .as_ref()
+                .map_err(|why| *why)
+                .and_then(|b| Article::read(b).ok_or(NoText::Unreadable));
             match &article {
                 Ok(_) => scan.text += 1,
                 Err(NoText::NotSaved) => {}
@@ -97,7 +121,11 @@ pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result
             if need_text && article.is_none() {
                 continue;
             }
-            if !site.is_empty() && !sites(&detail["item"], article.as_ref()).iter().any(|s| fold(s).contains(&site)) {
+            if !site.is_empty()
+                && !sites(&detail["item"], article.as_ref())
+                    .iter()
+                    .any(|s| fold(s).contains(&site))
+            {
                 continue;
             }
             let mut row = row.clone();
@@ -117,14 +145,20 @@ pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result
     let searched = json!({"items": scan.at, "withText": scan.text, "textNotOnThisDevice": scan.away,
         "textUnreadable": scan.unreadable});
     let next = more.then(|| encoded(&scan));
-    Ok(Outcome::success(json!({"revision": scan.revision, "value": {
-        "rows": rows, "total": scan.found, "next": next, "searched": searched}})))
+    Ok(Outcome::success(
+        json!({"revision": scan.revision, "value": {
+        "rows": rows, "total": scan.found, "next": next, "searched": searched}}),
+    ))
 }
 
 /// The site's name as the page gives it, and the host of the address it was saved from.
 fn sites<'a>(item: &'a Value, article: Option<&'a Article<'_>>) -> Vec<&'a str> {
     let host = strv(item, "url").split('/').nth(2);
-    article.and_then(|a| a.metadata.site_name.as_deref()).into_iter().chain(host).collect()
+    article
+        .and_then(|a| a.metadata.site_name.as_deref())
+        .into_iter()
+        .chain(host)
+        .collect()
 }
 
 /// Where every word was found, or none when one is nowhere: the fields, and the passage that has the most of
@@ -147,14 +181,44 @@ fn found(words: &[Word], item: &Value, article: Option<&Article<'_>>) -> Option<
         }
     };
     let about = article.map(|a| &a.metadata);
-    look("title", [strv(item, "title")].into_iter().chain(about.map(|a| a.title.as_ref())).collect());
-    look("author", [strv(item, "creator")].into_iter().chain(about.and_then(|a| a.author.as_deref())).collect());
-    look("address", [strv(item, "url")].into_iter().chain(article.map(|a| a.address.as_ref())).collect());
+    look(
+        "title",
+        [strv(item, "title")]
+            .into_iter()
+            .chain(about.map(|a| a.title.as_ref()))
+            .collect(),
+    );
+    look(
+        "author",
+        [strv(item, "creator")]
+            .into_iter()
+            .chain(about.and_then(|a| a.author.as_deref()))
+            .collect(),
+    );
+    look(
+        "address",
+        [strv(item, "url")]
+            .into_iter()
+            .chain(article.map(|a| a.address.as_ref()))
+            .collect(),
+    );
     look("site", sites(item, article));
-    look("tags", item["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).collect());
+    look(
+        "tags",
+        item["tags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect(),
+    );
     let mut best: Option<(usize, usize, usize)> = None;
     let mut folded = String::new();
-    for (index, passage) in article.map_or(&[][..], |a| &a.body.passages).iter().enumerate() {
+    for (index, passage) in article
+        .map_or(&[][..], |a| &a.body.passages)
+        .iter()
+        .enumerate()
+    {
         folded.clear();
         fold_into(&passage.text, &mut folded, |_, _| {});
         let mut here = 0;
@@ -191,10 +255,21 @@ fn snippet(text: &str, at: usize) -> String {
             origin = byte;
         }
     });
-    let before = text[..origin].char_indices().rev().take(SNIPPET / 3).last().map_or(origin, |(i, _)| i);
+    let before = text[..origin]
+        .char_indices()
+        .rev()
+        .take(SNIPPET / 3)
+        .last()
+        .map_or(origin, |(i, _)| i);
     let shown = &text[before..];
-    let end = shown.char_indices().nth(SNIPPET).map_or(shown.len(), |(i, _)| i);
-    let (lead, tail) = (if before > 0 { "…" } else { "" }, if end < shown.len() { "…" } else { "" });
+    let end = shown
+        .char_indices()
+        .nth(SNIPPET)
+        .map_or(shown.len(), |(i, _)| i);
+    let (lead, tail) = (
+        if before > 0 { "…" } else { "" },
+        if end < shown.len() { "…" } else { "" },
+    );
     format!("{lead}{}{tail}", &shown[..end])
 }
 
@@ -213,18 +288,31 @@ impl Word {
         folded
             .match_indices(&self.text)
             .map(|(at, _)| at)
-            .find(|at| folded[..*at].chars().next_back().is_none_or(|c| !c.is_alphanumeric() || unspaced(c)))
+            .find(|at| {
+                folded[..*at]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric() || unspaced(c))
+            })
     }
 }
 
 fn words(search: &str) -> Vec<Word> {
     let folded = fold(search);
     let mut words: Vec<Word> = Vec::new();
-    let quotes = |c: char| matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’' | '«' | '»' | '「' | '」' | ',' | ';' | '、');
+    let quotes = |c: char| {
+        matches!(
+            c,
+            '"' | '\'' | '“' | '”' | '‘' | '’' | '«' | '»' | '「' | '」' | ',' | ';' | '、'
+        )
+    };
     for text in folded.split_whitespace().map(|w| w.trim_matches(quotes)) {
         if text.chars().any(char::is_alphanumeric) && !words.iter().any(|w| w.text == text) {
             let at_start = text.starts_with(|c: char| c.is_alphanumeric() && !unspaced(c));
-            words.push(Word { text: text.into(), at_start });
+            words.push(Word {
+                text: text.into(),
+                at_start,
+            });
         }
     }
     words
@@ -259,7 +347,8 @@ fn fold_into(text: &str, out: &mut String, mut each: impl FnMut(usize, usize)) {
             continue;
         }
         // Whole as they are: taken apart, one syllable or kana would match another.
-        if matches!(c as u32, 0x3040..=0x3098 | 0x309B..=0x30FF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF) {
+        if matches!(c as u32, 0x3040..=0x3098 | 0x309B..=0x30FF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF)
+        {
             out.push(c);
             continue;
         }

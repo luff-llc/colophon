@@ -160,7 +160,14 @@ impl Account {
             (None, None) => return Ok(Value::Null),
         };
         let text = state.checkpoint().map_err(|e| malformed(e.to_string()))?;
-        serde_json::from_str(text.get()).map_err(|e| malformed(e.to_string()))
+        // Two lines when a module holds the state: its own JSON is the second.
+        let (head, own) = text.split_once('\n').map_or((text.as_str(), None), |(head, own)| (head, Some(own)));
+        let parse = |json: &str| serde_json::from_str::<Value>(json).map_err(|e| malformed(e.to_string()));
+        let mut value = parse(head)?;
+        if let Some(own) = own {
+            value["projection"]["Module"]["state"] = parse(own)?;
+        }
+        Ok(value)
     }
 }
 
