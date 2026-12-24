@@ -796,6 +796,7 @@ record:GatewayNotice.kind
 record:GatewayNotice.kinds
 record:GatewayNotice.name
 record:GatewayNotice.pairing
+record:GatewayNotice.returns_to
 record:GatewayNotice.until_ms
 record:GatewayStep
 record:GatewayStep.calls

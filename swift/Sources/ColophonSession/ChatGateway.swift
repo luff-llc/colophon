@@ -20,7 +20,7 @@ public actor ChatGateway {
     /// to pair (the person compares `code` with the one the chat app shows), or a pairing that read.
     public enum Notice: Sendable, Equatable {
         case selectionCode(String)
-        case pairingRequested(name: String, client: String, code: String)
+        case pairingRequested(name: String, client: String, returnsTo: String, code: String)
         case used(pairing: String)
         /// True once the relay answered on a new connection (not when the socket was only asked for); false when it closed.
         case connected(Bool)
@@ -68,11 +68,19 @@ public actor ChatGateway {
     public struct Pairing: Sendable, Equatable, Identifiable {
         public let id: String
         public let name: String
+        /// What the relay says to the person beside the name: show it before they approve.
         public let client: String
+        /// The OAuth client ID. Nil for one approved by an earlier version.
+        public let clientId: String?
         /// "pending" or "approved".
         public let state: String
-        /// Shown while pending, for the person to match.
+        /// Shown while pending, for the person to match. This device makes it from the sign-in's own details.
         public let code: String?
+        /// While pending, the site (or the app's own scheme) the sign-in returns to. Show it with the name: the
+        /// name is only what the chat app calls itself. It ends with a colon when it is an app's own scheme: say so,
+        /// since `chat.example:` reads like a site. Make it as prominent as the code: a sign-in that someone else
+        /// started has a matching code too. Say as well that the relay can read what passes through it.
+        public let returnsTo: String?
         /// When a pending request lapses, as the core formats it (ISO 8601).
         public let expires: String?
         public let allowed: Allowed
@@ -160,8 +168,8 @@ public actor ChatGateway {
         let list = (try JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] ?? []
         return list.map {
             Pairing(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "",
-                    client: $0["client"] as? String ?? "", state: $0["state"] as? String ?? "",
-                    code: $0["code"] as? String, expires: $0["expires"] as? String, 
+                    client: $0["client"] as? String ?? "", clientId: $0["clientId"] as? String, state: $0["state"] as? String ?? "",
+                    code: $0["code"] as? String, returnsTo: $0["returnsTo"] as? String, expires: $0["expires"] as? String, 
                     allowed: Allowed(propose: $0["propose"] as? Bool ?? false, save: Set($0["save"] as? [String] ?? [])),
                     ends: $0["ends"] as? String, lastUsed: $0["lastUsed"] as? String)
         }
@@ -359,7 +367,7 @@ public actor ChatGateway {
             switch n.kind {
             case .selectionCode: if let c = n.code { notices.yield(.selectionCode(c)) }
             case .pairingRequested:
-                notices.yield(.pairingRequested(name: n.name ?? "", client: n.client ?? "", code: n.code ?? ""))
+                notices.yield(.pairingRequested(name: n.name ?? "", client: n.client ?? "", returnsTo: n.returnsTo ?? "", code: n.code ?? ""))
             case .used: if let p = n.pairing { notices.yield(.used(pairing: p)) }
             case .codeUnavailable: notices.yield(.codeUnavailable)
             case .access: if let access = Self.access(n) { notices.yield(.access(access)) }

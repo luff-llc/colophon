@@ -48,7 +48,7 @@ cenum! {
 }
 record! {
     /// Something the host shows or logs: the relay's selection code (`code`); a chat app asking
-    /// to pair (`name`, `client` and the `code` the person matches); a pairing that called the
+    /// to pair (`name`, `client`, the site or app it returns to in `returns_to`, and the `code` the person matches); a pairing that called the
     /// library (`pairing`); the relay could not give a code yet (`CodeUnavailable`); the relay's
     /// word on paid access (`Access`: `access`, what pays in `by` — "app" or "home" —, until when
     /// in `until_ms`, the kinds of data paid for in `kinds`, and the origin to sign a membership
@@ -58,6 +58,7 @@ record! {
         pub code: Option<String>,
         pub name: Option<String>,
         pub client: Option<String>,
+        pub returns_to: Option<String>,
         pub pairing: Option<String>,
         pub access: Option<GatewayAccessState>,
         pub by: Option<String>,
@@ -172,6 +173,7 @@ fn notice(e: gw::GatewayEvent) -> GatewayNotice {
         code: None,
         name: None,
         client: None,
+        returns_to: None,
         pairing: None,
         access: None,
         by: None,
@@ -184,10 +186,11 @@ fn notice(e: gw::GatewayEvent) -> GatewayNotice {
             code: Some(c),
             ..blank(GatewayNoticeKind::SelectionCode)
         },
-        gw::GatewayEvent::PairingRequested { name, client, code } => GatewayNotice {
+        gw::GatewayEvent::PairingRequested { name, client, returns_to, code } => GatewayNotice {
             code: Some(code),
             name: Some(name),
             client: Some(client),
+            returns_to: Some(returns_to),
             ..blank(GatewayNoticeKind::PairingRequested)
         },
         gw::GatewayEvent::Used { id } => GatewayNotice {
@@ -379,8 +382,12 @@ impl LibraryGateway {
                 .map_err(gateway_error)
         })
     }
-    /// Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, save,
-    /// ends, lastUsed}]`.
+    /// Pending and approved pairings, as JSON: `[{id, name, client, clientId, state, …}]`: `client`
+    /// is what the relay says to the person, `clientId` the sign-in's client ID. A pending one
+    /// has `code` (made here from the sign-in's details, never one that was sent), `returnsTo` (the site or
+    /// app the sign-in returns to), `redirect`, `asks` and `wants` (the access and end asked for): show the
+    /// name, `returnsTo` and what the person gives beside the code. An approved one has `propose`, `save`,
+    /// `ends` and `lastUsed`.
     pub fn pairings_json(&self, now_ms: i64) -> Result<String, AccountError> {
         self.with(|s| Ok(Value::Array(gw::Pairings::new(&s.store).list(now_ms)).to_string()))
     }
