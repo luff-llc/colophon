@@ -464,7 +464,7 @@ struct SyncOutcome: Sendable {
     /// Writes one note 25 seconds from now, which is after a phone locked at once has put its protected files and keys away
     /// (about 10 seconds). The note says whether the phone was locked when the key signed it.
     func writeWhileLocked() async {
-        guard !writingWhileLocked else { return }
+        guard !writingWhileLocked, let asked = session else { return }
         writingWhileLocked = true
         defer {
             writingWhileLocked = false
@@ -474,7 +474,7 @@ struct SyncOutcome: Sendable {
         let task = UIApplication.shared.beginBackgroundTask(withName: "write-while-locked")
         defer { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
         do { try await Task.sleep(for: .seconds(25)) } catch { return }
-        guard let session else { record("no session to write to"); return }
+        guard let session, session === asked else { record("the library was closed; no note was written"); return }
         let locked = !UIApplication.shared.isProtectedDataAvailable
         let time = Date.now.formatted(date: .omitted, time: .standard)
         let saved = await saveNote(id: nil, text: locked ? "Written while locked, \(time)" : "Written while unlocked, \(time): try again and lock at once",

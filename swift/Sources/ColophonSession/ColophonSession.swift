@@ -446,20 +446,6 @@ import Observation
         return ("Colophon " + SessionWorker.base64url(signed.call), signed.home)
     }
 
-    /// Asks every home of the library to send this app a push when a change to its keys or access is waiting: `token` is
-    /// what `UIApplication` gave for remote notifications. Returns whether a home can send to it. Registering again
-    /// replaces the same address, so call it with every token the system gives.
-    public func registerPush(token: Data, topic: String, development: Bool, reaches: String) async throws -> Bool {
-        try await pushStanding(token: token, topic: topic, development: development, reaches: reaches) != .unavailable
-    }
-
-    /// `registerPush`, saying whether a home had the address before.
-    package func pushStanding(token: Data, topic: String, development: Bool, reaches: String) async throws -> PushStanding {
-        await restore()
-        let address = "apns:\(development ? "development" : "production"):\(topic):" + token.map { String(format: "%02x", $0) }.joined()
-        return try await worker.registerPush(address: address, topic: topic, reaches: String(reaches.prefix(40)))
-    }
-
     /// Provisions a slot at a home's door by this member's grant (the reference home's gate `"grant"`, relay/README.md):
     /// signs a fresh call for `audience` with purpose `home.provision` and args exactly the body
     /// `{"account","base","slot"}`, POSTs the body to `door` with `Content-Type: application/json`, its `Content-Length`

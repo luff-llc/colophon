@@ -182,32 +182,14 @@ public final class Library: Sendable {
 
     // MARK: Changes waiting to take effect
 
-    /// Asks the library's homes to push to this app when a change to its keys or access is waiting. Call it with every
-    /// token `didRegisterForRemoteNotificationsWithDeviceToken` gives. `topic` is the app's bundle identifier;
-    /// `development` says which push service the app is signed for. Returns whether a home can send to it. Until one can,
-    /// `backgroundRefresh()` tells the person with a notification of its own.
-    @discardableResult
-    public func registerPush(token: Data, topic: String, development: Bool, reaches: String) async throws -> Bool {
-        let handle = try await ready(.background)
-        let push = WaitingChangesTold.Push(token: token, topic: topic, development: development, reaches: reaches)
-        try told.setPush(push, library: handle.libraryID)
-        return try await standing(push, handle.session) != .unavailable
-    }
-
-    private func standing(_ push: WaitingChangesTold.Push, _ session: ColophonSession) async throws -> PushStanding {
-        try await session.pushStanding(token: push.token, topic: push.topic, development: push.development, reaches: push.reaches)
-    }
-
-    /// Shows one notification for each waiting change this device has not told of, unless a home that already had this
-    /// app's push address answers now: a home that stopped sending, lost the address or can't be reached leaves the
-    /// telling to this device. Without the person's permission for notifications nothing is shown or marked as told.
+    /// Shows one notification for each waiting change this device has not told of. Without the person's permission for
+    /// notifications nothing is shown or marked as told.
     private func tellWaitingChanges(_ handle: LibraryHandle) async {
         #if os(iOS) || os(macOS) || os(visionOS)
         // The notification center exists only for an app, not for a test runner or a command line tool.
         guard Bundle.main.bundleURL.pathExtension == "app" else { return }
         let fresh = told.untold(WaitingNotice.list(await handle.session.notices), library: handle.libraryID)
         guard !fresh.isEmpty else { return }
-        if let push = told.push(library: handle.libraryID), (try? await standing(push, handle.session)) == .held { return }
         let center = UNUserNotificationCenter.current()
         guard [.authorized, .provisional].contains(await center.notificationSettings().authorizationStatus) else { return }
         for change in fresh {

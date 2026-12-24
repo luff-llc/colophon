@@ -300,8 +300,7 @@ holds (0.5 §11.1).
 
 ## 6. Notices and routes
 
-**Notice queue.** When the home admits a suspend, or receipts a new transition, veto or
-change of law that waits (kind `proposal`, its deadline the time it takes effect), it
+**Notice queue.** When the home admits a suspend, or receipts a new transition or veto, it
 appends one line to `notices.jsonl` before answering:
 `{"seq","account","object","kind","issued","deadline","routes":[…]}`. `seq` is the notice's
 number. It increases, is never reused, and may skip after a failed commit. `routes` lists the
@@ -344,15 +343,6 @@ unsigned, as 0.5 §17.5 says.
   member) are dropped on the next authority commit. Each change is pushed as a `route` frame.
 - Not enforced: 0.5 §17.5's deferred idea of requiring two routes on different devices or
   services.
-
-**Delivering to an app** (`relay/push.js`). A home whose settings hold an Apple push key names the
-apps it can send to in `GET {base}` as `"push":{"apns":["<bundle ID>",…]}`. A device of such an app
-registers a `push` route with the address `apns:<production|development>:<bundle ID>:<token in
-hex>`. The home sends each notice queued while the route stood, once, with fixed words that name no
-library, key, person or change (the push service learns the device, the app and which message it
-got), and retries until the notice's deadline. A dead address drops its
-route. A push is a hint: the device syncs and judges the signed change itself. A `push` address in
-any other form is kept and not sent to.
 
 **Delivering to a webhook** (no sender exists yet; this binds any that is added). The checks
 above are syntactic, but a public name can resolve, or later rebind, to private infrastructure.
@@ -437,4 +427,4 @@ cursor is replaced by the `/changes` cursor. W2 never shipped in a release.
   call. The carrier treats every `retain: true` frame alike.
 - A shared ticket store would let several instances serve one audience. The reference home is
   one process.
-- Webhook and email senders and signed notice payloads remain out of scope.
+- Delivery senders and signed notice payloads remain out of scope.

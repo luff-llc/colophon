@@ -82,11 +82,6 @@ pub fn recording_target(bytes: &[u8]) -> Option<(String, i64)> {
         .then_some((entry.env.digest, entry.issued))
 }
 
-/// When a change of law issued at `issued_ms` takes effect under a delay of `delay` seconds.
-pub(crate) fn due_ms(issued_ms: i64, delay: u64) -> i64 {
-    issued_ms.saturating_add(i64::try_from(delay.saturating_mul(1000)).unwrap_or(i64::MAX))
-}
-
 /// Bind the exact replacement law and the verified revisions visible to the author.
 pub fn statement(state: &State, law: &Law) -> model::Statement {
     make_statement(state, model::What::Amend(evidence::law_digest(law)), false)

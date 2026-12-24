@@ -161,8 +161,7 @@ live_verdicts missing_covered budget_scope_unavailable rejudged save(nonce_seed)
 finish_live_write`. Exchange: `exchange_homes exchange_next(home) exchange_begin_call exchange_provide_call
 exchange_answer(home, ticket, HttpAnswer) exchange_want_blob receipted_by`. Session: `record_due set_read_scope lock is_locked
 transfer_seed accept_seed_transfer exchange_abort source_faults version_paths
-begin_link begin_call begin_home_call` (a link or call's envelope is `Written.artifact`; `begin_home_call(audience, method, path, body, key, entropy)`
-is for a request to a home outside a pass, judged by the home's own rule).
+begin_link begin_call` (a link or call's envelope is `Written.artifact`).
 
 The exchange: `exchange_next` returns an `ExchangeStep`: `Request` (with `request: HttpRequest`: ticket, home,
 method, url, headers, body), `NeedCall` (with `need: CallNeed`: ticket, home, audience, purpose, method, url,

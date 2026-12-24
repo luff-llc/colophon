@@ -42,7 +42,7 @@ export async function signBody(value, key) {
 
 /** A test with a fresh relay holding `fixture`'s account (its history uploaded). `stream` and
  * `limits` go to the relay. `run` gets helpers. */
-export function testHome(fixture, name, run, { stream = {}, limits, push, pushHosts } = {}) {
+export function testHome(fixture, name, run, { stream = {}, limits } = {}) {
   test(name, { skip: ready ? false : 'module not built' }, async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'colophon-stream-'));
     let now = fixture.now;
@@ -54,7 +54,7 @@ export function testHome(fixture, name, run, { stream = {}, limits, push, pushHo
     const restart = async () => {
       await running?.close();
       running = await startRelay({
-        port: 0, clock, tickMs: 0, dataDir: dir, stream, push, pushHosts: pushHosts?.(), ...(limits ? { limits } : {}),
+        port: 0, clock, tickMs: 0, dataDir: dir, stream, ...(limits ? { limits } : {}),
         libraries: { home: { home: true, account: fixture.account, base: fixture.base } },
         home: { key: fixture.homeKey, wasm },
       });

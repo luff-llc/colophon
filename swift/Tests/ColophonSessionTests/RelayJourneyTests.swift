@@ -52,26 +52,6 @@ import ColophonSavedKit
         "phase \(device.session.phase) error \(device.session.lastError ?? "-") issues \(device.session.homeIssues) faults \(device.session.homeFaults.map { "\($0.fault.kind) \($0.fault.status.map(String.init) ?? "")" })"
     }
 
-    /// A home that sends pushes takes this device's address for its own app, and says no for another app's.
-    @Test func aDeviceRegistersForPushWithAHomeThatSendsToItsApp() async throws {
-        let relay = RelayHome(base: Self.base(0))
-        defer { relay.stop() }
-        let home = HomeConfiguration(endpoint: URL(string: relay.base + "/")!, request: { account in
-            try relay.start(account: account, push: "org.example.app")
-            return try relay.memberRequest(account: account)
-        }, transport: relay.transport())
-        let device = Device(homes: [home], createWithoutHome: false)
-        await device.session.create()
-        device.session.stopSync()
-        #expect(await settle(device), "\(describe(device))")
-        let token = Data(repeating: 0xab, count: 32)
-        #expect(try await device.session.registerPush(token: token, topic: "org.example.app", development: true, reaches: "iPhone"))
-        #expect(try await device.session.registerPush(token: token, topic: "org.example.app", development: true, reaches: "iPhone"), "again")
-        #expect(try await device.session.pushStanding(token: token, topic: "org.example.app", development: true, reaches: "iPhone") == .held)
-        #expect(try await !device.session.registerPush(token: token, topic: "org.example.other", development: true, reaches: "iPhone"))
-        #expect(device.session.notices.waiting.isEmpty)
-    }
-
     private func journey(history: HistoryAccess, homeCount: Int) async throws {
         let (relays, configs, transport) = homes(homeCount)
         defer { transport.release.finish(); relays.forEach { $0.stop() } }

@@ -71,6 +71,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     public var isPacking: Bool { Self.packing.isHeld(folder.path) }
     static let packsName = "packs"
     private static let asideSuffix = ".aside"
+    private static let beforeSuffix = ".before"
     private static let log = Logger(subsystem: "works.luff.colophon", category: "storage")
 
     public init(folder: URL) {
@@ -564,6 +565,11 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
             if entry.replace {
                 let moving = entry.staged + ".move"
                 try staging.remove(moving)
+                // The slot it replaces is kept until the batch is complete, so a damaged batch can be taken back.
+                if let placed = try parent.info(leaf), let staged = try staging.info(entry.staged), !Self.same(placed, staged) {
+                    try staging.remove(entry.staged + Self.beforeSuffix)
+                    guard linkat(parent.fd, leaf, staging.fd, entry.staged + Self.beforeSuffix, 0) == 0 else { throw FolderFiles.failure(errno, entry.path) }
+                }
                 guard linkat(staging.fd, entry.staged, staging.fd, moving, 0) == 0 else { throw FolderFiles.failure(errno, entry.path) }
                 guard renameat(staging.fd, moving, parent.fd, leaf) == 0 else { throw FolderFiles.failure(errno, entry.path) }
             } else if linkat(staging.fd, entry.staged, parent.fd, leaf, 0) == 0 {
@@ -621,19 +627,36 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         }
     }
 
-    /// Takes back the immutable files an interrupted batch had linked into place: those that still are the staged file
-    /// itself, which stays in the staging directory. A live slot it had replaced has no older copy and is left.
+    /// Takes back what an interrupted batch had moved into place: a record comes out, a live slot gets the bytes it had
+    /// before. The batch's own copy of each stays in the staging directory. A file another writer put there is left.
     private func withdraw(_ record: BatchRecord, id: String, root: DirectoryHandle, journal: DirectoryHandle) throws {
-        guard let staging = try journal.directory(id, create: false) else { return }
-        for entry in record.entries where !entry.replace {
-            guard (try? RecordPaths.validate(entry.path)) != nil, !entry.staged.contains("/"), !entry.staged.hasPrefix("."),
-                  let staged = try staging.info(entry.staged) else { continue }
-            let (parent, leaf) = try resolveParent(root, entry.path, create: false)
-            guard let parent, let placed = try parent.info(leaf), placed.st_ino == staged.st_ino, placed.st_dev == staged.st_dev else { continue }
-            try parent.remove(leaf)
+        guard let staging = try journal.directory(id, create: true) else { throw StorageError.unavailable("Cannot open the staging directory of batch \(id)") }
+        for entry in record.entries {
+            guard (try? RecordPaths.validate(entry.path)) != nil, !entry.staged.contains("/"), !entry.staged.hasPrefix(".") else { continue }
+            let (parentHandle, leaf) = try resolveParent(root, entry.path, create: false)
+            guard let parent = parentHandle, let placed = try parent.info(leaf) else { continue }
+            func intact(_ bytes: Data?) -> Bool { bytes.map { $0.count == entry.size && Self.digest($0) == entry.digest } ?? false }
+            let staged = try staging.info(entry.staged)
+            if staged.map({ !Self.same(placed, $0) }) ?? true {
+                // Not the staged file itself. It is this batch's only when the staged copy is lost and these are its bytes,
+                // which are then kept from here.
+                guard !intact(try staging.read(entry.staged, maximumBytes: RecordPaths.maximumBytes)),
+                      intact(try readRecord(parent, leaf, entry.path, maximumBytes: RecordPaths.maximumBytes)) else { continue }
+                let kept = entry.staged + ".placed"
+                try staging.remove(kept)
+                guard linkat(parent.fd, leaf, staging.fd, kept, 0) == 0 else { throw FolderFiles.failure(errno, entry.path) }
+                try staging.sync()
+            }
+            if entry.replace, try staging.info(entry.staged + Self.beforeSuffix) != nil {
+                guard renameat(staging.fd, entry.staged + Self.beforeSuffix, parent.fd, leaf) == 0 else { throw FolderFiles.failure(errno, entry.path) }
+            } else {
+                try parent.remove(leaf)
+            }
             try parent.sync()
         }
     }
+
+    private static func same(_ a: stat, _ b: stat) -> Bool { a.st_ino == b.st_ino && a.st_dev == b.st_dev }
 
     private func journalHasRecord(_ journal: DirectoryHandle, _ id: String) throws -> Bool {
         try journal.info(id + ".record") != nil || journal.info(id + Self.asideSuffix) != nil

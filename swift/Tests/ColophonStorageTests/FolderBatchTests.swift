@@ -191,20 +191,27 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(".colophon.nosync/\(id).aside").path))
     }
 
-    /// The same when the batch was cut short after its first file was in place: that file comes out again, and is kept.
+    /// The same when the batch was cut short after some of it was in place, whichever staged file is damaged or lost: records
+    /// come out again, a replaced slot gets its earlier bytes, and nothing of the batch is deleted.
     @Test func aDamagedBatchThatHadBegunIsTakenBack() throws {
-        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
-        let medium = FolderMedium(folder: root, coordinated: false)
-        let first = MediumWrite(path: "ops/first.json", bytes: Data([1])), second = MediumWrite(path: "ops/second.json", bytes: Data([2]))
-        struct Injected: Error {}
-        medium.batchHook = { step in if step == .applied(0) { throw Injected() } }
-        #expect(throws: StorageError.self) { try medium.write([first, second]) }
-        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(first.path).path))
-        let id = try #require(try journalLeftovers(root).first { $0.hasSuffix(".record") }).dropLast(".record".count)
-        let staging = root.appendingPathComponent(".colophon.nosync/\(id)")
-        try FileManager.default.removeItem(at: staging.appendingPathComponent("1"))
-        #expect(try FolderMedium(folder: root, coordinated: false).listing().isEmpty)
-        #expect(try Data(contentsOf: staging.appendingPathComponent("0")) == first.bytes)
+        for (applied, lost) in [(0, 1), (4, 5), (4, 0), (4, 4), (5, 2)] {
+            let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+            let medium = FolderMedium(folder: root, coordinated: false)
+            try medium.write(before)
+            struct Injected: Error {}
+            medium.batchHook = { step in if step == .applied(applied) { throw Injected() } }
+            #expect(throws: StorageError.self) { try medium.write(batch.map { MediumWrite(path: $0.0, bytes: Data($0.1.utf8)) }) }
+            let id = try #require(try journalLeftovers(root).first { $0.hasSuffix(".record") }).dropLast(".record".count)
+            let staging = root.appendingPathComponent(".colophon.nosync/\(id)")
+            try FileManager.default.removeItem(at: staging.appendingPathComponent(String(lost)))
+            let other = FolderMedium(folder: root, coordinated: false)
+            #expect(Set(try other.listing().map(\.path)) == Set(before.map(\.path)), "applied \(applied), lost \(lost)")
+            for item in before { #expect(try other.read(item.path) == item.bytes, "\(item.path), applied \(applied), lost \(lost)") }
+            for index in batch.indices {
+                let kept = staging.appendingPathComponent(index == lost ? "\(index).placed" : "\(index)")
+                if index != lost || index <= applied { #expect(try Data(contentsOf: kept) == Data(batch[index].1.utf8)) }
+            }
+        }
     }
 
     /// A parent directory that is a symbolic link is refused for writes and reads, and nothing lands where it points.

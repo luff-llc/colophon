@@ -393,10 +393,6 @@ fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
             &format!("/records/blobs/{}", "a".repeat(64)),
             r.as_str(),
         ),
-        // The home's own base, and this key's own notice route: neither needs a write grant.
-        ("GET", "", r.as_str()),
-        ("POST", "/routes", r.as_str()),
-        ("POST", "/routes", a.as_str()),
     ] {
         let msrc = MemSource::new();
         msrc.store_account(&f.account);
@@ -406,15 +402,16 @@ fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
         msrc.put(&format!("heads/{home}.json"), head);
         m.refresh(msrc.listing()).unwrap();
         let body = b"{}";
+        let call = HomeCall {
+            audience: BASE.into(),
+            method: method.into(),
+            path: path.into(),
+            body_sha256: hex(&Sha256::digest(body)),
+            as_of: None,
+        };
         let action = m
-            .begin_home_call(
-                BASE,
-                method,
-                path,
-                body,
-                &host.ids[member].public().signing,
-                host.fresh(),
-            )
+            .account()
+            .begin_home_call(&host.ids[member].public().signing, &call, host.fresh())
             .unwrap();
         let sigs = host.sign(action.steps());
         let built = m.finish_write(action, sigs);
@@ -422,10 +419,7 @@ fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
             Ok(w) => home_w.judge(&host, w.artifact.as_ref().unwrap(), method, path, body, NOW),
             Err(_) => Err("not built".into()),
         };
-        let expect_ok = (path == own && member == a)
-            || path.starts_with("/changes")
-            || path.is_empty()
-            || path == "/routes";
+        let expect_ok = (path == own && member == a) || path.starts_with("/changes");
         assert_eq!(
             built.is_ok(),
             expect_ok,
