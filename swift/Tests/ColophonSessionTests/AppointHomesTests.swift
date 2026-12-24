@@ -38,19 +38,21 @@ import ColophonSavedKit
     /// A home that records what it was given before it answers the next request, as one with its own scheduler does: a
     /// removal checks within one step that the home holds it.
     private struct Prompt: HomeTransport {
-        let relay: RelayHome, inner: any HomeTransport
+        let relay: RelayHome, inner: any HomeTransport, clock: TestClock
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            // A home signs one head for one moment, so time passes before it takes something.
+            if request.method != .get { clock.advance(1000) }
             let answer = try await inner.send(request)
             if request.method != .get { try await relay.tick() }
             return answer
         }
     }
-    private func prompt(_ relay: RelayHome) -> HomeConfiguration {
+    private func prompt(_ relay: RelayHome, _ clock: TestClock) -> HomeConfiguration {
         let once = Once()
         return HomeConfiguration(endpoint: URL(string: relay.base + "/")!, label: "Relay home", request: { account in
             try once.run { try relay.start(account: account) }
             return try relay.memberRequest(account: account)
-        }, transport: Prompt(relay: relay, inner: relay.transport()))
+        }, transport: Prompt(relay: relay, inner: relay.transport(), clock: clock))
     }
     private func joining(_ relay: RelayHome) -> HomeConfiguration { HomeConfiguration(endpoint: URL(string: relay.base + "/")!, transport: relay.transport()) }
     private func describe(_ device: Device) -> String {
@@ -461,7 +463,7 @@ import ColophonSavedKit
         let clock = TestClock(Self.t0)
         let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-removal-\(wroteLate)", clock: { clock.now })
         defer { relay.stop() }
-        let first = Device(homes: [prompt(relay)], createWithoutHome: false, clock: { clock.date })
+        let first = Device(homes: [prompt(relay, clock)], createWithoutHome: false, clock: { clock.date })
         await first.session.create()
         first.session.stopSync()
         try #require(first.session.phase == .ready, "\(describe(first))")
