@@ -74,8 +74,8 @@ fn open_engine(src: &MemSource, identity: &str, account: &str) -> Arc<AccountEng
         vec![],
         0,
         SavedState {
-            verifier: vec![],
-            checkpoint: vec![],
+            verifier: vec![].into(),
+            checkpoint: vec![].into(),
             parts: vec![],
             kept: vec![],
         },
@@ -1485,8 +1485,8 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
             vec![],
             0,
             SavedState {
-                verifier: vec![],
-                checkpoint: vec![],
+                verifier: vec![].into(),
+                checkpoint: vec![].into(),
                 parts: vec![], kept: vec![]
             },
             DEVICE_KEY.to_vec(),
@@ -1552,8 +1552,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             vec![],
             0,
             SavedState {
-                verifier: vec![],
-                checkpoint: vec![],
+                verifier: vec![].into(),
+                checkpoint: vec![].into(),
                 parts: vec![], kept: vec![],
             },
             DEVICE_KEY.to_vec(),
@@ -1577,8 +1577,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
     }
     // Bad arguments.
     let empty = SavedState {
-        verifier: vec![],
-        checkpoint: vec![],
+        verifier: vec![].into(),
+        checkpoint: vec![].into(),
         parts: vec![],
         kept: vec![],
     };
@@ -1591,8 +1591,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             vec![],
             0,
             SavedState {
-                verifier: vec![],
-                checkpoint: vec![],
+                verifier: vec![].into(),
+                checkpoint: vec![].into(),
                 parts: vec![], kept: vec![],
             },
             key,
@@ -1625,8 +1625,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             Ok(paths
                 .into_iter()
                 .map(|p| match self.read(p) {
-                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
-                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes: bytes.into(), error: None },
+                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new().into(), error: Some(format!("{e:?}")) },
                 })
                 .collect())
         }
@@ -1648,8 +1648,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             Ok(paths
                 .into_iter()
                 .map(|p| match self.read(p) {
-                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
-                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes: bytes.into(), error: None },
+                    Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new().into(), error: Some(format!("{e:?}")) },
                 })
                 .collect())
         }
@@ -1673,8 +1673,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
         vec![],
         0,
         SavedState {
-            verifier: vec![],
-            checkpoint: vec![],
+            verifier: vec![].into(),
+            checkpoint: vec![].into(),
             parts: vec![],
             kept: vec![],
         },

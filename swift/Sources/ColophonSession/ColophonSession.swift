@@ -149,7 +149,8 @@ import Observation
             OpenTiming.note("library.load.after", since: finished)
             return .idle
         }
-        let reseal: @Sendable () async -> JobNext = { await worker.saveForNextOpen(); return .idle }
+        let screen: SessionWorker.OpeningScreenSource = { [weak self] in await self?.openingScreen?() }
+        let reseal: @Sendable () async -> JobNext = { await worker.saveForNextOpen(screen: screen); return .idle }
         schedule { scheduler in
             await scheduler.register(syncJob, on: [.foreground, .homeEvent, .networkChange], paused: true, run: sync)
             await scheduler.register(dueJob, on: [.foreground], paused: true, run: due)
@@ -182,7 +183,7 @@ import Observation
 
     private func checkpoint() async throws {
         let lease = context, generation = lockGeneration
-        do { try await worker.saveCheckpoint() }
+        do { try await worker.saveCheckpoint(screen: { [weak self] in await self?.openingScreen?() }) }
         catch {
             if canPublish(lease, generation) {
                 // Cancellation cannot restore an engine the audit already discarded.
@@ -720,19 +721,31 @@ import Observation
 
     /// Reads a bounded core query. Results are fenced against namespace and identity changes.
     public func query(namespace: String, name: String, arguments: Data) async throws -> Data {
+        try await query(namespace: namespace, name: name, arguments: arguments) { $0 }
+    }
+    /// `query`, with the answer read by `reading` off the main actor before it comes back: a large answer doesn't wait
+    /// for the main actor twice. Fenced the same way: what `reading` made of an answer that went stale is dropped.
+    public func query<Value: Sendable>(namespace: String, name: String, arguments: Data,
+                                       reading: @escaping @Sendable (Data) async throws -> Value) async throws -> Value {
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
         let observed = namespaceRevisions[namespace, default: 0]
+        let read: Result<Value, any Error>
         do {
-            let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
-            if let afterQueryForTests { await afterQueryForTests() }
+            read = try await Self.answer(worker, namespace: namespace, name: name, arguments: arguments, reading: reading)
             guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
-            return bytes
         } catch {
             if context == lease { handleReadError(error) }
             throw error
         }
+        // What `reading` threw is the caller's: the session read what it was asked for.
+        return try read.get()
+    }
+    @concurrent private nonisolated static func answer<Value: Sendable>(_ worker: SessionWorker, namespace: String, name: String, arguments: Data,
+                                                                        reading: @Sendable (Data) async throws -> Value) async throws -> Result<Value, any Error> {
+        let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
+        do { return .success(try await reading(bytes)) } catch { return .failure(error) }
     }
     /// Reads a bounded core query and returns it with what it read: the `ObservedRevision` taken before the read. A
     /// namespace that moves while the query runs does not fail it (the result is a valid read of the earlier state);
@@ -772,8 +785,6 @@ import Observation
     }
     /// Tests only: runs between the worker's answer to `view` and the fence.
     @ObservationIgnored var afterViewForTests: (@MainActor () async -> Void)?
-    /// The same for `query`.
-    @ObservationIgnored var afterQueryForTests: (@MainActor () async -> Void)?
     /// The exact authority head this session's verifier has accepted, including while this member waits
     /// for approval. The read waits for initial restoration and does not refresh the record store.
     /// Throws if this verifier is stopped, has seen an authority reorganization, or cannot vouch
@@ -1029,7 +1040,9 @@ import Observation
     }
 
     /// Seals the saved state so the next open shows its first rows from it: when the app leaves the foreground.
-    public func saveForNextOpen() async { await worker.saveForNextOpen() }
+    public func saveForNextOpen() async { await worker.saveForNextOpen(screen: { [weak self] in await self?.openingScreen?() }) }
+    /// The app's first rows as it shows them now (`LibraryFlowSettings.openingScreen`), or nil when it has none to keep.
+    @ObservationIgnored var openingScreen: (@MainActor @Sendable () -> OpeningScreen?)?
 
     /// Hides the content and drops every secret the engine holds: call it when the app enters the background.
     /// `unlock()` opens it again (`LibraryGate` calls it on foreground entry); `restore()` and `refresh()` leave a locked session locked.
@@ -1440,6 +1453,8 @@ import Observation
         default: lastError = error.localizedDescription
         }
     }
+    /// What last failed the session, for a caller that opened it only to read: the phase alone hides the cause.
+    private(set) var lastFailure: (any Error)?
     private func fail(_ error: any Error) {
         if suspended || error is CancellationError { return }
         // The app is being suspended and refused the lock: nothing failed. The content stays, and the next foreground
@@ -1449,6 +1464,7 @@ import Observation
         // the person already sees, not a new fault, so the phase and the readable content stay.
         if phase.isStopped, let colophon = error as? ColophonError, colophon.isNewerFormat || colophon.code.hasPrefix("unavailable") { return }
         lastError = error.localizedDescription
+        lastFailure = error
         switch error {
         case let colophon as ColophonError:
             switch colophon {

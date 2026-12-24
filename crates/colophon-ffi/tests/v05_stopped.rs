@@ -34,8 +34,8 @@ fn open(src: &MemSource, identity: &str, account: &str, saved: SavedState) -> Ar
 }
 fn empty() -> SavedState {
     SavedState {
-        verifier: vec![],
-        checkpoint: vec![],
+        verifier: vec![].into(),
+        checkpoint: vec![].into(),
         parts: vec![],
         kept: vec![],
     }

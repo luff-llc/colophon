@@ -60,8 +60,8 @@ impl HostSource for MemSource {
         Ok(paths
             .into_iter()
             .map(|p| match self.read(p) {
-                Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
-                Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new(), error: Some(format!("{e:?}")) },
+                Ok(bytes) => colophon_ffi::v05::HostRead { bytes: bytes.into(), error: None },
+                Err(e) => colophon_ffi::v05::HostRead { bytes: Vec::new().into(), error: Some(format!("{e:?}")) },
             })
             .collect())
     }

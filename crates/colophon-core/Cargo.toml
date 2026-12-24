@@ -27,6 +27,10 @@ hmac.workspace = true
 semver = { version = "=1.0.28", default-features = false }
 unicode-normalization = "=0.1.26"
 
+# SHA-256 with the processor's own instructions on Apple's ARM devices; 0.10 leaves them off without this.
+[target.'cfg(all(target_vendor = "apple", target_arch = "aarch64"))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }
+
 [dev-dependencies]
 # The history differential tests use fixtures wired to the normal library's module registry.
 colophon-core = { path = ".", default-features = false }

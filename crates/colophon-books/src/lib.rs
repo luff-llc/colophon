@@ -168,8 +168,8 @@ impl DomainModule for ReadingBooks {
         Box::new(BooksState::default())
     }
 
-    fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
-        Ok(Box::new(serde_json::from_value::<BooksState>(checkpoint)?))
+    fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
+        Ok(Box::new(serde_json::from_str::<BooksState>(checkpoint)?))
     }
 
     fn identity_category(&self, kind: &str) -> &'static str {

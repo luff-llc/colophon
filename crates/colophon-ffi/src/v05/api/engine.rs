@@ -344,6 +344,7 @@ pub(crate) fn identity_of(i: &AccountIdentity) -> R<colophon_core::v05::account:
         AccountIdentityKind::Member => Identity::Member(i.id.clone()),
     })
 }
+#[allow(clippy::useless_conversion)] // a `Block` is a `Vec<u8>` in the web build
 impl AccountEngine {
     fn save_with(&self, nonce_seed: Vec<u8>, compact: bool, folds: bool) -> Result<SavedState, AccountError> {
         let mut nonce_seed = nonce_seed;
@@ -357,12 +358,12 @@ impl AccountEngine {
                 e.save(n)?
             };
             Ok(SavedState {
-                verifier: s.verifier,
-                checkpoint: s.checkpoint,
+                verifier: s.verifier.into(),
+                checkpoint: s.checkpoint.into(),
                 parts: s
                     .parts
                     .into_iter()
-                    .map(|(namespace, bytes)| SavedPart { namespace, bytes })
+                    .map(|(namespace, bytes)| SavedPart { namespace, bytes: bytes.into() })
                     .collect(),
                 kept: s.kept.into_iter().collect(),
             })
@@ -372,6 +373,7 @@ impl AccountEngine {
     }
 }
 
+#[allow(clippy::useless_conversion)] // as above
 fn saved_in(s: SavedState) -> R<Option<Saved>> {
     if s.verifier.is_empty() && s.checkpoint.is_empty() {
         return Ok(None);
@@ -381,12 +383,12 @@ fn saved_in(s: SavedState) -> R<Option<Saved>> {
         return Err(AccountError::bound("too many saved parts"));
     }
     Ok(Some(Saved {
-        verifier: s.verifier,
-        checkpoint: s.checkpoint,
+        verifier: s.verifier.into(),
+        checkpoint: s.checkpoint.into(),
         parts: s
             .parts
             .into_iter()
-            .map(|p| (p.namespace, p.bytes))
+            .map(|p| (p.namespace, p.bytes.into()))
             .collect(),
         kept: Default::default(),
     }))

@@ -307,8 +307,12 @@ actor SessionWorker {
     /// Packs settled records when the folder holds enough loose ones (`FolderMedium.pack`; cheap when it doesn't). Between
     /// the worker's other steps, never inside them; a failure leaves every record where it was and is tried on the next trigger.
     static let packBatch = 1_000
+    /// Off until every app version that can open the same folder reads packs: Taupe 73 and 1.2.0 don't, and with the
+    /// library's own history packed they take the folder for records no passkey opens. Packs are always read.
+    static let makesPacks = false
     func packRecords() async {
         looseWrites = 0
+        guard Self.makesPacks else { return await compactIfWanted() }
         // In short batches, off the worker: packing never changes what the engine reads (a record keeps its bytes; only
         // its version token moves), so it needs the folder's own lock, not this worker's gate. Run through the gate, the
         // batches held every worker step behind them (a load waited 4.9 s at 40,000). Each batch holds the folder's lock
@@ -488,6 +492,8 @@ actor SessionWorker {
                 await owner.lock()
             }
             try? await storeForNextOpen()
+            // A locked library shows nothing before it is opened again.
+            if let account = accountID { try? await cache.removeScreen(libraryID: account) }
             await engine?.lock(); engine = nil; memberOpened = false
             await dropCombineReader()
             return snapshot(phase: .locked, members: [], requests: [], notices: .empty)
@@ -781,21 +787,42 @@ actor SessionWorker {
 
     /// Reseals every fold the saved state left behind (an ordinary save reseals one only past a tail), so the next open
     /// answers its first rows from saved folds. When the app leaves the foreground, and before a lock.
-    func saveForNextOpen() async {
-        _ = try? await gated { try await storeForNextOpen() }
+    /// `screen`: the app's first rows, kept beside the state for the time the next open takes.
+    func saveForNextOpen(screen: OpeningScreenSource? = nil) async {
+        _ = try? await gated { try await storeForNextOpen(screen: screen) }
+    }
+    typealias OpeningScreenSource = @Sendable () async -> OpeningScreen?
+    /// Keeps the app's first rows beside the state just stored, when they were read at exactly its revisions. Otherwise
+    /// the ones kept before name another state, and the next open doesn't show them.
+    private func keepScreen(_ source: OpeningScreenSource?, beside state: SavedState, of engine: ColophonEngine, account: String) async {
+        guard let source, let member = memberID, !locked else { return }
+        let start = ContinuousClock.now
+        // Logged either way: an opening without its rows is explained by the line of the save before it.
+        guard let screen = await source(), !screen.revisions.isEmpty else { return OpenTiming.note("screen.keep", since: start, detail: "none offered") }
+        guard let held = try? await engine.run({ try $0.revisions() }) else { return }
+        let now = Dictionary(held.map { ($0.namespace, $0.revision) }, uniquingKeysWith: { _, last in last })
+        guard screen.revisions.allSatisfy({ now[$0.key] == $0.value }) else {
+            return OpenTiming.note("screen.keep", since: start, detail: "behind: " + screen.revisions.map { "\($0.key) \($0.value) of \(now[$0.key] ?? 0)" }.sorted().joined(separator: ", "))
+        }
+        guard let key = try? configuration.deviceSecrets.key(for: account),
+              let sealed = try? OpeningScreenSeal.seal(screen.bytes, for: .init(library: account, member: member,
+                  scope: configuration.openedNamespaces, checkpoint: state.checkpoint), key: key) else { return }
+        try? await cache.saveScreen(sealed, libraryID: account)
+        OpenTiming.note("screen.keep", since: start, detail: "kept")
     }
     /// Inside the gate.
-    private func storeForNextOpen() async throws {
+    private func storeForNextOpen(screen: OpeningScreenSource? = nil) async throws {
         // Still deferred, nothing was loaded or written since the saved folds: they are what the next open needs.
         guard let engine, let account = accountID, phaseIsReady, !loadDeferred else { return }
         let state = try await engine.run { engine in try withEntropy(32) { try engine.saveForNextOpen(nonceSeed: $0) } }
         try await cache.save(SavedFile.stored(state), libraryID: account)
+        await keepScreen(screen, beside: state, of: engine, account: account)
         lastSavedMark = nil
     }
-    func saveCheckpoint() async throws {
+    func saveCheckpoint(screen: OpeningScreenSource? = nil) async throws {
         try await gated {
             guard let engine, let account = accountID, phaseIsReady || lastPhase.isStopped else { return }
-            try await persistSaved(engine, account: account)
+            try await persistSaved(engine, account: account, screen: screen)
         }
     }
     /// What the last stored saved state held: the engine, its head, its namespace revisions and the paths it holds. A
@@ -806,7 +833,8 @@ actor SessionWorker {
     /// Seals and stores the engine's saved state (inside the gate). A stopped account's saved state carries the stop as a
     /// floor, so a relaunch whose store no longer holds the raise stays stopped (spec §1 "A stop"). An unchanged state is
     /// not sealed again unless `force`.
-    private func persistSaved(_ engine: ColophonEngine, account: String, force: Bool = false) async throws {
+    private func persistSaved(_ engine: ColophonEngine, account: String, force: Bool = false,
+                              screen: OpeningScreenSource? = nil) async throws {
         let state: SavedState
         let previous = lastSavedMark.flatMap { $0.engine == ObjectIdentifier(engine) && $0.account == account ? $0.mark : nil }
         let mark: String
@@ -831,6 +859,7 @@ actor SessionWorker {
             throw error
         }
         try await cache.save(SavedFile.stored(state), libraryID: account)
+        await keepScreen(screen, beside: state, of: engine, account: account)
         lastSavedMark = (ObjectIdentifier(engine), account, mark)
     }
 
@@ -1752,7 +1781,10 @@ actor SessionWorker {
         let id = try checkImportRequest(raw, account: owner.engine.account, spaces: spaces)
         try await gated {
             // The writer whose scope we checked and the signing owner must see the same history.
-            guard try await verifiedHead(reader) == verifiedHead(owner.engine) else { throw SessionError.staleRevision }
+            guard try await verifiedHead(reader) == verifiedHead(owner.engine) else {
+                DeviceLibraryFlow.trace("approval refused: the library's history moved while it was made")
+                throw SessionError.staleRevision
+            }
             try await authorizeImporter(raw, id: id, spaces: spaces, using: owner, cosigners: cosigners)
         }
         try await publishCombine(as: owner)
@@ -3200,6 +3232,10 @@ actor SessionWorker {
         } else {
             current = observed == revision
         }
+        if !current {
+            let moved = (namespaces ?? [:]).filter { $0.value != lastRevisions[$0.key] }.map { "\($0.key) \($0.value) now \(lastRevisions[$0.key] ?? 0)" }
+            DeviceLibraryFlow.trace("write refused, the library moved: seen \(observed) now \(revision), \(moved.sorted())")
+        }
         guard current else { throw SessionRefusal(snapshot: try await build(), error: .staleRevision) }
         return (engine, custody)
     }
@@ -3476,7 +3512,7 @@ actor SessionWorker {
     /// Records written since the last packing: a big sync leaves thousands of loose files.
     private(set) var looseWrites = 0
     /// Enough loose records were written that the folder is worth packing.
-    var wantsPacking: Bool { looseWrites >= Self.packBatch }
+    var wantsPacking: Bool { Self.makesPacks && looseWrites >= Self.packBatch }
 
     private func noteOwnWrites(_ stores: [Store]) {
         looseWrites += stores.count

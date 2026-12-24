@@ -406,7 +406,8 @@ private actor Opener {
                 }
                 started = true
                 await flow.start()
-            case .unreachable, .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull), .cannotOpen(.updateRequired):
+            case .unreachable, .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull), .cannotOpen(.updateRequired),
+                 .cannotOpen(.choiceUnread):
                 if !started, !flow.isWorking {
                     started = true
                     await flow.start()
@@ -449,6 +450,7 @@ private actor Opener {
         case .cannotOpen(.updateRequired): .updateRequired
         case .cannotOpen(.homeGone): .homeGone
         case .cannotOpen(.testLibraryEnded(let ended)): .testLibraryEnded(ended ?? .distantPast)
+        case .cannotOpen(.choiceUnread): .storageUnavailable
         case .cannotOpen(.other): .unexpected(typeName: "LibraryProblem.other")
         case .removed(let removed): .removed(since: removed.since, canStillRead: removed.canStillRead)
         case .foundRecords, .otherLibrary, .waiting, .signingIn, .starting, .open: .libraryChanged
