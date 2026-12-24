@@ -133,6 +133,19 @@
          "rule":
          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
        "atLeast": 2},
+      "acts": ["publish"]},
+     {"since": 0,
+      "reach": "use",
+      "passOn": false,
+      "id": "lent",
+      "holder":
+      {"either":
+       [{"level": "use", "account": "ruleRead"},
+        {"both":
+         [{"key": "laptopKey"},
+          {"with": {},
+           "rule":
+           "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}]},
       "acts": ["publish"]}],
     "defaultLevel": "use",
     "amendDelay": 0,

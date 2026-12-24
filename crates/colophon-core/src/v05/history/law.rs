@@ -2424,6 +2424,10 @@ impl State {
                     && law.recovery == Validator::Nobody,
                 "an owned account is amended only by its library",
             )?;
+            require(
+                self.constitution.owned.get(&id).is_none_or(|law| law.0.can_change()),
+                "an owned law at its last revision",
+            )?;
             if self.is_v1() {
                 let new = !self.constitution.owned.contains_key(&id);
                 require(

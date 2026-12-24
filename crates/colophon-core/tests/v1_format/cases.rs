@@ -758,6 +758,8 @@ fn laws(out: &mut Out) {
         json!({"grants": [g, g]}),
         json!({"grants": [with(&g, json!({"note": "more"}))]}),
         json!({"grants": [{"id": "reader", "holder": key(&b), "acts": ["read"]}]}),
+        // An act can always be given a level, and a level's name stands before a colon.
+        json!({"grants": [with(&g, json!({"acts": ["read \"all\""]}))]}),
     ] {
         bad.push(with(&good, change));
     }
@@ -1739,6 +1741,25 @@ fn owned_accounts(out: &mut Out) {
     gone.amend(&law(key(&a)), sg![a], 180);
     gone.answer(sg![next_key], "notes.write", 180, false);
     gone.write(out, "owned-account-removed");
+
+    let mut c = Case::new(
+        "An app whose law has no revision left",
+        "A revision is a whole number up to 2^53 - 1. A law that has the last one stays as it is, for the next would be a law no file holds; the library can still let the account go.",
+        &a,
+    );
+    let last = with(&founding, json!({"revision": 9_007_199_254_740_991_u64}));
+    let id = account_of(&last, "notes");
+    let named = with(
+        &law(key(&a)),
+        json!({"grants": [grant("app:notes", account(&id, "use"), &["notes.write"])]}),
+    );
+    let env = carry(&c, &named, json!({id.clone(): last}), json!({id.clone(): "notes"}), 60);
+    c.installed(env, &named);
+    c.owned.insert(id.clone(), last);
+    let same = c.law.clone();
+    c.refuse(carry(&c, &same, json!({id.clone(): replaced}), json!(null), 120), "malformed");
+    c.answer(sg![app_key], "notes.write", 120, true);
+    c.write(out, "owned-account-last-revision");
 }
 
 /// A library with a home, an app it owns, and a helper in the app's own law. The app may write
@@ -1815,6 +1836,8 @@ fn joint_acts(out: &mut Out) {
         (backwards("parts"), "badSignature"),
         (backwards("seen"), "badSignature"),
         (twice, "badSignature"),
+        // No law can name an act that needs an escape, so nobody states one.
+        (c.together(&[(&me, "say \"yes\""), (&app, "share")], &seen, sg![a], 0).statement, "malformed"),
         (with(&good, json!({"seen": seen_list(&seen[..1])})), "badSignature"),
         (with(&good, json!({"domain": "colophon-law/v2"})), "badSignature"),
         (with(&good, json!({"target": me})), "malformed"),

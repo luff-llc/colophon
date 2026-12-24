@@ -112,8 +112,13 @@ pub fn or(v: &Validator, other: Validator) -> Validator {
 }
 
 /// `v` with one source taken out wherever it appears. A threshold keeps its count, so "2 of 3"
-/// with one removed is "2 of 2", and what can no longer be met reads as `Nobody`.
+/// with one removed is "2 of 2", and what can no longer be met reads as `Nobody`. Whatever does not
+/// name it stays as it is written: a holder written anew is a new grant, whose links end and whose
+/// budget begins again.
 pub fn without(v: &Validator, gone: &Validator) -> Validator {
+    if !names(v, gone) {
+        return v.clone();
+    }
     if v == gone {
         return Validator::Nobody;
     }
@@ -159,7 +164,6 @@ pub fn without_holder(law: &Law, gone: &Validator) -> Option<Law> {
 
 /// Does this validator name the source anywhere?
 pub fn names(v: &Validator, source: &Validator) -> bool {
-    // Not `without(v, source) != *v`: taking nothing out of "1 of [a]" still rewrites it as "a".
     v == source
         || match v {
             Validator::Both(a, b) | Validator::Either(a, b) => names(a, source) || names(b, source),

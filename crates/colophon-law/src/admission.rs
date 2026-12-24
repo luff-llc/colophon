@@ -89,7 +89,9 @@ pub struct OutsideToken {
 
 /// The token only narrows: whatever is done with it, its carrier may do. Lean: `permitsOutside`.
 pub fn permits_outside(w: &World, now: u64, t: &OutsideToken, target: &str, act: &str) -> bool {
-    t.target == target
+    // no rule carries a token
+    crate::rules::is_key(&t.carrier)
+        && t.target == target
         && t.expires.is_none_or(|e| now <= e)
         && t.acts.iter().any(|a| a == act)
         && w.law(target)

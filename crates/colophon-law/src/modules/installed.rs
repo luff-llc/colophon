@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::{refuse, Refused};
-use crate::file::{canonical, check_law, name, only_fields, parse_level, str_list, FileError};
+use crate::file::{act_names, canonical, check_law, name, only_fields, parse_level, FileError};
 use crate::model::{Act, Grant, Law, Level, Validator};
 use crate::rules::{RuleDocument, RuleUse};
 
@@ -81,7 +81,7 @@ fn ask(j: &Value, rules: &BTreeMap<String, RuleDocument>) -> Result<Ask, FileErr
     only_fields(m, &["id", "acts", "passOn", "reach", "rules"], "an ask")?;
     let id = name(m.get("id").unwrap_or(&Value::Null), "an ask's \"id\"")?;
     plain_name(&id)?;
-    let acts = str_list(m.get("acts").unwrap_or(&Value::Null), "\"acts\"")?;
+    let acts = act_names(m.get("acts"))?;
     let pass_on = match m.get("passOn") {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -177,6 +177,15 @@ impl Module {
         if let Some(rule) = settings.keys().find(|r| !self.rules.contains_key(*r)) {
             return refuse(format!("{} brings no rule called {rule}", self.name));
         }
+        if let Some(rule) = settings
+            .keys()
+            .find(|r| self.asks.iter().all(|a| !a.rules.contains_key(*r)))
+        {
+            return refuse(format!(
+                "nothing {} asks for is held to its rule {rule}, so there is nothing to set",
+                self.name
+            ));
+        }
         let mut out = vec![];
         for a in &self.asks {
             let mut holder = actor.clone();
@@ -230,11 +239,12 @@ pub fn installed(law: &Law) -> Vec<String> {
 }
 
 /// The law with these grants in place of whatever carried this mark: putting a module in, or
-/// upgrading it. Refused if the mark is not one, a grant does not carry it, two share an id, or no law
-/// file could hold the result.
+/// upgrading it. The first grant that fits is the one that pays, so a grant the module had keeps its
+/// place and what is new comes last. Refused if the mark is not one, a grant does not carry it, two
+/// share an id, or no law file could hold the result.
 /// Lean: `Law.putIn`.
 pub fn with_module(law: &Law, mark: &str, grants: Vec<Grant>) -> Result<Law, Refused> {
-    let mut next = without_module(law, mark)?;
+    let rest = without_module(law, mark)?;
     if let Some(g) = grants.iter().find(|g| !g.id.starts_with(mark)) {
         return refuse(format!("grant {} does not carry the mark {mark}", g.id));
     }
@@ -243,7 +253,25 @@ pub fn with_module(law: &Law, mark: &str, grants: Vec<Grant>) -> Result<Law, Ref
     if ids.windows(2).any(|two| two[0] == two[1]) {
         return refuse("two of the module's grants share an id");
     }
-    next.grants.extend(grants);
+    // a grant copied from a later law says when it began there, which means nothing here
+    let begun = |g: Grant| Grant {
+        since: if g.since > law.revision { 0 } else { g.since },
+        ..g
+    };
+    let mut brought: Vec<Grant> = grants.into_iter().map(begun).collect();
+    let mut placed = vec![];
+    for g in &law.grants {
+        if !g.id.starts_with(mark) {
+            placed.push(g.clone());
+        } else if let Some(i) = brought.iter().position(|n| n.id == g.id) {
+            placed.push(brought.remove(i));
+        }
+    }
+    placed.extend(brought);
+    let next = Law {
+        grants: placed,
+        ..rest
+    };
     check_law(&next).map_err(|e| Refused(e.0))?;
     Ok(next)
 }

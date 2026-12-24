@@ -103,7 +103,7 @@ fn scan(text: &str, deepest: usize) -> Result<(), FileError> {
 }
 
 /// The largest whole number a file can hold: 2^53 - 1.
-pub(crate) const LARGEST: u64 = 9_007_199_254_740_991;
+pub const LARGEST: u64 = 9_007_199_254_740_991;
 /// How many objects and lists of a law may stand inside one another, the law itself counted, both as
 /// it is written and in its normal form, where everything left out is written. So a law that can be
 /// read can be written and read again.
@@ -245,6 +245,20 @@ pub(crate) fn nat(j: &Value, what: &str) -> Result<u64, FileError> {
         .ok_or_else(|| FileError(format!("{what} must be a whole number up to 2^53 - 1, got {j}")))
 }
 
+/// Is this field name written without an escape? A key with one is refused in a law, so nothing that
+/// stands before a colon may need one: an act, a setting, an account.
+pub(crate) fn written_as_is(name: &str) -> bool {
+    name.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\')
+}
+
+pub(crate) fn as_is(name: &str) -> Result<String, FileError> {
+    if written_as_is(name) {
+        Ok(name.to_owned())
+    } else {
+        err(format!("the name {name:?} needs an escape"))
+    }
+}
+
 pub fn parse_level(j: &Value) -> Result<Level, FileError> {
     let s = j
         .as_str()
@@ -302,6 +316,9 @@ fn validator_within(j: &Value, left: usize) -> Result<Validator, FileError> {
                 Ok(Validator::either(v, w))
             } else if let Some(k) = m.get("atLeast") {
                 only_fields(m, &["atLeast", "of"], "\"atLeast\"")?;
+                if left < 2 {
+                    return err("a validator is nested too deep");
+                }
                 let k = nat(k, "\"atLeast\"")?;
                 let of = m
                     .get("of")
@@ -344,6 +361,13 @@ pub(crate) fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> 
         .collect()
 }
 
+/// The acts a grant or an ask names. Each may stand as a field name in `levels`, so it is written as
+/// it is everywhere: whatever a grant names can be given a level. Lean: `parseAct`.
+pub(crate) fn act_names(j: Option<&Value>) -> Result<Vec<String>, FileError> {
+    let acts = str_list(j.unwrap_or(&Value::Null), "\"acts\"")?;
+    acts.iter().map(|act| as_is(act)).collect()
+}
+
 pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
     let m = obj(j, "a grant")?;
     only_fields(
@@ -375,11 +399,7 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
             .ok_or_else(|| FileError("a grant needs a \"holder\"".into()))?,
         DEEPEST - 3,
     )?;
-    let acts = str_list(
-        m.get("acts")
-            .ok_or_else(|| FileError("a grant needs \"acts\"".into()))?,
-        "\"acts\"",
-    )?;
+    let acts = act_names(m.get("acts"))?;
     let pass_on = match m.get("passOn") {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -467,7 +487,7 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
         None => {}
         Some(Value::Object(kvs)) => {
             for (name, l) in kvs {
-                levels.insert(name.clone(), parse_level(l)?);
+                levels.insert(as_is(name)?, parse_level(l)?);
             }
         }
         Some(other) => return err(format!("\"levels\" must be an object, got {other}")),
@@ -560,8 +580,7 @@ fn plainly_serializable(value: &Value, depth: u32) -> bool {
         Value::Number(n) => n.as_u64().is_some_and(|n| n <= LARGEST),
         Value::Array(values) => values.iter().all(|v| plainly_serializable(v, depth - 1)),
         Value::Object(fields) => fields.iter().all(|(key, value)| {
-            key.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\')
-                && plainly_serializable(value, depth - 1)
+            written_as_is(key) && plainly_serializable(value, depth - 1)
         }),
         _ => true,
     }
@@ -594,14 +613,10 @@ pub fn read_law(text: &str) -> Result<Law, FileError> {
 }
 
 /// Could this law, written down, be read again as itself? A draft that could not is refused before
-/// anyone signs it. Its stamps do not count: installing a law makes its own.
+/// anyone signs it.
 pub fn check_law(law: &Law) -> Result<(), FileError> {
-    let law = Law {
-        revision: LARGEST,
-        ..law.clone()
-    };
-    match read_law(&canonical(&law_json(&law))) {
-        Ok(read) if read == law => Ok(()),
+    match read_law(&canonical(&law_json(law))) {
+        Ok(read) if read == *law => Ok(()),
         Ok(_) => err("no law file holds this law: it would be read as another"),
         Err(e) => err(format!("no law file holds this law: {e}")),
     }
@@ -681,7 +696,7 @@ pub fn parse_accounts(j: &Value) -> Result<World, FileError> {
     let mut world = World::default();
     for (id, law) in accts {
         let law = parse_law(law).map_err(|e| FileError(format!("account {id}: {e}")))?;
-        world.accounts.insert(id.clone(), law);
+        world.accounts.insert(as_is(id)?, law);
     }
     Ok(world)
 }
@@ -814,7 +829,7 @@ pub fn parse_statement(j: &Value) -> Result<crate::model::Statement, FileError> 
         "a statement",
     )?;
     let what = match (m.get("act"), m.get("amend")) {
-        (Some(a), None) => crate::model::What::Act(name(a, "\"act\"")?),
+        (Some(a), None) => crate::model::What::Act(as_is(&name(a, "\"act\"")?)?),
         (None, Some(d)) => crate::model::What::Amend(name(d, "\"amend\"")?),
         _ => return err("a statement names exactly one of \"act\" and \"amend\""),
     };
@@ -881,6 +896,12 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
         ],
         "a layer",
     )?;
+    if let Some(v) = m.get("version") {
+        let n = nat(v, "\"version\"")?;
+        if n != LANGUAGE_VERSION {
+            return err(format!("version {n} is not readable here"));
+        }
+    }
     let v = |k: &str| m.get(k).map(parse_validator).transpose();
     let n = |k: &str| m.get(k).map(|x| nat(x, k)).transpose();
     let mut levels = BTreeMap::new();
@@ -888,7 +909,7 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
         None => {}
         Some(Value::Object(kvs)) => {
             for (name, l) in kvs {
-                levels.insert(name.clone(), parse_level(l)?);
+                levels.insert(as_is(name)?, parse_level(l)?);
             }
         }
         Some(other) => return err(format!("\"levels\" must be an object, got {other}")),
@@ -930,14 +951,7 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
 /// Lean `LawFile.lean`: `readLayer`: as strictly as a law; a later version is not read.
 pub fn read_layer(text: &str) -> Result<crate::model::Layer, FileError> {
     scan(text, DEEPEST)?;
-    let j = parse_strict(text)?;
-    if let Some(v) = j.as_object().and_then(|m| m.get("version")) {
-        let n = nat(v, "\"version\"")?;
-        if n == 0 || n > LANGUAGE_VERSION {
-            return err(format!("version {n} is not readable here"));
-        }
-    }
-    parse_layer(&j)
+    parse_layer(&parse_strict(text)?)
 }
 
 /// Lean `LawFile.lean`: `resolveTexts`: read layers, nearest first, and fold them into one law;

@@ -7,7 +7,7 @@
 // guessed at.
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
-  LEVELS, Refused, accountsOf, byCodePoint, canonical, closed, install, isObject, keysOf, levelOf, need, own, permits, readLaw,
+  LEVELS, Refused, accountsOf, byCodePoint, canChange, canonical, closed, install, isObject, keysOf, levelOf, need, own, permits, readLaw,
   rulesIn, rulesOf, settle, voiceOf, isPlain, isShallow,
   readStatement, same, seenHolds, speaks, spokenFor, visible, RULES,
 } from "./law.mjs";
@@ -462,6 +462,7 @@ function readOwned(s, accounts, founded, libraries) {
     need(id !== s.library && !Object.hasOwn(libraries, id), "another library's ID");
     need(same(law.amend, { account: s.library, level: "amend" }) && law.recovery === "nobody", "amended elsewhere");
     const isNew = !Object.hasOwn(s.owned, id);
+    need(isNew || canChange(s.owned[id]), "an owned law at its last revision");
     need(isNew === Boolean(founded && Object.hasOwn(founded, id)), "exactly the founded accounts have a nonce");
     if (isNew) {
       const from = canonical({ domain: "colophon-law/account/v1", law: file, nonce: founded[id] });
@@ -966,10 +967,11 @@ function applyTogether(s, e, statement, world, evidence, now) {
     allHere();
     allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, true), "domain or seen");
     const g = own(seen, target)?.grants.find((g) => g.id === leave.grant && g.since === leave.since);
-    // As if every rule said yes, so none can keep anyone in; and rules alone leave nothing.
+    // As if every rule said yes, so none can keep anyone in; and rules alone leave nothing,
+    // even where they would hold it through an account the statement leaves out.
     const rules = Object.values(world).flatMap(rulesIn).map(voiceOf);
     allowed(g && speaks(seen, [...signers, ...rules], g.holder) &&
-      (speaks(seen, signers, g.holder) || !speaks(seen, rules, g.holder)), "not its holder");
+      (speaks(seen, signers, g.holder) || !speaks(world, rules, g.holder)), "not its holder");
     const next = endGrants(s, [endedIn(target)(g)], removed, e.body.seq);
     // Who goes with its last grant is out, as whoever it ended with it.
     const holds = (id) => next.members.has(id) || ruling(s.law).includes(id) || grantsOf(next).some(([, h]) =>

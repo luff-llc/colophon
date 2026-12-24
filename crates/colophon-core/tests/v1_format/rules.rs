@@ -342,16 +342,25 @@ fn endings(out: &mut Out) {
     c.write(out, "rule-end");
 
     let mut c = plain_library("Leaving a grant held with a rule", RULE);
+    // An account a rule alone opens: whoever leaves need not have seen it, and it counts.
+    let ruled = with(&law(unknown()), json!({"amend": account(&c.id(), "amend")}));
+    let app = account_of(&ruled, "ruled");
     let l = granting(&c, [
         grant("held", both(key(&*K1), unknown()), &["notes.write"]),
         grant("either", either(key(&*K1), unknown()), &["notes.write"]),
         grant("ruled", unknown(), &["notes.write"]),
+        grant("through", either(both(key(&*K1), unknown()), account(&app, "use")), &["notes.write"]),
     ]);
-    let env = bring(&c, "amend", &l, documents(&[foreign()]), 120);
+    let mut e = c.change("amend", &l, sg![A], 120);
+    e.fields["rules"] = documents(&[foreign()]);
+    e.fields["accounts"] = json!({app.clone(): ruled});
+    e.fields["founded"] = json!({app.clone(): "ruled"});
+    let env = c.sign(&e);
     c.installed(env, &l);
+    c.owned.insert(app, ruled);
     let me = c.id();
     let seen = [(me.as_str(), c.revision())];
-    for (id, signer) in [("held", sg![A]), ("either", sg![A]), ("ruled", sg![K1])] {
+    for (id, signer) in [("held", sg![A]), ("either", sg![A]), ("ruled", sg![K1]), ("through", sg![K1])] {
         c.refuse(c.sign(&c.leave(&me, id, 2, &seen, signer, 130)), "badSignature");
     }
     for (id, at) in [("held", 130), ("either", 140)] {

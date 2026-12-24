@@ -42,13 +42,17 @@ export const same = (a, b) => canonical(a) === canonical(b);
 const [NESTING, DEEPEST] = [16, 64];
 /** Text that is Unicode: half a surrogate pair is not, and other languages cannot hold it. */
 const isText = (s) => s.isWellFormed();
+/** A name written without an escape: all that can stand before a colon in a law. */
+const isAsIs = (name) => JSON.stringify(name).length === name.length + 2;
 /** Plain JSON that every reader reads alike: whole numbers, none negative, no name that needs an escape, not too deep. */
 export const isPlain = (v, left = NESTING, isNumber = isNat) =>
   typeof v === "number" ? isNumber(v) : typeof v === "string" ? isText(v) : v === null || typeof v !== "object" ||
   (left > 0 && Object.entries(v).every(([name, x]) =>
-    JSON.stringify(name).length === name.length + 2 && isPlain(x, left - 1, isNumber)));
+    isAsIs(name) && isPlain(x, left - 1, isNumber)));
 /** A rule speaks beside the keys, under a name made of its digest and its settings. */
 const VOICE = "rule:";
+/** Nobody's key is named like a rule, whoever hands it over. */
+export const isKey = (name) => !name.startsWith(VOICE);
 export const voiceOf = ({ rule, with: settings }) => VOICE + canonical({ rule, with: settings });
 
 function checkRule(v) {
@@ -56,7 +60,7 @@ function checkRule(v) {
   need(isObject(v), "unknown rule");
   if ("key" in v) {
     need(typeof closed(v, ["key"]).key === "string", "key is text");
-    need(!v.key.startsWith(VOICE), "a key named like a rule");
+    need(isKey(v.key), "a key named like a rule");
   } else if ("rule" in v) {
     closed(v, ["rule"], ["with"]);
     need(typeof v.rule === "string" && /^[0-9a-f]{64}$/.test(v.rule), "a rule by its digest");
@@ -123,7 +127,7 @@ export function readLaw(file) {
     checkRule(g.holder);
     g.holder = settled(g.holder);
     need(typeof g.id === "string" && typeof g.passOn === "boolean" && LEVELS.includes(g.reach), "a grant");
-    need(Array.isArray(g.acts) && g.acts.every((a) => typeof a === "string"), "acts");
+    need(Array.isArray(g.acts) && g.acts.every((a) => typeof a === "string" && isAsIs(a)), "acts");
     for (const f of ["since", "expires", "cap", "budget"]) need(!(f in g) || isNat(g[f]), f);
     need(g.since <= law.revision, "a grant stamped later than its law");
     return g;
@@ -183,10 +187,10 @@ export function speaks(world, keys, rule) {
 export const levelOf = (law, act) => own(law.levels, act) ?? law.defaultLevel;
 const live = (now) => (x) => now === undefined || x.expires === undefined || now <= x.expires;
 
-/** May `keys` do `act` in `target` at `now` (seconds)? */
+/** May `keys` do `act` in `target` at `now` (seconds)? Nobody may do an act no law can name. */
 export function permits(world, keys, target, act, now) {
   const law = own(world, target);
-  if (!law) return false;
+  if (!law || !isAsIs(act)) return false;
   const level = levelOf(law, act);
   if (speaks(world, keys, law[level])) return true;
   if (level === "amend") return false;
@@ -194,9 +198,12 @@ export function permits(world, keys, target, act, now) {
     LEVELS.indexOf(level) <= LEVELS.indexOf(g.reach) && speaks(world, keys, g.holder));
 }
 
+/** Whether a revision is left that a file can hold. */
+export const canChange = (law) => isNat(law.revision + 1);
 /** The law in force once `next` replaces `old`. */
 export function install(old, next) {
   const revision = old.revision + 1;
+  need(canChange(old), "a law at its last revision");
   const grants = next.grants.map((g) => {
     const before = old.grants.find((o) => o.id === g.id);
     return before && same({ ...g, since: before.since }, before) ? before : { ...g, since: revision };
@@ -222,12 +229,16 @@ export function readStatement(s, operation) {
   text(s.domain);
   if (shape === "joint") {
     need(Array.isArray(s.parts), "parts");
-    for (const p of s.parts) text(...Object.values(closed(p, STATEMENTS.joint.part)));
+    for (const p of s.parts) {
+      text(...Object.values(closed(p, STATEMENTS.joint.part)));
+      need(isAsIs(p.act), "an act no law can name");
+    }
   } else text(s.target);
   if (shape === "leave") {
     text(closed(s.leave, STATEMENTS.leave.leave).grant);
     need(isNat(s.leave.since), "since");
   } else if (shape !== "joint") text(s[shape]);
+  if (shape === "act") need(isAsIs(s.act), "an act no law can name");
   need(Array.isArray(s.seen), "seen");
   for (const p of s.seen) {
     closed(p, ["account", "revision"]);

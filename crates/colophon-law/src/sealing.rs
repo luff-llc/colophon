@@ -13,7 +13,7 @@ use crate::model::{law_keys, permits_at, KeyId, World};
 /// Is this key, alone, allowed the reading act now? The name of a rule is no key: nothing can be
 /// sealed to it. Lean: `canRead`.
 pub fn can_read(w: &World, now: u64, target: &str, read: &str, key: &KeyId) -> bool {
-    !key.starts_with(crate::rules::RULE_PREFIX)
+    crate::rules::is_key(key)
         && permits_at(w, now, std::slice::from_ref(key), target, read)
 }
 

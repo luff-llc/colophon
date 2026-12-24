@@ -218,6 +218,13 @@ impl Grant {
         self.acts.iter().any(|a| a == act) && lvl.rank() <= self.reach.rank()
     }
 
+    /// Does it give this act under this law? The level of the act decides, and a grant never reaches
+    /// the amend level.
+    pub fn reaches(&self, law: &Law, act: &str) -> bool {
+        let level = law.level_of(act);
+        level != Level::Amend && self.covers(level, act)
+    }
+
     /// Lean `Bounds.lean`: `Grant.within`: is this amount within the grant's bounds, given
     /// what was spent before?
     pub fn within(&self, amount: u64, spent: u64) -> bool {
@@ -317,6 +324,17 @@ impl Law {
             .collect()
     }
 
+    /// Would installing `new` leave every grant and every door as it is? The order of the grants
+    /// and the stamps an author wrote say nothing.
+    pub fn stays(&self, new: &Law) -> bool {
+        let sorted = |mut law: Law| {
+            law.revision = self.revision;
+            law.grants.sort_by(|a, b| a.id.cmp(&b.id));
+            law
+        };
+        sorted(self.install(new)) == sorted(self.clone())
+    }
+
     /// Is there a revision left to move to? A file holds none past 2^53 - 1, and a law nobody could
     /// read back would be worse than a refusal. Every way to change a law asks this first. An
     /// account starts at revision 0, so only a law written to begin near the end gets there.
@@ -325,9 +343,22 @@ impl Law {
         self.revision < crate::file::LARGEST
     }
 
+    /// What is installed when `new` replaces `self`, or why nothing is: a law that no file can hold
+    /// could never be read back. Lean: `LawFile.installed`.
+    pub fn installed(&self, new: &Law) -> Result<Law, String> {
+        if !self.can_change() {
+            return Err("this law has its last revision".into());
+        }
+        let law = self.install(new);
+        crate::file::check_law(&law).map_err(|e| e.to_string())?;
+        Ok(law)
+    }
+
     /// Lean: `Law.install`: what is installed when `new` replaces `self`. The next revision,
     /// and every grant stamped: one exactly as it was keeps its `since`, any other is new as of
     /// this revision. The author's own `revision` and `since` are ignored.
+    ///
+    /// Whoever changes a world uses [`Law::installed`].
     pub fn install(&self, new: &Law) -> Law {
         let r = self.revision + 1;
         let grants = new
@@ -464,7 +495,7 @@ pub enum Because {
 /// A grant never reaches the amend level: an amend-level act is decided by the law's amend
 /// validator alone, exactly as the amendment itself is (Lean `amend_agrees_with_permits`).
 pub fn permits_because(w: &World, keys: &[KeyId], target: &str, act: &str) -> Option<Because> {
-    let law = w.law(target)?;
+    let law = w.law(target).filter(|_| nameable(act))?;
     let s = crate::exact::Speakers::compute(w, keys);
     let lvl = law.level_of(act);
     if s.speaks(keys, law.validator(lvl)) {
@@ -477,6 +508,12 @@ pub fn permits_because(w: &World, keys: &[KeyId], target: &str, act: &str) -> Op
         .iter()
         .position(|g| g.covers(lvl, act) && s.speaks(keys, &g.holder))
         .map(Because::Grant)
+}
+
+/// Could a law name this act? One whose name needs an escape can stand in no law file, so nobody may
+/// do it. Lean: `LawFile.asIs`.
+pub fn nameable(act: &str) -> bool {
+    crate::file::written_as_is(act)
 }
 
 /// "Is it allowed?" Lean: `permits`.
@@ -511,7 +548,7 @@ impl Link {
 /// An act done through a link. Lean: `permitsVia`. Counts only against the one grant of the one
 /// account the link names, and never for an act at the amend level.
 pub fn permits_via(w: &World, keys: &[KeyId], link: &Link, target: &str, act: &str) -> bool {
-    let Some(law) = w.law(target) else {
+    let Some(law) = w.law(target).filter(|_| nameable(act)) else {
         return false;
     };
     let lvl = law.level_of(act);
@@ -536,6 +573,8 @@ pub enum Refusal {
     NotAtAmendLevel(Validator),
     /// it has the last revision a file can hold, so nothing changes it any more
     LastRevision,
+    /// no law file could hold the new law, so nobody could read it back; this is why
+    Unreadable(String),
 }
 
 /// Change a law. Lean: `amend`. Happens only if the keys speak at the amend level of the law in
@@ -555,7 +594,7 @@ pub fn amend_checked(
     if !law.can_change() {
         return Err(Refusal::LastRevision);
     }
-    let installed = law.install(&new_law);
+    let installed = law.installed(&new_law).map_err(Refusal::Unreadable)?;
     let mut next = w.clone();
     next.accounts.insert(target.to_owned(), installed);
     Ok(next)
@@ -822,7 +861,8 @@ pub fn permits_statement(w: &World, now: u64, domain: &str, ev: &[Signed], s: &S
     let What::Act(act) = &s.what else {
         return false;
     };
-    if s.domain != domain
+    if !nameable(act)
+        || s.domain != domain
         || !(w.fresh(&s.seen) || (w.known(&s.seen) && w.everyday(&s.target, act)))
         || !s.seen.iter().any(|(id, _)| id == &s.target)
     {
@@ -883,11 +923,13 @@ pub fn amend_statement_at(
         && s.seen.contains(&(s.target.clone(), law.revision))
         && s.what == What::Amend(digest.to_owned())
         && speaks(&w.restrict(&s.seen), &keys_for(ev, s), &law.amend);
-    ok.then(|| {
-        let mut next = w.clone();
-        next.accounts.insert(s.target.clone(), law.install(new_law));
-        next
-    })
+    if !ok {
+        return None;
+    }
+    let mut next = w.clone();
+    next.accounts
+        .insert(s.target.clone(), law.installed(new_law).ok()?);
+    Some(next)
 }
 
 /// Why one part of a law exists, with the whole validator it asks for. Lean `Tools`:
@@ -1066,7 +1108,7 @@ pub fn recover(w: &World, now: u64, p: &Proposal) -> Option<World> {
     {
         let mut next = w.clone();
         next.accounts
-            .insert(p.target.clone(), law.install(&p.new_law));
+            .insert(p.target.clone(), law.installed(&p.new_law).ok()?);
         Some(next)
     } else {
         None
@@ -1116,7 +1158,7 @@ pub fn paying_grant(
     spent: &Ledger,
 ) -> Option<Grant> {
     let live = w.at(now);
-    let law = live.law(target)?;
+    let law = live.law(target).filter(|_| nameable(act))?;
     let lvl = law.level_of(act);
     if lvl == Level::Amend {
         return None;
@@ -1146,7 +1188,7 @@ pub fn permits_amount(
     spent: &Ledger,
 ) -> bool {
     let live = w.at(now);
-    let Some(law) = live.law(target) else {
+    let Some(law) = live.law(target).filter(|_| nameable(act)) else {
         return false;
     };
     speaks(&live, keys, law.validator(law.level_of(act)))

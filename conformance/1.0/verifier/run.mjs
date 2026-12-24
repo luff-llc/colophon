@@ -45,9 +45,12 @@ console.log(`law: ${judged} reference answers judged; ${passed} of kinds this re
 const ruled = Object.fromEntries(Object.entries(json(`${model}rules-worlds.json`).worlds)
   .map(([name, w]) => [name, Object.fromEntries(Object.entries(w).map(([id, l]) => [id, law.readLaw(l)]))]));
 const settled = (v, w, holds) => {
-  const said = new Map(v.says.map((s) => [law.voiceOf(s), s.says]));
+  const said = new Map();
+  // One answered twice is unknown, and so is everything at a time no file can hold.
+  for (const s of v.says) said.set(law.voiceOf(s), said.has(law.voiceOf(s)) ? "unknown" : s.says);
+  if (v.now !== undefined && !Number.isSafeInteger(v.now)) return "unknown";
   return law.settle(Object.values(w).flatMap(law.rulesIn), (r) => said.get(law.voiceOf(r)) ?? "unknown",
-    (rules) => holds([...v.keys, ...rules]));
+    (rules) => holds([...v.keys.filter(law.isKey), ...rules]));
 };
 const ruledAnswers = {
   ruled: (v, w) => settled(v, w, (keys) => law.permits(w, keys, v.target, v.act, v.now)),
@@ -59,6 +62,8 @@ const kept = (v) => (v === null || typeof v !== "object" ? 0
   : Object.values(v).reduce((n, x) => n + kept(x), Array.isArray(v) ? 0 : Object.keys(v).length));
 const reading = (text) => {
   try {
+    // No name is written with an escape, even one that needs none.
+    if (text.match(/"(?:[^"\\]|\\.)*"\s*:/g)?.some((s) => s.includes("\\"))) return "malformed";
     if (written(text) !== kept(JSON.parse(text))) return "malformed";
     law.readLaw(JSON.parse(text));
     return "law";
