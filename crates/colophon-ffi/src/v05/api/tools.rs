@@ -7,15 +7,15 @@
 //! session (a query for a read, a proposal for an operation) and passes the outcome to
 //! [`library_tools_read`], [`ToolProposal::answer`] or [`library_tools_failed`], which give the
 //! JSON-RPC answer to send. Nothing is kept between messages.
-use super::fault::AccountError;
 use super::convert as cv;
 use super::engine::{seeds32, AccountEngine};
+use super::fault::AccountError;
 use super::types::{json, wipe, AccountSigningStep};
 use super::{guard, Cell};
-use colophon_core::model::Outcome;
-use colophon_core::v05::account::{CallResult, ToolCall};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::gateway::mcp::{pairing_tools, Called, PendingCall, Server, Step, Surface};
+use colophon_core::model::Outcome;
+use colophon_core::v05::account::{CallResult, ToolCall};
 use serde_json::{json, Value};
 
 macro_rules! free_fn {
@@ -166,7 +166,10 @@ impl ToolProposal {
                 return Err(AccountError::bad("proposal has no receipt"));
             };
             let reply = json!({"ok": true, "tool": self.tool, "result": result});
-            Ok(Server::<Listed>::finish(pending(&call_id_json, &self.tool)?, Called::Reply(reply)).to_string())
+            Ok(
+                Server::<Listed>::finish(pending(&call_id_json, &self.tool)?, Called::Reply(reply))
+                    .to_string(),
+            )
         })
     }
 
@@ -221,20 +224,29 @@ impl AccountEngine {
         let result = self.run(|e| {
             let seed = seeds32(&entropy, 1)?;
             let input = json(&input_json, "tool input")?;
-            let call = e.begin_tool_proposal(&tool, input, request_id.as_deref(), &pairing, seed[0])?;
+            let call =
+                e.begin_tool_proposal(&tool, input, request_id.as_deref(), &pairing, seed[0])?;
             let call = match call {
-                Outcome::Failure { reason, detail, .. } => return Err(AccountError::denied(&reason, &detail)),
+                Outcome::Failure { reason, detail, .. } => {
+                    return Err(AccountError::denied(&reason, &detail))
+                }
                 Outcome::Success { value, .. } => value,
             };
             match &call {
-                ToolCall::InFlight { .. } =>
-                    return Err(AccountError::denied("inFlight", "The suggestion is still pending")),
+                ToolCall::InFlight { .. } => {
+                    return Err(AccountError::denied(
+                        "inFlight",
+                        "The suggestion is still pending",
+                    ))
+                }
                 ToolCall::Done(CallResult::Proposed { .. }) => {}
                 ToolCall::Sign(p) if p.effect() == Effect::Propose => {}
                 _ => return Err(AccountError::denied("outOfScope", "Expected a suggestion")),
             }
             Ok(ProposalHandle::from(ToolProposal {
-                owner: self.owner, call: Cell::new(Some(call)), tool,
+                owner: self.owner,
+                call: Cell::new(Some(call)),
+                tool,
             }))
         });
         wipe(&mut entropy);

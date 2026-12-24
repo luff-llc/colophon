@@ -103,7 +103,12 @@ impl PairingFailureLimiter {
 impl PairingFailureLimiter {
     /// The ledger sealed for `account` under the device-held key, to persist (with `generation`
     /// recorded beside it) before acting on the change. 32 bytes of entropy.
-    pub fn seal(&self, device_key: Vec<u8>, account: String, entropy: Vec<u8>) -> Result<Vec<u8>, AccountError> {
+    pub fn seal(
+        &self,
+        device_key: Vec<u8>,
+        account: String,
+        entropy: Vec<u8>,
+    ) -> Result<Vec<u8>, AccountError> {
         let (mut key, mut entropy) = (device_key, entropy);
         let r = guard(|| {
             let k = self::device_key(&key)?;
@@ -274,7 +279,9 @@ impl AccountPairing {
             .map_err(|_| AccountError::internal("the pairing gate"))?;
         match &*g {
             Some(g) if Arc::ptr_eq(&g.l, &limiter.l) => Ok(g.l.clone()),
-            Some(_) => Err(AccountError::bad("this session started from another ledger")),
+            Some(_) => Err(AccountError::bad(
+                "this session started from another ledger",
+            )),
             None => Ok(limiter.l.clone()),
         }
     }
@@ -794,18 +801,36 @@ mod tests {
         let limiter = PairingFailureLimiter::wrap(FailureLimiter::new());
         for _ in 0..5 {
             let r = AccountPairing::scan_request_inner(account(), b"{}".to_vec(), &limiter, 0);
-            assert!(matches!(r, Err(AccountError::Malformed { ref code, .. }) if code == "pairing:invalidRequest"));
+            assert!(
+                matches!(r, Err(AccountError::Malformed { ref code, .. }) if code == "pairing:invalidRequest")
+            );
         }
-        assert!(!limiter.may_start(0).unwrap(), "five failures close the hour");
+        assert!(
+            !limiter.may_start(0).unwrap(),
+            "five failures close the hour"
+        );
     }
 
     /// A second commitment while one ceremony is live is refused and yields no nonce.
     #[test]
     fn a_second_commitment_while_one_is_live_is_refused() {
         let limiter = PairingFailureLimiter::wrap(FailureLimiter::new());
-        let first = AccountPairing::receive_commitment_inner(account(), commitment_of(&point(1), [1; 32]), &limiter, 0).unwrap();
-        let second = AccountPairing::receive_commitment_inner(account(), commitment_of(&point(2), [2; 32]), &limiter, 1);
-        assert!(matches!(second, Err(AccountError::Refused { ref code, .. }) if code == "pairing:busy"));
+        let first = AccountPairing::receive_commitment_inner(
+            account(),
+            commitment_of(&point(1), [1; 32]),
+            &limiter,
+            0,
+        )
+        .unwrap();
+        let second = AccountPairing::receive_commitment_inner(
+            account(),
+            commitment_of(&point(2), [2; 32]),
+            &limiter,
+            1,
+        );
+        assert!(
+            matches!(second, Err(AccountError::Refused { ref code, .. }) if code == "pairing:busy")
+        );
         seal(&limiter);
         assert!(first.send_nonce(vec![7; 32]).is_ok());
     }
@@ -821,7 +846,12 @@ mod tests {
         for i in 0..1_000u32 {
             let e = point((i % 200) as u8 + 1);
             let nb = [(i % 251) as u8; 32];
-            if let Ok(p) = AccountPairing::receive_commitment_inner(account(), commitment_of(&e, nb), &limiter, i64::from(i)) {
+            if let Ok(p) = AccountPairing::receive_commitment_inner(
+                account(),
+                commitment_of(&e, nb),
+                &limiter,
+                i64::from(i),
+            ) {
                 seal(&limiter);
                 if p.send_nonce(vec![5; 32]).is_ok() {
                     nonces += 1;
@@ -837,9 +867,21 @@ mod tests {
     #[test]
     fn without_a_sealed_ledger_there_is_no_nonce() {
         let limiter = PairingFailureLimiter::wrap(FailureLimiter::new());
-        let p = AccountPairing::receive_commitment_inner(account(), commitment_of(&point(1), [1; 32]), &limiter, 0).unwrap();
-        assert!(matches!(p.send_nonce(vec![7; 32]), Err(AccountError::Refused { ref code, .. }) if code == "pairing:unsealed"));
-        assert_eq!(p.stage().unwrap(), PairingStage::Waiting, "nothing consumed");
+        let p = AccountPairing::receive_commitment_inner(
+            account(),
+            commitment_of(&point(1), [1; 32]),
+            &limiter,
+            0,
+        )
+        .unwrap();
+        assert!(
+            matches!(p.send_nonce(vec![7; 32]), Err(AccountError::Refused { ref code, .. }) if code == "pairing:unsealed")
+        );
+        assert_eq!(
+            p.stage().unwrap(),
+            PairingStage::Waiting,
+            "nothing consumed"
+        );
         seal(&limiter);
         assert!(p.send_nonce(vec![7; 32]).is_ok());
     }
@@ -850,7 +892,13 @@ mod tests {
     fn abandoned_and_dropped_ceremonies_count_and_a_confirmed_one_does_not() {
         let limiter = PairingFailureLimiter::wrap(FailureLimiter::new());
         for i in 0..4 {
-            let p = AccountPairing::receive_commitment_inner(account(), commitment_of(&point(1), [i; 32]), &limiter, i64::from(i)).unwrap();
+            let p = AccountPairing::receive_commitment_inner(
+                account(),
+                commitment_of(&point(1), [i; 32]),
+                &limiter,
+                i64::from(i),
+            )
+            .unwrap();
             if i % 2 == 0 {
                 p.abandon(i64::from(i)).unwrap();
             } else {
@@ -861,15 +909,30 @@ mod tests {
         // A confirmed code ceremony: J and H agree, H confirms, the budget is back to four used.
         let e = point(3);
         let j = AccountPairing::join_inner(account(), e.clone(), vec![4; 32]).unwrap();
-        let h = AccountPairing::receive_commitment_inner(account(), j.commitment().unwrap(), &limiter, 10).unwrap();
+        let h = AccountPairing::receive_commitment_inner(
+            account(),
+            j.commitment().unwrap(),
+            &limiter,
+            10,
+        )
+        .unwrap();
         seal(&limiter);
         let na = h.send_nonce(vec![6; 32]).unwrap();
         let r = j.receive_nonce(na).unwrap().unwrap();
         let digits = h.reveal_inner(r.e, r.nb, &limiter, 11).unwrap();
         assert_eq!(digits, j.digits().unwrap());
         h.confirm().unwrap();
-        assert!(limiter.may_start(12).unwrap(), "four counted, the confirmed one given back");
-        let p = AccountPairing::receive_commitment_inner(account(), commitment_of(&point(1), [9; 32]), &limiter, 13).unwrap();
+        assert!(
+            limiter.may_start(12).unwrap(),
+            "four counted, the confirmed one given back"
+        );
+        let p = AccountPairing::receive_commitment_inner(
+            account(),
+            commitment_of(&point(1), [9; 32]),
+            &limiter,
+            13,
+        )
+        .unwrap();
         p.abandon(13).unwrap();
         assert!(!limiter.may_start(14).unwrap(), "five counted");
     }
@@ -881,22 +944,47 @@ mod tests {
         let early = seal(&limiter);
         let early_generation = limiter.generation().unwrap();
         for i in 0..5 {
-            let p = AccountPairing::receive_commitment_inner(account(), commitment_of(&point(1), [i; 32]), &limiter, i64::from(i)).unwrap();
+            let p = AccountPairing::receive_commitment_inner(
+                account(),
+                commitment_of(&point(1), [i; 32]),
+                &limiter,
+                i64::from(i),
+            )
+            .unwrap();
             p.abandon(i64::from(i)).unwrap();
         }
         let late = seal(&limiter);
         let floor = limiter.generation().unwrap();
         assert!(floor > early_generation);
-        let open = |b: &[u8], f: u64| PairingFailureLimiter::open_inner(b.to_vec(), KEY.to_vec(), account(), f, 10).unwrap();
-        assert!(!open(&late, floor).may_start(10).unwrap(), "the real ledger: spent");
-        assert!(!open(&early, floor).may_start(10).unwrap(), "an older ledger opens as spent");
-        assert!(!open(&[], floor).may_start(10).unwrap(), "a missing ledger with a floor opens as spent");
+        let open = |b: &[u8], f: u64| {
+            PairingFailureLimiter::open_inner(b.to_vec(), KEY.to_vec(), account(), f, 10).unwrap()
+        };
+        assert!(
+            !open(&late, floor).may_start(10).unwrap(),
+            "the real ledger: spent"
+        );
+        assert!(
+            !open(&early, floor).may_start(10).unwrap(),
+            "an older ledger opens as spent"
+        );
+        assert!(
+            !open(&[], floor).may_start(10).unwrap(),
+            "a missing ledger with a floor opens as spent"
+        );
         let mut edited = late.clone();
         let n = edited.len() - 1;
         edited[n] ^= 1;
-        assert!(!open(&edited, 0).may_start(10).unwrap(), "an edited ledger opens as spent");
-        let other = PairingFailureLimiter::open_inner(late.clone(), [0x45; 32].to_vec(), account(), 0, 10).unwrap();
+        assert!(
+            !open(&edited, 0).may_start(10).unwrap(),
+            "an edited ledger opens as spent"
+        );
+        let other =
+            PairingFailureLimiter::open_inner(late.clone(), [0x45; 32].to_vec(), account(), 0, 10)
+                .unwrap();
         assert!(!other.may_start(10).unwrap(), "another device key: spent");
-        assert!(open(&[], 0).may_start(10).unwrap(), "no ledger and no floor: a new device");
+        assert!(
+            open(&[], 0).may_start(10).unwrap(),
+            "no ledger and no floor: a new device"
+        );
     }
 }

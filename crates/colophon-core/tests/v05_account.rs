@@ -5644,6 +5644,39 @@ fn an_expired_reader_is_owed_nothing_and_its_collections_get_a_new_epoch() {
 }
 
 #[test]
+fn another_devices_change_of_keys_or_homes_is_news() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let news = |f: &Fixture, local: &[String]| -> Vec<Vec<String>> {
+        let notices = f.account.notices(0, &BTreeSet::new(), local);
+        notices.activations.into_iter().map(|a| a.components).collect()
+    };
+    let own = [f.d.clone()];
+    assert!(news(&f, &own).is_empty(), "this device did it");
+    assert_eq!(news(&f, &[]), [["homes"]]);
+
+    let phone = f.host.identity(51);
+    let key = f.host.raw_controller(&phone, "Phone", &["control"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": key, "standing": "owner"})));
+    assert_eq!(news(&f, &[]), [["homes"], ["keyring"]]);
+    let app = f.host.identity(30);
+    admit(&mut f, &app, "App", "app", terms("read"), terms("read"));
+    delay_changes(&mut f, 3_600);
+    assert_eq!(news(&f, &[]).len(), 2, "letting an app in changes no key");
+
+    // A change that waits is news once it is in force, by the key that signed it.
+    assert!(do_act(&mut f, "device.remove", json!({"key": phone})));
+    assert_eq!(news(&f, &[]).len(), 2);
+    let removal = record_head(&mut f, &home);
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    let enact = f.account.begin_law_enact(&removal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    assert!(news(&f, &own).is_empty());
+    let last = f.account.notices(0, &BTreeSet::new(), &[]).activations.pop().unwrap();
+    assert_eq!((last.transition, last.signers), (removal, own.to_vec()));
+}
+
+#[test]
 fn several_acts_are_one_change_and_the_kit_can_make_them_after_the_recovery_delay() {
     let mut f = create(&["notes"]);
     let home = appoint_home(&mut f);

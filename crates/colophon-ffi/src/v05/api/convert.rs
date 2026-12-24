@@ -242,15 +242,18 @@ pub(crate) fn epoch_secrets(
 pub(crate) fn slots(a: &acc::Account) -> Result<Vec<SlotInfo>, AccountError> {
     a.slots()?
         .into_iter()
-        .map(|s| Ok(SlotInfo {
-            index: s.index as u64,
-            kind: slot_kind(&s.kind)?,
-            label: s.label,
-            controllers: s.controllers
-                .into_iter()
-                .map(|(id, label)| SlotController { id, label })
-                .collect(),
-        }))
+        .map(|s| {
+            Ok(SlotInfo {
+                index: s.index as u64,
+                kind: slot_kind(&s.kind)?,
+                label: s.label,
+                controllers: s
+                    .controllers
+                    .into_iter()
+                    .map(|(id, label)| SlotController { id, label })
+                    .collect(),
+            })
+        })
         .collect()
 }
 fn slot_kind(s: &str) -> Result<SlotKind, AccountError> {

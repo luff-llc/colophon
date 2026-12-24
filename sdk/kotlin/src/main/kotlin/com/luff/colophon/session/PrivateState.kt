@@ -68,14 +68,12 @@ internal class SessionJournal(
     var seenActivations: Set<ULong> = setOf(),
     /** Homes that hold this host's delivery routes (true), or said they offer no registration (false). */
     var routes: Map<String, Boolean> = mapOf(),
-    /** The change of each transition this device signed, by digest, so a dead one can be signed again. */
-    var signedChanges: Map<String, String> = mapOf(),
     /** Removal follow-ups the person answered, by activation seq. */
     var answeredRemovals: Set<ULong> = setOf(),
 ) {
     fun encode(): ByteArray = Json.write(mapOf(
         "account" to account, "left" to left, "shownSeq" to shownSeq.toString(), "shownTransitions" to shownTransitions,
-        "seenActivations" to seenActivations.map { it.toString() }, "routes" to routes, "signedChanges" to signedChanges,
+        "seenActivations" to seenActivations.map { it.toString() }, "routes" to routes,
         "answeredRemovals" to answeredRemovals.map { it.toString() },
     )).toByteArray(Charsets.UTF_8)
 
@@ -90,7 +88,6 @@ internal class SessionJournal(
                 shownTransitions = (m.list("shownTransitions") ?: listOf()).filterIsInstance<String>(),
                 seenActivations = (m.list("seenActivations") ?: listOf()).mapNotNull { (it as? String)?.toULongOrNull() }.toSet(),
                 routes = (m.obj("routes") ?: mapOf()).mapNotNull { (k, v) -> (v as? Boolean)?.let { k to it } }.toMap(),
-                signedChanges = (m.obj("signedChanges") ?: mapOf()).mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap(),
                 answeredRemovals = (m.list("answeredRemovals") ?: listOf()).mapNotNull { (it as? String)?.toULongOrNull() }.toSet(),
             )
         }
