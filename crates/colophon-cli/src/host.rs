@@ -161,7 +161,8 @@ thread_local! {
 }
 
 /// While it lives, this thread runs a preview (`--dry-run`): a sync reads nothing from a home
-/// and publishes nothing, and no key signs. A preview shows this computer's copy of the library.
+/// and publishes nothing, and nothing that changes the library is signed or stored. A preview
+/// shows this computer's copy of the library.
 pub struct Preview(bool);
 
 impl Preview {
@@ -181,16 +182,20 @@ impl Drop for Preview {
     }
 }
 
-/// Sign steps that the member key must sign, raw. A step for any other signer, or one that
-/// needs a passkey assertion, is refused: this host holds no other key. Nothing is signed
-/// during a preview.
-pub fn sign_steps(id: &SoftwareIdentity, steps: &[SigningStep]) -> CliResult<Vec<SignatureResult>> {
-    if Preview::active() && !steps.is_empty() {
+/// A dry run changes nothing in the library: no write, change of access or upkeep is signed.
+fn refuse_in_preview() -> CliResult<()> {
+    if Preview::active() {
         return Err(CliError::refused(
             "preview",
-            "a dry run signs nothing: run it again without --dry-run to make the change",
+            "a dry run changes nothing: run it again without --dry-run to make the change",
         ));
     }
+    Ok(())
+}
+
+/// Sign steps that the member key must sign, raw. A step for any other signer, or one that
+/// needs a passkey assertion, is refused: this host holds no other key.
+pub fn sign_steps(id: &SoftwareIdentity, steps: &[SigningStep]) -> CliResult<Vec<SignatureResult>> {
     let me = id.id();
     steps
         .iter()
@@ -454,6 +459,7 @@ impl Session {
             self.commit_ledger()?;
         }
         at(CallStep::Reserved)?;
+        refuse_in_preview()?;
         let signatures = sign_steps(&self.identity, pending.steps())?;
         let (written, result) = self.engine.finish_tool_call(pending, signatures)?;
         at(CallStep::Signed)?;
@@ -503,6 +509,7 @@ impl Session {
         action: PendingAction,
         others: &[(String, Vec<u8>)],
     ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        refuse_in_preview()?;
         let me = self.identity.id();
         let signatures = action
             .steps()
@@ -535,6 +542,7 @@ impl Session {
     /// Prepare signed stores in this session without making a partial change durable.
     /// Drop the session on any failure before committing the batch.
     pub(crate) fn stage_action(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+        refuse_in_preview()?;
         let signatures = sign_steps(&self.identity, action.steps())?;
         self.finish_action(action, signatures)
     }
@@ -620,12 +628,15 @@ impl Session {
         self.identity.sign(bytes).to_vec()
     }
 
-    /// Sign and persist an action that returns an envelope, such as a proof or service call.
+    /// Sign and persist an action that returns an envelope, such as a proof or service call. A
+    /// dry run may still sign a call that reads (the requests waiting at a home), but keeps nothing.
     pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        self.persist()?;
+        if !Preview::active() {
+            self.replica.store(&written.stores)?;
+            self.persist()?;
+        }
         written
             .artifact
             .ok_or_else(|| CliError::local("the action returned no envelope"))
@@ -791,7 +802,8 @@ impl Session {
         // of the library renews keys, for one) and send it, which a dry run must never do.
         if Preview::active() {
             env.say(&self.preview_note());
-            return Ok(Synced::default());
+            let stopped = self.engine.stopped().is_some().then(|| self.engine.status().detail).flatten();
+            return Ok(Synced { stopped, ..Synced::default() });
         }
         let mut out = self.exchange(env)?;
         // Access given since this member joined: open those parts too, and read them.

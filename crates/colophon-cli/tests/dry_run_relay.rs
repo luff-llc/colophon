@@ -184,6 +184,47 @@ fn a_dry_run_syncs_signs_and_sends_nothing() {
         .collect();
     assert!(changed.is_empty(), "a dry run changed {changed:?}");
 
+    // A request waiting at the home, previewed by its ID: the preview reads the home's inbox
+    // (a signed read), and still writes nothing anywhere and keeps nothing here.
+    let tablet = tmp.join("tablet");
+    let asked = run(
+        &tablet,
+        p,
+        &[
+            "request",
+            "--account",
+            &account,
+            "--home",
+            &home,
+            "--role",
+            "device",
+            "--label",
+            "Tablet",
+            "--write",
+            "reading.books",
+        ],
+    )
+    .unwrap();
+    let tablet_id = asked["memberId"].as_str().unwrap().to_string();
+    sent.borrow_mut().clear();
+    let before = files(&owner);
+    let preview = run_in(&mut later, &["approve", &tablet_id, "--dry-run"]).unwrap();
+    assert_eq!(preview["dryRun"], true, "{preview}");
+    let posted: Vec<String> = sent
+        .borrow()
+        .iter()
+        .filter(|r| !r.starts_with("Get "))
+        .cloned()
+        .collect();
+    assert!(posted.is_empty(), "a dry run sent {posted:?}");
+    let after = files(&owner);
+    let changed: Vec<&String> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|k| before.get(*k) != after.get(*k))
+        .collect();
+    assert!(changed.is_empty(), "a dry run changed {changed:?}");
+
     // The same command without --dry-run syncs and does the work that is due.
     run_in(
         &mut later,
