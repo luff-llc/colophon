@@ -68,7 +68,8 @@ fn matches(value: &Value, text: &str) -> bool {
     }
 }
 
-/// Whether two values are the same to every reader: many can't tell `1.0` in a `json` field from `1`.
+/// Whether two values are the same to every reader: many can't tell `1.0` in a `json` field from `1`,
+/// nor two whole numbers past 2^53 that lie side by side.
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
