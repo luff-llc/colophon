@@ -149,10 +149,8 @@ import Observation
             OpenTiming.note("library.load.after", since: finished)
             return .idle
         }
-        let reseal: @Sendable () async -> JobNext = { [weak self] in
-            await worker.saveForNextOpen(screen: { await self?.openingScreen?() })
-            return .idle
-        }
+        let screen: SessionWorker.OpeningScreenSource = { [weak self] in await self?.openingScreen?() }
+        let reseal: @Sendable () async -> JobNext = { await worker.saveForNextOpen(screen: screen); return .idle }
         schedule { scheduler in
             await scheduler.register(syncJob, on: [.foreground, .homeEvent, .networkChange], paused: true, run: sync)
             await scheduler.register(dueJob, on: [.foreground], paused: true, run: due)

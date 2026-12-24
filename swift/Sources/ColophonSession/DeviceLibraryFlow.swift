@@ -17,8 +17,10 @@ import os
             if Self.label(oldValue) != Self.label(state) {
                 Self.trace("flow state \(Self.label(oldValue)) -> \(Self.label(state))\(journey.map { " (journey \(Self.label($0.step)))" } ?? "")")
             }
+            // The kept rows are for one launch of one library: they stay only from its start until the app takes over.
             switch state {
-            case .starting, .open: break
+            case .open: break
+            case .starting where oldValue == .starting: break
             default: openingScreen = nil
             }
         }
