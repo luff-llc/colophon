@@ -44,6 +44,15 @@ pub enum CliError {
         /// A sentence for a person.
         detail: String,
     },
+    /// The change is signed here and waits for another owner of the library to sign it too.
+    NeedsOwner {
+        /// What to do, in words, with the line in it.
+        detail: String,
+        /// The line the other owner signs.
+        line: String,
+        /// Who may complete it, by label.
+        owners: Vec<String>,
+    },
     /// The home was not reached, or rate-limited us.
     Transport {
         /// A sentence for a person.
@@ -65,6 +74,7 @@ impl CliError {
             | Self::Local(detail)
             | Self::Refused { detail, .. }
             | Self::Standing { detail, .. }
+            | Self::NeedsOwner { detail, .. }
             | Self::Transport { detail, .. } => detail,
         };
         *detail = describe(detail);
@@ -115,7 +125,7 @@ impl CliError {
         match self {
             Self::Usage(_) | Self::Local(_) => EXIT_LOCAL,
             Self::Refused { .. } | Self::HeadAhead => EXIT_REFUSED,
-            Self::Standing { .. } => EXIT_NOT_JOINED,
+            Self::Standing { .. } | Self::NeedsOwner { .. } => EXIT_NOT_JOINED,
             Self::Transport { .. } => EXIT_TRANSPORT,
         }
     }
@@ -126,6 +136,7 @@ impl CliError {
             Self::HeadAhead => "unavailable",
             Self::Local(_) => "local",
             Self::Refused { reason, .. } | Self::Standing { reason, .. } => reason,
+            Self::NeedsOwner { .. } => "needsOwner",
             Self::Transport { retry_after, .. } => {
                 if retry_after.is_some() {
                     "rateLimited"
@@ -144,6 +155,7 @@ impl CliError {
             }
             Self::Refused { detail, .. }
             | Self::Standing { detail, .. }
+            | Self::NeedsOwner { detail, .. }
             | Self::Transport { detail, .. } => detail,
         }
     }
@@ -156,6 +168,10 @@ impl CliError {
         } = self
         {
             v["retryAfter"] = json!(s);
+        }
+        if let Self::NeedsOwner { line, owners, .. } = self {
+            v["cosign"] = json!(line);
+            v["owners"] = json!(owners);
         }
         v
     }
