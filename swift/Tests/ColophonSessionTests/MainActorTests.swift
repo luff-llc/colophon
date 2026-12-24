@@ -31,26 +31,26 @@ func physicalFootprint() -> UInt64 {
     return result == KERN_SUCCESS ? info.phys_footprint : 0
 }
 
-/// The same 5 ms timer on a thread of its own: how late it fires is how late the machine runs any thread, whatever the
-/// main actor does.
+/// The main-actor probe's timer in a task of the same priority off the main actor. The two differ only in the actor, so
+/// how late this one fires is how late the machine and the task pool run any task.
 final class MachineProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var worst: Duration = .zero
-    private var stopped = false
+    private var task: Task<Void, Never>?
     var worstLateness: Duration { lock.withLock { worst } }
     func start() {
-        let thread = Thread { [self] in
-            while !lock.withLock({ stopped }) {
+        task = Task.detached(priority: Task.currentPriority) { [weak self] in
+            let period = Duration.milliseconds(5)
+            while !Task.isCancelled {
                 let before = ContinuousClock.now
-                Thread.sleep(forTimeInterval: 0.005)
-                let late = ContinuousClock.now - before - .milliseconds(5)
-                lock.withLock { if late > worst { worst = late } }
+                try? await Task.sleep(for: period)
+                let late = ContinuousClock.now - before - period
+                guard let self else { return }
+                self.lock.withLock { if late > self.worst { self.worst = late } }
             }
         }
-        thread.qualityOfService = .userInteractive
-        thread.start()
     }
-    func stop() { lock.withLock { stopped = true } }
+    func stop() { task?.cancel(); task = nil }
 }
 
 /// Measures how late a main-actor timer fires while work runs elsewhere, and the footprint's peak.
