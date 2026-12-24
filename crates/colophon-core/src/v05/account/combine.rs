@@ -424,9 +424,19 @@ impl Account {
         plan
     }
 
+    /// Whether this library can keep another one's records. The homes of one that is closing take none,
+    /// so they would stay on this computer.
+    pub(crate) fn require_keeping(&self) -> Result<()> {
+        self.require_writable()?;
+        require(!self.is_closing(), "the library that would keep the records is closing itself: finish that, and choose the one it closes into")
+    }
+
     /// Validate the requested destination, including on retries after the successor was stored.
     pub fn check_close_destination(&self, into: &Account) -> Result<()> {
         require(self.id() != into.id(), "choose two different libraries")?;
+        if !self.is_combined_frozen() {
+            into.require_keeping()?;
+        }
         if let Some(successor) = self.combined_into() {
             return require(
                 &successor.into == into.id(),
@@ -434,7 +444,6 @@ impl Account {
             );
         }
         self.require_writable()?;
-        into.require_writable()?;
         require(
             self.test_copy_expiry().is_some() || into.test_copy_expiry().is_none(),
             "the kept library has an end date and this one has none",

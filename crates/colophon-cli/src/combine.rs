@@ -488,6 +488,8 @@ fn bring_in(
             .ok_or_else(|| CliError::refused("unavailable", "a file is no longer on this computer. Preview this step again"))
     })?;
     into.sync_import(env)?;
+    // Its own close may have started meanwhile, and then nothing of this was sent.
+    into.require_open()?;
     let check = into.engine.account().check_merge(&before, source.engine.account(), &spaces, &tried.absent)?;
     let whole = check == tried.check;
     if !whole {
@@ -590,7 +592,8 @@ fn close_aside(
     let own = if keys.already_closed { Default::default() } else { account.left_to(into.engine.account())? };
     let mut said = String::new();
     if !keys.already_closed {
-        said = format!("Closing can't be undone. From its first step on, this library takes no more changes on any device. The records stay in {}.",
+        said = format!("Closing can't be undone. From its first step on, this library takes no more changes on any device, \
+            once all its homes run this version. The records stay in {}.",
             into.engine.account().library_label().unwrap_or_else(|| into.dir.account.clone()));
         if !others.is_empty() {
             said.push_str(&format!("\nThese can still write to the library that closes: {}. What they have not sent \

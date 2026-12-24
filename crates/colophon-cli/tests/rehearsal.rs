@@ -1746,6 +1746,11 @@ fn a_close_that_was_cut_off_looks_again() {
     let at_home = |path: &Path| rig.world.borrow().sims[home.trim_end_matches('/')].files.keys().any(|file| path.ends_with(file));
     assert_eq!(on_phone.keys().filter(|path| !at_home(path)).count(), 1, "the one that could not go");
     assert_eq!(whole(&bring).value["left"], 0, "it can still be read");
+    // Nor can it keep what another library brings.
+    for (from, what) in [(&there, "--bring-in"), (&new, "--close")] {
+        let refused = rig.owner(&["combine", "--from", from, "--into", &device, what]).unwrap_err();
+        assert!(refused.detail().contains("is closing itself"), "{what}: {}", refused.detail());
+    }
     assert_eq!(step("--close").unwrap().value["combinedInto"]["into"], new);
     let synced = rig.agent(&["--as", "phone", "sync"]).unwrap();
     assert!(synced.text.unwrap().contains("was closed into"));

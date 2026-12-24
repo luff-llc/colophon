@@ -3038,7 +3038,7 @@ fn say(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply>
         Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
     };
     s.act(action)?;
-    s.sync(env)?;
+    s.publish(env)?;
     Ok(ok(json!({"ok": true, "id": id, "to": to}), "Sent.".into()))
 }
 
@@ -4565,7 +4565,7 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
             .account()
             .begin_resolution(&ns, accept, &remaining, fresh()?)?;
         s.act(action)?;
-        if let Err(error) = s.sync_required(env) {
+        if let Err(error) = s.sync_required(env).and_then(|()| s.require_open()) {
             // A later sync determines which decision won. Do not report
             // the requested outcome as final, or invite a second signature.
             return Ok(Reply {

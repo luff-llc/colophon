@@ -2722,7 +2722,7 @@ impl Account {
         without: &BTreeSet<(String, String)>,
     ) -> TransferResult<BringIn> {
         require(from.id() != into.id(), "choose two different libraries")?;
-        into.require_writable()?;
+        into.require_keeping()?;
         let (mut imports, mut source) = from.scoped_import_operations()?;
         let revisions = into.revisions(&source, false)?;
         // What each library holds, for the person: counted before the kept library's access
@@ -3216,7 +3216,7 @@ impl Account {
                     return Ok(None);
                 }
             }
-            into.require_writable()?;
+            into.require_keeping()?;
             from.check_close_destination(into)?;
             let source_signer = from.identity().id().to_owned();
             from.check_combine_amend(&source_signer)?;
