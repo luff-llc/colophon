@@ -35,6 +35,16 @@ internal object OwnRequest {
         return bytes
     }
 
+    /**
+     * Forgets the stored request of `memberId`, so the next one is new (a new `created`): only for a request this device
+     * gave up on, or one that ended or was turned down. Records are otherwise never removed.
+     */
+    fun forget(medium: RecordMedium, memberId: String) = when (medium) {
+        is FolderMedium -> medium.forgetRequest(path(memberId))
+        is MemoryMedium -> medium.forgetRequest(path(memberId))
+        else -> throw SessionError.DestinationChanged()
+    }
+
     /** The account a request envelope names (its body's `account`), or null when it does not parse. */
     fun account(raw: ByteArray): String? = try {
         val body = Json.obj(raw.toString(Charsets.UTF_8))?.string("body") ?: null

@@ -40,6 +40,35 @@ went wrong (`PASSKEY_CANCELLED`, `NO_PASSKEY_YET`, `PENDING`, `COULD_NOT_FINISH`
 `ColophonDevice.leave(app)` takes only this app out on this device; the other apps stay in. Removing an app's member
 is done from another device or with the passkey.
 
+## Asking to join, and letting devices in
+
+The same as on iPhone (`HomeInbox`, and `DeviceLibraryFlow`'s functions below). An app's request is a device's, so every
+home that keeps an inbox takes it.
+
+```kotlin
+// This phone asks: by a typed address, or by a short code another device types
+flow.askAnotherDevice(address)          // Waiting(code, …, atHome): the library's devices list it when atHome
+flow.askAnotherDevice()                 // flow.anotherDevice: the code (K7Q4-MP2X, 10 minutes)
+flow.watchAnotherDevice(everyMs = 2000) // while the code shows; once answered: Waiting(…, answeredBy)
+flow.stopAskingAnotherDevice()
+flow.checkAgain()                       // Open once let in; declinedAtMs set after Don't Allow
+flow.askAgain()                         // declined or ended: a new request; stopAsking() starts over
+
+// This phone lets others in
+flow.watchRequests(everyMs = 15000)     // flow.joinRequests: the devices waiting at the home
+flow.read(request.code)                 // then allow(asking), or refuse(asking), which declines at the home too
+flow.dontAllow(request)
+flow.letInByShortCode("k7q4 mp2x")      // the other device's request, to check; flow.awaitingCodeFrom while it waits
+```
+
+- Stop checking by itself once `declinedAtMs` is set or `hasEnded(now)`: show Ask Again and Start Over.
+- A home that keeps no inbox changes nothing on the screen: `atHome` stays false and the code is the way in.
+- An answered short code starts the same join as a typed address, and that join runs to its end when the screen that
+  watched the code goes away.
+- `facts(sessionState).devicesAsking` includes the devices waiting at the home. Build the facts again when
+  `joinRequests` changes. Only a device that can change the library's keys answers; the others can read `joinRequests`.
+- Declining and listing are `colophon.home.read` calls by this app's own key (`ColophonSession.inboxCall`).
+
 ## Chat apps through the relay
 
 `ChatGateway(relay, app, store, scope, library = libraryId) { body, pairing, mayPropose -> reply }` is the device side
