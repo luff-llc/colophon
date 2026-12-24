@@ -728,6 +728,9 @@ fn settings_made(made: &Value, unset: &Value, fresh: &Value) -> Vec<String> {
 fn is_record(path: &[String], value: &serde_json::Map<String, Value>) -> bool {
     (path.len() > 4 && path[..3] == ["Kinds", "state", "records"])
         || ["id", "revision", "clock"].iter().any(|field| value.get(*field).is_some_and(|v| v.is_string() || v.is_number()))
+        // What a module keeps around one: a book with its readings, a cell with its other versions, an
+        // annotation's thread, a feed.
+        || ["readings", "alternatives", "nodes", "responses"].iter().any(|field| value.get(*field).is_some_and(|v| v.is_object() || v.is_array()))
 }
 
 /// Whether a list is sorted by what its entries say, as a set is, not by when they were written.
@@ -1245,5 +1248,9 @@ mod tests {
         assert_eq!(differences(&one, &state("One", "b", 1), &json!({})), 3, "a choice, the queue and a reference");
         assert_eq!(differences(&one, &state("One", "a", 2), &json!({})), 1, "a record's own number counts");
         assert_eq!(differences(&one, &state("One", "b", 1), &one), 1, "what was never written says nothing");
+        // A thread that both have says so when it has another version, though it has no ID of its own.
+        let thread = |nodes: Value| json!({"projection": {"Module": {"state": {"graphs": {"t": {"nodes": nodes}}}}}});
+        let (short, long) = (thread(json!({"r1": {"text": "a"}})), thread(json!({"r1": {"text": "a"}, "r2": {"text": "b"}})));
+        assert_eq!(differences(&short, &long, &json!({})), 1, "another version in one thread");
     }
 }

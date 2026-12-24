@@ -1123,6 +1123,11 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
+/// The records on a computer.
+fn records_on(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    tree(dir).into_iter().filter(|(path, _)| path.components().any(|part| part.as_os_str() == "ops")).collect()
+}
+
 /// A library as a person has it: every app's records, an agent's writes and answer, a kind of
 /// their own, a private name and a file. It is rehearsed, moved through two interruptions,
 /// compared, picked up again after a late change, and then closed.
@@ -1737,12 +1742,14 @@ fn a_close_that_was_cut_off_looks_again() {
     let late = rig.agent(&["--as", "phone", "write", "notes", "createNotebook", r#"{"id": "late", "title": "late"}"#]);
     assert_eq!(late.unwrap().value["published"], false);
     assert_eq!(rig.home_ops(), sent, "a library that names its successor takes no more");
+    let on_phone = records_on(&rig.agent_root);
+    let at_home = |path: &Path| rig.world.borrow().sims[home.trim_end_matches('/')].files.keys().any(|file| path.ends_with(file));
+    assert_eq!(on_phone.keys().filter(|path| !at_home(path)).count(), 1, "the one that could not go");
     assert_eq!(whole(&bring).value["left"], 0, "it can still be read");
     assert_eq!(step("--close").unwrap().value["combinedInto"]["into"], new);
     let synced = rig.agent(&["--as", "phone", "sync"]).unwrap();
     assert!(synced.text.unwrap().contains("was closed into"));
-    let kept = rig.agent_ok(&["--as", "phone", "read", "notes"]).to_string();
-    assert!(kept.contains("late"), "what the phone could not send stays on it: {kept}");
+    assert_eq!(records_on(&rig.agent_root), on_phone, "what the phone could not send stays on it");
 }
 
 /// A notebook's article may be in a part that can't come in. The attachment then waits with it, and

@@ -186,10 +186,10 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             }
             let account = s.engine.account();
             let (frozen, into) = (account.is_combined_frozen(), account.combined_into().cloned());
-            let text = if let Some(into) = &into {
+            let text = if let Some(name) = successor(&s) {
                 format!(
-                    "This library {} into {}. Anything written here and not sent before that is only on this computer.",
-                    if frozen { "was closed" } else { "is closing" }, successor_name(into),
+                    "This library {} into {name}. Anything written here and not sent before that is only on this computer.",
+                    if frozen { "was closed" } else { "is closing" },
                 )
             } else if synced.changed.is_empty() {
                 "Up to date with the library's home.".to_string()
@@ -290,8 +290,8 @@ pub fn call_tool(
 /// and report the sync error separately for write, call and MCP.
 pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) -> Reply {
     let result = s.sync_active(env);
-    if let (Ok(_), Some(into)) = (&result, s.engine.account().combined_into()) {
-        let detail = format!("This library is closing into {} and takes no more changes. This one is only on this computer.", successor_name(into));
+    if let (Ok(_), Some(into)) = (&result, successor(s)) {
+        let detail = format!("This library is closing into {into} and takes no more changes. This one is only on this computer.");
         env.say(&detail);
         let error = CliError::refused("notGranted", &detail);
         value["published"] = json!(false);
@@ -301,8 +301,9 @@ pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) ->
     publication_result(env, value, result)
 }
 
-fn successor_name(into: &colophon_core::v05::account::CombinedLibrary) -> &str {
-    into.label.as_deref().unwrap_or(into.into.as_str())
+/// What the library that keeps this one's records is called, once this one names it.
+fn successor(s: &Session) -> Option<String> {
+    s.engine.account().combined_into().map(|into| into.label.clone().unwrap_or_else(|| into.into.as_str().to_owned()))
 }
 
 /// Report the completed exchange without starting another one after a refusal.

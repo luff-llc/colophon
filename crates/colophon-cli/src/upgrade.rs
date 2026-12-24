@@ -382,7 +382,11 @@ pub(crate) fn note_merge(result: &mut Value, check: &MergeCheck) {
 pub(crate) fn behind_text(v: &Value) -> String {
     let mut out = String::new();
     for ns in v["unread"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        out.push_str(&format!("\nIts key can't read all of {ns}, so that part is left out."));
+        out.push_str(&if v["unreadKinds"][ns].is_object() {
+            format!("\nIts key can't read all of {ns}: only the kinds it reads come in, and what is stored there and not in effect is not counted.")
+        } else {
+            format!("\nIts key can't read all of {ns}, so that part is left out.")
+        });
     }
     for (field, what) in [
         ("unreadKinds", "its key can't read them"),
