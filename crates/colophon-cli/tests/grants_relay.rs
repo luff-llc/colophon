@@ -194,7 +194,10 @@ fn a_library_has_two_owners_on_two_computers() {
     assert_eq!(run(&two, p, &["keys", "request", &address, "--label", "Second owner"])["request"], line);
     assert!(refused(&two, p, &["members"]).starts_with("awaitingApproval"));
     assert!(refused(&one, p, &["keys", "add", line, "--expires", "7d", "--yes"]).contains("no limits"));
-    let added = run(&one, p, &["keys", "add", line, "--yes"]);
+    // The computer that asks and the one that adds the key show the same check.
+    let check = asked["check"].as_str().unwrap();
+    assert!(refused(&one, p, &["keys", "add", line, "--check", "2222 2222 2222", "--yes"]).starts_with("checkDiffers"));
+    let added = run(&one, p, &["keys", "add", line, "--check", check, "--yes"]);
     assert_eq!(added["done"], true, "{added}");
 
     // The second computer is an owner with a device of its own.
