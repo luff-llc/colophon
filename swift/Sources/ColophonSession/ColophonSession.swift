@@ -40,6 +40,12 @@ import Observation
     }
     private(set) var libraryKeys: [Controller] = []
     private(set) var libraryOwnerSlots: [Set<String>] = []
+    /// Who follows the library, as its homes noted; empty until one has said.
+    private(set) var followers: [LibraryFollower] = []
+    /// Since when this app has got no further though a home has more of the library. It may pass by itself.
+    private(set) var cannotFollowSince: Date?
+    /// Set while this app can't use its own collections though the device is in the library.
+    private(set) var ownAccess: OwnAccess?
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
     public private(set) var context = UUID()
@@ -843,7 +849,9 @@ import Observation
                 case .waiting: continue
                 case .slotted, .gone: waitingSlots[id] = nil
                 case .current:
-                    let (outcome, snapshot) = try await worker.appointHomes([], adding: (waiting.spec, waiting.key))
+                    let (outcome, snapshot) = try await LeavingBehindWord.withheld {
+                        try await worker.appointHomes([], adding: (waiting.spec, waiting.key))
+                    }
                     apply(snapshot)
                     if outcome == .done { waitingSlots[id] = nil }
                 }
@@ -1344,6 +1352,10 @@ import Observation
         if snapshot.usable { everydayNamespaces = snapshot.everyday }
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
+        if followers != snapshot.followers { followers = snapshot.followers }
+        let cannotFollow = snapshot.cannotFollowSinceMs.map(DeviceLibraryFlow.date)
+        if cannotFollowSince != cannotFollow { cannotFollowSince = cannotFollow }
+        if ownAccess != snapshot.ownAccess { ownAccess = snapshot.ownAccess }
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
         usable = !lost
         if !lost { scheduleCheckpoint() }
@@ -1365,7 +1377,7 @@ import Observation
         }
     }
     private func invalidateContext() {
-        context = UUID(); usable = false; members = []; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
+        context = UUID(); usable = false; members = []; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; followers = []; cannotFollowSince = nil; ownAccess = nil; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
     }
     /// A read the engine refused as malformed is the caller's mistake (an argument outside the query's
@@ -1386,6 +1398,8 @@ import Observation
                 guard let self, canPublish(lease, generation) else { return }
                 await refresh()
             }
+        // Nothing failed: the change waits for the person's word.
+        case SessionError.leavesBehind: break
         case is ColophonError, is StorageError, is SessionKeyFailure, is KeyCustodyError:
             commandFailureRevision &+= 1
             fail(error)

@@ -24,5 +24,6 @@ enum NoticeWords {
     static let offline = "Couldn’t reach your home, so nothing was sent. Try again when this device is online."
     static let needsKey = "Only a device that can change your library’s keys can do this, such as the one that made it."
     static let changed = "Your library changed while this was open. Look at it again and try once more."
+    static let leavesBehind = "Some of your devices couldn’t follow your library after this, so nothing changed. Update the app on them, then try again."
     static let didNotFinish = "That didn’t finish. Nothing changed. Try again."
 }
