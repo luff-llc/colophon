@@ -319,6 +319,11 @@ impl State {
             })?;
             fields.insert(digest, document.to_json());
         }
+        crate::v05::require(
+            self.is_v1() || fields.is_empty(),
+            "apps from before 1.0 can't read a law that asks a rule, and would stop syncing this whole library: \
+             move the library to 1.0 first (colophon upgrade)",
+        )?;
         Ok((!fields.is_empty()).then_some(Value::Object(fields)))
     }
 

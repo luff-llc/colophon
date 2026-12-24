@@ -1021,11 +1021,6 @@ impl Derived {
         let kind = state
             .kind_at(ns, name, seq)
             .ok_or_else(|| malformed("the namespace declares no such kind"))?;
-        // Versions from before 1.0 refuse such a write and go on showing the old value.
-        crate::v05::require(
-            state.is_v1() || !payload.as_object().is_some_and(|p| p.values().any(Value::is_null)),
-            "a field can be taken away only in a 1.0 library: older apps would still show it",
-        )?;
         // Generic writes advance past the durable clock. Live heads are only defined for
         // built-in kinds; the namespace's durable projection is the signing basis.
         let Some(crate::domain::ProjectionState::Kinds { state: fold, .. }) =

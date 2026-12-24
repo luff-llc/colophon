@@ -102,7 +102,9 @@ tested against the owner's own library.
      more, so a kind that wants one starts there.
      `basis`, `basisFree`, `once`, `maker`, a kind's `language` and a `null` that takes a field away
      came with 1.0. An app from before it refuses the whole entry that declares such a kind, and
-     syncs nothing in the library after it, so they are written only in 1.0 libraries.
+     syncs nothing in the library after it, so they are written only in 1.0 libraries, as are a law
+     that asks a rule and a member link without a home's address. This keeps apps from doing it by
+     accident. It is no protection from a member with a build of its own.
    - Every reader with the namespace key checks the rules at the operation's position in fold order. An SDK
      refuses an invalid write before signing. An invalid signed payload increments `invalid`
      and leaves the record alone. Homes verify the signed kind authority without opening records.

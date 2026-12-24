@@ -1514,6 +1514,14 @@ impl Account {
             if namespace == crate::v05::names::NAMESPACE && kind == crate::v05::names::RECORD {
                 crate::v05::names::normalize_payload(&mut payload)?;
             }
+            // Versions from before 1.0 refuse such a write and go on showing the old value.
+            let clears = |p: &Value| p.as_object().is_some_and(|p| p.values().any(Value::is_null));
+            let brought = payload["children"].as_array().filter(|_| kind == crate::imports::BATCH_KIND);
+            require(
+                self.d.auth.state().is_v1()
+                    || !(clears(&payload) || brought.is_some_and(|all| all.iter().any(|c| clears(&c["payload"])))),
+                "a field can be taken away only in a 1.0 library: older apps would still show it",
+            )?;
             if !kind.starts_with("colophon.") {
                 self.d.check_kind_write(namespace, kind, &payload, &me, level)?;
             }

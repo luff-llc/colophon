@@ -174,7 +174,8 @@ impl PreparedMemberLink {
             super::ids::is_key_id(member),
             "member.link: invalid member key ID",
         )?;
-        let own = home.is_empty() && project == state.account().as_str();
+        // An app from before 1.0 refuses a link without an address, and stops at its entry.
+        let own = home.is_empty() && state.is_v1() && project == state.account().as_str();
         require(own || valid_home(home), "member.link: invalid home endpoint")?;
         let head = state
             .history()

@@ -2368,57 +2368,35 @@ fn a_key_a_pending_removal_would_remove_is_suspended_by_a_signer_of_it() {
     let _ = seed;
 }
 
-/// Where a rule this version cannot run decides who may suspend a key or stop a removal, it is not
-/// told that nobody may.
+/// Apps from before 1.0 stop at a law that asks a rule, and at a link without a home's address.
 #[test]
-fn a_suspension_or_a_veto_that_turns_on_an_unknown_rule_needs_a_newer_reader() {
-    before_v1();
-    let mut f = create(&["notes"]);
-    let d2 = add_second_device(&mut f, &["approve"]);
-    let h = appoint_home(&mut f);
-    let rule = json!({"format": "colophon/rule/1", "engine": "abacus/9", "beads": 100});
-    let digest = digest(&canonical(&rule).unwrap());
-    let (me, world) = f.account.law_world();
-    let mut law = colophon_law::file::law_json(world.law(&me).unwrap());
-    let either = json!({"atLeast": 1, "of": [{"key": f.d}, {"key": f.p}]});
-    law["sensitive"] = json!({"both": [either, {"rule": digest, "with": {}}]});
-    law["defaultLevel"] = json!("amend");
-    law["levels"] = json!({"suspend": "sensitive", "veto": "sensitive"});
-    law["grants"] = json!([]);
-    let law = colophon_law::file::parse_law(&law).unwrap();
-    let evidence = f
-        .account
-        .begin_law_evidence(LawChange::Amend(law), vec![], &[f.d.clone()])
-        .unwrap()
-        .with_rules([rule]);
-    run(&mut f.account, &f.host, evidence);
+fn a_rule_or_a_link_older_apps_cannot_read_is_not_written_before_1_0() {
+    for old in [false, true] {
+        if old {
+            before_v1();
+        }
+        let mut f = create(&["notes"]);
+        let rule = json!({"format": "colophon/rule/1", "engine": "abacus/9", "beads": 100});
+        let digest = digest(&canonical(&rule).unwrap());
+        let (me, world) = f.account.law_world();
+        let mut law = colophon_law::file::law_json(world.law(&me).unwrap());
+        let either = json!({"atLeast": 1, "of": [{"key": f.d}, {"key": f.p}]});
+        law["sensitive"] = json!({"both": [either, {"rule": digest, "with": {}}]});
+        let law = colophon_law::file::parse_law(&law).unwrap();
+        let evidence = f
+            .account
+            .begin_law_evidence(LawChange::Amend(law), vec![], &[f.d.clone()])
+            .unwrap()
+            .with_rules([rule]);
+        let votes = f.host.vote(&evidence);
+        let made = f.account.begin_law(evidence, votes);
+        assert_eq!(made.as_ref().is_err_and(|e| e.to_string().contains("before 1.0")), old, "{:?}", made.err());
+        assert_eq!(made.is_ok(), !old);
 
-    let now = f.account.now_ms();
-    let acct = f.account.id().as_str().to_string();
-    let action = f
-        .account
-        .begin_remove_controller(&[d2.clone()], &[], &[f.d.clone()], TransitionRule::Control, None)
-        .unwrap();
-    let done = run(&mut f.account, &f.host, action);
-    let t = pending_digest(&done.pending[0]);
-    hold_pending(&mut f.account, vec![receipt(&acct, &f.host, &h, &t, now + 10 * SEC)]);
-
-    let suspend = f.account.begin_suspend(&d2, &t, &f.d);
-    assert_eq!(suspend.unwrap_err().code(), "newerFormat");
-    let p = Account::open_with_modules(
-        f.account.objects().clone(),
-        vec![],
-        None,
-        Identity::Controller(f.p.clone()),
-        now,
-        &data_modules::registry(),
-    )
-    .unwrap();
-    let veto = p.begin_veto(&t, &[f.p.clone()]);
-    assert_eq!(veto.unwrap_err().code(), "newerFormat");
-    // Nor is a person told that their keys won't do.
-    let signers = p.suggest_signers(&[f.p.clone()], colophon_core::v05::account::SignerChoice::Veto);
-    assert_eq!(signers.unwrap_err().code(), "newerFormat");
+        let member = f.host.identity(40);
+        let link = f.account.begin_member_link_proof(f.account.id().as_str(), &member, "");
+        assert_eq!(link.is_ok(), !old);
+    }
 }
 
 #[test]
@@ -4837,7 +4815,7 @@ fn kinds_v2_rules_refuse_and_fold_in_order() {
 
 /// An app from before 1.0 refuses the whole entry and stops there, so the writer never makes it.
 #[test]
-fn kinds_older_apps_cannot_read_are_only_for_1_0_libraries() {
+fn kinds_older_apps_cannot_read_are_not_written_before_1_0() {
     for old in [false, true] {
         if old {
             before_v1();
