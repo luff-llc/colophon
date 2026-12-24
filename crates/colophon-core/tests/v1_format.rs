@@ -259,6 +259,12 @@ fn the_bounds_listed_are_the_bounds_read() {
     ] {
         assert_eq!(b[name], value, "{name}");
     }
+    use colophon_core::v05::history::law::{DAY_EIGHTHS, IDLE_CANCEL, RENEW};
+    let mut shares = json!({"cancelNothing": IDLE_CANCEL, "renew": RENEW});
+    for (operation, eighths) in DAY_EIGHTHS {
+        shares[*operation] = json!(eighths);
+    }
+    assert_eq!(format()["founding"]["rateEighths"], shares);
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
     let operations: serde_json::Map<String, Value> = OPERATIONS
         .iter()
@@ -347,7 +353,7 @@ fn answer(case: &Value) -> Value {
         .map(|e| sha(&body_of(&serde_json::from_slice(e).unwrap())))
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter(|id| enact_body(state, id, now).is_ok())
+        .filter(|id| enact_body(state, id, now.max(state.last_issued_ms())).is_ok())
         .collect();
     let mut members: Vec<String> = state
         .members()

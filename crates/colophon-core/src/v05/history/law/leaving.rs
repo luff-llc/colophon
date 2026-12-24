@@ -13,6 +13,7 @@ use crate::v05::history::state::{HeadSet, HomeStatus, Outcome, Pending};
 use crate::v05::{bad_signature, malformed, require, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_law::leaving::{may_leave, permits_joint, Departure, JointStatement, LeaveStatement};
+use colophon_law::model::speaks;
 use colophon_law::modules::grant;
 use colophon_law::signed::Signable;
 use colophon_law::{Grant, Law, Validator, World};
@@ -492,8 +493,13 @@ impl State {
         match told {
             Signable::Leave(s) => {
                 held_here(s.seen.iter().map(|(a, _)| a).chain([&s.target]).collect())?;
-                // The grants that ended are already out of `world`.
-                if !may_leave(&world, &[], evidence::DOMAIN, &keys, s) {
+                // The grants that ended are already out of `world`. The law lets whoever speaks for the holder
+                // leave; a history is stricter: a grant that anyone holds is nobody's to end. That is read from
+                // every law here, since the statement chooses what `seen` lists.
+                let open = world.law(&s.target).is_some_and(|law| {
+                    law.grants.iter().any(|g| g.id == s.grant && speaks(&world, &[], &g.holder))
+                });
+                if open || !may_leave(&world, &[], evidence::DOMAIN, &keys, s) {
                     return Err(bad_signature("only its holder ends a grant this way").into());
                 }
                 let grant = (s.target.clone(), s.grant.clone(), s.since);

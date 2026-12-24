@@ -1,7 +1,7 @@
 //! Authority-style envelopes (§4.1): `body`, and optionally `signature`, `assertion`,
 //! `cosignatures` and `additions`. Used for authority entries, transitions and
 //! vetoes. Recording entries carry only `body`.
-use crate::v05::encoding::{canonical_body, decode_base64, strict_parse, Obj};
+use crate::v05::encoding::{canonical_body, numbers_are_whole, decode_base64, strict_parse, Obj};
 use crate::v05::ids::is_key_id;
 use crate::v05::signature::AssertionBytes;
 use crate::v05::{malformed, require, Result};
@@ -106,6 +106,12 @@ impl AuthEnvelope {
         let additions = items(&mut o, "additions")?;
         o.finish_closed()?;
         let value = canonical_body(&body, body_bound)?;
+        if value["protocol"] == super::law::PROTOCOL {
+            require(
+                numbers_are_whole(&value),
+                "a number that is not whole, or too large",
+            )?;
+        }
         let by = value
             .get("by")
             .and_then(Value::as_str)

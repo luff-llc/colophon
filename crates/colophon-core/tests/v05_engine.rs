@@ -1926,6 +1926,7 @@ fn grants_requests_and_principals() {
     let known: BTreeSet<Vec<u8>> = BTreeSet::new();
     let ns = vec!["notes".to_string()];
     let ctx = GrantContext {
+        complete: true,
         account: &account,
         issued_ms: parse_date("2026-11-11T08:00:01Z").unwrap(),
         namespaces: &ns,

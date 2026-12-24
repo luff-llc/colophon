@@ -289,6 +289,10 @@ fn two_owners_decide_together() {
         assert_eq!(half["waiting"], true, "{half}");
         assert!(refused(&agent, p, &["read", "notes"]).starts_with("awaitingApproval"));
         let change = line(&half, "cosign");
+        // The line carries no keys. Completing the change gives them: the agent reads below.
+        let sent: Value = serde_json::from_slice(&decode(&change)).unwrap();
+        assert_eq!(sent["change"]["members"][0]["shares"], serde_json::json!([]), "{sent}");
+        assert!(refused(second, p, &["cosign", &change, "--drop-late-writes"]).starts_with("usage"));
         // A change that was altered on the way is not the one the first owner signed.
         let mut v: Value = serde_json::from_slice(&decode(&change)).unwrap();
         v["change"]["law"]["amendDelay"] = Value::from(9);

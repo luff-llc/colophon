@@ -9,6 +9,8 @@ pub fn cases(out: &mut Out) {
     keys_without_end(out);
     a_day_of_a_key(out);
     a_day_of_a_library(out);
+    a_day_a_device_fills(out);
+    a_day_while_changes_wait(out);
     a_second_home_ends_in_the_wait(out);
 }
 
@@ -95,6 +97,85 @@ fn a_day_of_a_library(out: &mut Out) {
     c.write(out, "a-day-of-a-library");
 }
 
+const SHARED: &str = "No key can fill the library's day and hold off what is done against it. An act, a member let in, a grant given up, a renew and a cancellation while nothing waits may use half of what the policy says for the account; an end and a proposed recovery five eighths; a proposal three quarters; a change of law, an enactment and a cancellation of what waits all of it. Beyond its part an entry is malformed.";
+
+fn a_day_a_device_fills(out: &mut Out) {
+    let mut c = founded_with("A device fills its part of the day and is still taken out", SHARED, 64, 64);
+    let home = c.home(&A, 10);
+    let mut l = c.next(json!({}));
+    l["levels"]["notes.write"] = json!("use");
+    l["grants"].as_array_mut().unwrap().push(grant("device", key(&*K1), &["notes.write"]));
+    c.amend_with(&l, vec![descriptor(&K1, "Device")], sg![A], 60);
+    for n in 0..30 {
+        let env = c.sign(&c.act("act", "notes.write", sg![K1], 61 + n));
+        c.receipts.push(c.receipt(&home, &env, 61 + n));
+        c.accept(env);
+    }
+    // An owner's own acts are held to the same.
+    for by in [&*K1, &*A] {
+        let env = c.sign(&c.act("act", "notes.write", &[by], 100));
+        c.receipts.push(c.receipt(&home, &env, 100));
+        c.refuse(env, "malformed");
+    }
+    // Nothing waits, so there is nothing to hold off.
+    c.refuse(c.sign(&c.act("cancel", "cancel", sg![A], 110)), "malformed");
+    let mut without = c.law.clone();
+    without["grants"].as_array_mut().unwrap().retain(|g| g["id"] != "device");
+    c.amend(&without, sg![A], 111);
+    for n in 0..31 {
+        passes(&mut c, sg![A], 112 + n);
+    }
+    c.refuse(again(&c, sg![A], 145), "malformed");
+    c.answer(sg![K1], "notes.write", 150, false);
+    c.write(out, "a-day-a-device-fills");
+}
+
+fn a_day_while_changes_wait(out: &mut Out) {
+    let mut c = founded_with("Proposals fill their part of the day and can still be cancelled", SHARED, 64, 64);
+    let home = c.home(&A, 10);
+    let mut l = c.next(json!({"recovery": key(&*B), "amendDelay": 100, "recoveryDelay": 200}));
+    l["levels"]["notes.write"] = json!("use");
+    l["levels"]["member.remove"] = json!("sensitive");
+    l["grants"].as_array_mut().unwrap().push(grant("device", key(&*K1), &["notes.write"]));
+    l["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K));
+    let mut e = c.change("amend", &l, sg![A], 60);
+    e.keys = vec![descriptor(&*B, "Recovery"), descriptor(&*K1, "Device")];
+    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(AGENT_K.id.clone());
+    for n in 0..30 {
+        let env = c.sign(&c.act("act", "notes.write", sg![K1], 61 + n));
+        c.receipts.push(c.receipt(&home, &env, 61 + n));
+        c.accept(env);
+    }
+    let env = c.sign(&c.act("act", "notes.write", sg![K1], 95));
+    c.receipts.push(c.receipt(&home, &env, 95));
+    c.refuse(env, "malformed");
+    let ends = Entry {
+        fields: json!({"removed": [nothing_kept(&AGENT_K)]}),
+        ..c.act("end", "member.remove", sg![A], 96)
+    };
+    let me = c.id();
+    c.left(c.sign(&ends), &me, &AGENT_K.id, 2);
+    let wanted = c.next(json!({"amendDelay": 90}));
+    for n in 0..7 {
+        c.propose("proposeRecovery", &wanted, sg![B], 100 + n);
+    }
+    c.refuse(c.sign(&c.change("proposeRecovery", &wanted, sg![B], 110)), "malformed");
+    for n in 0..8 {
+        c.propose("propose", &wanted, sg![A], 111 + n);
+    }
+    c.refuse(c.sign(&c.change("propose", &wanted, sg![A], 120)), "malformed");
+    let env = c.sign(&c.act("cancel", "cancel", sg![A], 121));
+    c.accept(env);
+    c.law["revision"] = json!(c.revision() + 1);
+    c.waiting.clear();
+    // Nothing waits any more, so there is nothing to hold off.
+    c.refuse(c.sign(&c.act("cancel", "cancel", sg![A], 122)), "malformed");
+    c.write(out, "a-day-while-changes-wait");
+}
+
 /// First entries, and whether a library may start with each.
 pub fn founding(format: &Value) -> Vec<u8> {
     let now = 86_400;
@@ -161,6 +242,36 @@ pub fn founding(format: &Value) -> Vec<u8> {
     ] {
         add(&format!("{at} is {v}").chars().take(80).collect::<String>(), &edit(at, v), &*A, expect);
     }
+    // What a newer version may have added is said first, whatever else is wrong.
+    let mut body = good.clone();
+    body["keyring"]["controllers"][0]["note"] = json!("more");
+    add("a controller has a field more", &body, &*A, "newerFormat");
+    let mut body = good.clone();
+    body["keyring"]["controllers"][0]["key"]["note"] = json!("more");
+    add("a controller's key has a field more", &body, &*A, "newerFormat");
+    let mut body = good.clone();
+    body["keyring"]["controllers"][0]["roles"].as_array_mut().unwrap().push(json!("zeal"));
+    add("a controller has a role nobody knows", &body, &*A, "newerFormat");
+    let slot = good["keyring"]["slots"][0].clone();
+    for (why, slots) in [
+        ("no slot", json!([])),
+        ("a slot that is nothing", json!([null])),
+        ("a slot of a kind nobody knows", json!([with(&slot, json!({"kind": "written"}))])),
+        ("a slot of another key", json!([with(&slot, json!({"controllers": [B.id]}))])),
+        ("a slot without a label", json!([with(&slot, json!({"label": ""}))])),
+        ("a slot with a field more", json!([with(&slot, json!({"note": "more"}))])),
+        ("too many slots", Value::Array(vec![slot.clone(); 257])),
+    ] {
+        add(why, &edit("/keyring/slots", slots), &*A, "malformed");
+    }
+    for (why, number) in [("whole", json!(9_007_199_254_740_991_u64)), ("negative", json!(-1))] {
+        add(&format!("a field more, a {why} number"), &with(&good, json!({"note": number})), &*A, "newerFormat");
+    }
+    let mut body = good.clone();
+    body["keyring"]["controllers"][0]["key"]["rp"] = json!("a.example");
+    add("a raw key has a passkey's field", &body, &*A, "malformed");
+    let body = with(&good, json!({"label": "", "note": "more"}));
+    add("no label, and a field more", &body, &*A, "newerFormat");
     pretty(&json!({"rule": rule, "now": ts(now), "cases": cases}))
 }
 

@@ -222,8 +222,11 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                 Ok(Validator::either(v, w))
             } else if let Some(k) = m.get("atLeast") {
                 only_fields(m, &["atLeast", "of"], "\"atLeast\"")?;
-                let k = usize::try_from(nat(k, "\"atLeast\"")?)
-                    .map_err(|_| FileError("\"atLeast\" is too large".into()))?;
+                // The same limit on every machine, whatever the size of its numbers.
+                let k = u32::try_from(nat(k, "\"atLeast\"")?)
+                    .ok()
+                    .and_then(|k| usize::try_from(k).ok())
+                    .ok_or_else(|| FileError("\"atLeast\" is at most 4294967295".into()))?;
                 let of = m
                     .get("of")
                     .and_then(Value::as_array)

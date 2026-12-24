@@ -1,7 +1,7 @@
 //! A member may keep reading after its permission to write or propose has ended.
 //! Each loss closes one interval with the exact headers the owner approved.
 
-use super::{carries_member, state::WriteChange, Access, Law, Obj, State};
+use super::{carries_member, state::WriteChange, Access, Carried, Law, Obj, State};
 use crate::v05::{
     encoding::is_digest, malformed, records::KeptSet, require, write::records::MAX_KEPT_DIGESTS,
     Result,
@@ -37,6 +37,16 @@ enum Turn {
     /// It had run out by itself at `until`, with no entry to say so. The change gives it back
     /// (`again`) or leaves less than it was.
     RanOut { until: i64, again: bool },
+}
+
+/// What a waiting change does, once it is in force, to writing it says nothing of.
+#[derive(Debug, Default)]
+pub(crate) struct Unsaid {
+    /// The permissions it closes with nothing kept.
+    pub closed: Vec<Scope>,
+    /// The permissions that stay, but ran out by a date the change sets, and the last moment of
+    /// each: what was written later is lost.
+    pub ran_out: Vec<(Scope, i64)>,
 }
 
 /// The namespace and digest of the newest record of one chain.
@@ -106,43 +116,103 @@ impl State {
     fn writing_changes(&self, next: &Self, at_ms: i64) -> BTreeMap<Scope, (usize, Turn)> {
         let mut changes = BTreeMap::new();
         let next_law = next.standing_law();
+        for (index, scope, need) in self.permissions() {
+            let (id, ns, _) = &scope;
+            // A member whose grant ends uses the separate removal rule.
+            if !carries_member(&next_law, id) {
+                continue;
+            }
+            let before = self.law_lets_write(id, ns, need, at_ms);
+            let after = next.law_lets_write(id, ns, need, at_ms);
+            let ran_out = || {
+                let until = self.ran_out_at(index, ns, need, at_ms)?;
+                // The law in force later says the same of what was written in time.
+                (after || !next.law_lets_write(id, ns, need, until))
+                    .then_some(Turn::RanOut { until, again: after })
+            };
+            let turn = match (before, after) {
+                (true, true) => None,
+                (true, false) => Some(Turn::Closes),
+                (false, true) => ran_out().or(Some(Turn::Opens)),
+                (false, false) => ran_out(),
+            };
+            if let Some(turn) = turn {
+                changes.insert(scope, (index, turn));
+            }
+        }
+        changes
+    }
+
+    /// Every writing permission in the terms of the members still in, homes aside: the member's
+    /// place, the permission and the access it takes.
+    fn permissions(&self) -> Vec<(usize, Scope, Access)> {
+        let mut out = Vec::new();
         for (index, member) in self.members.iter().enumerate() {
             if member.revoked_seq.is_some() || member.home != super::state::HomeStatus::NotHome {
                 continue;
             }
             let id = member.request.member_id();
-            // A member whose grant ends uses the separate removal rule.
-            if !carries_member(&next_law, &id) {
-                continue;
-            }
             for entry in member.terms.records().unwrap_or_default() {
-                let ns = &entry.namespace;
                 for need in [Access::Write, Access::Propose] {
-                    if entry.access < need {
-                        continue;
-                    }
-                    let proposal = need == Access::Propose;
-                    let before = self.law_lets_write(&id, ns, need, at_ms);
-                    let after = next.law_lets_write(&id, ns, need, at_ms);
-                    let ran_out = || {
-                        let until = self.ran_out_at(index, ns, need, at_ms)?;
-                        // The law in force later says the same of what was written in time.
-                        (after || !next.law_lets_write(&id, ns, need, until))
-                            .then_some(Turn::RanOut { until, again: after })
-                    };
-                    let turn = match (before, after) {
-                        (true, true) => None,
-                        (true, false) => Some(Turn::Closes),
-                        (false, true) => ran_out().or(Some(Turn::Opens)),
-                        (false, false) => ran_out(),
-                    };
-                    if let Some(turn) = turn {
-                        changes.insert((id.clone(), ns.clone(), proposal), (index, turn));
+                    if entry.access >= need {
+                        let scope = (id.clone(), entry.namespace.clone(), need == Access::Propose);
+                        out.push((index, scope, need));
                     }
                 }
             }
         }
-        changes
+        out
+    }
+
+    /// What the waiting change `id` does to writing it says nothing of, judged as its enactment
+    /// will be ([`State::check_writing`]). `law` and `effects` are the change's own
+    /// ([`State::proposed_law`]).
+    pub(crate) fn unsaid(
+        &self,
+        id: &str,
+        law: &Law,
+        effects: &Carried,
+        now_ms: i64,
+    ) -> Result<Unsaid> {
+        let entry = self.waiting_proposal(id)?;
+        let mut next = self.preview_law(law, &effects.accounts);
+        next.keep_ended(self, entry.seq);
+        let changes = self.writing_changes(&next, entry.issued);
+        let rows = self.still_to_close(id, effects.retained.clone())?;
+        let mut rows = rows.iter().peekable();
+        let mut out = Unsaid::default();
+        for (scope, (index, turn)) in &changes {
+            if *turn != Turn::Closes {
+                continue;
+            }
+            if self.closes_unsaid(*index, scope, entry.seq, rows.peek().copied()) {
+                out.closed.push(scope.clone());
+            } else {
+                rows.next();
+            }
+        }
+        for (index, scope, need) in self.permissions() {
+            let (member, ns, _) = &scope;
+            if changes.contains_key(&scope) || next.law_lets_write(member, ns, need, now_ms) {
+                continue;
+            }
+            let until = next
+                .ran_out_at(index, ns, need, now_ms)
+                .filter(|until| self.law_lets_write(member, ns, need, until + 1));
+            if let Some(until) = until {
+                out.ran_out.push((scope, until));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether an entry closes a permission with nothing kept, for whoever signed it at `signed`
+    /// could not name it: it was given later, or is lost only because a grant ended later. `row`
+    /// is the next one the entry has.
+    fn closes_unsaid(&self, index: usize, scope: &Scope, signed: u64, row: Option<&Value>) -> bool {
+        let (id, ns, proposal) = scope;
+        self.gained_since(index, ns, *proposal, signed)
+            || (self.ended_since(signed) && !row.is_some_and(|row| row_is(row, id, ns, *proposal)))
     }
 
     fn law_lets_write(&self, id: &str, ns: &str, need: Access, at_ms: i64) -> bool {
@@ -197,30 +267,25 @@ impl State {
         let mut items = items.into_iter().peekable();
         let mut remaining = MAX_KEPT_DIGESTS;
         let mut changes = Vec::new();
-        for ((id, namespace, proposal), (index, turn)) in self.writing_changes(next, at_ms) {
+        for (scope, (index, turn)) in self.writing_changes(next, at_ms) {
             let mut until_ms = None;
             let (digests, heads) = if turn == Turn::Opens {
                 (None, Vec::new())
             } else if let Turn::RanOut { until, again } = turn {
                 until_ms = Some(until);
                 ((!again).then(Vec::new), Vec::new())
-            } else if self.gained_since(index, &namespace, proposal, signed) {
-                // Given while the change waited, so nobody who signed it could name it.
-                (Some(Vec::new()), Vec::new())
-            } else if self.ended_since(signed)
-                && !items.peek().is_some_and(|row| row_is(row, &id, &namespace, proposal))
-            {
-                // Lost only because a grant ended while the change waited: as above.
+            } else if self.closes_unsaid(index, &scope, signed, items.peek()) {
                 (Some(Vec::new()), Vec::new())
             } else {
+                let (id, namespace, proposal) = &scope;
                 let item = items
                     .next()
                     .ok_or_else(|| malformed("missing retained permission"))?;
                 let mut row = Obj::new(item, "retained[]")?;
-                let level = if proposal { "propose" } else { "write" };
+                let level = if *proposal { "propose" } else { "write" };
                 require(
-                    row.key_id("member")? == id
-                        && row.string("namespace")? == namespace
+                    row.key_id("member")? == *id
+                        && row.string("namespace")? == *namespace
                         && row.string("level")? == level,
                     "retained must name exactly the lost permissions in order",
                 )?;
@@ -233,6 +298,7 @@ impl State {
                 remaining -= values.len();
                 (Some(digests_in(values)?), digests_in(heads)?)
             };
+            let (_, namespace, proposal) = scope;
             changes.push((
                 index,
                 WriteChange {

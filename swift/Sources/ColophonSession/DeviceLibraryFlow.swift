@@ -430,7 +430,11 @@ import os
     // The launch in progress, for the core's device machine (`drive`).
     @ObservationIgnored var machine = DeviceMachine()
     /// The engine an effect opened, until the machine says whether it is shown.
-    @ObservationIgnored private var pendingCandidate: ColophonSession?
+    @ObservationIgnored private var pendingCandidate: ColophonSession? {
+        didSet { if let pendingCandidate { candidateForTests?(pendingCandidate) } }
+    }
+    /// Test hook: called with a library as soon as an effect has it, before it is read or shown.
+    @ObservationIgnored var candidateForTests: (@MainActor (ColophonSession) -> Void)?
     /// An open the passkey already did, reported when the machine asks to open.
     @ObservationIgnored private var pendingOpened: DeviceMachine.Opened?
     /// This device's request while it waits to be let in.
@@ -2904,7 +2908,7 @@ import os
                 // The kept library's own copy on this device must answer reads before the app is handed it, or the
                 // app's first read fails ("Couldn't open your library").
                 let declared = try await candidate.worker.declaredNamespaces()
-                for space in app.namespaces where declared.contains(space) { _ = try await candidate.view(namespace: space) }
+                for space in app.namespaces where declared.contains(space) { try await Self.answersReads(candidate, space) }
             }
             let firstOpenHere = !(launchRecords?.hasRecords ?? false) && !note.apps.contains(settings.appName)
             // A test library's end is read from the loaded library: with the load deferred, after it (`open`).
@@ -2918,6 +2922,16 @@ import os
                 // (or never opened it here) is not "already using" it.
                 otherApps: note.apps.filter { $0 != settings.appName }, firstOpenHere: firstOpenHere))
         }
+    }
+
+    /// Whether `session` answers a read of `namespace`. One that something new arrived under, such as another device's
+    /// item, is read again: that is no reason not to open.
+    private static func answersReads(_ session: ColophonSession, _ namespace: String) async throws {
+        for _ in 0..<8 {
+            do { _ = try await session.view(namespace: namespace); return }
+            catch SessionError.staleRevision { continue }
+        }
+        throw SessionError.staleRevision
     }
 
     /// A test library's end. With the load deferred it is read once the library loads, and the first screen doesn't
