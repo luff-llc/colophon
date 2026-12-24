@@ -474,7 +474,8 @@ enum Class {
     /// Writes, with what they write.
     Write(Vec<HomeWrite>),
     /// `GET {base}/requests` or `POST {base}/requests/<member ID>/decline`: the inbox of join
-    /// requests, and `GET {base}/readers`, for the library's own keys and devices only (`inbox::may_answer_requests`).
+    /// requests, and `GET {base}/readers`, for the library's own keys and devices only
+    /// (`inbox::may_answer_requests`).
     InboxAnswer,
 }
 

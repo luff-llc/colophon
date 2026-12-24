@@ -300,6 +300,11 @@ fn every_reason_has_what_still_works_and_a_way_on() {
             refusal: HomeRefusal::Unnamed,
         },
         Reason::UpdateRequired,
+        Reason::CannotFollow { since_ms: 1 },
+        Reason::AppAccessEnded {
+            since_ms: None,
+            removed: false,
+        },
         Reason::KeysUnavailable,
         Reason::DeviceFull,
         Reason::StorageUnavailable,
@@ -425,6 +430,17 @@ fn the_reason_vectors_match_the_core() {
             refusal: HomeRefusal::Unnamed,
         },
         Reason::UpdateRequired,
+        Reason::CannotFollow {
+            since_ms: NOW as i64,
+        },
+        Reason::AppAccessEnded {
+            since_ms: Some(NOW as i64),
+            removed: true,
+        },
+        Reason::AppAccessEnded {
+            since_ms: None,
+            removed: false,
+        },
         Reason::KeysUnavailable,
         Reason::DeviceFull,
         Reason::StorageUnavailable,

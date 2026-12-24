@@ -1,0 +1,337 @@
+//! Who follows a library, through the engine (`v05::readers`): a change some reader couldn't read
+//! waits for a person, the packed format waits for every device in use, a home's list is asked for
+//! sparingly and only where it is kept, and an engine that gets no further says since when.
+#![allow(clippy::unwrap_used)]
+#[path = "v05_engine_support/mod.rs"]
+mod support;
+use colophon_core::v05::account::Identity;
+use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response};
+use colophon_core::v05::engine::{Engine, EngineOptions, Saved};
+use colophon_core::v05::readers::{Follows, HEADER, IN_USE_MS, READS, STUCK_MS};
+use colophon_core::v05::Failure;
+use serde_json::{json, Value};
+use support::*;
+
+const NOW: i64 = T0 + 3 * HOUR;
+const NOTES: &str = "notes";
+const MINUTE: i64 = 60 * SEC;
+
+/// A home that keeps readers (when `listed` is set), in front of the simulated one.
+struct Keeping<'a> {
+    inner: &'a mut SimHome,
+    listed: Option<Value>,
+    /// Serves no history though its head says there is more.
+    withhold: bool,
+    /// Answers every request for the history with 503.
+    down: bool,
+    seen: Vec<Request>,
+}
+impl Wire for Keeping<'_> {
+    fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+        self.seen.push(req.clone());
+        let path = req.url.strip_prefix("https://home.example").unwrap_or("");
+        let answer = |status, body: Value| Response {
+            status,
+            headers: vec![],
+            body: serde_json::to_vec(&body).unwrap(),
+        };
+        if let (Method::Get, "/readers", Some(listed)) = (req.method, path, &self.listed) {
+            return answer(200, listed.clone());
+        }
+        if req.method == Method::Get && path.starts_with("/authority") {
+            if self.down {
+                return answer(503, json!({}));
+            }
+            if self.withhold {
+                return answer(200, json!({"entries": [], "receipts": [], "more": false}));
+            }
+        }
+        let mut r = self.inner.call(host, req, now_ms);
+        if self.listed.is_some() {
+            r.headers.push((HEADER.into(), READS.to_string()));
+        }
+        r
+    }
+}
+
+/// A library made before 1.0, as an owner's engine and two devices see it, and its home.
+struct World {
+    s: Setup,
+    owner: Engine<MemSource>,
+    src: MemSource,
+    phone: String,
+    laptop: String,
+}
+fn world() -> World {
+    before_v1();
+    let (s, ids) = setup(NOTES, &[("Phone", 31, "write"), ("Laptop", 32, "write")]);
+    let src = device_source(&s);
+    let owner = controller_engine(&s.f, &s.f.host, &src, &s.f.d, NOW);
+    World {
+        s,
+        owner,
+        src,
+        phone: ids[0].clone(),
+        laptop: ids[1].clone(),
+    }
+}
+fn row(signer: &str, reads: u32, seq: u64, at: i64) -> Value {
+    json!({"signer": signer, "app": "Notes", "version": "1.0", "reads": reads, "seq": seq, "at": at})
+}
+impl World {
+    fn pass(&mut self, listed: Option<Value>, now: i64) -> Vec<Request> {
+        let home = self.s.home.clone();
+        let mut wire = Keeping {
+            inner: &mut self.s.sim,
+            listed,
+            withhold: false,
+            down: false,
+            seen: vec![],
+        };
+        let f = sync_pass(&mut self.owner, &self.src, &home, &mut wire, &self.s.f.host, now);
+        assert!(f.is_empty(), "{f:?}");
+        wire.seen
+    }
+    /// The home's list: the phone reads `phone`, the laptop everything, both here a minute ago.
+    fn list(&self, since: i64, phone: u32, now: i64) -> Value {
+        let head = self.owner.account().head().0;
+        json!({"since": since, "readers": [
+            row(&format!("member:{}", self.phone), phone, head, now - MINUTE),
+            row(&format!("member:{}", self.laptop), READS, head, now - MINUTE),
+        ]})
+    }
+    /// A second home let in by a change of law, which 0.7.0 doesn't read.
+    fn new_home(&mut self) -> colophon_core::v05::account::PendingAction {
+        let (_, change) =
+            home_appointment(&mut self.s.f.host, self.owner.account(), 71, "https://b.example/");
+        let appoint = change.0["homes"]["appoint"][0].clone();
+        let seed = self.s.f.host.fresh();
+        let act = self
+            .owner
+            .account()
+            .begin_act("home.add", &appoint, vec![], &[self.s.f.d.clone()], Some(seed))
+            .unwrap();
+        let votes = self.s.f.host.vote(&act);
+        self.owner.account().begin_law(act, votes).unwrap()
+    }
+    fn finish(&mut self, chosen: bool) -> Result<(), Failure> {
+        let mut action = self.new_home();
+        assert_eq!(action.needs(), 1);
+        if chosen {
+            action.leave_behind();
+        }
+        let signatures = self.s.f.host.sign(action.steps());
+        self.owner.finish_write(action, signatures).map(|_| ())
+    }
+}
+fn readers_asked(seen: &[Request]) -> usize {
+    seen.iter().filter(|r| r.url.ends_with("/readers")).count()
+}
+
+#[test]
+fn a_change_an_older_device_could_not_read_waits_for_a_person() {
+    let mut w = world();
+    w.pass(Some(w.list(0, 0, NOW)), NOW);
+    let action = w.new_home();
+    let left = w.owner.left_behind(&action);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!((&left[0].id, left[0].label.as_str()), (&w.phone, "Phone"));
+    let head = w.owner.account().head();
+    let refused = w.finish(false).unwrap_err();
+    assert!(matches!(&refused, Failure::Unavailable(m) if m.starts_with("leavesBehind: 1 ")));
+    assert_eq!(w.owner.account().head(), head, "nothing changed");
+    w.finish(true).unwrap();
+    assert_eq!(w.owner.account().head().0, head.0 + 1);
+    // Whom that left behind is shown as such, and isn't named again for the next change.
+    let phone = |r: &colophon_core::v05::readers::Reader| r.id == w.phone;
+    let stands = w.owner.readers().into_iter().find(phone).unwrap();
+    assert_eq!((stands.follows, stands.behind), (Follows::NeedsUpdate, 1));
+}
+
+#[test]
+fn a_change_everyone_reads_asks_nobody() {
+    let mut w = world();
+    w.pass(Some(w.list(0, READS, NOW)), NOW);
+    w.finish(false).unwrap();
+}
+
+#[test]
+fn without_a_word_from_a_home_every_other_device_is_named() {
+    let mut w = world();
+    w.pass(None, NOW);
+    let mut left: Vec<String> = {
+        let action = w.new_home();
+        w.owner.left_behind(&action).into_iter().map(|l| l.label).collect()
+    };
+    left.sort();
+    assert_eq!(left, ["Laptop", "Phone"]);
+    assert!(w.finish(false).is_err());
+}
+
+#[test]
+fn a_device_silent_for_a_month_is_named_but_holds_up_nothing() {
+    let mut w = world();
+    let mut listed = w.list(0, 0, NOW);
+    listed["readers"][0]["at"] = json!(NOW - IN_USE_MS - MINUTE);
+    w.pass(Some(listed), NOW);
+    let action = w.new_home();
+    assert_eq!(w.owner.left_behind(&action).len(), 1);
+    w.finish(false).unwrap();
+}
+
+#[test]
+fn the_packed_format_waits_for_every_device_in_use() {
+    let mut w = world();
+    w.pass(None, NOW);
+    assert!(!w.owner.may_pack(), "no home has said");
+    let mut now = NOW;
+    let mut may = |w: &mut World, since: i64, phone: u32| {
+        now += 11 * MINUTE;
+        let listed = w.list(now - since, phone, now);
+        w.pass(Some(listed), now);
+        w.owner.may_pack()
+    };
+    assert!(!may(&mut w, IN_USE_MS - HOUR, READS), "a home that has kept readers for less");
+    assert!(!may(&mut w, 2 * IN_USE_MS, 0), "a device that doesn't say");
+    assert!(may(&mut w, 2 * IN_USE_MS, READS));
+    // This device was away for months, or its clock is ahead: its old list proves no more than
+    // it did, and doesn't make the older device silent.
+    assert!(!may(&mut w, 2 * IN_USE_MS, 0));
+    w.owner.advance(now + 3 * IN_USE_MS).unwrap();
+    assert!(!w.owner.may_pack());
+}
+
+#[test]
+fn readers_are_asked_every_ten_minutes_of_a_home_that_keeps_them() {
+    let mut w = world();
+    w.owner.set_app("Notes", "1.2");
+    let seen = w.pass(None, NOW);
+    assert_eq!(readers_asked(&seen), 0);
+    assert!(seen.iter().all(|r| r.headers.iter().all(|(k, _)| k != HEADER)));
+    let listed = Some(w.list(0, READS, NOW));
+    let seen = w.pass(listed.clone(), NOW + SEC);
+    assert_eq!(readers_asked(&seen), 1);
+    let said: Vec<_> = seen
+        .iter()
+        .map(|r| r.headers.iter().find(|(k, _)| k == HEADER).map(|(_, v)| v.as_str()))
+        .collect();
+    assert_eq!(said[0], None, "not before the home says it listens");
+    assert!(said[1..].iter().all(|v| *v == Some("1; Notes/1.2")), "{said:?}");
+    assert_eq!(readers_asked(&w.pass(listed.clone(), NOW + 10 * MINUTE)), 0);
+    assert_eq!(readers_asked(&w.pass(listed, NOW + 10 * MINUTE + SEC)), 1);
+}
+
+/// The laptop's own engine, opened from `saved` when there is one.
+fn laptop(w: &World, src: &MemSource, saved: Option<&Saved>, now: i64) -> Engine<MemSource> {
+    let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY)
+        .with_modules(data_modules::registry());
+    let me = Identity::Member(w.laptop.clone());
+    let mut e = Engine::open(src.clone(), src.listing(), me, options, saved, now).unwrap();
+    let steps = e.begin_unlock_epochs();
+    let results = w.s.f.host.answer_epochs(&w.laptop, steps);
+    e.finish_unlock_epochs(results).unwrap();
+    e
+}
+fn laptop_pass(
+    w: &mut World,
+    e: &mut Engine<MemSource>,
+    src: &MemSource,
+    (withhold, down): (bool, bool),
+    now: i64,
+) -> Vec<Fault> {
+    let home = w.s.home.clone();
+    let mut wire = Keeping {
+        inner: &mut w.s.sim,
+        listed: None,
+        withhold,
+        down,
+        seen: vec![],
+    };
+    sync_pass(e, src, &home, &mut wire, &w.s.f.host, now)
+}
+
+#[test]
+fn an_engine_that_gets_no_further_says_since_when_until_it_does() {
+    let mut w = world();
+    w.pass(None, NOW);
+    let src = device_source(&w.s);
+    let mut e = laptop(&w, &src, None, NOW);
+    assert!(laptop_pass(&mut w, &mut e, &src, (false, false), NOW).is_empty());
+    // The library changes at the home.
+    let seed = w.s.f.host.fresh();
+    let d = w.s.f.d.clone();
+    let rekey = w.owner.account().begin_rekey(&[NOTES.to_string()], &[d], seed).unwrap();
+    engine_finish(&mut w.owner, &w.s.f.host, &w.src, rekey);
+    w.pass(None, NOW + SEC);
+    // A home that can't be reached says nothing about this app.
+    assert!(!laptop_pass(&mut w, &mut e, &src, (false, true), NOW + 2 * SEC).is_empty());
+    assert_eq!(e.cannot_follow(), None);
+
+    let first = NOW + MINUTE;
+    laptop_pass(&mut w, &mut e, &src, (true, false), first);
+    assert_eq!(e.cannot_follow().map(|c| c.since_ms), Some(first));
+    // One such pass before the app was closed says nothing the next day, until a pass ends so again.
+    let saved = e.save([7; 32]).unwrap();
+    let day = first + 24 * HOUR;
+    let mut e = laptop(&w, &src, Some(&saved), day);
+    assert_eq!(e.cannot_follow(), None);
+    laptop_pass(&mut w, &mut e, &src, (true, false), day);
+    assert_eq!(e.cannot_follow().map(|c| c.since_ms), Some(first));
+    assert!(day - first >= STUCK_MS);
+    // Seen twice an hour apart, it is known from the start, also offline.
+    laptop_pass(&mut w, &mut e, &src, (false, true), day + SEC);
+    let saved = e.save([8; 32]).unwrap();
+    let mut e = laptop(&w, &src, Some(&saved), day + HOUR);
+    assert_eq!(e.cannot_follow().map(|c| c.since_ms), Some(first));
+    // It follows again.
+    laptop_pass(&mut w, &mut e, &src, (false, false), day + HOUR);
+    assert_eq!(e.cannot_follow(), None);
+    assert_eq!(e.account().head(), w.owner.account().head());
+}
+
+/// What happened to a real library: a newer version writes an entry this build doesn't know.
+#[test]
+fn an_engine_that_meets_an_entry_it_does_not_know_says_so_also_after_a_restart() {
+    for (marker, kind) in [("colophon/authority/5", "later"), ("colophon/authority/7", "rekey")] {
+        let mut w = world();
+        w.pass(None, NOW);
+        let src = device_source(&w.s);
+        let mut e = laptop(&w, &src, None, NOW);
+        assert!(laptop_pass(&mut w, &mut e, &src, (false, false), NOW).is_empty());
+        let seed = w.s.f.host.fresh();
+        let d = w.s.f.d.clone();
+        let rekey = w.owner.account().begin_rekey(&[NOTES.to_string()], &[d.clone()], seed).unwrap();
+        let mut body: Value = serde_json::from_slice(rekey.steps()[0].body()).unwrap();
+        body["protocol"] = json!(marker);
+        body["kind"] = json!(kind);
+        let bytes = colophon_core::v05::encoding::canonical(&body).unwrap();
+        let signature = b64(&w.s.f.host.ids[&d].sign(&bytes));
+        let entry = json!({"body": b64(&bytes), "signature": signature});
+        let entry = colophon_core::v05::encoding::canonical(&entry).unwrap();
+        w.s.sim.entries.insert(entry_seq(&entry), entry);
+
+        let home = w.s.home.clone();
+        let met = NOW + MINUTE;
+        // A stopped account ends the pass with an error, any other with a fault.
+        e.advance(met).unwrap();
+        while let Ok(step) = e.exchange_next(&home) {
+            use colophon_core::v05::engine::exchange::Step;
+            match step {
+                Step::Request(r) => {
+                    let a = w.s.sim.call(&w.s.f.host, &r, met);
+                    if e.exchange_answer(&home, r.ticket, a).is_err() {
+                        break;
+                    }
+                }
+                Step::NeedCall(n) => e.exchange_provide_call(&home, n.ticket, b"call").unwrap(),
+                Step::Waiting | Step::Done => break,
+            }
+        }
+        assert_eq!(e.cannot_follow().map(|c| c.since_ms), Some(met), "{marker} {kind}");
+        let stopped = e.exchange_next(&home).is_err();
+        let saved = e.save([9; 32]).unwrap();
+        let e = laptop(&w, &src, Some(&saved), met + HOUR);
+        let after = e.cannot_follow().map(|c| c.since_ms);
+        assert_eq!(after, stopped.then_some(met), "{marker} {kind}");
+    }
+}

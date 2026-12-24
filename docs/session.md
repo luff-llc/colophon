@@ -321,6 +321,30 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 * The session rebuilds `notices` after every sync, so each waiting change is shown with its due time on every sync (spec §17.5
   "Showing on sync"). 0.5 defines no notice delivery.
 
+### Devices that can't follow
+
+A newer app can write a change to the library that an older one can't read. The engine knows what its home has noted of who
+follows the library, and gives an app these (the same names in Swift, Kotlin and JavaScript, on `AccountEngine` and its action):
+
+* `setApp(app, version)`: call it once after the engine opens, so the home can name this app to the library's other devices.
+* `leftBehindJson(action)`: whom an action would leave behind. Ask it before finishing anything a person started, and show the
+  names. When the person goes ahead, call the action's `leaveBehind()` and finish. Without it the engine refuses with
+  `unavailable` and `leavesBehind: …` for whoever was here in the last 30 days. Someone silent for longer is in the list but
+  doesn't cause the refusal, so the refusal is no substitute for asking.
+* What an app writes by itself is left out when somebody would be left behind. Never call `leaveBehind()` for it.
+* `readersJson()`: each device, key and app a home has noted, with its version, its last call and how it stands. `current` has read
+  everything. `away` has not been here since the last change, which is no problem: say when it was last seen and don't warn.
+  `stuck` keeps calling and gets no further, and `needsUpdate` met a change its version can't read.
+* `cannotFollowSince()`: since when this app itself gets no further. Say so after an hour (the reason `cannotFollow`): everything
+  on the device still works, and a newer version usually helps. A home that can't be reached never sets it.
+* `mayPack()`: whether every device in use reads the packed storage format. Write that format only when it is true.
+
+The reason `appAccessEnded` is for an app that may no longer use its own part of a library that is still open on the device:
+someone took its access away, or it ran out. A device that holds a key can give it back.
+
+These are a home's word, used to tell people and to ask them. They never decide who has access. How to add something older
+builds can't read is in [older-builds.md](older-builds.md).
+
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
 
 ## Lock

@@ -453,8 +453,8 @@ struct Home {
     /// Its list, and when it was last asked for.
     readers: Option<Listed>,
     readers_asked_ms: Option<i64>,
-    /// The entry this engine holds and got no further than, though the home has more, and since when.
-    cannot_follow: Option<(u64, i64)>,
+    /// Where this engine got no further though the home has more.
+    cannot_follow: Option<Stopped>,
 }
 impl Default for Home {
     fn default() -> Self {
@@ -544,7 +544,7 @@ pub struct SavedHome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     deferred_authority: Option<DeferredAuthority>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    cannot_follow: Option<(u64, i64)>,
+    cannot_follow: Option<Stopped>,
     /// Kept so that an app opened without its home still knows whom a change would leave behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     readers: Option<Listed>,
@@ -624,6 +624,18 @@ pub struct State {
     receipted: BTreeMap<String, BTreeSet<String>>,
     /// The app this engine runs in, as homes are told it: its name and version.
     app: (String, String),
+}
+
+/// A home's part of [`CannotFollow`]: the entry held, and the first and last pass that ended there.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stopped {
+    held: u64,
+    since_ms: i64,
+    last_ms: i64,
+    /// A pass of this engine ended there, rather than one of the engine that saved this.
+    #[serde(skip)]
+    seen: bool,
 }
 
 /// This engine got no further than the entry it holds, though a home has more it says is ours.
@@ -1124,12 +1136,7 @@ impl<S: RecordSource> Engine<S> {
     /// since when the home that began last has kept them. None when no home has said.
     pub fn listed_readers(&self) -> Option<Listed> {
         let mut out: Option<Listed> = None;
-        for listed in self
-            .exchange
-            .homes
-            .values()
-            .filter_map(|h| h.readers.as_ref())
-        {
+        for listed in self.account.homes().iter().filter_map(|h| self.list_of(&h.id)) {
             let all = out.get_or_insert_with(|| Listed {
                 since: listed.since,
                 readers: Vec::new(),
@@ -1150,6 +1157,10 @@ impl<S: RecordSource> Engine<S> {
         out
     }
 
+    fn list_of(&self, home: &str) -> Option<&Listed> {
+        self.exchange.homes.get(home)?.readers.as_ref()
+    }
+
     /// Everyone in the library a home has noted, and how each one stands ([`readers::readers`]).
     pub fn readers(&self) -> Vec<readers::Reader> {
         let listed = self.listed_readers().unwrap_or_default();
@@ -1157,15 +1168,18 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// Whom `action` would leave behind: who reads the library now and couldn't read what this
-    /// writes ([`readers::left_behind`]). Empty for almost every action. A host shows them to a
-    /// person first and calls `PendingAction::leave_behind` when they go ahead; without that
-    /// [`Engine::finish_write`] refuses. What a host writes by itself, it leaves out instead.
+    /// writes ([`readers::left_behind`]). Empty for almost every action. A host asks this before it
+    /// finishes what a person started, shows them, and calls `PendingAction::leave_behind` when the
+    /// person goes ahead. Without that [`Engine::finish_write`] refuses for whoever was here lately
+    /// ([`readers::any_in_use`]), so it is no substitute for asking. What a host writes by itself,
+    /// it leaves out instead.
     pub fn left_behind(
         &self,
         action: &crate::v05::account::PendingAction,
     ) -> Vec<readers::LeftBehind> {
         let need = action.needs();
-        if need == 0 {
+        // Once a library names the one it went into, all that is left to write is its close.
+        if need == 0 || self.account.combined_into().is_some() {
             return Vec::new();
         }
         let listed = self.listed_readers().unwrap_or_default();
@@ -1173,10 +1187,12 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// Whether every version in use on the library's devices reads the packed storage format, so a
-    /// host may write it ([`readers::devices_read`]). False without a home that says so.
+    /// host may write it ([`readers::devices_read`]). False without a home, and until each has said.
     pub fn may_pack(&self) -> bool {
-        self.listed_readers()
-            .is_some_and(|l| readers::devices_read(&self.account, &l, readers::PACKS))
+        self.account.homes().iter().all(|h| self.list_of(&h.id).is_some())
+            && self
+                .listed_readers()
+                .is_some_and(|l| readers::devices_read(&self.account, &l, readers::PACKS))
     }
 
     /// Whether, and since when, this engine has got no further than what it holds though a home
@@ -1184,15 +1200,21 @@ impl<S: RecordSource> Engine<S> {
     /// [`readers::STUCK_MS`] a host says so, and that a newer version of the app usually helps.
     pub fn cannot_follow(&self) -> Option<CannotFollow> {
         let held = self.account.head().0;
+        let stopped = self.account.stop_seq().is_some();
         self.exchange
             .homes
             .iter()
-            .filter_map(|(home, h)| h.cannot_follow.map(|(seq, since_ms)| (home, seq, since_ms)))
-            .filter(|(_, seq, _)| *seq == held)
-            .map(|(home, held, since_ms)| CannotFollow {
+            .filter_map(|(home, h)| h.cannot_follow.map(|s| (home, s)))
+            // One pass that ended early before the app was closed says nothing days later: it
+            // counts again once a pass ends there again (a stopped account runs no more passes).
+            .filter(|(_, s)| {
+                let known = s.last_ms.saturating_sub(s.since_ms) >= readers::STUCK_MS;
+                s.held == held && (s.seen || stopped || known)
+            })
+            .map(|(home, s)| CannotFollow {
                 home: home.clone(),
                 held,
-                since_ms,
+                since_ms: s.since_ms,
             })
             .min_by_key(|c| c.since_ms)
     }
@@ -1203,8 +1225,17 @@ impl<S: RecordSource> Engine<S> {
         let h = self.home_mut(home);
         h.cannot_follow = match h.cannot_follow {
             _ if !stopped => None,
-            Some((seq, since)) if seq == held && since <= now => Some((seq, since)),
-            _ => Some((held, now)),
+            Some(s) if s.held == held && s.since_ms <= now => Some(Stopped {
+                last_ms: now,
+                seen: true,
+                ..s
+            }),
+            _ => Some(Stopped {
+                held,
+                since_ms: now,
+                last_ms: now,
+                seen: true,
+            }),
         };
     }
 
@@ -2657,6 +2688,7 @@ impl<S: RecordSource> Engine<S> {
                     vec![],
                 );
             } else {
+                self.note_following(home, true);
                 bad(
                     self,
                     report,
