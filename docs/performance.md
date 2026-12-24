@@ -109,6 +109,13 @@ magnitude. Never run against a staging or production home.
   module costs at 1,000 were `access` (20.4 s), `stream_standing` (19.3 s), `record_due` (17.4 s)
   and `finish_head` (13.7 s).
 
+- **24 December 2026: transient refusals answer 503 with Retry-After, devices wait as told, stale
+  heads are signed first.** Same container class, 2,000 distinct libraries at once, admission on,
+  one run: 1,643 of 2,000 devices got in (22 December: 835), with no 403 `unavailable` left; the
+  other 357 ran out of the driver's retries. The rush took 279 s (was 79 s, when most devices gave
+  up at once) and used 308 CPU-s over 292 s: one core, saturated throughout. 2,000 libraries
+  arriving together still do not fit on one thread; 1,000 do.
+
 Reproduce:
 
 ```sh
