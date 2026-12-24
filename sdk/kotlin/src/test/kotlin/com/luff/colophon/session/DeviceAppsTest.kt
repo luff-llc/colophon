@@ -5,6 +5,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -24,14 +25,14 @@ class DeviceAppsTest {
 
     /** One app on the test device: its own medium, key, directory and note; its siblings are the other apps' answers. */
     private inner class App(val name: String, namespace: String, private val apps: MutableList<App>, home: RelayHome? = null,
-                            transport: HomeTransport? = home?.transport()) {
+                            transport: HomeTransport? = home?.transport(), now: () -> Long = System::currentTimeMillis) {
         val medium = MemoryMedium()
         val dir: File = Files.createTempDirectory("colophon-device-app-").toFile()
         val notes = FileDeviceNote(File(dir, "note.json"))
         val answers = DeviceSiblingAnswers(notes, medium)
         val device: DeviceApp = DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf(namespace), medium = medium,
             privateDirectory = File(dir, "session"), memberKeys = SoftwareKeys(), deviceSecrets = MemoryDeviceSecrets(), notes = notes,
-            siblings = { apps.filter { it !== this }.map { it.sibling() } }, homeTransport = transport)
+            siblings = { apps.filter { it !== this }.map { it.sibling() } }, homeTransport = transport, now = now)
         val sessions = ArrayList<ColophonSession>()
         /** An app installed here that does not answer (stopped, mid-update). */
         var silent = false
@@ -275,6 +276,53 @@ class DeviceAppsTest {
             apps.forEach { it.close() }
             relay.stop()
         }
+    }
+
+    /** A passkey added while changes wait protects nothing until it is finished: in the library, but with no way in of its own yet. */
+    @Test(timeout = 300_000)
+    fun aPasskeyThatWaitedIsNotCalledAWayInUntilItIsFinished() = runBlocking<Unit> {
+        val now = AtomicLong(System.currentTimeMillis())
+        val relay = RelayHome(base, clockSource = now::get)
+        val passkey = TestPasskey()
+        val passkeys = object : LibraryPasskeys {
+            override suspend fun register(account: String, name: String) = RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+            override fun authenticator() = passkey.authenticator()
+            override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
+            override fun isCancellation(error: Throwable) = false
+        }
+        val settings = LibraryFlowSettings(appName = "Taupe", relyingParty = passkey.rp, homeFor = { "$base/" }, homeLabel = "Test home",
+            homeRequest = { a, _ -> relay.memberRequest(a) }, now = now::get)
+        val app = App("Taupe", "notes", mutableListOf(), relay, now = now::get)
+        val owner = SoftwareKeys()
+        val flow = DeviceLibraryFlow(app.device, settings, passkeys, owner)
+        try {
+            flow.start(); flow.startNewLibrary()
+            val session = app.keep(assertIs<LibraryFlowState.Open>(flow.state.value).session)
+            assertEquals(HomesAppointment.Done, session.appointHomes(listOf(HomeConfiguration("$base/", request = { relay.start(it); relay.memberRequest(it) },
+                transport = relay.transport()))))
+            session.stopSync()
+            suspend fun sync() { repeat(3) { now.addAndGet(1000); session.syncNow(); relay.tick() } }
+            sync()
+            session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"${KeyCustody.keyId(owner)}"}}""")
+            flow.addPasskey()
+            session.stopSync()
+            assertIs<LibraryFlowNotice.KeyWaiting>(flow.notice.value)
+            fun row() = flow.facts(session.state.value).let { page -> page.protection to page.keys.single { it.kind == LibraryKey.Kind.PASSKEY } }
+            assertTrue(row().second.isWaiting && !row().second.isUnfinished)
+            sync()
+            now.addAndGet(3_700_000)
+            session.worker.recordDue(); session.refresh()
+            assertTrue(session.notices.waiting.isEmpty(), "in the library now")
+            val (protection, key) = row()
+            assertTrue(key.isWaiting && key.isUnfinished && !key.changesKeys, "$key")
+            assertEquals(LibraryProtection.THIS_DEVICE_ONLY, protection)
+            assertEquals("Passkey · not finished: finish adding it to use it", LibraryFlowWords("Taupe", "notes").key(key))
+            flow.finishWaitingKey()
+            session.stopSync()
+            val (finished, done) = row()
+            assertTrue(!done.isWaiting && !done.isUnfinished && done.changesKeys, "$done ${flow.notice.value}")
+            assertEquals(LibraryProtection.PASSKEY, finished)
+        } finally { app.close(); relay.stop() }
     }
 
     /**
