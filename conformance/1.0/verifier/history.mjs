@@ -788,7 +788,9 @@ function readLinks(s, items) {
     need([body.person, body.project, body.head].every((d) => DIGEST.test(d)), "a link's digests");
     need(KEY_ID.test(body.member) && KEY_ID.test(body.by), "a link's keys");
     need(Number.isSafeInteger(body.seq) && body.seq >= 1, "seq");
-    need(typeof body.home === "string" && body.home.length <= 512 && HOME.test(body.home), "a home's address");
+    // A library that links its own member needs no address to be found at.
+    need(typeof body.home === "string" && ((body.home === "" && body.person === body.project) ||
+      (body.home.length <= 512 && HOME.test(body.home))), "a home's address");
     need(body.project === s.library, "a link to another library");
     return { raw, body, signature: bytes(env.signature), assertion: enveloped(env.assertion) };
   });

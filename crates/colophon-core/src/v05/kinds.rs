@@ -237,6 +237,10 @@ impl Kind {
         self.rules.basis()
     }
 
+    pub(crate) fn has_writers(&self) -> bool {
+        self.rules.has_writers()
+    }
+
     pub(crate) fn can_retract(
         &self,
         payload: &Value,
@@ -587,8 +591,37 @@ impl Stamp {
 #[derive(Clone, Copy)]
 pub(crate) struct FoldContext<'a> {
     pub kind: Option<&'a Kind>,
+    /// Whether the author, or whoever accepted the author's proposal, is one of the owner's.
     pub controller: bool,
+    /// Who accepted it, for a proposal.
+    pub accepter: Option<&'a str>,
     pub position: Option<&'a (u64, String, String, String)>,
+}
+
+impl FoldContext<'_> {
+    pub(crate) fn writer<'w>(&'w self, author: &'w str) -> Writer<'w> {
+        Writer {
+            author,
+            accepter: self.accepter,
+            controller: self.controller,
+            unsettled: false,
+        }
+    }
+}
+
+/// Who answers for one write. A writer rule is met by its author, or by whoever accepted it.
+#[derive(Clone, Copy)]
+pub(crate) struct Writer<'a> {
+    pub author: &'a str,
+    pub accepter: Option<&'a str>,
+    pub controller: bool,
+    /// Not known yet: a proposal before anyone accepts it. Whoever does is checked then.
+    pub unsettled: bool,
+}
+impl Writer<'_> {
+    fn is(&self, member: &str) -> bool {
+        self.author == member || self.accepter == Some(member)
+    }
 }
 
 /// Who wrote a value, for answers.
@@ -705,8 +738,7 @@ impl KindState {
         &self,
         kind: &Kind,
         payload: &Value,
-        author: &str,
-        controller: bool,
+        writer: Writer<'_>,
     ) -> std::result::Result<(), String> {
         kind.check(payload).map_err(str::to_string)?;
         let map = payload
@@ -716,7 +748,7 @@ impl KindState {
             .get("id")
             .and_then(Value::as_str)
             .and_then(|id| self.records.get(&kind.name)?.get(id));
-        kind.rules.check(map, prior, kind.merge, author, controller)
+        kind.rules.check(map, prior, kind.merge, writer)
     }
 
     /// Apply one admitted operation. An operation of an unknown kind, or whose payload does
@@ -729,6 +761,7 @@ impl KindState {
             FoldContext {
                 kind: kinds.get(&op.kind),
                 controller: false,
+                accepter: None,
                 position: None,
             },
         );
@@ -739,7 +772,7 @@ impl KindState {
             return;
         }
         let Some(kind) = context.kind.filter(|k| {
-            self.validate(k, &op.payload, &op.author, context.controller)
+            self.validate(k, &op.payload, context.writer(&op.author))
                 .is_ok()
         }) else {
             self.invalid += 1;
@@ -1267,6 +1300,7 @@ mod tests {
                     FoldContext {
                         kind: kinds.get("request"),
                         controller: o["controller"].as_bool().unwrap(),
+                        accepter: o["accepter"].as_str(),
                         position: None,
                     },
                 );
@@ -1307,6 +1341,7 @@ mod tests {
             FoldContext {
                 kind: Some(document),
                 controller: true,
+                accepter: None,
                 position: None,
             },
         );

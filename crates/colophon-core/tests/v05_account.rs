@@ -5298,6 +5298,77 @@ fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
     );
 }
 
+/// An app that may write `library` sets no other app's link and no default. What it suggests counts
+/// once one of the owner's own devices accepts it, though the app, not the owner, wrote it.
+#[test]
+fn what_opens_a_library_is_the_owners_to_say() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let library = colophon_core::catalog::namespace("library").unwrap().declaration();
+    let action = f.account.begin_add_namespaces(&[library], &[f.d.clone()], f.host.fresh()).unwrap();
+    run(&mut f.account, &f.host, action);
+    let (app, phone) = (f.host.identity(30), f.host.identity(31));
+    for (member, label) in [(&app, "App"), (&phone, "Phone")] {
+        admit(&mut f, member, label, "device", ns_terms("library", "write"), ns_terms("library", "write"));
+    }
+    let registration = json!({"id": "app", "name": "App", "publisher": "P", "link": "app://{id}"});
+    let choice = json!({"id": "notes", "app": "app"});
+    let mut records = Vec::new();
+    let mut writer = member_session(&f, &app);
+    for (kind, payload) in [("app", &registration), ("default", &choice)] {
+        let own = writer.begin_write("library", kind, payload.clone(), Level::Write, f.host.fresh());
+        assert!(matches!(own, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{own:?}");
+        let ask = writer.begin_propose("library", kind, payload.clone(), f.host.fresh()).unwrap().unwrap();
+        records.extend(run(&mut writer, &f.host, ask).records);
+    }
+    let arrive = |account: &mut Account, records: &[HeldRecord]| {
+        let now = account.now_ms();
+        account.merge(Incoming { records: records.to_vec(), ..Default::default() }, now).unwrap();
+    };
+    let shown = |account: &Account| match account.query("library", "read", json!({})).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+
+    // The phone is not yet the owner's by the library's word, and neither is the app.
+    let asked: Vec<String> = writer.proposals("library").into_iter().map(|p| p.id).collect();
+    for member in [&app, &phone] {
+        let mut other = member_session(&f, member);
+        arrive(&mut other, &records);
+        let refused = other.begin_resolution("library", true, &asked, f.host.fresh());
+        assert!(matches!(refused, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{refused:?}");
+    }
+
+    let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &phone, "https://home.example").unwrap();
+    let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
+    let link = f.account.begin_link_member(serde_json::from_slice(&proof).unwrap(), &[f.d.clone()]).unwrap();
+    run(&mut f.account, &f.host, link);
+    let mut owners = member_session(&f, &phone);
+    arrive(&mut owners, &records);
+    let yes = owners.begin_resolution("library", true, &asked, f.host.fresh()).unwrap();
+    records.extend(run(&mut owners, &f.host, yes).records);
+    let read = shown(&owners);
+    assert_eq!(read["invalid"], 0);
+    assert_eq!(read["records"]["default"][0]["value"], json!({"app": "app"}));
+    assert_eq!(read["records"]["app"][0]["value"]["link"], "app://{id}");
+    assert_eq!(read["records"]["app"][0]["updated"]["author"], json!(app));
+
+    // Every reader says the same, however the records arrive.
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let mut reader = member_session(&f, &app);
+        for i in order {
+            arrive(&mut reader, &records[i..=i]);
+        }
+        assert_eq!(shown(&reader), read, "{order:?}");
+    }
+    // Its own record is still not its to change.
+    let mut writer = member_session(&f, &app);
+    arrive(&mut writer, &records);
+    let moved = json!({"id": "app", "link": "https://elsewhere.example/{id}"});
+    let own = writer.begin_write("library", "app", moved, Level::Write, f.host.fresh());
+    assert!(matches!(own, Err(Failure::Malformed(ref why)) if why.contains("writers: link")), "{own:?}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Law acts through the account: evidence first, then the entry.
 

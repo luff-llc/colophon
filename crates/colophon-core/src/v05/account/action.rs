@@ -1515,7 +1515,7 @@ impl Account {
                 crate::v05::names::normalize_payload(&mut payload)?;
             }
             if !kind.starts_with("colophon.") {
-                self.d.check_kind_write(namespace, kind, &payload, &me)?;
+                self.d.check_kind_write(namespace, kind, &payload, &me, level)?;
             }
         } else if let Some(crate::domain::ProjectionState::Module(state)) = self
             .d
@@ -1531,7 +1531,7 @@ impl Account {
             let targets =
                 crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))
                     .ok_or_else(|| malformed("invalid proposal targets"))?;
-            self.d.check_acceptance(namespace, &targets)?;
+            self.d.check_acceptance(namespace, &targets, &me)?;
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -1604,7 +1604,7 @@ impl Account {
             seed,
         )?;
         if accept {
-            self.d.check_acceptance(namespace, proposals)?;
+            self.d.check_acceptance(namespace, proposals, self.identity().id())?;
         }
         let steps = vec![prepared.step().clone()];
         Ok(self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps))

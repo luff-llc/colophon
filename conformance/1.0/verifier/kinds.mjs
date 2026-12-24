@@ -83,7 +83,7 @@ function readRules({ rules, fields, merge, required }) {
 }
 
 /** The rule a write breaks, given the record as it is and the operation that last wrote it. */
-function broken(kind, { author, controller, payload }, record) {
+function broken(kind, { author, accepter, controller, payload }, record) {
   const { transitions = {}, requiredWhen = {}, writers = {}, basis } = kind.rules ?? {};
   const own = (o, name) => (Object.hasOwn(o, name) ? o[name] : undefined);
   const before = (name) => own(record?.value ?? {}, name);
@@ -92,8 +92,10 @@ function broken(kind, { author, controller, payload }, record) {
   if (basis !== undefined && own(payload, basis) !== record?.operation) return "basis";
   for (const [name, who] of Object.entries(writers)) {
     const writes = Object.hasOwn(payload, name) || (kind.merge === "replace" && before(name) !== undefined);
-    if (writes && !who.some((w) => w === "any" || w === author || (w === "controllers" && controller) ||
-      (w === "maker" && (record === undefined || record.maker === author)))) return "writers";
+    // Whoever accepted a proposal stands behind it as its author does.
+    const by = accepter === undefined ? [author] : [author, accepter];
+    if (writes && !who.some((w) => w === "any" || by.includes(w) || (w === "controllers" && controller) ||
+      (w === "maker" && (record === undefined || by.includes(record.maker))))) return "writers";
   }
   for (const [name, steps] of Object.entries(transitions)) {
     const [from, to] = [before(name), after(name)];

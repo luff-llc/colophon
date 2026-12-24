@@ -2478,7 +2478,7 @@ fn links(out: &mut Out) {
     let (a, b, stranger) = (A.clone(), B.clone(), derived("v1/stranger"));
     let mut c = Case::new(
         "A change of law says which person a member is",
-        "links carries colophon/member.link/1 proofs, each signed by a controller of the person's library and naming a current member here that is not a home. A person's own library checks the signature, the key and the place in the history it cites; a link into another library is judged with that library.",
+        "links carries colophon/member.link/1 proofs, each signed by a controller of the person's library and naming a current member here that is not a home. A person's own library checks the signature, the key and the place in the history it cites; a link into another library is judged with that library, and names a home it can be found at.",
         &a,
     );
     let home = c.home(&a, 10);
@@ -2537,6 +2537,15 @@ fn links(out: &mut Out) {
     e.fields["links"] = json!([envelope(&theirs, &stranger)]);
     let env = c.sign(&e);
     c.installed(env, &next);
+    // Only a library's link to its own member needs no address: it is judged right here.
+    let nowhere = json!({"home": ""});
+    let env = carry(&c, json!([envelope(&with(&theirs, nowhere.clone()), &stranger)]), 240);
+    c.refuse(env, "malformed");
+    let same = c.law.clone();
+    let mut e = c.change("amend", &same, sg![a], 240);
+    e.fields["links"] = json!([envelope(&with(&good, nowhere), &a)]);
+    let env = c.sign(&e);
+    c.installed(env, &same);
     c.write(out, "member-link");
 
     let mut c = Case::new(

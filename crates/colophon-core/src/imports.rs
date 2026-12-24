@@ -2463,8 +2463,14 @@ impl Account {
                         );
                         continue;
                     };
+                    let fold = crate::v05::kinds::FoldContext {
+                        kind: Some(kind),
+                        controller,
+                        accepter: None,
+                        position: None,
+                    };
                     if let Err(detail) =
-                        state.validate(kind, &projected.payload, &projected.author, controller)
+                        state.validate(kind, &projected.payload, fold.writer(&projected.author))
                     {
                         if mode == ImportMode::BringIn {
                             *out.excluded
@@ -2478,14 +2484,7 @@ impl Account {
                         }
                         continue;
                     }
-                    state.apply_version(
-                        &projected,
-                        crate::v05::kinds::FoldContext {
-                            kind: Some(kind),
-                            controller,
-                            position: None,
-                        },
-                    );
+                    state.apply_version(&projected, fold);
                 } else {
                     projection.apply_with_context(&projected, &context, false);
                 }

@@ -33,6 +33,9 @@ pub const TIERS: CatalogNamespace = CatalogNamespace {
     kinds_json: include_str!("../../../kinds/library.tiers.kinds.json"),
 };
 
+/// The apps that have used a library, and which one opens each kind of data.
+pub const LIBRARY: &str = "library";
+
 /// Every catalog namespace.
 pub const ALL: [CatalogNamespace; 7] = [
     CatalogNamespace {
@@ -40,7 +43,7 @@ pub const ALL: [CatalogNamespace; 7] = [
         kinds_json: include_str!("../../../kinds/connections.kinds.json"),
     },
     CatalogNamespace {
-        namespace: "library",
+        namespace: LIBRARY,
         kinds_json: include_str!("../../../kinds/library.kinds.json"),
     },
     DEVICE_DECISIONS,

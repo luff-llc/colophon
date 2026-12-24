@@ -1,5 +1,5 @@
 //! Closed, data-only constraints on a kind's folded records.
-use super::{valid_id, Field, FieldType, FoldContext, KindState, Merge, Record};
+use super::{valid_id, Field, FieldType, FoldContext, KindState, Merge, Record, Writer};
 use crate::model::OperationView;
 use crate::v05::encoding::{is_lower_hex, Obj};
 use crate::v05::{malformed, require, Result};
@@ -136,15 +136,20 @@ impl Rules {
         Ok(rules)
     }
 
+    pub(super) fn has_writers(&self) -> bool {
+        !self.writers.is_empty()
+    }
+
     pub(super) fn basis(&self) -> Option<&str> {
         self.basis.as_deref()
     }
 
     /// `made`: the author made the record, or is making it now.
-    fn field_writer(writers: &Choices, author: &str, controller: bool, made: bool) -> bool {
-        writers.contains("any")
-            || writers.contains(author)
-            || (controller && writers.contains("controllers"))
+    fn field_writer(writers: &Choices, by: Writer<'_>, made: bool) -> bool {
+        by.unsettled
+            || writers.contains("any")
+            || writers.iter().any(|w| by.is(w))
+            || (by.controller && writers.contains("controllers"))
             || (made && writers.contains("maker"))
     }
 
@@ -156,9 +161,10 @@ impl Rules {
         controller: bool,
         made: bool,
     ) -> bool {
+        let by = Writer { author, accepter: None, controller, unsettled: false };
         self.writers.iter().all(|(name, writers)| {
             (merge != Merge::Replace && payload.get(name).is_none())
-                || Self::field_writer(writers, author, controller, made)
+                || Self::field_writer(writers, by, made)
         })
     }
 
@@ -167,8 +173,7 @@ impl Rules {
         payload: &Map<String, Value>,
         prior: Option<&Record>,
         merge: Merge,
-        author: &str,
-        controller: bool,
+        by: Writer<'_>,
     ) -> std::result::Result<(), String> {
         let before = |name: &str| prior.and_then(|r| r.get(name));
         let after = |name: &str| match payload.get(name) {
@@ -184,11 +189,11 @@ impl Rules {
                 return Err(format!("basis: {field}"));
             }
         }
-        let made = prior.is_none_or(|r| r.maker.as_deref() == Some(author));
+        let made = prior.is_none_or(|r| r.maker.as_deref().is_some_and(|maker| by.is(maker)));
         for (field, writers) in &self.writers {
             let writes =
                 payload.contains_key(field) || (merge == Merge::Replace && before(field).is_some());
-            if writes && !Self::field_writer(writers, author, controller, made) {
+            if writes && !Self::field_writer(writers, by, made) {
                 return Err(format!("writers: {field}"));
             }
         }
@@ -266,9 +271,7 @@ impl KindState {
         context: FoldContext<'_>,
     ) -> Option<Value> {
         let before = self.invalid;
-        let FoldContext {
-            kind, controller, ..
-        } = context;
+        let kind = context.kind;
         self.apply_version(operation, context);
         if self.invalid == before {
             return None;
@@ -282,7 +285,7 @@ impl KindState {
                 Err(detail) => json!({"code": "payload", "detail": detail}),
                 Ok(()) => {
                     let detail = self
-                        .validate(kind, &operation.payload, &operation.author, controller)
+                        .validate(kind, &operation.payload, context.writer(&operation.author))
                         .err()?;
                     json!({"code": "rule", "detail": detail})
                 }
@@ -335,8 +338,7 @@ mod tests {
             state.validate(
                 &kind,
                 &json!({"id": "x", "status": status}),
-                "writer",
-                false,
+                Writer { author: "writer", accepter: None, controller: false, unsettled: false },
             )
         };
         assert!(check("open").is_ok());

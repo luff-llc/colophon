@@ -1729,6 +1729,28 @@ actor SessionWorker {
         try await runAct("member.link", arguments: arguments, owner: engine, custody: owner.custody, ownerID: owner.keyID)
     }
 
+    /// Which apps open a library, and which is the default, is written only by the owner's own devices
+    /// (`kinds/library.kinds.json`). A device that holds the owner's key says so itself (`member.link`), once, when it is
+    /// about to write that. Any other device is refused by the engine, or suggests it.
+    private func markOwnersDevice(_ engine: ColophonEngine) async throws {
+        guard let member = memberID, let ownerID = try? await KeyCustody.keyID(of: ownerController),
+              try await engine.run({ engine in
+                  try engine.memberLinkProofJson(member: member) == nil && engine.controllers().contains { $0.id == ownerID }
+              }) else { return }
+        try await withOwner { owner, custody, ownerID in
+            let proof = try await owner.execute(custody: custody) {
+                try $0.beginMemberLinkProof(project: owner.account, member: member, home: "", entropy: Data())
+            }
+            guard let artifact = proof.artifact else { throw SessionError.notReady }
+            let arguments = try JSONSerialization.data(withJSONObject: ["proof": try JSONSerialization.jsonObject(with: artifact)])
+            try await runAct("member.link", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
+                             requireImmediate: true)
+        }
+        // The engine that writes reads the change first. It keeps its place, so the caller goes on with it.
+        _ = try await reconcile()
+        guard self.engine === engine else { throw SessionError.staleRevision }
+    }
+
     private func writeCombineBatch(_ json: String, space: String) async throws {
         try await gated {
             let engine = try await requireOpenEngine()
@@ -2757,6 +2779,7 @@ actor SessionWorker {
                 if let operation = journal.ingress[ingress.id] { return (.saved(operationID: operation), try await build()) }
             }
             let claimedMs = claimed.map { Int64(($0.timeIntervalSince1970 * 1000).rounded(.down)) }
+            if command.namespace == "library" { try await markOwnersDevice(engine) }
             let written: Written
             do { written = try await sign(command, claimedMs: claimedMs, engine: engine, custody: custody) }
             catch { if !Self.leavesEngineUnchanged(error) { await discard(engine) }; throw error }
@@ -3099,6 +3122,7 @@ actor SessionWorker {
             let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [namespace])
             guard configuration.namespaces.contains(namespace), configuration.access.contains(.write),
                   !proposals.isEmpty, proposals.count <= 64 else { throw SessionError.invalidCommand }
+            if accept, namespace == "library" { try await markOwnersDevice(engine) }
             let written: Written
             do {
                 written = try await engine.execute(custody: custody) { engine in

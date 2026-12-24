@@ -78,7 +78,10 @@ tested against the owner's own library.
      when the prior field is absent or holds an empty string. Allowed next values are nonempty.
      `requiredWhen` maps `field=value` to fields that must exist in the resulting record.
      `writers` maps a field to member IDs, `any`, `controllers`, or `maker`: the author of the
-     record's first accepted write. A member proves controller
+     record's first accepted write. An accepted proposal meets the rule through its author or
+     through whoever accepted it. `maker` keeps honest writers apart and is no protection from a
+     hostile one: first means first in fold order, and a writer picks its own clock. Where a write
+     by the wrong member would do harm, use `controllers`. A member proves controller
      standing with a same-account member link. The authority cited by the operation determines
      that standing. A replace cannot clear a transition field or bypass its writer rule.
      `basis` names a declared `id` field, in a `fields` kind only. Each write to a record that

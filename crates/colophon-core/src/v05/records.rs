@@ -1545,6 +1545,8 @@ pub enum ProposalState {
         by: String,
         /// The accept's fold position `(clock, author, id)`: where the proposal is folded.
         at: (u64, String, String),
+        /// The authority entry the accept cites: it decides the accepter's standing.
+        authority: u64,
     },
     /// The first valid resolution is a `decline`.
     Declined {
@@ -3133,6 +3135,7 @@ fn fold_proposals(
                         resolution: rid.clone(),
                         by: resolver.clone(),
                         at: (r.clock, resolver.clone(), rid.clone()),
+                        authority: r.authority,
                     }
                 } else {
                     ProposalState::Declined {
