@@ -1937,7 +1937,15 @@ import ColophonHosts
         await flow.refuse(refused)
         #expect(!flow.devices.contains { $0.id == refused.id })
         let asking = try #require(await flow.read(code: code))
-        await flow.allow(asking)
+        // While something else runs, nothing is saved, and it says so.
+        flow.isWorking = true
+        let allowedWhileBusy = await flow.allow(asking)
+        flow.isWorking = false
+        #expect(!allowedWhileBusy)
+        #expect(flow.notice?.kind == .couldNotFinish)
+        #expect(!flow.devices.contains { $0.id == asking.id })
+        let allowed = await flow.allow(asking)
+        #expect(allowed)
         #expect(flow.devices.contains { $0.id == asking.id && !$0.isThisDevice })
         await session.lock()
     }

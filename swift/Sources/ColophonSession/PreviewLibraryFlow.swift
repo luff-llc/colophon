@@ -240,9 +240,10 @@ import Observation
         return DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
     }
 
-    public func allow(_ asking: DeviceAsking) async {
+    @discardableResult public func allow(_ asking: DeviceAsking) async -> Bool {
         calls.append("allow")
         await work { devices.append(LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())) }
+        return devices.contains { $0.id == asking.id }
     }
     public func refuse(_ asking: DeviceAsking) async { calls.append("refuse") }
     public func dontAllow(_ request: LibraryJoinRequest) async {

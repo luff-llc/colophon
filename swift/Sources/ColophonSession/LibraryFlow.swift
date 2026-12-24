@@ -771,7 +771,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func contentsIfSetAside() async -> LibraryContents?
     /// Passkey sign-in is not offered because this device's library has a home: it is left first.
     var signInNeedsLeaveFirst: Bool { get }
-    func allow(_ asking: DeviceAsking) async
+    /// Whether the access was saved in the library. When it wasn't, `notice` says why.
+    @discardableResult func allow(_ asking: DeviceAsking) async -> Bool
     func refuse(_ asking: DeviceAsking) async
     /// Removes a device and, when it holds one, its key of the library.
     func removeDevice(_ id: String) async
