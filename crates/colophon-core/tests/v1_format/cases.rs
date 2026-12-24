@@ -1905,16 +1905,24 @@ fn departures(out: &mut Out) {
     let (a, b, agent) = (A.clone(), B.clone(), AGENT_K.clone());
     let mut c = Case::new(
         "A member ends its own access",
-        "The holder of a grant ends it by its own word: leave names the grant and its since. Nobody else can, and nobody's permission is needed. The law and its revision stay; the grant no longer counts, though the text still has it. A member's own membership is the grant with its ID, and removed says what is kept of it.",
+        "The holder of a grant ends it by its own word: leave names the grant and its since. Nobody else can, and nobody's permission is needed; a grant that anyone holds is nobody's to end. The law and its revision stay; the grant no longer counts, though the text still has it. A member's own membership is the grant with its ID, and removed says what is kept of it.",
         &a,
     );
-    let l = with(&law(key(&a)), json!({"grants": [member_grant(&agent)]}));
+    let open = [grant("open", json!("anyone"), &["read"]), grant("wide", at_least(0, &[key(&a)]), &["read"])];
+    let l = with(&law(key(&a)), json!({"grants": [member_grant(&agent), open[0], open[1]]}));
     let mut e = c.change("amend", &l, sg![a], 60);
     e.fields["members"] = json!([agent_item(&c.id(), &agent)]);
     let env = c.sign(&e);
     c.installed(env, &l);
     c.members.push(agent.id.clone());
     let me = c.id();
+    for id in ["open", "wide"] {
+        for by in [&a, &agent] {
+            let mut e = c.leave(&me, id, 1, &[(&me, 1)], &[by], 65);
+            e.fields = json!({});
+            c.refuse(c.sign(&e), "badSignature");
+        }
+    }
     // What it signed holds whatever changed since: the revision it saw may be old.
     let same = c.law.clone();
     c.amend(&same, sg![a], 70);

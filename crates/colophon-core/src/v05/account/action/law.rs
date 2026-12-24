@@ -105,6 +105,7 @@ pub struct LawEvidence {
     copies: Vec<HeldRecord>,
     /// Goes ahead without what came in since it was made.
     as_made: bool,
+    left_out: usize,
     library: String,
     /// Whether the library asks a key the change brings in to prove it is held.
     prove: bool,
@@ -122,7 +123,28 @@ pub struct UnprovenKey {
     pub statement: Vec<u8>,
 }
 
+/// What a change that ends writing keeps of it.
+#[derive(Default)]
+struct Kept {
+    /// By member, or by permission.
+    rows: Vec<Value>,
+    /// Last positions, as the operations to store.
+    copies: Vec<HeldRecord>,
+    /// How many records this device holds that the change does not keep.
+    left_out: usize,
+}
+
+/// How far ahead of this clock a record may be dated for the clocks to be the reason.
+const CLOCKS_APART_MS: i64 = 10 * 60 * 1_000;
+
 impl LawEvidence {
+    /// How many records this device holds of whom the change ends or narrows that it does not
+    /// keep: dated well ahead of now, citing entries that do not exist, or more than an entry can
+    /// list. A host shows it before the owner signs.
+    pub fn left_out(&self) -> usize {
+        self.left_out
+    }
+
     /// Confirm the exact permissions shown to the owner before the final exchange.
     /// A host that never requested this approval cannot silently close a writing interval.
     pub fn approve_final_sync(mut self, approved: &[Value]) -> Result<Self> {
@@ -368,18 +390,21 @@ impl Account {
         };
         let issued_ms = self.issue_ms();
         let mut copies = Vec::new();
+        let mut left_out = 0;
         if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
             &change
         {
             st.check_wait(law, &carried.members)?;
             let scopes = self.writing_scopes(law, &carried.accounts);
             if !scopes.is_empty() {
-                (carried.retained, copies) = self.final_writes(scopes)?;
+                let kept = self.final_writes(scopes)?;
+                (carried.retained, copies, left_out) = (kept.rows, kept.copies, kept.left_out);
             }
             // A member the change ends keeps what this device holds of its writing.
-            let (removed, more) = self.kept_of(&st.members_ended(law, &carried.accounts))?;
-            carried.removed = removed;
-            copies.extend(more);
+            let kept = self.kept_of(&st.members_ended(law, &carried.accounts))?;
+            carried.removed = kept.rows;
+            copies.extend(kept.copies);
+            left_out += kept.left_out;
             if !matches!(change, LawChange::Amend(_)) {
                 // Anyone who holds the entry could open them before it is in force. The member
                 // is owed them from then on.
@@ -389,13 +414,23 @@ impl Account {
         if let Signable::Leave(leave) = &statement {
             let (ended, scopes) = st.ends_with(leave, issued_ms)?;
             if !scopes.is_empty() {
-                (carried.retained, copies) = self.final_writes(scopes)?;
+                let kept = self.final_writes(scopes)?;
+                (carried.retained, copies, left_out) = (kept.rows, kept.copies, kept.left_out);
             }
-            let (removed, more) = self.kept_of(&ended)?;
-            carried.removed = removed;
-            copies.extend(more);
+            let kept = self.kept_of(&ended)?;
+            carried.removed = kept.rows;
+            copies.extend(kept.copies);
+            left_out += kept.left_out;
         }
-        crate::v05::write::records::trim_shares(&self.d.auth, &mut carried);
+        let size = |law: &Law| colophon_law::file::law_json(law).to_string().len();
+        let own = match &change {
+            LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) => size(law),
+            _ => 0,
+        };
+        let rest = own
+            + carried.accounts.values().map(size).sum::<usize>()
+            + serde_json::json!([descriptors, carried.proofs]).to_string().len();
+        crate::v05::write::records::trim_shares(&self.d.auth, &mut carried, rest);
         Ok(LawEvidence {
             statement,
             keys: descriptors,
@@ -409,6 +444,7 @@ impl Account {
                 || matches!(change, LawChange::Leave { .. }),
             copies,
             as_made: false,
+            left_out,
             carried,
             change,
         })
@@ -416,10 +452,10 @@ impl Account {
 
     /// For each member, what is kept of its writing when it ends: all this device holds of it.
     /// Its last positions are kept as operations, and come back as the records to store.
-    fn kept_of(&self, members: &[String]) -> Result<(Vec<Value>, Vec<HeldRecord>)> {
+    fn kept_of(&self, members: &[String]) -> Result<Kept> {
         let objects = self.writable_objects();
-        let mut rows = Vec::new();
-        let mut copies = Vec::new();
+        let mut kept = Kept::default();
+        let mut room = crate::v05::write::records::MAX_KEPT_DIGESTS;
         for member in members {
             let theirs = format!("ops/{member}/");
             let positions: Vec<HeldRecord> = self
@@ -435,24 +471,30 @@ impl Account {
                 .chain(&positions)
                 .cloned()
                 .collect();
-            rows.push(crate::v05::write::records::removed_member(
+            let (row, left_out) = crate::v05::write::records::removed_member(
                 &objects,
                 &held,
                 self.now_ms,
                 member,
-            )?);
-            copies.extend(positions);
+                room,
+            )?;
+            room -= row["kept"].as_array().map_or(0, Vec::len);
+            kept.rows.push(row);
+            kept.left_out += left_out;
+            kept.copies.extend(positions);
         }
-        Ok((rows, copies))
+        Ok(kept)
     }
 
     /// Take only records admitted by the verified local fold after the final
     /// exchange. Refusals and reservations are not evidence. Earlier intervals already
-    /// have their own signed lists and must not grow on a later narrowing.
+    /// have their own signed lists and must not grow on a later narrowing. Nothing a member
+    /// writes stops the change: what this device can't judge yet is listed, to be judged later,
+    /// and what no reader could take (dated far ahead, or citing entries nobody made) is left out.
     fn final_writes(
         &self,
         scopes: Vec<(String, String, bool)>,
-    ) -> Result<(Vec<Value>, Vec<HeldRecord>)> {
+    ) -> Result<Kept> {
         let mut rows = BTreeMap::new();
         for (id, ns, proposal) in &scopes {
             require(
@@ -464,6 +506,7 @@ impl Account {
             rows.insert((id.as_str(), ns.as_str(), *proposal), BTreeSet::new());
         }
         let mut copies = Vec::new();
+        let mut left_out = 0;
         // Each record this device holds of the members concerned, for the chains' order.
         let mut chains: BTreeMap<&str, &Judged> = BTreeMap::new();
         let mut settled: BTreeSet<&str> = BTreeSet::new();
@@ -496,13 +539,17 @@ impl Account {
                 continue;
             }
             match r.outcome {
-                Outcome::Admitted => {}
+                Outcome::Admitted | Outcome::NewerFormat => {}
                 Outcome::Refused(_) | Outcome::Invalid(_) => continue,
-                Outcome::Held(_) | Outcome::NewerFormat => {
-                    return Err(malformed(
-                        "resolve pending records before reducing writing access",
-                    ));
+                Outcome::Held("authorityBehind") => {
+                    left_out += 1;
+                    continue;
                 }
+                Outcome::Held(_) => {}
+            }
+            if r.created_ms > issued_ms.saturating_add(CLOCKS_APART_MS) {
+                left_out += 1;
+                continue;
             }
             require(
                 r.created_ms <= issued_ms,
@@ -516,12 +563,17 @@ impl Account {
             else {
                 continue;
             };
-            if digests.insert(head.digest.as_str()) {
+            if !digests.contains(head.digest.as_str()) {
                 let (header, _) = OperationHeader::parse(&head.bytes)?;
+                if header.created.1 > issued_ms.saturating_add(CLOCKS_APART_MS) {
+                    left_out += 1;
+                    continue;
+                }
                 require(
                     header.created.1 <= issued_ms,
                     "check the playback device clock before reducing access",
                 )?;
+                digests.insert(head.digest.as_str());
                 copies.push(stored_position(head));
             }
         }
@@ -538,7 +590,7 @@ impl Account {
                 <= crate::v05::write::records::MAX_KEPT_DIGESTS,
             "too many records for one change of access: narrow fewer permissions at once",
         )?;
-        let snapshot = rows
+        let rows = rows
             .into_iter()
             .zip(named)
             .map(|(((id, ns, proposal), digests), heads)| {
@@ -550,7 +602,7 @@ impl Account {
                 scope
             })
             .collect();
-        Ok((snapshot, copies))
+        Ok(Kept { rows, copies, left_out })
     }
 
     /// Start one named act (`device.add`, `app.add`, `home.main` …) with its arguments: the
@@ -661,10 +713,12 @@ impl Account {
             self.keys_may(authority::MEMBER_REMOVE, signers),
             "these keys may not end a member alone",
         )?;
-        let (removed, copies) = self.kept_of(&self.d.auth.state().ended_with(member)?)?;
-        let carried = authority::Carried { removed, ..Default::default() };
+        let kept = self.kept_of(&self.d.auth.state().ended_with(member)?)?;
+        let carried = authority::Carried { removed: kept.rows, ..Default::default() };
         let evidence = self.law_evidence(LawChange::End, Vec::new(), signers, carried)?;
-        Ok(evidence.with_copies(copies))
+        let mut evidence = evidence.with_copies(kept.copies);
+        evidence.left_out = kept.left_out;
+        Ok(evidence)
     }
 
     /// What named acts come to against the law in force: the one place an act is built, for
@@ -1051,12 +1105,12 @@ impl Account {
         let (law, effects) = st.proposed_law(proposal)?;
         let unsaid = st.unsaid(proposal, &law, &effects, self.issue_ms())?;
         require(
-            self.kept_of(&self.ended_unsaid(&law, &effects))?.0.iter().all(keeps_nothing),
+            self.kept_of(&self.ended_unsaid(&law, &effects))?.rows.iter().all(keeps_nothing),
             "someone let in during the delay wrote: cancel and propose again to keep that",
         )?;
         require(
             unsaid.closed.is_empty()
-                || self.final_writes(unsaid.closed)?.0.iter().all(keeps_nothing),
+                || self.final_writes(unsaid.closed)?.rows.iter().all(keeps_nothing),
             "someone wrote with access given during the delay: cancel and propose again to keep that",
         )?;
         require(
@@ -1090,7 +1144,7 @@ impl Account {
     pub(super) fn keeps(&self, removed: &[Value], retained: &[Value]) -> Result<Vec<HeldRecord>> {
         let ended: Vec<String> =
             removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)).collect();
-        let (current, mut copies) = self.kept_of(&ended)?;
+        let Kept { rows: current, mut copies, .. } = self.kept_of(&ended)?;
         require(
             current == removed,
             "a member this removes wrote since the change was made: make it again to keep that, and cancel it first if it waits",
@@ -1110,7 +1164,7 @@ impl Account {
                 Ok((id.to_owned(), ns.to_owned(), row["level"] == "propose"))
             })
             .collect::<Result<Vec<_>>>()?;
-        let (current, more) = self.final_writes(scopes)?;
+        let Kept { rows: current, copies: more, .. } = self.final_writes(scopes)?;
         copies.extend(more);
         require(
             current == retained,

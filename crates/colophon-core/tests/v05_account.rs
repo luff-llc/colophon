@@ -6029,6 +6029,43 @@ fn with_writer() -> (Fixture, String) {
     (f, writer)
 }
 
+#[test]
+fn a_member_cannot_make_its_own_end_impossible_by_what_it_writes() {
+    let (mut f, writer) = with_writer();
+    // Twenty devices of one key, none of which knows of the others.
+    let sessions: Vec<Account> = (0..20).map(|_| member_session(&f, &writer)).collect();
+    let mut records = Vec::new();
+    for (n, mut session) in sessions.into_iter().enumerate() {
+        records.extend(write_note(&mut session, &mut f.host, &format!("c{n}"), &format!("Copy{n}!")).records);
+    }
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records }, now).unwrap();
+    let evidence = f.account.begin_end_member(&writer, &[f.d.clone()]).unwrap();
+    assert_eq!(evidence.left_out(), 0);
+    sign_law(&mut f, evidence);
+    let kept = notebooks(&f);
+    assert!(kept.contains("Plans") && (0..20).all(|n| kept.contains(&format!("Copy{n}!"))));
+}
+
+#[test]
+fn a_record_dated_far_ahead_does_not_hold_up_less_access() {
+    let (mut f, writer) = with_writer();
+    let mut session = member_session(&f, &writer);
+    session.advance(f.account.now_ms() + 24 * HOUR).unwrap();
+    let records = write_note(&mut session, &mut f.host, "b9", "Tomorrow").records;
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records }, now).unwrap();
+    let args = json!({"member": writer, "scope": {"notes": "read"}});
+    let me = [f.d.clone()];
+    let evidence = f.account.begin_act("member.limit", &args, vec![], &me, None).unwrap();
+    assert_eq!(evidence.left_out(), 1);
+    let ends = f.account.act_preview("member.limit", &args).unwrap().value["endsWriting"].clone();
+    let evidence = evidence.approve_final_sync(ends.as_array().unwrap()).unwrap();
+    sign_law(&mut f, evidence);
+    let kept = notebooks(&f);
+    assert!(kept.contains("Plans") && !kept.contains("Tomorrow"));
+}
+
 /// The home records the newest entry now.
 fn record_head(f: &mut Fixture, home: &str) -> String {
     let (proposal, now) = (f.account.head().1, f.account.now_ms());
@@ -6692,6 +6729,25 @@ fn a_new_epoch_waits_for_a_day_with_room() {
     f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
     assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);
     assert!(!upkeep(&mut f), "the day is full");
+    f.account.advance(f.account.now_ms() + 25 * HOUR).unwrap();
+    assert!(upkeep(&mut f));
+    assert!(f.account.namespaces_to_rekey().is_empty());
+}
+
+#[test]
+fn new_epochs_leave_a_quarter_of_the_day_for_ending_a_member() {
+    let (mut f, writer) = with_writer();
+    let reader = f.host.identity(31);
+    let mut terms = agent_terms("read");
+    terms["expires"] = json!(colophon_core::v05::write::format_date(f.account.now_ms() + HOUR));
+    admit(&mut f, &reader, "Reader", "agent", terms.clone(), terms);
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    rekey_notes(&mut f, 48);
+    let me = [f.d.clone()];
+    let end = f.account.begin_end_member(&writer, &me).unwrap();
+    sign_law(&mut f, end);
+    assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);
+    assert!(!upkeep(&mut f), "the day has room, but not for upkeep");
     f.account.advance(f.account.now_ms() + 25 * HOUR).unwrap();
     assert!(upkeep(&mut f));
     assert!(f.account.namespaces_to_rekey().is_empty());
