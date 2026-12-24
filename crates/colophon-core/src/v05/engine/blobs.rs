@@ -11,8 +11,8 @@
 //! fetch.
 //!
 //! **Removing unused files.** A chunk may leave this device only if the device has loaded all it
-//! holds, nothing it knows uses the file, and a current home said in the latest pass that it holds
-//! the chunk. Any doubt means it stays. The host asks for a pass that checks
+//! holds, nothing it knows uses the file, and every current home said in its latest pass that it
+//! holds the chunk. Any doubt means it stays. The host asks for a pass that checks
 //! ([`Engine::exchange_check_unused`]), then calls [`Engine::removable_blob_chunks`] under its
 //! store's exclusive lock. Homes keep their copies.
 use super::paths::{self, Kind};
@@ -21,7 +21,7 @@ use crate::blobs::{BlobManifest, BlobRead, BlobVerifier, BlobWriter};
 use crate::model::{Denial, Outcome};
 use crate::v05::{malformed, require, Result};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How much of a blob this device holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,9 +327,10 @@ impl<S: RecordSource> Engine<S> {
         })
     }
 
-    /// The chunks nothing this device knows uses. Empty while any local read is incomplete.
-    pub(super) fn unused_chunks(&self) -> BTreeSet<String> {
-        let (mut unused, mut kept) = (BTreeSet::new(), BTreeSet::new());
+    /// The chunks nothing this device knows uses, each with the namespace, file and index that
+    /// name it. Empty while any local read is incomplete.
+    pub(super) fn unused_chunks(&self) -> BTreeMap<String, (String, String, usize)> {
+        let (mut unused, mut kept) = (BTreeMap::new(), BTreeSet::new());
         if self.check_final_sync_reads().is_err() {
             return unused;
         }
@@ -339,14 +340,17 @@ impl<S: RecordSource> Engine<S> {
             }
             let used = self.account.files_in_use(ns);
             for (digest, manifest) in self.account.published_files(ns) {
-                let set = match &used {
-                    Some(used) if !used.contains(digest) => &mut unused,
-                    _ => &mut kept,
-                };
-                set.extend(manifest.chunks.iter().map(|c| c.path.clone()));
+                let free = used.as_ref().is_some_and(|used| !used.contains(digest));
+                for (index, chunk) in manifest.chunks.iter().enumerate() {
+                    if free {
+                        unused.insert(chunk.path.clone(), (ns.to_string(), digest.clone(), index));
+                    } else {
+                        kept.insert(chunk.path.clone());
+                    }
+                }
             }
         }
-        unused.retain(|path| !kept.contains(path));
+        unused.retain(|path, _| !kept.contains(path));
         unused
     }
 
@@ -377,7 +381,7 @@ impl<S: RecordSource> Engine<S> {
         let unused = self.unused_chunks();
         let held: BTreeSet<&String> = held.iter().collect();
         Ok(unused
-            .into_iter()
+            .into_keys()
             .filter(|path| confirmed.contains(path) && held.contains(path))
             .collect())
     }

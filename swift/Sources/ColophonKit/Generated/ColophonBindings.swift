@@ -1513,7 +1513,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
-     * After that pass, call `removable_blob_chunks`; repeat until it answers with nothing.
+     * After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+     * with nothing.
      */
     func exchangeCheckUnused(home: String) throws 
     
@@ -2853,7 +2854,8 @@ open func exchangeAnswer(home: String, ticket: UInt64, answer: HttpAnswer)throws
     
     /**
      * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
-     * After that pass, call `removable_blob_chunks`; repeat until it answers with nothing.
+     * After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+     * with nothing.
      */
 open func exchangeCheckUnused(home: String)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in

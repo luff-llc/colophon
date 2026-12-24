@@ -83,6 +83,8 @@ describe('reference relay', () => {
     const file = (await readdir(dir, { recursive: true })).find((p) => p.endsWith(sha(bytes)));
     await rm(path.join(dir, file));
     assert.equal((await fetch(url, { headers: known })).status, 404);
+    await writeFile(path.join(dir, file), Buffer.from(bytes).fill('x', 0, 1));
+    assert.equal((await fetch(url, { headers: known })).status, 500, 'damaged at the same size');
     await writeFile(path.join(dir, file), bytes);
     assert.equal((await fetch(url, { headers: known })).status, 304);
   });

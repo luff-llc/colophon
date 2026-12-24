@@ -1520,8 +1520,9 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     const etag = `"${entry.sha256}"`;
     const conditional = req.headers['if-none-match'];
     const known = conditional === '*' || conditional?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag);
-    if (known || req.method === 'HEAD') {
-      // Both answers say the record is held without sending it, and a client may delete its own copy on the 304.
+    // A client may delete its own copy of a file chunk on a 304, so that one is said of bytes just checked.
+    const chunk = known && req.method === 'GET' && recordPath.startsWith('blobs/');
+    if (!chunk && (known || req.method === 'HEAD')) {
       const file = await s.target(recordPath, false);
       const st = file && await fsp.lstat(file).catch((e) => { if (e.code !== 'ENOENT') throw e; });
       if (!st) throw new HttpError(404, 'Not found');
@@ -1536,6 +1537,10 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     const bytes = await s.readFile(recordPath);
     const actual = sha256(bytes);
     if (bytes.length !== entry.size || actual !== entry.sha256) throw new HttpError(500, 'Relay storage does not match index');
+    if (known) {
+      res.writeHead(304, { etag, 'cache-control': 'no-store' });
+      return res.end();
+    }
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length,
       etag, 'cache-control': 'no-store' });
     return res.end(bytes);

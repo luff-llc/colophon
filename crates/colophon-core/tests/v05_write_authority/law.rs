@@ -613,6 +613,10 @@ fn every_home_tells_of_a_waiting_change_until_the_time_its_first_recording_gives
     let later = recorded + 5 * SEC;
     assert_eq!(told(&home_b, &catch_up(later), later), expected);
 
+    // It takes no change the first home has not recorded, so its own clock never sets the time.
+    let early = home::admit(&home_b, &proposal, &format_date(later));
+    assert!(matches!(early.result, Err(home::Refusal::PrimaryRequired(_))), "{:?}", early.result);
+
     // Once the delay is over, or the same page brings the enactment, nothing waits.
     let after = recorded + 60 * SEC;
     let caught_up = catch_up(after);

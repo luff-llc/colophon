@@ -2044,7 +2044,8 @@ impl AccountEngine {
         self.run(|e| Ok(e.exchange_want_blob(&home, &namespace, &digest)? as u64))
     }
     /// Ask that the next pass with `home` check which unused chunks it holds (at most 256).
-    /// After that pass, call `removable_blob_chunks`; repeat until it answers with nothing.
+    /// After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+    /// with nothing.
     pub fn exchange_check_unused(&self, home: String) -> Result<(), AccountError> {
         self.run(|e| Ok(e.exchange_check_unused(&home)?))
     }

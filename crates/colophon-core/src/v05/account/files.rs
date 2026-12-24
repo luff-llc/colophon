@@ -63,14 +63,16 @@ impl Account {
                 continue;
             }
             match record.outcome {
-                Outcome::Refused(_) => continue,
-                Outcome::Admitted => {}
+                // It may yet be judged anew; what can't be read says nothing.
+                Outcome::Refused(_) if record.plaintext.is_none() => continue,
+                Outcome::Refused(_) | Outcome::Admitted => {}
                 _ => return None,
             }
             let operation = record.plaintext.as_ref()?;
             let id = record.id.as_deref()?;
             let kind = operation["kind"].as_str()?;
-            let applied = record.folded
+            let applied = matches!(record.outcome, Outcome::Admitted)
+                && record.folded
                 && !refused.contains(id)
                 && module.is_none_or(|m| {
                     kind.starts_with("colophon.") || m.operation_spec(kind).is_some()
