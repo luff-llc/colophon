@@ -144,9 +144,12 @@ data class DeviceAsking(
 
 /** How a request reached this device ([DeviceLibraryFlow.read]). */
 enum class RequestSource {
-    /** This app's camera just read it from the asking device's own screen. */
+    /**
+     * This app's own live camera just read it from the asking device's own screen. A saved picture, a screenshot, a file
+     * or a link that another camera app opened is [RELAYED], as is a scanner that can't say where its code came from.
+     */
     CAMERA,
-    /** Any other way: a pasted line, a link, a message, [LibraryDeviceRequest.code]. */
+    /** Any other way: a pasted line, a picture, a link, a message, a home's list, a short code, [LibraryDeviceRequest.code]. */
     RELAYED,
 }
 

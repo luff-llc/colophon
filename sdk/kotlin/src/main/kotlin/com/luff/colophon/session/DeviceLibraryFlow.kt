@@ -839,10 +839,18 @@ class DeviceLibraryFlow(
         asking
     }
 
-    /** They Match: the person says the asking device shows the same [DeviceAsking.check], and [allow] may let it in. */
-    suspend fun confirmCheck(asking: DeviceAsking) = act {
-        val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
-        if (approval.pairing.stage() == PairingStage.CODE) openSession().confirmPairing(approval.pairing)
+    /**
+     * They Match: the person says the asking device shows the same [DeviceAsking.check], and [allow] may let it in.
+     * True when the answer was taken; false when this request is no longer the one being asked about ([notice] says so).
+     */
+    suspend fun confirmCheck(asking: DeviceAsking): Boolean {
+        var taken = false
+        act {
+            val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
+            if (approval.pairing.stage() == PairingStage.CODE) openSession().confirmPairing(approval.pairing)
+            taken = true
+        }
+        return taken
     }
 
     /** They Don't Match: the request is turned down and counts toward the five an hour; nothing is signed. */

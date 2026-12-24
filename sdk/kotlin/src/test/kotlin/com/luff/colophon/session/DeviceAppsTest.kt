@@ -353,11 +353,11 @@ class DeviceAppsTest {
             // An answer counts for the request on the screen, not for another from the same key, which shows the same check.
             val (_, again) = ask("Wren")
             val onScreen = assertNotNull(owner.read(again.code, RequestSource.RELAYED))
-            owner.confirmCheck(onScreen.copy(request = "another"))
+            assertFalse(owner.confirmCheck(onScreen.copy(request = "another")))
             assertNotNull(owner.notice.value, "not this request")
             owner.allow(onScreen)
             assertEquals(LibraryFlowNotice.CompareCheckFirst(onScreen.name), owner.notice.value)
-            owner.confirmCheck(onScreen)
+            assertTrue(owner.confirmCheck(onScreen))
             for (answer in listOf<suspend (DeviceAsking) -> Unit>(owner::allow, owner::refuse, owner::checksDiffer)) {
                 answer(onScreen.copy(request = "another"))
                 assertEquals(LibraryFlowNotice.CouldNotFinish, owner.notice.value, "not this request")
