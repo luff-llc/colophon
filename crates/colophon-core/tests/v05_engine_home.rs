@@ -1307,7 +1307,7 @@ fn display_names_sync_as_records_and_leave_verified_permissions_alone() {
         .unwrap();
     let batch = into
         .account()
-        .import_operation(&rename, &mut Default::default())
+        .import_operation(&rename, &Default::default())
         .unwrap()
         .unwrap();
     assert_eq!(batch.evidence["version"], 2);

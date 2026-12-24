@@ -70,7 +70,8 @@ object AndroidSession {
  */
 class KeystoreDeviceSecrets(private val directory: File, private val wrappingKey: () -> SecretKey) : DeviceSecretStore {
     private fun file(account: String): File {
-        require(account.length == 64 && account.all { it in '0'..'9' || it in 'a'..'f' }) { "an account ID is 64 hex" }
+        // An account ID (64 hex), or the name of a key the SDK keeps for itself (`colophon.outbox`).
+        require(account.matches(Regex("[0-9a-f]{64}|colophon\\.[a-z]{1,32}"))) { "not an account ID or a key name" }
         return File(directory, "$account.key")
     }
 

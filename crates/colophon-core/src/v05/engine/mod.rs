@@ -682,6 +682,7 @@ impl<S: RecordSource> Engine<S> {
         scope.dedup();
         let mut mode = OpenMode::Cold;
         let mut body = None;
+        let mut witnessed = BTreeMap::new();
         if let Some(s) = &saved {
             match seal::open(&s.checkpoint, &options.account, &me, &scope, &key.0)
                 .and_then(|plain| serde_json::from_slice::<checkpoint::Body>(&plain).ok())
@@ -690,8 +691,11 @@ impl<S: RecordSource> Engine<S> {
                     mode = OpenMode::Resumed;
                     body = Some(b);
                 }
-                Some(_) => {
+                Some(b) => {
                     mode = OpenMode::Invalidated("the checkpoint is of an unknown format".into());
+                    // What this device saw of each live slot is no fold: a file that went back is
+                    // still noticed.
+                    witnessed = b.live_witness;
                 }
                 None => {
                     mode = OpenMode::Invalidated(
@@ -732,7 +736,7 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut restored = BTreeMap::new();
         let mut restored_revisions = None;
-        let mut live_witness = BTreeMap::new();
+        let mut live_witness = witnessed;
         let mut saved_exchange = BTreeMap::new();
         let mut intake_dependencies_changed = None;
         let mut bad_parts: Vec<String> = Vec::new();

@@ -308,6 +308,7 @@
   ],
   "bounds": {
     "authorityBody": 1048576,
+    "importBatch": 1048576,
     "receiptBody": 512,
     "receiptEnvelope": 1024,
     "receiptWindowSeconds": 300,
