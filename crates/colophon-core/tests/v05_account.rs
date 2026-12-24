@@ -6806,7 +6806,24 @@ fn an_earlier_end_is_judged_where_the_act_stands() {
     assert!(early(sign(&[give(end / 1000 * 1000 - 500)])), "half a second is sooner too");
     sign(&[limit(24), give(now + 36 * HOUR)]).expect("later than the limit before it");
     assert!(early(sign(&[limit(96), give(now + 72 * HOUR)])), "sooner than the limit before it");
-    assert!(early(sign(&[give(now + 96 * HOUR), give(now + 72 * HOUR)])));
+    // Its terms end after seven days: these two are carried renewals, and the second is no sooner than the first.
+    assert!(early(sign(&[give(now + 216 * HOUR), give(now + 192 * HOUR)])));
+
+    let ends = |f: &Fixture| f.account.members().into_iter().find(|m| m.member.id == writer).map(|m| (m.expires_ms, m.last_ms)).unwrap();
+    // Longer terms, then a limit, then more of it back: the renewal is carried once, and the law ends it.
+    let whole = now / 1000 * 1000;
+    let acts = [give(whole + 216 * HOUR), limit(192), give(whole + 200 * HOUR)];
+    let evidence = f.account.begin_acts(&acts, vec![], std::slice::from_ref(&f.d), Some([7; 32])).unwrap();
+    sign_law(&mut f, evidence);
+    assert_eq!(ends(&f), (Some(whole + 200 * HOUR), Some(whole + 200 * HOUR + 999)));
+    // Part of a second the law can't say is left out, never added.
+    let (_, args) = give(whole + 201 * HOUR + 500);
+    let evidence = f.account.begin_act("member.access", &args, vec![], std::slice::from_ref(&f.d), Some([7; 32])).unwrap();
+    sign_law(&mut f, evidence);
+    assert_eq!(ends(&f).1, Some(whole + 201 * HOUR - 1));
+    let (_, args) = give(whole + 201 * HOUR - 1000 + 500);
+    let refused = f.account.begin_act("member.access", &args, vec![], std::slice::from_ref(&f.d), Some([7; 32]));
+    assert!(refused.expect_err("the law holds through its second").detail().contains("whole second"));
 }
 
 /// A waiting change that takes a key out says whether it does anything beside that.
@@ -6829,21 +6846,56 @@ fn a_waiting_removal_says_whether_it_does_more() {
     assert_eq!((waiting.drops_keys, waiting.removes_key_only), (vec![id], false));
 }
 
+/// Nor is it that key alone when the rules could never be changed again.
+#[test]
+fn a_removal_that_leaves_nobody_to_change_the_rules_is_not_the_key_alone() {
+    let mut f = create(&["notes"]);
+    appoint_home(&mut f);
+    let id = f.host.identity(61);
+    let descriptor = f.host.raw_controller(&id, "Tablet", &["approve"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": descriptor, "standing": "owner"})));
+    let both = colophon_law::Validator::both(colophon_law::Validator::Key(f.d.clone()), colophon_law::Validator::Key(id.clone()));
+    let mut law = law_in_force(&f);
+    law.amend = both;
+    law.amend_delay = 3_600;
+    change_law(&mut f, LawChange::Amend(law));
+    let evidence = f.account.begin_act("key.remove", &json!({"key": id}), vec![], &[f.d.clone(), id.clone()], None).unwrap();
+    sign_law(&mut f, evidence);
+    let waiting = f.account.law_waiting().pop().unwrap();
+    assert_eq!((waiting.drops_keys, waiting.removes_key_only), (vec![id], false), "nobody could change the rules");
+}
+
+/// Ending a member names what it wrote in every part it could write. One this device does not hold would be lost.
+#[test]
+fn a_member_is_ended_only_where_every_part_it_wrote_is_open() {
+    let (mut f, writer) = with_writer();
+    declare(&mut f, "board");
+    let mut law = law_in_force(&f);
+    law.levels.insert("member.remove".into(), colophon_law::Level::Sensitive);
+    change_law(&mut f, LawChange::Amend(law));
+    let me = [f.d.clone()];
+    f.account.set_read_scope(vec!["board".into()]).unwrap();
+    let refused = f.account.begin_end_member(&writer, &me).expect_err("its notes are not here");
+    assert!(refused.detail().contains("open every part"), "{refused:?}");
+    let refused = f.account.begin_act("device.remove", &json!({"key": writer}), vec![], &me, None).err().unwrap();
+    assert!(refused.detail().contains("open every part"), "{refused:?}");
+    f.account.set_read_scope(vec!["board".into(), "notes".into()]).unwrap();
+    assert!(f.account.begin_end_member(&writer, &me).is_ok());
+}
+
 /// What each owner may do alone once another joined is read from the rules, which a person may have changed.
 #[test]
 fn what_joint_owners_do_alone_follows_the_rules() {
     let mut f = create(&["notes"]);
     let id = f.host.identity(61);
     let args = json!({"key": f.host.raw_controller(&id, "Robin", &["approve", "control"])});
-    let alone = |f: &Fixture, act: &str| {
-        [&f.d, &id].map(|key| f.account.keys_may_after("owner.add", &args, act, std::slice::from_ref(key)).unwrap())
-    };
-    assert_eq!(alone(&f, "member.remove"), [true, true]);
-    assert_eq!(alone(&f, "member.add"), [false, false]);
+    let alone = |f: &Fixture, act: &str| f.account.owners_alone_after("owner.add", &args, act).unwrap();
+    assert!(alone(&f, "member.remove").iter().all(|may| *may));
+    assert!(alone(&f, "member.add").iter().all(|may| !may));
     let mut law = law_in_force(&f);
     law.levels.insert("member.remove".into(), colophon_law::Level::Amend);
     change_law(&mut f, LawChange::Amend(law));
-    assert_eq!(alone(&f, "member.remove"), [false, false]);
+    assert!(alone(&f, "member.remove").iter().all(|may| !may));
 }
 
 fn limit_writer(f: &mut Fixture, writer: &str, hours: i64, level: &str) {

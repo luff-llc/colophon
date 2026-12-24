@@ -522,13 +522,13 @@ pub fn prepare_share_again(
 /// What `member.access` gives a member already in: `{"member", "shares"}` with wider `records`,
 /// a later end (`expires`), or both. With `seed`, every existing epoch of the newly readable
 /// namespaces is sealed to it, and with a later end every epoch it missed while it had ended.
-/// Records its terms already give, as asked or more, are left out; `None` when nothing is left.
+/// Records its terms already give, as asked or more, are left out; `None` when nothing is left. `expires` comes with the end its terms have already.
 pub fn member_access(
     objects: &Objects,
     now_ms: i64,
     member: &str,
     records: &[Value],
-    expires: Option<&str>,
+    expires: Option<(&str, i64)>,
     keys: &EpochKeys,
     seed: Option<[u8; 32]>,
 ) -> Result<Option<Value>> {
@@ -548,10 +548,10 @@ pub fn member_access(
             .transpose()
     };
     let mut renewed = None;
-    if let Some(expires) = expires {
+    if let Some((expires, ends_now)) = expires {
         let ends = crate::v05::encoding::date(expires, "expires")?;
         require(ends > now_ms, "the later end must be after issued")?;
-        renewed = m.expires_ms.is_some_and(|current| ends > current).then_some((expires, ends));
+        renewed = m.expires_ms.is_some_and(|_| ends > ends_now).then_some((expires, ends));
     }
     if let Some((expires, ends)) = renewed {
         m.check_later_end(now_ms, ends)?;

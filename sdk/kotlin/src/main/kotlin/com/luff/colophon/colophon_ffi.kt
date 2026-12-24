@@ -15397,6 +15397,11 @@ data class AccountMember (
      * The controllers that signed the entry that granted it (empty for a recording entry).
      */
     val `grantedBy`: List<kotlin.String>
+    , 
+    /**
+     * The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
+     */
+    val `lastMs`: kotlin.Long?
     
 ){
     
@@ -15426,6 +15431,7 @@ public object FfiConverterTypeAccountMember: FfiConverterRustBuffer<AccountMembe
             FfiConverterBoolean.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalLong.read(buf),
         )
     }
 
@@ -15442,7 +15448,8 @@ public object FfiConverterTypeAccountMember: FfiConverterRustBuffer<AccountMembe
             FfiConverterBoolean.allocationSize(value.`provisional`) +
             FfiConverterBoolean.allocationSize(value.`home`) +
             FfiConverterULong.allocationSize(value.`session`) +
-            FfiConverterSequenceString.allocationSize(value.`grantedBy`)
+            FfiConverterSequenceString.allocationSize(value.`grantedBy`) +
+            FfiConverterOptionalLong.allocationSize(value.`lastMs`)
     )
 
     override fun write(value: AccountMember, buf: ByteBuffer) {
@@ -15459,6 +15466,7 @@ public object FfiConverterTypeAccountMember: FfiConverterRustBuffer<AccountMembe
             FfiConverterBoolean.write(value.`home`, buf)
             FfiConverterULong.write(value.`session`, buf)
             FfiConverterSequenceString.write(value.`grantedBy`, buf)
+            FfiConverterOptionalLong.write(value.`lastMs`, buf)
     }
 }
 

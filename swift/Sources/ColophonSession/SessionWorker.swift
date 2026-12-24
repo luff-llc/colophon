@@ -49,7 +49,7 @@ struct SessionSnapshot: Sendable {
 }
 
 /// A member's readiness, judged as the core judges a member current (spec §10.1): a member that is missing, revoked,
-/// provisional or past its expiry (inclusive: denied only once `nowMs > expiresMs`) is `denied` before any namespace is
+/// provisional or past its expiry (inclusive: denied only once `nowMs > lastMs`) is `denied` before any namespace is
 /// asked about, so a service or identity-only grant, or one with no namespace in `namespaces`, cannot come out `ready`.
 /// Then each library namespace: a `notGranted` one its verified grant does not let it read now is skipped (a wider library, an
 /// approval that narrowed the request, or one section taken away: the others stay open), unless that leaves none of those
@@ -58,7 +58,7 @@ func memberReadiness(_ member: AccountMember?, nowMs: Int64, namespaces: [String
                      isolation: isolated (any Actor)? = #isolation,
                      access: (String) async throws -> AccountDenial?) async rethrows -> (phase: SessionPhase, readable: [String]) {
     guard let member, member.revokedAt == nil, !member.provisional,
-          member.expiresMs.map({ nowMs <= $0 }) ?? true else { return (.denied, []) }
+          member.lastMs.map({ nowMs <= $0 }) ?? true else { return (.denied, []) }
     let granted = member.grant?.namespaces ?? [], inForce = member.grant?.readable ?? []
     var readable: [String] = []
     var lost = false

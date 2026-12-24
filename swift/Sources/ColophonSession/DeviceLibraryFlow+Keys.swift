@@ -32,7 +32,8 @@ extension DeviceLibraryFlow {
                                  isLastOwner: !ownerSlots.contains { !$0.contains(controller.id) })
             if let removal = waiting.first(where: { $0.dropsKeys.contains(controller.id) }) {
                 key.isBeingRemoved = true
-                key.removingAt = Self.date(removal.dueMs)
+                // Until a home recorded it, it can't be finished, whatever the clock says.
+                if removal.recorded || removal.dueMs > Int64(settings.now().timeIntervalSince1970 * 1000) { key.removingAt = Self.date(removal.dueMs) }
                 key.isRemovedWithMore = !removal.removesKeyOnly
             }
             return key

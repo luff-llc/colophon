@@ -384,8 +384,19 @@ impl Account {
     }
 
     /// For each member, what is kept of its writing when it ends: all this device holds of it.
-    /// With it, the copies under `ops/` of its last live positions, which are named too.
+    /// With it, the copies under `ops/` of its last live positions, which are named too. What it leaves out
+    /// is lost, so every part a member could write must be here.
     fn kept_of(&self, members: &[String]) -> Result<(Vec<Value>, Vec<HeldRecord>)> {
+        if let Some(scope) = &self.scope {
+            let st = self.d.auth.state();
+            let wrote = st.members().iter().filter(|m| members.contains(&m.request.member_id()));
+            require(
+                wrote
+                    .flat_map(|m| m.terms.records().unwrap_or_default())
+                    .all(|e| e.access < crate::v05::terms::Access::Propose || !st.namespaces().contains(&e.namespace) || scope.contains(&e.namespace)),
+                "open every part of the library the member could write first: what it wrote elsewhere would be lost",
+            )?;
+        }
         let mut copies = Vec::new();
         for head in self.live_heads() {
             if members.contains(&head.author) && !self.holds_copy(&head.digest) {
@@ -665,8 +676,8 @@ impl Account {
         }
     }
 
-    /// When the member's access ends once the acts `built` holds are in: its terms' end or the law's, the sooner.
-    fn access_end(&self, member: &str, built: &Built) -> Result<i64> {
+    /// When the member's access ends once the acts `built` holds are in: its terms' end, ms, and the law's second.
+    fn access_ends(&self, member: &str, built: &Built) -> Result<(i64, Option<i64>)> {
         let none = crate::v05::account::read::NO_END_MS;
         let st = self.d.auth.state();
         let mut terms = st.members().iter().rev().find(|m| m.request.member_id() == member).and_then(|m| m.expires_ms).unwrap_or(none);
@@ -676,8 +687,7 @@ impl Account {
             }
         }
         let law = built.law.grants.iter().find(|g| g.id == member).and_then(|g| g.expires);
-        let law = law.map_or(none, |end| i64::try_from(end.saturating_mul(1000)).unwrap_or(none));
-        Ok(terms.min(law))
+        Ok((terms, law.map(|end| i64::try_from(end).unwrap_or(none / 1000).min(none / 1000))))
     }
 
     /// What named acts come to against the law in force: the one place an act is built, for
@@ -773,20 +783,20 @@ impl Account {
                             .ok_or_else(|| malformed("member.access: \"expires\" is a date"))?,
                     ),
                 };
+                let (terms, law) = self.access_ends(member, built)?;
+                let ends = expires.map(|at| crate::v05::encoding::date(at, "expires")).transpose()?;
                 // This only gives: an end before the one it has would be passed over in silence.
-                if let Some(expires) = expires {
-                    require(
-                        crate::v05::encoding::date(expires, "expires")? >= self.access_end(member, built)?,
-                        "member.access: that is before its access ends now. member.limit ends it sooner",
-                    )?;
-                }
+                require(
+                    ends.is_none_or(|ends| ends >= terms.min(law.map_or(terms, |end| end * 1000))),
+                    "member.access: that is before its access ends now. member.limit ends it sooner",
+                )?;
                 // What its terms already give is the law's alone to let up: the entry carries the rest.
                 let give = crate::v05::write::records::member_access(
                     &self.writable_objects(),
                     self.now_ms,
                     member,
                     records,
-                    expires,
+                    expires.map(|at| (at, terms)),
                     &self.d.keys,
                     seed,
                 )?;
@@ -800,9 +810,20 @@ impl Account {
                         module["scope"][ns] = json!(level);
                     }
                 }
-                if let Some(expires) = expires {
-                    let ends = crate::v05::encoding::date(expires, "expires")?;
-                    module["expires"] = json!(u64::try_from(ends).unwrap_or(0).div_ceil(1000));
+                if let Some(ends) = ends {
+                    // The law counts whole seconds and holds through the last. Terms that end where asked say the
+                    // rest; where they run longer, part of a second is left out, never added.
+                    let whole = ends.rem_euclid(1000) == 0;
+                    let second = match (terms <= ends, whole) {
+                        (true, false) => ends.div_euclid(1000) + 1,
+                        (false, false) => (ends + 1).div_euclid(1000) - 1,
+                        _ => ends.div_euclid(1000),
+                    };
+                    require(
+                        terms <= ends || whole || law.is_none_or(|end| end.max(second) * 1000 + 999 <= ends),
+                        "member.access: the library's rules end access on a whole second. Ask for one",
+                    )?;
+                    module["expires"] = json!(second.max(0));
                 }
                 Ok((module, carried))
             }

@@ -4075,10 +4075,8 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .get(&lib)
         .is_some_and(|law| !law.recovery.closed());
     // Rules a person wrote may say otherwise: only what they allow is promised.
-    let alone = |act: &str| {
-        let account = s.engine.account();
-        [&me, &id].iter().all(|key| account.keys_may_after("owner.add", &args, act, std::slice::from_ref(*key)).unwrap_or(false))
-    };
+    let alone = |act: &str| s.engine.account().owners_alone_after("owner.add", &args, act).unwrap_or_default();
+    let ends_alone = alone("member.remove");
     let lets_in = ["member.add", "member.access"];
     let delegated = world.accounts.get(&lib).is_some_and(|law| {
         law.grants.iter().any(|g| g.acts.iter().any(|act| lets_in.contains(&act.as_str())))
@@ -4089,10 +4087,10 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
              owners decide together: {} each owner's signature.{} Each still reads and writes alone{}. \
              If an owner loses their only key, nobody can ever change these things again{}: give each \
              owner a second key.",
-            if lets_in.iter().any(|act| alone(act)) { "changing the rules needs" }
+            if lets_in.iter().any(|act| alone(act).contains(&true)) { "changing the rules needs" }
             else { "letting anyone in, giving more access and changing the rules need" },
             if delegated { " A key that already lets others in within limits still does." } else { "" },
-            if alone("member.remove") { ", and can end an agent's or a device's access alone" } else { "" },
+            if !ends_alone.is_empty() && !ends_alone.contains(&false) { ", and can end an agent's or a device's access alone" } else { "" },
             if recovers { ", unless the library is recovered" } else { "" }
         ),
         (false, true) => format!(
@@ -4155,6 +4153,12 @@ fn waits_otherwise(label: &str, proposal: &str) -> CliError {
              something else, call that off first: colophon law cancel"
         ),
     )
+}
+
+/// Whether an act of the rules is calling a purpose of a service, and not one of a product's own that has a `#`.
+fn calls_a_service(act: &str) -> bool {
+    use colophon_core::v05::terms::{valid_audience, valid_purpose};
+    act.split_once('#').is_some_and(|(audience, purpose)| valid_audience(audience) && valid_purpose(purpose))
 }
 
 /// Who is in through the approver's grant now and goes with it: their IDs, and the line that names them. Someone the
@@ -4231,7 +4235,7 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
             && g.pass_on
             && g.budget.is_none()
             && g.reach == colophon_law::Level::Sensitive
-            && g.acts.iter().all(|act| HANDING.contains(&act.as_str()) || act.contains('#'));
+            && g.acts.iter().all(|act| HANDING.contains(&act.as_str()) || calls_a_service(act));
         if !plain {
             return Err(CliError::refused(
                 "conflict",
@@ -4242,6 +4246,24 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
                 ),
             ));
         }
+    }
+    // Limits say how far it may go only if nothing else lets it further.
+    let mut others = world.clone();
+    if let Some(law) = others.accounts.get_mut(&me) {
+        law.grants.retain(|g| g.id != own);
+    }
+    let at = u64::try_from(now.div_euclid(1_000)).unwrap_or(0);
+    let beyond = colophon_law::modules::approvers::HANDING
+        .iter()
+        .any(|act| colophon_law::model::permits_at(&others, at, &[id.to_owned()], &me, act));
+    if beyond {
+        return Err(CliError::refused(
+            "conflict",
+            &format!(
+                "the library's rules let \"{label}\" let others in another way too, so these limits would not hold it. \
+                 Change that in the rules first (colophon law propose or law adopt). Nothing changed"
+            ),
+        ));
     }
     // Another grant for the whole of a service covers a purpose there until that purpose has a level it doesn't reach.
     let whole = |act: &str| act.rsplit_once('#').map(|(audience, _)| format!("{audience}#*"));

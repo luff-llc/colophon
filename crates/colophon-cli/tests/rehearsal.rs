@@ -1824,6 +1824,23 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     rig.owner(&["keys", "remove", &lead, "--dry-run"]).unwrap();
     let said = rig.diag.borrow().join("\n");
     assert!(said.contains("shares its limits with \"Desk\""), "{said}");
+    // Nor are they said to hold a key that another grant lets further, or put in place of an act of a product's own.
+    let mut draft = plain.clone();
+    let grants = draft["grants"].as_array_mut().unwrap();
+    let mut beside = grants.iter().find(|g| g["id"].as_str().unwrap().starts_with("approver:")).unwrap().clone();
+    beside["id"] = json!("beside");
+    grants.push(beside);
+    enacts(&draft);
+    let refused = add(&[&limits[..], &["12d"]].concat()).unwrap_err();
+    assert!(refused.detail().contains("another way"), "{refused:?}");
+    let mut draft = plain.clone();
+    draft["levels"]["project#archive#closed"] = json!("sensitive");
+    let grants = draft["grants"].as_array_mut().unwrap();
+    let own = grants.iter_mut().find(|g| g["id"].as_str().unwrap().starts_with("approver:")).unwrap();
+    own["acts"].as_array_mut().unwrap().push(json!("project#archive#closed"));
+    enacts(&draft);
+    let refused = add(&[&limits[..], &["12d"]].concat()).unwrap_err();
+    assert!(refused.detail().contains("more than this command sets"), "{refused:?}");
     // With the rules as they were it goes on as before.
     let draft = plain;
     std::fs::write(&file, draft.to_string()).unwrap();

@@ -93,7 +93,7 @@ internal data class SessionSnapshot(
 
 /**
  * A member's readiness, judged as the core judges a member current (spec §10.1): a member that is missing, revoked,
- * provisional or past its expiry (inclusive: denied only once `nowMs > expiresMs`) is `Denied` before any namespace is
+ * provisional or past its expiry (inclusive: denied only once `nowMs > lastMs`) is `Denied` before any namespace is
  * asked about, so a service or identity-only grant, or one with no namespace in [namespaces], cannot come out `Ready`.
  * Then each library namespace: a `NOT_GRANTED` one its verified grant does not let it read now is skipped (a wider library, an
  * approval that narrowed the request, or one section taken away: the others stay open), unless that leaves none of those
@@ -101,7 +101,7 @@ internal data class SessionSnapshot(
  */
 internal suspend fun memberReadiness(member: AccountMember?, nowMs: Long, namespaces: List<String>,
                                      access: suspend (String) -> AccountDenial?): Pair<SessionPhase, List<String>> {
-    if (member == null || member.revokedAt != null || member.provisional || member.expiresMs?.let { nowMs > it } == true)
+    if (member == null || member.revokedAt != null || member.provisional || member.lastMs?.let { nowMs > it } == true)
         return SessionPhase.Denied to emptyList()
     val granted = member.grant?.namespaces ?: emptyList()
     val inForce = member.grant?.readable ?: emptyList()

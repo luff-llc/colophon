@@ -537,7 +537,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return until <= now ? "Ready to finish adding" : "Waiting: becomes a key \(Self.when(until, now: now))"
         }
         var parts: [String] = []
-        let finish = key.isRemovedWithMore ? "being removed with other changes: finish them where you made them" : "being removed: remove it again to finish"
+        let finish = key.isRemovedWithMore ? "being removed with other changes: finish them with the colophon tool on a computer" : "being removed: remove it again to finish"
         if key.isBeingRemoved { parts.append(key.removingAt.map { $0 <= now ? finish : "being removed: gone \(Self.when($0, now: now))" } ?? "being removed") }
         if let made = key.made { parts.append("made \(Self.day(made, now: now))") }
         if let used = key.lastUsed { parts.append("used \(Self.day(used, now: now))") }

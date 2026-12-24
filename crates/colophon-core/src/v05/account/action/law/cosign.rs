@@ -86,11 +86,12 @@ impl Account {
         self.d.auth.state().permits_at(keys, act, self.now_ms)
     }
 
-    /// [`Self::keys_may`], once the act `change` is in force.
-    pub fn keys_may_after(&self, change: &str, args: &Value, act: &str, keys: &[String]) -> Result<bool> {
+    /// Whether each owner, as they are once the act `change` is in force, may do `act` alone.
+    pub fn owners_alone_after(&self, change: &str, args: &Value, act: &str) -> Result<Vec<bool>> {
         let built = self.build_acts(&[(change.to_owned(), args.clone())], None)?;
         let after = self.d.auth.state().preview_law(&built.law, &built.carried.accounts);
-        Ok(after.permits_at(keys, act, self.now_ms))
+        let owners = built.law.amend.keys().into_iter();
+        Ok(owners.map(|key| after.permits_at(&[key], act, self.now_ms)).collect())
     }
 
     /// The device keys any one of which completes this change, beside the keys that signed it.

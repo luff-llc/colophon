@@ -636,6 +636,7 @@ record:AccountMember.id
 record:AccountMember.kind
 record:AccountMember.kind_raw
 record:AccountMember.label
+record:AccountMember.last_ms
 record:AccountMember.provisional
 record:AccountMember.revoked_at
 record:AccountMember.session

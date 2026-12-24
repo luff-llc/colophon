@@ -72,6 +72,9 @@ pub struct MemberInfo {
     pub proposal_only: Vec<String>,
     /// The current expiry, ms.
     pub expires_ms: Option<i64>,
+    /// The last millisecond it is in. The law counts whole seconds and holds through the last, so where the law
+    /// ends it this is up to 999 ms after `expires_ms`.
+    pub last_ms: Option<i64>,
     /// Added by an activation that is not final yet.
     pub provisional: bool,
     /// A home of the account.
@@ -188,7 +191,8 @@ pub struct WaitingLaw {
     pub adds_limited: Vec<String>,
     /// The library's own keys it removes.
     pub drops_keys: Vec<String>,
-    /// It takes that one key out as `key.remove` would now, and does nothing beside it.
+    /// It takes that one key out as `key.remove` would now, and does nothing beside it: it ends or narrows no one,
+    /// and the keys left can still change the rules.
     pub removes_key_only: bool,
     /// It changes which homes keep the library, or which one orders it.
     pub homes: bool,
@@ -892,6 +896,7 @@ impl Account {
                 // It ends when its terms or the law say so, whichever is first.
                 let law_end = self.member_law_end_ms(&id).filter(|_| !revoked);
                 let ends_ms = m.expires_ms.into_iter().chain(law_end).min();
+                let last_ms = m.expires_ms.into_iter().chain(law_end.map(|end| end.saturating_add(999))).min();
                 // A revoked row keeps its own terms, never a later grant to the same ID.
                 let active = !revoked
                     && m.provisional.is_none()
@@ -941,6 +946,7 @@ impl Account {
                     // A renew to the last date there is (9999-12-31T23:59:59Z) is how a member is
                     // given no end after it had one: shown as none, like a member that never had one.
                     expires_ms: ends_ms.filter(|at| *at < NO_END_MS),
+                    last_ms: last_ms.filter(|at| *at < NO_END_MS),
                     provisional: m.provisional.is_some(),
                     home: m.home != HomeStatus::NotHome,
                     session: m.end_sessions.len() as u64,
@@ -1829,7 +1835,11 @@ impl Account {
                 let removes_key_only = match drops_keys.as_slice() {
                     [key] => self
                         .begin_act("key.remove", &serde_json::json!({ "key": key }), Vec::new(), std::slice::from_ref(&by), None)
-                        .is_ok_and(|would| self.waiting_is(&id, &would, None)),
+                        .is_ok_and(|would| self.waiting_is(&id, &would, None))
+                        && proposed.as_ref().is_some_and(|next| {
+                            let left: Vec<_> = own_keys(next).into_iter().collect();
+                            colophon_law::model::speaks(&st.preview_law(next, &accounts).world(), &left, &next.amend)
+                        }),
                     _ => false,
                 };
                 let next_law = proposed.map(|next| *next);
@@ -1862,7 +1872,7 @@ impl Account {
                     adds_owners,
                     adds_limited,
                     drops_keys,
-                    removes_key_only,
+                    removes_key_only: removes_key_only && !ends_writing && list("removed").is_empty(),
                     homes,
                     home_endpoints: requests
                         .iter()

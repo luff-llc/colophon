@@ -35,7 +35,7 @@ import Testing
         func changed(provisional: Bool, revokedAt: UInt64?) -> AccountMember {
             AccountMember(id: member.id, label: member.label, kind: member.kind, kindRaw: member.kindRaw, grant: emptyGrant,
                           since: member.since, revokedAt: revokedAt, writes: member.writes, expiresMs: member.expiresMs,
-                          provisional: provisional, home: member.home, session: member.session, grantedBy: member.grantedBy)
+                          provisional: provisional, home: member.home, session: member.session, grantedBy: member.grantedBy, lastMs: member.lastMs)
         }
         for namespaces in [[], ["notes"]] {
             for denied in [changed(provisional: true, revokedAt: nil), changed(provisional: false, revokedAt: 1)] {
@@ -91,7 +91,7 @@ import Testing
                                      proposalOnly: [], expires: nil, writeBudget: nil, import: false)
             let member = AccountMember(id: held.id, label: held.label, kind: held.kind, kindRaw: held.kindRaw, grant: grant, since: held.since,
                                        revokedAt: nil, writes: held.writes, expiresMs: nil, provisional: false, home: false,
-                                       session: held.session, grantedBy: held.grantedBy)
+                                       session: held.session, grantedBy: held.grantedBy, lastMs: nil)
             let result = await memberReadiness(member, nowMs: 0, namespaces: ["notes", "tasks"]) {
                 readable.contains($0) ? nil : AccountDenial(reason: .notGranted, reasonRaw: nil, detail: "taken away")
             }

@@ -1954,7 +1954,7 @@ function withExclusiveLock<T>(name: string, body: () => Promise<T>): Promise<T> 
 
 /**
  * A member's readiness, judged as the core judges a member current (spec §10.1): a member that is missing, revoked,
- * provisional or past its expiry (inclusive: denied only once `nowMs > expiresMs`) is `denied` before any namespace is
+ * provisional or past its expiry (inclusive: denied only once `nowMs > lastMs`) is `denied` before any namespace is
  * asked about, so a service or identity-only grant, or one with no namespace in `namespaces`, cannot come out `ready`.
  * Then each library namespace: a `notGranted` one its verified grant does not let it read now is skipped (a wider library, an
  * approval that narrowed the request, or one section taken away: the others stay open), unless that leaves none of those
@@ -1962,7 +1962,7 @@ function withExclusiveLock<T>(name: string, body: () => Promise<T>): Promise<T> 
  */
 export function memberReadiness(member: AccountMember | undefined, nowMs: bigint, namespaces: readonly string[],
   access: (namespace: string) => AccountDenial | undefined): { phase: SessionPhase; readable: string[] } {
-  if (!member || member.revokedAt !== undefined || member.provisional || (member.expiresMs !== undefined && nowMs > member.expiresMs))
+  if (!member || member.revokedAt !== undefined || member.provisional || (member.lastMs !== undefined && nowMs > member.lastMs))
     return { phase: { kind: 'denied' }, readable: [] };
   const granted = member.grant?.namespaces ?? [], inForce = member.grant?.readable ?? [];
   const readable: string[] = [];

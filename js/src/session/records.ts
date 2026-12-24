@@ -37,7 +37,7 @@ export interface Controller {
 export interface AccountGrant { namespaces: string[]; declaredWritable: string[]; readable: string[]; writable: string[]; proposalOnly: string[]; expires?: string; writeBudget?: bigint; import: boolean }
 export interface AccountMember {
   id: string; label: string; kind: glue.AccountMemberKind; kindRaw?: string; grant?: AccountGrant; since: bigint; revokedAt?: bigint;
-  writes: bigint; expiresMs?: bigint; provisional: boolean; home: boolean; session: bigint; grantedBy: string[];
+  writes: bigint; expiresMs?: bigint; provisional: boolean; home: boolean; session: bigint; grantedBy: string[]; lastMs?: bigint;
 }
 export interface Standing { kind: glue.StandingKind; controller?: Controller; member?: AccountMember; unknownId?: string }
 export interface Home { id: string; label: string; status: glue.HomeStatus; statusRaw?: string; endpoints: string[]; primary: boolean }

@@ -395,7 +395,7 @@ public struct LibraryKey: Sendable, Equatable, Identifiable {
     /// A removal of this key is waiting; it stops being a key at `removingAt`, when known.
     public var isBeingRemoved = false
     public var removingAt: Date?
-    /// The change that removes it does more than that: it is finished where it was made, not by removing the key again.
+    /// The change that removes it does more than that: it is finished by its ID (`enactChange`, `colophon law enact`), not by removing the key again.
     public var isRemovedWithMore = false
     public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
         self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed

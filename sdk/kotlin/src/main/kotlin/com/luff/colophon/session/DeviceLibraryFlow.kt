@@ -680,7 +680,9 @@ class DeviceLibraryFlow(
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended && !unfinished, isWaiting = unfinished, isUnfinished = unfinished,
                 isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
-                isBeingRemoved = removal != null, removingAtMs = removal?.dueMs,
+                isBeingRemoved = removal != null, 
+                // Until a home recorded it, it can't be finished, whatever the clock says.
+                removingAtMs = removal?.takeIf { it.recorded || it.dueMs > settings.now() }?.dueMs,
                 isRemovedWithMore = removal != null && !removal.removesKeyOnly)
         }.toMutableList()
         // The key this app is still adding is not one yet: shown as waiting, with its date.
