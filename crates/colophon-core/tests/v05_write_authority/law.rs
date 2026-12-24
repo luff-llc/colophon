@@ -1801,7 +1801,7 @@ fn one_owner_seals_only_what_both_ends_may_read() {
     let mut law = chain.state().law_in_force().clone();
     law.levels.insert("read".into(), Level::Sensitive);
     adopt(&mut chain, &law, &[], &[&one, &two]);
-    assert!(chain.state().permits_at(&[one.id.clone()], "rekey", chain.now));
+    assert!(chain.state().permits_at(std::slice::from_ref(&one.id), "rekey", chain.now));
     let why = refusal(&chain, &host, renew, &[&one]);
     assert!(why.contains("only what both may read"), "{why}");
 }

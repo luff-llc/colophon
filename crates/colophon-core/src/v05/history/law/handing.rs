@@ -68,6 +68,7 @@ impl State {
 
     /// The limits on `grant`, `renew` and `widen`. `None`: the signers' own standing allows
     /// it. Otherwise the live grant that covers all of `records`, `services` and the end.
+    #[allow(clippy::too_many_arguments)]
     fn handed_under(
         &self,
         act: &str,

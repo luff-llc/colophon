@@ -186,7 +186,7 @@ pub fn owner_add(law: &Law, id: &str) -> Result<Law, Refused> {
         }
     }
     // A grant for each owner, so one who gives theirs up takes nothing from another.
-    if !law.grants.iter().any(|g| upkeep(g)) {
+    if !law.grants.iter().any(upkeep) {
         let all = owners
             .iter()
             .cloned()
