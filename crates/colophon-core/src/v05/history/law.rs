@@ -27,7 +27,8 @@ mod leaving;
 mod ruling;
 mod writing;
 
-pub(crate) use ruling::{may_give_up, LAW_AMEND, LAW_RECOVER, LAW_VETO};
+pub use ruling::RULES;
+pub(crate) use ruling::{may_give_up, ruled_open, LAW_AMEND, LAW_RECOVER, LAW_VETO};
 use ruling::{decided, permitted, Rules};
 pub(crate) use writing::Retained;
 pub use writing::MAX_RETAINED_HEADS;
@@ -797,16 +798,15 @@ impl State {
         change: &serde_json::Map<String, Value>,
         issued_ms: i64,
     ) -> Result<()> {
-        if !self.permits_at(keys, "transition", issued_ms)
-            || !change
-                .keys()
-                .all(|act| self.permits_at(keys, act, issued_ms))
-        {
-            return Err(bad_signature(
-                "law does not authorize this transition and its components",
-            ));
-        }
-        Ok(())
+        // A plain no settles it. Otherwise one part that turns on a rule this version cannot run
+        // leaves the whole undecided.
+        let acts = std::iter::once("transition").chain(change.keys().map(String::as_str));
+        let answers: Vec<Answer> = acts.map(|act| self.answer_at(keys, act, issued_ms)).collect();
+        let answer = [Answer::No, Answer::Unknown]
+            .into_iter()
+            .find(|answer| answers.contains(answer))
+            .unwrap_or(Answer::Yes);
+        ruling::permitted(answer, "law does not authorize this transition and its components")
     }
 
     pub(super) fn all_controllers_signed(&self, keys: &[String]) -> bool {

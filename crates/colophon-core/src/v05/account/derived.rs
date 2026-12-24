@@ -573,9 +573,12 @@ impl Derived {
         if kind == "colophon.accept" || kind == "colophon.decline" {
             return None;
         }
-        // A proposal folds once, at its accept's position (§11.6), and never before.
+        // A proposal folds once, at its accept's clock (§11.6), and never before.
         let position = match j.level {
             Some(Level::Propose) => match accepted.get(&(ns.clone(), id.clone())) {
+                // A module knows one clock, the writer and the ID, and lists by them: that is the
+                // order they take effect in too.
+                Some((clock, ..)) if self.auth.kinds(ns).is_none() => (*clock, author.clone(), id.clone(), dg.clone()),
                 Some((c, a, i)) => (*c, a.clone(), i.clone(), dg.clone()),
                 None => return None,
             },
@@ -585,8 +588,15 @@ impl Derived {
         let (mk, label) = member.map_or((MemberKind::Device, String::new()), |m| {
             (m.request.kind.clone(), m.request.label.clone())
         });
+        // Where an answer put it is part of what was folded: an earlier answer moves it, even when
+        // it passes no other operation.
+        let folded = if j.level == Some(Level::Propose) && self.auth.kinds(ns).is_none() {
+            crate::records::digest(serde_json::json!([dg, position]).to_string().as_bytes())
+        } else {
+            dg.clone()
+        };
         Some((
-            position,
+            position.clone(),
             OperationView {
                 id: id.clone(),
                 kind: kind.to_string(),
@@ -598,10 +608,12 @@ impl Derived {
                     "person"
                 }
                 .into(),
-                clock: plain
-                    .get("clock")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(j.clock),
+                // A module reads one clock, and it is the place it folds at: what an answer let
+                // in comes after what was there before the answer.
+                clock: match self.auth.kinds(ns) {
+                    None => position.0,
+                    Some(_) => plain.get("clock").and_then(Value::as_u64).unwrap_or(j.clock),
+                },
                 authority: self
                     .auth
                     .kinds(ns)
@@ -614,7 +626,7 @@ impl Derived {
                 payload: plain.get("payload").cloned().unwrap_or(Value::Null),
             },
             mk,
-            dg.clone(),
+            folded,
         ))
     }
 

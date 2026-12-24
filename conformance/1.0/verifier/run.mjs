@@ -5,7 +5,7 @@ import { EPOCH, openEpoch } from "./epochs.mjs";
 import { KIND, fold, kindAnswer } from "./kinds.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { answer, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readWritten, RULE, sha, verify, POLICY, RATE, EIGHTHS, founds } from "./history.mjs";
+import { answer, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RULE, sha, verify, POLICY, RATE, EIGHTHS, founds } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -211,7 +211,18 @@ for (const c of imported) {
   }
   expectSame(`written: ${c.why}`, got, c.expect);
 }
-if (imported.length === 0) wrong.push("no import case was found");
-console.log(`imported: ${imported.length} cases`);
+const brought = json("../import/batch.json");
+for (const c of brought.cases) {
+  let got = "ok";
+  try {
+    readBatch(c.payload, { namespace: brought.namespace, suggested: c.suggested });
+  } catch (error) {
+    if (!(error instanceof law.Refused)) throw error;
+    got = error.code;
+  }
+  expectSame(`import batch: ${c.why}`, got, c.expect);
+}
+if (imported.length === 0 || brought.cases.length === 0) wrong.push("no import case was found");
+console.log(`imported: ${imported.length + brought.cases.length} cases`);
 
 finish();

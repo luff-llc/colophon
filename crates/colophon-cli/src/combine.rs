@@ -1,8 +1,9 @@
 //! Reviewed operations on two local replicas. Only an explicit close signs source history.
 use crate::commands::Reply;
-use crate::dir::{list_members, select_member, MemberDir};
+use crate::dir::{list_members, select_member, unusable_members, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
+use crate::upgrade::{behind_text, check_reads, file_digest, file_here, merge_text, note_merge, only_for_good, try_merge};
 use crate::owner::{
     create_import_destination, library_expiry, split_home, COMBINE_IMPORTER, DEVICE,
 };
@@ -11,6 +12,7 @@ use colophon_core::v05::encoding::{digest, is_lower_hex};
 use colophon_core::v05::engine::RecordSource;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Step {
@@ -183,7 +185,7 @@ fn prepare_kept(
         .map(|d| library_expiry(&source.member.home, d, env.now()))
         .transpose()?;
     let account = source.engine.account();
-    let spaces: Vec<_> = account.copy_plan()?.counts.into_keys().collect();
+    let spaces: Vec<_> = account.copy_plan(&[])?.counts.into_keys().collect();
     if spaces.is_empty() {
         return Err(CliError::Usage(
             "choose a source device with readable namespaces".into(),
@@ -219,9 +221,37 @@ fn prepare_kept(
     Ok(reply(result))
 }
 
-pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -> Vec<Session> {
+/// A library's keys kept here, opened.
+pub(crate) struct Sources {
+    pub keys: Vec<Session>,
+    /// The names of those that could not be read or synced now.
+    pub left_out: Vec<String>,
+    /// Those the home refuses, or that no longer act in the library, and why. What such a key wrote
+    /// and never sent is only in its own copy.
+    pub ended: Vec<(Session, String)>,
+}
+
+/// The sessions of a library's keys kept here, synced unless this is a preview.
+pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<Sources> {
+    let mut dirs = list_members(&env.root)?;
+    dirs.retain(|dir| dir.account == id);
+    let mut left_out = unusable_members(&env.root, id)?;
+    for name in &left_out {
+        env.say(&format!("Skipping a source key ({name}): its folder can't be used"));
+    }
+    let mut ended = Vec::new();
+    let mut skip = |env: &mut Env, name: &str, session: Option<Session>, error: &CliError| {
+        env.say(&format!("Skipping a source key ({name}): {}", error.detail()));
+        match (error, session) {
+            (CliError::Standing { reason, .. }, Some(session)) => ended.push((session, reason.clone())),
+            // It was never let in, so it has written nothing.
+            (CliError::Standing { .. }, None) => {}
+            _ => left_out.push(name.to_owned()),
+        }
+    };
     let mut source = Vec::new();
     for dir in dirs {
+        let name = dir.name.clone();
         let opened = if preview {
             Session::open_snapshot(env, dir)
         } else {
@@ -229,7 +259,7 @@ pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -
         };
         match opened {
             Ok(session) => source.push(session),
-            Err(error) => env.say(&format!("Skipping a source key: {}", error.detail())),
+            Err(error) => skip(env, &name, None, &error),
         }
     }
     if !preview
@@ -243,36 +273,50 @@ pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -
         source.sort_by_key(|s| {
             (s.engine.account().combined_into().is_none(), !s.member.controller)
         });
-        source.retain_mut(|session| match session.sync_required(env) {
-            Ok(()) => true,
-            Err(error) => {
-                env.say(&format!("Skipping a source key: {}", error.detail()));
-                false
+        // Sync those `due` says, and set aside the ones that can't.
+        let mut sync = |env: &mut Env, source: &mut Vec<Session>, due: &dyn Fn(&Session) -> bool| {
+            for mut session in std::mem::take(source) {
+                match if due(&session) { session.sync_required(env) } else { Ok(()) } {
+                    Ok(()) => source.push(session),
+                    Err(error) => {
+                        let name = session.dir.name.clone();
+                        skip(env, &name, Some(session), &error);
+                    }
+                }
             }
-        });
+        };
+        sync(env, &mut source, &|_| true);
         if source.iter().filter(|s| !s.member.controller).count() > 1 {
-            source.retain_mut(|session| {
-                session.member.controller
-                    || session
-                        .sync_required(env)
-                        .map_err(|error| {
-                            env.say(&format!("Skipping a source reader: {}", error.detail()));
-                        })
-                        .is_ok()
-            });
+            sync(env, &mut source, &|session| !session.member.controller);
         }
         // An owner's sync may add an entry, as when someone's access ran out: a key synced
         // before it is behind, and the next preview would not match this one.
         let newest = source.iter().map(|s| s.engine.account().head().0).max();
-        source.retain_mut(|session| {
-            Some(session.engine.account().head().0) == newest
-                || session
-                    .sync_required(env)
-                    .map_err(|error| env.say(&format!("Skipping a source key: {}", error.detail())))
-                    .is_ok()
-        });
+        sync(env, &mut source, &|session| Some(session.engine.account().head().0) != newest);
     }
-    source
+    Ok(Sources { keys: source, left_out, ended })
+}
+
+/// The other copies of a key's library kept here, as they are, and the names of those that can't be read whole.
+pub(crate) fn other_copies(env: &Env, key: &MemberDir) -> CliResult<(Vec<Session>, Vec<String>)> {
+    let mut left_out = unusable_members(&env.root, &key.account)?;
+    let mut copies = Vec::new();
+    for dir in list_members(&env.root)?.into_iter().filter(|dir| dir.account == key.account && dir.name != key.name) {
+        let name = dir.name.clone();
+        match Session::open_snapshot(env, dir) {
+            Ok(session) => {
+                // What of it can be read still counts.
+                if check_reads(&session).is_err() {
+                    left_out.push(name);
+                }
+                copies.push(session);
+            }
+            // It was never let in, so it has written nothing.
+            Err(CliError::Standing { .. }) => {}
+            Err(_) => left_out.push(name),
+        }
+    }
+    Ok((copies, left_out))
 }
 
 /// A bare library ID selects its device. A key selector always selects that exact replica.
@@ -367,28 +411,126 @@ fn bring_in(
     let mut source = if review.is_some() {
         let mut reader = crate::join::open(env, dir)?;
         reader.sync_import(env)?;
+        check_reads(&reader)?;
         reader
     } else {
         Session::open_snapshot(env, dir)?
     };
-    let from = source.engine.account();
-    let kept = into.engine.account();
-    let spaces = &into.member.namespaces;
-    let plan = Account::bring_in_plan(from, kept, spaces)?;
-    let mut result = json!(plan);
+    let (others, left_out) = other_copies(env, &source.dir)?;
+    // The trial leaves out files whose bytes are not here, so they are all here before the real step, but
+    // those that no home of the source has either.
+    let mut fetched = 0;
+    if review.is_some() {
+        let spaces = into.member.namespaces.clone();
+        let mut asked = BTreeSet::new();
+        for (ns, batch) in Account::bring_in_batches(source.engine.account(), into.engine.account(), &spaces)? {
+            let published = batch.children.iter().filter(|child| child.kind == "colophon.blobPublish");
+            let Some(digest) = published.filter_map(file_digest).next() else { continue };
+            if asked.insert((ns.clone(), digest.to_owned()))
+                && file_here([&source, &*into].into_iter().chain(&others), &ns, digest)?.is_none()
+                && source.fetch_blob(env, &ns, digest)?.is_some()
+            {
+                fetched += 1;
+            }
+        }
+    }
+    // Tried first, in memory: what it would do to the records of both is in the review.
+    let copies: Vec<_> = others.iter().map(|s| s.engine.account()).collect();
+    let (mut result, tried, _) = try_merge(source.engine.account(), &copies, into, env, &|ns, digest| {
+        file_here([&source, &*into].into_iter().chain(&others), ns, digest)
+    })?;
+    if !left_out.is_empty() {
+        result["keysLeftOut"] = json!(left_out);
+    }
+    // A preview names what an approval refuses.
+    if let (Err(error), Some(blockers)) = (check_reads(&source), result["blockers"].as_array_mut()) {
+        blockers.push(json!(error.detail()));
+    }
     result["from"] = json!(source.dir.account);
     result["into"] = json!(into.dir.account);
     let subject = json!([snapshot(&source), snapshot(into)]);
-    if reviewed("bring-in", subject, &mut result, review)? {
-        if !plan.blockers.is_empty() {
-            return Err(CliError::refused("notGranted", &plan.blockers.join(" ")));
-        }
-        let batches = Account::bring_in_batches(from, kept, spaces)?;
-        into.publish_imports(batches, |ns, digest| source.import_blob(env, ns, digest))?;
-        into.sync_import(env)?;
-        result["ok"] = json!(true);
+    let approved = reviewed("bring-in", subject, &mut result, review).map_err(|error| if fetched == 0 { error } else {
+        CliError::refused("conflict", &format!("{fetched} files the preview could not read are on this computer now. Preview this step again"))
+    })?;
+    if !approved {
+        let stopped = stopped_text(&result);
+        let text = Some(format!("{}{}", behind_text(&result), merge_text(&result)))
+            .filter(|text| !(text.is_empty() && stopped.is_empty()))
+            .map(|text| if stopped.is_empty() {
+                format!("Not everything is brought in as it is there.{text}\nTo go on: --yes --review {}",
+                    result["review"].as_str().unwrap_or_default())
+            } else {
+                format!("Nothing can be brought in as things are.{stopped}{text}")
+            });
+        return Ok(Reply { value: result, text, exit: 0 });
     }
-    Ok(reply(result))
+    let blockers: Vec<_> = result["blockers"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !blockers.is_empty() {
+        return Err(CliError::refused("notGranted", &blockers.join(" ")));
+    }
+    let (from, kept) = (source.engine.account(), into.engine.account());
+    let spaces = into.member.namespaces.clone();
+    let tried = tried.ok_or_else(|| CliError::refused("unavailable", "this could not be tried first"))?;
+    if !tried.check.refused.is_empty() {
+        return Err(CliError::refused("conflict", &format!(
+            "some changes would have no effect in the kept library, so nothing was brought in.{}", merge_text(&result),
+        )));
+    }
+    let step = Account::bring_in(from, kept, &spaces, &tried.without)?;
+    step.plan.imports.require_clear()?;
+    let mut batches = step.batches;
+    batches.retain(|(ns, batch)| !tried.skipped.contains(&(ns.clone(), batch.key.clone())));
+    let before = kept.before_merge()?;
+    into.publish_imports(batches, |ns, digest| {
+        file_here(std::iter::once(&source).chain(&others), ns, digest)?
+            .ok_or_else(|| CliError::refused("unavailable", "a file is no longer on this computer. Preview this step again"))
+    })?;
+    into.sync_import(env)?;
+    let check = into.engine.account().check_merge(&before, source.engine.account(), &spaces, &tried.absent)?;
+    let whole = check == tried.check;
+    if !whole {
+        // Someone else wrote to the kept library meanwhile, or this did what the trial had not shown.
+        note_merge(&mut result, &check);
+    }
+    result["ok"] = json!(whole);
+    if let Some(files) = result.as_object_mut().and_then(|result| result.remove("missingFiles")) {
+        result["filesLeftBehind"] = files;
+    }
+    let text = format!(
+        "{}{}{}",
+        if whole { "Brought in." } else { "Brought in, and the kept library is NOT as the preview showed." },
+        behind_text(&result),
+        merge_text(&result),
+    );
+    Ok(Reply { value: result, text: Some(text), exit: i32::from(!whole) })
+}
+
+/// Why a bring-in would be refused, in words.
+fn stopped_text(v: &Value) -> String {
+    let mut out: String = v["blockers"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .map(|why| format!("\n{why}")).collect();
+    for issue in v["operationBlockers"].as_array().into_iter().flatten() {
+        let reasons: Vec<_> = issue["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        out.push_str(&format!("\n{}: {} {} changes can't go in: {}.", issue["namespace"].as_str().unwrap_or_default(),
+            issue["count"], issue["kind"].as_str().unwrap_or_default(), reasons.join(", ")));
+    }
+    if v["refused"].as_object().is_some_and(|refused| !refused.is_empty()) {
+        out.push_str("\nSome changes would have no effect in the kept library.");
+    }
+    out
+}
+
+/// Refuse to close a library while something of it is stored here and is not in effect in it. `copies`
+/// are the copies of its other keys.
+fn check_nothing_held(from: &Account, copies: &[&Account]) -> CliResult<u64> {
+    let held = from.held_back(&[from], copies, &[]);
+    if !only_for_good(&held) {
+        return Err(CliError::refused("unavailable", &format!(
+            "some records of the source library are stored here and not in effect in it ({}): sync its keys first",
+            held.iter().map(|(why, n)| format!("{n} {why}")).collect::<Vec<_>>().join(", "),
+        )));
+    }
+    Ok(held.values().sum::<usize>() as u64)
 }
 
 fn close_aside(
@@ -402,9 +544,7 @@ fn close_aside(
             "give the full ID of a different source library".into(),
         ));
     }
-    let mut dirs = list_members(&env.root)?;
-    dirs.retain(|dir| dir.account == id);
-    let mut source = open_sources(env, dirs, review.is_none());
+    let Sources { keys: mut source, left_out, ended } = open_sources(env, id, review.is_none())?;
     // Check every source namespace through the device that reads its records.
     // Other local keys only supply signatures required by the source's own law.
     let newest = source.iter().map(|s| s.engine.account().head().0).max();
@@ -422,16 +562,51 @@ fn close_aside(
     let account = from.engine.account();
     account.check_close_destination(into.engine.account())?;
     let keys = account.close_aside_keys(&held);
+    let mut too_late = 0;
     if !account.is_combined_frozen() {
         from.engine.check_final_sync_reads()?;
         into.engine.check_final_sync_reads()?;
         account.check_aside_copies(into.engine.account())?;
+        // It can't be opened again, so nothing that is only on this computer may be in it.
+        if !left_out.is_empty() {
+            return Err(CliError::refused("unavailable", &format!(
+                "these keys of the source library kept here could not be read or synced, and may hold changes of \
+                 their own: {}", left_out.join(", "),
+            )));
+        }
+        let copies: Vec<_> = source.iter().chain(ended.iter().map(|(s, _)| s)).map(|s| s.engine.account()).collect();
+        too_late = check_nothing_held(account, &copies)?;
     }
     let mut result = json!({
         "from": id, "into": into.dir.account, "keptLabel": into.engine.account().library_label(),
         "alreadyClosed": keys.already_closed, "reason": keys.reason,
     });
-    let subject = json!([snapshot(&from), snapshot(into), keys.signers]);
+    let others: Vec<_> = account.members().into_iter()
+        .filter(|m| m.member.revoked_at.is_none() && !m.home && !m.writable.is_empty() && !held.contains(&m.member.id))
+        .map(|m| m.member.label)
+        .collect();
+    let own = if keys.already_closed { Default::default() } else { account.left_to(into.engine.account())? };
+    let mut said = String::new();
+    if !keys.already_closed {
+        said = format!("Closing can't be undone. The records stay in {}.",
+            into.engine.account().library_label().unwrap_or_else(|| into.dir.account.clone()));
+        if !others.is_empty() {
+            said.push_str(&format!("\nThese can still write to the library that closes: {}. What they have not sent \
+                when it closes stays on them, so sync each of them first.", others.join(", ")));
+            result["otherWriters"] = json!(others);
+        }
+        for (ns, count) in &own {
+            said.push_str(&format!("\n{ns}: {count} changes stay behind, as the kept library has its own names and says itself who may open it."));
+        }
+        if !own.is_empty() {
+            result["leftBehind"] = json!(own);
+        }
+        if too_late != 0 {
+            said.push_str(&format!("\n{too_late} records a removed key sent too late are in neither library."));
+            result["tooLate"] = json!(too_late);
+        }
+    }
+    let subject = json!([snapshot(&from), snapshot(into), keys.signers, others]);
     if reviewed("close", subject, &mut result, review)? {
         if let Some(reason) = keys.reason {
             use colophon_core::v05::account::CloseAsideReason::*;
@@ -454,13 +629,18 @@ fn close_aside(
             env,
             from,
             readers: source,
+            ended: ended.into_iter().map(|(session, _)| session).collect(),
             into,
         };
         Account::close_aside_run(&mut run, &held)?;
         result["ok"] = json!(true);
         result["combinedInto"] = json!(run.from.engine.account().combined_into());
+        said = "Closed.".into();
+    } else if !said.is_empty() {
+        said.push_str(&format!("\nTo go on: --yes --review {}", result["review"].as_str().unwrap_or_default()));
     }
-    Ok(reply(result))
+    let text = Some(said).filter(|said| !said.is_empty());
+    Ok(Reply { value: result, text, exit: 0 })
 }
 
 fn take_back(
@@ -509,6 +689,7 @@ struct LocalClose<'a> {
     env: &'a mut Env,
     from: Session,
     readers: Vec<Session>,
+    ended: Vec<Session>,
     into: &'a Session,
 }
 
@@ -526,7 +707,8 @@ impl LocalClose<'_> {
             })
     }
 
-    fn sign_source_action(&mut self, action: PendingAction) -> CliResult<()> {
+    /// The signatures of the other source keys here that `action` needs.
+    fn other_signatures(&self, action: &PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
         let mut others = Vec::new();
         for step in action
             .steps()
@@ -544,8 +726,7 @@ impl LocalClose<'_> {
                 self.source_key(step.signer())?.sign_raw(step.body()),
             ));
         }
-        self.from.act_with(action, &others)?;
-        Ok(())
+        Ok(others)
     }
 }
 
@@ -563,13 +744,22 @@ impl CloseAsideHost for LocalClose<'_> {
     }
 
     fn successor(&mut self, action: PendingAction) -> CliResult<()> {
-        self.sign_source_action(action)
+        let others = self.other_signatures(&action)?;
+        self.from.act_with(action, &others)?;
+        Ok(())
     }
 
+    fn settle(&mut self) -> CliResult<()> {
+        self.from.sync_import(self.env)?;
+        self.from.engine.check_final_sync_reads()?;
+        let copies: Vec<_> = self.readers.iter().chain(&self.ended).map(|s| s.engine.account()).collect();
+        check_nothing_held(self.from.engine.account(), &copies).map(|_| ())
+    }
+
+    /// The home has the freeze before this computer keeps it. A frozen copy no longer reads its home,
+    /// so one kept first would close the library later without what others sent until then.
     fn freeze_source(&mut self, evidence: LawEvidence) -> CliResult<()> {
-        if matches!(evidence.signers(), [id] if id == self.from.id()) {
-            return self.from.adopt(evidence);
-        }
+        let mut closing = self.from.trial(self.env)?;
         let body = evidence.statement_bytes();
         let proofs = evidence
             .signers()
@@ -581,8 +771,11 @@ impl CloseAsideHost for LocalClose<'_> {
                 })
             })
             .collect::<CliResult<Vec<_>>>()?;
-        let action = self.from.engine.account().begin_law(evidence, proofs)?;
-        self.sign_source_action(action)
+        let action = closing.engine.account().begin_law(evidence, proofs)?;
+        let others = self.other_signatures(&action)?;
+        let stores = closing.act_with(action, &others)?;
+        closing.sync_required(self.env)?;
+        self.from.commit_actions(&stores)
     }
 
     fn publish_close(&mut self) -> CliResult<()> {

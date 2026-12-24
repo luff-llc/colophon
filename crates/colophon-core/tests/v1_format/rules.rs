@@ -6,7 +6,7 @@
 use super::epochs::{epoch, fstr_of, library, made, plain, NS};
 use super::*;
 
-const CARRIED: &str = "A law names a rule by the SHA-256 of its document and the settings it is used under. The entry that first brings a law naming it, for the library or an account it owns, carries the document in rules, by that digest. rules holds nothing its laws do not name, and is left out when it would be empty. The history keeps every document it carried. A document is any JSON object that says its format and its engine as text, with whole numbers, in at most 65536 bytes.";
+const CARRIED: &str = "A law names a rule by the SHA-256 of its document and the settings it is used under. The entry that first brings a law naming it, for the library or an account it owns, carries the document in rules, by that digest. rules holds nothing its laws do not name, and is left out when it would be empty. The history keeps every document it carried. A document is any JSON object that says its format and its engine as text, with whole numbers, in at most 65536 bytes. A law asks at most 64 rules, the same document under other settings being another.";
 const ASKED: &str = "A rule says yes or no to an act on an account at a time: the entry's, or for a recorded act the time its home recorded it. It speaks beside the signers, never in their place unless the law says so. What it says of law.amend, law.recover and law.veto counts for a change of law, when it is proposed and again when it is enacted. A rule that fails says no.";
 const UNKNOWN: &str = "A reader that cannot run a rule, for its engine or its format is another, never guesses. Where the answer cannot matter it reads on. An entry that turns on it is newerFormat, and the history stops there.";
 const READS: &str = "A rule never makes a reader: whoever makes an epoch or seals one alone must be able to read with every rule saying no.";
@@ -159,6 +159,22 @@ fn carried(out: &mut Out) {
     c.refuse(too_deep, "malformed");
     c.installed(env, &l);
     c.write(out, "rule-carried");
+
+    let mut c = plain_library("As many rules as a law may ask", CARRIED);
+    let asks = |c: &Case, rules: usize| {
+        let nth = |n: usize| {
+            let mut rule = office();
+            rule["with"]["note"] = json!(n);
+            // Named twice it is still one.
+            either(rule.clone(), both(key(&*K1), rule))
+        };
+        granting(c, (0..rules).map(|n| grant(&format!("desk{n}"), nth(n), &["notes.write"])))
+    };
+    c.refuse(bring(&c, "amend", &asks(&c, 65), documents(&[hours()]), 120), "malformed");
+    let l = asks(&c, 64);
+    let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
+    c.installed(env, &l);
+    c.write(out, "rule-most");
 
     let mut c = plain_library("The law of an owned account names a rule", CARRIED);
     let owned = with(&law(both(key(&*K1), office())), json!({"amend": account(&c.id(), "amend")}));
@@ -416,12 +432,14 @@ fn approvers(out: &mut Out) {
         with(&grant(id, holder, &["member.add", &format!("{AUD}#task.read")]),
             json!({"passOn": true, "reach": "sensitive", "expires": T0_SECONDS + 7_200}))
     };
-    let lets_in = |c: &Case, at: i64| {
+    let lets_in = |c: &Case, at: i64, seen: &Value| {
         let terms = json!({"services": [{"audience": AUD, "purposes": ["task.read"]}], "expires": ts(6_000)});
         let mut e = c.act("admit", "member.add", sg![K1], at);
+        e.statement["seen"] = seen.clone();
         e.fields["members"] = json!([asks(&c.id(), &late, &late_agree, terms)]);
-        c.sign(&e)
+        e
     };
+    let library = |c: &Case| seen_list(&[(&c.id(), c.revision())]);
     for (name, title, at, kept) in [
         ("rule-approver", "Let in under a grant a rule opens", OPEN, false),
         ("rule-approver-other", "Let in under the grant beside it", EARLY, true),
@@ -436,7 +454,7 @@ fn approvers(out: &mut Out) {
         for act in ["member.add", "member"] {
             says(&mut c, act, at);
         }
-        let env = lets_in(&c, at);
+        let env = c.sign(&lets_in(&c, at, &library(&c)));
         c.admitted(env, &late);
         // Without the first grant, whoever came in under it is out.
         let mut next = c.law.clone();
@@ -462,8 +480,33 @@ fn approvers(out: &mut Out) {
     l["defaultLevel"] = json!("sensitive");
     let env = bring(&c, "amend", &l, documents(&[foreign()]), 120);
     c.installed(env, &l);
-    c.stops = Some((lets_in(&c, OPEN), "newerFormat"));
+    c.stops = Some((c.sign(&lets_in(&c, OPEN, &library(&c))), "newerFormat"));
     c.write(out, "rule-approver-unknown");
+
+    // The library asks an account it owns, and that account's law names the rule: whoever speaks
+    // for the library itself needs no grant, and the member is held by none.
+    let mut c = plain_library("Let in by an owned account that a rule opens", RULE);
+    let owned = with(&law(both(key(&*K1), office())), json!({"amend": account(&c.id(), "amend")}));
+    let id = account_of(&owned, "desk");
+    let mut l = with(&c.law, json!({"defaultLevel": "sensitive", "sensitive": either(key(&*A), account(&id, "use"))}));
+    l["levels"]["member.add"] = json!("sensitive");
+    let mut e = c.change("amend", &l, sg![A], 120);
+    e.fields["accounts"] = json!({id.clone(): owned.clone()});
+    e.fields["founded"] = json!({id.clone(): "desk"});
+    e.fields["rules"] = documents(&[hours()]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.owned.insert(id.clone(), owned);
+    for act in ["member.add", "member"] {
+        says(&mut c, act, EARLY);
+        says(&mut c, act, OPEN);
+    }
+    let me = c.id();
+    let seen = seen_list(&[(&me, c.revision()), (&id, 0)]);
+    c.refuse(c.sign(&lets_in(&c, EARLY, &seen)), "badSignature");
+    let env = c.sign(&lets_in(&c, OPEN, &seen));
+    c.admitted(env, &late);
+    c.write(out, "rule-approver-owned");
 }
 
 fn written(out: &mut Out) {

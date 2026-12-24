@@ -1118,7 +1118,7 @@ impl AccountEngine {
     /// Counts in this source member's readable snapshot.
     pub fn copy_plan_json(&self) -> Result<String, AccountError> {
         self.acct(|from| {
-            serde_json::to_string(&from.copy_plan()?)
+            serde_json::to_string(&from.copy_plan(&[])?)
                 .map_err(|e| AccountError::internal(&e.to_string()))
         })
     }
@@ -1138,7 +1138,7 @@ impl AccountEngine {
     /// Return the detached publications for the destination host to sign with begin_import.
     pub fn copy_run(&self, into: &AccountEngine) -> Result<String, AccountError> {
         self.with_destination(into, |from, copy| {
-            let writes = copy.copy_run(&from.copy_plan()?)?;
+            let writes = copy.copy_run(&from.copy_plan(&[])?)?;
             serde_json::to_string(&writes).map_err(|e| AccountError::internal(&e.to_string()))
         })
     }

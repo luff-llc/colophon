@@ -29,6 +29,7 @@ const RETIRED = ["grant", "widen", "revoke", "member.link", "namespace.add.v2", 
 const DOMAIN = "colophon-law/v1";
 const KEY_DOMAIN = "colophon-law/key/v1";
 const MARKER = "colophon/authority/6";
+const LATER = /^colophon\/authority\/([7-9]|[1-9][0-9]{1,8})$/;
 const EARLIER = "colophon/authority/5";
 /** Text of this form: a list with such a text in it is none. */
 const textLike = (form) => ({ test: (v) => typeof v === "string" && form.test(v) });
@@ -217,6 +218,8 @@ export const HEADER = ["protocol", "seq", "previous", "issued", "by", "kind"];
 function readEntry(env) {
   const e = readEnvelope(env);
   const b = e.body;
+  // Nothing else of a library that starts in a later format is this reader's to judge.
+  need(!(b?.seq === 1 && LATER.test(b.protocol)), "the library's format", "newerFormat");
   for (const f of HEADER) need(Object.hasOwn(b, f), `${f} is missing`);
   // An entry of an earlier library is refused where it stands.
   need(b.protocol === MARKER || (b.protocol === EARLIER && b.kind !== "law"), "marker");
@@ -815,7 +818,7 @@ function checkLink(s, { raw, body, signature, assertion }, at) {
 
 /** The same whichever way the rules this reader cannot run would answer, or nobody can tell. */
 function handed(s, world, signers, act, terms, issued) {
-  const rules = [...new Map(rulesIn(lawOf(s)).map((r) => [voiceOf(r), r])).values()];
+  const rules = [...new Map(Object.values(world).flatMap(rulesIn).map((r) => [voiceOf(r), r])).values()];
   const under = (list) => {
     try {
       return { via: handedUnder(s, world, [...signers, ...list.map(voiceOf)], act, terms, issued) };
@@ -868,7 +871,7 @@ function handedUnder(s, world, signers, act, terms, issued) {
 /** A rule's document, by what every place can check: its size, and that it says what it is. */
 export const RULE = {
   required: ["format", "engine"], format: "colophon/rule/1",
-  engines: { "cedar/4": ["format", "engine", "source"] }, documentBytes: 65_536,
+  engines: { "cedar/4": ["format", "engine", "source"] }, documentBytes: 65_536, mostInOneLaw: 64,
   /** What a rule in the law's own rules is asked about a change of law. */
   asked: { amend: "law.amend", recovery: "law.recover", veto: "law.veto" }, answers: ["yes", "no", "cannot tell"],
 };
@@ -884,6 +887,7 @@ function readRule(document, digest) {
 
 /** The rules an entry brings: only what its laws name, and all of it that was not carried before. */
 function carriedRules(s, given, laws) {
+  need(laws.every((law) => new Set(rulesIn(law).map(voiceOf)).size <= RULE.mostInOneLaw), "a law asks too many rules");
   const named = new Set(laws.flatMap(rulesIn).map((r) => r.rule));
   const carried = {};
   if (given !== undefined) {
@@ -1308,6 +1312,34 @@ export function readWritten(written) {
   need(["device", "app", "agent", "server"].includes(kind), "kind");
   if (created !== "") date(created);
   return written;
+}
+
+const IMPORT_BATCH = 1024 * 1024;
+const HEX = (value, length) => typeof value === "string" && value.length === length && /^[0-9a-f]+$/.test(value);
+
+/** One operation of another library, brought into `namespace`: the payload of an import batch. */
+export function readBatch(payload, { namespace, suggested }) {
+  need(!suggested, "an import is written, not suggested");
+  need(Buffer.byteLength(JSON.stringify(payload)) <= IMPORT_BATCH, "at most 1 MiB");
+  const { key, evidence, children } = closed(payload, ["key", "evidence", "children"]);
+  need(Array.isArray(children) && children.length === 1, "one operation");
+  const child = closed(children[0], ["key", "kind", "payload"]);
+  const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  need(object(evidence) && object(child.payload), "evidence and a payload");
+  need(child.key === "0" && typeof child.kind === "string" && child.kind === evidence.kind, "the kind the evidence names");
+  need(["colophon.blobPublish", "colophon.blobReference"].includes(child.kind) || !child.kind.startsWith("colophon."),
+    "no other engine operation");
+  if (typeof evidence.copy === "string") {
+    need(HEX(evidence.copy, 64) && key === `copy-${evidence.copy}`, "a copy's key");
+  } else {
+    const { sourceLibrary, authorID, operationID, signedBodyDigest, sourceOutput } = evidence;
+    need(HEX(sourceLibrary, 64) && HEX(authorID, 32) && HEX(operationID, 32) && HEX(signedBodyDigest, 64), "the source");
+    need(evidence.namespace === namespace, "the same namespace");
+    const names = ["colophon/combine/1", sourceLibrary, operationID, signedBodyDigest];
+    need(key === JSON.stringify(typeof sourceOutput === "string" ? [...names, sourceOutput] : names), "the source's key");
+  }
+  if ("written" in evidence) readWritten(evidence.written);
+  return payload;
 }
 
 const isEnactment = (e) => e.body.kind === "law" && e.body.operation === "enact";

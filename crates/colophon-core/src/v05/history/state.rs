@@ -3292,7 +3292,7 @@ fn check_veto(
             return Err(malformed("a vetoer holds neither control nor recover").into());
         }
     }
-    if s.adopted() && !s.permits_at(&signers, "veto", v_issued) {
+    if s.adopted() && !s.decides_at(&signers, "veto", v_issued)? {
         return Err(bad_signature("law does not authorize the veto").into());
     }
     let v_units: BTreeSet<_> = signers.iter().filter_map(|id| s.unit(id)).collect();
@@ -3547,7 +3547,7 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
         roles: &[],
         suspended_ok: false,
     };
-    if s.adopted() && !s.permits_at(std::slice::from_ref(&e.by), "suspend", e.issued) {
+    if s.adopted() && !s.decides_at(std::slice::from_ref(&e.by), "suspend", e.issued)? {
         return Err(bad_signature("law does not authorize suspension").into());
     }
     if let Err(n) = s.current_principal(&e.by, claim, e.issued) {

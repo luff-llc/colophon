@@ -106,7 +106,8 @@ impl AuthEnvelope {
         let additions = items(&mut o, "additions")?;
         o.finish_closed()?;
         let value = canonical_body(&body, body_bound)?;
-        if value["protocol"] == super::law::PROTOCOL {
+        let marker = value["protocol"].as_str().unwrap_or_default();
+        if marker == super::law::PROTOCOL || super::later_marker(marker) {
             require(
                 numbers_are_whole(&value),
                 "a number that is not whole, or too large",

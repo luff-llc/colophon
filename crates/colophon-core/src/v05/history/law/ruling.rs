@@ -20,6 +20,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+/// How many rules one law may ask, each with its settings.
+pub const RULES: usize = 64;
+
 /// What a rule in the law's `amend` is asked: about a change made at once, proposed or enacted,
 /// and about taking one back.
 pub const LAW_AMEND: &str = "law.amend";
@@ -108,6 +111,26 @@ impl State {
         ask(world.rules(), |digest| self.rule(digest), &question)
     }
 
+    /// Whether `holds`, given the voices of the rules that say yes to this act on `account`. They
+    /// are asked only where they can matter: more voices never turn a yes into a no.
+    fn settled(
+        &self,
+        world: &World,
+        account: &str,
+        act: &str,
+        at_ms: i64,
+        holds: impl Fn(&[KeyId]) -> bool,
+    ) -> Answer {
+        if holds(&[]) {
+            return Answer::Yes;
+        }
+        let rules = world.rules();
+        if rules.is_empty() || !holds(&willing(rules.iter().cloned())) {
+            return Answer::No;
+        }
+        settle(rules, &self.says_in(world, account, act, at_ms), holds)
+    }
+
     /// Whether these keys may do `act` in this library at `at_ms`, as far as this reader can tell.
     pub fn answer_at(&self, keys: &[String], act: &str, at_ms: i64) -> Answer {
         self.answer_in(self.account().as_str(), keys, act, at_ms)
@@ -116,8 +139,7 @@ impl State {
     /// The same in the library or an account it owns.
     pub(crate) fn answer_in(&self, account: &str, keys: &[String], act: &str, at_ms: i64) -> Answer {
         let world = self.world();
-        let says = self.says_in(&world, account, act, at_ms);
-        settle(world.rules(), &says, |rules| {
+        self.settled(&world, account, act, at_ms, |rules| {
             model::permits_at(&world, model_time(at_ms), &[keys, rules].concat(), account, act)
         })
     }
@@ -151,8 +173,9 @@ impl State {
             LAW_VETO => &law.veto,
             _ => &law.amend,
         };
-        let says = self.says_in(world, self.account().as_str(), act, at_ms);
-        settle(world.rules(), &says, |rules| model::speaks(world, &[keys, rules].concat(), door))
+        self.settled(world, self.account().as_str(), act, at_ms, |rules| {
+            model::speaks(world, &[keys, rules].concat(), door)
+        })
     }
 
     /// Whether the keys may take a waiting change back.
@@ -183,8 +206,7 @@ impl State {
             return Answer::No;
         };
         let world = self.world();
-        let says = self.says_in(&world, &s.target, act, at_ms);
-        settle(world.rules(), &says, |rules| {
+        self.settled(&world, &s.target, act, at_ms, |rules| {
             let voices = rules.iter().map(|rule| Signed { key: rule.clone(), statement: s.clone() });
             let all: Vec<Signed> = signed.iter().cloned().chain(voices).collect();
             model::permits_statement(&world, model_time(at_ms), evidence::DOMAIN, &all, s)
@@ -200,8 +222,7 @@ impl State {
         let mut all = Answer::Yes;
         for (account, act) in &s.parts {
             let part = JointStatement { parts: vec![(account.clone(), act.clone())], ..s.clone() };
-            let says = self.says_in(&world, account, act, at_ms);
-            let answer = settle(world.rules(), &says, |rules| {
+            let answer = self.settled(&world, account, act, at_ms, |rules| {
                 let keys = [keys, rules].concat();
                 permits_joint(&world, model_time(at_ms), evidence::DOMAIN, &keys, &part)
             });
@@ -224,8 +245,13 @@ impl State {
         found: impl Fn(&[String]) -> Result<T>,
     ) -> Result<T> {
         let world = self.world();
-        let says = self.says_in(&world, self.account().as_str(), act, at_ms);
         let with = |voices: Vec<KeyId>| found(&[signers, &voices].concat());
+        let alone = with(vec![]);
+        let rules = world.rules();
+        if rules.is_empty() || alone.as_ref().ok() == with(willing(rules)).as_ref().ok() {
+            return alone;
+        }
+        let says = self.says_in(&world, self.account().as_str(), act, at_ms);
         let sure = with(saying(&says, |a| a == Answer::Yes));
         if says.iter().any(|(_, a)| *a == Answer::Unknown) {
             let might = with(saying(&says, |a| a != Answer::No));
@@ -244,6 +270,15 @@ impl State {
         laws: impl IntoIterator<Item = &'a Law>,
     ) -> Result<Rules> {
         let mut carried = Vec::new();
+        let laws: Vec<&Law> = laws.into_iter().collect();
+        // A question may ask every rule of every law it meets, so no law makes that costly.
+        require(
+            laws.iter().all(|law| {
+                let uses: BTreeSet<_> = law.rules().iter().map(|r| r.voice().to_owned()).collect();
+                uses.len() <= RULES
+            }),
+            "a law asks at most 64 rules",
+        )?;
         let named = named(laws);
         if let Some(value) = value {
             let documents = value.as_object().filter(|documents| !documents.is_empty());
@@ -294,7 +329,7 @@ impl State {
 }
 
 /// Whether nobody but these rules is needed to speak for `v`.
-pub(super) fn ruled_open(v: &Validator) -> bool {
+pub(crate) fn ruled_open(v: &Validator) -> bool {
     v.speaks_with(&willing(v.rules()), &|_: &str, _: Level| false)
 }
 

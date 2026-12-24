@@ -152,6 +152,14 @@ impl Rules {
         Ok(rules)
     }
 
+    /// Who made the record is not looked up here: a field its `maker` may write keeps nobody out.
+    pub(super) fn may_settle(&self, payload: &Value, merge: Merge, by: Writer<'_>) -> bool {
+        self.writers.iter().all(|(name, writers)| {
+            (merge != Merge::Replace && payload.get(name).is_none())
+                || Self::field_writer(writers, by, true)
+        })
+    }
+
     pub(super) fn has_writers(&self) -> bool {
         !self.writers.is_empty()
     }

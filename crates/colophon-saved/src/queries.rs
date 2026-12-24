@@ -377,15 +377,13 @@ pub(super) fn query(s: &SavedState, name: &str, args: &Value) -> Result<Value> {
                             .is_some_and(|i| i.value["deleted"] != true)
                 })
                 .collect();
-            eligible.sort_by_key(|(id, _)| {
-                (
-                    s.review_choices
-                        .get(*id)
-                        .and_then(|choice| s.review.iter().find(|v| v["id"] == *choice))
-                        .map(|v| v["clock"].as_u64().unwrap_or(0))
-                        .unwrap_or(0),
-                    *id,
-                )
+            eligible.sort_by_cached_key(|(id, _)| {
+                let choice = s.review_choices
+                    .get(*id)
+                    .and_then(|choice| s.review.iter().find(|v| v["id"] == *choice))
+                    .unwrap_or(&Value::Null);
+                // As they were chosen: two at one clock by writer and operation, never by thread.
+                (choice["clock"].as_u64().unwrap_or(0), strv(choice, "author"), strv(choice, "revision"), *id)
             });
             let count = eligible.len();
             let rows: Vec<_> = if s.review_enabled {

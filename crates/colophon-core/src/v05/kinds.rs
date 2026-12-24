@@ -242,6 +242,11 @@ impl Kind {
         self.rules.basis()
     }
 
+    /// Whether an answer to a proposal counts: nobody else has to write what it holds.
+    pub(crate) fn may_settle(&self, payload: &Value, by: Writer<'_>) -> bool {
+        self.rules.may_settle(payload, self.merge, by)
+    }
+
     pub(crate) fn has_writers(&self) -> bool {
         self.rules.has_writers()
     }
@@ -257,6 +262,39 @@ impl Kind {
     ) -> bool {
         self.rules
             .can_retract(payload, self.merge, author, controller, made)
+    }
+
+    /// Point the payload's `ref` and `id` fields at the records they name in another library.
+    /// `new` answers for a namespace (none is this kind's own), a kind when the link names one, and
+    /// an ID, when that ID changed.
+    pub(crate) fn point_links<'a>(
+        &self,
+        payload: &mut Value,
+        new: impl Fn(Option<&str>, Option<&str>, &str) -> Option<&'a String>,
+    ) {
+        let point = |scalar: Scalar, value: &mut Value| {
+            let changed = match scalar {
+                Scalar::Ref => value["id"].as_str()
+                    .and_then(|id| new(value["namespace"].as_str(), value["kind"].as_str(), id)),
+                Scalar::Id => value.as_str().and_then(|id| new(None, None, id)),
+                _ => None,
+            };
+            if let Some(id) = changed {
+                if scalar == Scalar::Ref {
+                    value["id"] = json!(id);
+                } else {
+                    *value = json!(id);
+                }
+            }
+        };
+        for (name, field) in &self.fields {
+            let Some(value) = payload.get_mut(name) else { continue };
+            match (field.ty, value) {
+                (FieldType::Scalar(scalar), value) => point(scalar, value),
+                (FieldType::List(scalar), Value::Array(items)) => items.iter_mut().for_each(|v| point(scalar, v)),
+                _ => {}
+            }
+        }
     }
 
     /// Parse one kind document.

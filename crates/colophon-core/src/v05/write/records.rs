@@ -38,7 +38,7 @@ use crate::v05::history::Objects;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::records::{
-    admit, admit_opened, chain_heads, epoch_info, judge_core, operation_id, revocation_reach,
+    admit, admit_opened, chain_heads, epoch_info, judge_core, may_settle, operation_id, revocation_reach,
     verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeaderInfo, HeldRecord, Judgement, Kept,
     Level, NamespaceView, OperationHeader, RecordAuthority,
 };
@@ -1628,6 +1628,11 @@ pub fn prepare_resolution(
             })
         });
         require_ok(may, Failure::Refused(Reason::NotGranted))?;
+        require(
+            (!accept && p.proposer == author)
+                || may_settle(&auth, p, author, accept, auth.authority_seq()),
+            "writers: this member may not answer a proposal for what others write",
+        )?;
         highest_named = highest_named.max(p.clock);
     }
     if let Some(c) = clock {

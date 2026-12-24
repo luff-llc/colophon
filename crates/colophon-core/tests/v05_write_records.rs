@@ -1554,6 +1554,70 @@ fn a_decline_and_a_later_accept_the_first_in_fold_order_wins() {
 }
 
 #[test]
+fn an_answer_counts_only_from_who_may_write_what_the_proposal_holds() {
+    let mut w = World::new(T0 + 120 * SEC);
+    let (asker, owner, third) = (person(10), person(20), person(30));
+    let kind = json!({"name": "choice", "version": 2, "merge": "replace", "maxBytes": 4096,
+        "fields": {"app": {"type": "id"}}, "required": ["app"],
+        "rules": {"writers": {"app": [owner.sign.id.clone()]}}});
+    let (seed, issued) = (w.seed(), w.issued());
+    let choices =
+        NamespaceDeclaration { namespace: "choices".into(), kinds: vec![kind], members: vec![] };
+    let (batch, keys) =
+        prepare_add_namespaces(&w.objects, w.now, &w.cids(), issued, &[choices], seed).unwrap();
+    w.run(batch);
+    let account = w.auth().account().clone();
+    w.keys.insert(keys.get(&account, "choices", 1).unwrap().clone()).unwrap();
+    let writes = json!({"records": [{"namespace": "choices", "access": "write"}]});
+    for p in [&asker, &owner, &third] {
+        w.grant(p, "device", writes.clone());
+    }
+    let payload = json!({"id": "notes", "app": "x"});
+    let p = w.write(&asker, "choices", Level::Propose, "choice", payload);
+    let pid = op_id(&w, &p);
+    let answer = |w: &World, author: &Person, accept: bool, clock: u64, n: u8| {
+        let kind = if accept { "colophon.accept" } else { "colophon.decline" };
+        let spec = OperationSpec {
+            namespace: "choices",
+            author: &author.sign.id,
+            level: Level::Write,
+            kind,
+            payload: json!({"proposals": [pid.clone()]}),
+            clock: Some(clock),
+        };
+        // Each writes as if it had seen the proposal and nothing since.
+        let held = std::slice::from_ref(&p);
+        let made = prepare_operation(&w.objects, held, &w.keys, w.now, &spec, [n; 32]).unwrap();
+        let sig = signature_of(&author.sign, made.step());
+        let done = made.finish(sig).unwrap();
+        HeldRecord { path: done.path, bytes: done.envelope }
+    };
+    let state = |w: &mut World, answers: &[HeldRecord]| {
+        w.held = std::iter::once(&p).chain(answers).cloned().collect();
+        let found = w.judge().proposals.remove(0);
+        (found.state, found.ignored.len())
+    };
+    let yes = answer(&w, &owner, true, 9, 0xA1);
+    let taken_back = answer(&w, &asker, false, 2, 0xA2);
+    let others = [answer(&w, &third, false, 3, 0xA3), answer(&w, &third, true, 3, 0xA4)];
+    for other in &others {
+        assert_eq!(state(&mut w, std::slice::from_ref(other)), (ProposalState::Pending, 1));
+        let (found, ignored) = state(&mut w, &[other.clone(), yes.clone()]);
+        assert!(matches!(found, ProposalState::Accepted { ref by, .. } if *by == owner.sign.id));
+        assert_eq!(ignored, 1);
+    }
+    let (found, _) = state(&mut w, std::slice::from_ref(&taken_back));
+    assert!(matches!(found, ProposalState::Declined { ref by, .. } if *by == asker.sign.id));
+    let (found, _) = state(&mut w, &[taken_back, yes]);
+    assert!(matches!(found, ProposalState::Accepted { ref by, .. } if *by == owner.sign.id));
+    // The owner's no stands, whatever comes after it.
+    let no = answer(&w, &owner, false, 4, 0xA5);
+    let late = answer(&w, &third, true, 5, 0xA6);
+    let (found, _) = state(&mut w, &[no, late]);
+    assert!(matches!(found, ProposalState::Declined { ref by, .. } if *by == owner.sign.id));
+}
+
+#[test]
 fn prepare_refuses_a_resolution_the_fold_would_not_count() {
     let (mut w, proposer, owner) = proposal_world();
     let p = w.write(

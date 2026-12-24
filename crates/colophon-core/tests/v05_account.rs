@@ -2121,6 +2121,61 @@ fn a_write_prepared_before_the_member_was_revoked_is_not_returned() {
     assert_eq!(a.records().len(), before, "nothing was held");
 }
 
+/// A move names what is stored and not in effect, so that nothing stays behind unseen.
+#[test]
+fn records_held_for_a_newer_authority_are_named_before_a_move() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let (agent, reader) = (f.host.identity(30), f.host.identity(40));
+    for (id, access) in [(&agent, "write"), (&reader, "read")] {
+        admit(&mut f, id, "Claude", "agent", agent_terms(access), agent_terms(access));
+    }
+    let mut behind = member_session(&f, &reader);
+    let seed = f.host.fresh();
+    let action = f.account.begin_rekey(&["notes".to_string()], &[f.d.clone()], seed).unwrap();
+    let rekeyed = run(&mut f.account, &f.host, action);
+    let mut a = member_session(&f, &agent);
+    let mut written = write_note(&mut a, &mut f.host, "b", "T");
+    assert!(behind.held_back(&[&behind], &[], &[]).is_empty());
+    written.entries.clear();
+    let now = behind.now_ms();
+    merge_done(&mut behind, &written, now);
+    let held = behind.held_back(&[&behind], &[], &[]);
+    assert_eq!(held.values().sum::<usize>(), 1, "{held:?}");
+    assert!(!held.contains_key("held:revokedBackdated"), "{held:?}");
+    merge_done(&mut behind, &rekeyed, now);
+    // In effect now; that it holds no key to read it with is what `unread` names.
+    assert!(behind.held_back(&[&behind], &[], &behind.unread(&[&behind])).is_empty());
+}
+
+/// A reader with only the key after a change of keys opens none of what was written before it, so
+/// it can't answer for the whole library.
+#[test]
+fn a_reader_without_an_older_key_does_not_read_a_whole_library() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let reader = f.host.identity(30);
+    admit(&mut f, &reader, "Reader", "agent", agent_terms("write"), agent_terms("write"));
+    let mut first = member_session(&f, &reader);
+    let written = write_note(&mut first, &mut f.host, "b", "T");
+    let now = f.account.now_ms();
+    merge_done(&mut f.account, &written, now);
+    let seed = f.host.fresh();
+    let action = f.account.begin_rekey(&["notes".to_string()], &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let whole = member_session(&f, &reader);
+    let mut part = Account::open_with_modules(f.account.objects().clone(), f.account.records().to_vec(), None,
+        Identity::Member(reader.clone()), now, f.account.modules()).unwrap();
+    let steps = part.begin_unlock_epochs().into_iter().filter(|step| step.epoch == 2).collect();
+    part.finish_unlock_epochs(f.host.answer_epochs(&reader, steps)).unwrap();
+    assert!(part.access("notes").is_none(), "it reads what is new");
+    assert_eq!(part.unread(&[&part]), ["notes"]);
+    assert!(part.unread(&[&part, &whole]).is_empty());
+    assert!(part.upgrade_plan(&[&part], &[]).is_err());
+    let plan = serde_json::to_value(part.upgrade_plan(&[&part, &whole], &[]).unwrap()).unwrap();
+    assert_eq!(plan["counts"]["notes"]["createNotebook"], 1, "{plan}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Renew and its shares, demotion, suspension.
 
@@ -5309,8 +5364,8 @@ fn what_opens_a_library_is_the_owners_to_say() {
     let library = colophon_core::catalog::namespace("library").unwrap().declaration();
     let action = f.account.begin_add_namespaces(&[library], &[f.d.clone()], f.host.fresh()).unwrap();
     run(&mut f.account, &f.host, action);
-    let (app, phone) = (f.host.identity(30), f.host.identity(31));
-    for (member, label) in [(&app, "App"), (&phone, "Phone")] {
+    let (app, phone, other) = (f.host.identity(30), f.host.identity(31), f.host.identity(32));
+    for (member, label) in [(&app, "App"), (&phone, "Phone"), (&other, "Other")] {
         admit(&mut f, member, label, "device", ns_terms("library", "write"), ns_terms("library", "write"));
     }
     let registration = json!({"id": "app", "name": "App", "publisher": "P", "link": "app://{id}"});
@@ -5335,9 +5390,9 @@ fn what_opens_a_library_is_the_owners_to_say() {
     // The phone is not yet the owner's by the library's word, and neither is the app.
     let asked: Vec<String> = writer.proposals("library").into_iter().map(|p| p.id).collect();
     for member in [&app, &phone] {
-        let mut other = member_session(&f, member);
-        arrive(&mut other, &records);
-        let refused = other.begin_resolution("library", true, &asked, f.host.fresh());
+        let mut asker = member_session(&f, member);
+        arrive(&mut asker, &records);
+        let refused = asker.begin_resolution("library", true, &asked, f.host.fresh());
         assert!(matches!(refused, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{refused:?}");
     }
 
@@ -5354,6 +5409,23 @@ fn what_opens_a_library_is_the_owners_to_say() {
     assert_eq!(read["records"]["default"][0]["value"], json!({"app": "app"}));
     assert_eq!(read["records"]["app"][0]["value"]["link"], "app://{id}");
     assert_eq!(read["records"]["app"][0]["updated"]["author"], json!(app));
+
+    // Only its proposer may take a suggestion back, and nobody else says no for the owner.
+    let mut early = member_session(&f, &other);
+    arrive(&mut early, &records[..2]);
+    let no = early.begin_resolution("library", false, &asked, f.host.fresh());
+    assert!(matches!(no, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{no:?}");
+    let mut early = member_session(&f, &app);
+    arrive(&mut early, &records[..2]);
+    let mine = early.begin_resolution("library", false, &asked, f.host.fresh()).unwrap();
+    let mine = run(&mut early, &f.host, mine).records;
+    assert!(early.proposals("library").iter().all(|p| p.state != "pending"));
+    // Whatever clock it wrote, it does not undo the owner's yes.
+    for order in [[&mine, &records], [&records, &mine]] {
+        let mut reader = member_session(&f, &app);
+        order.iter().for_each(|some| arrive(&mut reader, some));
+        assert_eq!(shown(&reader), read);
+    }
 
     // Every reader says the same, however the records arrive.
     for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {

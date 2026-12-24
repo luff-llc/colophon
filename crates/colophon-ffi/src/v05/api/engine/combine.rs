@@ -187,6 +187,11 @@ impl colophon_core::v05::account::CloseAsideHost for NativeClose<'_> {
         self.host.store(cv::store_list(&written.stores))
     }
 
+    fn settle(&mut self) -> R<()> {
+        self.host.publish()?;
+        self.from.run(|e| Ok(e.check_final_sync_reads()?))
+    }
+
     fn freeze_source(&mut self, evidence: LawEvidence) -> R<()> {
         let signatures = self
             .host

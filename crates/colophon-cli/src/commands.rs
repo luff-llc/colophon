@@ -184,7 +184,14 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             for f in &synced.faults {
                 env.say(f);
             }
-            let text = if synced.changed.is_empty() {
+            let account = s.engine.account();
+            let (frozen, into) = (account.is_combined_frozen(), account.combined_into().cloned());
+            let text = if let Some(name) = successor(&s) {
+                format!(
+                    "This library {} into {name}. Anything written here and not sent before that is only on this computer.",
+                    if frozen { "was closed" } else { "is closing" },
+                )
+            } else if synced.changed.is_empty() {
                 "Up to date with the library's home.".to_string()
             } else {
                 format!(
@@ -195,6 +202,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             Ok(Reply::ok(json!({
                 "ok": true, "stored": synced.stored, "changed": synced.changed,
                 "faults": synced.faults, "warnings": synced.warnings, "standing": s.state.standing,
+                "closedInto": into.filter(|_| frozen),
             }))
             .with_text(text))
         }
@@ -278,8 +286,21 @@ pub fn call_tool(
     if !publish {
         return Ok(Reply::ok(value));
     }
-    let mut reply = publish_write(env, s, value);
-    if reply.value["published"] == true && names_a_basis(s, namespace, tool) {
+    let reply = publish_write(env, s, value);
+    let kind = tool.rsplit_once("__").map_or(tool, |(_, kind)| kind);
+    Ok(accepted(env, s, reply, namespace, kind, operation))
+}
+
+/// The answer to a published write, once it is known whether the write counts.
+pub(crate) fn accepted(
+    env: &mut Env,
+    s: &mut Session,
+    mut reply: Reply,
+    namespace: &str,
+    kind: &str,
+    operation: &str,
+) -> Reply {
+    if reply.value["published"] == true && has_basis(s, namespace, kind) {
         // Somebody may have decided on the same state a moment ago. What they wrote can still
         // arrive and sort first, so look once more before saying that this write counts.
         (env.sleep)(BASIS_SETTLE_MS);
@@ -299,7 +320,7 @@ pub fn call_tool(
         });
         reply.exit = EXIT_REFUSED;
     }
-    Ok(reply)
+    reply
 }
 
 /// How long a write that names its basis waits for others made at the same moment.
@@ -312,9 +333,8 @@ fn ask(s: &Session, namespace: &str, query: &str) -> Value {
     }
 }
 
-/// Whether the kind this tool writes has a `basis`.
-fn names_a_basis(s: &Session, namespace: &str, tool: &str) -> bool {
-    let kind = tool.rsplit_once("__").map_or(tool, |(_, kind)| kind);
+/// Whether writes of this kind name their `basis`.
+fn has_basis(s: &Session, namespace: &str, kind: &str) -> bool {
     let kinds = ask(s, namespace, "kinds");
     let mut documents = kinds["kinds"].as_array().or(kinds.as_array()).into_iter().flatten();
     documents.any(|k| k["name"] == kind && k["rules"]["basis"].is_string())
@@ -331,9 +351,22 @@ fn not_accepted(s: &Session, namespace: &str, operation: &str) -> Option<String>
 
 /// The local write is durable even when its publication fails. Keep the receipt
 /// and report the sync error separately for write, call and MCP.
-pub(crate) fn publish_write(env: &mut Env, s: &mut Session, value: Value) -> Reply {
+pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) -> Reply {
     let result = s.sync_active(env);
+    if let (Ok(_), Some(into)) = (&result, successor(s)) {
+        let detail = format!("This library is closing into {into} and takes no more changes. This one is only on this computer.");
+        env.say(&detail);
+        let error = CliError::refused("notGranted", &detail);
+        value["published"] = json!(false);
+        value["sync"] = error.to_json();
+        return Reply { exit: error.exit_code(), ..Reply::ok(value) };
+    }
     publication_result(env, value, result)
+}
+
+/// What the library that keeps this one's records is called, once this one names it.
+fn successor(s: &Session) -> Option<String> {
+    s.engine.account().combined_into().map(|into| into.label.clone().unwrap_or_else(|| into.into.as_str().to_owned()))
 }
 
 /// Report the completed exchange without starting another one after a refusal.

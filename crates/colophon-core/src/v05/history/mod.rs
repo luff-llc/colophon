@@ -816,7 +816,19 @@ pub(crate) fn parse_entry(bytes: &[u8]) -> Result<Entry, Failure> {
     entry_from_envelope(env, bytes)
 }
 
+/// Whether this is the marker of a library format later than this reader's.
+pub(crate) fn later_marker(marker: &str) -> bool {
+    let number = marker.strip_prefix("colophon/authority/").filter(|n| {
+        n.len() < 10 && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
+    });
+    number.and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n > 6)
+}
+
 fn entry_from_envelope(env: AuthEnvelope, bytes: &[u8]) -> Result<Entry, Failure> {
+    // Nothing else of a library that starts in a later format is this reader's to judge.
+    if env.value["seq"] == 1 && env.value["protocol"].as_str().is_some_and(later_marker) {
+        return Err(Failure::NewerFormat("the library is in a later format".into()));
+    }
     let (h, _) = crate::v05::members::AuthorityHeader::split(env.value.clone())?;
     // Whether the marker is this library's is judged in the state, which has read its genesis.
     if h.protocol != law::PROTOCOL && (h.kind == "law" || h.protocol != BEFORE_V1) {
@@ -1407,6 +1419,7 @@ pub(crate) fn prescan(kind: &str, body: &serde_json::Value) -> Unknown {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use crate::v05::encoding::{canonical, parse_date};
 
     /// The entries of a candidate vector's `rules/<name>/records/authority/`.
     fn vector(name: &str) -> Objects {
@@ -1423,6 +1436,33 @@ mod tests {
             entries: files.iter().map(|p| std::fs::read(p).unwrap()).collect(),
             ..Objects::default()
         }
+    }
+    /// The state a 1.0 law case ends in.
+    fn law_case(name: &str) -> state::State {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/1.0/law")
+            .join(format!("{name}.json"));
+        let case: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let entries = case["entries"].as_array().unwrap();
+        let objects = Objects {
+            entries: entries.iter().map(|e| canonical(e).unwrap()).collect(),
+            ..Objects::default()
+        };
+        let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+        verify_history(&objects, &Persisted::default(), now).state.unwrap()
+    }
+
+    #[test]
+    fn settling_a_fork_never_takes_cannot_tell_for_no() {
+        // Changing this law takes the owner and a rule no reader of 1.0 runs.
+        let state = law_case("rule-unknown-amend");
+        let change = serde_json::json!({"resolve": {}});
+        let settles = |key: &str| {
+            state.check_law_transition(&[key.to_owned()], change.as_object().unwrap(), NOW)
+        };
+        let owner = state.law_in_force().amend.keys()[0].clone();
+        assert_eq!(settles(&owner).unwrap_err().code(), "newerFormat");
+        assert_eq!(settles("nobody").unwrap_err().code(), "badSignature");
     }
     const NOW: i64 = 1_795_132_800_000; // 2026-11-20T00:00:00Z
 
