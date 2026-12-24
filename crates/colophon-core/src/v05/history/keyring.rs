@@ -5,6 +5,11 @@ use crate::v05::{malformed, require, Result, Unknown};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The most keys a keyring entry or a genesis names.
+pub const MAX_CONTROLLERS: usize = 64;
+/// The most ways into the vault a library keeps at once.
+pub const MAX_SLOTS: usize = 256;
+
 /// A validated keyring.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Keyring {
@@ -50,12 +55,21 @@ impl Keyring {
     /// Parse and check a keyring under §6.2. `min_slots` is 1 at genesis, 0 after an
     /// activation drops slots.
     pub fn parse(value: Value, min_slots: usize) -> Result<Self> {
+        Self::parse_of(value, min_slots, false)
+    }
+    /// The keyring a library keeps beside its law. It names the keys the law does, so how many
+    /// it names is no reason to refuse it. The law decides who stands with whom, so a holder is
+    /// needed only of the controllers that the keyring's own thresholds count.
+    pub fn parse_kept(value: Value, min_slots: usize, v1: bool) -> Result<Self> {
+        Self::parse_of(value, min_slots, v1)
+    }
+    fn parse_of(value: Value, min_slots: usize, by_law: bool) -> Result<Self> {
         let raw = value.clone();
         let mut unknown = Unknown::default();
         let mut o = Obj::new(value, "keyring")?;
         let list = o.array("controllers")?;
         require(
-            (1..=64).contains(&list.len()),
+            !list.is_empty() && (by_law || list.len() <= MAX_CONTROLLERS),
             "keyring must have 1–64 controllers",
         )?;
         let mut controllers = BTreeMap::new();
@@ -108,18 +122,24 @@ impl Keyring {
             raw,
             unknown,
         };
-        k.check(min_slots)?;
+        k.check_kept(min_slots, by_law)?;
         Ok(k)
     }
     /// §6.2's rules over the parsed keyring.
     pub fn check(&self, min_slots: usize) -> Result<()> {
+        self.check_kept(min_slots, false)
+    }
+    fn check_kept(&self, min_slots: usize, by_law: bool) -> Result<()> {
         require(
             self.controllers.values().any(|c| c.has(&Role::Control)),
             "no controller holds control",
         )?;
         if self.holders {
             require(
-                self.controllers.values().all(|c| c.holder().is_some()),
+                self.controllers.values().all(|c| {
+                    let counted = c.has(&Role::Control) || c.has(&Role::Recover);
+                    c.holder().is_some() || (by_law && !counted)
+                }),
                 "countBy holders needs a holder on every controller",
             )?;
         }
@@ -145,7 +165,7 @@ impl Keyring {
             "addThreshold out of range",
         )?;
         require(
-            (min_slots..=256).contains(&self.slots.len()),
+            (min_slots..=MAX_SLOTS).contains(&self.slots.len()),
             "slot count out of range",
         )?;
         for s in &self.slots {

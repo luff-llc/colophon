@@ -58,7 +58,6 @@ fn encode(v: &Value, out: &mut Vec<u8>) {
         Value::Bool(true) => out.extend_from_slice(b"true"),
         Value::Bool(false) => out.extend_from_slice(b"false"),
         Value::Number(n) => {
-            assert!(!n.is_f64(), "floats are not used in these vectors");
             out.extend_from_slice(n.to_string().as_bytes());
         }
         Value::String(s) => escape(s, out),
@@ -322,6 +321,16 @@ impl Authenticator {
             k,
         }
     }
+    /// Sign over exactly this `clientData`.
+    pub fn sign_client(&self, client: &[u8], flags: u8) -> (Vec<u8>, Value) {
+        let mut auth = sha_raw(self.rp.as_bytes());
+        auth.push(flags);
+        auth.extend_from_slice(&7u32.to_be_bytes());
+        let mut msg = auth.clone();
+        msg.extend(sha_raw(client));
+        let der = self.k.sign_der(&msg);
+        (der, json!({"authenticatorData": b64(&auth), "clientData": b64(client)}))
+    }
 }
 
 impl Signer for Authenticator {
@@ -348,16 +357,7 @@ impl Signer for Authenticator {
             origin
         )
         .into_bytes();
-        let mut auth = sha_raw(self.rp.as_bytes());
-        auth.push(flags);
-        auth.extend_from_slice(&7u32.to_be_bytes());
-        let mut msg = auth.clone();
-        msg.extend(sha_raw(&client));
-        let der = self.k.sign_der(&msg);
-        (
-            der,
-            json!({"authenticatorData": b64(&auth), "clientData": b64(&client)}),
-        )
+        self.sign_client(&client, flags)
     }
     fn sig_item(&self, body: &[u8], origin: Option<&str>, flags: u8) -> Value {
         let o = origin

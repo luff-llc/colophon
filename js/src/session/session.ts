@@ -197,7 +197,7 @@ export class ColophonSession {
       return receipt;
     } catch (error) {
       if (error instanceof SessionRefusal) {
-        if (observed.context === this.context) { this.apply(error.snapshot); this.set({ lastError: error.error.message }); }
+        if (observed.context === this.context) this.showRefusal(error);
         throw error.error;
       }
       if (observed.context === this.context) this.handleCommandError(error);
@@ -627,6 +627,7 @@ export class ColophonSession {
     this.usable = !lost;
     if (!lost) this.scheduleCheckpoint();
   }
+  private showRefusal(refusal: SessionRefusal): void { this.apply(refusal.snapshot); this.set({ lastError: refusal.error.message }); }
   private invalidateContext(): void {
     this.usable = false;
     this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });

@@ -29,6 +29,22 @@
       "signature": "hsKk5TrPOr2QhINfM5josSroUUCfvjzAneRXc0Zxaem3mvJAe1W234ozkaHRg1OTbUXo4rNW5y85Ct3E1pwtVw=="
     },
     {
+      "body": "eyJieSI6IjdhMTRiNDNkNGU5MDEwZTc5ODdkODZlYzA1NGYwZDc5IiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMToxMFoiLCJraW5kIjoiY2F0YWxvZy5zeW5jIiwibGF0ZXIiOlsxLjVdLCJwcmV2aW91cyI6ImFlMzRiZDQ0ZDg2MmVmZTgxMTc1MGQzZDk2ODY2Mjc4OTBkNjlkMGUwMWUyNTdlYTAyMzZkZDRjZWJhM2I5NmYiLCJwcm90b2NvbCI6ImNvbG9waG9uL2F1dGhvcml0eS82Iiwic2VxIjozfQ==",
+      "signature": "vSRbsuBTe3d8uY5p/JNaYwQMDQwpH7NLAioXz0qGKgphG5o9ysdsQYmyEPsvMPWUKeLcjax2jSKe3S8y0DMHGg=="
+    },
+    {
+      "body": "eyJieSI6IjdhMTRiNDNkNGU5MDEwZTc5ODdkODZlYzA1NGYwZDc5IiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMToxMFoiLCJraW5kIjoiY2F0YWxvZy5zeW5jIiwibGF0ZXIiOlsxZTE2XSwicHJldmlvdXMiOiJhZTM0YmQ0NGQ4NjJlZmU4MTE3NTBkM2Q5Njg2NjI3ODkwZDY5ZDBlMDFlMjU3ZWEwMjM2ZGQ0Y2ViYTNiOTZmIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9hdXRob3JpdHkvNiIsInNlcSI6M30=",
+      "signature": "/lJFsRjB9msH9mjCg6B3RnxWjAqS4evhVhpGgKlMqoT/5/A9ZPPPltpSKjQDXOgeFKnhuOdz6nV3QkVs+7MIyA=="
+    },
+    {
+      "body": "eyJieSI6IjdhMTRiNDNkNGU5MDEwZTc5ODdkODZlYzA1NGYwZDc5IiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMToxMFoiLCJraW5kIjoiY2F0YWxvZy5zeW5jIiwibGF0ZXIiOls5MDA3MTk5MjU0NzQwOTkyXSwicHJldmlvdXMiOiJhZTM0YmQ0NGQ4NjJlZmU4MTE3NTBkM2Q5Njg2NjI3ODkwZDY5ZDBlMDFlMjU3ZWEwMjM2ZGQ0Y2ViYTNiOTZmIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9hdXRob3JpdHkvNiIsInNlcSI6M30=",
+      "signature": "soxpmC2znaPeo/+HyAPgZ3VMzd6xjyvinfhyJp69p0Ioy3p0NH8z7YHY7Y+YFOFGajOqNF9t6goDxN50j2TjcQ=="
+    },
+    {
+      "body": "eyJieSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMToxMFoiLCJraW5kIjo3LCJsYXRlciI6dHJ1ZSwicHJldmlvdXMiOiJhZTM0YmQ0NGQ4NjJlZmU4MTE3NTBkM2Q5Njg2NjI3ODkwZDY5ZDBlMDFlMjU3ZWEwMjM2ZGQ0Y2ViYTNiOTZmIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9hdXRob3JpdHkvNiIsInNlcSI6M30=",
+      "signature": "jeqn2IDbi/ma+1ycFavhZYIqroqModJbw08GeEjWfvsxuFEqJaMKotjX3T+5PVrwkWXUyJmaL79jL325Tps3hw=="
+    },
+    {
       "body": "eyJieSI6IjdhMTRiNDNkNGU5MDEwZTc5ODdkODZlYzA1NGYwZDc5IiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMToyMFoiLCJraW5kIjoiY2F0YWxvZy5tb3ZlIiwibGF0ZXIiOnRydWUsInByZXZpb3VzIjoiYWUzNGJkNDRkODYyZWZlODExNzUwZDNkOTY4NjYyNzg5MGQ2OWQwZTAxZTI1N2VhMDIzNmRkNGNlYmEzYjk2ZiIsInByb3RvY29sIjoiY29sb3Bob24vYXV0aG9yaXR5LzYiLCJzZXEiOjN9",
       "cosignatures": [
         {
@@ -106,11 +122,15 @@
     "owned": {},
     "result": "newerFormat",
     "setAside": {
+      "11d01bf3ee9ccb8d6d4b358cf28ac0439f261332bbf6507544da43c7acea578b": "malformed",
       "37b6868005b071537b389be322ec28ce3b05a6e7d034a276cda29452b0bd9101": "badSignature",
       "5e52fb41eaf8434db7cfab5424af4171514f20709141c731b6060818420725f1": "malformed",
       "98b207474a4b209db3589ef3e031e6be65544979db9d48a6062315c5f26ad0cd": "badSignature",
+      "9f13f6787f8ae3dcfe734a6e8b43048914a70478c70f2f8032a26f1be2674322": "malformed",
       "b2da2b953b6831c64d0386158aaec636dfeadf818beeda17252fb8b5d98d4dd2": "badSignature",
-      "b7cfaa581707c6da0a0c075e61fa679dc9dd8ba2509b35ba58b078bef82119fa": "malformed"
+      "b7cfaa581707c6da0a0c075e61fa679dc9dd8ba2509b35ba58b078bef82119fa": "malformed",
+      "ba32dd7911e728b743967928cfb1529332ffcb5379d5e514ae297454f50df91c": "malformed",
+      "ef8782cdaa587e88d397342dcdb0652a8eb94e65f849d4b1abce2e11de5b9c86": "malformed"
     },
     "waiting": []
   },

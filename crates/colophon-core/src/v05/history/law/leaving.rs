@@ -235,9 +235,11 @@ impl State {
     /// hold, or hold with others who are not in after it.
     fn keep_out(&mut self, before: &State, signed: u64) {
         let mut out = before.constitution.put_out.clone();
-        out.retain(|_, seq| *seq > signed);
-        let Some(seq) = out.values().max().copied() else { return };
         let law = self.standing_law().into_owned();
+        // A key that the law's own rules go on naming is never out: it keeps its other grants.
+        let stays = |id: &str| ruled_by(before.law_in_force(), id) && ruled_by(&law, id);
+        out.retain(|id, seq| *seq > signed && !stays(id));
+        let Some(seq) = out.values().max().copied() else { return };
         // The change says who is a member after it.
         let gone = |id: &String| {
             out.contains_key(id)

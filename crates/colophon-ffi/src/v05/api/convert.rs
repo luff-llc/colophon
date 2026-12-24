@@ -648,6 +648,7 @@ pub(crate) fn owed(o: &acc::OwedInfo) -> Owed {
         namespace: o.namespace.clone(),
         epoch: o.epoch,
         provisional: o.provisional,
+        held: o.held,
     }
 }
 pub(crate) fn notices(n: &acc::Notices) -> Notices {

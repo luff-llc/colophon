@@ -83,7 +83,7 @@ nothing and consumes the action; prepare again with fresh entropy. An action fin
 
 The core prepares a `grant` (or a transition's `grant` component) only by spending a confirmed
 pairing for exactly the request's key (spec §9.1, §17.1). No call approves a member from its ID or a
-code made from it. Exactly two pairings approve:
+code made from it. Exactly three pairings approve:
 
 1. **The code (§7.3).** The joining device calls `AccountPairing.join(account, e, nb)` with `e` its
    request's `member.signing` and sends `commitment()`; the approving device calls
@@ -97,6 +97,11 @@ code made from it. Exactly two pairings approve:
    `AccountPairing.scan_request(account, request, limiter, now_ms)` is confirmed for that request's
    `member.signing` (a request that does not verify is `pairing:invalidRequest`, another account
    `pairing:wrongAccount`; each counts as a failure). It carries no nonces and cannot move the seed.
+3. **The request carried by someone else**: a home's meeting place, its list of requests, a message. That is
+   never a scan. `AccountPairing.relayed_request(account, request, limiter, now_ms)` is at the code: `digits()`
+   is the request's check, twelve characters such as `K7QF 9M2T XC4D`, and `confirm()` or `reject` ends it as
+   for the six digits. The joining device shows `account_request_check(request)` of the request it sent, and
+   opens the library only once the person says the two are the same.
 
 `begin_approve(request, terms_json, signers, pairing, entropy)` and `begin_grant_transition(change_json,
 signers, rule, pairing, entropy)` then spend it. A pairing that is not `Confirmed` (or already `Spent`) is
@@ -114,7 +119,7 @@ address it fetched each request from, which must be one the owner gave, over TLS
 request is a `server`'s, asks for `{"serves":["home"]}` and no more, and names that address or a place under it.
 
 **The approving device's ledger: one ceremony at a time, every start counted.** Every session the existing
-device starts (`existing_receive_commitment`, `existing_scan_qr`, `scan_request`) comes from its
+device starts (`existing_receive_commitment`, `existing_scan_qr`, `scan_request`, `relayed_request`) comes from its
 `PairingFailureLimiter`:
 
 - Starting one **reserves** one of the five an hour; only a confirmed pairing gives it back (`confirm`, the

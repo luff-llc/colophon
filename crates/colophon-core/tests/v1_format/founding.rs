@@ -8,6 +8,39 @@ pub fn cases(out: &mut Out) {
     given_twice(out);
     named_like_code(out);
     waits_need_a_home(out);
+    not_unicode(out);
+    nested(out);
+}
+
+fn nested(out: &mut Out) {
+    let mut c = Case::new(
+        "Rules inside rules",
+        "A body holds objects and lists at most 64 deep, the outermost counted.",
+        &A,
+    );
+    // The body and its law are two; each "both" adds an object and a list, and a key one more.
+    let deep = |inside: Value| (0..31).fold(inside, |rule, _| json!({"both": [rule, "anyone"]}));
+    let too_deep = c.next(json!({"use": deep(key(&*A))}));
+    c.refuse(c.sign(&c.change("amend", &too_deep, sg![A], 60)), "malformed");
+    c.amend(&c.next(json!({"use": deep(json!("anyone"))})), sg![A], 60);
+    c.write(out, "rules-nested-deep");
+}
+
+fn not_unicode(out: &mut Out) {
+    let mut c = Case::new(
+        "Text that is not Unicode",
+        "Half a surrogate pair, escaped, is text to some JSON parsers and to others nothing they can hold. A body with one, in a name or a value, is malformed.",
+        &A,
+    );
+    let good = c.sign(&c.change("amend", &c.law.clone(), sg![A], 60));
+    let text = String::from_utf8(body_of(&good)).unwrap();
+    for half in [r#""note":"\ud83d","operation":"#, r#""note\ude00":"","operation":"#] {
+        let raw = text.replacen("\"operation\":", half, 1);
+        assert_ne!(raw, text);
+        let env = json!({"body": b64(raw.as_bytes()), "signature": A.sig_item(raw.as_bytes(), None, PLAIN)["signature"]});
+        c.refuse(env, "malformed");
+    }
+    c.write(out, "text-not-unicode");
 }
 
 fn recovers(out: &mut Out) {
@@ -57,6 +90,12 @@ fn given_twice(out: &mut Out) {
         .find(|bad| env_bytes(bad) < env_bytes(&genesis))
         .unwrap();
     c.refuse(bad, "badSignature");
+    // And one that somebody else signed too.
+    let over = body_json(&genesis);
+    let both = (0..200)
+        .map(|n| c.seal(&over, &[&*A, &derived(&format!("v1/nobody/{n}"))], PLAIN))
+        .find(|both| env_bytes(both) < env_bytes(&genesis));
+    c.refuse(both.unwrap(), "badSignature");
     c.write(out, "entry-given-twice");
 }
 
@@ -136,6 +175,10 @@ fn waits_need_a_home(out: &mut Out) {
     c.refuse(lets_in(&c, &at_amend, &item), "malformed");
     let elsewhere = edit(&|g| if g["id"] == format!("home:{}", home.id) { g["id"] = json!("orders") });
     c.refuse(lets_in(&c, &elsewhere, &item), "malformed");
+    // Its member grant reaches less than the level the law gives membership.
+    let mut short = edit(&|g| if g["id"] == home.id.as_str() { g["reach"] = json!("use") });
+    short["levels"]["member"] = json!("sensitive");
+    c.refuse(lets_in(&c, &short, &item), "malformed");
     // The wait and the home it needs may come together.
     let env = lets_in(&c, &law, &item);
     c.installed(env, &law);
@@ -159,6 +202,16 @@ fn waits_need_a_home(out: &mut Out) {
     };
     c.refuse(swaps(&c, serves.clone(), &ends), "malformed");
     c.refuse(swaps(&c, serves.clone(), &carries), "malformed");
+    // Who comes in has its member grant in the same law, though the home before it stays.
+    c.refuse(
+        swaps(&c, serves.clone(), &|mut law, other| {
+            let grants = law["grants"].as_array_mut().unwrap();
+            grants.retain(|g| g["id"] != other.id.as_str());
+            grants.extend([grant(&format!("home:{}", home.id), key(&home), &["home.carry", "home.order"]), member_grant(&home)]);
+            law
+        }),
+        "malformed",
+    );
     c.refuse(swaps(&c, with(&serves, json!({"expires": ts(90_000)})), &|law, _| law), "malformed");
     c.accept(swaps(&c, serves.clone(), &|law, _| law));
     // Without a wait the home may go.

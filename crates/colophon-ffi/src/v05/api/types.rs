@@ -562,6 +562,8 @@ record! {
         pub namespace: String,
         pub epoch: u64,
         pub provisional: bool,
+        /// This device holds the epoch's key, and so can pass it on.
+        pub held: bool,
     }
 }
 record! {

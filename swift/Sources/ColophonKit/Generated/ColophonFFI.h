@@ -1531,6 +1531,11 @@ uint64_t uniffi_colophon_ffi_fn_constructor_accountpairing_join(RustBuffer accou
 uint64_t uniffi_colophon_ffi_fn_constructor_accountpairing_join_qr(RustBuffer account, RustBuffer e, RustBuffer nb, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CONSTRUCTOR_ACCOUNTPAIRING_RELAYED_REQUEST
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CONSTRUCTOR_ACCOUNTPAIRING_RELAYED_REQUEST
+uint64_t uniffi_colophon_ffi_fn_constructor_accountpairing_relayed_request(RustBuffer account, RustBuffer request, uint64_t limiter, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CONSTRUCTOR_ACCOUNTPAIRING_SCAN_REQUEST
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CONSTRUCTOR_ACCOUNTPAIRING_SCAN_REQUEST
 uint64_t uniffi_colophon_ffi_fn_constructor_accountpairing_scan_request(RustBuffer account, RustBuffer request, uint64_t limiter, int64_t now_ms, RustCallStatus *_Nonnull out_status
@@ -2158,6 +2163,11 @@ RustBuffer uniffi_colophon_ffi_fn_func_now_playing_decode_presence(RustBuffer by
 RustBuffer uniffi_colophon_ffi_fn_func_now_playing_projection(RustBuffer bytes, int64_t now_ms, int64_t offset_ms, int64_t error_ms, int64_t sample_age_ms, int64_t maximum_projection_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_REQUEST_CHECK
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_REQUEST_CHECK
+RustBuffer uniffi_colophon_ffi_fn_func_account_request_check(RustBuffer request, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_SESSION_CLOCK_SAMPLE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_SESSION_CLOCK_SAMPLE
 RustBuffer uniffi_colophon_ffi_fn_func_session_clock_sample(uint64_t now, uint64_t t, uint64_t echo, uint64_t hold, RustCallStatus *_Nonnull out_status
@@ -2669,6 +2679,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_now_playing_decode_presence(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_NOW_PLAYING_PROJECTION
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_NOW_PLAYING_PROJECTION
 uint16_t uniffi_colophon_ffi_checksum_func_now_playing_projection(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_REQUEST_CHECK
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_REQUEST_CHECK
+uint16_t uniffi_colophon_ffi_checksum_func_account_request_check(void
     
 );
 #endif
@@ -4565,6 +4581,12 @@ uint16_t uniffi_colophon_ffi_checksum_constructor_accountpairing_join(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_CONSTRUCTOR_ACCOUNTPAIRING_JOIN_QR
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_CONSTRUCTOR_ACCOUNTPAIRING_JOIN_QR
 uint16_t uniffi_colophon_ffi_checksum_constructor_accountpairing_join_qr(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_CONSTRUCTOR_ACCOUNTPAIRING_RELAYED_REQUEST
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_CONSTRUCTOR_ACCOUNTPAIRING_RELAYED_REQUEST
+uint16_t uniffi_colophon_ffi_checksum_constructor_accountpairing_relayed_request(void
     
 );
 #endif

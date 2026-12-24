@@ -856,10 +856,11 @@ export class SessionWorker {
       return written !== undefined;
     };
     const notices = (): Notices => plain<Notices>(owner.run(e => e.notices(0n, [], [])));
-    const owed = (): string[] => notices().owed.filter(o => !o.provisional).map(o => JSON.stringify([o.member, o.namespace, String(o.epoch)]));
+    // What a member is owed that this device can't give.
+    const beyond = (): string[] => notices().owed.filter(o => !o.provisional && !o.held).map(o => JSON.stringify([o.member, o.namespace, String(o.epoch)]));
     const keys = (): Controller[] => plain<Controller[]>(owner.run(e => e.controllers()));
     const before = notices();
-    const owedBefore = new Set(owed());
+    const beyondBefore = new Set(beyond());
     const keysBefore = new Set(keys().map(c => c.id));
     await run(change);
     if (this.vaultRetiring(owner)) {
@@ -878,9 +879,12 @@ export class SessionWorker {
       const signer = custody.holds(key.id) && !(single && this.formOf(owner, ownerId) === glue.SignForm.Raw) ? key.id : single ? ownerId : undefined;
       if (signer !== undefined) await run(e => withEntropy(32, entropy => e.begin_add_slot(signer, new glue.SlotPlan([key.id], key.label), entropy)));
     }
-    while (await run(e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy))));
+    // The library may refuse some keys for now, as past the day's limit: the change is kept, and a later sync makes the rest.
+    try { while (await run(e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy)))); } catch (error) {
+      if (!isAccountFault(error) || (error.kind !== 'Malformed' && error.kind !== 'Refused')) throw error;
+    }
     // Only a key that can also hand out what a change gives makes it.
-    if (owed().some(o => !owedBefore.has(o))) {
+    if (beyond().some(o => !beyondBefore.has(o))) {
       throw new SessionError('invalidCommand', { message: 'This device can’t open everything the change gives. Finish it on a device that can.' });
     }
     throwIfAborted(waiting);

@@ -300,6 +300,8 @@ pub struct OwedInfo {
     pub epoch: u64,
     /// The member's admission is not final yet.
     pub provisional: bool,
+    /// This device holds the epoch's key, and so can pass it on.
+    pub held: bool,
 }
 
 /// A proposal and its standing (§11.6).
@@ -1166,6 +1168,7 @@ impl Account {
             .owed_shares(self.now_ms)
             .into_iter()
             .map(|o: OwedShare| OwedInfo {
+                held: self.d.keys.get(self.d.auth.account(), &o.namespace, o.epoch).is_some(),
                 member: o.member,
                 namespace: o.namespace,
                 epoch: o.epoch,
@@ -1174,9 +1177,8 @@ impl Account {
             .collect()
     }
 
-    /// The namespaces that need a new epoch ([`Account::begin_rekey`]) before more is written,
-    /// because the latest one is still open to someone who may no longer read: whoever ended,
-    /// expired, left or was held to less.
+    /// The namespaces owed a new epoch ([`Account::begin_rekey`]), because the latest one is still
+    /// open to someone who may no longer read: whoever ended, expired, left or was held to less.
     pub fn namespaces_to_rekey(&self) -> Vec<String> {
         self.d.auth.stale_epochs(self.now_ms)
     }
@@ -1455,15 +1457,14 @@ impl Account {
         )
     }
 
+    /// A part with an epoch this member was given the wrong key for is not read at all: what is
+    /// left would look whole, and leave out everything that epoch holds.
     fn notreadable(&self, namespace: &str) -> Option<Denial> {
-        if self.d.folded.contains_key(namespace) {
-            None
-        } else {
-            Some(Denial::new(
-                "notReadable",
-                self.wrong_share(namespace).unwrap_or("The namespace key has not been unlocked"),
-            ))
-        }
+        let why = self.wrong_share(namespace).or_else(|| {
+            let folded = self.d.folded.contains_key(namespace);
+            (!folded).then_some("The namespace key has not been unlocked")
+        });
+        why.map(|why| Denial::new("notReadable", why))
     }
 
     /// The folded namespace and the evidence for it: admitted operations in fold order, held

@@ -2154,7 +2154,7 @@ impl Account {
 
     /// Refusal handling compares law standing against the prefix the home acknowledged.
     pub(crate) fn authority_prefix(&self, seq: u64) -> Option<crate::v05::history::State> {
-        let anchor = self.branch_digests().get(seq.checked_sub(1)? as usize)?;
+        let anchor = crate::v05::encoding::nth(self.branch_digests(), seq)?;
         crate::v05::history::home::verify_branch(
             &self.objects,
             &self.persisted,

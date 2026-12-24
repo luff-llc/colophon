@@ -242,13 +242,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "read" => read_namespace(env, wanted, rest),
         "law" if changes_library(name, rest) => {
             let (owner, device) = dirs(env, wanted)?;
-            let o = Opts::parse(rest, &[], &["--yes", "-y", "--drop-late-writes"])?;
-            let drop_late = o.has("--drop-late-writes");
-            if drop_late && o.positionals.first().is_none_or(|cmd| cmd != "enact") {
-                return Err(usage("--drop-late-writes goes with law enact"));
-            }
+            let late = crate::cosign::LATE;
+            let o = Opts::parse(rest, &[], &["--yes", "-y", late])?;
             let s = Session::open(env, owner)?;
-            crate::law::write(env, s, device, &o.positionals, o.yes(), drop_late)
+            crate::law::write(env, s, device, &o.positionals, o.yes(), o.has(late))
         }
         "law" => {
             // A preview must not publish pending edits before the owner decides.
@@ -3553,6 +3550,77 @@ pub(crate) fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> Str
     }
 }
 
+/// An epoch of a part of the library: its namespace and number.
+type Epoch = (String, u64);
+
+/// `notes:2001`: the epoch `--from` names.
+fn epoch_named(text: &str) -> CliResult<Epoch> {
+    text.split_once(':')
+        .filter(|(ns, _)| valid_namespace(ns))
+        .and_then(|(ns, no)| Some((ns.to_owned(), no.parse::<u64>().ok().filter(|no| *no > 0)?)))
+        .ok_or_else(|| usage("--from is a part and the number of its key, as notes:2001"))
+}
+
+/// The epochs from `from` on, sorted by namespace and number, in parts as long as those given.
+fn epochs_from(parts: Vec<Vec<Epoch>>, from: Option<&Epoch>) -> Vec<Vec<Epoch>> {
+    let most = parts.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let epochs: std::collections::BTreeSet<Epoch> = parts.into_iter().flatten().collect();
+    let left: Vec<Epoch> = epochs.into_iter().filter(|e| from.is_none_or(|from| e >= from)).collect();
+    left.chunks(most).map(<[_]>::to_vec).collect()
+}
+
+/// Why giving the keys stopped at this epoch, and how to go on. `unsent` is the failure of the sync that
+/// would have sent the ones before it.
+fn stopped_at(why: CliError, (ns, no): &Epoch, unsent: Option<&CliError>) -> CliError {
+    why.with_detail(|d| {
+        let mut text = format!("{d}. Go on from here with --share-again --from {ns}:{no}");
+        if let Some(e) = unsent {
+            text.push_str(&format!(
+                ". The keys before that are saved here but may not be sent yet: {}",
+                e.detail()
+            ));
+        }
+        text
+    })
+}
+
+/// `access <who> --share-again [--from <part>:<number>]`: the library's keys once more, for a
+/// member that was given a wrong one. What it may do stays as it is, so there is nothing to agree
+/// to. Where a day's limit stops them, the next day goes on from the key it names.
+fn share_again(env: &mut Env, wanted: Option<&str>, o: &Opts, target: &str) -> CliResult<Reply> {
+    let from = o.get("--from").map(epoch_named).transpose()?;
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync_required(env)?;
+    let m = member_with_access(&s, target)?;
+    let (id, label) = (m.member.id.clone(), m.member.label.clone());
+    let parts = epochs_from(s.engine.account().shares_again(&id)?, from.as_ref());
+    if parts.is_empty() {
+        return Err(usage("--from is past the last key there is to give"));
+    }
+    if o.has("--dry-run") {
+        return Ok(dry_run());
+    }
+    let me = s.id().to_string();
+    for (n, part) in parts.iter().enumerate() {
+        let shared = s
+            .engine
+            .account()
+            .begin_share_again(&id, part, std::slice::from_ref(&me), fresh()?)
+            .map_err(CliError::from)
+            .and_then(|action| s.act(action));
+        if let Err(e) = shared {
+            let unsent = if n > 0 { s.sync_required(env).err() } else { None };
+            return Err(stopped_at(e, &part[0], unsent.as_ref()));
+        }
+    }
+    s.sync_required(env)?;
+    Ok(ok(
+        json!({"ok": true, "member": id, "label": label, "shared": true}),
+        format!("\"{label}\" was given the library's keys again. It opens them when it next syncs."),
+    ))
+}
+
 /// `access <key> [--read a,b] [--propose a,b] [--write a,b] [--none a,b]
 /// [--until|--expires <duration>|never]`: change what a device, app or agent already in may do,
 /// in place (no new key). Each part named gets that level, more or less than it has; `--none`
@@ -3561,32 +3629,11 @@ pub(crate) fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> Str
 /// end renews it. Reading taken away starts a new key in that part; writing taken away is closed
 /// after a final sync of this computer's device, with the edits received so far. The change is
 /// shown and asked before anything is signed, and a law with a delay holds it, with a date.
-/// `access <who> --share-again`: the library's keys once more, for a member that was given a
-/// wrong one. What it may do stays as it is, so there is nothing to agree to.
-fn share_again(env: &mut Env, wanted: Option<&str>, o: &Opts, target: &str) -> CliResult<Reply> {
-    let (owner, _) = dirs(env, wanted)?;
-    let mut s = Session::open(env, owner)?;
-    s.sync_required(env)?;
-    let m = member_with_access(&s, target)?;
-    if o.has("--dry-run") {
-        return Ok(dry_run());
-    }
-    let (id, label) = (m.member.id.clone(), m.member.label.clone());
-    let me = s.id().to_string();
-    let action = s.engine.account().begin_share_again(&id, &[me], fresh()?)?;
-    s.act(action)?;
-    s.sync_required(env)?;
-    Ok(ok(
-        json!({"ok": true, "member": id, "label": label, "shared": true}),
-        format!("\"{label}\" was given the library's keys again. It opens them when it next syncs."),
-    ))
-}
-
 fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     use std::collections::BTreeMap;
     let o = Opts::parse(
         rest,
-        &["--read", "--propose", "--write", "--none", "--expires", "--until"],
+        &["--read", "--propose", "--write", "--none", "--expires", "--until", "--from"],
         &["--yes", "-y", "--dry-run", "--share-again"],
     )?;
     let [target] = o.positionals.as_slice() else {
@@ -3607,6 +3654,9 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             return Err(usage("--share-again changes no access: use it alone"));
         }
         return share_again(env, wanted, &o, target);
+    }
+    if o.get("--from").is_some() {
+        return Err(usage("--from goes with --share-again"));
     }
     if unchanged {
         return Err(usage(
@@ -4870,6 +4920,32 @@ mod tests {
         assert_eq!(read_request_line(&STANDARD.encode(env)).unwrap(), env);
         assert_eq!(read_request_line(r#" {"protocol":"x"} "#).unwrap(), env);
         assert!(read_request_line("bm90IGpzb24").is_err());
+    }
+
+    #[test]
+    fn keys_given_again_go_on_from_the_one_named() {
+        let e = |ns: &str, no: u64| (ns.to_owned(), no);
+        assert_eq!(epoch_named("reading.books:2001").unwrap(), e("reading.books", 2001));
+        for bad in ["2", "notes", "notes:", "notes:0", "notes:x", ":3", "Notes:3"] {
+            assert_eq!(epoch_named(bad).unwrap_err().reason(), "usage", "{bad}");
+        }
+        let parts = vec![vec![e("notes", 1), e("notes", 2)], vec![e("books", 1), e("books", 2)], vec![e("books", 3)]];
+        assert_eq!(
+            epochs_from(parts.clone(), None),
+            [vec![e("books", 1), e("books", 2)], vec![e("books", 3), e("notes", 1)], vec![e("notes", 2)]]
+        );
+        assert_eq!(epochs_from(parts.clone(), Some(&e("books", 3))), [vec![e("books", 3), e("notes", 1)], vec![e("notes", 2)]]);
+        // A part that is gone since goes on with the next one.
+        assert_eq!(epochs_from(parts.clone(), Some(&e("listening", 9))), [vec![e("notes", 1), e("notes", 2)]]);
+        assert!(epochs_from(parts, Some(&e("notes", 3))).is_empty());
+
+        let limit = || CliError::refused("malformed", "rate: the limit");
+        let stopped = stopped_at(limit(), &e("notes", 2), None);
+        assert_eq!(stopped.reason(), "malformed");
+        assert_eq!(stopped.detail(), "rate: the limit. Go on from here with --share-again --from notes:2");
+        let unsent = stopped_at(limit(), &e("notes", 2), Some(&CliError::transport("no network")));
+        assert_eq!(unsent.reason(), "malformed");
+        assert!(unsent.detail().contains("--from notes:2") && unsent.detail().contains("no network"), "{unsent}");
     }
 
     #[test]

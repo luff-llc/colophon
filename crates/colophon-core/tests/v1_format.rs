@@ -18,10 +18,12 @@
 mod kit;
 #[path = "v1_format/cases.rs"]
 mod cases;
+#[path = "v1_format/damage.rs"]
+mod damage;
 
 use colophon_core::v05::account::imports::Written;
 use colophon_core::v05::encoding::{bounds, parse_date};
-use colophon_core::v05::history::law::{enact_body, VerifiedLibraries};
+use colophon_core::v05::history::law::{enact_body, VerifiedLibraries, OPERATIONS};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
 use colophon_core::v05::records::RecordAuthority;
 use colophon_core::v05::vault::EcdhOutput;
@@ -229,6 +231,19 @@ fn a_known_kind_with_a_field_nobody_has_is_set_aside() {
 }
 
 #[test]
+fn a_request_that_someone_carried_has_the_check_listed() {
+    use colophon_core::v05::pairing;
+    let listed = &format()["requestCheck"];
+    assert_eq!(listed["label"].as_str().unwrap().as_bytes(), pairing::CHECK_LABEL);
+    assert_eq!(listed["alphabet"].as_str().unwrap().as_bytes(), pairing::CHECK_ALPHABET);
+    for v in listed["values"].as_array().unwrap() {
+        let library = colophon_core::v05::ids::AccountId::parse(v["library"].as_str().unwrap()).unwrap();
+        let signing = colophon_core::v05::encoding::decode_base64(v["signing"].as_str().unwrap(), 65).unwrap();
+        assert_eq!(pairing::request_check(&library, &signing).unwrap(), v["check"], "{v}");
+    }
+}
+
+#[test]
 fn the_bounds_listed_are_the_bounds_read() {
     let b = &format()["bounds"];
     for (name, value) in [
@@ -238,10 +253,18 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("foundingNonce", colophon_core::v05::history::law::MAX_NONCE_BYTES as u64),
         ("retainedHeads", colophon_core::v05::history::law::MAX_RETAINED_HEADS as u64),
         ("largestInteger", bounds::MAX_INTEGER),
+        ("namespaces", colophon_core::v05::history::MAX_NAMESPACES as u64),
+        ("foundingKeys", colophon_core::v05::history::keyring::MAX_CONTROLLERS as u64),
+        ("slots", colophon_core::v05::history::keyring::MAX_SLOTS as u64),
     ] {
         assert_eq!(b[name], value, "{name}");
     }
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
+    let operations: serde_json::Map<String, Value> = OPERATIONS
+        .iter()
+        .map(|(name, required, optional)| ((*name).into(), json!({"required": required, "optional": optional})))
+        .collect();
+    assert_eq!(format()["lawEntry"]["operations"], Value::Object(operations));
 }
 
 #[test]
@@ -324,7 +347,7 @@ fn answer(case: &Value) -> Value {
         .map(|e| sha(&body_of(&serde_json::from_slice(e).unwrap())))
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter(|id| enact_body(state, id, now).is_ok())
+        .filter(|id| enact_body(state, id, now.max(state.last_issued_ms())).is_ok())
         .collect();
     let mut members: Vec<String> = state
         .members()
@@ -379,7 +402,7 @@ fn epochs(branch: &[String], objects: &Objects) -> BTreeMap<String, Vec<String>>
         .entries
         .iter()
         .map(|e| body_of(&serde_json::from_slice(e).unwrap()))
-        .map(|body| (sha(&body), serde_json::from_slice(&body).unwrap()))
+        .filter_map(|body| Some((sha(&body), serde_json::from_slice(&body).ok()?)))
         .collect();
     for made in branch.iter().filter_map(|id| bodies[id]["epochs"].as_array()).flatten() {
         let name = made["check"].as_str().unwrap().to_owned();
@@ -471,6 +494,30 @@ fn the_core_answers_every_law_case() {
         wrong.join("\n")
     );
     assert_eq!(seen, results, "every listed result has a case");
+}
+
+#[test]
+fn a_library_starts_with_the_entries_the_cases_say() {
+    let path = home().join("founding/genesis.json");
+    let built = cases::limits::founding(&format());
+    if writes("vectors") {
+        return std::fs::write(path, built).unwrap();
+    }
+    assert!(std::fs::read(path).unwrap() == built, "founding/genesis.json differs from what the generator builds");
+    let file: Value = serde_json::from_slice(&built).unwrap();
+    let now = parse_date(file["now"].as_str().unwrap()).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let objects = Objects { entries: vec![env_bytes(&case["entry"])], ..Objects::default() };
+        let verdict = verify_history(&objects, &Persisted::default(), now);
+        let got = match verdict.stop {
+            None if verdict.state.is_none() => "nothing read".to_owned(),
+            None => "ok".to_owned(),
+            Some(Stop::Held { .. }) => "held".to_owned(),
+            Some(Stop::Failed { failure, .. }) => failure.code(),
+            Some(Stop::Fork { .. }) => "fork".to_owned(),
+        };
+        assert_eq!(got, case["expect"], "{}", case["why"]);
+    }
 }
 
 /// Every file of every pinned suite, and the list itself, by SHA-256.

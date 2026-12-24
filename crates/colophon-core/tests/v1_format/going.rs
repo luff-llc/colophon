@@ -281,6 +281,35 @@ fn a_home_whose_grant_is_over(out: &mut Out) {
     c.receipts.push(c.receipt(&home, &env, 126));
     c.stops = Some((env, "held"));
     c.write(out, "act-recorded-after-the-homes-grant");
+
+    // The law names the other home first, and its terms ended before the last entry.
+    let mut c = Case::new(
+        "The next home orders entries once the first is over",
+        "The ordering home is the first in the law that is in as of the last entry: its terms and its member grant were not over then.",
+        &A,
+    );
+    let mut l = law(key(&*A));
+    l["defaultLevel"] = json!("use");
+    let (other, agree) = (derived("v1/other-home"), derived("v1/other-home/agreement"));
+    l["grants"] = json!([grant(&format!("home:{}", other.id), key(&other), &["home.carry", "home.order"]), member_grant(&other)]);
+    let (home, l, item) = c.homed(&l, json!({"serves": ["home"]}));
+    let terms = json!({"serves": ["home"], "expires": ts(125)});
+    let service = json!({"endpoints": ["https://other.example/v1"]});
+    let request = request(&c.id(), &other, &agree, "server", terms.clone(), "Home", Some(service));
+    let mut e = c.change("amend", &l, sg![A], 10);
+    e.fields["members"] = json!([item, {"request": request, "terms": terms, "shares": []}]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.extend([home.id.clone(), other.id.clone()]);
+    let env = c.sign(&c.act("act", "note", sg![A], 110));
+    c.receipts.push(c.receipt(&other, &env, 112));
+    c.accept(env);
+    let same = c.law.clone();
+    c.amend(&same, sg![A], 130);
+    let env = c.sign(&c.act("act", "note", sg![A], 132));
+    c.receipts.push(c.receipt(&home, &env, 134));
+    c.accept(env);
+    c.write(out, "act-recorded-by-the-next-home");
 }
 
 fn kinds_of_later_versions(out: &mut Out) {
@@ -307,8 +336,23 @@ fn kinds_of_later_versions(out: &mut Out) {
         let mut badly = other(&c, "catalog.sync", sg![K1], 70);
         badly["signature"] = other(&c, "catalog.sync", sg![K1], 71)["signature"].clone();
         c.refuse(badly, "badSignature");
+        // Every reader holds a whole number up to 2^53 - 1 exactly, and spells it the same.
+        for number in [json!(1.5), json!(1e16), json!(9_007_199_254_740_992_u64)] {
+            let env = plain(&c, "catalog.sync", json!({"later": [number]}), sg![K1], 70);
+            c.refuse(env, "malformed");
+        }
+        // A kind is a name, and nothing else is one.
+        let mut unnamed = body_json(&other(&c, "catalog.sync", sg![A], 70));
+        unnamed["kind"] = json!(7);
+        let env = c.seal(&unnamed, sg![A], PLAIN);
+        c.refuse(env, "malformed");
         c
     };
+    // The founding law is asked as any other is.
+    let mut c = Case::new("An entry of a later kind may be the second", LATER, &A);
+    c.refuse(other(&c, "catalog.sync", sg![B], 60), "badSignature");
+    c.stops = Some((other(&c, "catalog.sync", sg![A], 60), "newerFormat"));
+    c.write(out, "later-kind-at-once");
     let mut c = setup("An entry of a later kind stops the reader", &|_| {});
     c.stops = Some((other(&c, "catalog.sync", sg![K1], 80), "newerFormat"));
     c.write(out, "later-kind");
@@ -340,7 +384,7 @@ fn another_in_its_place(out: &mut Out) {
     let wanted = c.next(json!({"amend": key(&*B)}));
     let p = c.propose("propose", &wanted, sg![A], 100);
     let env = c.enact(&p, 300);
-    c.unjudged.push(env);
+    c.refuse(env, "malformed");
     let env = c.sign(&c.act("cancel", "cancel", sg![A], 300));
     let same = c.law.clone();
     c.installed(env, &same);
@@ -373,6 +417,10 @@ fn links_that_wait(out: &mut Out) {
     c.waiting.push(sha(&body_of(&env)));
     c.accept(env);
     c.write(out, "link-waiting");
+}
+
+fn for_another() -> Value {
+    json!({"services": [{"audience": "https://other.example", "purposes": ["task.read"]}]})
 }
 
 /// The request a key signs to be let in, with one thing wrong.
@@ -411,7 +459,17 @@ fn requests(out: &mut Out) {
         (asks_for(json!({"note": "more"})), "newerFormat"),
         (with(&asks_for(json!({"serves": ["relay"]})), service(json!(["https://agent.example/v1"]))), "newerFormat"),
         (json!({"terms": {}}), "malformed"),
-        (json!({}), "ok"),
+        (json!({"terms": null}), "malformed"),
+        (json!({"member": null}), "malformed"),
+        (with(&json!({"terms": {"serves": ["home"]}}), json!({"service": null})), "malformed"),
+        (asks_for(json!({"records": {"some": 1}})), "malformed"),
+        (asks_for(json!({"expires": "0000-01-01T00:00:00Z"})), "malformed"),
+        (asks_for(json!({"conditions": [{"all": [], "any": []}]})), "malformed"),
+        (asks_for(json!({"conditions": [{"near": []}]})), "newerFormat"),
+        // What is wrong in this version is said before what is new to it.
+        (json!({"terms": with(&for_another(), json!({"note": 1}))}), "malformed"),
+        // Conditions, a budget and depth are for whoever lets it in to give or not.
+        (asks_for(json!({"conditions": [{"eq": ["args.day", 1]}, {"all": []}], "writes": 3, "depth": 1})), "ok"),
     ];
     for (fields, code) in wrong {
         let asked = emb(&envelope(&with(&body, fields), &AGENT_K));
@@ -426,4 +484,17 @@ fn requests(out: &mut Out) {
         }
     }
     c.write(out, "member-request");
+
+    // Whether an entry is set aside does not wait for its date.
+    let mut c = Case::new(
+        "An entry that is set aside is so at once",
+        "An entry dated more than 60 seconds ahead of the reader's clock is held if it would join the history or stop the reader. One that would be set aside is, whatever its date.",
+        &A,
+    );
+    let mut e = c.change("amend", &l, sg![A], 60);
+    let asked = emb(&envelope(&with(&body, asks_for(json!({"note": "more"}))), &AGENT_K));
+    e.fields["members"] = json!([{"request": asked, "terms": reads(300), "shares": []}]);
+    e.issued = 90_000;
+    c.refuse(c.sign(&e), "newerFormat");
+    c.write(out, "aside-before-its-date");
 }

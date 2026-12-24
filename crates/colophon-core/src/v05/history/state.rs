@@ -481,7 +481,7 @@ impl State {
         self.combined_into.is_some() && self.frozen_law()
     }
 
-    fn frozen_law(&self) -> bool {
+    pub(super) fn frozen_law(&self) -> bool {
         let mut frozen = colophon_law::Law::single(colophon_law::Validator::Nobody);
         frozen.revision = self.law_revision();
         self.law_in_force() == &frozen
@@ -604,7 +604,7 @@ impl State {
             "invalid folded checkpoint shape",
         )?;
         // This is corruption detection, not authentication of a peer's state.
-        let parsed = Keyring::parse(self.keyring.raw.clone(), 0)?;
+        let parsed = Keyring::parse_kept(self.keyring.raw.clone(), 0, self.is_v1())?;
         crate::v05::require(
             parsed == self.keyring,
             "checkpoint keyring differs from its validated representation",
@@ -995,7 +995,9 @@ impl State {
     }
     pub(super) fn primary_home(&self) -> Option<String> {
         if self.is_v1() {
-            let current = self.current_homes();
+            // As of the last entry, as every question about who is in is asked.
+            let mut current = self.current_homes();
+            current.retain(|m| m.expires_ms.is_none_or(|end| self.last_issued_ms() <= end));
             return colophon_law::modules::places::ordering(self.law_in_force())
                 .find(|id| current.iter().any(|m| m.request.member_id() == *id))
                 .map(str::to_owned);
@@ -1016,7 +1018,7 @@ impl State {
         self.current_homes().first().map(|m| m.request.member_id())
     }
     fn on_branch(&self, seq: u64, d: &str) -> bool {
-        seq >= 1 && self.digests.get((seq - 1) as usize).is_some_and(|x| x == d)
+        crate::v05::encoding::nth(&self.digests, seq).is_some_and(|x| x == d)
     }
 
     /// The seq of the activation that stopped this reader (§1 "A stop", §20): the first
@@ -2604,14 +2606,18 @@ fn check_keyring_keys(s: &State, k: &Keyring) -> Result<()> {
     let known = |p: &[u8]| s.points.contains(p) || s.points.contains(key_id(p).as_bytes());
     for (principal, usage, p) in &uses {
         let own = match principal {
-            Principal::Controller(id) => s.ever.get(id).is_some_and(|list| {
-                list.iter()
-                    .filter_map(|(_, c)| c.as_ref())
-                    .any(|c| match usage {
-                        Usage::Signing => c.key().signing() == p.as_slice(),
-                        Usage::Agreement => c.key().agreement() == Some(p.as_slice()),
-                    })
-            }),
+            // One the law names for everyday acts alone is in the keyring, and was never more.
+            Principal::Controller(id) => s
+                .ever
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, c)| c.as_ref())
+                .chain(s.keyring.controllers.get(id))
+                .any(|c| match usage {
+                    Usage::Signing => c.key().signing() == p.as_slice(),
+                    Usage::Agreement => c.key().agreement() == Some(p.as_slice()),
+                }),
             _ => k.vault == s.keyring.vault,
         };
         crate::v05::require(
@@ -2909,7 +2915,7 @@ fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
         // A way into the vault. The keys and the policy are the law's.
         "keyring" => {
             let old = &s.keyring;
-            let new = Keyring::parse(v.get("keyring").cloned().unwrap_or(Value::Null), 0)?;
+            let new = Keyring::parse_kept(v.get("keyring").cloned().unwrap_or(Value::Null), 0, true)?;
             new.controllers == old.controllers && new.raw.get("policy") == old.raw.get("policy")
         }
         // A fork is settled by a transition that keeps one side of it, and by nothing else.
@@ -2953,10 +2959,15 @@ pub(super) fn retired_in_v1(s: &State, e: &Entry) -> bool {
     s.is_v1() && check_kept_in_v1(s, e).is_err()
 }
 
-fn check_issued<T>(result: Step<T>, issued: i64, now_ms: i64) -> Step<T> {
-    if issued > now_ms.saturating_add(60 * SEC)
-        && matches!(&result, Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))))
-    {
+/// What an entry dated ahead of this clock waits for. In a 1.0 library one that would be set aside
+/// is set aside at once, whatever its date.
+fn check_issued<T>(s: &State, e: &Entry, result: Step<T>, now_ms: i64) -> Step<T> {
+    let stands = match &result {
+        Ok(_) => true,
+        Err(Outcome::Fail(Failure::NewerFormat(_))) => !s.is_v1() || permits_unknown_kind(s, e),
+        Err(_) => false,
+    };
+    if stands && e.issued > now_ms.saturating_add(60 * SEC) {
         return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
     result
@@ -2997,7 +3008,7 @@ pub(crate) fn apply(
             Immediate::Folded(next) => *next,
         }),
     };
-    let mut n = check_issued(result, e.issued, now_ms)?;
+    let mut n = check_issued(s, e, result, now_ms)?;
     finish_entry(s, &mut n, e)?;
     Ok(n)
 }
@@ -3022,7 +3033,7 @@ pub(super) fn apply_in_place(
         return Ok(());
     }
     check_entry_header(s, e)?;
-    let plan = check_issued(prepare_immediate(s, e), e.issued, now_ms)?;
+    let plan = check_issued(s, e, prepare_immediate(s, e), now_ms)?;
     let Immediate::Update(change, rate) = plan else {
         unreachable!("linear immediate entry has a prepared update");
     };
@@ -3636,9 +3647,10 @@ fn vault_entry(s: &State, e: &Entry) -> Step<State> {
     };
     let ok = (!s.adopted() || s.permits_at(std::slice::from_ref(&e.by), "vault", e.issued))
         && s.current_principal(&e.by, claim, e.issued).is_ok()
+        // In a 1.0 library the law alone says who may, however late the key came.
         && s.retiring
             .as_ref()
-            .is_some_and(|r| r.current_at_anchor.contains(&e.by));
+            .is_some_and(|r| s.is_v1() || r.current_at_anchor.contains(&e.by));
     if !ok {
         return Err(bad_signature("vault: the signer may not rotate the vault now").into());
     }
@@ -3664,7 +3676,7 @@ fn vault_entry(s: &State, e: &Entry) -> Step<State> {
         m.insert("slots".into(), Value::Array(slots.clone()));
     }
     let mut n = s.clone();
-    n.keyring = Keyring::parse(raw, 1)?;
+    n.keyring = Keyring::parse_kept(raw, 1, s.is_v1())?;
     check_keyring_keys(s, &n.keyring)?;
     n.retiring = None;
     charge_rate(&mut n, e, false)?;
@@ -3737,6 +3749,35 @@ fn check_rate(s: &State, e: &Entry, account: bool) -> Result<RateItem> {
         size: e.size,
         account,
     })
+}
+
+impl State {
+    /// The most bytes an entry of `by` issued at `issued` may have for the day to stay within
+    /// one `part`th of the limits [`check_rate`] holds it to. None when they have no room for
+    /// one more entry.
+    pub(crate) fn room_today(&self, by: &str, issued: i64, account: bool, part: u64) -> u64 {
+        let who = charged(self, by);
+        let from = issued.saturating_sub(DAY);
+        let room = |limit: crate::v05::descriptor::RateLimit, counts: &dyn Fn(&RateItem) -> bool| {
+            let (mut entries, mut bytes) = (1_u64, 0_u64);
+            for item in &self.rate {
+                if item.issued > from && item.issued <= issued && counts(item) {
+                    entries += 1;
+                    bytes += item.size as u64;
+                }
+            }
+            if entries > limit.entries() / part {
+                return 0;
+            }
+            (limit.bytes() / part).saturating_sub(bytes)
+        };
+        let policy = &self.keyring.policy;
+        let signer = room(policy.rate_signer(), &|item| item.charged == who);
+        if !account {
+            return signer;
+        }
+        signer.min(room(policy.rate_account(), &|item| item.account))
+    }
 }
 
 fn record_rate(n: &mut State, item: RateItem) {
@@ -3979,6 +4020,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 namespaces: &s.namespaces,
                 known_keys: &s.points,
                 epochs: Some(&s.epochs),
+                complete: true,
             };
             let g = Grant::parse(fields, ctx)?;
             unknown.0.extend(g.unknown.0.iter().cloned());
@@ -4355,7 +4397,7 @@ fn keyring_entry(
         .cloned()
         .ok_or_else(|| malformed("keyring: keyring"))?;
     let old = &s.keyring;
-    let new = Keyring::parse(new_raw, 0)?;
+    let new = Keyring::parse_kept(new_raw, 0, s.is_v1())?;
     check_keyring_keys(s, &new)?;
     let mut unknown = new.unknown.clone();
     unknown.0.extend(super::prescan("keyring", v).0);
@@ -4541,7 +4583,7 @@ fn keyring_entry(
         )?;
     }
     crate::v05::require(
-        new.controllers.len() <= 56,
+        s.is_v1() || new.controllers.len() <= 56,
         "keyring: more than 56 controllers",
     )
     .map_err(Outcome::from)?;
@@ -4875,6 +4917,19 @@ fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> 
                 Some(i)
             } else if !homes.is_empty() && cy >= quorum && cx == 0 {
                 Some(j)
+            } else if s.is_v1() {
+                // Nobody signs an enactment, so none can stop the library by standing beside
+                // another entry. Against a signed one it counts only where a home covers it, and
+                // of two the earlier stands.
+                match (x.is_enactment(), y.is_enactment()) {
+                    (true, false) if cx == 0 => Some(j),
+                    (false, true) if cy == 0 => Some(i),
+                    (true, true) => {
+                        let earlier = (x.issued, &x.env.digest) < (y.issued, &y.env.digest);
+                        Some(if earlier { i } else { j })
+                    }
+                    _ => None,
+                }
             } else {
                 None
             }

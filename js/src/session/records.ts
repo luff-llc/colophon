@@ -52,7 +52,7 @@ export interface Pending {
 }
 export interface Receipted { home: string; receivedMs: bigint }
 export interface SeenActivation { seq: bigint; transition: string; signers: string[]; components: string[]; receipted: Receipted[] }
-export interface Owed { member: string; namespace: string; epoch: bigint; provisional: boolean }
+export interface Owed { member: string; namespace: string; epoch: bigint; provisional: boolean; /** This device holds the epoch's key, and so can pass it on. */ held: boolean }
 export interface Notices {
   pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean;
 }

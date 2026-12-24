@@ -1565,7 +1565,7 @@ actor SessionWorker {
     private func shareCombineAccess(with id: String, using owner: CombineSigningSession) async throws {
         let engine = owner.engine
         guard try await engine.run({ try $0.owedShares().contains(where: { $0.member == id && !$0.provisional }) }) else { return }
-        try await persist(try await upkeep(engine, custody: owner.custody, ownerID: owner.keyID), on: engine)
+        try await upkeep(engine, custody: owner.custody, ownerID: owner.keyID) { try await persist($0, on: engine) }
     }
 
     private static func combineBatches(_ json: String) throws -> [(space: String, json: String)] {
@@ -1847,10 +1847,11 @@ actor SessionWorker {
         func retiring() async throws -> Bool {
             try await owner.run { try $0.notices(shownSeq: 0, shownTransitions: [], localKeys: []).vaultRetiring }
         }
-        func owed() async throws -> Set<[String]> {
-            Set(try await owner.run { try $0.owedShares() }.filter { !$0.provisional }.map { [$0.member, $0.namespace, String($0.epoch)] })
+        // What a member is owed that this device can't give.
+        func beyond() async throws -> Set<[String]> {
+            Set(try await owner.run { try $0.owedShares() }.filter { !$0.provisional && !$0.held }.map { [$0.member, $0.namespace, String($0.epoch)] })
         }
-        let retired = try await retiring(), owedBefore = try await owed()
+        let retired = try await retiring(), beyondBefore = try await beyond()
         let keysBefore = Set(try await owner.run { try $0.controllers() }.map(\.id))
         var stores = try await change().stores
         if try await retiring() {
@@ -1874,9 +1875,14 @@ actor SessionWorker {
                 try withEntropy(32) { try engine.beginAddSlot(signer: signer, plan: SlotPlan(controllers: [key.id], label: key.label), entropy: $0) }
             }.stores
         }
-        stores += try await upkeep(owner, custody: custody, ownerID: ownerID)
+        // The library may refuse some keys for now, as past the day's limit: the change is kept, and a later sync makes the rest.
+        do {
+            try await upkeep(owner, custody: custody, ownerID: ownerID) { stores += $0.stores }
+        } catch ColophonError.malformed(_, let detail), ColophonError.refused(_, _, let detail) {
+            NSLog("[colophon] some of the library's new keys wait for a later sync: %@", detail)
+        }
         // Only a key that can also hand out what a change gives makes it.
-        if try await !owed().isSubset(of: owedBefore) {
+        if try await !beyond().isSubset(of: beyondBefore) {
             throw SessionError.invalidCommand("This device can’t open everything the change gives. Finish it on a device that can.")
         }
         return stores
@@ -1894,13 +1900,11 @@ actor SessionWorker {
             .filter { Set($0).isDisjoint(with: without) }.flatMap { $0 }.filter(passkeys.contains)
     }
     /// The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and
-    /// the epochs a reader has not been given. Not persisted.
-    private func upkeep(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws -> [Store] {
-        var stores: [Store] = []
+    /// the epochs a reader has not been given. `then` keeps each as soon as it is made, so a later failure loses none.
+    private func upkeep(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String, then: (Written) async throws -> Void) async throws {
         while let written = try await owner.executeIfAny(custody: custody, { engine in
             try withEntropy(32) { try engine.beginUpkeep(signers: [ownerID], entropy: $0) }
-        }) { stores += written.stores }
-        return stores
+        }) { try await then(written) }
     }
     private nonisolated static func waitingChanges(_ engine: AccountEngine) throws -> [WaitingChange] {
         try WaitingChange.list(try engine.lawWaitingJson())

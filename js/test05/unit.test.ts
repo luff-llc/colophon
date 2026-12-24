@@ -473,6 +473,18 @@ describe('a session without a home', () => {
     again.close();
   });
 
+  test('a waiting change goes in without what came late only when that is asked', async () => {
+    const device = await Device.make();
+    await device.session.create();
+    const worker = device.session.worker;
+    const asked: (boolean | undefined)[] = [];
+    worker.enactChange = (_id, _keeping, _signal, asSigned) => { asked.push(asSigned); return worker.currentSnapshot(); };
+    await device.session.enactChange('change');
+    await device.session.enactChange('change', [], true);
+    expect(asked).toEqual([false, true]);
+    device.close();
+  });
+
   test('a store that refuses a finished write leaves nothing half applied and the session recovers', async () => {
     const device = await Device.make();
     await device.session.create();

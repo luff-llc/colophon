@@ -752,9 +752,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      */
     private suspend fun settled(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: suspend () -> Written): List<Store> {
         suspend fun retiring() = owner.run { it.notices(0uL, emptyList(), emptyList()).vaultRetiring }
-        suspend fun owed() = owner.run { it.owedShares() }.filter { !it.provisional }.map { Triple(it.member, it.namespace, it.epoch) }.toSet()
+        // What a member is owed that this device can't give.
+        suspend fun beyond() = owner.run { it.owedShares() }.filter { !it.provisional && !it.held }.map { Triple(it.member, it.namespace, it.epoch) }.toSet()
         val retired = retiring()
-        val owedBefore = owed()
+        val beyondBefore = beyond()
         val keysBefore = owner.run { it.controllers() }.map { it.id }.toSet()
         val stores = change().stores.toMutableList()
         if (retiring()) {
@@ -773,10 +774,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             stores += owner.execute(custody) { e -> withEntropy(32) { e.beginAddSlot(signer, SlotPlan(listOf(key.id), key.label), it) } }.stores
         }
         // The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and
-        // the epochs a reader has not been given.
-        while (true) stores += (owner.executeIfAny(custody) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } ?: break).stores
+        // the epochs a reader has not been given. It may refuse some for now, as past the day's limit: the change is kept,
+        // and a later sync makes the rest.
+        try {
+            while (true) stores += (owner.executeIfAny(custody) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } ?: break).stores
+        } catch (_: AccountException.Refused) {
+        } catch (_: AccountException.Malformed) {
+        }
         // Only a key that can also hand out what a change gives makes it.
-        if (!owedBefore.containsAll(owed()))
+        if (!beyondBefore.containsAll(beyond()))
             throw SessionError.InvalidCommand("This device can’t open everything the change gives. Finish it on a device that can.")
         return stores
     }

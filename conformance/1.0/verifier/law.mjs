@@ -12,7 +12,7 @@ export const need = (ok, why, code = "malformed") => {
 };
 
 export const LEVELS = ["use", "sensitive", "amend"];
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+export const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isNat = (v) => Number.isSafeInteger(v) && v >= 0;
 
 /** An object with every `required` field, and no field outside `required` and `optional`. */
@@ -28,10 +28,17 @@ export function byCodePoint(a, b) {
 }
 export function canonical(v) {
   if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  if (!isObject(v)) return JSON.stringify(v);
+  if (!isObject(v)) {
+    need(typeof v !== "string" || v.isWellFormed(), "half a surrogate pair");
+    return JSON.stringify(v);
+  }
   const fields = Object.keys(v).sort(byCodePoint);
+  need(fields.every((f) => f.isWellFormed()), "half a surrogate pair");
   return `{${fields.map((f) => `${JSON.stringify(f)}:${canonical(v[f])}`).join(",")}}`;
 }
+/** At most `left` objects and lists inside one another, the outermost counted. */
+export const isShallow = (v, left) => v === null || typeof v !== "object" ||
+  (left > 0 && Object.values(v).every((x) => isShallow(x, left - 1)));
 export const same = (a, b) => canonical(a) === canonical(b);
 
 function checkRule(v) {
@@ -43,7 +50,7 @@ function checkRule(v) {
     need(typeof v.account === "string" && LEVELS.includes(v.level), "an account at a level");
   } else if ("atLeast" in v) {
     closed(v, ["atLeast", "of"]);
-    need(isNat(v.atLeast) && Array.isArray(v.of), "a count of a list");
+    need(isNat(v.atLeast) && v.atLeast <= 0xffff_ffff && Array.isArray(v.of), "a count of a list");
     v.of.forEach(checkRule);
   } else {
     const op = "both" in v ? "both" : "either";
@@ -55,12 +62,17 @@ function checkRule(v) {
 
 export const RULES = ["use", "sensitive", "amend", "veto", "recovery"];
 
+/** In a law of any version numbers are whole and none is negative, and no field's name needs an escape. */
+const isPlain = (v) => typeof v === "number" ? isNat(v) : v === null || typeof v !== "object" ||
+  Object.entries(v).every(([name, x]) => JSON.stringify(name).length === name.length + 2 && isPlain(x));
+
 /**
  * A law file with its defaults written in: the normal form. Throws `newerFormat` for a later
  * version of the language and `malformed` for anything else that is not a law.
  */
 export function readLaw(file) {
   need(isObject(file), "a law is an object");
+  need(isPlain(file), "a number that is not whole, or a name that needs an escape");
   if ("version" in file) {
     need(isNat(file.version) && file.version > 0, "version");
     need(file.version === 1, `law version ${file.version}`, "newerFormat");

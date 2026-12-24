@@ -19,8 +19,12 @@ use colophon_core::v05::names::shown_text;
 use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
+use colophon_core::v05::Failure;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+
+/// Files an action makes: the path and the bytes of each.
+type Stores = Vec<(String, Vec<u8>)>;
 
 /// Steps one exchange pass may take with a home.
 const MAX_STEPS: usize = 20_000;
@@ -765,7 +769,7 @@ impl Session {
         if out.stopped.is_none() && self.open_new_parts(env)? {
             out = self.exchange(env)?;
         }
-        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() && self.upkeep()? {
+        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() && self.upkeep(env)? {
             let after = self.exchange(env)?;
             out.stopped = after.stopped;
             out.faults.extend(after.faults);
@@ -774,15 +778,51 @@ impl Session {
         Ok(out)
     }
 
-    /// Whether anything was due.
-    fn upkeep(&mut self) -> CliResult<bool> {
+    /// Whether anything was done. What the library refuses for now, as past the day's limit,
+    /// waits for a later sync and does not fail this one.
+    fn upkeep(&mut self, env: &mut Env) -> CliResult<bool> {
         let me = [self.id().to_owned()];
         let mut done = false;
-        while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?)? {
-            self.act(action)?;
+        while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?).transpose() {
+            if let Some(refused) = self.act_or_later(action)? {
+                env.say(&format!(
+                    "Some of the library's new keys wait for a later sync. {}",
+                    refused.detail()
+                ));
+                break;
+            }
             done = true;
         }
         Ok(done)
+    }
+
+    /// Do an action that may as well be done later. The answer is why the library refused it,
+    /// and then nothing changed. Any other error, as a failed write, is an error here too.
+    fn act_or_later(&mut self, action: Result<PendingAction, Failure>) -> CliResult<Option<CliError>> {
+        match self.stage_or_later(action)? {
+            Ok(stores) => self.commit_actions(&stores).map(|()| None),
+            Err(refused) => Ok(Some(refused)),
+        }
+    }
+
+    /// [`Session::stage_action`], or why the library refused it for now, and then nothing changed.
+    pub(crate) fn stage_or_later(
+        &mut self,
+        action: Result<PendingAction, Failure>,
+    ) -> CliResult<Result<Stores, CliError>> {
+        let action = match action {
+            Ok(action) => action,
+            Err(refused) => return Ok(Err(refused.into())),
+        };
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let mut stores = match self.engine.finish_write(action, signatures) {
+            Ok(written) => written.stores,
+            Err(refused) => return Ok(Err(refused.into())),
+        };
+        for written in self.engine.record_due()? {
+            stores.extend(written.stores);
+        }
+        Ok(Ok(stores))
     }
 
     /// Open the parts of the library this key may use that it did not open yet: a member's from

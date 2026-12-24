@@ -356,6 +356,11 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     assert_eq!(notebooks(&reader), restored);
     let changed = invoke(&owner, p, &["law", "enact", &proposal, "--yes"]).unwrap_err();
     assert!(changed.detail().contains("wrote during the delay"), "{changed}");
+    assert!(changed.detail().contains("--drop-late-writes"), "{changed}");
+    let early = invoke(&owner, p, &["law", "enact", "nothing", "--drop-late-writes"]).unwrap_err();
+    assert_ne!(early.reason(), "usage", "{early}");
+    let misplaced = invoke(&owner, p, &["law", "cancel", "--drop-late-writes"]).unwrap_err();
+    assert_eq!(misplaced.reason(), "usage", "{misplaced}");
     run(&owner, p, &["law", "cancel"]);
     let proposal = propose();
     run(&owner, p, &["law", "enact", &proposal, "--yes"]);
