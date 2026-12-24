@@ -730,7 +730,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
         opening.delete(name); // a repaired runtime slot is retried on the next request
         if (!homeSlots.has(name) || configured.has(name)) throw error;
         console.error(`Home slot ${name} unavailable: ${error.message}`);
-        throw new HttpError(503, 'Home slot unavailable', {}, { result: 'unavailable' });
+        throw new HttpError(503, 'Home slot unavailable', { 'retry-after': '30' }, { result: 'unavailable' });
       }));
     }
     return opening.get(name);

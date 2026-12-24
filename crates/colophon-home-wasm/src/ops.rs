@@ -653,7 +653,7 @@ fn access(req: &Value) -> R<Value> {
         return Ok(json!({"allowed": true, "via": "public"}));
     }
     if v.stopped {
-        return Ok(json!({"allowed": false, "status": 503, "result": "unavailable"}));
+        return Ok(json!({"allowed": false, "status": 503, "result": "unavailable", "retryAfter": 5}));
     }
     let Some(call_text) = call_text else {
         return answer(401);
@@ -717,6 +717,11 @@ fn access(req: &Value) -> R<Value> {
     };
     let vc = match verified {
         Ok(vc) => vc,
+        // `unavailable` passes (the history or a fresh head is not held yet): the caller is told
+        // to come back, not refused.
+        Err(f) if f.code() == "unavailable" => {
+            return Ok(json!({"allowed": false, "status": 503, "result": "unavailable", "retryAfter": 2}))
+        }
         Err(f) => return refuse(f.code()),
     };
     // The inbox answers only the library's own keys and devices, by its own key (no link).

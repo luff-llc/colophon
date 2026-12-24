@@ -1003,7 +1003,7 @@ export class HomeSlot {
       switch (r.status) {
         case 401: throw new HttpError(401, 'A Colophon call is required', { 'www-authenticate': 'Colophon' });
         case 403: throw new HttpError(403, 'Forbidden', {}, { result: r.result });
-        case 503: throw new HttpError(503, 'The home is unavailable', {}, { result: r.result });
+        case 503: throw new HttpError(503, 'The home is unavailable', { 'retry-after': String(r.retryAfter ?? 2) }, { result: r.result });
         case 429: throw new HttpError(429, 'Too many requests', { 'retry-after': String(r.retryAfter ?? 60) }, { result: r.result });
         case 405: throw new HttpError(405, 'Method not allowed', { allow: r.allow });
         case 400: throw new HttpError(400, r.error ?? 'Bad request');
@@ -1364,7 +1364,11 @@ export class HomeSlot {
   async putRecord(req, res, recordPath, body, digest = sha(body)) {
     const { HttpError, send } = this.deps;
     const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body) });
-    if (!check.allowed) { send(res, 422, { result: check.code }); return; }
+    if (!check.allowed) {
+      // A stopped home passes: the writer comes back later, it is not told its record is bad.
+      if (check.code === 'unavailable') throw new HttpError(503, 'The library is unavailable', { 'retry-after': '5' }, { result: 'unavailable' });
+      send(res, 422, { result: check.code }); return;
+    }
     const conditional = req.headers['if-none-match'];
     let status;
     if (conditional === '*') status = await this.slot.putImmutable(recordPath, body, digest);
