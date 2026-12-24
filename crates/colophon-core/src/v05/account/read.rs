@@ -5,7 +5,7 @@ use super::derived::{grant_of, model_kind, readable};
 use super::{Account, Identity};
 use crate::domain::{AgentPolicy, Effect, Spec};
 use crate::model::{Denial, LedgerEntry, Member, NamespaceView, Outcome, Rejection};
-use crate::v05::descriptor::Role;
+use crate::v05::descriptor::{KeyForm, Role};
 use crate::v05::encoding::{bounds, decode_base64};
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{transition_timing, HomeStatus, Objects, State};
@@ -570,13 +570,31 @@ impl Account {
     }
 
     /// The key whose device does in the background what the library owes ([`Account::begin_upkeep`]):
-    /// of those that may do it now, the one that signed the latest change of law. Devices that hold
-    /// the same entries name the same one, so two never race to record it. Whoever changes the
-    /// library next takes it over; a member that leaves does not.
+    /// of those that can do it now with nobody asked, the one that signed the latest change of law,
+    /// or the first by its ID where none of them signed one. A passkey asks its person, and a key
+    /// without a slot of its own does not open the library alone. Devices that hold the same entries
+    /// name the same one, so two never race to record it. Whoever changes the library next takes it
+    /// over; a member that leaves does not. `None`: no key here can do it unasked.
     pub fn upkeep_falls_to(&self) -> Option<String> {
         let (st, at) = (self.d.auth.state(), self.issue_ms());
-        let may = |key: &String| st.permits_at(std::slice::from_ref(key), "rekey", at);
-        self.law_steps().into_iter().rev().find_map(|step| step.signers.into_iter().find(may))
+        let alone: BTreeSet<String> = st
+            .keyring()
+            .slots
+            .iter()
+            .filter_map(|slot| Slot::from_value(slot).ok())
+            .filter_map(|slot| <[String; 1]>::try_from(slot.controllers().to_vec()).ok())
+            .map(|[key]| key)
+            .filter(|key| {
+                let form = st.signer_directory().get(key).map(|c| c.key().form());
+                matches!(form, Some(KeyForm::Raw { .. }))
+                    && st.permits_at(std::slice::from_ref(key), "rekey", at)
+            })
+            .collect();
+        self.law_steps()
+            .into_iter()
+            .rev()
+            .find_map(|step| step.signers.into_iter().find(|key| alone.contains(key)))
+            .or_else(|| alone.first().cloned())
     }
 
     /// The changes of law on the verified branch, in order.

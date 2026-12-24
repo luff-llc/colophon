@@ -781,8 +781,18 @@ impl Session {
     /// waits for a later sync and does not fail this one.
     fn upkeep(&mut self, env: &mut Env) -> CliResult<bool> {
         let me = [self.id().to_owned()];
-        // One device does it, so that two never race to record the same thing.
-        if self.engine.account().upkeep_falls_to().as_ref() != me.first() {
+        // One device does it, so that two never race to record the same thing. Where no key can
+        // unasked, this one tries.
+        let account = self.engine.account();
+        if let Some(other) = account.upkeep_falls_to().filter(|key| *key != me[0]) {
+            if matches!(account.begin_upkeep(&me, fresh()?), Ok(Some(_))) {
+                let label = account.controllers().into_iter().find(|c| c.id == other).map(|c| c.label);
+                env.say(&format!(
+                    "The library still owes new keys. The device with the key \"{}\" makes them at \
+                     its next sync. If that device is gone, remove its key: `colophon keys remove {other}`.",
+                    label.unwrap_or_default()
+                ));
+            }
             return Ok(false);
         }
         let mut done = false;

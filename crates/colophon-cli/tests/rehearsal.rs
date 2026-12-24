@@ -1936,6 +1936,39 @@ fn an_answer_signs_what_was_shown_and_is_dated_when_it_came() {
     assert!(due < asked_at + HOUR, "{held}");
 }
 
+/// What the library owes once access ran out is made by one owner's device. The other says whose, and what to do if
+/// that one is gone.
+#[test]
+fn one_owners_device_makes_the_key_that_is_owed_and_the_other_says_so() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
+    let account = made["account"].as_str().unwrap();
+    let asked = rig.agent_ok(&["keys", "request", &format!("{account} {LOOPBACK_ORIGIN}"), "--label", "Second desk"]);
+    rig.owner_ok(&["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
+    rig.agent_ok(&["status"]);
+    let agent = rig.ok(&rig.agent_root.join("agent"), &[
+        "request", "--account", account, "--home", made["home"].as_str().unwrap(), "--label", "Agent", "--read", "notes",
+    ]);
+    // The second desk makes the latest change, and the access it gives ends in a day.
+    rig.agent_ok(&["approve", agent["request"].as_str().unwrap(), "--expires", "1d", "--yes"]);
+    rig.clock.set(rig.clock.get() + 25 * 3_600 * SEC);
+    // What an owner runs syncs first.
+    let sync = |root: &Path| {
+        rig.diag.borrow_mut().clear();
+        rig.ok(root, &["keys"]);
+        rig.diag.borrow().join("\n")
+    };
+    let said = sync(&rig.owner_root);
+    let remedy = format!("colophon keys remove {}", asked["key"].as_str().unwrap());
+    assert!(said.contains("still owes new keys") && said.contains(&remedy), "{said}");
+    let said = sync(&rig.agent_root);
+    assert!(!said.contains("still owes"), "{said}");
+    let said = sync(&rig.owner_root);
+    assert!(!said.contains("still owes"), "{said}");
+    // With that desk gone for good, the next change that is this one's own passes the work to it.
+    rig.owner_ok(&["keys", "remove", asked["key"].as_str().unwrap(), "--yes"]);
+}
+
 /// A change that two owners sign carries the first one's date, and a home takes none that is five minutes old.
 #[test]
 fn a_change_two_owners_sign_is_completed_in_time_or_made_again() {

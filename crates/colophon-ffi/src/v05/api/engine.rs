@@ -1388,8 +1388,9 @@ impl AccountEngine {
     pub fn owed_shares(&self) -> Result<Vec<Owed>, AccountError> {
         self.acct(|a| Ok(a.owed_shares().iter().map(cv::owed).collect()))
     }
-    /// The key whose device does the library's upkeep in the background: of those that may do it,
-    /// the one that signed the latest change of law, so two devices never race to record it.
+    /// The key whose device does the library's upkeep in the background: of those that can
+    /// do it with nobody asked, the one that signed the latest change of law, or the first by its
+    /// ID, so two devices never race to record it. Never a passkey.
     pub fn upkeep_falls_to(&self) -> Result<Option<String>, AccountError> {
         self.acct(|a| Ok(a.upkeep_falls_to()))
     }
