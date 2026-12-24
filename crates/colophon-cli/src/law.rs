@@ -485,7 +485,7 @@ pub fn write(
             // Always asked: what it leaves out may be work of someone whose access has ended meanwhile, who is not named.
             if drop_late {
                 env.say("Where this change ends someone's writing, work it does not list can be left out, even what was written before it was signed.");
-                crate::owner::agree(env, yes, "Put it in force exactly as it was signed? [y/N] ", "proposal remains pending")?;
+                crate::owner::agree(env, yes, "Sync this device and put it in force exactly as it was signed? [y/N] ", "proposal remains pending")?;
             }
             // The proposal already fixes the approved records. Check this device
             // for any later writing before installing that decision.
@@ -500,7 +500,7 @@ pub fn write(
                 }
                 // An owner's computer without a device of its own has no writing to take in. A damaged one says so.
                 let kept = [crate::dir::MEMBER_FILE, crate::dir::KEY_FILE, crate::dir::STATE_FILE];
-                if drop_late && !kept.iter().any(|name| device.path.join(name).exists()) {
+                if drop_late && !kept.iter().any(|name| device.path.join(name).try_exists().unwrap_or(true)) {
                     s.engine.check_final_sync_reads()?;
                     None
                 } else {

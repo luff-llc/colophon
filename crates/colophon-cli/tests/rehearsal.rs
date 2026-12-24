@@ -1653,8 +1653,18 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     later(&held);
     let proposal = held["proposal"].as_str().unwrap();
     assert!(rig.owner(&["law", "enact", proposal, "--yes"]).is_err(), "later writing needs a word from the owner");
-    // As it was signed, but never unasked.
-    assert!(rig.owner(&["law", "enact", proposal, "--drop-late-writes"]).is_err());
+    // As it was signed, but never unasked, nor on an answer that comes after a long pause.
+    let late = ["law", "enact", proposal, "--drop-late-writes"];
+    assert!(rig.owner(&late).is_err());
+    assert!(rig.diag.borrow().iter().any(|line| line.contains("can be left out")));
+    let mut env = rig.env(&rig.owner_root);
+    let clock = rig.clock.clone();
+    env.confirm = Some(Box::new(move |_| {
+        clock.set(clock.get() + 5 * 60 * SEC);
+        true
+    }));
+    let slow = colophon_cli::commands::run(&mut env, &args::parse(&strs(&late)).unwrap()).unwrap_err();
+    assert_eq!(slow.reason(), "expired", "{slow:?}");
     rig.owner_ok(&["law", "enact", proposal, "--drop-late-writes", "--yes"]);
     let kept = rig.owner_ok(&["read", "notes"]).to_string();
     assert!(kept.contains("before") && !kept.contains("late"), "{kept}");

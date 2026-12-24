@@ -68,18 +68,28 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
     }
 }
 
+/// How long a question may stay open.
+const ANSWER_MS: i64 = 4 * 60_000;
+
 /// The answer to a preview: `--yes` goes ahead; otherwise the person is asked on the terminal,
-/// and with no terminal nothing happens, so a script never applies what it printed unasked.
+/// and with no terminal nothing happens, so a script never applies what it printed unasked. An answer after more than
+/// `ANSWER_MS` does nothing either: a home refuses an entry dated five minutes back, and what the person read is old.
 pub(crate) fn agree(env: &mut Env, yes: bool, question: &str, refused: &str) -> CliResult<()> {
     if yes {
         return Ok(());
     }
+    let asked = env.now();
     match env.confirm.as_mut() {
         Some(ask) => {
-            if ask(question) {
-                Ok(())
-            } else {
+            if !ask(question) {
                 Err(usage(refused))
+            } else if env.now().saturating_sub(asked) > ANSWER_MS {
+                Err(CliError::refused(
+                    "expired",
+                    "nothing changed: the answer came more than four minutes after the question. Run the command again",
+                ))
+            } else {
+                Ok(())
             }
         }
         None => Err(usage(
