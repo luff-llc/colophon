@@ -184,7 +184,14 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             for f in &synced.faults {
                 env.say(f);
             }
-            let text = if synced.changed.is_empty() {
+            let closed = Some(s.engine.account()).filter(|account| account.is_combined_frozen())
+                .and_then(|account| account.combined_into().cloned());
+            let text = if let Some(into) = &closed {
+                format!(
+                    "This library was closed into {}. Anything written here and not sent before that is only on this computer.",
+                    into.label.clone().unwrap_or_else(|| into.into.as_str().to_owned())
+                )
+            } else if synced.changed.is_empty() {
                 "Up to date with the library's home.".to_string()
             } else {
                 format!(
@@ -195,6 +202,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             Ok(Reply::ok(json!({
                 "ok": true, "stored": synced.stored, "changed": synced.changed,
                 "faults": synced.faults, "warnings": synced.warnings, "standing": s.state.standing,
+                "closedInto": closed,
             }))
             .with_text(text))
         }

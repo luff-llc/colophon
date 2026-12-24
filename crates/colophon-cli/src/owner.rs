@@ -812,8 +812,12 @@ fn create(
         if !homeless {
             appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
         }
-        // Both hold records only an owner's member may write.
-        if spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
+        // These hold records only an owner's member may write, and so may a kind of the library's own.
+        let guarded = import.as_ref().is_some_and(|setup| setup.declarations.iter()
+            .flat_map(|row| row["kinds"].as_array().into_iter().flatten())
+            .flat_map(|kind| kind["rules"]["writers"].as_object().into_iter().flatten())
+            .any(|(_, who)| who.as_array().is_some_and(|who| who.iter().any(|w| w == "controllers"))));
+        if guarded || spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
             link_importer(&mut owner, member)?;
         }

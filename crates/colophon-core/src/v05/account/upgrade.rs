@@ -212,10 +212,16 @@ impl Account {
             let newest: HashMap<&str, u64> = chosen.live_heads().iter()
                 .map(|head| (head.path.as_str(), head.generation))
                 .collect();
+            let generation = |bytes: &[u8]| {
+                crate::v05::records::OperationHeader::parse(bytes).ok().map(|(header, _)| header.clock)
+            };
             let mut live = BTreeSet::new();
             for (candidate, (path, verdict)) in chosen.live_held().iter().zip(chosen.live_verdicts()) {
                 here.insert((path.clone(), Some(crate::records::digest(&candidate.bytes))));
-                if slot(path) && matches!(verdict, LiveVerdict::Equivocation | LiveVerdict::Quarantined(_)) {
+                // Two values at one place stop counting once a newer one took it.
+                let past = matches!(verdict, LiveVerdict::Equivocation) && generation(&candidate.bytes)
+                    .zip(newest.get(path.as_str())).is_some_and(|(this, newest)| this < *newest);
+                if slot(path) && !past && matches!(verdict, LiveVerdict::Equivocation | LiveVerdict::Quarantined(_)) {
                     live.insert((path.clone(), crate::records::digest(&candidate.bytes)));
                 }
             }
@@ -243,8 +249,7 @@ impl Account {
                     if !slot(path) || gone || here.contains(&(path.clone(), Some(digest.clone()))) {
                         continue;
                     }
-                    let generation = crate::v05::records::OperationHeader::parse(&candidate.bytes)
-                        .map_or(u64::MAX, |(header, _)| header.clock);
+                    let generation = generation(&candidate.bytes).unwrap_or(u64::MAX);
                     if newest.get(path.as_str()).is_none_or(|newest| generation >= *newest) {
                         live.insert((path.clone(), digest));
                     }
@@ -363,8 +368,10 @@ impl Account {
             }
             let clocks: HashMap<String, u64> = self.imported_clocks(ns)?.into_iter().collect();
             for op in source.iter().filter(|op| op.namespace == *ns && op.omission.is_none()) {
-                if let Some(clock) = revisions.new_id(ns, &op.operation_id).and_then(|new| clocks.get(new)) {
-                    theirs.clocks.extend([(op.clock, *clock), (op.position().0, *clock)]);
+                let clock = revisions.own_clock(ns, &op.operation_id)
+                    .or_else(|| clocks.get(revisions.new_id(ns, &op.operation_id)?).copied());
+                if let Some(clock) = clock {
+                    theirs.clocks.extend([(op.clock, clock), (op.position().0, clock)]);
                 }
             }
             let mut check = NamespaceCheck::default();
@@ -529,8 +536,23 @@ fn comparable(projection: &mut Value) {
         state.remove("invalid");
         state.remove("prefix");
         state.remove("revision");
-        if let Some(order) = state.get_mut("shelf").and_then(|shelf| shelf.get_mut("item_order")) {
-            *order = spelled_out(order);
+        if let Some(shelf) = state.get_mut("shelf") {
+            if let Some(order) = shelf.get_mut("item_order") {
+                *order = spelled_out(order);
+            }
+            // A bucket whose last item left stays behind, empty, until the shelf is built anew.
+            fn empty(value: &Value) -> bool {
+                match value {
+                    Value::Array(rows) => rows.is_empty(),
+                    Value::Object(map) => map.values().all(empty),
+                    other => *other == 0,
+                }
+            }
+            for buckets in ["item_order", "bucket_counts"] {
+                if let Some(buckets) = shelf.get_mut(buckets).and_then(Value::as_object_mut) {
+                    buckets.retain(|_, bucket| !empty(bucket));
+                }
+            }
         }
         if let Some(items) = state.get_mut("items").filter(|items| items[0].is_array()) {
             *items = by_column(items);
@@ -632,7 +654,9 @@ fn settings_made(made: &Value, unset: &Value, fresh: &Value) -> Vec<String> {
         .filter(|(name, _)| {
             let target = name.split_once(':').and_then(|(_, rest)| rest.rsplit_once(':')).map_or("", |(target, _)| target);
             unset["preferences"].get(name).is_none()
-                && (target.is_empty() || ["shows", "episodes"].iter().any(|all| unset[all].get(target).is_some()))
+                && (target.is_empty() || ["shows", "episodes"].iter().any(|all| unset[all].get(target).is_some())
+                    // An episode names its show also where that show is no record.
+                    || unset["episodes"].as_object().is_some_and(|all| all.values().any(|episode| episode["show"] == target)))
         })
         .map(|(name, _)| format!("preferences.{name}"));
     made.as_object().into_iter().flatten()
@@ -962,7 +986,25 @@ mod tests {
         let state = |state: Value| json!({"projection": {"Module": {"state": state}}});
         let made = state(json!({"preferences": {"global::speed": {}, "show:s:speed": {}, "episode:mine:speed": {}, "show:both:speed": {}}}));
         let unset = state(json!({"preferences": {"show:both:speed": {}}, "shows": {"s": {}, "both": {}}, "episodes": {}}));
-        assert_eq!(settings_made(&made, &unset, &state(json!({}))), ["preferences.global::speed", "preferences.show:s:speed"]);
+        let named = ["preferences.global::speed", "preferences.show:s:speed"];
+        assert_eq!(settings_made(&made, &unset, &state(json!({}))), named);
+        let unset = state(json!({"preferences": {"show:both:speed": {}}, "episodes": {"e": {"show": "s"}}}));
+        assert_eq!(settings_made(&made, &unset, &state(json!({}))), named);
+    }
+
+    /// The saved shelf keeps a bucket whose last item left, and one built anew has none.
+    #[test]
+    fn an_empty_shelf_bucket_says_nothing() {
+        let state = |order: Value, counts: Value| {
+            let mut state = json!({"Module": {"state": {"shelf": {"item_order": order, "bucket_counts": counts}}}});
+            comparable(&mut state);
+            state
+        };
+        let old = state(json!([["k"], [[0], []], {"live": {"added": 0}, "reading": {"added": 1}}]),
+            json!({"live": {"total": 1}, "reading": {"total": 0}}));
+        let new = state(json!([["k"], [[0]], {"live": {"added": 0}}]), json!({"live": {"total": 1}}));
+        assert_eq!(old, new);
+        assert_ne!(old, state(json!([[], [], {}]), json!({"live": {"total": 1}})));
     }
 
     #[test]

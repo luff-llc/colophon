@@ -46,6 +46,8 @@ struct World {
     cut: bool,
     /// No request arrives once the homes hold this many record files.
     cut_at_ops: Option<usize>,
+    /// No change to a library's own history arrives once its home has this many.
+    cut_at_entry: Option<u64>,
 }
 
 fn record_files(w: &World) -> usize {
@@ -146,6 +148,9 @@ impl Transport for Net {
         if !w.sims.contains_key(&base) {
             w.sims.insert(base.clone(), boot(w, &self.root, &base, account, now));
         }
+        if w.cut_at_entry == Some(w.sims[&base].head_seq()) && req.method == Method::Post && req.url == format!("{base}/authority") {
+            return Err("no connection".into());
+        }
         let r = Request {
             ticket: 0,
             home: String::new(),
@@ -231,6 +236,7 @@ impl Rig {
                 cut_after_provision: false,
                 cut: false,
                 cut_at_ops: None,
+                cut_at_entry: None,
             })),
             clock: Rc::new(Cell::new(T0 + 60 * SEC)),
             diag: Rc::new(RefCell::new(Vec::new())),
@@ -1480,6 +1486,15 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
     write(&device, "notes", "createNotebook", json!({"id": "quoted", "title": head}));
     write(&device, "reading.saved", "capture", json!({"id": "link", "url": "https://example.org/a", "title": "Article"}));
 
+    // Material that points at a record of this library, and at one of a library elsewhere.
+    let saved = rig.owner_ok(&["--as", &device, "read", "reading.saved"]);
+    let revision = saved["value"]["state"].pointer("/items/0/revision").or(saved["value"]["state"].pointer("/items/link/revision"))
+        .and_then(Value::as_str).unwrap_or_else(|| panic!("{saved:#}")).to_owned();
+    for (id, library) in [("ours", old), ("theirs", &"e".repeat(64))] {
+        write(&device, "notes", "addAttachment", json!({"id": id, "notebook": "one", "role": "reading", "name": id,
+            "source": {"kind": "library", "library": library, "namespace": "reading.saved", "artifact": "link", "revision": revision}}));
+    }
+
     // An agent on the same computer writes, and answers a question only an agent may answer.
     let helper = "helper";
     let agent = ask_and_answer(&rig, old, made["home"].as_str().unwrap(), &device, "reading.books");
@@ -1551,6 +1566,14 @@ fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
     let saved = state(&there, "reading.saved").to_string();
     assert!(saved.contains(written) && !saved.contains(&moved_on), "a record keeps its day: {saved}");
     assert!(read(&there, "notes").to_string().contains(head.as_str().unwrap()));
+    // What points at a record that moved points at it where it is now, and what points elsewhere stays.
+    let pointer = |who: &str, id: &str| {
+        let all = state(who, "notes")["attachments"].clone();
+        all.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["source"].clone()
+    };
+    assert_eq!((&pointer(&device, "ours")["library"], &pointer(&there, "ours")["library"]), (&json!(old), &json!(new)));
+    assert_ne!(pointer(&there, "ours")["revision"], json!(revision));
+    assert_eq!(pointer(&there, "theirs"), pointer(&device, "theirs"));
     let text = read(&there, "listening.podcasts").to_string();
     assert!(text.contains("Because") && text.contains(&agent), "{text}");
     let members = rig.owner_ok(&["--as", &format!("{new}/owner"), "members"]).to_string();
@@ -1864,6 +1887,115 @@ fn a_close_stops_at_a_change_that_no_longer_takes_effect() {
     }
     let error = rig.owner(&close).unwrap_err();
     assert!(error.detail().contains("no longer takes effect"), "{}", error.detail());
+}
+
+/// A close cut off before the home has it closes nothing: what another device sent since is found by
+/// the next run, and is not left in a library nobody opens again.
+#[test]
+fn a_close_that_was_cut_off_looks_again() {
+    let rig = Rig::new();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let (old, home) = (made["account"].as_str().unwrap(), made["home"].as_str().unwrap());
+    let asked = rig.agent_ok(&["--as", "phone", "request", "--account", old, "--home", home,
+        "--role", "device", "--label", "Phone", "--write", "notes"]);
+    rig.owner_ok(&["--as", &format!("{old}/owner"), "approve", asked["request"].as_str().unwrap(), "--yes"]);
+    let phone = |id: &str| rig.agent_ok(&["--as", "phone", "write", "notes", "createNotebook", &json!({"id": id, "title": id}).to_string()]);
+    phone("first");
+    let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    let new = rig.owner_ok(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()])["into"]
+        .as_str().unwrap().to_owned();
+    let importer = format!("{new}/importer");
+    rig.owner_ok(&["--as", &importer, "sync"]);
+    let step = |what: &str| {
+        let args = ["combine", "--from", old, "--into", &importer, what];
+        let preview = rig.owner(&args)?;
+        let review = preview.value["review"].as_str().unwrap().to_owned();
+        rig.owner(&[&args[..], &["--yes", "--review", &review]].concat())
+    };
+    let preview = rig.owner(&["combine", "--from", old, "--into", &importer, "--close"]).unwrap();
+    assert_eq!(preview.value["otherWriters"], json!(["Phone"]));
+    assert!(preview.text.unwrap().contains("What they have not sent"));
+
+    // The successor arrives, and the connection goes before the close itself does.
+    let entries = rig.world.borrow().sims[home.trim_end_matches('/')].head_seq();
+    rig.world.borrow_mut().cut_at_entry = Some(entries + 1);
+    assert_eq!(step("--close").unwrap_err().reason(), "transport");
+    rig.world.borrow_mut().cut_at_entry = None;
+    phone("second");
+    let error = step("--close").unwrap_err();
+    assert!(error.detail().contains("missing a source operation"), "{}", error.detail());
+
+    let device = format!("{old}/device");
+    let bring = ["combine", "--from", &device, "--into", &importer, "--bring-in"];
+    let review = rig.owner_ok(&bring)["review"].as_str().unwrap().to_owned();
+    rig.owner_ok(&[&bring[..], &["--yes", "--review", &review]].concat());
+    assert_eq!(step("--close").unwrap().value["combinedInto"]["into"], new);
+    let synced = rig.agent(&["--as", "phone", "sync"]).unwrap();
+    assert!(synced.text.unwrap().contains("was closed into"));
+}
+
+/// Two libraries that each brought in the other hold one of each thing, and a kind only an owner's
+/// device may write moves too.
+#[test]
+fn a_library_brought_back_does_not_double_its_own_records() {
+    let rig = Rig::new();
+    let kinds = rig.owner_root.with_extension("messages.json");
+    std::fs::write(&kinds, json!([
+        {"name": "message", "version": 1, "merge": "append", "maxBytes": 400, "required": ["text"],
+            "fields": {"text": {"type": "string"}, "re": {"type": "ref"}}},
+        {"name": "task", "version": 2, "merge": "fields", "maxBytes": 400, "required": [],
+            "fields": {"state": {"type": "string"}}, "rules": {"writers": {"state": ["controllers"]}}},
+        {"name": "step", "version": 1, "merge": "fields", "maxBytes": 400, "required": [],
+            "fields": {"state": {"type": "string"}}},
+    ]).to_string()).unwrap();
+    let library = |text: &str| {
+        let made = rig.ok(&rig.agent_root, &["create", "--home", ORIGIN, "--namespaces", "notes"]);
+        let id = made["account"].as_str().unwrap().to_owned();
+        colophon_cli::dir::Dir::root(&rig.owner_root).unwrap();
+        std::fs::rename(rig.agent_root.join(&id), rig.owner_root.join(&id)).unwrap();
+        let owner = format!("{id}/owner");
+        rig.owner_ok(&["--as", &owner, "namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
+        let this = made["device"].as_str().unwrap();
+        let proof = rig.owner_ok(&["--as", &owner, "members", "link", this, "--project", &id]);
+        rig.owner_ok(&["--as", &owner, "members", "link", this, "--proof", proof["proof"].as_str().unwrap()]);
+        let write = |kind: &str, payload: Value| rig.owner_ok(&["--as", &format!("{id}/device"), "write", "work", kind, &payload.to_string()]);
+        write("message", json!({"text": text}));
+        write("task", json!({"id": text, "state": "open"}));
+        let preview = rig.owner_ok(&["upgrade", "--from", &id]);
+        rig.owner_ok(&["upgrade", "--from", &id, "--yes", "--review", preview["review"].as_str().unwrap()])["into"]
+            .as_str().unwrap().to_owned()
+    };
+    let (one, two) = (library("one"), library("two"));
+    std::fs::remove_file(&kinds).unwrap();
+    // Written there itself, and not itself brought from elsewhere.
+    let write = |id: &str, kind: &str, payload: Value| {
+        rig.owner_ok(&["--as", &format!("{id}/device"), "write", "work", kind, &payload.to_string()])
+    };
+    write(&one, "message", json!({"text": "own"}));
+    write(&one, "step", json!({"id": "own", "state": "open"}));
+    let bring = |from: &str, into: &str| {
+        for id in [from, into] {
+            for key in ["device", "importer"] {
+                rig.owner_ok(&["--as", &format!("{id}/{key}"), "sync"]);
+            }
+        }
+        let args = ["combine", "--from", &format!("{from}/device"), "--into", &format!("{into}/importer"), "--bring-in"].map(str::to_owned);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        let preview = rig.owner_ok(&args);
+        let done = rig.owner(&[&args[..], &["--yes", "--review", preview["review"].as_str().unwrap()]].concat()).unwrap();
+        assert_eq!((done.exit, &done.value["ok"]), (0, &json!(true)), "{:#}", done.value);
+        rig.owner_ok(&["--as", &format!("{into}/device"), "sync"]);
+        done.value
+    };
+    bring(&one, &two);
+    write(&one, "step", json!({"id": "own", "state": "done"}));
+    let back = bring(&two, &one);
+    assert_eq!((&back["alreadyImported"], &back["operations"]["work"]), (&json!(4), &json!({"message": 3, "step": 1, "task": 2})), "{back:#}");
+    let read = rig.owner_ok(&["--as", &format!("{one}/device"), "read", "work"])["value"]["state"].to_string();
+    for text in ["one", "two", "own"] {
+        assert_eq!(read.matches(&format!(r#""text":"{text}""#)).count(), 1, "{text}: {read}");
+    }
+    assert!(read.contains(r#""state":"done""#), "a change made here since stays: {read}");
 }
 
 /// The new library exists from the moment it is whole here: a run cut off before its home has any

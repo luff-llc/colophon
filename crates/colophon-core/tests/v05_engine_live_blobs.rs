@@ -1075,7 +1075,7 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     assert_eq!(plan.already_imported, 1);
     let mut third = create_v(&[NOTES], 2);
     mark_test_copy(&mut third);
-    let inner = reopened.account().copy_plan().unwrap();
+    let inner = reopened.account().copy_plan(&[]).unwrap();
     let (_, carried) = third.account.copy_run(&inner).unwrap().pop().unwrap();
     // A test copy names neither the library it came from nor an earlier one.
     assert!(carried.key.starts_with("copy-"), "{}", carried.key);
@@ -1172,7 +1172,7 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
         );
         assert!(kept
             .account()
-            .copy_plan()
+            .copy_plan(&[])
             .unwrap()
             .imports
             .operation_blockers
@@ -1289,7 +1289,7 @@ fn a_key_that_cannot_read_every_change_makes_no_copy() {
     admit(&mut source, &reader, "Reader", "device", terms.clone(), terms);
     let mut session = member_session(&source, &writer);
     let blockers = |source: &Fixture, member: &str| {
-        json!(member_session(source, member).copy_plan().unwrap())["operationBlockers"].clone()
+        json!(member_session(source, member).copy_plan(&[]).unwrap())["operationBlockers"].clone()
     };
     for (kind, payload) in [
         ("createNotebook", json!({"id": "n", "title": "N"})),
@@ -1345,7 +1345,7 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         .unwrap();
     let written = run(&mut session, &source.host, write);
     merge_done(&mut source.account, &written, T0);
-    let less = member_session(&source, &reader).copy_plan().unwrap();
+    let less = member_session(&source, &reader).copy_plan(&[]).unwrap();
     let agent = source.host.identity(43);
     let terms = terms_for(&[(NOTES, "propose")]);
     admit(
@@ -1423,7 +1423,7 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         .unwrap();
     let from = member_session(&source, &reader);
     let before = (from.head(), from.records().len(), from.law_revision());
-    let plan = from.copy_plan().unwrap();
+    let plan = from.copy_plan(&[]).unwrap();
     assert_eq!(
         json!(plan.counts),
         json!({"notes":{"createNotebook":4,
@@ -1541,7 +1541,7 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         let written = run(&mut writer_session, &source.host, action);
         merge_done(&mut source.account, &written, T0);
     }
-    let blocked = member_session(&source, &reader).copy_plan().unwrap();
+    let blocked = member_session(&source, &reader).copy_plan(&[]).unwrap();
     let report = json!(&blocked);
     assert_eq!(report["sourceOperations"], 9);
     assert_eq!(

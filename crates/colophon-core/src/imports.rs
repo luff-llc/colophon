@@ -951,6 +951,22 @@ impl VerifiedOperation {
                     ids.get(id).filter(|_| !named)
                 });
             }
+            for field in module.library_references().iter().filter(|field| declares(schema, field)) {
+                let Some(reference) = payload.get_mut(*field) else { continue };
+                if reference["library"] != self.source_library.as_str() {
+                    continue;
+                }
+                let namespace = reference["namespace"].as_str().unwrap_or_default().to_owned();
+                // One this move doesn't bring goes on naming the library that has it.
+                let Some(revision) = reference["revision"].as_str().and_then(|id| revisions.new_id(&namespace, id)) else {
+                    continue;
+                };
+                reference["revision"] = json!(revision);
+                reference["library"] = json!(revisions.into);
+                if let Some(item) = reference["artifact"].as_str().and_then(|id| revisions.item(&namespace, None, id)) {
+                    reference["artifact"] = json!(item);
+                }
+            }
         }
         Ok(ImportBatch {
             key: self.import_key(),
@@ -979,6 +995,11 @@ pub struct Revisions {
     /// The records named by the `id` their payload gives, which does not change, by the kind of
     /// operation that names them, and where each was first named.
     records: BTreeMap<String, BTreeMap<String, BTreeMap<String, Position>>>,
+    /// The library they go to.
+    into: String,
+    /// What the source had from the library it goes to: that one's own operations, by the ID each has
+    /// in the source, with the clock each has there.
+    own: BTreeMap<String, BTreeMap<String, u64>>,
 }
 /// The place of an operation among all of its namespace.
 type Position = (u64, String, String);
@@ -994,6 +1015,10 @@ impl Revisions {
         self.ids.get(namespace)?.get(id)
     }
 
+    /// The clock an operation has in the library it goes to, when it is that library's own.
+    pub(super) fn own_clock(&self, namespace: &str, id: &str) -> Option<u64> {
+        self.own.get(namespace)?.get(id).copied()
+    }
 
     /// The new ID of the item `id`, when a link means that one: one that names a `kind` means an
     /// item of it, and one that does not means a record of that name first.
@@ -1593,7 +1618,7 @@ impl Account {
         op: &VerifiedOperation,
         revisions: &Revisions,
     ) -> TransferResult<Option<ImportBatch>> {
-        self.prepare_import(op, revisions, false)
+        self.prepare_import(op, revisions, ImportMode::Combine)
     }
 
     /// The IDs `operations` get in this library, for [`Self::import_operation`].
@@ -1602,11 +1627,36 @@ impl Account {
     }
 
     pub(super) fn revisions(&self, operations: &[VerifiedOperation], detached: bool) -> TransferResult<Revisions> {
-        let mut out = Revisions::default();
-        for op in operations.iter().filter(|op| op.omission.is_none() && !blob_kind(&op.kind)) {
+        let mut out = Revisions { into: self.id().as_str().into(), ..Revisions::default() };
+        let came_from_here = |op: &VerifiedOperation| {
+            let original = op.original.as_ref().filter(|_| !detached)?;
+            (original["sourceLibrary"] == self.id().as_str() && original.get("sourceOutput").is_none())
+                .then(|| Some((original["operationID"].as_str()?.to_owned(), original["signedBodyDigest"].as_str()?.to_owned())))?
+        };
+        // Only when there is one: this library's own operations, by ID and digest.
+        let mine: BTreeMap<_, _> = if operations.iter().any(|op| came_from_here(op).is_some()) {
+            self.d.judgement.records.iter()
+                .filter(|r| r.outcome == Outcome::Admitted)
+                .filter_map(|r| Some(((r.namespace.clone()?, r.id.clone()?, r.digest.clone()?), r.clock)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        for op in operations.iter().filter(|op| op.omission.is_none()) {
+            let own = came_from_here(op)
+                .and_then(|(id, digest)| Some((id.clone(), *mine.get(&(op.namespace.clone(), id, digest))?)));
+            if let Some((_, clock)) = &own {
+                out.own.entry(op.namespace.clone()).or_default().insert(op.operation_id.clone(), *clock);
+            }
+            if blob_kind(&op.kind) {
+                continue;
+            }
             let key = if detached { format!("copy-{}", copy_token(self, &op.import_key())?) } else { op.import_key() };
-            let new = output_id(self.id().projection_id(), &op.namespace, &key, "0")
-                .map_err(|e| malformed(e.to_string()))?;
+            let new = match own {
+                Some((id, _)) => id,
+                None => output_id(self.id().projection_id(), &op.namespace, &key, "0")
+                    .map_err(|e| malformed(e.to_string()))?,
+            };
             if let Some(id) = op.payload["id"].as_str() {
                 let (clock, author, first) = op.position();
                 let place = (clock, author.to_owned(), first.to_owned());
@@ -1625,8 +1675,9 @@ impl Account {
         &self,
         op: &VerifiedOperation,
         revisions: &Revisions,
-        detached: bool,
+        mode: ImportMode,
     ) -> TransferResult<Option<ImportBatch>> {
+        let detached = mode == ImportMode::Copy;
         self.refuse_if_stopped()?;
         require(
             self.id().as_str() != op.source_library,
@@ -1634,6 +1685,9 @@ impl Account {
         )?;
         if let Some(d) = self.access(&op.namespace) {
             return Err(Failure::Unavailable(d.detail));
+        }
+        if revisions.own_clock(&op.namespace, &op.operation_id).is_some() {
+            return Ok(None);
         }
 
         self.check_import_kind(op)?;
@@ -1658,7 +1712,8 @@ impl Account {
                 require(
                     published == crate::records::digest(&bytes)
                         || published == crate::records::digest(&earlier)
-                        || (op.kind == "colophon.blobPublish"
+                        // An earlier bring-in may have read less of the source, and left a link as it was.
+                        || ((op.kind == "colophon.blobPublish" || mode == ImportMode::BringIn)
                             && self.d.folded[&op.namespace]
                                 .fold
                                 .state
@@ -1837,8 +1892,9 @@ impl Account {
         (report, operations)
     }
 
-    /// Read one member's verified snapshot. Only counts and decisions are serialized.
-    pub fn copy_plan(&self) -> TransferResult<CopyPlan> {
+    /// Read one member's verified snapshot. Only counts and decisions are serialized. `copies` are the
+    /// other copies of its library kept here: what only they hold is named.
+    pub fn copy_plan(&self, copies: &[&Account]) -> TransferResult<CopyPlan> {
         let mut counts = BTreeMap::<String, BTreeMap<String, usize>>::new();
         for ns in self.d.auth.namespaces() {
             if self.scope.as_ref().is_none_or(|scope| scope.contains(ns))
@@ -1881,7 +1937,7 @@ impl Account {
             }
         }
         let mut plan = self.preview_empty_destination(imports, operations, counts, true);
-        plan.left_behind = self.left_behind(&[])?;
+        plan.left_behind = self.left_behind(copies)?;
         Ok(plan)
     }
 
@@ -2450,7 +2506,12 @@ impl Account {
                 .judgement
                 .records
                 .iter()
-                .any(|r| matches!(r.outcome, Outcome::Held(_) | Outcome::NewerFormat)),
+                .any(|r| match r.outcome {
+                    // What a removed member sent too late is never in effect, there or here.
+                    Outcome::Held(why) => why != "revokedBackdated",
+                    Outcome::NewerFormat => true,
+                    _ => false,
+                }),
             "some source records still need to be verified",
         )?;
         use crate::v05::live::LiveVerdict;
@@ -2481,10 +2542,9 @@ impl Account {
                 into.import_operation(&op, &revisions)?.is_none(),
                 "the kept library is missing a source operation",
             )?;
-            let here = output_id(into.id().projection_id(), &op.namespace, &op.import_key(), "0")
-                .map_err(|e| malformed(e.to_string()))?;
             require(
-                idle.get(&op.namespace).is_none_or(|(from, kept)| from.contains(&op.operation_id) || !kept.contains(&here)),
+                idle.get(&op.namespace).is_none_or(|(from, kept)| from.contains(&op.operation_id)
+                    || !revisions.new_id(&op.namespace, &op.operation_id).is_some_and(|here| kept.contains(here))),
                 "the kept library has a change of the source that no longer takes effect there",
             )?;
         }
@@ -2841,7 +2901,7 @@ impl Account {
             let ns = &op.namespace;
             // A bring-in may leave a file for later, and compares who keeps it afterwards.
             let ordered = mode != ImportMode::BringIn || op.kind != "colophon.blobPublish";
-            let batch = match self.prepare_import(op, revisions, mode == ImportMode::Copy) {
+            let batch = match self.prepare_import(op, revisions, mode) {
                 Ok(Some(batch)) => batch,
                 Ok(None) => {
                     out.already_imported += 1;

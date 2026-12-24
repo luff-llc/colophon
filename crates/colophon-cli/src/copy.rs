@@ -6,6 +6,7 @@ use crate::host::{Env, Session};
 use crate::owner::{split_home, DEVICE, OWNER};
 use crate::transport::{home_result, HttpRequest};
 use colophon_core::v05::account::{imports::{LINKS_PAST, WRITER_ONLY}, CopyPlan};
+use crate::combine::other_copies;
 use crate::upgrade::behind_text;
 use colophon_core::v05::encoding::{encode_base64url, is_lower_hex};
 use colophon_core::v05::engine::exchange::Method;
@@ -93,7 +94,8 @@ fn copy_text(v: &Value) -> Option<String> {
     match (v["copy"].as_str(), end) {
         (Some(id), Some(end)) => Some(format!(
             "Made test library {id} with a copy of {}.\nIts address: {}\nIts home deletes it {end}; \
-             `colophon copy --delete {id}` removes it sooner.{left_out}{behind}",
+             `colophon copy --delete {id}` removes it sooner. It names no writers: every record in it \
+             reads as this computer's, made today.{left_out}{behind}",
             crate::words::parts(&parts),
             v["address"].as_str().unwrap_or_default()
         )),
@@ -201,8 +203,11 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
     let now = env.now();
     let end = crate::owner::library_expiry_ms(duration, now)?;
     if opts.dry_run {
-        let plan = source.engine.account().copy_plan()?;
+        let (plan, left_out) = plan_beside(env, source)?;
         let mut value = json!(plan);
+        if !left_out.is_empty() {
+            value["keysLeftOut"] = json!(left_out);
+        }
         value["expiresAt"] = json!(format_date(end as i64));
         let mut out = reply(value);
         let blocked: Vec<_> = out.value["operationBlockers"].as_array().into_iter().flatten()
@@ -274,11 +279,18 @@ fn with_resume_hint(
 
 fn synced_plan(env: &mut Env, source: &mut Session) -> CliResult<CopyPlan> {
     source.sync_import(env).map_err(source_error)?;
-    source
-        .engine
-        .account()
-        .copy_plan()
-        .map_err(|error| source_error(error.into()))
+    let (plan, left_out) = plan_beside(env, source).map_err(source_error)?;
+    for name in left_out {
+        env.say(&format!("The key {name} kept here could not be read, so its own changes may be missing."));
+    }
+    Ok(plan)
+}
+
+/// What a copy would hold, and the names of the library's other keys here that can't be read.
+fn plan_beside(env: &Env, source: &Session) -> CliResult<(CopyPlan, Vec<String>)> {
+    let (others, left_out) = other_copies(env, &source.dir)?;
+    let copies: Vec<_> = others.iter().map(|s| s.engine.account()).collect();
+    Ok((source.engine.account().copy_plan(&copies)?, left_out))
 }
 
 fn source_error(error: CliError) -> CliError {

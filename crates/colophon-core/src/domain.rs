@@ -120,6 +120,12 @@ pub trait DomainModule: Send + Sync {
         &[]
     }
 
+    /// The payload fields that point at a record of any library, as `{library, namespace, artifact,
+    /// revision}`. One that points at the library a move reads follows the record.
+    fn library_references(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The slot for an operation whose payload qualifies for replaceable live state.
     fn live_slot(&self, _kind: &str, _payload: &Value) -> Option<String> {
         None

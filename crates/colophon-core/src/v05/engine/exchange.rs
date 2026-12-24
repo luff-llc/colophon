@@ -1964,6 +1964,11 @@ impl<S: RecordSource> Engine<S> {
             if code == "unavailable" {
                 continue;
             }
+            // The entry that closes a library ends its homes' own standing, so no head over it can
+            // be checked: whoever just read that entry has all there is to read.
+            if self.account.is_combined_frozen() && !code.contains("rollback") && !code.contains("fork") {
+                continue;
+            }
             report.faults.push(if code.contains("rollback") {
                 Fault::Rollback { home: home.into() }
             } else if code.contains("fork") {

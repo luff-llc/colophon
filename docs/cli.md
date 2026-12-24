@@ -486,16 +486,23 @@ library. Access tiers (`library.tiers`) are never brought in: set them in the ke
 
 `combine --bring-in` shows the same in its preview, with `late`: changes older than one that an
 earlier bring-in brought. They keep their place in the library they come from and count as newer
-here. The bring-in is tried in memory first, so nothing is saved or sent before you approve what it does,
+here. A record that the source had from the kept library is that library's own, and does not come
+in twice. The bring-in is tried in memory first, so nothing is saved or sent before you approve what it does,
 and it is refused when a change would have no effect here. It exits 0 when the kept library reads
 as the preview said.
 
 What the source key does not bring along is named in the preview and again at the end: parts it
 can't read (`unread`), changes of kinds it can't read (`unreadKinds`), records that are stored here
 and not in effect or are only in another key's copy (`held`), and unanswered suggestions. `copy`
-names the same, and refuses a key that can't read every kind of change in a part. `--close` refuses
-while something of the source is only on this computer, or when a change that was brought in no
-longer takes effect in the kept library.
+names the same, and refuses a key that can't read every kind of change in a part. A copy names no
+writers either, so every record in it reads as written by its own device on the day it was made.
+
+`--close` reads the source's home again just before it closes, and refuses while something of the
+source is missing from the kept library or only on this computer, or when a change that was brought
+in no longer takes effect there. The home has the close before this computer keeps it, so one that
+was cut off has closed nothing, and the next run checks everything again. The preview names the
+other devices that can still write (`otherWriters`): what they have not sent by then stays on them,
+and their next sync says that the library was closed.
 
 Parts that no key here can read are listed as `unread`. A rehearsal goes on without them and
 does not exit 0; the move itself refuses until a key here can read them. The same goes for a

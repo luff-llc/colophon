@@ -416,6 +416,10 @@ impl DomainModule for Notes {
         &["expect", "resolves", "inputs.*"]
     }
 
+    fn library_references(&self) -> &'static [&'static str] {
+        &["source"]
+    }
+
     fn new_state(&self) -> Box<dyn ModuleState> {
         Box::new(NotesState::default())
     }

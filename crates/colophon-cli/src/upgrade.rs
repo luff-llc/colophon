@@ -151,10 +151,7 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     };
     result["into"] = json!(mark.library);
     if moved {
-        if mark.compared.is_none() {
-            Mark { library: mark.library.clone(), compared: Some(fingerprint) }.store(env, &opts.from)?;
-        }
-        // Last, and again on a run that finds it missing: the name belongs to the new ID, so the
+        // Again on a run that finds it missing, and before the move is marked as over: the name belongs to the new ID, so the
         // comparison above does not know it.
         let name = old.readers().into_iter().find_map(|reader| reader.names_to_carry().1);
         if let (None, Some(name)) = (device.engine.account().names_to_carry().1, name) {
@@ -162,6 +159,9 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
             if let Err(error) = old.name(env, &mut device, &name) {
                 result["nameNotGiven"] = json!(error.detail());
             }
+        }
+        if mark.compared.is_none() {
+            Mark { library: mark.library.clone(), compared: Some(fingerprint) }.store(env, &opts.from)?;
         }
     } else {
         result["startAgain"] = json!(env.root.join(&mark.library).display().to_string());
@@ -539,10 +539,11 @@ impl Old {
             .filter_map(|r| r["namespace"].as_str().map(str::to_owned))
             .collect();
         let (origin, _) = split_home(&self.keys[0].member.home)?;
+        let label = account.names_to_carry().0.map(|label| label.replace(char::is_control, " "));
         let made = found_for_import(
             env,
             &origin,
-            account.names_to_carry().0.as_deref().unwrap_or("Library"),
+            label.as_deref().unwrap_or("Library"),
             &spaces,
             InitialImport {
                 declarations: rows,

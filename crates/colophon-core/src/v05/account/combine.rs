@@ -327,6 +327,9 @@ pub trait CloseAsideHost {
     ) -> std::result::Result<T, Self::Error>;
     /// Commit the source library's signed successor.
     fn successor(&mut self, action: PendingAction) -> std::result::Result<(), Self::Error>;
+    /// Publish the successor and read all that the source's homes have. Once frozen, a source is
+    /// never read again, so what another device sent meanwhile is found here or not at all.
+    fn settle(&mut self) -> std::result::Result<(), Self::Error>;
     /// Sign and commit the source's law amendment.
     fn freeze_source(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error>;
     /// Publish the committed source entries.
@@ -343,6 +346,10 @@ impl<H: super::CombineHost> CloseAsideHost for H {
     }
     fn successor(&mut self, action: PendingAction) -> std::result::Result<(), Self::Error> {
         self.record_successor(action)
+    }
+    /// The combine has read and published both libraries itself.
+    fn settle(&mut self) -> std::result::Result<(), Self::Error> {
+        Ok(())
     }
     fn freeze_source(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error> {
         self.freeze(evidence)
@@ -419,6 +426,10 @@ impl Account {
         }
         self.require_writable()?;
         into.require_writable()?;
+        require(
+            self.test_copy_expiry().is_some() || into.test_copy_expiry().is_none(),
+            "the kept library has an end date and this one has none",
+        )?;
         into.combine_address().map(|_| ())
     }
 
@@ -474,13 +485,20 @@ impl Account {
         if let Some(action) = action {
             host.successor(action)?;
         }
-        let freeze = host.libraries(|from, _| {
+        let alone = expected.is_none();
+        if alone && !host.libraries(|from, _| Ok(from.is_combined_frozen()))? {
+            host.settle()?;
+        }
+        let freeze = host.libraries(|from, into| {
             require(
                 from.combined_into().is_some_and(|s| s.into == destination),
                 "the source must name the kept library before closing",
             )?;
             if from.is_combined_frozen() {
                 return Ok(None);
+            }
+            if alone {
+                from.check_aside_copies(into)?;
             }
             let change = LawChange::Amend(Law::single(Validator::Nobody));
             from.begin_law_evidence(change, vec![], &signers).map(Some)
