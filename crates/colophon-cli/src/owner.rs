@@ -324,14 +324,18 @@ fn namespaces(v: &str) -> CliResult<Vec<String>> {
 }
 
 /// The library key's and the device's directories, for the one library this directory owns
-/// (or the one `--as <account>/…` names).
+/// (or the one the key `--as` names is in).
 pub(crate) fn dirs(env: &Env, wanted: Option<&str>) -> CliResult<(MemberDir, MemberDir)> {
-    let account = wanted.and_then(|w| w.split_once('/')).map(|(a, _)| a);
     let all = list_members(&env.root)?;
-    let owners: Vec<&MemberDir> = all
-        .iter()
-        .filter(|m| m.name == OWNER && account.is_none_or(|a| m.account.starts_with(a)))
-        .collect();
+    let named = |m: &MemberDir| match wanted.map(|w| w.split_once('/').ok_or(w)) {
+        None => true,
+        Some(Ok((account, _))) => m.account.starts_with(account),
+        Some(Err(name)) => {
+            !all.iter().any(|k| k.name == name)
+                || all.iter().any(|k| k.name == name && k.account == m.account)
+        }
+    };
+    let owners: Vec<&MemberDir> = all.iter().filter(|m| m.name == OWNER && named(m)).collect();
     let owner = match owners.as_slice() {
         [one] => (*one).clone(),
         [] => {

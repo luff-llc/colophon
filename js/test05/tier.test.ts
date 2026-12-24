@@ -88,6 +88,13 @@ test('a byte-order mark is believed before the charset a page names', async () =
   expect((await ask('public', () => new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-16le' } }))).status).toBe(200);
 });
 
+test('a page is compressed after the guard, not before it', async () => {
+  for (const [encoding, status] of [['identity', 200], ['gzip', 500]] as const) {
+    const answer = await ask('public', () => new Response(tierMark('public'), { headers: { 'Content-Type': 'text/html', 'Content-Encoding': encoding } }));
+    expect(answer.status).toBe(status);
+  }
+});
+
 test('a page of several parts takes the nearest declared tier, and an unreadable one is local', async () => {
   const declared: Record<string, unknown> = {
     notes: { value: { id: 'notes', tier: 'public' } }, 'reading.saved': { value: { id: 'reading.saved', tier: 'tailnet' } },

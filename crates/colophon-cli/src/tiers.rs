@@ -125,6 +125,23 @@ fn write(s: &mut Session, ns: &str, to: Tier) -> CliResult<()> {
     }
 }
 
+/// Whether the device is marked as belonging to the holder of the library's key. A link to
+/// another person's library says whose the device is, and is kept.
+fn marked(owner: &Session, device: &str) -> CliResult<bool> {
+    let account = owner.engine.account();
+    let elsewhere = account
+        .member_link_proof(device)
+        .is_some_and(|proof| MemberLink::parse(proof).map_or(true, |link| link.person != *account.id()));
+    match account.is_controller_member(device) {
+        true => Ok(true),
+        false if elsewhere => Err(CliError::refused(
+            "outOfScope",
+            "this computer's device is linked to a person's own library, so it can't set tiers here",
+        )),
+        false => Ok(false),
+    }
+}
+
 fn set(
     env: &mut Env,
     wanted: Option<&str>,
@@ -148,12 +165,7 @@ fn set(
     let declared = keeps(&owner, tier::NAMESPACE);
     let mut from = read(&owner, ns)?;
     let device = crate::state::MemberFile::load(&device_dir)?;
-    let account = owner.engine.account();
-    let linked = account.is_controller_member(&device.member);
-    // A link to another person's library says whose the device is: keep it.
-    let elsewhere = account.member_link_proof(&device.member).is_some_and(|proof| {
-        MemberLink::parse(proof).map_or(true, |link| link.person != *account.id())
-    });
+    let linked = marked(&owner, &device.member)?;
     let standing = owner.engine.members().into_iter().find(|m| m.member.id == device.member);
     drop(owner);
     let has_part = declared && device.namespaces.iter().any(|n| n == tier::NAMESPACE);
@@ -175,18 +187,14 @@ fn set(
         ));
     }
     // The device may hold a tier the home does not have yet, from a change that could not be
-    // published. That one goes out first, so this one is signed after it.
+    // published. That one goes out first, so this one is signed after it. A device that can't
+    // sync is found out here, before the library is changed for it.
+    let mut s = Session::open(env, device_dir.clone())?;
+    catch_up(&mut s, env)?;
     if has_part {
-        let mut s = Session::open(env, device_dir.clone())?;
-        catch_up(&mut s, env)?;
         from = read(&s, ns)?;
     }
-    if !linked && elsewhere {
-        return Err(CliError::refused(
-            "outOfScope",
-            "this computer's device is linked to a person's own library, so it can't set tiers here",
-        ));
-    }
+    drop(s);
     let answer = || {
         let mut value = json_of(ns, to);
         value["ok"] = json!(true);
@@ -227,8 +235,10 @@ fn set(
     }
     if !linked {
         let mut owner = Session::open(env, owner_dir)?;
-        owner.sync(env)?;
-        if let Some(id) = link_importer(&mut owner, &device.member)? {
+        catch_up(&mut owner, env)?;
+        let marked_since = marked(&owner, &device.member)?;
+        let waiting = if marked_since { None } else { link_importer(&mut owner, &device.member)? };
+        if let Some(id) = waiting {
             let mut value = json_of(ns, from);
             value["ok"] = json!(true);
             let mut waits = held(&owner, value, "marking this computer's device as yours", &id);
@@ -252,7 +262,15 @@ fn set(
     let mut reply = publish_write(env, &mut s, answer());
     let now = read(&s, ns)?;
     if now != to {
-        return Err(changed(now));
+        // Someone else's tier stands. An unconfirmed publication still says when to retry.
+        if reply.exit == 0 {
+            return Err(changed(now));
+        }
+        for (key, value) in json_of(ns, now).as_object().into_iter().flatten() {
+            reply.value[key] = value.clone();
+        }
+        reply.text = Some(changed(now).detail().into());
+        return Ok(reply);
     }
     let here = if reply.exit == 0 { "" } else { " on this computer" };
     reply.text = Some(format!("{ns} is now {}{here}. {}.", to.name(), to.about()));

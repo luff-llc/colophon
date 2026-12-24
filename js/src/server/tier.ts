@@ -114,7 +114,8 @@ export function tierGuard(listener: AccessTier,
     }
     const answer = await handler(request, arrived);
     if (!/^text\/html\b/i.test(answer.headers.get('Content-Type') ?? '') || answer.body === null) return answer;
-    const encoded = answer.headers.has('Content-Encoding');
+    // A compressed page can't be read here, so it is refused like one without a mark.
+    const encoded = !/^\s*(identity\s*)?$/i.test(answer.headers.get('Content-Encoding') ?? '');
     // The page's own bytes go out: it may be in another charset.
     const page = encoded ? new ArrayBuffer(0) : await answer.arrayBuffer();
     const tier = markedTier(textOf(page, answer.headers.get('Content-Type')));

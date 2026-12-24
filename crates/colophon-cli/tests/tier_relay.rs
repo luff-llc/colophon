@@ -12,7 +12,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod relay_support;
-use relay_support::{env, start, strs, ORIGIN, TOKEN};
+use relay_support::{env, start, start_at, strs, ORIGIN, TOKEN};
 
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
@@ -164,6 +164,7 @@ fn a_change_that_is_not_confirmed_says_so_and_the_next_one_is_signed_after_it() 
         assert_eq!((reply.exit, &reply.value["published"], at_home()), (4, &json!(false), json!(held)), "{}", reply.value);
         assert!(reply.value["sync"].is_object(), "{}", reply.value);
         assert_eq!(reply.value["sync"]["reason"] == "rateLimited", matches!(uploads, Uploads::Wait), "{}", reply.value);
+        assert_eq!(reply.value["sync"]["retryAfter"].is_u64(), matches!(uploads, Uploads::Wait), "{}", reply.value);
 
         // While the earlier one can't go out, nothing is signed after it.
         if matches!(uploads, Uploads::Lost) {
@@ -243,6 +244,11 @@ fn a_device_already_marked_as_the_owners_or_kept_to_reading_is_known_before_anyt
     assert_eq!(changes(), before);
 }
 
+fn copy_folder(from: &Path, to: &Path) {
+    let done = std::process::Command::new("cp").arg("-a").args([from, to]).status().unwrap();
+    assert!(done.success());
+}
+
 /// A connection that is lost after this many requests.
 struct Dropped(usize, Box<dyn Transport>);
 impl Transport for Dropped {
@@ -300,17 +306,34 @@ fn a_tier_set_on_another_device_is_seen_before_this_one_changes_it() {
     // that they would outlast.
     elsewhere("tunnel");
     elsewhere("public");
-    let after = |lost: usize| {
-        let mut e = env(&owner, p);
+    let after = |lost: usize, folder: &Path| {
+        let mut e = env(folder, p);
         let home = colophon_cli::transport::local_home(ORIGIN, p.try_into().unwrap());
         e.transport = Box::new(Dropped(lost, home));
         colophon_cli::commands::run(&mut e, &args::parse(&strs(&["tier", "notes", "tailnet"])).unwrap())
     };
     // The first change it does sign stands once this device has synced, confirmed or not.
-    let reached = (0..200).find(|lost| after(*lost).is_ok()).unwrap();
-    assert!(reached > 2);
-    run(&owner, p, &["--as", "device", "sync"]).unwrap();
-    assert_eq!(run(&owner, p, &["tier", "notes"]).unwrap()["tier"], "tailnet");
+    let mut signed = None;
+    let mut refused = 0;
+    for lost in 0..200 {
+        // Each attempt starts from the same copy of what this computer last saw.
+        let copy = owner.with_file_name(format!("cut-{lost}"));
+        copy_folder(&owner, &copy);
+        match after(lost, &copy) {
+            Err(_) => refused += 1,
+            Ok(_) => {
+                signed = Some(copy);
+                break;
+            }
+        }
+    }
+    let signed = signed.expect("a change was signed");
+    assert!(refused > 2);
+    run(&signed, p, &["--as", "device", "sync"]).unwrap();
+    assert_eq!(run(&signed, p, &["tier", "notes"]).unwrap()["tier"], "tailnet");
+    // The copy goes on as this computer, so one key keeps one history.
+    std::fs::remove_dir_all(&owner).unwrap();
+    std::fs::rename(&signed, &owner).unwrap();
 
     // Bringing it nearer needs no yes, so a tier that moved nearer still in the meantime stands.
     run(&owner, p, &["tier", "notes", "public", "--yes"]).unwrap();
@@ -337,6 +360,93 @@ fn a_tier_set_on_another_device_is_seen_before_this_one_changes_it() {
     let refused = answer.expect_err("the change was not refused");
     assert!(refused.to_string().contains("someone else set this tier to local"), "{refused}");
     assert_eq!(run(&owner, p, &["tier", "notes"]).unwrap()["tier"], "local");
+}
+
+const SECOND: &str = "https://home-s.example";
+
+/// Both homes. The first can say it took an upload that it then lost.
+/// Two seconds pass at each request.
+struct Homes(Box<dyn Transport>, Box<dyn Transport>, bool, Box<dyn Fn()>);
+impl Transport for Homes {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        self.3();
+        if req.url.starts_with(SECOND) {
+            return self.1.send(req);
+        }
+        if self.2 && req.method == Method::Put && req.url.contains("/ops/") {
+            return Ok(Response { status: 201, headers: Vec::new(), body: Vec::new() });
+        }
+        self.0.send(req)
+    }
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_tier_held_only_by_a_home_this_computer_never_heard_of_is_replaced_too() {
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-tier-homes-{tag}"));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let clock = tmp.join("clock");
+    let system = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let now = std::rc::Rc::new(std::cell::Cell::new(system));
+    let pass = {
+        let (now, clock) = (now.clone(), clock.clone());
+        move |ms: i64| {
+            now.set(now.get() + ms);
+            // Replaced whole, because the homes read it while it changes.
+            let next = clock.with_extension("next");
+            std::fs::write(&next, now.get().to_string()).unwrap();
+            std::fs::rename(next, &clock).unwrap();
+        }
+    };
+    pass(0);
+    let first = start_at(&tmp.join("relay"), ORIGIN, Some(&clock));
+    let second = start_at(&tmp.join("relay-2"), SECOND, Some(&clock));
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let act = |root: &Path, loses: bool, words: &[&str]| {
+        let mut e = env(root, first.port);
+        let home = |origin, port: u16| colophon_cli::transport::local_home(origin, port.try_into().unwrap());
+        e.transport = Box::new(Homes(home(ORIGIN, first.port), home(SECOND, second.port), loses, Box::new({
+            let pass = pass.clone();
+            move || pass(2_000)
+        })));
+        let now = now.clone();
+        e.clock = Box::new(move || now.get());
+        colophon_cli::commands::run(&mut e, &args::parse(&strs(words)).unwrap()).map(|r| r.value)
+    };
+    let (here, there) = (tmp.join("here"), tmp.join("there"));
+    let made = act(&there, false, &["create", "--home", ORIGIN, "--namespaces", "notes"]).unwrap();
+    let account = made["account"].as_str().unwrap().to_string();
+    act(&there, false, &["tier", "notes", "tailnet", "--yes"]).unwrap();
+    act(&there, false, &["tier", "notes", "local"]).unwrap();
+
+    // Another owner's device, on its own computer.
+    let phone = tmp.join("phone");
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let request = act(&phone, false, &["request", "--account", &account, "--home", &home, "--label", "Other",
+        "--role", "device", "--write", "library.tiers"]).unwrap();
+    act(&there, false, &["approve", request["request"].as_str().unwrap(), "--yes"]).unwrap();
+    act(&phone, false, &["sync"]).unwrap();
+    let status = act(&phone, false, &["status"]).unwrap();
+    let id = status["members"][0]["memberId"].as_str().unwrap();
+    let proof = act(&there, false, &["members", "link", id, "--project", &account]).unwrap();
+    act(&there, false, &["members", "link", id, "--proof", proof["proof"].as_str().unwrap()]).unwrap();
+    act(&there, false, &["--as", "device", "sync"]).unwrap();
+    copy_folder(&there, &here);
+
+    // The second home joins after this computer last looked, and is the only one to keep `public`.
+    act(&there, false, &["home", "add", SECOND]).unwrap();
+    pass(4 * 86_400_000);
+    act(&there, false, &["--as", "owner", "sync"]).unwrap();
+    act(&there, false, &["--as", "owner", "sync"]).unwrap();
+    let payload = r#"{"id":"notes","tier":"public"}"#;
+    act(&phone, false, &["sync"]).unwrap();
+    let _ = act(&phone, true, &["write", "library.tiers", "tier", payload]);
+    assert_eq!(act(&there, true, &["--as", "owner", "tier", "notes"]).unwrap()["tier"], "public");
+
+    let set = act(&here, false, &["tier", "notes", "local"]).unwrap();
+    assert_eq!((&set["from"], &set["published"]), (&json!("public"), &json!(true)), "{set}");
+    assert_eq!(act(&phone, false, &["read", "library.tiers", "get", r#"{"kind":"tier","id":"notes"}"#]).unwrap()["value"]["value"]["tier"], "local");
 }
 
 #[test]
