@@ -591,7 +591,11 @@ pub fn prepare_law(
         seq == state.history().len() as u64 + 1,
         "the law body does not follow the head",
     )?;
-    let mut added = BTreeMap::new();
+    let mut added = if fields["operation"] == "leave" {
+        state.leaving_directory()?
+    } else {
+        BTreeMap::new()
+    };
     for value in fields["keys"].as_array().into_iter().flatten() {
         let c = Controller::parse(value.clone(), "keys[]")?;
         added.insert(c.id(), c);

@@ -5942,3 +5942,82 @@ fn writing_given_while_a_recovery_waits_does_not_block_it() {
     run(&mut f.account, &f.host, enact);
     assert!(!notebooks(&f).contains("Plans"));
 }
+
+fn leave(f: &mut Fixture, grant: &str, holder: &str) {
+    let change = LawChange::Leave { account: f.account.id().as_str().into(), grant: grant.into() };
+    let evidence =
+        f.account.begin_law_evidence(change, vec![], &[holder.to_owned()]).unwrap();
+    sign_law(f, evidence);
+}
+
+#[test]
+fn a_member_that_leaves_stops_reading_and_keeps_what_it_wrote() {
+    let (mut f, writer) = with_writer();
+    let (law, revision) = (law_in_force(&f), f.account.law_revision());
+    let mut late = member_session(&f, &writer);
+    let late = write_note(&mut late, &mut f.host, "late", "Too late");
+    leave(&mut f, &writer, &writer);
+    assert_eq!(f.account.law_revision(), revision);
+    assert!(f.account.members().iter().all(|m| m.member.id != writer || m.readable.is_empty()));
+    assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: late.records }, now).unwrap();
+    assert!(notebooks(&f).contains("Plans") && !notebooks(&f).contains("Too late"));
+
+    // What a device stored says so too, and a law that still lists the grant changes nothing.
+    let stored = Persisted::checkpoint(f.account.objects(), &Persisted::default(), now);
+    let verdict = verify_history(&Objects::default(), &stored, now);
+    assert!(!verdict.state.unwrap().member_granted_at(&writer, false, now));
+    change_law(&mut f, LawChange::Amend(law));
+    assert!(f.account.members().iter().all(|m| m.member.id != writer || m.readable.is_empty()));
+    assert!(notebooks(&f).contains("Plans"));
+}
+
+#[test]
+fn a_member_that_leaves_does_not_block_a_change_that_waits_for_it() {
+    let (mut f, writer) = with_writer();
+    let home = appoint_home(&mut f);
+    let limit = json!({"member": writer, "scope": {"notes": "read"}});
+    let ends = f.account.act_preview("member.limit", &limit).unwrap().value["endsWriting"].clone();
+    let longer = colophon_core::v05::write::format_date(f.account.now_ms() + 60 * 24 * HOUR);
+    let evidence = f
+        .account
+        .begin_recovery_acts(
+            &[
+                ("member.limit".to_owned(), limit),
+                ("member.access".to_owned(), json!({"member": writer, "expires": longer})),
+            ],
+            vec![],
+            std::slice::from_ref(&f.k),
+            None,
+        )
+        .unwrap()
+        .approve_final_sync(ends.as_array().unwrap())
+        .unwrap();
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+    leave(&mut f, &writer, &writer);
+
+    f.account.advance(f.account.now_ms() + 30 * 24 * HOUR).unwrap();
+    let enact = f.account.begin_law_enact(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    let now = f.account.now_ms();
+    let state = RecordAuthority::from_objects(f.account.objects(), now).unwrap();
+    assert!(!state.state().member_granted_at(&writer, false, now));
+    assert!(notebooks(&f).contains("Plans"));
+}
+
+#[test]
+fn an_app_that_gives_up_its_grant_keeps_what_its_key_wrote() {
+    let (mut f, writer) = with_writer();
+    let app = json!({"keys": [writer], "nonce": "app", "scope": {"notes": "write"}});
+    do_act(&mut f, "app.add", app);
+    member_writes(&mut f, &writer, "b2", "From the app");
+    let law = law_in_force(&f);
+    let grant = law.grants.iter().find(|g| g.id.starts_with("app:")).unwrap().id.clone();
+    leave(&mut f, &grant, &writer);
+    assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);
+    let shown = notebooks(&f);
+    assert!(shown.contains("Plans") && shown.contains("From the app"));
+    assert!(f.account.members().iter().any(|m| m.member.id == writer && m.writable.is_empty()));
+}

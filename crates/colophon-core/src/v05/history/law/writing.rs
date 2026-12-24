@@ -43,7 +43,26 @@ fn digests_in(values: Vec<Value>) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Whether a `retained` row is about this permission.
+fn row_is(row: &Value, member: &str, namespace: &str, proposal: bool) -> bool {
+    row["member"] == member
+        && row["namespace"] == namespace
+        && row["level"] == if proposal { "propose" } else { "write" }
+}
+
 impl State {
+    /// Whether the permission a `retained` row is about closed after entry `signed`.
+    fn closed_since(&self, row: &Value, signed: u64) -> bool {
+        self.members.iter().filter(|m| row["member"] == m.request.member_id()).any(|m| {
+            m.revoked_seq.is_some_and(|seq| seq > signed)
+                || m.writing.iter().any(|c| {
+                    c.seq > signed
+                        && c.digests.is_some()
+                        && row_is(row, &m.request.member_id(), &c.namespace, c.proposal)
+                })
+        })
+    }
+
     /// The permissions that need an approved snapshot, in signed row order.
     pub fn writing_lost(
         &self,
@@ -51,7 +70,11 @@ impl State {
         founded: &BTreeMap<String, Law>,
         at_ms: i64,
     ) -> Vec<(String, String, bool)> {
-        self.writing_changes(&self.preview_law(law, founded), at_ms)
+        self.writing_lost_in(&self.preview_law(law, founded), at_ms)
+    }
+
+    pub(super) fn writing_lost_in(&self, next: &Self, at_ms: i64) -> Vec<(String, String, bool)> {
+        self.writing_changes(next, at_ms)
             .into_iter()
             .filter_map(|(scope, (_, opens))| (!opens).then_some(scope))
             .collect()
@@ -61,13 +84,14 @@ impl State {
     /// independent ceiling. Widening them has its own history at the cited sequence.
     fn writing_changes(&self, next: &Self, at_ms: i64) -> BTreeMap<Scope, (usize, bool)> {
         let mut changes = BTreeMap::new();
+        let next_law = next.standing_law();
         for (index, member) in self.members.iter().enumerate() {
             if member.revoked_seq.is_some() || member.home != super::state::HomeStatus::NotHome {
                 continue;
             }
             let id = member.request.member_id();
             // A member whose grant ends uses the separate removal rule.
-            if !next.law_in_force().grants.iter().any(|g| g.id == id) {
+            if !next_law.grants.iter().any(|g| g.id == id) {
                 continue;
             }
             let was = self.member_has_law_grant_at(&id, false, at_ms);
@@ -110,8 +134,10 @@ impl State {
             None => Vec::new(),
             Some(Value::Array(rows)) if !rows.is_empty() => rows,
             _ => return Err(malformed("expected a nonempty retained list")),
-        }
-        .into_iter();
+        };
+        // What closed while the change waited is settled: its own entry said what is kept.
+        items.retain(|row| !self.closed_since(row, signed));
+        let mut items = items.into_iter().peekable();
         let mut remaining = MAX_KEPT_DIGESTS;
         let mut changes = Vec::new();
         for ((id, namespace, proposal), (index, opens)) in self.writing_changes(next, at_ms) {
@@ -119,6 +145,11 @@ impl State {
                 (None, Vec::new())
             } else if self.gained_since(index, &namespace, proposal, signed) {
                 // Given while the change waited, so nobody who signed it could name it.
+                (Some(Vec::new()), Vec::new())
+            } else if self.ended_since(signed)
+                && !items.peek().is_some_and(|row| row_is(row, &id, &namespace, proposal))
+            {
+                // Lost only because a grant ended while the change waited: as above.
                 (Some(Vec::new()), Vec::new())
             } else {
                 let item = items

@@ -139,16 +139,36 @@ export function install(old, next) {
   return { ...next, revision, grants };
 }
 
-export function readStatement(s) {
-  const what = isObject(s) && "act" in s ? "act" : "amend";
-  closed(s, ["domain", "target", what, "seen"]);
-  need([s.domain, s.target, s[what]].every((t) => typeof t === "string"), "statement text");
+/** The statements a law entry holds: the fields of each shape, and the operations it is for. */
+export const STATEMENTS = {
+  act: { fields: ["domain", "target", "seen", "act"], operations: ["act", "admit", "cancel"] },
+  amend: { fields: ["domain", "target", "seen", "amend"], operations: ["amend", "propose", "proposeRecovery"] },
+  joint: { fields: ["domain", "parts", "seen"], part: ["target", "act"], operations: ["act"] },
+  leave: { fields: ["domain", "target", "seen", "leave"], leave: ["grant", "since"], operations: ["leave"] },
+};
+const text = (...all) => need(all.every((t) => typeof t === "string"), "statement text");
+
+/** A statement and its shape: exactly the fields of one shape, for this operation. */
+export function readStatement(s, operation) {
+  need(isObject(s), "a statement");
+  const shape = "parts" in s ? "joint" : ["act", "amend", "leave"].find((f) => f in s);
+  need(shape && STATEMENTS[shape].operations.includes(operation), "a statement of another operation");
+  closed(s, STATEMENTS[shape].fields);
+  text(s.domain);
+  if (shape === "joint") {
+    need(Array.isArray(s.parts), "parts");
+    for (const p of s.parts) text(...Object.values(closed(p, STATEMENTS.joint.part)));
+  } else text(s.target);
+  if (shape === "leave") {
+    text(closed(s.leave, STATEMENTS.leave.leave).grant);
+    need(isNat(s.leave.since), "since");
+  } else if (shape !== "joint") text(s[shape]);
   need(Array.isArray(s.seen), "seen");
   for (const p of s.seen) {
     closed(p, ["account", "revision"]);
     need(typeof p.account === "string" && isNat(p.revision), "seen");
   }
-  return s;
+  return { ...s, shape };
 }
 /** Every account seen is held, once, in rising order; and, unless `anyRevision`, is current. */
 export const seenHolds = (world, seen, anyRevision = false) =>

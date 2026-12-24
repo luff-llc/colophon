@@ -14,17 +14,20 @@ use crate::v05::terms::Access;
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_law::modules::grants::{parse_record_act, record_act, RecordAct};
+use colophon_law::signed::Signable;
 use colophon_law::{evidence, file, model, Grant, Law, Level, Link, Validator, World};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod handing;
+mod leaving;
 mod writing;
 pub(crate) use writing::Retained;
 pub use writing::MAX_RETAINED_HEADS;
 
 pub use handing::Via;
+pub use leaving::{joint_statement, leave_statement, EndedGrant};
 
 /// The longest nonce an owned account's id is derived with.
 pub const MAX_NONCE_BYTES: usize = 128;
@@ -153,8 +156,10 @@ pub enum Change<'a> {
     /// Let members in, or give members more, at the act's own level: the law stays as it is
     /// but for the grants of who comes in.
     Admit,
-    /// Record a named act under the target's law.
+    /// Record a named act under the target's law, or one act several accounts take together.
     Act,
+    /// End a grant by its holder's word alone.
+    Leave,
 }
 
 /// Prepare a signed authority body. Every envelope signer also signs exactly `statement`.
@@ -162,7 +167,7 @@ pub enum Change<'a> {
 pub fn signed_body(
     state: &State,
     change: Change<'_>,
-    statement: &model::Statement,
+    statement: impl Into<Signable>,
     keys: &[Value],
     proofs: &impl Serialize,
     by: &str,
@@ -207,7 +212,7 @@ pub fn signed_body_with(
     state: &State,
     change: Change<'_>,
     carried: &Carried,
-    statement: &model::Statement,
+    statement: impl Into<Signable>,
     keys: &[Value],
     proofs: &impl Serialize,
     by: &str,
@@ -222,6 +227,7 @@ pub fn signed_body_with(
         Change::Cancel => json!({"operation":"cancel"}),
         Change::Admit => json!({"operation":"admit"}),
         Change::Act => json!({"operation":"act"}),
+        Change::Leave => json!({"operation":"leave"}),
     };
     if !carried.accounts.is_empty() {
         let laws: serde_json::Map<String, Value> = carried
@@ -250,7 +256,7 @@ pub fn signed_body_with(
     }
     fields["keys"] = json!(keys);
     fields["evidence"] = json!(proofs);
-    fields["statement"] = file::statement_json(statement);
+    fields["statement"] = statement.into().to_json();
     law_body(state, fields, by, issued_ms)
 }
 
@@ -294,6 +300,11 @@ pub fn proof_json(signature: &[u8], assertion: Option<(&[u8], &[u8])>) -> Value 
             "clientData": STANDARD.encode(client_data),
         }),
     }
+}
+
+/// Whether `law` gives `id` its membership.
+fn carries_member(law: &Law, id: &str) -> bool {
+    law.grants.iter().any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER))
 }
 
 /// The accounts a law names anywhere: in a level, a rule or a grant's holder.
@@ -448,6 +459,9 @@ pub(super) struct Constitution {
     // Each is amended only by this library, so it lives and changes here.
     #[serde(default)]
     owned: BTreeMap<String, LawFile>,
+    // The grants that ended without a change of law, for good.
+    #[serde(default)]
+    left: Vec<EndedGrant>,
 }
 
 #[derive(Clone, Debug)]
@@ -465,6 +479,7 @@ impl Constitution {
             proposal_homes: BTreeMap::new(),
             directory: None,
             owned: BTreeMap::new(),
+            left: Vec::new(),
         }
     }
 }
@@ -512,14 +527,16 @@ impl VerifiedLibraries {
         let id = s.account().as_str();
         if let Some(old) = self.0.accounts.get(id) {
             let law = s.law_in_force();
+            // Letting a member in and ending a grant leave the revision as it is.
+            let rules = |law: &Law| Law { grants: Vec::new(), ..law.clone() };
             require(
-                law.revision > old.0.revision || law == &old.0,
+                law.revision > old.0.revision || rules(law) == rules(&old.0),
                 "conflicting or older library law",
             )?;
         }
         self.0
             .accounts
-            .insert(id.into(), LawFile(s.law_in_force().clone()));
+            .insert(id.into(), LawFile(s.standing_law().into_owned()));
         Ok(())
     }
 }
@@ -587,7 +604,7 @@ impl State {
             self.account().as_str().to_owned(),
             self.law_in_force().clone(),
         );
-        World { accounts }
+        self.without_ended(World { accounts })
     }
 
     /// The laws of the accounts this library owns (its apps and machines), by account id.
@@ -838,11 +855,11 @@ impl State {
         let world = self.world();
         let me = self.account().as_str();
         let granted: BTreeSet<String> = self
-            .law_in_force()
+            .standing_law()
             .grants
             .iter()
-            .flat_map(|g| g.acts.iter())
-            .filter_map(|act| match parse_record_act(act) {
+            .flat_map(|g| g.acts.clone())
+            .filter_map(|act| match parse_record_act(&act) {
                 Some((ns, RecordAct::Write)) => Some(ns.to_owned()),
                 _ => None,
             })
@@ -874,7 +891,7 @@ impl State {
         };
         // A member the law holds to less than its terms (`member.limit`): its grant's record
         // acts are the most it may do, in every namespace.
-        if let Some(g) = colophon_law::modules::grants::member_grant(self.law_in_force(), id) {
+        if let Some(g) = colophon_law::modules::grants::member_grant(&self.standing_law(), id) {
             if colophon_law::modules::grants::limited(g)
                 && !g.acts.contains(&record_act(namespace, act))
             {
@@ -905,7 +922,7 @@ impl State {
             .filter(|m| m.revoked_seq.is_none() && m.home == super::state::HomeStatus::NotHome)
             .map(|m| m.request.member_id())
             .filter(|id| {
-                self.law_in_force().grants.iter().any(|g| &g.id == id && g.acts.iter().any(|a| a == MEMBER))
+                carries_member(self.law_in_force(), id)
                     && !next.law_in_force().grants.iter().any(|g| &g.id == id)
             })
             .collect()
@@ -1037,7 +1054,7 @@ impl State {
     }
 
     fn member_has_law_grant_at(&self, id: &str, delegate: bool, at_ms: i64) -> bool {
-        let law = self.law_in_force();
+        let law = self.standing_law();
         law.level_of(MEMBER) != Level::Amend
             && self.admission_stands(id, at_ms)
             && law.grants.iter().any(|g| {
@@ -1324,6 +1341,24 @@ impl State {
         receipt.into_iter().chain(first_head).min().ok_or_else(held)
     }
 
+    /// When the ordering home recorded an act.
+    fn act_time(
+        &self,
+        entry: &Entry,
+        pending: &Pending,
+        heads: &HeadSet,
+        now_ms: i64,
+    ) -> std::result::Result<i64, Outcome> {
+        let received = match &pending.recording {
+            Some((digest, at)) if digest == &entry.env.digest => *at,
+            _ => self.recording_time(entry, self.law_recording_home().as_ref(), pending, heads)?,
+        };
+        if received > now_ms {
+            return Err(Outcome::Held("the act's recording is in the future".into()));
+        }
+        Ok(received)
+    }
+
     fn law_fields(&self, entry: &Entry) -> Result<(String, Obj)> {
         let (_, mut fields) = AuthorityHeader::split(entry.env.value.clone())?;
         let revision = fields.uint("revision")?;
@@ -1362,11 +1397,18 @@ impl State {
         };
         let law = match operation.as_str() {
             "amend" | "propose" | "proposeRecovery" => Some(fields.value("law")?),
-            "cancel" | "act" | "admit" => None,
+            "cancel" | "act" | "admit" | "leave" => None,
             _ => return Err(malformed("unreadable law operation").into()),
         };
-        let statement = file::parse_statement(&fields.value("statement")?)
+        let told = Signable::parse(&fields.value("statement")?)
             .map_err(|e| malformed(e.to_string()))?;
+        let statement = match (operation.as_str(), told) {
+            ("act", told @ Signable::Joint(_)) | ("leave", told @ Signable::Leave(_)) => {
+                return self.apply_together(entry, &told, fields, pending, heads, now_ms);
+            }
+            (operation, Signable::Single(statement)) if operation != "leave" => statement,
+            _ => return Err(malformed("a statement of another operation").into()),
+        };
         let world = self.world();
         let target = self.account().as_str();
         require(
@@ -1417,16 +1459,19 @@ impl State {
         } else {
             self.prepared.clone()
         };
-        let signed = self.verify_votes(
+        let keys = self.verify_votes(
             proposal,
             (!act).then_some(entry.issued),
-            &statement,
+            &evidence::statement_bytes(&statement),
             &directory,
             &proofs,
             &prepared,
         )?;
         self.check_new_keys(&new_keys, &carried_keys, &directory, &proofs, key_proofs, &prepared)?;
-        let keys = model::keys_for(&signed, &statement);
+        let signed: Vec<model::Signed> = keys
+            .iter()
+            .map(|key| model::Signed { key: key.clone(), statement: statement.clone() })
+            .collect();
         let (founded, _) = self.owned_laws(
             fields.opt_value("accounts")?,
             fields.opt_value("founded")?,
@@ -1487,15 +1532,7 @@ impl State {
                 directory.len() == self.signer_directory().len(),
                 "an act cannot add keys",
             )?;
-            let received = match &pending.recording {
-                Some((digest, at)) if digest == &entry.env.digest => *at,
-                _ => {
-                    self.recording_time(entry, self.law_recording_home().as_ref(), pending, heads)?
-                }
-            };
-            if received > now_ms {
-                return Err(Outcome::Held("the act's recording is in the future".into()));
-            }
+            let received = self.act_time(entry, pending, heads, now_ms)?;
             if keys.iter().any(|id| self.suspended(id, received))
                 || !model::permits_statement(
                     &world,
@@ -1625,7 +1662,8 @@ impl State {
                 // the veto signature are not installed.
                 let mut cancelled = self.clone();
                 cancelled.prepared = prepared;
-                cancelled.constitution.law = LawFile(law);
+                // The law as written, with the grants that ended still in it.
+                cancelled.constitution.law.0.revision = law.revision;
                 cancelled.constitution.proposals.clear();
                 cancelled.constitution.proposal_homes.clear();
                 return Ok(cancelled);
@@ -1686,8 +1724,10 @@ impl State {
             proposal_homes: BTreeMap::new(),
             directory: Some(directory),
             owned: std::mem::take(&mut next.constitution.owned),
+            left: std::mem::take(&mut next.constitution.left),
         };
         let ended = next.install_owned(&founded);
+        next.keep_ended(proposal.seq);
         for m in &mut next.members {
             if ended.contains(&m.request.member_id()) && m.end_sessions.last() != Some(&entry.seq) {
                 m.end_sessions.push(entry.seq);
@@ -1697,10 +1737,11 @@ impl State {
         // A member whose grant the change ends is revoked here: it is refused from this entry
         // on, and what it wrote before is kept as the entry says (`removed`).
         let mut ended_members = BTreeSet::new();
+        let (before, after) = (self.standing_law().into_owned(), next.standing_law().into_owned());
         for m in &mut next.members {
             let id = m.request.member_id();
-            let was = self.law_in_force().grants.iter().any(|g| g.id == id && g.acts.iter().any(|a| a == MEMBER));
-            let is = next.constitution.law.0.grants.iter().any(|g| g.id == id);
+            let was = carries_member(&before, &id);
+            let is = after.grants.iter().any(|g| g.id == id);
             if was && !is && m.revoked_seq.is_none() {
                 m.revoked_seq = Some(entry.seq);
                 if m.home == super::state::HomeStatus::NotHome {
@@ -1716,6 +1757,9 @@ impl State {
             }
         }
         let ended: Vec<String> = ended_members.into_iter().collect();
+        // Whoever ended while the change waited is out already, on its own entry's word.
+        let gone = self.members_ended_since(proposal.seq);
+        let removed: Vec<String> = removed.into_iter().filter(|id| !gone.contains(id)).collect();
         self.check_removed(&removed, &ended)?;
         // The voters signed the proposal's snapshot. Its boundary is the installation,
         // so a waiting or cancelled proposal never changes record admission.
@@ -1741,11 +1785,15 @@ impl State {
             )?;
             next.let_in(member)?;
         }
-        for change in access {
+        for change in access.into_iter().filter(|change| !gone.contains(&change.member)) {
             // Shares may miss epochs made while the change waited, which the member is owed.
             next.give_more(entry, change, false, None)?;
         }
         for proof in links {
+            let link = crate::v05::member_link::MemberLink::parse(&proof)?;
+            if gone.contains(&link.member) {
+                continue;
+            }
             next.link_member(proof, entry.seq, entry.issued)?;
         }
         Ok(next)
@@ -1806,11 +1854,11 @@ fn access_changes(value: Option<Value>, allowed: bool) -> Result<Vec<AccessChang
 
 /// The members an entry says it ends (`removed`), each with what is kept of what it wrote:
 /// the `kept` and `heads` of a `revoke` (§9.5). The record layer reads them from the entry.
-fn removed_members(value: Option<Value>, changes_law: bool) -> Result<Vec<String>> {
+fn removed_members(value: Option<Value>, ends: bool) -> Result<Vec<String>> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
-    require(changes_law, "only a change of law ends members")?;
+    require(ends, "this operation ends no members")?;
     let Value::Array(items) = value else {
         return Err(malformed("expected the removed members"));
     };
@@ -2172,11 +2220,11 @@ impl State {
         &self,
         proposal: &Entry,
         at_ms: Option<i64>,
-        statement: &model::Statement,
+        statement_bytes: &[u8],
         directory: &BTreeMap<String, Controller>,
         proofs: &BTreeMap<String, Value>,
         prepared: &PreparedKeys,
-    ) -> Result<Vec<model::Signed>> {
+    ) -> Result<Vec<String>> {
         let keys = proposal.env.signer_ids();
         require(
             proposal.env.primary.is_some()
@@ -2184,7 +2232,6 @@ impl State {
                 && proofs.keys().eq(keys.iter()),
             "law evidence and envelope signers differ",
         )?;
-        let statement_bytes = evidence::statement_bytes(statement);
         let mut signed = Vec::new();
         for item in proposal
             .env
@@ -2230,13 +2277,10 @@ impl State {
                     client_data: c,
                 }
             });
-            if check(&statement_bytes, &proof, statement_assertion).ok() != Some(verified) {
+            if check(statement_bytes, &proof, statement_assertion).ok() != Some(verified) {
                 return Err(bad_signature("invalid law statement signature"));
             }
-            signed.push(model::Signed {
-                key: id.clone(),
-                statement: statement.clone(),
-            });
+            signed.push(id.clone());
         }
 
         Ok(signed)

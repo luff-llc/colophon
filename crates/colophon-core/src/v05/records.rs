@@ -883,7 +883,8 @@ impl RecordAuthority {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    revokes.insert(member.to_string(), RevokeInfo { kept, heads });
+                    // A member ends once: a change that waited meanwhile may name it again.
+                    revokes.entry(member.to_string()).or_insert(RevokeInfo { kept, heads });
                 }
             }
         }
