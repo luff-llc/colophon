@@ -442,6 +442,11 @@ fn a_manifest_that_names_a_chunk_of_something_else_does_not_free_it() {
         json!({"digest": digest, "reference": "image", "retain": false}),
     );
     w.e.refresh(w.src.listing()).unwrap();
+    let forged = w.e.blob_manifest(SAVED, digest.as_str().unwrap()).unwrap();
+    assert!(
+        matches!(forged, Outcome::Success { value, .. } if value.chunks[0].path == path),
+        "the library took the manifest"
+    );
     assert!(w.checking_pass().is_empty());
     let gone = w.removable();
     assert_eq!(gone.len(), 1, "only the file's own chunk");
