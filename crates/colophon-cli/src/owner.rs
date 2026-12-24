@@ -103,6 +103,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
     let _run = if changes_library(name, rest) {
         match dirs(env, wanted) {
             Ok((owner, _)) => Some(crate::dir::owner_run_lock(&owner)?),
+            Err(e @ CliError::Usage(_)) if wanted.is_some() => return Err(e),
             Err(_) => None,
         }
     } else {
@@ -327,15 +328,26 @@ fn namespaces(v: &str) -> CliResult<Vec<String>> {
 /// (or the one the key `--as` names is in).
 pub(crate) fn dirs(env: &Env, wanted: Option<&str>) -> CliResult<(MemberDir, MemberDir)> {
     let all = list_members(&env.root)?;
-    let named = |m: &MemberDir| match wanted.map(|w| w.split_once('/').ok_or(w)) {
-        None => true,
-        Some(Ok((account, _))) => m.account.starts_with(account),
-        Some(Err(name)) => {
-            !all.iter().any(|k| k.name == name)
-                || all.iter().any(|k| k.name == name && k.account == m.account)
-        }
+    let (account, name) = match wanted.map(|w| w.split_once('/').ok_or(w)) {
+        None => ("", None),
+        Some(Ok(("", _))) => return Err(usage("--as takes <key> or <library id>/<key>")),
+        Some(Ok((account, name))) => (account, Some(name)),
+        Some(Err(name)) => ("", Some(name)),
     };
-    let owners: Vec<&MemberDir> = all.iter().filter(|m| m.name == OWNER && named(m)).collect();
+    let mut kept: Vec<&str> = all
+        .iter()
+        .filter(|m| m.account.starts_with(account) && name.is_some_and(|n| m.name == n))
+        .map(|m| m.account.as_str())
+        .collect();
+    kept.dedup();
+    // The same key that every other command takes `--as` for, or none.
+    if kept.len() > 1 {
+        return Err(usage("more than one library has that key: pass --as <library id>/<key>"));
+    }
+    let owners: Vec<&MemberDir> = all
+        .iter()
+        .filter(|m| m.name == OWNER && m.account.starts_with(kept.first().copied().unwrap_or(account)))
+        .collect();
     let owner = match owners.as_slice() {
         [one] => (*one).clone(),
         [] => {

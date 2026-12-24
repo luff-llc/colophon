@@ -1908,7 +1908,7 @@ impl State {
                 controllers.insert(c.id(), value);
             }
             let raw = next.keyring.rebuild(&controllers, &serde_json::Map::new());
-            next.keyring = super::keyring::Keyring::parse(raw, 0)
+            next.keyring = super::keyring::Keyring::parse_kept(raw, 0, self.is_v1())
                 .map_err(|e| malformed(format!("the keys break the keyring: {}", e.detail())))?;
         }
         let mut kept = std::mem::take(&mut next.constitution.rules);

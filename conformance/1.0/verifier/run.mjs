@@ -5,7 +5,7 @@ import { EPOCH, openEpoch } from "./epochs.mjs";
 import { KIND } from "./kinds.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { answer, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readWritten, RULE, sha, verify } from "./history.mjs";
+import { answer, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readWritten, RULE, sha, verify, POLICY, RATE, founds } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -169,6 +169,13 @@ expectSame("the fields of an epoch listed", EPOCH, json("../format.json").epoch)
 expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);
+
+// ---- the first entry of a library -------------------------------------------------------------
+const founding = json("../founding/genesis.json");
+for (const c of founding.cases) expectSame(`founding: ${c.why}`, founds(c.entry, founding.now), c.expect);
+if (founding.cases.length === 0) wrong.push("no first entry was found");
+expectSame("the policy and the daily limits listed", { policy: POLICY, rate: RATE, rateHours: 24 }, json("../format.json").founding);
+console.log(`founding: ${founding.cases.length} first entries`);
 
 // ---- the check of a request that someone carried -----------------------------------------------
 const { label, alphabet, bits, values } = json("../format.json").requestCheck;

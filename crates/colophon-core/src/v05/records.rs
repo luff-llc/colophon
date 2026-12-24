@@ -410,15 +410,12 @@ pub fn admit_opened(
     let payload = plaintext.get("payload").unwrap_or(&Value::Null);
     if kind == crate::imports::BATCH_KIND {
         if let Some(children) = payload["children"].as_array() {
+            // A batch gives nobody more than an operation of their own would: every record in it
+            // is held to the kinds and conditions that hold the batch.
             for child in children {
-                if child["kind"]
-                    .as_str()
-                    .is_some_and(crate::imports::blob_kind)
-                {
-                    let admission = admit_opened(child, entry, terms);
-                    if admission != Admission::Admitted {
-                        return admission;
-                    }
+                let admission = admit_opened(child, entry, terms);
+                if admission != Admission::Admitted {
+                    return admission;
                 }
             }
         }
@@ -1118,7 +1115,10 @@ impl RecordAuthority {
     }
     /// The namespaces whose latest epoch is sealed to someone who may no longer read them: a
     /// member that ended, expired, left or was held to less, or a vault since replaced. Each
-    /// needs a new epoch before more is written, however the reader was lost.
+    /// is owed a new epoch, however the reader was lost: a key that may make one does so unasked.
+    /// Until then others go on writing under the old one, for whoever ends a member may be unable
+    /// to make epochs, and nobody else's writing waits for it. What keeps those records from the
+    /// one who left is that an honest home hands it nothing.
     pub fn stale_epochs(&self, at_ms: i64) -> Vec<String> {
         if self.vault_retiring() {
             return Vec::new();
