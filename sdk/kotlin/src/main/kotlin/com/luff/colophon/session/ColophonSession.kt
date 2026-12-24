@@ -504,6 +504,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             val d = a.provider.keyDescriptor()
             ControllerSpec(d, a.label, a.roles, d.form == SignForm.WEBAUTHN, null, listOf()) to a.provider
         }
+        // One of these that is due takes effect in this call, once this device knows what others wrote meanwhile.
+        if (homesConfigured && worker.dueChangeAwaitsSync()) syncNow()
         val outcome = try { val (o, s) = worker.appointHomes(homes, added); apply(s); o }
         catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
         if (homes.isNotEmpty() && !homesConfigured) { homesConfigured = true; set { copy(syncState = HomeSyncState.Idle) } }
