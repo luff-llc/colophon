@@ -2,7 +2,11 @@
 //! the apps' Access page show the same thing. Nothing here signs or changes the account.
 use super::Account;
 use colophon_law::file::law_json;
+use colophon_law::modules::actors::{grant_id, owned_law};
+use colophon_law::modules::grant;
+use colophon_law::modules::grants::scope_of;
 use colophon_law::show::{mermaid, validator_text, Names};
+use colophon_law::store::account_id;
 use colophon_law::{law_keys, preview_all, warnings, Law, Level, Warning, World};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -143,6 +147,24 @@ impl Account {
         view.value["endsWriting"] = self.ends_writing(draft, evidence.founded());
         view.value["endsReading"] = json!(self.law_change_ends_reading(evidence));
         Ok(view)
+    }
+
+    /// This key's own entry for one app: the app account `app.add` founds for this key with
+    /// `nonce` (`{"account", "scope"}`, the scope by namespace as `read`, `propose` or `write`),
+    /// or `None` while the law has no such entry. An app reads it to keep its entry in step
+    /// with the key's access (`app.access`), since a second `app.add` is refused.
+    pub fn law_app(&self, nonce: &str) -> crate::v05::Result<Option<Value>> {
+        let (me, _, law, _) = self.law_parts()?;
+        let founding =
+            owned_law(&me, &[self.me.id().to_owned()]).map_err(|e| crate::v05::malformed(e.0))?;
+        let account = account_id(&founding, nonce);
+        Ok(grant(&law, &grant_id("app", &account)).map(|g| {
+            let scope: serde_json::Map<String, Value> = scope_of(g)
+                .into_iter()
+                .map(|(ns, access)| (ns, json!(access.name())))
+                .collect();
+            json!({"account": account, "scope": scope})
+        }))
     }
 
     /// [`Self::law_preview`] for one named act with its arguments, the accounts it founds

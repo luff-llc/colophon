@@ -1664,6 +1664,12 @@ impl AccountEngine {
     pub fn law_show_json(&self) -> Result<String, AccountError> {
         self.run_early(|e| law_view(e.account().law_show()))
     }
+    /// This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
+    /// or `None` while the law has none. The app keeps it in step with the key's access by
+    /// `app.access`.
+    pub fn law_app_json(&self, nonce: String) -> Result<Option<String>, AccountError> {
+        self.run_early(|e| Ok(e.account().law_app(&nonce)?.map(|v| v.to_string())))
+    }
     /// The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
     pub fn law_graph_json(&self) -> Result<String, AccountError> {
         self.run(|e| law_view(e.account().law_graph()))
