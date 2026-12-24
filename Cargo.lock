@@ -413,6 +413,7 @@ dependencies = [
  "colophon-core",
  "colophon-notes",
  "colophon-saved",
+ "colophon-translate",
  "p256",
  "serde",
  "serde_json",
@@ -547,6 +548,7 @@ version = "0.8.0-dev"
 dependencies = [
  "base64 0.22.1",
  "colophon-core",
+ "colophon-translate",
  "p256",
  "serde",
  "serde_json",
@@ -558,6 +560,7 @@ name = "colophon-notes"
 version = "0.8.0-dev"
 dependencies = [
  "colophon-core",
+ "colophon-translate",
  "serde",
  "serde_json",
  "sha2",
@@ -578,6 +581,7 @@ version = "0.8.0-dev"
 dependencies = [
  "base64 0.22.1",
  "colophon-core",
+ "colophon-translate",
  "serde",
  "serde_json",
 ]
@@ -587,6 +591,7 @@ name = "colophon-translate"
 version = "0.8.0-dev"
 dependencies = [
  "colophon-core",
+ "serde",
  "serde_json",
 ]
 

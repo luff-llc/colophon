@@ -1,5 +1,5 @@
 //! Closed, data-only constraints on a kind's folded records.
-use super::{valid_id, Field, FieldType, FoldContext, KindState, Merge, Record, Writer};
+use super::{valid_id, Field, FieldType, FoldContext, KindState, Merge, Record, Source, Writer};
 use crate::model::OperationView;
 use crate::v05::encoding::{is_lower_hex, Obj};
 use crate::v05::{malformed, require, Result};
@@ -15,6 +15,10 @@ pub(super) struct Rules {
     writers: BTreeMap<String, Choices>,
     /// The field in which a write names the operation it was based on.
     basis: Option<String>,
+    /// Fields a write may change without a basis, if it changes no other.
+    basis_free: Choices,
+    /// Fields that keep the first value they get.
+    once: Choices,
 }
 
 fn object(value: Value) -> Result<Map<String, Value>> {
@@ -132,6 +136,18 @@ impl Rules {
             require(!required.contains(&name), "kind.rules: the basis field cannot be required")?;
             rules.basis = Some(name);
         }
+        if let Some(names) = obj.opt_value("basisFree")? {
+            require(rules.basis.is_some(), "kind.rules: basisFree needs a basis")?;
+            rules.basis_free = choices(names, |f| {
+                fields.contains_key(f) && rules.basis.as_deref() != Some(f)
+            })?;
+        }
+        if let Some(names) = obj.opt_value("once")? {
+            require(merge != Merge::Append, "kind.rules: what is appended is written once anyway")?;
+            rules.once = choices(names, |f| {
+                fields.contains_key(f) && rules.basis.as_deref() != Some(f)
+            })?;
+        }
         obj.finish_closed()?;
         Ok(rules)
     }
@@ -146,6 +162,11 @@ impl Rules {
 
     pub(super) fn has_writers(&self) -> bool {
         !self.writers.is_empty()
+    }
+
+    /// Whether a write that changes these fields has to name its basis.
+    pub(super) fn needs_basis<'a>(&self, mut fields: impl Iterator<Item = &'a str>) -> bool {
+        self.basis.is_some() && !fields.all(|f| f == "id" || self.basis_free.contains(f))
     }
 
     pub(super) fn basis(&self) -> Option<&str> {
@@ -182,6 +203,7 @@ impl Rules {
         prior: Option<&Record>,
         merge: Merge,
         by: Writer<'_>,
+        at: Option<&Source>,
     ) -> std::result::Result<(), String> {
         let before = |name: &str| prior.and_then(|r| r.get(name));
         let after = |name: &str| match payload.get(name) {
@@ -189,11 +211,18 @@ impl Rules {
             given => given.filter(|v| !v.is_null()),
         };
         // Whoever read another state of the record than the one it has here did not decide on this
-        // one. The basis is a field too, so every accepted write leaves its mark in `latest`.
+        // one. The basis is a field too, so every accepted write leaves its mark in `latest`, as
+        // long as it comes after what it names: one that sorts before it would change some fields
+        // and leave the record open to a second write on the same basis.
         if let Some(field) = &self.basis {
             let named = payload.get(field);
-            let latest = prior.and_then(Record::latest).map(|s| s.stamp.id.as_str());
-            if named.is_some() != latest.is_some() || named.and_then(Value::as_str) != latest {
+            let latest = prior.and_then(Record::latest);
+            let before = latest.zip(at).is_some_and(|(l, at)| at.position() <= l.position());
+            let latest = latest.map(|s| s.stamp.id.as_str());
+            let free = named.is_none()
+                && !self.needs_basis(payload.keys().map(String::as_str));
+            let stale = before || named.is_some() != latest.is_some() || named.and_then(Value::as_str) != latest;
+            if stale && !free {
                 return Err(format!("basis: {field}"));
             }
         }
@@ -203,6 +232,11 @@ impl Rules {
                 payload.contains_key(field) || (merge == Merge::Replace && before(field).is_some());
             if writes && !Self::field_writer(writers, by, made) {
                 return Err(format!("writers: {field}"));
+            }
+        }
+        for field in &self.once {
+            if before(field).is_some_and(|v| after(field) != Some(v)) {
+                return Err(format!("once: {field}"));
             }
         }
         for (field, transitions) in &self.transitions {
@@ -237,7 +271,9 @@ impl Rules {
 
     /// Whether a write that takes this field away could ever be accepted.
     pub(super) fn may_clear(&self, field: &str) -> bool {
-        self.basis() != Some(field) && !self.transitions.contains_key(field)
+        self.basis() != Some(field)
+            && !self.transitions.contains_key(field)
+            && !self.once.contains(field)
     }
 
     pub(super) fn widens(&self, old: &Self, fields: &BTreeMap<String, Field>) -> bool {
@@ -261,6 +297,9 @@ impl Rules {
                 })
             && old.writers.keys().all(|f| self.writers.contains_key(f))
             && old.basis == self.basis
+            && old.basis_free.is_subset(&self.basis_free)
+            && old.once.is_subset(&self.once)
+            && self.once.iter().all(|f| old.once.contains(f) || !fields.contains_key(f))
             && old
                 .required_when
                 .iter()
@@ -293,7 +332,12 @@ impl KindState {
                 Err(detail) => json!({"code": "payload", "detail": detail}),
                 Ok(()) => {
                     let detail = self
-                        .validate(kind, &operation.payload, context.writer(&operation.author))
+                        .validate(
+                            kind,
+                            &operation.payload,
+                            context.writer(&operation.author),
+                            Some(&context.source(kind, operation)),
+                        )
                         .err()?;
                     json!({"code": "rule", "detail": detail})
                 }
@@ -316,7 +360,7 @@ impl KindState {
 #[cfg(test)]
 mod tests {
     use super::{KindState, OperationView};
-    use crate::v05::kinds::{Kind, Kinds};
+    use crate::v05::kinds::{Kind, Kinds, Writer};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -346,7 +390,8 @@ mod tests {
             state.validate(
                 &kind,
                 &json!({"id": "x", "status": status}),
-                super::Writer { author: "writer", accepter: None, controller: false, unsettled: false },
+                Writer { author: "writer", accepter: None, controller: false, unsettled: false },
+                None,
             )
         };
         assert!(check("open").is_ok());

@@ -404,6 +404,20 @@ fn a_module_brings_translations_and_an_agent_and_both_are_part_of_what_it_is() {
     let digest = |text: &str| text.split(')').next().map(str::to_owned);
     assert_ne!(digest(&read), digest(&plain));
     w.ok(&install(&file, &[]));
+    // `@` also stands for the section in the kind that a rule makes refs to.
+    let mut open = translation.clone();
+    open["fields"]["on"] =
+        serde_json::json!({"from": "of", "ref": {"namespace": "@.board", "kind": "card"}});
+    let file = changed(&w, |m| {
+        m["translations"] = serde_json::json!({ "tidied-as-card": open })
+    });
+    let text = std::fs::read_to_string(&file).expect("the module");
+    let read = serde_json::from_str(&text).expect("JSON");
+    let module = colophon_law::modules::installed::Module::read(&read).expect("a module");
+    assert!(module.is_open());
+    let module = module.put_into("stock").expect("a section");
+    let on = &module.translations["tidied-as-card"]["fields"]["on"]["ref"];
+    assert_eq!(on["namespace"], "stock.board");
     for wrong in [
         serde_json::json!({"translations": {"other": translation}}),
         serde_json::json!({"translations": [translation]}),
@@ -611,9 +625,31 @@ fn one_module_goes_into_two_sections_of_one_account() {
     assert!(w
         .no(&install(SCRIBE, &["--into", "stock"]))
         .contains("names the sections"));
-    for bad in ["Stock", "a/b", "@", ""] {
+    for bad in [
+        "Stock",
+        "a/b",
+        "@",
+        "",
+        ".",
+        "..",
+        "a..b",
+        "a.",
+        "colophon",
+        "colophon.x",
+    ] {
         w.no(&install(&file, &["--into", bad]));
     }
+    let stray = changed(&w, |m| {
+        m["asks"][0]["acts"] = serde_json::json!(["@read"]);
+    });
+    assert!(w
+        .no(&install(&stray, &["--into", "stock"]))
+        .contains("names no section"));
+    let file = changed(&w, |m| {
+        m["asks"].as_array_mut().expect("asks").remove(1);
+        m["asks"][0]["acts"] = serde_json::json!(["@.read", "@.tidy.write"]);
+        m["kinds"] = serde_json::json!({ "@.tidy": [{ "name": "answer" }] });
+    });
     w.ok(&install(&file, &["--into", "stock"]));
     let one = w.law();
     w.ok(&install(&file, &["--into", "notes"]));

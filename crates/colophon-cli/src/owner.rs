@@ -14,7 +14,7 @@
 //!
 //! Software keys are stored in mode-0600 files.
 use crate::args::{default_kinds, Ask};
-use crate::commands::{ok, publish_write, Reply};
+use crate::commands::{accepted, ok, publish_write, Reply};
 use crate::dir::{hex, list_members, lock, MemberDir, Replica};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, identity_of, sign_steps, Env, Session};
@@ -2728,9 +2728,16 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         Ok(a) => a,
         Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
     };
-    s.act(action)?;
-    let value = json!({"ok": true, "namespace": ns, "kind": kind});
-    let mut reply = publish_write(env, &mut s, value);
+    let stored = s.act(action)?;
+    // `…/<clock>-<operation>.json`
+    let name = stored.last().and_then(|(path, _)| path.strip_suffix(".json"));
+    let operation = name.and_then(|name| name.rsplit_once('-')).map_or("", |(_, id)| id);
+    let value = json!({"ok": true, "namespace": ns, "kind": kind, "operation": operation});
+    let reply = publish_write(env, &mut s, value);
+    let mut reply = accepted(env, &mut s, reply, ns, kind, operation);
+    if reply.value["ok"] == false {
+        return Ok(reply);
+    }
     let suffix = if reply.value["published"] == true {
         ""
     } else {

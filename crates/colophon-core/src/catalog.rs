@@ -124,6 +124,7 @@ pub fn missing(declared: &serde_json::Value) -> Vec<CatalogNamespace> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

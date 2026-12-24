@@ -771,7 +771,7 @@ fn module_text(m: &Module) -> String {
             let part = |name: &str| t[side][name].as_str().unwrap_or("?").to_owned();
             format!("{}/{}", part("namespace"), part("kind"))
         };
-        out += &format!("  brings the translation {name:?} of {:?} to {:?}\n", end("from"), end("to"));
+        out += &format!("  brings the translation {name:?} of {:?} to {:?}, which \"colophon module install\" puts into the library\n", end("from"), end("to"));
     }
     if m.agent.is_some() {
         out += "  brings what its agent is told (see its \"agent\")\n";

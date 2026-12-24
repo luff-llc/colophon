@@ -4525,6 +4525,8 @@ fn a_kind_namespace_offers_search_and_a_write_tool_per_kind_by_grant() {
         (json!({"id": id, "about": "Now", "clear-fields": ["about"]}), Some("invalidPayload"), json!("Years")),
         (json!({"id": id, "clear-fields": ["name"]}), Some("invalidPayload"), json!("Years")),
         (json!({"id": id, "clear-fields": []}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "name": "Tolstoy", "clear-fields": "about"}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "name": "Tolstoy", "clear-fields": ["about", 7]}), Some("invalidPayload"), json!("Years")),
         (json!({"id": id, "clear-fields": ["about"]}), None, Value::Null),
     ] {
         let said = call_tool(&mut w, &mut f.host, "reading.projects__project", input.clone(), None);
@@ -4867,7 +4869,7 @@ fn one_of_two_agents_gets_a_request_in_any_arrival_order() {
     kinds_v2_merge(&mut f, taken[0].clone());
     let late = member_session(&f, &agents[1]).begin_write("work", "request",
         json!({"id": "r", "state": "working", "basis": basis}), Level::Write, f.host.fresh());
-    assert!(matches!(late, Err(Failure::Malformed(ref why)) if why.contains("basis")), "{late:?}");
+    assert!(matches!(late, Err(Failure::Refused(Reason::Outdated))), "{late:?}");
     kinds_v2_merge(&mut f, taken[1].clone());
 
     let (read, refused) = (kinds_v2_read(&f.account), rows(&f.account));

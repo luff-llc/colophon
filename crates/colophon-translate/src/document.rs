@@ -12,6 +12,8 @@ pub const FORMAT: &str = "colophon/translation/1";
 pub const ENGINE: &str = "fields/1";
 const LARGEST: usize = 65_536;
 const DEEPEST: usize = 64;
+/// The largest whole number every reader holds exactly.
+pub(crate) const MOST: u64 = (1 << 53) - 1;
 
 /// A kind, by the namespace that declares it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,11 +32,16 @@ impl std::fmt::Display for KindName {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum How {
     Plain,
-    /// Pairs of theirs and ours, and the value for anything else.
+    /// Pairs of theirs and ours, and the value for anything else. `null` on our side is a field that
+    /// is not there.
     Values(Vec<(Value, Value)>, Option<Value>),
     Times(i64),
+    /// Divided by this and rounded down.
+    Per(i64),
     One,
     First,
+    /// The `ref` to the record of this kind that has the value as its `id`.
+    Ref(KindName),
 }
 
 /// Where a field's value comes from.
@@ -58,7 +65,10 @@ pub struct Translation {
     pub to: KindName,
     pub(crate) only: BTreeMap<String, Vec<Value>>,
     pub(crate) fields: BTreeMap<String, Rule>,
-    pub(crate) back: Map<String, Value>,
+    /// What a record made through it starts with. `None` if it is only for reading.
+    pub(crate) back: Option<Map<String, Value>>,
+    /// What to write so that a record is not shown any more. Empty if it does not say.
+    pub(crate) remove: Map<String, Value>,
 }
 
 fn malformed<T>(why: impl Into<String>) -> Result<T, Refused> {
@@ -127,6 +137,17 @@ fn text(v: &Value) -> Result<Vec<u8>, Refused> {
     canonical(v).map_err(|e| Refused::new(Code::Malformed, e.to_string()))
 }
 
+/// Whether every number is written as a whole one that any reader holds exactly. `1.0` is not:
+/// after parsing, some languages cannot tell it from `1`.
+fn whole_numbers(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => n.as_i64().is_some_and(|n| n.unsigned_abs() <= MOST),
+        Value::Array(items) => items.iter().all(whole_numbers),
+        Value::Object(m) => m.values().all(whole_numbers),
+        _ => true,
+    }
+}
+
 fn listed(v: &Value, most: usize, what: &str) -> Result<Vec<Value>, Refused> {
     match v.as_array() {
         Some(items) if (1..=most).contains(&items.len()) => Ok(items.clone()),
@@ -150,12 +171,12 @@ fn rule(v: &Value) -> Result<Rule, Refused> {
     let Some(field) = need(m, "from", "a rule")?.as_str() else {
         return malformed("\"from\" names a field");
     };
-    let how: Vec<&str> = ["values", "times", "list"]
+    let how: Vec<&str> = ["values", "times", "per", "list", "ref"]
         .into_iter()
         .filter(|k| m.contains_key(*k))
         .collect();
     if how.len() > 1 {
-        return malformed("a rule has one of \"values\", \"times\" and \"list\"");
+        return malformed("a rule has one of \"values\", \"times\", \"per\", \"list\" and \"ref\"");
     }
     let mut names = vec!["from", "absent"];
     names.extend(&how);
@@ -176,10 +197,12 @@ fn rule(v: &Value) -> Result<Rule, Refused> {
             }
             How::Values(pairs, m.get("else").cloned())
         }
-        Some(&"times") => match m["times"].as_i64() {
-            Some(n) if (2..=1_000_000_000).contains(&n) => How::Times(n),
-            _ => return malformed("\"times\" is from 2 to 1,000,000,000"),
+        Some(&name @ ("times" | "per")) => match m[name].as_i64() {
+            Some(n) if (2..=1_000_000_000).contains(&n) && name == "times" => How::Times(n),
+            Some(n) if (2..=1_000_000_000).contains(&n) => How::Per(n),
+            _ => return malformed(format!("\"{name}\" is from 2 to 1,000,000,000")),
         },
+        Some(&"ref") => How::Ref(kind_name(&m["ref"], "\"ref\"")?),
         Some(_) => match m["list"].as_str() {
             Some("one") => How::One,
             Some("first") => How::First,
@@ -195,6 +218,11 @@ fn rule(v: &Value) -> Result<Rule, Refused> {
 }
 
 impl Translation {
+    /// Whether anything may be written through it: not with `"back": false`.
+    pub fn can_write(&self) -> bool {
+        self.back.is_some()
+    }
+
     /// Read a document. One for a newer reader is [`Code::Later`], anything else that is not a
     /// translation [`Code::Malformed`].
     pub fn read(document: &Value) -> Result<Translation, Refused> {
@@ -223,13 +251,16 @@ impl Translation {
             _ => return malformed(format!("\"engine\" is not \"{ENGINE}\"")),
         }
         let names = [
-            "format", "engine", "name", "about", "from", "to", "only", "fields", "back",
+            "format", "engine", "name", "about", "from", "to", "only", "fields", "back", "remove",
         ];
         closed(m, &names, what)?;
         if canonical_bounded_at(document, LARGEST, DEEPEST).is_err() {
             return malformed(format!(
                 "it is over {LARGEST} bytes or nests over {DEEPEST} deep"
             ));
+        }
+        if !whole_numbers(document) {
+            return malformed("a number in it is not a whole one between -(2^53 - 1) and 2^53 - 1");
         }
         let about = match m.get("about") {
             None => String::new(),
@@ -253,8 +284,19 @@ impl Translation {
             .map(|(field, v)| Ok((field.clone(), rule(v)?)))
             .collect::<Result<_, Refused>>()?;
         let back = match m.get("back") {
+            None => Some(Map::new()),
+            Some(Value::Bool(false)) => None,
+            Some(v) => Some(object(v, "\"back\"")?.clone()),
+        };
+        let remove = match m.get("remove") {
             None => Map::new(),
-            Some(v) => object(v, "\"back\"")?.clone(),
+            Some(_) if back.is_none() => {
+                return malformed("nothing is removed through what is only for reading")
+            }
+            Some(v) => match object(v, "\"remove\"")? {
+                m if m.is_empty() => return malformed("\"remove\" writes something"),
+                m => m.clone(),
+            },
         };
         Ok(Translation {
             name,
@@ -264,6 +306,7 @@ impl Translation {
             only,
             fields,
             back,
+            remove,
         })
     }
 }

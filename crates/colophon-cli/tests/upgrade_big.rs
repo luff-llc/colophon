@@ -747,7 +747,8 @@ impl Maker {
                 ("connections", "connection", json!({"id": self.own("connection"), "from": line(&from), "relation": "supports",
                     "to": {"namespace": PROJECTS, "kind": "project", "id": to}, "reason": r.words()}))
             }
-            11 => ("library", "app", json!({"id": self.id(r, "app"), "name": "An app", "publisher": "Someone", "link": "https://example.org/app"})),
+            // Only the owner's own devices write one.
+            11 if !a.limited => ("library", "app", json!({"id": self.id(r, "app"), "name": "An app", "publisher": "Someone", "link": "https://example.org/app"})),
             _ => ("library.purchases", "purchase", json!({"id": self.own("purchase"), "app": "app", "product": "one", "jws": "a.b.c"})),
         })
     }

@@ -6,7 +6,7 @@ use colophon_core::v05::kinds::{Kind, Kinds};
 use colophon_core::v05::terms::valid_namespace;
 use colophon_law::file::parse_json;
 use colophon_law::modules::installed::Module;
-use colophon_translate::{Installed, KindName, Translation};
+use colophon_translate::{parts, Installed, KindName, Translation};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -74,11 +74,6 @@ pub fn check(document: &Value, into: Option<&str>) -> Result<Checked, String> {
             _ => unknown.push(format!("rule {name} is for an engine this version lacks")),
         }
     }
-    for ask in &module.asks {
-        for act in ask.acts.iter().filter(|act| act.starts_with('@')) {
-            wrong.push(format!("ask {}: {act:?} names no section", ask.id));
-        }
-    }
     if module.agent.is_some() {
         unknown.push("its agent is checked by what runs it".into());
     }
@@ -89,12 +84,14 @@ pub fn check(document: &Value, into: Option<&str>) -> Result<Checked, String> {
     })
 }
 
-/// Check a translation against the kinds the module brings, as far as it brings them.
+/// Check a translation against the kinds the module brings and those of the built-in parts, as far
+/// as it is between them.
 fn translation(document: &Value, kinds: &BTreeMap<&str, Kinds>) -> Result<Option<String>, String> {
     let t = Translation::read(document).map_err(|e| e.to_string())?;
     let find = |end: &KindName| -> Result<Option<Kind>, String> {
+        let part = parts().iter().find(|p| p.name == *end);
         match kinds.get(end.namespace.as_str()) {
-            None => Ok(None),
+            None => Ok(part.map(|p| p.kind.clone())),
             Some(brought) => match brought.get(&end.kind) {
                 Some(kind) => Ok(Some(kind.clone())),
                 None => Err(format!(
@@ -104,6 +101,12 @@ fn translation(document: &Value, kinds: &BTreeMap<&str, Kinds>) -> Result<Option
             },
         }
     };
+    if t.can_write() && parts().iter().any(|p| p.name == t.from) {
+        return Err(format!(
+            "{} is written only by its own commands, so this needs \"back\": false",
+            t.from
+        ));
+    }
     let (from, to) = (find(&t.from)?, find(&t.to)?);
     match (from, to) {
         (Some(from), Some(to)) => {
@@ -112,7 +115,7 @@ fn translation(document: &Value, kinds: &BTreeMap<&str, Kinds>) -> Result<Option
         }
         (from, _) => {
             let missing = if from.is_none() { &t.from } else { &t.to };
-            Ok(Some(format!("the library has to have {missing}")))
+            Ok(Some(format!("the module does not bring {missing}")))
         }
     }
 }
@@ -228,8 +231,9 @@ mod tests {
             ("has no asks", &|m| {
                 m["translations"]["ask-as-answer"]["from"]["kind"] = "asks".into()
             }),
-            ("names no section", &|m| {
-                m["asks"][0]["acts"][0] = "@read".into()
+            ("needs \"back\": false", &|m| {
+                let t = &mut m["translations"]["ask-as-answer"];
+                t["from"] = json!({"namespace": "reading.saved", "kind": "item"});
             }),
             (
                 "rule hours",
@@ -240,6 +244,26 @@ mod tests {
             let out = wrong(change);
             assert!(out.contains(says), "{says}: {out:?}");
         }
+    }
+
+    #[test]
+    fn an_at_sign_that_names_no_section_is_refused() {
+        let mut m = module();
+        m["asks"][0]["acts"][0] = "@read".into();
+        for into in [None, Some("stock")] {
+            let refused = check(&m, into).err().unwrap();
+            assert!(refused.contains("names no section"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_built_in_part_is_read_from() {
+        let mut m = module();
+        let t = &mut m["translations"]["ask-as-answer"];
+        t["from"] = json!({"namespace": "reading.saved", "kind": "item"});
+        t["back"] = json!(false);
+        let read = check(&m, None).unwrap();
+        assert_eq!((read.wrong, read.unknown), (vec![], vec![]));
     }
 
     #[test]

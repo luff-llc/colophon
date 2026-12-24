@@ -7,12 +7,14 @@
 //! and `conformance/translation/cases.json` holds examples.
 
 mod document;
+mod part;
 mod row;
 
 use std::fmt;
 
 pub use document::{KindName, Translation, ENGINE, FORMAT};
-pub use row::{way, Installed, Read, Record, Row, Way, MOST_STEPS};
+pub use part::{parts, Part};
+pub use row::{way, Installed, Read, Record, Row, View, Way, MOST_STEPS};
 
 /// Why something was not done, as the cases name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -25,7 +25,7 @@ public enum LibraryCatalog {
     public static let tiers = CatalogNamespace(namespace: "library.tiers", kindsJSON: #"[{"fields":{"tier":{"max":16,"type":"string"}},"maxBytes":1024,"merge":"replace","name":"tier","required":["tier"],"rules":{"transitions":{"tier":{"":["local","public","tailnet","tunnel"],"local":["public","tailnet","tunnel"],"public":["local","tailnet","tunnel"],"tailnet":["local","public","tunnel"],"tunnel":["local","public","tailnet"]}},"writers":{"tier":["controllers"]}},"version":2}]"#)
 
     /// How records of one kind read as records of another, declared when the first translation is installed.
-    public static let translations = CatalogNamespace(namespace: "library.translations", kindsJSON: #"[{"fields":{"document":{"max":65536,"type":"json"},"removed":{"type":"boolean"}},"maxBytes":70000,"merge":"replace","name":"translation","required":["document"],"rules":{"writers":{"document":["controllers"]}},"version":2}]"#)
+    public static let translations = CatalogNamespace(namespace: "library.translations", kindsJSON: #"[{"fields":{"brought":{"max":64,"type":"string"},"document":{"max":65536,"type":"json"},"module":{"max":256,"type":"string"},"removed":{"type":"boolean"}},"maxBytes":70000,"merge":"replace","name":"translation","required":["document"],"rules":{"writers":{"document":["controllers"]}},"version":2}]"#)
 
     public static let namespaces: [CatalogNamespace] = [
         CatalogNamespace(namespace: "connections", kindsJSON: #"[{"fields":{"from":{"type":"ref"},"reason":{"max":2000,"type":"string"},"relation":{"max":32,"type":"string"},"to":{"type":"ref"},"via":{"max":32,"type":"string"}},"maxBytes":8192,"merge":"fields","name":"connection","required":["from","to"],"version":1}]"#),

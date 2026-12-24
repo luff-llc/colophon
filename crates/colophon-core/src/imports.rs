@@ -981,6 +981,13 @@ impl VerifiedOperation {
                 kind.point_links(&mut payload, |namespace, kind, id| {
                     revisions.item(namespace.unwrap_or(&self.namespace), kind, id)
                 });
+                // The write it was based on has another ID there.
+                if let Some(based) = kind.basis().and_then(|field| payload.get_mut(field)) {
+                    let id = based.as_str().and_then(|id| revisions.new_id(&self.namespace, id));
+                    if let Some(id) = id {
+                        *based = json!(id);
+                    }
+                }
             }
         } else if let (Some(module), Some(ids)) = (modules.module(&self.namespace), revisions.ids.get(&self.namespace)) {
             self.point_operations(module, revisions, &mut payload, &|id| ids.get(id));
@@ -3142,7 +3149,12 @@ impl Account {
                         position: None,
                     };
                     if let Err(detail) =
-                        state.validate(kind, &projected.payload, fold.writer(&projected.author))
+                        state.validate(
+                            kind,
+                            &projected.payload,
+                            fold.writer(&projected.author),
+                            Some(&fold.source(kind, &projected)),
+                        )
                     {
                         if mode == ImportMode::BringIn {
                             out.exclude(op);

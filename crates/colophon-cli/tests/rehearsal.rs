@@ -1879,6 +1879,34 @@ fn a_library_brought_back_does_not_double_its_own_records() {
     assert!(read.contains(r#""state":"done""#), "a change made here since stays: {read}");
 }
 
+/// A write names the operation it was based on, and that has another ID once it has moved.
+#[test]
+fn a_write_that_names_its_basis_moves() {
+    let rig = Rig::new();
+    let kinds = rig.owner_root.with_extension("requests.json");
+    std::fs::write(&kinds, json!([
+        {"name": "request", "version": 2, "merge": "fields", "maxBytes": 400, "required": ["state"],
+            "fields": {"state": {"type": "string"}, "basis": {"type": "id"}}, "rules": {"basis": "basis"}},
+    ]).to_string()).unwrap();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let old = made["account"].as_str().unwrap();
+    rig.owner_ok(&["--as", &format!("{old}/owner"), "namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
+    std::fs::remove_file(&kinds).unwrap();
+    let write = |id: &str, payload: Value| {
+        let wrote = rig.owner_ok(&["--as", &format!("{id}/device"), "write", "work", "request", &payload.to_string()]);
+        wrote["operation"].as_str().unwrap_or_else(|| panic!("{wrote:#}")).to_owned()
+    };
+    let open = write(old, json!({"id": "a", "state": "open"}));
+    let taken = write(old, json!({"id": "a", "state": "taken", "basis": open}));
+    write(old, json!({"id": "a", "state": "done", "basis": taken}));
+    let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    let moved = rig.owner_ok(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]);
+    let new = moved["into"].as_str().unwrap();
+    let state = rig.owner_ok(&["--as", &format!("{new}/device"), "read", "work"])["value"]["state"].clone();
+    assert!(state.to_string().contains(r#""state":"done""#), "{state:#}");
+    assert!(!state.to_string().contains(&taken), "it names the write that is here: {state:#}");
+}
+
 /// The new library exists from the moment it is whole here: a run cut off before its home has any
 /// of it goes on with that library, and does not make another.
 #[test]

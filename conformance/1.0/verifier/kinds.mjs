@@ -6,7 +6,7 @@ import { accepts, fits } from "../../translation/reader.mjs";
 /** What this reader knows of kind documents. A later `language` may hold anything else. */
 export const KIND = {
   language: 1, required: ["name", "version", "merge", "fields", "required", "maxBytes"], optional: ["language", "rules"],
-  rules: ["transitions", "requiredWhen", "writers", "basis"],
+  rules: ["transitions", "requiredWhen", "writers", "basis", "basisFree", "once"],
   merge: ["replace", "fields", "append"], types: ["string", "integer", "boolean", "bytes", "timestamp", "id", "ref", "list", "json"],
   most: 64, largest: 16384, largestPayload: 262144,
 };
@@ -54,6 +54,7 @@ function standsFor(field, text) {
   return /^(true|false|0|-?[1-9][0-9]*)$/.test(text) && accepts(field, JSON.parse(text));
 }
 const isValue = (v, text) => v !== undefined && typeof v !== "object" && String(v) === text;
+const same = (a, b) => b !== undefined && canonical(a) === canonical(b);
 
 function readRules({ rules, fields, merge, required }) {
   closed(rules, [], KIND.rules);
@@ -80,22 +81,35 @@ function readRules({ rules, fields, merge, required }) {
     need(isText(rules.basis) && Object.hasOwn(fields, rules.basis) && fields[rules.basis].type === "id", "a basis");
     need(merge === "fields" && !required.includes(rules.basis), "a basis nobody could name");
   }
+  if (Object.hasOwn(rules, "basisFree")) {
+    need(Object.hasOwn(rules, "basis"), "nothing to be free of");
+    each(rules.basisFree, (n) => Object.hasOwn(fields, n) && n !== rules.basis);
+  }
+  if (Object.hasOwn(rules, "once")) {
+    need(merge !== "append", "appended records are not written again");
+    each(rules.once, (n) => Object.hasOwn(fields, n) && n !== rules.basis);
+  }
 }
 
 /** The rule a write breaks, given the record as it is and the operation that last wrote it. */
 function broken(kind, { author, accepter, controller, payload }, record) {
-  const { transitions = {}, requiredWhen = {}, writers = {}, basis } = kind.rules ?? {};
+  const { transitions = {}, requiredWhen = {}, writers = {}, basis, basisFree, once = [] } = kind.rules ?? {};
   const own = (o, name) => (Object.hasOwn(o, name) ? o[name] : undefined);
   const before = (name) => own(record?.value ?? {}, name);
   // `null` takes a field away.
   const after = (name) => (kind.merge === "fields" && !Object.hasOwn(payload, name) ? before(name) : own(payload, name) ?? undefined);
-  if (basis !== undefined && own(payload, basis) !== record?.operation) return "basis";
+  const free = basisFree !== undefined && !Object.hasOwn(payload, basis) &&
+    Object.keys(payload).every((name) => name === "id" || basisFree.includes(name));
+  if (basis !== undefined && !free && own(payload, basis) !== record?.operation) return "basis";
   for (const [name, who] of Object.entries(writers)) {
     const writes = Object.hasOwn(payload, name) || (kind.merge === "replace" && before(name) !== undefined);
     // Whoever accepted a proposal stands behind it as its author does.
     const by = accepter === undefined ? [author] : [author, accepter];
     if (writes && !who.some((w) => w === "any" || by.includes(w) || (w === "controllers" && controller) ||
       (w === "maker" && (record === undefined || by.includes(record.maker))))) return "writers";
+  }
+  for (const name of once) {
+    if (before(name) !== undefined && !same(before(name), after(name))) return "once";
   }
   for (const [name, steps] of Object.entries(transitions)) {
     const [from, to] = [before(name), after(name)];

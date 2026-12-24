@@ -420,7 +420,9 @@
       "transitions",
       "requiredWhen",
       "writers",
-      "basis"
+      "basis",
+      "basisFree",
+      "once"
     ],
     "merge": [
       "replace",
