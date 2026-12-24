@@ -311,16 +311,9 @@ impl DomainModule for ListeningPodcasts {
     }
 
     fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
-        use colophon_core::imports::translate_revision_fields;
-        translate_revision_fields(payload, &["expect", "expectedPosition", "expectedState", "resolves"], revisions);
-        for event in payload
-            .get_mut("events")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            translate_revision_fields(event, &["expectedPosition", "expectedState"], revisions);
-        }
+        // A citation names its source as it was cited: the answer to a question is bound to the
+        // digest of those citations, and the blob digest in each one finds the words.
+        colophon_core::imports::translate_revisions(payload, &["reference"], revisions);
     }
 
     fn namespace(&self) -> &'static str {

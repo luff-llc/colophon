@@ -3758,7 +3758,9 @@ fn malformed_next_header_allows_revoke() {
 // Namespaces after creation, declared with kind documents (0.6 design, items 3 and 4).
 
 use colophon_core::v05::history::verify_history;
-use colophon_core::v05::records::{EpochKeys, RecordAuthority};
+use colophon_core::v05::records::{
+    judge_records, EpochKeys, OperationHeader, Outcome, RecordAuthority,
+};
 use colophon_core::v05::write::records::{prepare_operation, NamespaceDeclaration, OperationSpec};
 
 fn kinds_file(name: &str) -> Vec<Value> {
@@ -6186,7 +6188,6 @@ fn several_acts_are_one_change_and_the_kit_can_make_them_after_the_recovery_dela
         .account
         .begin_acts(&[one, two], vec![], std::slice::from_ref(&f.d), None)
         .unwrap();
-    let evidence = prove_keys(&f.host, evidence);
     sign_law(&mut f, evidence);
     assert_eq!(f.account.law_revision(), revision + 1);
     assert!([&first, &second].iter().all(|id| f
@@ -6206,7 +6207,6 @@ fn several_acts_are_one_change_and_the_kit_can_make_them_after_the_recovery_dela
         .begin_recovery_acts(&acts, vec![], std::slice::from_ref(&f.k), None)
         .unwrap();
     assert!(matches!(evidence.change(), LawChange::ProposeRecovery(_)));
-    let evidence = prove_keys(&f.host, evidence);
     sign_law(&mut f, evidence);
     let proposal = record_head(&mut f, &home);
     let has = |f: &Fixture, id: &str| f.account.controllers().iter().any(|c| c.id == id);
@@ -6237,7 +6237,6 @@ fn an_approver_lets_an_agent_in_without_changing_the_law_itself() {
             None,
         )
         .unwrap();
-    let evidence = prove_keys(&f.host, evidence);
     sign_law(&mut f, evidence);
 
     let agent = f.host.identity(55);
@@ -6265,4 +6264,197 @@ fn an_approver_lets_an_agent_in_without_changing_the_law_itself() {
     // It hands out no records, only the calls its own grant lists.
     let more = json!({"member": agent, "records": [{"namespace": "notes", "access": "read"}]});
     assert!(admit(&f, "member.access", &more).is_err());
+}
+
+/// The member keeps reading and may no longer write; the row the entry keeps its writing by.
+fn stop_writing(f: &mut Fixture, member: &str) -> Value {
+    let args = json!({"member": member, "scope": {"notes": "read"}});
+    let ends = f.account.act_preview("member.limit", &args).unwrap().value["endsWriting"].clone();
+    let evidence = f
+        .account
+        .begin_act("member.limit", &args, vec![], std::slice::from_ref(&f.d), None)
+        .unwrap()
+        .approve_final_sync(ends.as_array().unwrap())
+        .unwrap();
+    sign_law(f, evidence);
+    let bodies = f.account.objects().entries.iter().map(|entry| {
+        let entry: Value = serde_json::from_slice(entry).unwrap();
+        let body = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+        serde_json::from_slice::<Value>(&body).unwrap()
+    });
+    let kept: Vec<Value> = bodies.filter_map(|body| body.get("retained").cloned()).collect();
+    assert_eq!(kept.len(), 1);
+    kept[0][0].clone()
+}
+
+#[test]
+fn a_member_that_stops_writing_keeps_a_long_history_by_its_newest_record() {
+    let (mut f, writer) = with_writer();
+    for n in 2..30 {
+        member_writes(&mut f, &writer, &format!("b{n}"), &format!("Page {n}"));
+    }
+    // Written before the change, and never seen by the owner.
+    let mut late = member_session(&f, &writer);
+    let late = write_note(&mut late, &mut f.host, "late", "Too late");
+
+    let row = stop_writing(&mut f, &writer);
+    assert_eq!(row["heads"].as_array().unwrap().len(), 1);
+    assert_eq!(row["digests"], json!([]));
+    let kept = |f: &Fixture| {
+        let shown = notebooks(f);
+        shown.contains("Plans") && (2..30).all(|n| shown.contains(&format!("Page {n}")))
+    };
+    assert!(kept(&f));
+
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: late.records }, now).unwrap();
+    assert!(kept(&f) && !notebooks(&f).contains("Too late"));
+
+    // A device that holds the chain in part cannot tell what is not on it yet: it refuses
+    // nothing until it holds the rest.
+    let auth = RecordAuthority::from_objects(f.account.objects(), now).unwrap();
+    let refused = |records: &[HeldRecord]| {
+        judge_records(&auth, &EpochKeys::new(), records)
+            .records
+            .iter()
+            .filter(|r| r.outcome == Outcome::Refused("notGranted"))
+            .count()
+    };
+    let clock = |r: &HeldRecord| OperationHeader::parse(&r.bytes).unwrap().0.clock;
+    let mut held = f.account.records().to_vec();
+    held.sort_by_key(clock);
+    assert_eq!((held.len(), refused(&held)), (30, 1));
+    held.remove(9);
+    assert_eq!(refused(&held), 0);
+}
+
+#[test]
+fn a_limited_approver_cannot_undo_or_block_a_waiting_recovery() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let approver = f.host.identity(54);
+    let ends = f.account.now_ms() / 1000 + 90 * 86_400;
+    let key = f.host.raw_controller(&approver, "CI", &["approve"]);
+    let args = json!({"key": key, "services": {"https://deploy.example": ["deploy"]},
+        "expires": ends, "longest": 7_200});
+    let evidence = f
+        .account
+        .begin_act("approver.add", &args, vec![], std::slice::from_ref(&f.d), None)
+        .unwrap();
+    sign_law(&mut f, evidence);
+
+    let date = colophon_core::v05::write::format_date;
+    let ask = |f: &Fixture, agent: &str| {
+        let terms = json!({"services": [{"audience": "https://deploy.example", "purposes": ["deploy"]}],
+            "expires": date(f.account.now_ms() + HOUR / 2)});
+        let request =
+            request_for(f, &f.host, agent, "Deploy", "agent", terms.clone(), f.account.now_ms());
+        json!({"request": b64(&request.raw), "terms": terms})
+    };
+    let admit = |f: &mut Fixture, act: &str, args: &Value| {
+        let seed = f.host.fresh();
+        f.account.begin_admit(act, args, std::slice::from_ref(&approver), Some(seed))
+    };
+    let first = f.host.identity(55);
+    let args = ask(&f, &first);
+    let evidence = admit(&mut f, "member.add", &args).unwrap();
+    sign_law(&mut f, evidence);
+
+    // The recovery gives that member more time.
+    let longer = |f: &Fixture, ms: i64| json!({"member": first, "expires": date(f.account.now_ms() + ms)});
+    let evidence = f
+        .account
+        .begin_recovery_acts(
+            &[
+                ("device.remove".to_owned(), json!({"key": f.d})),
+                ("member.access".to_owned(), longer(&f, 40 * 24 * HOUR)),
+            ],
+            vec![],
+            std::slice::from_ref(&f.k),
+            None,
+        )
+        .unwrap();
+    assert!(matches!(evidence.change(), LawChange::ProposeRecovery(_)));
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+
+    let args = longer(&f, HOUR);
+    let refused = admit(&mut f, "member.access", &args).unwrap_err();
+    assert_eq!(refused.detail(), "a change that waits gives this member access");
+    let second = f.host.identity(56);
+    let args = ask(&f, &second);
+    let evidence = admit(&mut f, "member.add", &args).unwrap();
+    sign_law(&mut f, evidence);
+    let has = |f: &Fixture, id: &str| f.account.members().iter().any(|m| m.member.id == id);
+    assert!(has(&f, &second));
+
+    f.account.advance(f.account.now_ms() + 30 * 24 * HOUR).unwrap();
+    let enact = f.account.begin_law_enact(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    assert!(f.account.controllers().iter().all(|c| c.id != f.d));
+    let state = RecordAuthority::from_objects(f.account.objects(), f.account.now_ms()).unwrap();
+    let granted = |id: &str| state.state().member_granted_at(id, false, f.account.now_ms());
+    assert!(granted(&first) && !granted(&second));
+}
+
+#[test]
+fn writing_given_while_a_recovery_waits_does_not_block_it() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let approver = f.host.identity(54);
+    let ends = f.account.now_ms() / 1000 + 90 * 86_400;
+    let key = f.host.raw_controller(&approver, "CI", &["approve"]);
+    let args = json!({"key": key, "scope": {"notes": "write"}, "expires": ends});
+    let evidence = f
+        .account
+        .begin_act("approver.add", &args, vec![], std::slice::from_ref(&f.d), None)
+        .unwrap();
+    sign_law(&mut f, evidence);
+
+    let agent = f.host.identity(55);
+    let until = |f: &Fixture, terms: Value| {
+        let mut terms = terms;
+        terms["expires"] =
+            json!(colophon_core::v05::write::format_date(f.account.now_ms() + 60 * 24 * HOUR));
+        terms
+    };
+    let (asked, given) = (until(&f, agent_terms("write")), until(&f, agent_terms("read")));
+    let request = request_for(&f, &f.host, &agent, "Agent", "agent", asked, f.account.now_ms());
+    let args = json!({"request": b64(&request.raw), "terms": given});
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_admit("member.add", &args, std::slice::from_ref(&approver), Some(seed))
+        .unwrap();
+    sign_law(&mut f, evidence);
+
+    let evidence = f
+        .account
+        .begin_recovery_acts(
+            &[
+                ("device.remove".to_owned(), json!({"key": f.d})),
+                ("member.limit".to_owned(), json!({"member": agent, "scope": {"notes": "read"}})),
+            ],
+            vec![],
+            std::slice::from_ref(&f.k),
+            None,
+        )
+        .unwrap();
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+
+    let args = json!({"member": agent, "records": [{"namespace": "notes", "access": "write"}]});
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_admit("member.access", &args, std::slice::from_ref(&approver), Some(seed))
+        .unwrap();
+    sign_law(&mut f, evidence);
+    member_writes(&mut f, &agent, "b1", "Plans");
+    assert!(notebooks(&f).contains("Plans"));
+
+    f.account.advance(f.account.now_ms() + 30 * 24 * HOUR).unwrap();
+    let enact = f.account.begin_law_enact(&proposal).unwrap();
+    run(&mut f.account, &f.host, enact);
+    assert!(!notebooks(&f).contains("Plans"));
 }

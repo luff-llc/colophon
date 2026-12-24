@@ -1307,3 +1307,277 @@ fn fill_grows_a_test_library_and_publishes_once() {
     // fill knows the apps' namespaces only.
     assert!(rig.owner(&["--as", &member, "fill", "reading.books", "--count", "3"]).is_err());
 }
+
+/// Every file under `dir` with its bytes: a rehearsal must leave the library's folder as it was.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(tree(&path));
+        } else {
+            out.insert(path.clone(), std::fs::read(&path).unwrap());
+        }
+    }
+    out
+}
+
+/// A library as a person has it: every app's records, an agent's writes and answer, a kind of
+/// their own, a private name and a file. It is rehearsed, moved through two interruptions,
+/// compared, picked up again after a late change, and then closed.
+#[test]
+fn upgrade_moves_a_whole_library_and_shows_that_nothing_is_lost() {
+    use colophon_core::v05::records::Level;
+    let rig = Rig::new();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--label", "First label", "--history", "public",
+        "--namespaces", "listening.podcasts,notes,reading.books,reading.saved"]);
+    let old = made["account"].as_str().unwrap();
+    let device = format!("{old}/device");
+    let kinds = rig.owner_root.with_extension("kinds.json");
+    std::fs::write(&kinds, json!([{"name": "task", "version": 1, "merge": "fields", "maxBytes": 400,
+        "required": ["status"], "fields": {"status": {"type": "string"}, "summary": {"type": "string"}}}]).to_string()).unwrap();
+    rig.owner_ok(&["namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
+    std::fs::remove_file(&kinds).unwrap();
+    rig.owner_ok(&["namespace", "add", "library.names", "--kinds",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../kinds/library.names.kinds.json")]);
+    let this = made["device"].as_str().unwrap();
+    let proof = rig.owner_ok(&["members", "link", this, "--project", old]);
+    rig.owner_ok(&["members", "link", this, "--proof", proof["proof"].as_str().unwrap()]);
+    rig.owner_ok(&["--as", &device, "rename", old, "Private name"]);
+
+    let write = |who: &str, ns: &str, kind: &str, payload: Value| {
+        rig.owner_ok(&["--as", who, "write", ns, kind, &payload.to_string()])
+    };
+    write(&device, "notes", "createNotebook", json!({"id": "one", "title": "One"}));
+    write(&device, "reading.books", "addBook", json!({"id": "b1", "title": "Dune", "creator": "Frank Herbert"}));
+    write(&device, "work", "task", json!({"id": "t1", "status": "open", "summary": "First"}));
+    write(&device, "work", "task", json!({"id": "t1", "status": "done"}));
+    let podcast = |kind: &str, payload: Value| write(&device, "listening.podcasts", kind, payload);
+    podcast("follow", json!({"id": "show", "url": "https://example.org/feed", "title": "Show"}));
+    podcast("episode", json!({"id": "e", "show": "show", "feed": "https://example.org/feed", "guid": "g",
+        "title": "Episode", "audioURL": "https://example.org/e.mp3", "duration": 1200.0}));
+    podcast("position", json!({"id": "e", "show": "show", "seconds": 300.0, "duration": 1200.0}));
+    podcast("setState", json!({"id": "e", "show": "show", "consumption": "completed"}));
+    let speed = |value: f64, expect: Value| podcast("setPreferences", json!({"id": "speed",
+        "changes": [{"scope": "global", "field": "speed", "value": value, "expect": expect}]}));
+    speed(1.5, Value::Null);
+    let set = rig.owner_ok(&["--as", &device, "read", "listening.podcasts", "preferences", "{}"]);
+    let head = set["value"]["value"]["rows"][0]["revision"].clone();
+    assert!(head.is_string(), "{set:#}");
+    speed(2.0, head);
+    write(&device, "reading.saved", "capture", json!({"id": "link", "url": "https://example.org/a", "title": "Article"}));
+
+    // An agent on the same computer writes, and answers a question only an agent may answer.
+    let helper = "helper";
+    let asked = rig.owner_ok(&["--as", helper, "request", "--account", old, "--home", made["home"].as_str().unwrap(),
+        "--role", "agent", "--label", "Helper", "--write", "listening.podcasts", "--propose", "reading.books"]);
+    let approved = rig.owner_ok(&["--as", &format!("{old}/owner"), "approve", asked["request"].as_str().unwrap(), "--yes"]);
+    let agent = approved["approved"].as_str().unwrap().to_owned();
+    let anchor = json!({"reference": {"transcript": "t", "revision": "r", "episode": "e",
+        "blob": {"digest": "a".repeat(64), "size": 5, "mediaType": "text/plain"}},
+        "startUTF16": 0, "lengthUTF16": 5, "quote": "hello"});
+    write(&device, "listening.podcasts", "askQuestion", json!({"id": "q", "question": "Why?",
+        "scope": [anchor], "worker": agent, "expires": format_date(rig.clock.get() + 86_400 * SEC)}));
+    let jobs = rig.owner_ok(&["--as", &device, "read", "listening.podcasts", "jobs", r#"{"kind":"question"}"#]);
+    let question = jobs["value"]["value"]["rows"][0]["requestRevision"].as_str().unwrap_or_else(|| panic!("{jobs:#}"));
+    let scope = colophon_core::records::digest(&colophon_core::records::canonical(&json!([anchor])).unwrap());
+    write(helper, "listening.podcasts", "answerQuestion", json!({"id": "q", "request": question,
+        "scopeDigest": scope, "claims": [{"text": "Because", "citations": [anchor]}]}));
+
+    // A file, and the private name.
+    let bytes = vec![7_u8; 100_000];
+    {
+        let mut env = rig.env(&rig.owner_root);
+        let dir = colophon_cli::dir::MemberDir::new(&rig.owner_root, old, "device").unwrap();
+        let mut s = colophon_cli::host::Session::open(&env, dir).unwrap();
+        let fresh = || colophon_cli::host::fresh().unwrap();
+        let mut writer = match s.engine.begin_blob("notes", "image/png".into(), fresh()).unwrap() {
+            colophon_core::model::Outcome::Success { value, .. } => value,
+            colophon_core::model::Outcome::Failure { reason, .. } => panic!("{reason}"),
+        };
+        for part in bytes.chunks(colophon_core::blobs::CHUNK_BYTES) {
+            let chunk = writer.push(part).unwrap();
+            s.store_chunks(&[chunk]).unwrap();
+        }
+        let manifest = writer.finish().unwrap();
+        let action = s.engine.account().begin_write("notes", "colophon.blobPublish",
+            json!({"manifest": manifest, "reference": "one"}), Level::Write, fresh()).unwrap().unwrap();
+        s.act(action).unwrap();
+        s.sync(&mut env).unwrap();
+    }
+    rig.owner_ok(&["--as", helper, "write", "reading.books", "addBook",
+        r#"{"id":"b2","title":"Emma","creator":"Jane Austen"}"#, "--propose"]);
+    rig.owner_ok(&["--as", &device, "sync"]);
+    rig.owner_ok(&["--as", "owner", "sync"]);
+
+    // The rehearsal: the same result, nothing sent, the folder as it was.
+    let (before, sent) = (tree(&rig.owner_root), rig.home_ops());
+    rig.world.borrow_mut().provisioned.retain(|_, a| a == old);
+    let rehearsal = rig.owner(&["upgrade", "--from", old, "--rehearse"]).unwrap().value;
+    assert_eq!(rehearsal["ok"], true, "{rehearsal:#}");
+    assert_eq!(rehearsal["filesNotHere"], 0);
+    assert_eq!(rehearsal["files"], json!({"count": 1, "bytes": 100_000}));
+    assert_eq!(rehearsal["unansweredSuggestions"], 1);
+    assert_eq!(rehearsal["check"]["namespaces"]["listening.podcasts"]["operations"], 8);
+    assert!(before == tree(&rig.owner_root), "a rehearsal changed the library's folder");
+    assert_eq!((sent, 1), (rig.home_ops(), rig.world.borrow().provisioned.len()));
+
+    // The move itself: previewed, blocked on the open suggestion, then interrupted twice.
+    let apply = || {
+        let preview = rig.owner_ok(&["upgrade", "--from", old]);
+        rig.owner(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()])
+    };
+    rig.clock.set(rig.clock.get() + 30 * 86_400 * SEC);
+    let blocked = apply().unwrap_err();
+    assert!(blocked.detail().contains("unanswered"), "{blocked}");
+    let suggested = rig.owner_ok(&["--as", &device, "proposals", "--namespace", "reading.books"]);
+    rig.owner_ok(&["--as", &device, "decline", "--namespace", "reading.books",
+        suggested["proposals"][0]["id"].as_str().unwrap()]);
+    rig.world.borrow_mut().lose_copy_ack = true;
+    let lost = apply().unwrap_err();
+    assert_eq!(lost.reason(), "unavailable", "{lost}");
+    rig.world.borrow_mut().copy_heads_ahead = None;
+    assert_eq!(rig.world.borrow().provisioned.len(), 2);
+    let moved = apply().unwrap();
+    assert_eq!((moved.exit, &moved.value["ok"]), (0, &json!(true)), "{:#}", moved.value);
+    assert_eq!(rig.world.borrow().provisioned.len(), 2, "the second run went on with the same library");
+    let new = moved.value["into"].as_str().unwrap();
+    assert_ne!(old, new);
+
+    // Read as a person reads it: the same records with their own dates and writers.
+    let there = format!("{new}/device");
+    let read = |who: &str, ns: &str| rig.owner_ok(&["--as", who, "read", ns]);
+    let state = |who: &str, ns: &str| read(who, ns)["value"]["state"].clone();
+    let book = |who: &str| state(who, "reading.books")["books"]["b1"]["book"].clone();
+    for field in ["title", "author", "authorLabel", "origin"] {
+        assert_eq!(book(&there)[field], book(&device)[field], "{field}");
+    }
+    let (written, moved_on) = ("2026-11-11T", format_date(rig.clock.get())[..11].to_owned());
+    let saved = state(&there, "reading.saved").to_string();
+    assert!(saved.contains(written) && !saved.contains(&moved_on), "a record keeps its day: {saved}");
+    let text = read(&there, "listening.podcasts").to_string();
+    assert!(text.contains("Because") && text.contains(&agent), "{text}");
+    let members = rig.owner_ok(&["--as", &format!("{new}/owner"), "members"]).to_string();
+    assert!(!members.contains("Helper"), "a member asks to join again");
+
+    let label = |id: &str| {
+        let dir = colophon_cli::dir::MemberDir::new(&rig.owner_root, id, "device").unwrap();
+        colophon_cli::host::Session::open(&rig.env(&rig.owner_root), dir).unwrap()
+            .engine.account().names_to_carry()
+    };
+    assert_eq!(label(new), (Some("First label".into()), Some("Private name".into())));
+    assert_eq!(label(new), label(old));
+
+    // A change made to the old library meanwhile is all a later run moves.
+    write(&device, "notes", "createNotebook", json!({"id": "two", "title": "Two"}));
+    write(&there, "notes", "createNotebook", json!({"id": "new", "title": "New"}));
+    let sent = rig.home_ops();
+    let later = apply().unwrap();
+    assert_eq!(later.value["ok"], true, "{:#}", later.value);
+    assert_eq!(rig.home_ops() - sent, 1);
+    let books = read(&there, "notes").to_string();
+    assert!(books.contains("One") && books.contains("Two") && books.contains("New"), "{books}");
+
+    // The old library closes only in its own step.
+    let importer = format!("{new}/importer");
+    let close = ["combine", "--from", old, "--into", &importer, "--close"];
+    let preview = rig.owner_ok(&close);
+    let closed = rig.owner(&[&close[..], &["--yes", "--review", preview["review"].as_str().unwrap()]].concat()).unwrap();
+    assert_eq!(closed.value["combinedInto"]["into"], new);
+}
+
+/// The comparison is what stands between a person and a quiet loss, so it must say no.
+#[test]
+fn a_rehearsal_can_bring_a_second_library_in() {
+    let rig = Rig::new();
+    let library = |root: &Path, spaces: &str, notes: &[&str]| {
+        let made = rig.ok(root, &["create", "--home", ORIGIN, "--namespaces", spaces]);
+        let id = made["account"].as_str().unwrap().to_owned();
+        for note in notes {
+            rig.ok(root, &["--as", &format!("{id}/device"), "write", "notes", "createNotebook",
+                &json!({"id": note, "title": note}).to_string()]);
+        }
+        id
+    };
+    let first = library(&rig.owner_root, "notes", &["one", "both"]);
+    let second = library(&rig.agent_root, "notes,reading.books", &["two", "both"]);
+    std::fs::rename(rig.agent_root.join(&second), rig.owner_root.join(&second)).unwrap();
+    let rehearse = || rig.owner(&["upgrade", "--from", &first, "--rehearse", "--with", &second]).unwrap();
+    let (before, sent) = (tree(&rig.owner_root), rig.home_ops());
+    let done = rehearse();
+    let with = &done.value["with"];
+    assert_eq!((done.exit, &with["ok"]), (0, &json!(true)), "{:#}", done.value);
+    assert_eq!(with["operations"]["notes"]["createNotebook"], 2, "{with:#}");
+    assert_eq!((&with["left"], &with["missingAfter"]), (&json!(0), &json!(0)));
+    assert!(before == tree(&rig.owner_root) && sent == rig.home_ops(), "a rehearsal changed something");
+
+    // Records the first library has no place for are named, and the answer is not "the same".
+    rig.owner_ok(&["--as", &format!("{second}/device"), "write", "reading.books", "addBook",
+        r#"{"id":"b","title":"Dune","creator":"Frank Herbert"}"#]);
+    let done = rehearse();
+    assert_eq!((done.exit, &done.value["with"]["ok"]), (1, &json!(false)));
+    assert_eq!(done.value["with"]["cantBringHere"]["reading.books"]["addBook"], 1);
+
+    // Through a key that reads only some of it, the rest is named and never counts as arrived.
+    let limited = |id: &str| {
+        let key = |name: &str| rig.owner_root.join(id).join(name);
+        let name = format!("reader-{}", &id[..4]);
+        let asked = rig.owner_ok(&["--as", &name, "request", "--account", id, "--home",
+            &format!("{ORIGIN}/v1/libraries/{id}"), "--role", "device", "--label", "Reader", "--read", "notes"]);
+        let kept = rig.agent_root.join(id);
+        std::fs::create_dir_all(&rig.agent_root).unwrap();
+        assert!(std::process::Command::new("cp").arg("-a").args([&key("owner"), &kept]).status().unwrap().success());
+        rig.owner_ok(&["--as", &format!("{id}/owner"), "namespace", "add", "reading.saved"]);
+        rig.owner_ok(&["--as", &format!("{id}/owner"), "approve", asked["request"].as_str().unwrap(), "--yes"]);
+        rig.owner_ok(&["--as", &name, "sync"]);
+        std::fs::remove_dir_all(key("device")).unwrap();
+        // The owner's copy goes back to before the change, so it cannot answer for the library now.
+        std::fs::remove_dir_all(key("owner")).unwrap();
+        std::fs::rename(kept, key("owner")).unwrap();
+    };
+    limited(&second);
+    let done = rehearse();
+    assert_eq!(done.value["unread"], json!([]));
+    let with = &done.value["with"];
+    let unread = with["unread"].to_string();
+    assert!(done.exit == 1 && unread.contains("reading.books") && !unread.contains("notes"), "{with:#}");
+    assert_eq!(with["operations"]["notes"]["createNotebook"], 2);
+
+    // Parts of the first library that no key here reads: rehearsed without them, never moved so.
+    limited(&first);
+    let part = rig.owner(&["upgrade", "--from", &first, "--rehearse"]).unwrap();
+    assert_eq!((part.exit, &part.value["check"]["same"]), (1, &json!(true)), "{:#}", part.value);
+    assert_eq!(part.value["check"]["namespaces"]["notes"]["operations"], 2);
+    assert!(part.value["unread"].to_string().contains("library.purchases"));
+}
+
+#[test]
+fn upgrade_does_not_call_a_different_library_the_same() {
+    let rig = Rig::new();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let old = made["account"].as_str().unwrap();
+    let note = |who: &str, id: &str| rig.owner_ok(&["--as", who, "write", "notes", "createNotebook",
+        &json!({"id": id, "title": id}).to_string()]);
+    note(&format!("{old}/device"), "one");
+    let apply = || {
+        let preview = rig.owner_ok(&["upgrade", "--from", old]);
+        rig.owner(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()])
+    };
+    rig.world.borrow_mut().lose_copy_ack = true;
+    apply().unwrap_err();
+    rig.world.borrow_mut().copy_heads_ahead = None;
+    let new = rig.owner_ok(&["upgrade", "--from", old])["into"].as_str().unwrap().to_owned();
+    note(&format!("{new}/device"), "stray");
+    for _ in 0..2 {
+        let refused = apply().unwrap();
+        assert_eq!((refused.exit, &refused.value["ok"]), (1, &json!(false)));
+        let notes = &refused.value["check"]["namespaces"]["notes"];
+        assert_eq!(notes["missing"], 0);
+        assert!(notes["firstDifferences"].to_string().contains("books.stray: added"), "{notes:#}");
+        assert!(refused.text.unwrap().contains("NOT the same"));
+    }
+    // A wrong review, or none, changes nothing.
+    assert!(rig.owner(&["upgrade", "--from", old, "--yes"]).is_err());
+    assert_eq!(rig.owner(&["upgrade", "--from", old, "--yes", "--review", &"0".repeat(64)])
+        .unwrap_err().reason(), "conflict");
+}

@@ -43,6 +43,9 @@ pub(super) struct WriteChange {
     pub(super) namespace: String,
     pub(super) proposal: bool,
     pub(super) digests: Option<Vec<String>>,
+    /// The newest approved headers of the member's chains here: each keeps itself and every
+    /// header its chain reaches back to, so a long history is named by a few digests.
+    pub(super) heads: Vec<String>,
 }
 
 /// A member (§9) and, for a home, its status.
