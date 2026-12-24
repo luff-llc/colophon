@@ -950,6 +950,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
     let mut seen = std::collections::BTreeSet::new();
     let mut parse_failures: BTreeMap<u64, (String, Failure)> = BTreeMap::new();
     let mut set_aside = BTreeMap::new();
+    let mut unread = Vec::new();
     for (index, bytes) in objects.entries.iter().enumerate() {
         let parsed = parse_entry(bytes);
         // Merging appends new objects after the retained ones. A saved history
@@ -984,6 +985,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
                     set_aside.insert(d, f);
                     continue;
                 }
+                unread.push((d.clone(), f.clone()));
                 match parse_failures.get(&seq) {
                     Some((old, _)) if old <= &d => {}
                     _ => {
@@ -1063,6 +1065,9 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         now_ms,
     };
     let st = folder.run(st, &mut verdict, true);
+    if st.as_ref().is_some_and(State::is_v1) {
+        verdict.set_aside.extend(unread);
+    }
     finish_verdict(&mut verdict, st, persisted);
     if verdict.stopped.is_none() {
         verdict.required_version = None;
@@ -1114,7 +1119,8 @@ impl Folder<'_> {
                 .unwrap_or_default();
             let frozen = st.as_ref().is_some_and(State::combined_frozen);
             if candidates.is_empty() {
-                if frozen {
+                // A 1.0 library sets aside what nobody can read, like any refused entry.
+                if frozen || st.as_ref().is_some_and(State::is_v1) {
                     break;
                 }
                 if let Some((_, f)) = self.parse_failures.get(&seq) {
@@ -1166,6 +1172,9 @@ impl Folder<'_> {
                             if frozen
                                 || e.is_law()
                                 || e.kind == CombinedLibrary::KIND
+                                || (st.as_ref().is_some_and(State::is_v1)
+                                    && (!matches!(f, Failure::NewerFormat(_))
+                                        || st.as_ref().is_some_and(|s| !state::authenticated_body(s, e))))
                                 || st.as_ref().is_some_and(|s| {
                                     s.protocol() != e.protocol() || state::retired_in_v1(s, e)
                                 }) =>

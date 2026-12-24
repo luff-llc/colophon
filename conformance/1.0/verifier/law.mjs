@@ -92,7 +92,9 @@ export function readLaw(file) {
 
 const parts = (rule) => rule.of ?? rule.both ?? rule.either ?? [];
 export const keysOf = (rule) => (rule.key !== undefined ? [rule.key] : parts(rule).flatMap(keysOf));
-export const accountsOf = (rule) => (rule.account !== undefined ? [rule.account] : parts(rule).flatMap(accountsOf));
+/** The accounts a rule names, each at the level it asks for. */
+export const spokenFor = (rule) => (rule.account !== undefined ? [rule] : parts(rule).flatMap(spokenFor));
+export const accountsOf = (rule) => spokenFor(rule).map((r) => r.account);
 
 /** What `map` itself has under a name that came from a history, never what every object inherits. */
 export const own = (map, name) => (Object.hasOwn(map, name) ? map[name] : undefined);

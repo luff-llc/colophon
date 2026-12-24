@@ -2,7 +2,7 @@
 
 use super::*;
 
-const RULE: &str = "Whoever the law permits member.remove ends members with the operation end, alone and at once, even where a change of law needs more owners or a wait. A law that does not list the act keeps it for the amend level. Each member's own grant ends, and every other grant of the library's law that nobody else holds; a grant it holds with others stays, until the last of them who is still a member, or whom the law's own rules name, is out. A change signed before gives it nothing when it takes effect, under any grant only it holds, or holds with others who are not in. removed names exactly everyone who ends. The law, its revision and whatever waits stay.";
+const RULE: &str = "Whoever the law permits member.remove ends members with the operation end, alone and at once, even where a change of law needs more owners or a wait. A law that does not list the act keeps it for the amend level. Each member's own grant ends, and every other grant of the library's law, or of an account it owns, that nobody else holds; a grant it holds with others stays, until the last of them who is still a member, or whom the law's own rules name, is out. A change signed before gives it nothing when it takes effect, under any grant only it holds, or holds with others who are not in. removed names exactly everyone who ends. The law, its revision and whatever waits stay.";
 
 /// Two owners change the law together, after 100 s; each ends members if the act is `listed`. The
 /// agent holds a grant of its own beside its membership, and one with a helper.
@@ -38,6 +38,18 @@ fn end<'a>(c: &Case, removed: Value, signers: &[&'a dyn Signer], at: i64) -> Ent
     Entry { fields: json!({"removed": removed}), ..c.act("end", "member.remove", signers, at) }
 }
 
+/// What an end says is kept of the agent, with other fields.
+fn keeps(fields: Value) -> Value {
+    json!({"removed": [with(&nothing_kept(&AGENT_K), fields)]})
+}
+/// Chain heads of one namespace, each a digest of one digit.
+fn heads(digits: &[&str]) -> Value {
+    let head = |d: &&str| json!({"namespace": "notes", "digest": format!("{d:0>64}")});
+    digits.iter().map(head).collect()
+}
+const SEVENTEEN: [&str; 17] =
+    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f", "10"];
+
 /// The agent is out, by an entry that ends its own grant and the one it holds alone.
 fn out_goes_the_agent(c: &mut Case, env: Value) {
     let me = c.id();
@@ -62,6 +74,11 @@ pub fn cases(out: &mut Out) {
         (Box::new(|e| e.fields = json!({"removed": [nothing_kept(&K1)]})), "malformed"),
         (Box::new(|e| e.fields = json!({"removed": [nothing_kept(&home)]})), "malformed"),
         (Box::new(|e| e.fields = json!({"removed": [nothing_kept(&AGENT_K), nothing_kept(&AGENT_K)]})), "malformed"),
+        (Box::new(|e| e.fields = keeps(json!({"kept": ["b".repeat(64), "a".repeat(64)]}))), "malformed"),
+        (Box::new(|e| e.fields = keeps(json!({"kept": ["a".repeat(63)]}))), "malformed"),
+        (Box::new(|e| e.fields = keeps(json!({"heads": heads(&["b", "a"])}))), "malformed"),
+        (Box::new(|e| e.fields = keeps(json!({"heads": heads(&SEVENTEEN)}))), "malformed"),
+        (Box::new(|e| e.fields = keeps(json!({"note": "more"}))), "malformed"),
         (Box::new(|e| e.fields = with(&e.fields, json!({"retained": []}))), "malformed"),
         (Box::new(|e| e.edit = Box::new(|body| body["revision"] = json!(1))), "malformed"),
         (Box::new(|e| e.statement["seen"][0]["revision"] = json!(1)), "malformed"),

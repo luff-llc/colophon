@@ -5,6 +5,7 @@
 mod ending;
 mod epochs;
 mod founding;
+mod going;
 
 use crate::kit::*;
 use serde_json::{json, Map, Value};
@@ -531,6 +532,7 @@ pub fn build(format: &Value) -> Out {
     ending::cases(&mut out);
     epochs::cases(&mut out);
     founding::cases(&mut out);
+    going::cases(&mut out);
     members(&mut out);
     approvers(&mut out);
     links(&mut out);

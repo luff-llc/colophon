@@ -1,7 +1,7 @@
 //! A member may keep reading after its permission to write or propose has ended.
 //! Each loss closes one interval with the exact headers the owner approved.
 
-use super::{state::WriteChange, Access, Law, Obj, State};
+use super::{carries_member, state::WriteChange, Access, Law, Obj, State};
 use crate::v05::{
     encoding::is_digest, malformed, records::KeptSet, require, write::records::MAX_KEPT_DIGESTS,
     Result,
@@ -112,7 +112,7 @@ impl State {
             }
             let id = member.request.member_id();
             // A member whose grant ends uses the separate removal rule.
-            if !next_law.grants.iter().any(|g| g.id == id) {
+            if !carries_member(&next_law, &id) {
                 continue;
             }
             for entry in member.terms.records().unwrap_or_default() {

@@ -6,7 +6,7 @@ use colophon_core::hpke::SealedKey;
 
 const NS: &str = "notes";
 const MAKES: &str = "An epoch is made by signers the law permits the entry's act, one of whom may read alone or change the law alone, even where such a change must wait: whoever makes a key knows it, so two who read only together make none. It names its key by check: SHA-256 in lowercase hex over colophon/epoch-check/1, the library ID, the namespace and the epoch's number, a newline after each, and then the 32 bytes of the key. A share made later has no check.";
-const SHARES: &str = "A renew without expires seals more epochs to a member, at most one share of each. Signers without the act renew may do it by rekey, when one of them may read alone and the member may read. A member keeps every share it was sent, and uses the first that opens to the key the epoch's check names.";
+const SHARES: &str = "A renew without expires seals more epochs to a member, at most one share of each. Its signers need the act renew or rekey, one of them may read alone, and the law lets the member read what is sealed to it. A member keeps every share it was sent, and uses the first that opens to the key the epoch's check names.";
 
 fn seed(label: &str) -> [u8; 32] {
     sha_raw(label.as_bytes()).try_into().unwrap()
@@ -101,31 +101,48 @@ fn makers(out: &mut Out) {
     made(&mut c, "rekey", sg![B], 130);
     c.write(out, "epoch");
 
-    // What the history stops at, instead of the good entry.
+    // What is set aside, instead of the good entry.
     let without = |mut e: Value| {
         e.as_object_mut().unwrap().remove("check");
         e
     };
     type Change<'a> = &'a dyn Fn(Value) -> Value;
     type Wrong<'a> = (&'a str, &'static str, Change<'a>, &'static str);
-    let edits: [Wrong; 5] = [
+    let edits: [Wrong; 7] = [
         ("epoch-unnamed", "An epoch without its check", &without, "malformed"),
         ("epoch-named-badly", "A check is 64 lowercase hex digits",
             &|e| { let upper = json!(fstr_of(&e, "check").to_uppercase()); with(&e, json!({"check": upper})) }, "malformed"),
         ("epoch-skipped", "Epochs follow each other", &|e| with(&e, json!({"epoch": 3})), "malformed"),
         ("epoch-repeated", "An epoch is made once", &|e| with(&e, json!({"epoch": 1})), "malformed"),
         ("epoch-elsewhere", "An epoch of a namespace nobody added", &|e| with(&e, json!({"namespace": "other"})), "malformed"),
+        ("epoch-with-more", "An epoch has its four fields", &|e| with(&e, json!({"note": "more"})), "malformed"),
+        ("epoch-badly-sealed", "Every seal of an epoch can be read", &|e| {
+            let id = e["seals"].as_object().unwrap().keys().next().unwrap().clone();
+            let short = with(&e["seals"][&id], json!({"ciphertext": b64(&[0; 47])}));
+            with(&e, json!({"seals": {id: short}}))
+        }, "malformed"),
     ];
     for (name, title, edit, code) in edits {
         let mut c = library(title, MAKES);
         made(&mut c, "namespace.add", sg![A], 120);
         let env = plain(&c, "rekey", json!({"epochs": [edit(epoch(&c, 2))]}), sg![A], 130);
-        c.stops = Some((env, code));
+        c.refuse(env, code);
         c.write(out, name);
     }
+    let mut c = library("An entry of another kind is closed too, and proves no addition", MAKES);
+    made(&mut c, "namespace.add", sg![A], 120);
+    let more = json!({"epochs": [epoch(&c, 2)], "note": "more"});
+    let env = plain(&c, "rekey", more, sg![A], 130);
+    c.refuse(env, "malformed");
+    let mut env = plain(&c, "rekey", json!({"epochs": [epoch(&c, 2)]}), sg![A], 130);
+    env["additions"] = json!([B.sig_item(&unb64(env["body"].as_str().unwrap()), None, PLAIN)]);
+    c.refuse(env, "malformed");
+    made(&mut c, "rekey", sg![A], 130);
+    c.write(out, "epoch-closed");
+
     let mut c = library("The first epoch names its key too", MAKES);
     let env = plain(&c, "namespace.add", adds(without(epoch(&c, 1))), sg![A], 120);
-    c.stops = Some((env, "malformed"));
+    c.refuse(env, "malformed");
     c.write(out, "epoch-first-unnamed");
 
     for (name, title, kind) in [
@@ -142,7 +159,7 @@ fn makers(out: &mut Out) {
         let made = epoch(&c, number);
         let fields = if number == 1 { adds(made) } else { json!({"epochs": [made]}) };
         let env = plain(&c, kind, fields, sg![K1], 130);
-        c.stops = Some((env, "badSignature"));
+        c.refuse(env, "badSignature");
         c.write(out, name);
     }
 
@@ -163,7 +180,7 @@ fn makers(out: &mut Out) {
         sg![A, B],
         140,
     );
-    c.stops = Some((env, "badSignature"));
+    c.refuse(env, "badSignature");
     c.write(out, "epoch-by-two-who-read-together");
 
     let mut c = library(
@@ -209,6 +226,8 @@ fn shares(out: &mut Out) {
     reads(&mut c, 2, false);
     c.write(out, "share-of-another-key");
 
+    shares_the_law_forbids(out, setup("Shares go from who may read alone to who may read"));
+
     let mut c = setup("A later share puts a wrong one right");
     let env = plain(&c, "renew", renew(json!([share(&c, 1, false), share(&c, 2, false)])), sg![B], 150);
     c.accept(env);
@@ -240,9 +259,38 @@ fn shares(out: &mut Out) {
     for (name, title, edit, signers, code) in refused {
         let mut c = setup(title);
         let env = plain(&c, "renew", renew(edit(&c)), signers, 150);
-        c.stops = Some((env, code));
+        c.refuse(env, code);
         c.write(out, name);
     }
+}
+
+/// Two owners read only together now, and the agent's own grant holds it to another namespace.
+fn shares_the_law_forbids(out: &mut Out, mut c: Case) {
+    let mut l = c.law.clone();
+    l["levels"]["renew"] = json!("sensitive");
+    for g in l["grants"].as_array_mut().unwrap() {
+        if g["id"] == AGENT_K.id {
+            g["acts"] = json!(["member", "other.read"]);
+        }
+    }
+    c.amend(&l, sg![A, B], 150);
+    let renews = |c: &Case, signers: &[&dyn Signer], at| {
+        plain(c, "renew", json!({"member": AGENT_K.id, "shares": [share(c, 1, false)]}), signers, at)
+    };
+    let env = renews(&c, sg![A], 160);
+    c.refuse(env, "malformed");
+    for g in l["grants"].as_array_mut().unwrap() {
+        if g["id"] == AGENT_K.id {
+            g["acts"] = json!(["member"]);
+        }
+    }
+    l["levels"]["read"] = json!("sensitive");
+    l["sensitive"] = at_least(2, &[key(&*A), key(&*B)]);
+    c.amend(&l, sg![A, B], 170);
+    c.answer(sg![A, B], "renew", 180, true);
+    let env = renews(&c, sg![A, B], 180);
+    c.refuse(env, "badSignature");
+    c.write(out, "share-the-law-forbids");
 }
 
 fn fstr_of(v: &Value, field: &str) -> String {

@@ -3802,8 +3802,10 @@ fn verdict_with(f: &Fixture, body: &Value, signer: &str) -> String {
     let signature = f.host.ids[signer].sign(&bytes).to_vec();
     let envelope = canonical(&json!({"body": b64(&bytes), "signature": b64(&signature)})).unwrap();
     let mut objects = f.account.objects().clone();
+    let id = colophon_core::v05::encoding::digest(&envelope);
     objects.entries.push(envelope);
-    verify_history(&objects, &Persisted::default(), f.account.now_ms()).code()
+    let verdict = verify_history(&objects, &Persisted::default(), f.account.now_ms());
+    verdict.set_aside.get(&id).map_or_else(|| verdict.code(), |refused| refused.code().to_owned())
 }
 
 #[test]
@@ -6658,6 +6660,7 @@ fn a_clock_a_little_behind_still_ends_a_member_and_makes_the_next_key() {
     run(&mut f.account, &f.host, again);
     let ends = f.account.begin_end_sessions(&reader, &me).unwrap();
     run(&mut f.account, &f.host, ends);
+}
 
 fn limit_writer(f: &mut Fixture, writer: &str, hours: i64, level: &str) {
     let until = (f.account.now_ms() + hours * HOUR) / 1000;
