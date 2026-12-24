@@ -353,6 +353,34 @@ The local MCP tools are `combine_bring_in`, `combine_take_back` and
 kept key. Repeat with both `yes: true` and the returned `review` to apply.
 Scoped agent and relay connections do not offer these tools.
 
+### Move a whole library into a new one
+
+Rehearse first. This reads only what this computer holds, builds the new library in a
+temporary folder, compares the two and deletes it. It contacts no home and changes nothing:
+
+```sh
+colophon --json upgrade --from "$OLD" --rehearse
+```
+
+Add `--with "$SECOND"` to also rehearse bringing a second library's records in. Its result is
+under `with`: what arrived, what could not (`cantBringHere`), and what both hold.
+
+Parts that no key here can read are listed as `unread`. A rehearsal goes on without them and
+does not exit 0; the move itself refuses until a key here can read them.
+
+Then preview and apply with the returned `review`, as for `combine`:
+
+```sh
+colophon --json upgrade --from "$OLD"
+colophon --json upgrade --from "$OLD" --yes --review "$REVIEW"
+```
+
+It exits 0 only when the new library, as its home returns it, holds the same as the old one.
+After an interruption, or a later change to the old library, preview and apply again: it goes
+on with the same new library and moves only the rest. `toDoAgain` lists what cannot move:
+members ask to join again, other keys are added again, and the law and thresholds are set
+again. The old library stays open until you close it with `combine --close`.
+
 ### Ask the owner for temporary access
 
 If the kept device cannot import, the owner can authorize a separate temporary

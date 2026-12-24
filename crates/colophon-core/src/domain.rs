@@ -106,12 +106,11 @@ pub trait DomainModule: Send + Sync {
         Ok(())
     }
 
-    /// Remap domain-specific references to imported revisions.
-    fn translate_import_revisions(
-        &self,
-        _payload: &mut Value,
-        _revisions: &BTreeMap<String, String>,
-    ) {
+    /// Point an imported payload's references to earlier operations at their imports. An
+    /// operation ID is a random 128-bit value, so a string that equals one names it, whatever
+    /// field holds it; a module overrides this only to keep a field as it was signed.
+    fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
+        crate::imports::translate_revisions(payload, &[], revisions);
     }
 
     /// The slot for an operation whose payload qualifies for replaceable live state.
@@ -566,6 +565,14 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
         self.sidecar.publication_digest(key)
+    }
+    /// Admitted operations this namespace refused to apply: engine commands and kind rules.
+    pub(crate) fn refused(&self) -> std::collections::BTreeSet<String> {
+        let mut out = self.sidecar.refused().clone();
+        if let ProjectionState::Kinds { invalid_operations, .. } = &self.projection {
+            out.extend(invalid_operations.iter().filter_map(|row| Some(row["operation"].as_str()?.to_owned())));
+        }
+        out
     }
     pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {
         self.sidecar.blob_descriptor(digest)

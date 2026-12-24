@@ -19,6 +19,7 @@ mod kit;
 #[path = "v1_format/cases.rs"]
 mod cases;
 
+use colophon_core::v05::account::imports::Written;
 use colophon_core::v05::encoding::{bounds, parse_date};
 use colophon_core::v05::history::law::{enact_body, VerifiedLibraries};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
@@ -124,6 +125,18 @@ fn reads_kind(genesis: &Chain, kind: &str) -> bool {
     // A kind only an earlier library may hold is refused by name.
     let left = verdict.set_aside.values().any(|why| why.detail().contains("a 1.0 library does this"));
     !left && !matches!(verdict.stop, Some(Stop::Failed { failure: Failure::NewerFormat(_), .. }))
+}
+
+#[test]
+fn an_imported_record_names_its_first_writer_as_the_cases_say() {
+    let file = std::fs::read(home().join("import/written.json")).unwrap();
+    let file: Value = serde_json::from_slice(&file).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let read = Written::of(&json!({"written": case["written"]}));
+        let got = if read.is_ok() { "ok" } else { "malformed" };
+        assert_eq!(got, case["expect"], "{}", case["why"]);
+    }
+    assert_eq!(Written::of(&json!({})).unwrap(), None);
 }
 
 #[test]

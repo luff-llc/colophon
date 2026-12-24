@@ -139,6 +139,8 @@ pub use combine::{CloseAsideHost, CloseAsideKeys, CloseAsideReason};
 #[path = "../../imports.rs"]
 pub mod imports;
 pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportIssue, ImportReport};
+mod upgrade;
+pub use upgrade::{NamespaceCheck, UpgradeCheck};
 mod law_view;
 pub use law_view::LawView;
 mod create;

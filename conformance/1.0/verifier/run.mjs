@@ -2,7 +2,7 @@
 //   node conformance/1.0/verifier/run.mjs
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { memberGranted, sha, verify } from "./history.mjs";
+import { memberGranted, readWritten, sha, verify } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -76,6 +76,22 @@ for (const file of cases) {
 }
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);
+
+// ---- imported records --------------------------------------------------------------------------
+const imported = json("../import/written.json").cases;
+for (const c of imported) {
+  let got = "ok";
+  try {
+    readWritten(c.written);
+  } catch (error) {
+    if (!(error instanceof law.Refused)) throw error;
+    got = error.code;
+  }
+  expectSame(`written: ${c.why}`, got, c.expect);
+}
+if (imported.length === 0) wrong.push("no import case was found");
+console.log(`imported: ${imported.length} cases`);
+
 if (wrong.length > 0) {
   console.log(`${wrong.length} wrong:\n${wrong.slice(0, 40).join("\n")}`);
   process.exit(1);

@@ -2,6 +2,10 @@
 
 ## 0.8.0 (unreleased)
 
+- **`colophon upgrade` moves a whole library into a new one.** `--rehearse` does it in a temporary folder with no home and compares the two; `--with` also brings a second library in. The real move goes on after an interruption, compares the new library as its home returns it, and leaves the old one open.
+- **Moved records keep their writer and date.** An import now carries who first wrote a record, as what kind of member, and when (`written` in its evidence). Before, `combine` gave moved records the importer's name and the day of the move, and an agent's answers were refused as the importer's. `copy` still says nothing of the writers, so a test library stays detached from its source.
+- **Moved records keep every reference to an earlier change.** Podcast preferences, answers, accepted answers and context, and notes' runs and proposals named changes by IDs that only the old library had, so they were refused after a move.
+- **A change the source library refused stays refused** when it is copied or combined. It could take effect under the importer's wider access.
 - **Large libraries.** The first rows show from the saved state before the records load, records are packed into fewer files after a big sync, and a library no longer holds its operations several times over while it opens. A record note found damaged at the load is refused and counted (`EngineStats.refusedParts`). The CLI's sync carries on past one pass's step limit, so a first publish of tens of thousands of records finishes.
 - **A library iCloud moved off the device is fetched whole.** The launch waits and shows how many files are left (`DeviceLibraryFlow.downloading`), says when iCloud stopped, and never takes a missing file for a missing library. `StorageError.downloading` replaces a message to match on.
 - **Moving into another library** (Swift and Kotlin). Bring Them In, Keep Them Separate and Not Now are records in the library, survive a relaunch at any step, and open the chosen library without waiting for a silent home. Bringing in, undoing it and closing the source library are separate choices.

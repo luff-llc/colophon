@@ -32,7 +32,8 @@ function bytes(text, code = "malformed") {
 function date(text) {
   need(typeof text === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{3})?Z$/.test(text), "date");
   const ms = Date.parse(text);
-  need(!Number.isNaN(ms), "date");
+  // A day the month does not have would roll over into the next one.
+  need(!Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 19) === text.slice(0, 19), "date");
   return ms;
 }
 const seconds = (ms) => Math.floor(ms / 1000);
@@ -596,6 +597,16 @@ function apply(s, e, evidence, now) {
   else throw new NotRead(`entry kind ${e.body.kind}`);
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
   return { ...next, branch: [...s.branch, e.digest], issued: e.issued };
+}
+
+/** Who first wrote an imported record: `evidence.written` of an import batch. */
+export function readWritten(written) {
+  const { author, label, kind, created } = closed(written, ["author", "label", "kind", "created"]);
+  need(typeof author === "string" && KEY_ID.test(author), "the author's member ID");
+  need(typeof label === "string" && Buffer.byteLength(label) <= 200, "label");
+  need(["device", "app", "agent", "server"].includes(kind), "kind");
+  if (created !== "") date(created);
+  return written;
 }
 
 /** Read a history: its branch, the law entries set aside, and the state at its end. */
