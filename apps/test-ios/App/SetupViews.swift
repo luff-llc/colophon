@@ -56,9 +56,9 @@ struct SetupView: View {
                 TextField("Paste an invite (CTJ1.…)", text: $invite, axis: .vertical).lineLimit(3...6)
                     .font(.system(.footnote, design: .monospaced)).accessibilityIdentifier("invite")
                 HStack {
-                    Button("Join") { Task { await model.prepareJoin(invite) } }.disabled(invite.isEmpty).accessibilityIdentifier("join")
+                    Button("Join") { save(); Task { await model.prepareJoin(invite) } }.disabled(invite.isEmpty).accessibilityIdentifier("join")
                     Spacer()
-                    if ScannerView.isAvailable { Button("Scan") { scanning = true } }
+                    if ScannerView.isAvailable { Button("Scan") { save(); scanning = true } }
                 }
             } header: { Text("Join an account") } footer: {
                 Text("On a device of the account: Devices, Add a device. Scan its code, or paste its invite.")

@@ -27,14 +27,14 @@ public actor KeychainKeys: AsyncKeyProvider {
     /// When a key made here answers. An existing key keeps the use it was made with.
     nonisolated let use: SecureEnclaveKeys.Use
     private var enclave: SecureEnclaveKeys?
-    /// Pass `.afterFirstUnlock` for a device's own key, which records everyday changes with the screen locked. A key that
-    /// changes who holds the library stays `.whileUnlocked`.
+    /// The default suits a device's own key, which records everyday changes with the screen locked. Pass `.whileUnlocked` for
+    /// a key that changes who holds the library.
     public init(service: String, account: String = "member", accessGroup: String? = nil, backend: Backend = .secureEnclave,
-                use: SecureEnclaveKeys.Use = .whileUnlocked) {
+                use: SecureEnclaveKeys.Use = .afterFirstUnlock) {
         self.init(service: service, account: account, accessGroup: accessGroup, backend: backend, use: use, items: KeychainSecret())
     }
 
-    init(service: String, account: String, accessGroup: String?, backend: Backend, use: SecureEnclaveKeys.Use = .whileUnlocked,
+    init(service: String, account: String, accessGroup: String?, backend: Backend, use: SecureEnclaveKeys.Use = .afterFirstUnlock,
          items: any KeychainItemStore) {
         item = KeychainItem(service: service, account: account, accessGroup: accessGroup)
         self.backend = backend; self.use = use; self.items = items

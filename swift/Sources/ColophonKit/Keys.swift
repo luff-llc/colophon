@@ -114,7 +114,7 @@ public final class SoftwareKeys: AsyncKeyProvider, Sendable {
 /// Hardware-backed keys. Software fallback must be explicitly requested at construction.
 ///
 /// `Use` fixes when the enclave answers, for the life of the key: it is part of the key's access control and can't be
-/// changed later, so a key made for `whileUnlocked` stays that way until it is replaced.
+/// changed later. A restored key keeps the use it was made with.
 public final class SecureEnclaveKeys: AsyncKeyProvider, Sendable {
     public enum Fallback: Sendable { case never, software }
     /// When the key can sign and open.
@@ -138,14 +138,14 @@ public final class SecureEnclaveKeys: AsyncKeyProvider, Sendable {
     }
     private let storage: Storage
 
-    public init(use: Use = .whileUnlocked, fallback: Fallback = .never) throws {
+    public init(use: Use = .afterFirstUnlock, fallback: Fallback = .never) throws {
         guard SecureEnclave.isAvailable else {
             guard fallback == .software else { throw KeyError.secureEnclaveUnavailable }
             storage = .software(SoftwareKeys())
             return
         }
         // A hardware creation error is propagated; fallback is only for unavailable hardware.
-        // CryptoKit's own default is `WhenUnlocked`, so the class is always named here.
+        // CryptoKit's own default is `AfterFirstUnlockThisDeviceOnly`: a key that must need an unlocked device has to say so.
         var error: Unmanaged<CFError>?
         guard let access = SecAccessControlCreateWithFlags(nil, use.accessibility, .privateKeyUsage, &error) else {
             throw error?.takeRetainedValue() ?? KeyError.secureEnclaveUnavailable

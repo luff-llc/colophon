@@ -67,10 +67,8 @@ is the same door. Requests carry
   head's body; the engine verifies it), the last answer and the last refusal with the HTTP status and the home's `result` (only a result the spec's §1 grammar
   allows; no other byte of a response body is shown, logged or written),
   the last sync's outcome (`complete` only with no fault or issue left), session error, home faults and issues in full,
-  pending changes with their deadlines and Veto, the homes, Lock and Unlock, Sign out, Reset. Devices lists the members
+  the changes waiting to take effect, when each is due and Cancel waiting changes, the homes, Lock and Unlock, Sign out, Reset. Devices lists the members
   with Revoke for an owner. The log keeps the last 200 events.
-* **Write a note while the phone is locked** (Status): tap it and lock the phone at once. The note is written 25 seconds
-  later and says whether the phone was locked when the key signed it.
 * **Lock** happens when the app goes to the background and unlocks on return. **Sign out** wipes this device's records,
   session state and Keychain items (member, owner and device keys); the home settings stay. **Reset this device** also
   forgets the settings and the log.
