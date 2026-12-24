@@ -14,7 +14,8 @@ use crate::v05::write::authority::prepare_law;
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
 use colophon_law::modules::{grants, named, places};
-use colophon_law::{evidence, file, model, Law};
+use colophon_law::signed::Signable;
+use colophon_law::{model, Law};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,8 +35,22 @@ pub enum LawChange {
     /// Let members in, or give members more, without a change of law (`member.add` or
     /// `member.access`), by keys the law lets do that act alone.
     Admit(String),
+    /// End members without a change of law (`member.remove`), by keys the law lets do that act
+    /// alone.
+    End,
     /// Record a named act, judged under the law in force when the home records it.
     Act(String),
+    /// Record one act that several accounts take together, by account ID: the library and
+    /// accounts it owns. Every part is allowed by its own account's law, or none is recorded.
+    Together(BTreeMap<String, String>),
+    /// End a grant by its holder's word alone, without a change of law: `grant` in the law of
+    /// `account`. A member's own membership is the grant with its ID.
+    Leave {
+        /// The library, or an account it owns.
+        account: String,
+        /// The grant's ID.
+        grant: String,
+    },
 }
 
 /// What named acts come to: the law they leave, what the entry carries for them and the
@@ -68,7 +83,9 @@ impl LawChange {
             LawChange::ProposeRecovery(_) => "law.proposeRecovery",
             LawChange::Cancel => "law.cancel",
             LawChange::Admit(_) => "law.admit",
-            LawChange::Act(_) => "law.act",
+            LawChange::End => "law.end",
+            LawChange::Act(_) | LawChange::Together(_) => "law.act",
+            LawChange::Leave { .. } => "law.leave",
         }
     }
 }
@@ -77,7 +94,7 @@ impl LawChange {
 #[derive(Clone, Debug)]
 pub struct LawEvidence {
     change: LawChange,
-    statement: model::Statement,
+    statement: Signable,
     keys: Vec<Value>,
     signers: Vec<String>,
     issued_ms: i64,
@@ -184,7 +201,7 @@ impl LawEvidence {
     /// (`r ‖ s`), a passkey or security key as an assertion whose challenge is
     /// [`Self::challenge`], with user verification.
     pub fn statement_bytes(&self) -> Vec<u8> {
-        evidence::statement_bytes(&self.statement)
+        self.statement.bytes()
     }
     /// The WebAuthn challenge a passkey or security key signs the statement under.
     pub fn challenge(&self) -> String {
@@ -192,7 +209,7 @@ impl LawEvidence {
     }
     /// The statement as JSON, for a host to show what is being agreed to.
     pub fn statement_json(&self) -> Value {
-        file::statement_json(&self.statement)
+        self.statement.to_json()
     }
     /// The signers, in order; the first is the entry's primary.
     pub fn signers(&self) -> &[String] {
@@ -285,25 +302,39 @@ impl Account {
             }
             descriptors.push(descriptor);
         }
-        let statement = match &change {
-            LawChange::Amend(law) | LawChange::Propose(law) => authority::statement(st, law),
-            LawChange::ProposeRecovery(law) => authority::recovery_statement(st, law),
-            LawChange::Cancel => authority::cancel_statement(st),
+        let statement: Signable = match &change {
+            LawChange::Amend(law) | LawChange::Propose(law) => (&authority::statement(st, law)).into(),
+            LawChange::ProposeRecovery(law) => (&authority::recovery_statement(st, law)).into(),
+            LawChange::Cancel => (&authority::cancel_statement(st)).into(),
             LawChange::Admit(act) => {
                 require(keys.is_empty(), "admitting a member adds no keys")?;
-                authority::act_statement(st, act)
+                (&authority::act_statement(st, act)).into()
+            }
+            LawChange::End => {
+                require(keys.is_empty(), "ending a member adds no keys")?;
+                (&authority::act_statement(st, authority::MEMBER_REMOVE)).into()
             }
             LawChange::Act(name) => {
                 require(name != "cancel", "cancel is LawChange::Cancel")?;
                 require(keys.is_empty(), "an act cannot add keys")?;
-                authority::act_statement(st, name)
+                (&authority::act_statement(st, name)).into()
+            }
+            LawChange::Together(parts) => {
+                require(keys.is_empty(), "an act cannot add keys")?;
+                require(!parts.is_empty(), "a joint act has at least one part")?;
+                Signable::Joint(authority::joint_statement(st, parts)?)
+            }
+            LawChange::Leave { account, grant } => {
+                require(keys.is_empty(), "giving up access adds no keys")?;
+                Signable::Leave(authority::leave_statement(st, account, grant)?)
             }
         };
-        let issued_ms = self.now_ms.max(st.last_issued_ms());
+        let issued_ms = self.issue_ms();
         let mut copies = Vec::new();
         if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
             &change
         {
+            st.check_wait(law, &carried.members)?;
             let scopes = self.writing_scopes(law, &carried.accounts);
             if !scopes.is_empty() {
                 (carried.retained, copies) = self.final_writes(scopes)?;
@@ -318,8 +349,14 @@ impl Account {
                 }
             }
         }
+        if let Signable::Leave(leave) = &statement {
+            let (ended, scopes) = st.ends_with(leave, issued_ms)?;
+            if !scopes.is_empty() {
+                (carried.retained, copies) = self.final_writes(scopes)?;
+            }
+            carried.removed = self.kept_of(&ended)?;
+        }
         Ok(LawEvidence {
-            change,
             statement,
             keys: descriptors,
             signers: signers.to_vec(),
@@ -327,9 +364,12 @@ impl Account {
             prove,
             issued_ms,
             revision: st.law_revision(),
-            approved: carried.retained.is_empty(),
+            // Whoever gives up a grant is shown nothing to approve: all of it is kept.
+            approved: carried.retained.is_empty()
+                || matches!(change, LawChange::Leave { .. }),
             copies,
             carried,
+            change,
         })
     }
 
@@ -369,7 +409,7 @@ impl Account {
         // Each record this device holds of the members concerned, for the chains' order.
         let mut chains: BTreeMap<&str, &Judged> = BTreeMap::new();
         let mut settled: BTreeSet<&str> = BTreeSet::new();
-        let issued_ms = self.now_ms.max(self.d.auth.state().last_issued_ms());
+        let issued_ms = self.issue_ms();
         for r in &self.d.judgement.records {
             let (Some(id), Some(ns), Some(level), Some(digest)) = (
                 r.author.as_deref(),
@@ -392,7 +432,7 @@ impl Account {
                 .auth
                 .state()
                 .retained_write(id, ns, proposal, r.authority, r.created_ms, digest, |_| None)
-                .is_some()
+                .is_some_and(|decided| decided != authority::Retained::InTime)
             {
                 settled.insert(digest);
                 continue;
@@ -552,13 +592,27 @@ impl Account {
             return self.begin_act(act, args, Vec::new(), signers, seed);
         }
         let (_, carried) = self.act_members(act, args, seed, &mut Vec::new())?;
-        st.check_admit(act, &carried, signers, self.now_ms.max(st.last_issued_ms()))?;
+        st.check_admit(act, &carried, signers, self.issue_ms())?;
         self.law_evidence(
             LawChange::Admit(act.to_owned()),
             Vec::new(),
             signers,
             carried,
         )
+    }
+
+    /// End a member without a change of law, for keys the law lets do that alone: owners who
+    /// decide together each may. All this device holds of its writing is kept.
+    pub fn begin_end_member(&self, member: &str, signers: &[String]) -> Result<LawEvidence> {
+        require(
+            self.keys_may(authority::MEMBER_REMOVE, signers),
+            "these keys may not end a member alone",
+        )?;
+        let carried = authority::Carried {
+            removed: self.kept_of(&self.d.auth.state().ended_with(member)?)?,
+            ..Default::default()
+        };
+        self.law_evidence(LawChange::End, Vec::new(), signers, carried)
     }
 
     /// What named acts come to against the law in force: the one place an act is built, for
@@ -823,7 +877,10 @@ impl Account {
                 key.label
             )));
         }
-        let mut added = BTreeMap::new();
+        let mut added = match &evidence_for.change {
+            LawChange::Leave { .. } => st.leaving_directory()?,
+            _ => BTreeMap::new(),
+        };
         for value in &evidence_for.keys {
             let c = Controller::parse(value.clone(), "keys[]")?;
             added.insert(c.id(), c);
@@ -861,7 +918,9 @@ impl Account {
             LawChange::ProposeRecovery(law) => authority::Change::ProposeRecovery(law),
             LawChange::Cancel => authority::Change::Cancel,
             LawChange::Admit(_) => authority::Change::Admit,
-            LawChange::Act(_) => authority::Change::Act,
+            LawChange::End => authority::Change::End,
+            LawChange::Act(_) | LawChange::Together(_) => authority::Change::Act,
+            LawChange::Leave { .. } => authority::Change::Leave,
         };
         let body = authority::signed_body_with(
             st,
@@ -889,16 +948,18 @@ impl Account {
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
         let st = self.d.auth.state();
         let effects = st.proposed_law(proposal)?.1;
-        let ended: Vec<String> = effects
-            .removed
-            .iter()
-            .filter_map(|row| row["member"].as_str().map(str::to_owned))
-            .collect();
+        // Someone ended since stays as they were ended.
+        let out = st.members_ended_since(0);
+        let stays = |row: &Value| row["member"].as_str().is_none_or(|id| !out.contains(id));
+        let removed: Vec<Value> = effects.removed.into_iter().filter(stays).collect();
+        let ended: Vec<String> =
+            removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)).collect();
         require(
-            self.kept_of(&ended)? == effects.removed,
+            self.kept_of(&ended)? == removed,
             "a member this removes wrote during the delay: cancel and propose again to keep that",
         )?;
-        let rows = effects.retained;
+        // What closed since was settled by the entry that closed it.
+        let rows = st.still_to_close(proposal, effects.retained)?;
         if !rows.is_empty() {
             let scopes = rows
                 .iter()
@@ -927,7 +988,7 @@ impl Account {
     pub fn begin_law_enact_as_signed(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;
         let st = self.d.auth.state();
-        let body = authority::enact_body(st, proposal, self.now_ms.max(st.last_issued_ms()))?;
+        let body = authority::enact_body(st, proposal, self.issue_ms())?;
         let batch = prepare_law(&self.writable_objects(), self.now_ms, body, &[])?;
         Ok(self.batch_action("law.enact", batch))
     }

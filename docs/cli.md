@@ -195,8 +195,7 @@ colophon keys request "$address" --label 'Robin' --owner     # on Robin's comput
 colophon keys add "$line"                                    # where the library was made
 ```
 
-From then on letting anyone in, changing or ending access (`colophon revoke`) and changing the
-rules need each owner's signature. Such a command signs its half and prints a line; nothing has changed yet.
+From then on letting anyone in, giving more access and changing the rules need each owner's signature. Such a command signs its half and prints a line; nothing has changed yet.
 
 ```sh
 colophon approve "$request"             # yours: prints `colophon cosign <line>`
@@ -208,7 +207,7 @@ colophon cosign "$answer"               # yours: completes it
 starts with one line for you. The change is read against each computer's own copy of the library; if
 the library changed in between, make it again.
 
-Alone, each owner still reads and writes. `keys request` without `--owner` adds another computer of the owner who runs
+Alone, each owner still reads and writes, and ends an agent's or a device's access with `colophon revoke`. `keys request` without `--owner` adds another computer of the owner who runs
 `keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
 nothing that needs both can change unless the library is recovered, so give each owner a second
 key. Either owner alone calls off a change that waits, a recovery included. `keys remove` takes an owner
@@ -685,6 +684,9 @@ For a server that should also see saved items, request and approve
 `--namespaces` narrows that, in relay and HTTP mode only (`colophon mcp` on standard input
 takes no options). A key given books only gets saved items through `colophon access`.
 
+A member checks each key it is given against the one the library names, and never uses another. If
+it says that a part's key is wrong, an owner runs `colophon access <who> --share-again`.
+
 `colophon mcp` serves the granted namespaces' own tools, the ones `colophon tools` lists (for
 example `reading.books__books`, `reading.saved__item`, and suggestions such as
 `reading.books__addBook` for a member that may propose). These are the only tools: one
@@ -868,7 +870,7 @@ asks. A part the library does not keep yet is refused with the exact `namespace 
 | --- | --- |
 | `status` | per key on this computer: what it can do and until when, changes left, last catch-up; or what it waits for and where; or when its access ended and how to extend it |
 | `members` | every device, app and agent let in, what each can change, suggest or read, and until when; one still waiting is marked |
-| `revoke <key>` | ends that access; the parts it read get a new key |
+| `revoke <key>` | ends that access; the parts it read get a new key. Where owners decide together, any one of them can do it; anything its key holds together with others stays, and is named with the change that takes it out |
 | `access <key> ...` | changes what one already in may do, in place: `--read`, `--propose` and `--write` give each part named that level, more or less than it has; `--none` takes a part away; `--until` gives an earlier or later end. Less is held by the library's law (`member.limit`): the parts it stops reading get a new key, and writing it loses is closed after this computer's device syncs. The preview says what it may do now and from then on. For an expired grant, use `--until 30d --dry-run` alone to review the access that would return under current limits. Renewal preserves operation restrictions and includes missing history for permitted collections. Review changes to permissions separately |
 | `conflicts` | Lists the versions and who wrote each. Copy the command beside the version you want, `conflicts keep <alternative or current> --review <review> [--yes]`. The review identifies one part of a book or note, its head and the listed alternatives for this library and key. If these change, list them again. Deleting a note and starting another reading are separate actions. Notes with app-specific fields stay open for review in the originating app. |
 | `purchases` | the purchases the library keeps: which app bought each, what it covers (that app's kind of data, or the whole library for a rented home), and whether it is live until a date, renewing, or ended; no receipt is printed |

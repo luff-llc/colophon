@@ -479,6 +479,8 @@ pub struct Account {
     /// The member-local request ledger of tool calls, by request ID: reservations of calls in
     /// flight and receipts of finished ones (`tool_call.rs`). Never an input to a verdict.
     tool_ledger: BTreeMap<String, ToolLedgerEntry>,
+    /// The seals to this member that do not hold their epoch's key, by epoch: not tried again.
+    bad_shares: BTreeSet<(String, u64, Vec<u8>)>,
 }
 
 impl std::fmt::Debug for Account {
@@ -943,6 +945,7 @@ impl Account {
             d,
             first_seen: BTreeMap::new(),
             tool_ledger: BTreeMap::new(),
+            bad_shares: BTreeSet::new(),
         };
         a.note_pending();
         Ok(a)

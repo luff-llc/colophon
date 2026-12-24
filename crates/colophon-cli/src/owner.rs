@@ -3426,7 +3426,17 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     }
     // Removing a member is a change of law: its key leaves every rule and grant, and the
     // namespaces it read get a new key. What it wrote before stays.
-    let done = crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?;
+    let me = [s.id().to_owned()];
+    let account = s.engine.account();
+    let done = if crate::cosign::together(account) && account.keys_may("member.remove", &me) {
+        // Owners decide together who comes in; each may end a member's access alone.
+        let evidence = account.begin_end_member(&m.member.id, &me)?;
+        s.adopt(evidence)?;
+        s.sync_required(env)?;
+        crate::law::Done::default()
+    } else {
+        crate::law::do_act(env, &mut s, "device.remove", &json!({"key": m.member.id}))?
+    };
     if let Some(id) = done.proposal {
         return Ok(held(
             &s,
@@ -3443,9 +3453,24 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             "the removal isn't confirmed yet: run `colophon sync`, then check `colophon members`",
         ));
     }
+    // What the key holds together with others is theirs too, so ending it alone leaves that.
+    let (id, world) = s.engine.account().law_world();
+    let shared: Vec<&str> = world.accounts.get(&id).map_or_else(Vec::new, |law| {
+        let holds = |g: &&colophon_law::Grant| g.holder.keys().contains(&m.member.id);
+        law.grants.iter().filter(holds).map(|g| g.id.as_str()).collect()
+    });
+    let mut text = format!("Removed \"{}\": its access has ended.", m.member.label);
+    if !shared.is_empty() {
+        text.push_str(&format!(
+            "\nIts key is still named in what it holds together with others: {}. Taking it out changes the \
+             library's rules: `colophon law do device.remove '{}'`.",
+            crate::words::and_list(&shared.iter().map(|g| format!("\"{g}\"")).collect::<Vec<_>>()),
+            json!({"key": m.member.id}),
+        ));
+    }
     Ok(ok(
-        json!({"ok": true, "revoked": m.member.id, "label": m.member.label}),
-        format!("Removed \"{}\": its access has ended.", m.member.label),
+        json!({"ok": true, "revoked": m.member.id, "label": m.member.label, "sharedGrants": shared}),
+        text,
     ))
 }
 
@@ -3488,12 +3513,33 @@ pub(crate) fn scope_words(scope: &std::collections::BTreeMap<String, u8>) -> Str
 /// end renews it. Reading taken away starts a new key in that part; writing taken away is closed
 /// after a final sync of this computer's device, with the edits received so far. The change is
 /// shown and asked before anything is signed, and a law with a delay holds it, with a date.
+/// `access <who> --share-again`: the library's keys once more, for a member that was given a
+/// wrong one. What it may do stays as it is, so there is nothing to agree to.
+fn share_again(env: &mut Env, wanted: Option<&str>, o: &Opts, target: &str) -> CliResult<Reply> {
+    let (owner, _) = dirs(env, wanted)?;
+    let mut s = Session::open(env, owner)?;
+    s.sync_required(env)?;
+    let m = member_with_access(&s, target)?;
+    if o.has("--dry-run") {
+        return Ok(dry_run());
+    }
+    let (id, label) = (m.member.id.clone(), m.member.label.clone());
+    let me = s.id().to_string();
+    let action = s.engine.account().begin_share_again(&id, &[me], fresh()?)?;
+    s.act(action)?;
+    s.sync_required(env)?;
+    Ok(ok(
+        json!({"ok": true, "member": id, "label": label, "shared": true}),
+        format!("\"{label}\" was given the library's keys again. It opens them when it next syncs."),
+    ))
+}
+
 fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     use std::collections::BTreeMap;
     let o = Opts::parse(
         rest,
         &["--read", "--propose", "--write", "--none", "--expires", "--until"],
-        &["--yes", "-y", "--dry-run"],
+        &["--yes", "-y", "--dry-run", "--share-again"],
     )?;
     let [target] = o.positionals.as_slice() else {
         return Err(usage(
@@ -3507,7 +3553,14 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     ];
     let none = o.list("--none")?.unwrap_or_default();
     let expires = o.get("--until").or(o.get("--expires"));
-    if lists.iter().all(|(l, _)| l.is_empty()) && none.is_empty() && expires.is_none() {
+    let unchanged = lists.iter().all(|(l, _)| l.is_empty()) && none.is_empty() && expires.is_none();
+    if o.has("--share-again") {
+        if !unchanged {
+            return Err(usage("--share-again changes no access: use it alone"));
+        }
+        return share_again(env, wanted, &o, target);
+    }
+    if unchanged {
         return Err(usage(
             "access needs --read, --propose, --write, --none or --until: what it may do from now on",
         ));
@@ -3968,7 +4021,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         (true, _) => format!(
             "\"{label}\" asks to be an owner of library {account} beside you.\n  Its key: {id}\nFrom then on the \
              owners decide together: letting anyone in, changing or ending access and changing the rules need \
-             each owner's signature. Each still reads and writes alone. \
+             each owner's signature. Each still reads and writes, and can end an agent's or a device's access, alone. \
              If an owner loses their only key, nobody can ever change these things again{}: give each \
              owner a second key.",
             if recovers { ", unless the library is recovered" } else { "" }

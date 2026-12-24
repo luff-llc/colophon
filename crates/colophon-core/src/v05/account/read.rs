@@ -907,7 +907,7 @@ impl Account {
                     },
                     declared_writable,
                     limited: m.revoked_seq.is_none()
-                        && colophon_law::modules::grants::member_grant(st.law_in_force(), &id)
+                        && colophon_law::modules::grants::member_grant(&st.standing_law(), &id)
                             .is_some_and(colophon_law::modules::grants::limited),
                     readable,
                     writable,
@@ -1051,7 +1051,7 @@ impl Account {
     /// When the law ends a member's membership (`member.limit` with an end), ms; none when
     /// only its terms end it.
     pub fn member_law_end_ms(&self, id: &str) -> Option<i64> {
-        colophon_law::modules::grants::member_grant(self.d.auth.state().law_in_force(), id)
+        colophon_law::modules::grants::member_grant(&self.d.auth.state().standing_law(), id)
             .and_then(|g| g.expires)
             .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
     }
@@ -1416,15 +1416,21 @@ impl Account {
         self.authorize(namespace, Access::Write)
     }
 
+    /// What to say when this member can't open `namespace` because of the share it was given.
+    pub(super) fn wrong_share(&self, namespace: &str) -> Option<&'static str> {
+        self.bad_shares().iter().any(|(ns, _)| ns == namespace).then_some(
+            "The key shared with this member is not this part's key: an owner needs to share it again",
+        )
+    }
+
+    /// A part with an epoch this member was given the wrong key for is not read at all: what is
+    /// left would look whole, and leave out everything that epoch holds.
     fn notreadable(&self, namespace: &str) -> Option<Denial> {
-        if self.d.folded.contains_key(namespace) {
-            None
-        } else {
-            Some(Denial::new(
-                "notReadable",
-                "The namespace key has not been unlocked",
-            ))
-        }
+        let why = self.wrong_share(namespace).or_else(|| {
+            let folded = self.d.folded.contains_key(namespace);
+            (!folded).then_some("The namespace key has not been unlocked")
+        });
+        why.map(|why| Denial::new("notReadable", why))
     }
 
     /// The folded namespace and the evidence for it: admitted operations in fold order, held
@@ -1899,18 +1905,9 @@ impl Account {
             did.push(("linked", "linked a member to a person".to_owned()));
         }
         match v["operation"].as_str() {
-            Some("cancel") => {
-                return (
-                    "lawCancelled",
-                    format!("{who} cancelled the waiting changes."),
-                )
-            }
-            Some("enact") => {
-                return (
-                    "lawEnacted",
-                    "A waiting change of the rules took effect.".into(),
-                )
-            }
+            Some("cancel") => return ("lawCancelled", format!("{who} cancelled the waiting changes.")),
+            Some("enact") => return ("lawEnacted", "A waiting change of the rules took effect.".into()),
+            Some("leave") => return ("left", format!("{who} gave up access.")),
             Some("act") => return ("acted", format!("{who} recorded an act.")),
             _ => {}
         }

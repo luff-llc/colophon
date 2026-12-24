@@ -46,6 +46,9 @@ pub(super) struct WriteChange {
     /// The newest approved headers of the member's chains here: each keeps itself and every
     /// header its chain reaches back to, so a long history is named by a few digests.
     pub(super) heads: Vec<String>,
+    /// The permission had run out by itself, at this time, before the change.
+    #[serde(default)]
+    pub(super) until_ms: Option<i64>,
 }
 
 /// A member (§9) and, for a home, its status.
@@ -980,6 +983,14 @@ impl State {
         self.primary_home()
     }
     pub(super) fn primary_home(&self) -> Option<String> {
+        if self.is_v1() {
+            // As of the last entry, as every question about who is in is asked.
+            let mut current = self.current_homes();
+            current.retain(|m| m.expires_ms.is_none_or(|end| self.last_issued_ms() <= end));
+            return colophon_law::modules::places::ordering(self.law_in_force())
+                .find(|id| current.iter().any(|m| m.request.member_id() == *id))
+                .map(str::to_owned);
+        }
         // The home the law gives the ordering of changes (`home.main`), while it is current.
         if let Some(main) = colophon_law::modules::places::main_home(self.law_in_force()) {
             if self
@@ -2784,6 +2795,31 @@ fn recorded_issued(prev: i64, at: i64) -> i64 {
     prev.max(at)
 }
 
+/// Every kind of entry this version reads.
+const KINDS: [&str; 18] = [
+    "genesis", "law", "grant", "renew", "widen", "revoke", "endSessions", "rekey", "namespace.add",
+    "namespace.add.v2", "kind.update", "member.link", "keyring", "vault", "activate", "vetoed", "final", "suspend",
+];
+
+/// Whether an entry is of a kind this version does not have, and by signers the law lets make it,
+/// so that a later version may have read it. In a 1.0 library nothing else asks for a newer one:
+/// the marker says which fields the known kinds have.
+pub(super) fn permits_unknown_kind(s: &State, e: &Entry) -> bool {
+    let signed = |sig: &SigItem| {
+        s.signer_directory().get(&sig.signer).is_some_and(|c| {
+            let rule = s.immediate_signature_rule(&e.kind);
+            let assertion = sig.assertion_bytes();
+            verify_authority_signature_with(c, &e.env.body, &sig.signature, assertion, rule, Some(&s.prepared))
+                .is_ok_and(|checked| checked == Checked::Verified)
+        })
+    };
+    !KINDS.contains(&e.kind.as_str())
+        && e.kind != CombinedLibrary::KIND
+        && e.env.primary.is_some()
+        && e.env.primary.iter().chain(&e.env.cosignatures).all(signed)
+        && s.permits_at(&e.env.signer_ids(), &e.kind, e.issued)
+}
+
 /// Whether a rejected body has an authenticated current signer. Used only to
 /// distinguish diagnostics from write barriers after the ordinary entry checks fail.
 pub(super) fn authenticated_body(s: &State, e: &Entry) -> bool {
@@ -2847,6 +2883,7 @@ fn check_entry_header(s: &State, e: &Entry) -> Step<()> {
         "the entry's version is not its library's",
     )?;
     if s.is_v1() {
+        crate::v05::require(e.env.additions.is_empty(), "the entry proves no addition")?;
         check_kept_in_v1(s, e)?;
     }
     Ok(())
@@ -2907,10 +2944,15 @@ pub(super) fn retired_in_v1(s: &State, e: &Entry) -> bool {
     s.is_v1() && check_kept_in_v1(s, e).is_err()
 }
 
-fn check_issued<T>(result: Step<T>, issued: i64, now_ms: i64) -> Step<T> {
-    if issued > now_ms.saturating_add(60 * SEC)
-        && matches!(&result, Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))))
-    {
+/// What an entry dated ahead of this clock waits for. In a 1.0 library one that would be set aside
+/// is set aside at once, whatever its date.
+fn check_issued<T>(s: &State, e: &Entry, result: Step<T>, now_ms: i64) -> Step<T> {
+    let stands = match &result {
+        Ok(_) => true,
+        Err(Outcome::Fail(Failure::NewerFormat(_))) => !s.is_v1() || permits_unknown_kind(s, e),
+        Err(_) => false,
+    };
+    if stands && e.issued > now_ms.saturating_add(60 * SEC) {
         return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
     result
@@ -2951,7 +2993,7 @@ pub(crate) fn apply(
             Immediate::Folded(next) => *next,
         }),
     };
-    let mut n = check_issued(result, e.issued, now_ms)?;
+    let mut n = check_issued(s, e, result, now_ms)?;
     finish_entry(s, &mut n, e)?;
     Ok(n)
 }
@@ -2976,7 +3018,7 @@ pub(super) fn apply_in_place(
         return Ok(());
     }
     check_entry_header(s, e)?;
-    let plan = check_issued(prepare_immediate(s, e), e.issued, now_ms)?;
+    let plan = check_issued(s, e, prepare_immediate(s, e), now_ms)?;
     let Immediate::Update(change, rate) = plan else {
         unreachable!("linear immediate entry has a prepared update");
     };
@@ -3561,6 +3603,7 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
 
 fn vault_entry(s: &State, e: &Entry) -> Step<State> {
     let v = &e.env.value;
+    crate::v05::require(!s.is_v1() || e.env.cosignatures.is_empty(), "vault: one signer")?;
     let by = s
         .signer_directory()
         .get(&e.by)
@@ -3828,6 +3871,9 @@ fn prepare_immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
 fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
     let v = &e.env.value;
     let mut undecidable = false;
+    if matches!(e.kind.as_str(), "rekey" | "revoke" | "namespace.add" | "namespace.add.v2") {
+        crate::v05::members::check_introduced(s.is_v1(), &v["epochs"])?;
+    }
     let primary = e
         .env
         .primary
@@ -3852,7 +3898,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             s.prepared
                 .verify_raw(&m.request.signing, &e.env.body, &primary.signature)
                 .map_err(|x| bad_signature(x.to_string()))?;
-            super::prescan("endSessions", v).check()?;
+            check_fields(s, "endSessions", v)?;
             let (_, mut o) = AuthorityHeader::split(v.clone())?;
             let member = o.key_id("member")?;
             crate::v05::require(
@@ -3909,6 +3955,15 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
         };
         s.check_immediate_votes(act, &signers, e.issued)?;
     }
+    // Whoever makes an epoch knows its key, so one of its signers may read alone. Two who read
+    // only together make none: the device that made the key would read without the other. A key
+    // that alone changes the law counts, though a change of law may have to wait.
+    if s.is_v1()
+        && matches!(e.kind.as_str(), "rekey" | "namespace.add")
+        && !signers.iter().any(|id| s.controller_may_read(id, e.issued))
+    {
+        return Err(bad_signature("a key is made only by who may read with it").into());
+    }
     let (change, rate) = match e.kind.as_str() {
         "grant" => {
             let mut unknown = super::prescan("grant", v);
@@ -3927,7 +3982,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             if g.terms.serves_home() || g.terms.import() {
                 return Err(malformed("a home or import grant is a transition").into());
             }
-            let via = s.check_admission("grant", &signers, e.issued, &g.terms)?;
+            let via = s.check_admission("grant", &signers, e.issued, &g.terms, None)?;
             let rate = check_rate(s, e, true)?;
             let mut member = member_record(g.request, g.terms, e.seq, false);
             member.provisional = None;
@@ -3941,7 +3996,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             (ImmediateChange::Grant(Box::new(member)), rate)
         }
         "renew" => {
-            super::prescan("renew", v).check()?;
+            check_fields(s, "renew", v)?;
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let member = fields_member(v)?;
             let m = s.members.iter().find(|m| m.request.member_id() == member);
@@ -3964,15 +4019,24 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 share.check_share(&r.member, &m.terms, Some(&s.epochs))?;
                 if r.expires_ms.is_none() {
                     let key = (share.namespace.clone(), share.epoch);
+                    // In a 1.0 library a second share repairs a wrong one: `check` tells them apart.
                     crate::v05::require(
-                        !m.sealed.contains(&key),
+                        s.is_v1() || !m.sealed.contains(&key),
                         "renew: a share for an epoch the member already has",
                     )?;
                     crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }
             let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued);
-            if act == "rekey" {
+            // Shares are sealed by who has the key, to who may read with it.
+            if act == "rekey" || (s.is_v1() && r.expires_ms.is_none()) {
+                let alone = |id: &String| s.permits_at(std::slice::from_ref(id), "read", e.issued);
+                if s.is_v1() && !signers.iter().any(alone) {
+                    return Err(bad_signature(
+                        "renew: an owner alone seals only what both may read",
+                    )
+                    .into());
+                }
                 crate::v05::require(
                     s.permits_at(&signers, "read", e.issued)
                         && r.shares.iter().all(|share| {
@@ -3986,7 +4050,13 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     "renew: an owner alone seals only what both may read",
                 )?;
             }
-            let via = s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[])?;
+            // Shares change neither what the member may do nor until when, so nobody needs to have
+            // let it in to send them.
+            let via = if s.is_v1() && r.expires_ms.is_none() {
+                m.via.clone()
+            } else {
+                s.check_extension(act, &signers, e.issued, m, r.expires_ms, &[], None)?
+            };
             (ImmediateChange::Renew(r, via), check_rate(s, e, true)?)
         }
         "widen" => {
@@ -3995,7 +4065,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             let w = Widen::parse(fields)?;
             let (index, seen) = s.widened(e.issued, &w, true)?;
             let m = &s.members[index];
-            s.check_extension("widen", &signers, e.issued, m, None, &w.records)?;
+            s.check_extension("widen", &signers, e.issued, m, None, &w.records, None)?;
             (
                 ImmediateChange::Widen(index, w, seen),
                 check_rate(s, e, false)?,
@@ -4069,7 +4139,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             (ImmediateChange::Revoke(index, r), rate)
         }
         "endSessions" => {
-            super::prescan("endSessions", v).check()?;
+            check_fields(s, "endSessions", v)?;
             let member = fields_member(v)?;
             crate::v05::require(
                 s.members
@@ -4084,6 +4154,13 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             )
         }
         "rekey" => {
+            if s.is_v1() {
+                let (_, mut fields) = AuthorityHeader::split(v.clone())?;
+                let mut unknown = crate::v05::Unknown::default();
+                parse_epochs(fields.array("epochs")?, "epochs", &mut unknown)?;
+                crate::v05::require(unknown.is_empty(), "rekey: unexpected field in epochs")?;
+                fields.finish_closed()?;
+            }
             let epochs = v
                 .get("epochs")
                 .and_then(Value::as_array)
@@ -4135,6 +4212,16 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
     };
     check_immediate_tail(s, e, undecidable)?;
     Ok(Immediate::Update(change, rate))
+}
+
+/// The fields of a kind this reader knows. A 1.0 library's marker says which it has; in an
+/// earlier library another one asks for a newer reader.
+fn check_fields(s: &State, kind: &str, v: &Value) -> Result<()> {
+    let unknown = super::prescan(kind, v);
+    if s.is_v1() {
+        return crate::v05::require(unknown.is_empty(), &format!("{kind}: unexpected field"));
+    }
+    unknown.check()
 }
 
 fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bool) -> Step<State> {
@@ -4784,6 +4871,19 @@ fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> 
                 Some(i)
             } else if !homes.is_empty() && cy >= quorum && cx == 0 {
                 Some(j)
+            } else if s.is_v1() {
+                // Nobody signs an enactment, so none can stop the library by standing beside
+                // another entry. Against a signed one it counts only where a home covers it, and
+                // of two the earlier stands.
+                match (x.is_enactment(), y.is_enactment()) {
+                    (true, false) if cx == 0 => Some(j),
+                    (false, true) if cy == 0 => Some(i),
+                    (true, true) => {
+                        let earlier = (x.issued, &x.env.digest) < (y.issued, &y.env.digest);
+                        Some(if earlier { i } else { j })
+                    }
+                    _ => None,
+                }
             } else {
                 None
             }

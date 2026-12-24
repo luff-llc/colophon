@@ -300,6 +300,8 @@ fn immediate_rule(
             Ok(state.immediate_signature_rule(kind.name()))
         }
         Kind::Keyring { .. } | Kind::Vault { .. } | Kind::Suspend { .. } if state.adopted() => {
+            let alone = !state.is_v1() || !matches!(kind, Kind::Vault { .. }) || signers.len() == 1;
+            require(alone, "vault: one signer")?;
             state.check_immediate_votes(kind.name(), signers, issued_ms)?;
             Ok(if matches!(kind, Kind::Suspend { .. }) {
                 AuthorityRule::Suspend
@@ -597,7 +599,11 @@ pub fn prepare_law(
         seq == state.history().len() as u64 + 1,
         "the law body does not follow the head",
     )?;
-    let mut added = BTreeMap::new();
+    let mut added = if fields["operation"] == "leave" {
+        state.leaving_directory()?
+    } else {
+        BTreeMap::new()
+    };
     for value in fields["keys"].as_array().into_iter().flatten() {
         let c = Controller::parse(value.clone(), "keys[]")?;
         added.insert(c.id(), c);
@@ -2449,7 +2455,7 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
     match kind {
         Kind::Grant { terms, .. } => {
             let terms = Terms::parse(terms.clone(), TermsKind::Member)?;
-            state.check_admission("grant", signers, issued_ms, &terms)?;
+            state.check_admission("grant", signers, issued_ms, &terms, None)?;
         }
         Kind::Renew {
             member: id,
@@ -2460,8 +2466,12 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
                 .as_deref()
                 .map(|e| crate::v05::encoding::date(e, "expires"))
                 .transpose()?;
-            let act = state.renew_act(ends.is_some(), signers, issued_ms);
-            state.check_extension(act, signers, issued_ms, member(id)?, ends, &[])?;
+            let known = member(id)?;
+            // As in the fold: shares alone need nobody to have let the member in.
+            if !state.is_v1() || ends.is_some() {
+                let act = state.renew_act(ends.is_some(), signers, issued_ms);
+                state.check_extension(act, signers, issued_ms, known, ends, &[], None)?;
+            }
         }
         Kind::Widen {
             member: id,
@@ -2470,7 +2480,7 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
         } => {
             let terms = Terms::parse(serde_json::json!({ "records": records }), TermsKind::Member)?;
             let more = terms.records().unwrap_or_default();
-            state.check_extension("widen", signers, issued_ms, member(id)?, None, more)?;
+            state.check_extension("widen", signers, issued_ms, member(id)?, None, more, None)?;
         }
         _ => {}
     }
