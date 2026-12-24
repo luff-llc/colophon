@@ -342,6 +342,7 @@ name = "colophon-ffi"
 version = "0.8.0-dev"
 dependencies = [
  "base64 0.22.1",
+ "colophon-agent",
  "colophon-books",
  "colophon-core",
  "colophon-law",
@@ -416,6 +417,7 @@ dependencies = [
 name = "colophon-wasm"
 version = "0.8.0-dev"
 dependencies = [
+ "colophon-agent",
  "colophon-books",
  "colophon-core",
  "colophon-law",

@@ -1273,7 +1273,7 @@ RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_connect_url(uint64_t ptr
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_DECIDE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_DECIDE
-RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_decide(uint64_t ptr, RustBuffer code, int8_t approve, int8_t propose, int64_t ends_ms, int64_t now_ms, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_decide(uint64_t ptr, RustBuffer code, int8_t approve, int8_t propose, RustBuffer save, int64_t ends_ms, int64_t now_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ENTITLEMENT
@@ -2175,6 +2175,11 @@ RustBuffer uniffi_colophon_ffi_fn_func_stream_default_config(RustCallStatus *_No
 RustBuffer uniffi_colophon_ffi_fn_func_stream_redact_url(RustBuffer url, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_AGENT_RULE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_AGENT_RULE
+RustBuffer uniffi_colophon_ffi_fn_func_agent_rule(RustBuffer name, RustBuffer input_json, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_BOOKS_IMPORT_PREVIEW
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_BOOKS_IMPORT_PREVIEW
 RustBuffer uniffi_colophon_ffi_fn_func_books_import_preview(RustBuffer data, RustBuffer library_rows_json, RustCallStatus *_Nonnull out_status
@@ -2689,6 +2694,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_stream_default_config(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_STREAM_REDACT_URL
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_STREAM_REDACT_URL
 uint16_t uniffi_colophon_ffi_checksum_func_stream_redact_url(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_AGENT_RULE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_AGENT_RULE
+uint16_t uniffi_colophon_ffi_checksum_func_agent_rule(void
     
 );
 #endif

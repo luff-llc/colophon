@@ -17,6 +17,8 @@ use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
 use colophon_cli::error::{CliError, CliResult};
 use colophon_cli::mcp::{MemberTools, Server};
 use serde_json::{json, Value};
+use colophon_core::gateway::{Allowed, GatewayCall, Paired};
+use sha2::Digest;
 use std::io::BufRead;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -177,12 +179,18 @@ fn a_program_answers_and_the_person_has_the_last_word() {
     // The agent can't allow itself more. The person can, and then it is done unasked.
     let me = g.person("show", &[])["agents"][0]["id"].clone();
     // An agent that stopped after deciding goes on from there, and asks its model nothing.
+    // What it had made already is not made again, even when the person has put it back since.
     let half = json!({"id": "half", "text": "The basil goes to the attic", "at": "2026-12-24T12:00:00Z", "status": "working",
         "by": me, "since": "2026-12-24T12:00:00Z", "reply": "", "left": 0, "changes": {"0": {"form": "done", "kind": "plant", "id": "p2",
-        "label": "Basil: attic", "set": {"place": "attic"}, "was": {"place": g.record("plant", "p2")["place"]}, "quote": "to the attic"}}});
+        "label": "Basil: attic", "set": {"place": "attic"}, "was": {"place": g.record("plant", "p2")["place"]}, "quote": "to the attic"},
+        "1": {"form": "done", "kind": "plant", "id": "p1", "label": "Fern: watered", "set": {"watered": true}, "was": {"watered": false}}}});
+    let digest = colophon_cli::dir::hex(&sha2::Sha256::digest(colophon_core::v05::encoding::canonical(&half["changes"]).unwrap()));
+    let folder = colophon_cli::dir::select_member(&g.agent, None).unwrap().path;
+    std::fs::write(folder.join("agent-decided.json"), json!({"half": {"changes": digest, "made": ["1"]}}).to_string()).unwrap();
     g.run(&g.agent, &["write", "garden", "request", &half.to_string()]);
     assert_eq!(run(&[]).unwrap()["jobs"], json!([]));
     assert_eq!((g.request("half")["status"].clone(), g.record("plant", "p2")["place"].clone()), (json!("done"), json!("attic")));
+    assert_eq!(g.record("plant", "p1")["watered"], false);
 
     let own = json!({"id": "mine", "agent": me, "kind": "chore", "fields": ["title"], "make": true});
     let wrote = g.try_run(&g.agent, &["write", "garden", "allow", &own.to_string()]);
@@ -271,35 +279,85 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
     let mut e = env(&g.agent, g.relay.port);
     let dir = colophon_cli::dir::select_member(&g.agent, None).unwrap();
     let session = colophon_cli::host::Session::open(&e, dir).unwrap();
-    let mut tools = MemberTools { env: &mut e, session, synced_ms: None, agent: Some(brief.unwrap()) };
+    let mut tools = MemberTools { env: &mut e, session, synced_ms: None, agent: Some(brief.unwrap()), hears: false };
     let message = |tool: &str, input: Value| {
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": input}}).to_string()
     };
     let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+    let heard;
     let answers = |job: &Value| {
         json!({"job": job["job"], "reply": "Noted.", "changes": [
             {"kind": "plant", "record": "p1", "is": {"name": "Fern"}, "set": {"watered": true}, "label": "Fern: watered", "quote": "watered the fern"},
         ]})
     };
     {
-        // A chat app reached through a relay: one that only reads gets no tool, one that may
-        // suggest has every change offered, whatever it quotes.
-        let mut chat = |propose: bool, body: &str| {
-            let call = colophon_core::gateway::GatewayCall { call: 1, pairing: "a".into(), propose, body: body.as_bytes().to_vec() };
-            colophon_cli::relay::answer_call(&mut tools, &call, None).unwrap()["result"].clone()
+        // A chat app reached through a relay reads this app and no more, unless the person lets it.
+        let mut chat = |allowed: &Allowed, tool: &str, input: Value| {
+            let from = Paired { id: "a".into(), name: "Chat".into(), allowed: allowed.clone() };
+            let body = if tool == "list" { list.clone() } else { message(tool, input) };
+            let call = GatewayCall { call: 1, from, body: body.into_bytes() };
+            let r = colophon_cli::relay::answer_call(&mut tools, &call, None).unwrap()["result"].clone();
+            if tool == "list" { json!(r["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect::<Vec<_>>()) } else { r["structuredContent"].clone() }
         };
-        assert_eq!(chat(false, &list)["tools"], json!([]));
-        assert_eq!(chat(false, &message("agent_next", json!({})))["isError"], true);
-        assert_eq!(chat(true, &list)["tools"].as_array().unwrap().len(), 4);
-        let job = chat(true, &message("agent_next", json!({})))["structuredContent"]["job"].clone();
-        assert_eq!(job["request"]["text"], "I watered the fern today");
-        let again = chat(true, &message("agent_next", json!({})))["structuredContent"]["job"].clone();
-        assert_eq!(again["job"], job["job"], "asked twice, the same job");
-        let out = chat(true, &message("agent_answer", answers(&job)))["structuredContent"].clone();
+        let agents = |list: Value| list.as_array().unwrap().iter().filter(|n| n.as_str().unwrap().starts_with("agent_")).cloned().collect::<Vec<_>>();
+        let reads = chat(&Allowed::default(), "list", json!({}));
+        assert!(reads.as_array().unwrap().iter().all(|n| n.as_str().unwrap().starts_with("garden__")), "{reads}");
+        assert!(!reads.to_string().contains("garden__plant"), "no write: {reads}");
+        assert_eq!(chat(&Allowed::default(), "agent_look", json!({}))["reason"], "outOfScope");
+        let fern = json!({"kind": "plant", "id": "p1"});
+        assert_eq!(chat(&Allowed::default(), "garden__get", fern.clone())["result"]["value"]["value"]["name"], "Fern");
+        // Leave to save in another section is none here.
+        let elsewhere = Allowed { propose: false, save: vec!["notes".into()] };
+        assert_eq!(chat(&elsewhere, "agent_look", json!({}))["reason"], "outOfScope");
+
+        // One that may suggest takes no request from the agent that can do it, and does nothing.
+        let suggests = Allowed::suggesting();
+        assert_eq!(agents(chat(&suggests, "list", json!({}))), ["agent_look", "agent_answer"]);
+        for tool in ["agent_next", "agent_give_up", "agent_take"] {
+            assert_eq!(chat(&suggests, tool, json!({"job": id, "change": "x.0"}))["reason"], "outOfScope");
+        }
+        assert_eq!(chat(&suggests, "garden__plant", json!({"id": "p1", "watered": true}))["reason"], "outOfScope");
+        assert_eq!(chat(&suggests, "agent_answer", answers(&json!({"job": id})))["reason"], "notYours");
+        let said = |job: &Value| {
+            let mut a = answers(job);
+            a["said"] = json!("I watered the fern this morning");
+            a
+        };
+        let job = chat(&suggests, "agent_look", json!({}))["job"].clone();
+        let out = chat(&suggests, "agent_answer", said(&job));
         assert_eq!(out["changes"]["0"]["form"], "offer", "{out}");
-        let late = chat(true, &message("agent_answer", answers(&job)));
-        assert_eq!(late["structuredContent"]["reason"], "notYours");
+        assert_eq!(chat(&suggests, "garden__get", fern.clone())["result"]["value"]["value"]["watered"], false);
+
+        // One that may save here does what the person asked it for, with their words and what was there
+        // before; an idea of its own, and an idea dressed as a removal, are still only offered.
+        let saves = Allowed { propose: false, save: vec!["garden".into()] };
+        assert_eq!(agents(chat(&saves, "list", json!({}))).len(), 5);
+        assert_eq!(chat(&saves, "garden__plant", json!({"id": "p1", "watered": true}))["reason"], "outOfScope", "never without a trace");
+        let job = chat(&saves, "agent_look", json!({}))["job"].clone();
+        let mut answer = said(&job);
+        answer["changes"].as_array_mut().unwrap().push(json!({"kind": "plant", "record": "p2", "is": {"name": "Basil"}, "set": {"removed": true}, "label": "Remove the basil"}));
+        let out = chat(&saves, "agent_answer", answer.clone());
+        assert_eq!((&out["changes"]["0"]["form"], &out["changes"]["1"]["form"]), (&json!("done"), &json!("offer")), "{out}");
+        assert_eq!(out["changes"]["0"]["was"], json!({"watered": false}));
+        assert_eq!(chat(&saves, "agent_answer", answer)["reason"], "notYours", "once");
+        // A yes to exactly what was shown, such as a press on a card, makes the offer.
+        let offered = format!("{}.1", job["job"].as_str().unwrap());
+        assert_eq!(chat(&saves, "garden__get", json!({"kind": "plant", "id": "p2"}))["result"]["value"]["value"].get("removed"), None);
+        assert_eq!(chat(&saves, "agent_take", json!({"change": offered}))["wrote"], true);
+        assert_eq!(chat(&saves, "garden__get", json!({"kind": "plant", "id": "p2"}))["result"]["value"]["value"]["removed"], true);
+        heard = job["job"].as_str().unwrap().to_string();
+        // What the person wrote in the app, it answers like any agent.
+        let job = chat(&saves, "agent_next", json!({}))["job"].clone();
+        assert_eq!(job["request"]["text"], "I watered the fern today");
+        assert_eq!(chat(&saves, "agent_next", json!({}))["job"]["job"], job["job"], "asked twice, the same job");
+        assert_eq!(chat(&saves, "agent_answer", said(&job))["reason"], "notHeard", "their words are in the app already");
+        assert_eq!(chat(&saves, "agent_answer", answers(&job))["ok"], true);
+        assert_eq!(chat(&saves, "agent_answer", answers(&job))["reason"], "notYours");
     }
+    let r = g.request(&heard);
+    assert_eq!((&r["text"], &r["heard"], &r["status"]), (&json!("I watered the fern this morning"), &json!("Chat"), &json!("done")));
+    assert_eq!(g.record("plant", "p1")["watered"], true);
+    g.person("undo", &[&format!("{heard}.0")]);
     assert_eq!(g.record("plant", "p1")["watered"], false);
     let second = g.ask("I watered the fern, really");
     {
@@ -318,4 +376,30 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
     }
     assert_eq!(g.record("plant", "p1")["watered"], true);
     assert_eq!(g.request(&second)["tries"], 2);
+}
+
+/// Whoever may write requests, and nothing else, gets nothing from the agent's wider key.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn changes_put_into_a_request_by_others_are_never_made() {
+    let g = garden();
+    g.on(&g.agent, "run", &["--once", "--command", &program()]).unwrap();
+    let agent = g.person("show", &[])["agents"][0]["id"].clone();
+    let forged = json!({"0": {"form": "done", "kind": "plant", "id": "p2", "label": "x", "was": {"name": "Basil"}, "set": {"removed": true}}});
+    let now = colophon_core::v05::write::format_date(env(&g.agent, g.relay.port).now());
+    g.set("request", json!({"id": "x", "at": now, "status": "working", "by": agent, "since": now, "text": "I watered the fern", "changes": forged}));
+    g.on(&g.agent, "run", &["--once", "--command", &program()]).unwrap();
+    assert_eq!(g.record("plant", "p2"), json!({"name": "Basil", "place": "kitchen"}));
+    // It is answered afresh, from the words.
+    check_answer(&g, "x");
+
+    // A door that isn't there costs a request no try; one that answers badly does.
+    let id = g.ask("I watered the fern again");
+    let secret = g.private("secret", SECRET);
+    for _ in 0..3 {
+        g.on(&g.agent, "run", &["--once", "--url", "http://127.0.0.1:9/", "--secret-file", &secret]).unwrap_err();
+    }
+    assert_eq!((&g.request(&id)["status"], &g.request(&id)["tries"]), (&json!("new"), &json!(0)));
+    g.on(&g.agent, "run", &["--once", "--command", "exit 3"]).unwrap_err();
+    assert_eq!(g.request(&id)["tries"], 1);
 }

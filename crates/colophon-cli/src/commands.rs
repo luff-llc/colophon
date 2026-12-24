@@ -154,6 +154,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             request_id,
             read_only,
             no_sync,
+            propose,
         } => {
             let input = read_input(input)?;
             let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
@@ -171,7 +172,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                     "`{tool}` is not a read tool: use `colophon call`"
                 )));
             }
-            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, None)
+            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, propose.then_some("call-propose"))
         }
         // Served by `crate::mcp::serve` over the process's standard streams (`main.rs`); a
         // caller that reaches here has no streams to serve on.

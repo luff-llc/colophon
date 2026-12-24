@@ -29,9 +29,8 @@ use crate::host::{fresh, Env, Session};
 use crate::mcp::{Called, MemberTools, Server, Surface};
 use colophon_agent::Brief;
 use colophon_core::domain::Spec;
-use colophon_core::gateway::mcp::pairing_tools;
 use colophon_core::gateway::{
-    self, AccessState, ChatAccess, Deferred, Drbg, GatewayCall, GatewayDevice, GatewayError,
+    self, AccessState, Allowed, ChatAccess, Deferred, Drbg, GatewayCall, GatewayDevice, GatewayError,
     GatewayEvent, GatewayResult, GatewayStore, Identity,
 };
 use serde_json::{json, Value};
@@ -186,17 +185,17 @@ impl Pairings {
         &self,
         code: &str,
         approve: bool,
-        propose: bool,
+        allowed: &Allowed,
         ends: i64,
         now: i64,
     ) -> CliResult<Value> {
         self.core()
-            .decide(code, approve, propose, ends, now)
+            .decide(code, approve, allowed, ends, now)
             .map_err(cli)
     }
 
-    fn answer(&self, p: &Value, approve: bool, propose: bool, ends: i64) -> CliResult<Value> {
-        self.core().answer(p, approve, propose, ends).map_err(cli)
+    fn answer(&self, p: &Value, approve: bool, allowed: &Allowed, ends: i64) -> CliResult<Value> {
+        self.core().answer(p, approve, allowed, ends).map_err(cli)
     }
 
     /// Waits up to `seconds` for a pairing request.
@@ -230,6 +229,19 @@ fn member_dir(env: &Env, wanted: Option<&str>) -> CliResult<crate::dir::MemberDi
     select_member(&env.root, wanted)
 }
 
+/// Whether the member may change records in a section, from its last verified standing.
+fn writes(dir: &crate::dir::MemberDir, namespace: &str) -> bool {
+    let standing = crate::state::load(dir).ok().and_then(|s| s.standing);
+    let row = standing.and_then(|v| serde_json::from_value::<colophon_core::v05::account::MemberInfo>(v).ok());
+    row.is_some_and(|r| r.writable.iter().any(|n| n == namespace))
+}
+
+/// `, may save in …` for a pairing that may.
+fn saves(p: &Value) -> String {
+    let names: Vec<&str> = p["save"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if names.is_empty() { String::new() } else { format!(", may save what you ask for in {}", names.join(", ")) }
+}
+
 /// The member's own end, from its last verified standing.
 fn member_end(dir: &crate::dir::MemberDir) -> Option<i64> {
     crate::state::load(dir)
@@ -249,7 +261,7 @@ pub fn command(
     let dir = member_dir(env, wanted)?;
     let pairings = Pairings::open(&dir.path)?;
     let now = env.now();
-    let mut propose = false;
+    let mut allowed = Allowed::default();
     let mut days = DEFAULT_DAYS;
     let mut wait = None;
     let mut code = None;
@@ -262,7 +274,8 @@ pub fn command(
                 .ok_or_else(|| usage(format!("{a} needs a value")))
         };
         match a.as_str() {
-            "--propose" => propose = true,
+            "--propose" => allowed.propose = true,
+            "--save" => allowed.save = value()?.split(',').map(|n| n.trim().to_string()).collect(),
             "--days" => {
                 days = value()?
                     .parse()
@@ -303,7 +316,7 @@ pub fn command(
                             p["code"].as_str().unwrap_or("?")
                         ),
                         _ => format!(
-                            "{}  {}  until {}{}",
+                            "{}  {}  until {}{}{}",
                             p["name"].as_str().unwrap_or("?"),
                             p["id"].as_str().unwrap_or("?"),
                             p["ends"].as_str().map(crate::words::day_text).unwrap_or_else(|| "?".into()),
@@ -311,7 +324,8 @@ pub fn command(
                                 ", may suggest changes"
                             } else {
                                 ""
-                            }
+                            },
+                            saves(p)
                         ),
                     })
                     .collect::<Vec<_>>()
@@ -321,6 +335,9 @@ pub fn command(
         }
         "mcp-approve" | "mcp-deny" => {
             let approve = name == "mcp-approve";
+            if let Some(n) = allowed.save.iter().find(|n| !writes(&dir, n)) {
+                return Err(CliError::refused("notGranted", &format!("this key can't change anything in {n} itself, so it can't let a chat app save there")));
+            }
             let v = match (wait, positional.as_slice()) {
                 (Some(secs), []) if approve => {
                     let p = pairings.next_pending(env, secs)?;
@@ -345,9 +362,9 @@ pub fn command(
                             "the codes do not match: nothing was allowed, and the request still waits",
                         ));
                     }
-                    pairings.answer(&p, true, propose, ends)?
+                    pairings.answer(&p, true, &allowed, ends)?
                 }
-                (None, [c]) => pairings.decide(c, approve, propose, ends, now)?,
+                (None, [c]) => pairings.decide(c, approve, &allowed, ends, now)?,
                 _ => {
                     return Err(usage(format!(
                         "{name} <code>, or mcp-approve --wait <seconds> [--code <code>]"
@@ -356,9 +373,13 @@ pub fn command(
             };
             let text = if approve {
                 format!(
-                    "Let \"{}\" in until {}.",
+                    "Let \"{}\" in until {}{}.{}",
                     v["name"].as_str().unwrap_or("?"),
-                    v["ends"].as_str().map(crate::words::day_text).unwrap_or_else(|| "?".into())
+                    v["ends"].as_str().map(crate::words::day_text).unwrap_or_else(|| "?".into()),
+                    saves(&v),
+                    if allowed.save.is_empty() { "" } else {
+                        " The library only has the chat app's word for what you asked: undo what you didn't (`agent undo`), or end it with `mcp-revoke`."
+                    }
                 )
             } else {
                 format!("Didn't let \"{}\" in.", v["name"].as_str().unwrap_or("?"))
@@ -467,7 +488,7 @@ struct PairingTools<'m, 'env> {
 
 impl Surface for PairingTools<'_, '_> {
     fn list(&mut self) -> Vec<Spec> {
-        pairing_tools(&self.member.list(), self.call.propose, self.namespaces)
+        self.member.offered_to(self.call, self.namespaces)
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
@@ -515,7 +536,7 @@ fn serve_http(
     token: &str,
     origins: &[String],
     namespaces: Option<Vec<String>>,
-    agent: Option<Brief>,
+    (agent, hears): (Option<Brief>, bool),
 ) -> CliResult<Reply> {
     use std::io::{BufRead, BufReader, Read};
     let dir = select_member(&env.root, wanted)?;
@@ -530,6 +551,7 @@ fn serve_http(
             session,
             synced_ms: None,
             agent,
+            hears,
         },
         namespaces,
     };
@@ -679,6 +701,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
     let mut http = None;
     let mut token_file = None;
     let mut origins: Vec<String> = Vec::new();
+    let mut hears = false;
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         let mut value = || {
@@ -698,6 +721,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
                 )
             }
             "--token-file" => token_file = Some(value()?),
+            "--save" if agent.is_some() => hears = true,
             "--allow-origin" => origins = value()?.split(',').map(str::to_string).collect(),
             "--namespaces" => {
                 namespaces = Some(
@@ -720,7 +744,10 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
         }
         let file = token_file.ok_or_else(|| usage("--http needs --token-file <0600 file>"))?;
         let token = read_token(&file)?;
-        return serve_http(env, wanted, port, &token, &origins, namespaces, agent);
+        return serve_http(env, wanted, port, &token, &origins, namespaces, (agent, hears));
+    }
+    if hears {
+        return Err(usage("a chat app's leave to save is given to each one: mcp-approve --save <section>"));
     }
     let origin = relay.ok_or_else(|| {
         usage("mcp takes --relay <origin> or --http <port>, or nothing to serve standard input")
@@ -738,6 +765,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
         session,
         synced_ms: None,
         agent,
+        hears: false,
     };
     // The CLI names no app on the relay's paths; it names its library, so a charging relay can
     // ask whether the library pays for chat apps.
@@ -1047,10 +1075,10 @@ mod tests {
             )
             .unwrap();
         let code = asked["code"].as_str().unwrap();
-        assert!(p.decide("000-000x", true, false, 10, 0).is_err());
-        p.decide(code, true, true, 5_000, 0).unwrap();
+        assert!(p.decide("000-000x", true, &Allowed::default(), 10, 0).is_err());
+        p.decide(code, true, &Allowed::suggesting(), 5_000, 0).unwrap();
         assert!(
-            p.decide(code, true, true, 5_000, 0).is_err(),
+            p.decide(code, true, &Allowed::suggesting(), 5_000, 0).is_err(),
             "answered once"
         );
         let listed = p.list(1);

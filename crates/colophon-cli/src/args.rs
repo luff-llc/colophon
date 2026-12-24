@@ -187,6 +187,7 @@ commands:
                       waits for and where to approve it
   tools               the tools this key may call, with their effects
   call <tool> [--input <json> | --input - | --input @<file>] [--request-id <id>] [--no-sync]
+       [--propose]        --propose only suggests it, also with a key that may change it
   query <tool> [--input ...] [--no-sync]
                       call a read tool
   sync                catch up with the library's home once
@@ -226,9 +227,11 @@ commands:
   mcp --http <port> --token-file <0600 file> [--allow-origin a,b] [--namespaces a,b]
                       serve them over MCP's HTTP transport on 127.0.0.1, to holders of the token
   mcp-pairings        the chat apps connected to this key, and those waiting
-  mcp-approve <code> [--propose] [--days <n>]   (or --wait <seconds> [--code <code>])
+  mcp-approve <code> [--propose] [--save a,b] [--days <n>]   (or --wait <seconds> [--code <code>])
                       connect the chat app showing <code>: it reads until its end (30 days by
-                      default, never past this key's own end); --propose lets it suggest
+                      default, never past this key's own end); --propose lets it suggest,
+                      --save lets it save in these sections what you ask it for (through
+                      agent mcp --relay, with an undo; its word for what you asked is trusted)
   mcp-deny <code>     refuse a waiting chat app
   mcp-revoke <id>     disconnect a chat app now
   mcp-code            a new code from the running relay server
@@ -240,8 +243,9 @@ commands:
                       asks for offers when nothing was requested. Give each agent its own key
   agent run --brief <file> (--wake <url> --secret-file <file> | --routine <url> --token-file <file>)
                       only say that a request waits; the agent then comes in over MCP
-  agent mcp --brief <file> [the options of mcp]
-                      the same work as MCP tools, for an agent that comes in by itself
+  agent mcp --brief <file> [--save] [the options of mcp]
+                      the same work as MCP tools, for an agent that comes in by itself. --save
+                      trusts its word for what you ask it in its own chat
   agent kinds | agent module --brief <file> --kinds <file>
                       the record kinds an app adds for its agent, or one module with everything
   agent ask --brief <file> <text> | show | take <change> | decline <change> | undo <change>
@@ -411,6 +415,8 @@ pub enum Command {
         read_only: bool,
         /// Skip the sync before (and after) the call.
         no_sync: bool,
+        /// Suggest it, even with a key that may change it.
+        propose: bool,
     },
     /// `sync`.
     Sync,
@@ -706,6 +712,7 @@ fn parse_call(c: &mut Cursor, read_only: bool) -> CliResult<Command> {
     let mut input = Input::Empty;
     let mut request_id = None;
     let mut no_sync = false;
+    let mut propose = false;
     let mut input_given = false;
     while let Some(a) = c.next() {
         match a.as_str() {
@@ -718,6 +725,7 @@ fn parse_call(c: &mut Cursor, read_only: bool) -> CliResult<Command> {
             }
             "--request-id" if !read_only => request_id = Some(c.value("--request-id")?),
             "--no-sync" => no_sync = true,
+            "--propose" if !read_only => propose = true,
             s if s.starts_with("--") => return Err(usage(format!("unknown option `{s}`"))),
             _ if tool.is_none() => tool = Some(a),
             other => return Err(usage(format!("unexpected `{other}`"))),
@@ -730,6 +738,7 @@ fn parse_call(c: &mut Cursor, read_only: bool) -> CliResult<Command> {
         request_id,
         read_only,
         no_sync,
+        propose,
     })
 }
 
@@ -952,6 +961,7 @@ mod tests {
                 request_id: Some("r-1".into()),
                 read_only: false,
                 no_sync: false,
+                propose: false,
             }
         );
         let a = p(&["query", "reading.books__books", "--input", "-", "--no-sync"]).unwrap();

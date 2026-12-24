@@ -66,6 +66,7 @@
       "by": { "type": "id" },
       "changes": { "type": "json", "max": 200000 },
       "day": { "type": "string", "max": 10 },
+      "heard": { "type": "string", "max": 120 },
       "left": { "type": "integer" },
       "problem": { "type": "string", "max": 32 },
       "removed": { "type": "boolean" },

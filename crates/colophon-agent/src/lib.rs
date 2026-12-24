@@ -19,6 +19,12 @@
 //! agent what was welcome. A change an app's own program adds with `quiet` true is made with the rest
 //! and neither shown nor undone.
 //!
+//! A person may also ask in a chat of the agent's own, outside the app. The agent reports their words, and
+//! they become a request's `text` with `heard`, the name of who reported them. A library can't check such a
+//! report, so it is acted on only where the person allowed that agent to save; otherwise all of it is offered.
+//! Pressing a button on a card that shows one change is the person's yes to that change, exactly as shown: it
+//! is an `answer` of `accepted`, no words are needed, and a press that a chat app reports needs the same permission.
+//!
 //! When the agent speaks first, that is a `request` with no `text` and no `about`: the same record, so an app shows
 //! both alike. The changes are part of the request, so that a reader sees all of an answer or none.
 //!
@@ -30,12 +36,15 @@
 //! webhook, MCP):
 //!
 //! 1. A change is **done** when the person asked for it: the answer quotes the words that ask, and
-//!    those words are in the request. Or when a standing [`allow`](kinds) covers it.
+//!    those words are in the request. Or when a standing [`allow`](kinds) covers it. A quote shows
+//!    that the words were said, not that they mean the change: that is the agent's reading, and why
+//!    everything done can be undone.
 //! 2. Everything else is an **offer**, which the person takes or leaves.
 //! 3. Removing something is done when the person asked for it, since it can be undone, and is otherwise
 //!    always an offer, whatever is allowed.
 //! 4. A record is named twice, by its ID and by what it holds now. When the two disagree the change
-//!    is dropped: the agent mixed up two records, or a person changed it meanwhile.
+//!    is dropped: the agent mixed up two records, or a person changed it meanwhile. The ID said twice
+//!    is not what the record holds.
 //! 5. An offer nobody asked for is not repeated once declined, nor anything once undone, and only a
 //!    few offers stand at a time.
 //! 6. What was done is said by the records ([`outcome`]), never by the model. A sentence of
@@ -59,6 +68,8 @@ pub const MAX_CHANGES: usize = 200;
 pub const MAX_OPEN_OFFERS: usize = 3;
 /// How often a request is tried before it fails.
 pub const MAX_TRIES: i64 = 6;
+/// The most offers that stand unanswered from words an agent only reported (`heard`).
+pub const MAX_HEARD_OFFERS: usize = 50;
 
 /// What every agent is told, whatever the app.
 pub const STANDING: &str = "\
@@ -268,7 +279,7 @@ pub struct Ground<'a> {
     pub job: &'a str,
     /// The agent's own member ID.
     pub agent: &'a str,
-    /// What the person said; none when nobody asked.
+    /// What the person said: empty for a request that is only `about` a record, none when nobody asked.
     pub text: Option<&'a str>,
     /// A record's fields as they are now, by kind and ID.
     pub record: &'a dyn Fn(&str, &str) -> Option<Value>,
@@ -307,7 +318,7 @@ pub fn judge(brief: &Brief, ground: &Ground<'_>, answer: &Value) -> Result<Judge
     let map = answer.as_object().ok_or("the answer is not an object")?;
     let reply = map.get("reply").and_then(Value::as_str).ok_or("the answer has no reply")?.trim();
     let given = map.get("changes").and_then(Value::as_array).ok_or("the answer has no list of changes")?;
-    if ground.text.is_some() && reply.is_empty() && given.is_empty() {
+    if ground.text.is_some_and(|t| !t.is_empty()) && reply.is_empty() && given.is_empty() {
         return Err("the answer says nothing");
     }
     let mut out = Judged { reply: cut(reply, 4000), unsaid: false, changes: Map::new(), dropped: vec![] };
@@ -326,7 +337,7 @@ pub fn judge(brief: &Brief, ground: &Ground<'_>, answer: &Value) -> Result<Judge
     let done = |n: usize| out.changes.get(&n.to_string()).is_some_and(|c| c["form"] == "done");
     let undone: Vec<&str> =
         given.iter().enumerate().filter(|(n, _)| !done(*n)).flat_map(|(_, c)| named_things(c)).collect();
-    let kept: String = sentences(&out.reply).filter(|s| is_question(s) || !undone.iter().any(|name| says(s, name))).collect();
+    let kept: String = sentences(&out.reply).filter(|s| is_question(s) || !undone.iter().any(|name| names_it(s, name))).collect();
     out.unsaid = kept.len() < out.reply.len();
     out.reply = kept.trim().to_string();
     Ok(out)
@@ -382,7 +393,7 @@ fn one(
         Some(id) => {
             let id = id.as_str().ok_or("malformed")?;
             let now = (ground.record)(kind, id).ok_or("record")?;
-            let is = change.get("is").and_then(Value::as_object).filter(|m| !m.is_empty()).ok_or("mismatch")?;
+            let is = change.get("is").and_then(Value::as_object).filter(|m| m.keys().any(|f| f != "id")).ok_or("mismatch")?;
             if is.iter().any(|(f, v)| now.get(f) != Some(v)) {
                 return Err("mismatch");
             }
@@ -399,8 +410,8 @@ fn one(
     let done = !ground.offers_only && (quote.is_some() || allowed && !removes);
     let why = text("why");
     let asked = ground.text.is_some();
-    if !asked {
-        if why.is_none() {
+    if !ground.text.is_some_and(|t| !t.is_empty()) {
+        if !asked && why.is_none() {
             return Err("why");
         }
         let same = |o: &&Value| {
@@ -412,13 +423,13 @@ fn one(
         if ground.earlier.iter().any(|o| same(&o) && o["answer"] == "undone") {
             return Err("undone");
         }
-        if !done && ground.earlier.iter().any(|o| same(&o) && o["answer"] == "declined") {
+        if !asked && !done && ground.earlier.iter().any(|o| same(&o) && o["answer"] == "declined") {
             return Err("declined");
         }
-        if !done && ground.earlier.iter().any(|o| same(&o) && o["form"] == "offer" && o.get("answer").is_none()) {
+        if !asked && !done && ground.earlier.iter().any(|o| same(&o) && o["form"] == "offer" && o.get("answer").is_none()) {
             return Err("offered");
         }
-        if !done && *open >= MAX_OPEN_OFFERS {
+        if !asked && !done && *open >= MAX_OPEN_OFFERS {
             return Err("enough");
         }
     }
@@ -466,18 +477,35 @@ fn covers(allow: &Value, ground: &Ground<'_>, kind: &str, set: &Map<String, Valu
         }
 }
 
-/// Whether `quote` is in what was said, as whole words. Case and spacing don't matter.
+/// Whether `quote` asks: it is in what was said, and is all of it or at least four letters (two in a
+/// script that spells words with fewer). "To" is in every request and asks for nothing.
 fn says(said: &str, quote: &str) -> bool {
-    let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let (said, quote) = (plain(said), plain(quote));
-    if quote.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
-        return false;
-    }
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
-    said.match_indices(&quote).any(|(at, _)| {
-        let (before, after) = (said[..at].chars().next_back(), said[at + quote.len()..].chars().next());
-        !(word(before) && word(quote.chars().next()) || word(after) && word(quote.chars().next_back()))
+    let weight: usize = quote.chars().filter(|c| c.is_alphanumeric()).map(|c| if spaced(c) { 1 } else { 2 }).sum();
+    weight > 0 && (weight >= 4 || plain(said) == plain(quote)) && has(said, quote)
+}
+
+/// Whether a sentence names a thing. One letter names nothing.
+fn names_it(sentence: &str, name: &str) -> bool {
+    name.chars().filter(|c| c.is_alphanumeric()).count() >= 2 && has(sentence, name)
+}
+
+/// Whether a text has these whole words. Case and spacing don't matter.
+fn has(text: &str, words: &str) -> bool {
+    let (text, words) = (plain(text), plain(words));
+    let part = |c: Option<char>| c.is_some_and(spaced);
+    text.match_indices(&words).any(|(at, _)| {
+        let (before, after) = (text[..at].chars().next_back(), text[at + words.len()..].chars().next());
+        !(part(before) && part(words.chars().next()) || part(after) && part(words.chars().next_back()))
     })
+}
+
+fn plain(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Whether a letter is of a script that puts spaces between words: those with upper and lower case do.
+fn spaced(c: char) -> bool {
+    c.is_ascii_digit() || c.is_lowercase() || c.is_uppercase()
 }
 
 /// At most `max` bytes of a text, ending at a whole character.
@@ -579,4 +607,69 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
             Some(_) => "new",
         },
     }
+}
+
+/// Every rule by name, JSON in and JSON out: for an app in another language that calls this one copy.
+/// The names and inputs are those of `conformance/agent.json`:
+///
+/// | `name` | `input` | answer |
+/// | --- | --- | --- |
+/// | `kinds` | nothing | the four kind documents |
+/// | `takes` | `brief`, `request` | whether the request is for this agent |
+/// | `job` | `brief`, `id`, `request`, `records`, `kinds`, `earlier`, `allows`, `now` | the job |
+/// | `judge` | `brief`, `records` (by kind, then ID), `ground`, `answer` | `reply`, `unsaid`, `changes`, `dropped` |
+/// | `apply`, `stands`, `undo` | `change`, `now`, `remove` | the fields to write or null; `stands`: whether it does |
+/// | `outcome` | `changes` | `done`, `offered` or `nothing` |
+/// | `standing` | `status`, `waitedMs`, `looks` | how the request stands |
+///
+/// `Err` says what is wrong with the input, or why an answer is none.
+pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
+    let brief = || Brief::read(&input["brief"]);
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let now = input.get("now").filter(|n| !n.is_null());
+    let remove = input["remove"].as_str().unwrap_or("removed");
+    Ok(match name {
+        "kinds" => Value::Array(kinds()),
+        "takes" => json!(brief()?.is_for(&input["request"])),
+        "job" => job(
+            &brief()?,
+            input["id"].as_str().ok_or("a job needs an \"id\"")?,
+            input.get("request").filter(|r| !r.is_null()),
+            input["records"].as_object().ok_or("a job needs \"records\", by kind")?,
+            &list(&input["kinds"]),
+            &list(&input["earlier"]),
+            &list(&input["allows"]),
+            input["now"].as_str().ok_or("a job needs \"now\"")?,
+        ),
+        "judge" => {
+            let g = &input["ground"];
+            let need = |k: &str| g[k].as_str().ok_or(format!("the ground needs \"{k}\""));
+            let judged = judge(
+                &brief()?,
+                &Ground {
+                    job: need("job")?,
+                    agent: need("agent")?,
+                    text: g["text"].as_str(),
+                    record: &|kind, id| {
+                        let mut r = input["records"][kind].get(id).filter(|r| r.is_object())?.clone();
+                        r["id"] = json!(id);
+                        Some(r)
+                    },
+                    allows: &list(&g["allows"]),
+                    earlier: &list(&g["earlier"]),
+                    now: need("now")?,
+                    // Saving is said, never assumed.
+                    offers_only: g["offersOnly"] != false,
+                },
+                &input["answer"],
+            )?;
+            json!({"reply": judged.reply, "unsaid": judged.unsaid, "changes": judged.changes, "dropped": judged.dropped})
+        }
+        "apply" => json!(apply(&input["change"], now, remove)),
+        "stands" => json!(stands(&input["change"], now, remove)),
+        "undo" => json!(now.and_then(|now| undo(&input["change"], now, remove))),
+        "outcome" => json!(outcome(&input["changes"])),
+        "standing" => json!(standing(input["status"].as_str(), input["waitedMs"].as_i64(), input["looks"].as_i64())),
+        other => return Err(format!("there is no rule \"{other}\"")),
+    })
 }

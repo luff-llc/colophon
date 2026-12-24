@@ -14,30 +14,31 @@ struct ChatProposal: Sendable {
 /// Answers a chat app's MCP messages from this device's session, for `ChatGateway`'s `answer`. The protocol, the tool
 /// list and the outcome shapes are the core's (`library_tools_*`, the same layer `colophon mcp` serves), so a chat app
 /// sees the same tools whoever answers it. A pairing sees this device's reads and, when it may propose, its operations
-/// as suggestions a person accepts (`suggestions(in:)`); it never writes.
+/// as suggestions a person accepts (`suggestions(in:)`); it never writes, also where the person lets it save
+/// (`ChatGateway.Allowed.save`): saving goes with their words and an undo, which these tools don't carry.
 ///
 /// ```swift
-/// let gateway = try ChatGateway(relay: relay, app: "sepia", store: store) { body, pairing, mayPropose in
-///     await LibraryTools.answer(session: session, body: body, pairing: pairing, mayPropose: mayPropose)
+/// let gateway = try ChatGateway(relay: relay, app: "sepia", store: store) { body, from in
+///     await LibraryTools.answer(session: session, body: body, from: from)
 /// }
 /// ```
 public enum LibraryTools {
     /// The JSON-RPC answer to `body`, or nil when there is nothing to send (a notification).
-    /// Pass the authenticated pairing supplied by ChatGateway. Only the explicit
+    /// Pass the authenticated caller supplied by ChatGateway. Only the explicit
     /// MCP request ID deduplicates suggestions. JSON-RPC message IDs may repeat.
-    @MainActor public static func answer(session: ColophonSession, body: Data, pairing: String, mayPropose: Bool) async -> Data? {
+    @MainActor public static func answer(session: ColophonSession, body: Data, from: ChatGateway.Caller) async -> Data? {
         let tools: String
         do { tools = String(decoding: try withoutHidden(try await session.tools()), as: UTF8.self) }
         catch { tools = "[]" }
         let step: ToolsStep
-        do { step = try libraryToolsBegin(body: body, toolsJson: tools, mayPropose: mayPropose) }
+        do { step = try libraryToolsBegin(body: body, toolsJson: tools, mayPropose: from.allowed.propose) }
         catch { return nil }
         if step.answered { return step.answer.isEmpty ? nil : Data(step.answer.utf8) }
         let text: String?
         do {
             if step.propose {
                 let command = try DomainCommand(namespace: step.namespace, kind: step.name, payloadJSON: Data(step.inputJson.utf8))
-                let chat = ChatProposal(pairing: pairing, requestID: step.requestId)
+                let chat = ChatProposal(pairing: from.pairing, requestID: step.requestId)
                 guard case .paired(let proposal) = try await session.propose(command, observed: session.observedRevision, chat: chat) else {
                     throw SessionError.invalidCommand
                 }

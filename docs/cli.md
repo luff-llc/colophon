@@ -738,6 +738,16 @@ colophon --dir .garden-agent agent run --brief brief.json --url https://agent.ex
 colophon --dir .garden-agent agent mcp --brief brief.json     # the agent comes in by itself
 ```
 
+What the person asked for, in their words, is done and can be undone. Everything else is an offer.
+A change in a request that this agent did not decide itself is never made, whoever put it there.
+
+A person can also ask the agent in a chat outside the app. The agent then answers a job from
+`agent_look` with `said`, their exact words, and the app shows them with who reported them
+(`heard`). The library can't check such a report, so it counts only where the person allows it:
+`agent mcp --save` for an agent on this computer, `mcp-approve --save <section>` for a chat app
+that comes through a relay. Without it, what the agent brings is only offered. Pressing a button
+on a card that shows one change is a yes to that change (`agent_take`), under the same permission.
+
 ### Ligature relay
 
 Keep the read-only agent key running on an always-on computer. Relay mode opens one outbound
@@ -801,6 +811,12 @@ reject a pending request. Pending requests expire after ten minutes. Revoke an
 approved pairing by the ID shown by `mcp-pairings`. Approved pairings can call
 the server member's read tools within its grant. With `mcp-approve --propose`,
 a pairing can also suggest operations that the member is allowed to offer.
+`mcp-approve --save garden` lets the chat app save in the sections you name, off unless you say so
+and never where the key itself may only read or suggest. It works through `agent mcp --relay`,
+which does what you asked for in your words, keeps those words and what was there before, and
+offers the rest. A pairing with `--propose` alone never takes a request you wrote in the app.
+The library has only the chat app's word for what you said there, so give this to one you trust.
+`colophon call <tool> --propose` suggests a change with a key that could make it.
 A suggestion waits for a person to accept it. A read-only member still offers
 only reads. Retrying a request ID on the same pairing repeats its receipt.
 The same ID on a different pairing is a separate request.

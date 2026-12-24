@@ -47,6 +47,8 @@ const MAX_SHOWN: usize = 200;
 const MAX_EARLIER: usize = 50;
 /// What the waker and the looker remember, in the member's folder.
 const MEMORY: &str = "agent.json";
+/// What this agent decided and has not finished doing, by request, in the member's own folder.
+const DECIDED: &str = "agent-decided.json";
 
 const HELP: &str = "agent run | mcp | kinds | module | ask | show | take | decline | undo | allow (see colophon help)";
 
@@ -62,8 +64,8 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         let at = rest.iter().position(|a| a == "--brief").ok_or_else(|| usage("agent mcp needs --brief <file>"))?;
         let brief = brief(rest.get(at + 1).map(String::as_str))?;
         let others: Vec<String> = rest[..at].iter().chain(&rest[at + 2..]).cloned().collect();
-        if others.is_empty() {
-            return serve_stdio(env, wanted, brief);
+        if others.is_empty() || others == ["--save"] {
+            return serve_stdio(env, wanted, brief, !others.is_empty());
         }
         return crate::relay::serve(env, wanted, &others, Some(brief));
     }
@@ -130,6 +132,19 @@ fn fits(brief: &Brief, known: &Kinds) -> Result<(), String> {
     for kind in brief.see.iter().map(String::as_str).chain(colophon_agent::OWN_KINDS) {
         if known.get(kind).is_none() {
             return Err(format!("{} has no kind \"{kind}\"", brief.namespace));
+        }
+    }
+    // The agent's own kinds carry rules that keep it in its place (who may write `allow`): a copy
+    // without them is not the same kind. An app may add fields.
+    let known_documents = known.documents();
+    for ours in Kinds::parse(kinds()).map_err(|e| e.to_string())?.documents() {
+        let theirs = known_documents.iter().find(|d| d["name"] == ours["name"]);
+        let same = theirs.is_some_and(|d| {
+            ["merge", "required", "rules"].iter().all(|k| d[k] == ours[k])
+                && ours["fields"].as_object().is_some_and(|m| m.iter().all(|(f, t)| d["fields"].get(f) == Some(t)))
+        });
+        if !same {
+            return Err(format!("the kind {} in {} is another version of the agent's", ours["name"], brief.namespace));
         }
     }
     for (kind, fields) in &brief.touch {
@@ -201,6 +216,7 @@ fn changes(s: &mut Session, brief: &Brief) -> CliResult<Vec<Value>> {
             c["ref"] = json!(name);
             c["request"] = r["id"].clone();
             c["unasked"] = json!(r.get("text").is_none() && r.get("about").is_none());
+            c["heard"] = json!(r.get("heard").is_some());
             out.push(c);
         }
     }
@@ -230,6 +246,7 @@ fn records(s: &mut Session, brief: &Brief) -> CliResult<Map<String, Value>> {
 fn the_job(env: &Env, s: &mut Session, brief: &Brief, id: &str, request: Option<&Value>) -> CliResult<Value> {
     let records = records(s, brief)?;
     let mut earlier = changes(s, brief)?;
+    earlier.retain(|c| c["request"] != id);
     let from = earlier.len().saturating_sub(MAX_EARLIER);
     let me = s.id().to_string();
     let mut allows = all(s, brief, "allow")?;
@@ -262,15 +279,16 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
         match r["status"].as_str() {
             _ if r["removed"] == true || !brief.is_for(&r) => {}
             Some("done" | "failed") => {}
-            // Stopped between the reply and the end: what was decided is carried out.
-            Some("working") if r["by"] == me.as_str() && r.get("changes").is_some() => finish(s, brief, &r).map(drop)?,
+            // Stopped between the reply and the end: what this agent decided is carried out. Changes it
+            // finds there and did not decide are anybody's: the request is answered afresh.
+            Some("working") if r["by"] == me.as_str() && is_decided(s, &r)? => finish(s, brief, &r).map(drop)?,
             Some("working") if !late => {
                 if r["by"] == me.as_str() {
                     held = Some(r);
                 }
             }
             Some("working") => {
-                give_back(s, brief, &r, "agent")?;
+                give_back(s, brief, &r, "agent", true)?;
                 if tries(&r) < MAX_TRIES {
                     waiting.push(r);
                 }
@@ -305,8 +323,37 @@ fn tries(r: &Value) -> i64 {
     r["tries"].as_i64().unwrap_or(0)
 }
 
-/// Puts a claimed request back for another try, or ends it when it was tried often enough.
-fn give_back(s: &mut Session, brief: &Brief, r: &Value, problem: &str) -> CliResult<()> {
+// The library says what stands in a request, not who decided it: whoever may write requests could put
+// changes there, for an agent with a wider key to make. So an agent carries out only what it finds in
+// its own folder too, and remembers which of it is made: a person who then puts the old value back is
+// not overruled by a second run.
+
+fn decided(s: &Session) -> CliResult<Value> {
+    let kept = s.dir.open(false)?.read(DECIDED, 4 << 20)?;
+    Ok(kept.and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({})))
+}
+
+fn keep_decided(s: &Session, all: &Value) -> CliResult<()> {
+    s.dir.open(false)?.write_atomic(DECIDED, all.to_string().as_bytes())
+}
+
+fn digest(changes: &Value) -> CliResult<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = colophon_core::v05::encoding::canonical(changes).map_err(|e| CliError::local(e.to_string()))?;
+    Ok(hex(&Sha256::digest(bytes)))
+}
+
+fn is_decided(s: &Session, r: &Value) -> CliResult<bool> {
+    let id = r["id"].as_str().unwrap_or_default();
+    Ok(r.get("changes").is_some() && decided(s)?[id]["changes"] == digest(&r["changes"])?)
+}
+
+/// Puts a claimed request back for another try, or ends it when it was tried often enough. A try is
+/// not `counted` when the agent was never reached.
+fn give_back(s: &mut Session, brief: &Brief, r: &Value, problem: &str, counted: bool) -> CliResult<()> {
+    if !counted {
+        return write(s, brief, "request", json!({"id": r["id"], "status": "new", "tries": (tries(r) - 1).max(0)}));
+    }
     let end = tries(r) >= MAX_TRIES;
     write(s, brief, "request", if end {
         json!({"id": r["id"], "status": "failed", "problem": problem, "tries": 0})
@@ -326,22 +373,42 @@ fn is_look(id: &str) -> bool {
     id.strip_prefix("look.").is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// How an agent was reached, and so how far its answer goes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Reach<'a> {
+    /// The person lets it save: what they asked for is done. Otherwise everything is offered.
+    pub saves: bool,
+    /// It may report what the person said to it in a chat of its own, under this name. Its word counts as
+    /// theirs only when it also saves. An agent that is handed jobs hears nobody.
+    pub hears: Option<&'a str>,
+}
+
 /// Takes an answer: judges it on the records as they are now, and writes what comes of it. The
 /// decided changes are in the library, in one write, before the first of them is made: a run that
 /// stops goes on from there and never asks the agent again.
-fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value, offers_only: bool) -> CliResult<Value> {
+fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value, reach: Reach) -> CliResult<Value> {
     s.sync_required(env)?;
     let me = s.id().to_string();
     let request = get(s, brief, "request", id)?;
     match &request {
-        Some(r) if r["status"] == "working" && r["by"] == me.as_str() && r.get("changes").is_none() && r["removed"] != true => {}
+        Some(r) if r["status"] == "working" && r["by"] == me.as_str() && r["removed"] != true && !is_decided(s, r)? => {}
         Some(_) => return Err(CliError::refused("notYours", "that request is not waiting for your answer")),
         None if is_look(id) => {}
         None => return Err(CliError::refused("notFound", "there is no such job")),
     }
+    // Asked in a chat of the agent's own: the words come with the answer to a look.
+    let said = given["said"].as_str().map(str::trim).filter(|t| !t.is_empty());
+    let heard = said.zip(reach.hears).filter(|_| request.is_none());
+    if said.is_some() && heard.is_none() {
+        return Err(CliError::refused("notHeard", "words the person said to the agent go with a job from agent_look"));
+    }
     let known = kinds_of(s, brief)?;
     let (allows, mut earlier) = (all(s, brief, "allow")?, changes(s, brief)?);
     earlier.retain(|c| c["request"] != id);
+    let waiting = earlier.iter().filter(|c| c["heard"] == true && c["form"] == "offer" && c.get("answer").is_none()).count();
+    if heard.is_some() && !reach.saves && waiting >= colophon_agent::MAX_HEARD_OFFERS {
+        return Err(CliError::refused("enough", "too many suggestions wait for the person's answer in the app"));
+    }
     let mut now_of: std::collections::BTreeMap<(String, String), Value> = Default::default();
     for kind in &brief.see {
         for r in all(s, brief, kind)? {
@@ -354,12 +421,14 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
         &Ground {
             job: id,
             agent: &me,
-            text: request.as_ref().map(|r| r["text"].as_str().unwrap_or_default()),
+            text: request.as_ref().map(|r| r["text"].as_str().unwrap_or_default()).or(heard.map(|(said, _)| said)),
             record: &|kind, record| now_of.get(&(kind.to_string(), record.to_string())).cloned(),
             allows: &allows,
             earlier: &earlier,
             now: &now,
-            offers_only,
+            // A look needs nobody's leave but `allow`; only what an agent merely heard, or brings by a way
+            // the person did not let save, is never more than offered.
+            offers_only: !reach.saves,
         },
         given,
     )
@@ -384,13 +453,21 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
         "left": dropped.len()});
     if request.is_none() {
         if judged.changes.is_empty() {
+            // Nothing to keep: the agent answers in its own chat.
             return Ok(json!({"ok": true, "job": id, "changes": {}, "dropped": dropped}));
         }
         r["at"] = json!(now);
     }
+    if let Some((said, by)) = heard {
+        r["text"] = json!(said);
+        r["heard"] = json!(by);
+    }
     if known.get("request").is_none_or(|k| k.check(&r).is_err()) {
         return Err(CliError::refused("unclear", "the answer is too large to keep"));
     }
+    let mut all = decided(s)?;
+    all[id] = json!({"changes": digest(&r["changes"])?, "made": []});
+    keep_decided(s, &all)?;
     write(s, brief, "request", r.clone())?;
     let changes = finish(s, brief, &r)?;
     s.sync_active(env)?;
@@ -404,7 +481,12 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
 /// Carries out a request's decided changes and closes it. Doing it twice does nothing more.
 fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
     let mut changes = r["changes"].clone();
-    for (_, c) in changes.as_object_mut().into_iter().flatten().filter(|(_, c)| c["form"] == "done") {
+    let id = text(r, "id");
+    let mut all = decided(s)?;
+    for (n, c) in changes.as_object_mut().into_iter().flatten().filter(|(_, c)| c["form"] == "done") {
+        if all[&id]["made"].as_array().is_some_and(|m| m.iter().any(|m| m == n.as_str())) {
+            continue;
+        }
         let (kind, record) = (text(c, "kind"), text(c, "id"));
         let now = get(s, brief, &kind, &record)?;
         if let Some(fields) = apply(c, now.as_ref(), put_away(brief)) {
@@ -414,8 +496,16 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
                 c["form"] = json!("refused");
             }
         }
+        if let Some(made) = all[&id]["made"].as_array_mut() {
+            made.push(json!(n));
+            keep_decided(s, &all)?;
+        }
     }
     write(s, brief, "request", json!({"id": r["id"], "status": "done", "changes": changes}))?;
+    if let Some(m) = all.as_object_mut() {
+        m.remove(&id);
+    }
+    keep_decided(s, &all)?;
     Ok(changes)
 }
 
@@ -429,11 +519,11 @@ fn put_away(brief: &Brief) -> &str {
 }
 
 /// The agent could not answer: the request waits for another try.
-fn give_up(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, problem: &str) -> CliResult<()> {
+fn give_up(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, problem: &str, counted: bool) -> CliResult<()> {
     let me = s.id().to_string();
     if let Some(r) = get(s, brief, "request", id)? {
-        if r["status"] == "working" && r["by"] == me.as_str() && r.get("changes").is_none() {
-            give_back(s, brief, &r, problem)?;
+        if r["status"] == "working" && r["by"] == me.as_str() && !is_decided(s, &r)? {
+            give_back(s, brief, &r, problem, counted)?;
             s.sync_active(env)?;
             return Ok(());
         }
@@ -444,8 +534,9 @@ fn give_up(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, problem: &st
 // ---------------------------------------------------------------------------------------------
 // MCP: the agent comes in and asks.
 
-/// The tools an agent gets instead of the member's own.
-pub(crate) fn tools() -> Vec<Spec> {
+/// The tools an agent gets instead of the member's own. One that may only suggest takes no request
+/// the person wrote in the app: it would keep it from an agent that can do it.
+pub(crate) fn tools(reach: Reach) -> Vec<Spec> {
     let spec = |name: &str, description: &str, properties: Value, required: Value| Spec {
         name: name.into(),
         description: description.into(),
@@ -453,7 +544,7 @@ pub(crate) fn tools() -> Vec<Spec> {
         effect: Some(Effect::Write),
     };
     let text = json!({"type": "string"});
-    vec![
+    let mut all = vec![
         spec(
             "agent_next",
             "Take the next request a person wrote in this app. The answer is a job with its own instructions, or null when \
@@ -463,8 +554,9 @@ pub(crate) fn tools() -> Vec<Spec> {
         ),
         spec(
             "agent_look",
-            "Look at the app when nobody asked anything, to offer something that helps now. The answer is a job with its own \
-             instructions. Answer it with agent_answer when you have something to offer; otherwise there is nothing to close.",
+            "Look at the app. Do this when the person asks you for something here, in your own chat with them, or to offer \
+             something that helps now when nobody asked. The answer is a job with its own instructions. Answer it with \
+             agent_answer when there is something to change; otherwise there is nothing to close.",
             json!({}),
             json!([]),
         ),
@@ -472,22 +564,46 @@ pub(crate) fn tools() -> Vec<Spec> {
             "agent_answer",
             "Answer a job. The app checks each change: what the person asked for is done, the rest is offered to them. The result says what \
              became of each; the app tells the person, so nothing needs correcting.",
-            json!({"job": text, "reply": text, "changes": {"type": "array", "items": {"type": "object"},
+            json!({"job": text, "reply": text,
+                   "said": {"type": "string", "description": "Only when the person asked for this here, in your chat with them, and only \
+                            with a job from agent_look: their own words, exactly. Quote from them. Never put words in their mouth; \
+                            leave it out when it is your idea."},
+                   "changes": {"type": "array", "items": {"type": "object"},
                    "description": "As the job's \"answer\" schema says."}}),
             json!(["job", "reply", "changes"]),
         ),
         spec("agent_give_up", "Hand a job back: the request waits for another try.", json!({"job": text}), json!(["job"])),
-    ]
+        spec(
+            "agent_take",
+            "Make one change that was only offered. Only when the person said yes to exactly that change: they pressed the button of a \
+             card that shows it, or told you so here. `change` is the request's id, a dot, and the change's place in it (`job.0`).",
+            json!({"change": text}),
+            json!(["change"]),
+        ),
+    ];
+    if !reach.saves {
+        all.retain(|t| matches!(t.name.as_str(), "agent_look" | "agent_answer"));
+    } else if reach.hears.is_none() {
+        all.retain(|t| t.name != "agent_take");
+    }
+    all
 }
 
-/// A call to one of [`tools`]. `offers_only` for an agent that may only suggest.
-pub(crate) fn mcp_call(env: &mut Env, s: &mut Session, brief: &Brief, tool: &str, input: &Value, offers_only: bool) -> Called {
+/// A call to one of [`tools`].
+pub(crate) fn mcp_call(env: &mut Env, s: &mut Session, brief: &Brief, tool: &str, input: &Value, reach: Reach) -> Called {
     let id = input["job"].as_str().unwrap_or_default();
+    if !tools(reach).iter().any(|t| t.name == tool) {
+        return Called::refused("outOfScope", "that needs leave to save in this section");
+    }
     let done = match tool {
         "agent_next" => next(env, s, brief).map(|job| json!({"ok": true, "job": job})),
         "agent_look" => look(env, s, brief).map(|job| json!({"ok": true, "job": job})),
-        "agent_answer" => answer(env, s, brief, id, input, offers_only),
-        "agent_give_up" => give_up(env, s, brief, id, "agent").map(|()| json!({"ok": true})),
+        "agent_answer" => answer(env, s, brief, id, input, reach),
+        "agent_give_up" => give_up(env, s, brief, id, "agent", true).map(|()| json!({"ok": true})),
+        "agent_take" => s
+            .sync_required(env)
+            .and_then(|_| say(env, s, brief, "take", input["change"].as_str().unwrap_or_default()))
+            .map(|r| r.value),
         _ => return Called::Unknown,
     };
     match done {
@@ -504,10 +620,10 @@ pub(crate) fn ready(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<
     s.sync_active(env).map(drop)
 }
 
-fn serve_stdio(env: &mut Env, wanted: Option<&str>, brief: Brief) -> CliResult<Reply> {
+fn serve_stdio(env: &mut Env, wanted: Option<&str>, brief: Brief, hears: bool) -> CliResult<Reply> {
     let mut session = crate::join::open(env, select_member(&env.root, wanted)?)?;
     ready(env, &mut session, &brief)?;
-    let tools = MemberTools { env, session, synced_ms: None, agent: Some(brief) };
+    let tools = MemberTools { env, session, synced_ms: None, agent: Some(brief), hears };
     crate::mcp::run(&mut crate::mcp::Server::new(tools), std::io::stdin().lock(), std::io::stdout().lock())?;
     // Standard output carries only protocol messages.
     std::process::exit(0)
@@ -648,8 +764,8 @@ fn send(url: &str, headers: Vec<(String, String)>, body: Vec<u8>, now: i64) -> C
     let r = HttpTransport::with_deadline(true, ANSWER).send(&req).map_err(CliError::transport)?;
     match r.status {
         200..=299 => Ok(r.body),
-        429 | 503 => Err(CliError::wait("The agent is busy.", now, retry_after(&r).unwrap_or(60))),
-        status => Err(CliError::transport(format!("the agent answered {status}"))),
+        429 | 502..=504 => Err(CliError::wait("The agent is busy.", now, retry_after(&r).unwrap_or(60))),
+        status => Err(CliError::local(format!("the agent answered {status}"))),
     }
 }
 
@@ -682,16 +798,17 @@ fn pipe(argv: &[String], input: &[u8]) -> CliResult<Vec<u8>> {
     std::thread::spawn(move || {
         let mut said = Vec::new();
         if let Some(from) = stdout {
-            let _ = from.take(MAX_ANSWER).read_to_end(&mut said);
+            let _ = from.take(MAX_ANSWER + 1).read_to_end(&mut said);
         }
         let _ = done.send(said);
     });
     let started = Instant::now();
     let said = out.recv_timeout(ANSWER);
+    let long = said.as_ref().is_ok_and(|s| s.len() as u64 > MAX_ANSWER);
     let status = loop {
         match child.try_wait().map_err(failed)? {
             Some(status) => break Some(status),
-            None if said.is_err() || started.elapsed() > ANSWER => {
+            None if long || said.is_err() || started.elapsed() > ANSWER => {
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -699,11 +816,13 @@ fn pipe(argv: &[String], input: &[u8]) -> CliResult<Vec<u8>> {
             None => std::thread::sleep(Duration::from_millis(20)),
         }
     };
+    // Local, not transport: the program was reached, so this counts as a try.
     match (status, said) {
+        _ if long => Err(CliError::local("the agent's answer is too long")),
         // Claude Code says why it failed on standard output.
         (Some(s), Ok(said)) if s.success() || said.first() == Some(&b'{') => Ok(said),
-        (Some(s), _) => Err(CliError::transport(format!("the agent's program ended with {s}"))),
-        (None, _) => Err(CliError::transport("the agent gave no answer in time")),
+        (Some(s), _) => Err(CliError::local(format!("the agent's program ended with {s}"))),
+        (None, _) => Err(CliError::local("the agent gave no answer in time")),
     }
 }
 
@@ -753,6 +872,11 @@ fn run(env: &mut Env, wanted: Option<&str>, o: &Opts, brief: &Brief) -> CliResul
     }
 }
 
+/// A job handed to an agent that this member's owner runs: it does what a request asks, and hears nobody.
+fn handed() -> Reach<'static> {
+    Reach { saves: true, hears: None }
+}
+
 /// One round: every waiting request, then a look when one is due.
 fn round(
     env: &mut Env,
@@ -796,10 +920,11 @@ fn round(
     }
     while let Some(job) = next(env, s, brief)? {
         let id = job["job"].as_str().unwrap_or_default();
-        match door.ask(&job, env.now()).and_then(|a| answer(env, s, brief, id, &a, false)) {
+        match door.ask(&job, env.now()).and_then(|a| answer(env, s, brief, id, &a, handed())) {
             Ok(v) => done.push(v),
             Err(e) => {
-                give_up(env, s, brief, id, if e.reason() == "unclear" { "unclear" } else { "agent" })?;
+                let away = matches!(e, CliError::Transport { .. });
+                give_up(env, s, brief, id, if e.reason() == "unclear" { "unclear" } else { "agent" }, !away)?;
                 return Err(e);
             }
         }
@@ -818,7 +943,7 @@ fn round(
             if new {
                 let id = job["job"].as_str().unwrap_or_default();
                 let given = door.ask(&job, now)?;
-                done.push(answer(env, s, brief, id, &given, false)?);
+                done.push(answer(env, s, brief, id, &given, handed())?);
             }
         }
     }
@@ -848,6 +973,10 @@ fn show(env: &mut Env, wanted: Option<&str>, brief: &Brief) -> CliResult<Reply> 
             ("done", _) => "nothing was changed".to_string(),
             (stands, _) => stands.to_string(),
         };
+        let asked = match r["heard"].as_str() {
+            Some(by) => format!("{asked}  (said in {by})"),
+            None => asked.to_string(),
+        };
         said.push_str(&format!("{asked}\n  {came}. {}\n", text(r, "reply")));
         for c in changes.iter().filter(|c| c["request"] == r["id"]) {
             let how = c["answer"].as_str().unwrap_or(if c["form"] == "done" { "done" } else { "offered" });
@@ -859,10 +988,15 @@ fn show(env: &mut Env, wanted: Option<&str>, brief: &Brief) -> CliResult<Reply> 
 
 fn respond(env: &mut Env, wanted: Option<&str>, brief: &Brief, verb: &str, id: &str) -> CliResult<Reply> {
     let mut s = acting(env, wanted)?;
-    let c = changes(&mut s, brief)?.into_iter().find(|c| c["ref"] == id);
+    say(env, &mut s, brief, verb, id)
+}
+
+/// What the person says to one change.
+fn say(env: &mut Env, s: &mut Session, brief: &Brief, verb: &str, id: &str) -> CliResult<Reply> {
+    let c = changes(s, brief)?.into_iter().find(|c| c["ref"] == id);
     let c = c.ok_or_else(|| CliError::refused("notFound", "there is no such change"))?;
     let (kind, record) = (text(&c, "kind"), text(&c, "id"));
-    let now = get(&mut s, brief, &kind, &record)?;
+    let now = get(s, brief, &kind, &record)?;
     let standing = colophon_agent::stands(&c, now.as_ref(), put_away(brief));
     let (fields, said) = match (verb, standing) {
         ("take", false) => (apply(&c, now.as_ref(), put_away(brief)), "accepted"),
@@ -873,10 +1007,13 @@ fn respond(env: &mut Env, wanted: Option<&str>, brief: &Brief, verb: &str, id: &
         _ => return Err(CliError::refused("answered", "that change does not stand that way now")),
     };
     let wrote = fields.is_some();
-    if let Some(fields) = fields {
-        write(&mut s, brief, &kind, fields)?;
+    if !wrote && verb == "take" && !standing {
+        return Err(CliError::refused("moved", "the record was changed since this was offered; nothing was changed"));
     }
-    write(&mut s, brief, "answer", json!({"id": id, "answer": said}))?;
+    if let Some(fields) = fields {
+        write(s, brief, &kind, fields)?;
+    }
+    write(s, brief, "answer", json!({"id": id, "answer": said}))?;
     s.sync_active(env)?;
     Ok(ok(json!({"ok": true, "change": id, "answer": said, "wrote": wrote}), format!("{said}: {}", c["label"].as_str().unwrap_or_default())))
 }
