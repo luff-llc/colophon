@@ -9,11 +9,11 @@
 use serde_json::{json, Map, Value};
 
 use crate::file::{
-    law_json, parse_accounts, parse_json, parse_law, read_law, validator_json, FileError,
+    law_json, parse_accounts, parse_json, parse_law, read_law, validator_json, FileError, LARGEST,
 };
 use crate::model::{self, AccountId, Because, KeyId, Level, World};
 use crate::rules::{decided_anew, ruled_speaks, rules_moved, settle, turned, Answer};
-use crate::show::{act_text, edits, mermaid, validator_text, word, Names};
+use crate::show::{act_text, edits, key_text, mermaid, validator_text, word, Names};
 
 const LAST: &str = "this law has the last revision there is, so nothing changes it any more";
 
@@ -223,7 +223,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
                 }
             }
             let mut groups: Vec<(String, Vec<KeyId>)> =
-                every.iter().map(|k| (names.key(k), vec![k.clone()])).collect();
+                every.iter().map(|k| (key_text(k, &names), vec![k.clone()])).collect();
             groups.push(("All keys together".into(), every));
             let mut out = vec![];
             for (name, ks) in groups {
@@ -246,6 +246,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
             let ended: Vec<String> = ended.map(|g| word(&g.id)).collect();
             Ok(json!({"changes": out, "adoptionAsks": validator_text(&old.amend, &names), "rulesMoved": told(rules_moved(&before, &after)),
                 "decidedAnew": told(decided_anew(&before, &after)), "edits": edits(old, &new_law, &names), "linksEnd": ended, "waits": old.amend_delay,
+                "never": time.saturating_add(old.amend_delay) > LARGEST,
                 "last": !after.accounts[&t].can_change()}))
         }
         "amend" => {

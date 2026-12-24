@@ -135,7 +135,7 @@ const acts = () => [...new Set([...KNOWN, ...Object.values(world).flatMap(l => [
 const actName = a => a === "" ? '""' : a;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const nameA = a => Object.hasOwn(NAMES.accounts, a) ? NAMES.accounts[a] : a, nameK = k => Object.hasOwn(NAMES.keys, k) ? NAMES.keys[k] : k === "" ? '""' : k;
+const nameA = a => Object.hasOwn(NAMES.accounts, a) ? NAMES.accounts[a] : a, nameK = k => Object.hasOwn(NAMES.keys, k) ? NAMES.keys[k] : "key " + (/^[\w.:-]+$/.test(k) ? k : JSON.stringify(k));
 let world = JSON.parse(JSON.stringify(START)), selected = new Set(["taupeKey"]), x = null;
 
 function call(req){
@@ -192,7 +192,7 @@ function preview(){
     (r.edits.length ? `<ul class="changes">${r.edits.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : "") +
     (r.linksEnd.length ? `<p>Links end that rest on: <b>${r.linksEnd.map(esc).join(", ")}</b>. An edited grant is a new grant, and its budget begins again.</p>` : "") +
     "<p>A statement signed before this change counts afterwards only for an act at the use level or for leaving a grant. Anything else is signed again.</p>" +
-    (r.waits ? `<p class="small">This law makes a change wait ${r.waits}s. Proposing it asks for ${esc(r.adoptionAsks)}, and this page cannot wait: use the law command.</p>`
+    (r.never ? `<p class="small">This law makes a change wait ${r.waits}s, which is past the last time there is: it never takes effect.</p>` : r.waits ? `<p class="small">This law makes a change wait ${r.waits}s. Proposing it asks for ${esc(r.adoptionAsks)}, and this page cannot wait: use the law command.</p>`
       : `<p class="small">Adopting it asks for ${esc(r.adoptionAsks)}.</p>`);
 }
 function log(t){ const li = document.createElement("li"); li.textContent = t; $("log").appendChild(li); }

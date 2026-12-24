@@ -251,7 +251,7 @@ pub(crate) fn written_as_is(name: &str) -> bool {
     name.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\')
 }
 
-fn as_is(name: &str) -> Result<String, FileError> {
+pub(crate) fn as_is(name: &str) -> Result<String, FileError> {
     if written_as_is(name) {
         Ok(name.to_owned())
     } else {
@@ -829,7 +829,7 @@ pub fn parse_statement(j: &Value) -> Result<crate::model::Statement, FileError> 
         "a statement",
     )?;
     let what = match (m.get("act"), m.get("amend")) {
-        (Some(a), None) => crate::model::What::Act(name(a, "\"act\"")?),
+        (Some(a), None) => crate::model::What::Act(as_is(&name(a, "\"act\"")?)?),
         (None, Some(d)) => crate::model::What::Amend(name(d, "\"amend\"")?),
         _ => return err("a statement names exactly one of \"act\" and \"amend\""),
     };

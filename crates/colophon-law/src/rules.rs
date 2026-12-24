@@ -425,9 +425,9 @@ fn written(w: &World, ways: Vec<Way>, only_rules: bool) -> String {
     ways.join("\n")
 }
 
-const UNLISTED: &str = "any act not listed";
-const LEAVING: &str = "leaving a grant";
-const DOORS: [&str; 3] = ["changing its law", "cancelling a change", "recovery"];
+pub(crate) const UNLISTED: &str = "any act not listed";
+pub(crate) const LEAVING: &str = "leaving a grant";
+pub(crate) const DOORS: [&str; 3] = ["changing its law", "cancelling a change", "recovery"];
 
 /// The ways to change a law, in words, and who holds each. A rule is told which one it is asked
 /// for, so each has its name. A law at its last revision has none.

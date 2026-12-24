@@ -10,9 +10,9 @@ use colophon_law::file::{
 };
 use colophon_law::leaving::{permits_joint, Departure, LeaveStatement};
 use colophon_law::model::{
-    amend_checked, edges_into, enact, permits_amount, permits_statement, permits_via, requirements,
-    warnings, Law, Level, Link, Proposal, Reason, Refusal, Signed, Source, Statement, Validator,
-    Warning, World,
+    amend_checked, edges_into, enact, paying_grant, permits_amount, permits_statement, permits_via,
+    requirements, warnings, Law, Level, Link, Proposal, Reason, Refusal, Signed, Source, Statement,
+    Validator, Warning, What, World,
 };
 use colophon_law::modules::installed::{with_module, without_module};
 use colophon_law::modules::Refused;
@@ -111,13 +111,6 @@ fn installed(old: &Law, new: &Law) -> Value {
     }
 }
 
-fn single(v: &Value) -> Statement {
-    match Signable::parse(v) {
-        Ok(Signable::Single(s)) => s,
-        other => panic!("not an act: {other:?}"),
-    }
-}
-
 fn answer(world: &World, v: &Value) -> Value {
     let target = v["target"].as_str().unwrap_or_default().to_owned();
     let keys = || texts(&v["keys"]);
@@ -152,16 +145,22 @@ fn answer(world: &World, v: &Value) -> Value {
             json!(ruled_leave(world, &left(&v["left"]), &text(&v["domain"]), &keys(), &statement))
         }
         "statement" => {
-            let row = |e: &Value| Signed {
-                key: text(&e["key"]),
-                statement: single(&e["statement"]),
+            // one that does not read, for an act no law could name, is nobody's
+            let Ok(Signable::Single(statement)) = Signable::parse(&v["statement"]) else {
+                return json!(false);
             };
-            let rows: Vec<Signed> = v["evidence"].as_array().expect("rows").iter().map(row).collect();
-            json!(permits_statement(world, now(), &text(&v["domain"]), &rows, &single(&v["statement"])))
+            let row = |e: &Value| {
+                let Ok(Signable::Single(statement)) = Signable::parse(&e["statement"]) else {
+                    return None;
+                };
+                Some(Signed { key: text(&e["key"]), statement })
+            };
+            let rows: Vec<Signed> = v["evidence"].as_array().expect("rows").iter().filter_map(row).collect();
+            json!(permits_statement(world, now(), &text(&v["domain"]), &rows, &statement))
         }
         "joint" => {
             let Ok(Signable::Joint(s)) = Signable::parse(&v["statement"]) else {
-                panic!("not a joint statement: {v}");
+                return json!(false);
             };
             json!(permits_joint(world, now(), &text(&v["domain"]), &keys(), &s))
         }
@@ -180,7 +179,9 @@ fn answer(world: &World, v: &Value) -> Value {
             };
             let (door, act) = (text(&v["letIn"]), text(&v["act"]));
             let left = left(&v["left"]);
-            json!(admitted_may(world, world, &left, now(), &door, &keys(), &admission, &target, &act))
+            let later = v.get("later").map(|l| parse_accounts(l).expect("world reads"));
+            let then = later.as_ref().unwrap_or(world);
+            json!(admitted_may(world, then, &left, now(), &door, &keys(), &admission, &target, &act))
         }
         "outside" => {
             let t = &v["token"];
@@ -670,17 +671,31 @@ fn what_no_file_can_hold_is_neither_an_act_nor_a_time() {
             1,
             &BTreeMap::new()
         ));
+        assert!(paying_grant(&world, 0, &[], "a", act, 1, &BTreeMap::new()).is_none());
+        let statement = Statement {
+            domain: "d".into(),
+            target: "a".into(),
+            what: What::Act(act.into()),
+            seen: vec![("a".into(), 0)],
+        };
+        assert!(!permits_statement(&world, 0, "d", &[], &statement));
+        let seen = json!([{ "account": "a", "revision": 0 }]);
+        let one = json!({ "domain": "d", "target": "a", "act": act, "seen": seen });
+        assert!(Signable::parse(&one).is_err());
+        let parts = json!([{ "target": "a", "act": act }]);
+        assert!(Signable::parse(&json!({ "domain": "d", "parts": parts, "seen": seen })).is_err());
     }
 }
 
 #[test]
 fn a_name_is_never_shown_as_something_else() {
     let key = |k: &str| validator_text(&Validator::Key(k.into()), &Plain);
-    assert_eq!(key("phoneKey"), "phoneKey");
-    assert_eq!(key("Mike's phone"), "Mike's phone");
-    assert_eq!(key("anyone"), "key \"anyone\"");
+    assert_eq!(key("phoneKey"), "key phoneKey");
+    assert_eq!(key("Mike's phone"), "key \"Mike's phone\"");
+    assert_eq!(key("anyone"), "key anyone");
     assert_eq!(key("both(a, b)"), "key \"both(a, b)\"");
     let account = |a: &str| validator_text(&Validator::Account(a.into(), Level::Use), &Plain);
+    assert_eq!(account("phoneKey"), "phoneKey");
     assert_eq!(account("mike at amend"), "account \"mike at amend\"");
     let acts = |acts: &[&str]| acts_text(&acts.iter().map(|a| a.to_string()).collect::<Vec<_>>());
     let told = [
@@ -690,4 +705,9 @@ fn a_name_is_never_shown_as_something_else() {
         acts(&[]),
     ];
     assert_eq!(told, ["\"read, pay\"", "read, pay", "\"\"", "nothing"]);
+    assert_eq!(acts(&["nothing"]), "\"nothing\"");
+    assert_eq!(
+        acts(&["read (may pass it on)"]),
+        "\"read (may pass it on)\""
+    );
 }

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::file::{canonical, grant_json};
 use crate::model::{Grant, Law, Level, Validator, World};
-use crate::rules::RuleUse;
+use crate::rules::{RuleUse, DOORS, LEAVING, UNLISTED};
 
 /// How ids are shown. Ids are names already; a surface may still show them differently.
 pub trait Names {
@@ -65,18 +65,22 @@ fn told_apart(what: &str, name: String) -> String {
     if taken { format!("{what} {}", Value::from(name)) } else { name }
 }
 
+/// A key: by the name someone gave it, or by its own, and then it says that it is a key, since an
+/// account may be called the same.
+pub fn key_text(k: &str, n: &dyn Names) -> String {
+    let name = n.key(k);
+    if name == k { format!("key {}", word(k)) } else { told_apart("key", name) }
+}
+
 /// Acts as a list. One whose name would read as several, or as none, is quoted.
 pub fn acts_text(acts: &[String]) -> String {
-    let told: Vec<String> = acts
-        .iter()
-        .map(|a| if a.is_empty() || a.contains(',') { Value::from(a.as_str()).to_string() } else { a.clone() })
-        .collect();
+    let told: Vec<String> = acts.iter().map(|a| act_text(a)).collect();
     if told.is_empty() { "nothing".to_owned() } else { told.join(", ") }
 }
 
 pub fn validator_text(v: &Validator, n: &dyn Names) -> String {
     match v {
-        Validator::Key(k) => told_apart("key", n.key(k)),
+        Validator::Key(k) => key_text(k, n),
         Validator::Rule(r) => rule_text(r, n),
         Validator::Account(a, Level::Use) => told_apart("account", n.account(a)),
         Validator::Account(a, l) => format!("{} at {}", told_apart("account", n.account(a)), l.name()),
@@ -234,7 +238,9 @@ pub fn mermaid(w: &World, n: &dyn Names) -> String {
 
 /// An act as a preview names it: one with an empty name shows as such.
 pub fn act_text(act: &str) -> String {
-    if act.is_empty() { "\"\"".to_owned() } else { act.to_owned() }
+    let ours = act == UNLISTED || act == LEAVING || DOORS.contains(&act);
+    let taken = act == "nothing" || act == "none";
+    if ours { act.to_owned() } else if taken { Value::from(act).to_string() } else { word(act) }
 }
 
 /// What was edited in this law, line by line, where a list of who may do what would not tell: the

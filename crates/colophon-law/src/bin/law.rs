@@ -23,14 +23,14 @@ use colophon_law::file::{check_law, read_law, write_law, FileError, LARGEST};
 use colophon_law::model::{
     cancel, enact, law_keys, permits_because, permits_statement, propose, propose_recovery, recover,
     AccountId, Because, Grant, KeyId, Law, Level, Proposal, Reason, Signed, Source, Statement, Validator,
-    Warning, What, World,
+    Warning, What, World, nameable,
 };
 use colophon_law::modules::installed::{installed, mark, with_module, without_module, Module};
 use colophon_law::modules::without_holder;
 use colophon_law::rules::{
     decided_anew, ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
 };
-use colophon_law::show::{act_text, acts_text, edits, mermaid, rule_text, validator_text, word, Names};
+use colophon_law::show::{act_text, acts_text, edits, key_text, mermaid, rule_text, validator_text, word, Names};
 use colophon_law::store::{now, short, Store};
 
 /// What the rules of a law are asked about when the law itself is to change: one name for each
@@ -291,7 +291,7 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     }
     let mut groups: Vec<(String, Vec<KeyId>)> = every
         .iter()
-        .map(|k| (s.key_name(k), vec![k.clone()]))
+        .map(|k| (key_text(k, &N(s)), vec![k.clone()]))
         .collect();
     groups.push(("all keys together".into(), every));
     // What a rule says at one moment is no property of the law, so no rule is run: an answer that
@@ -304,7 +304,7 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             } else {
                 format!(" on {}", s.account_name(&account))
             };
-            parts.entry((on, is as usize)).or_default().push(what);
+            parts.entry((on, is as usize)).or_default().push(act_text(&what));
         }
         let words = [
             "newly allowed",
@@ -652,10 +652,11 @@ fn show(s: &Store, id: &str) {
             format!(" ({})", extra.join(", "))
         };
         println!(
-            "  grant {}  {} may {}{extra}",
-            g.id,
+            "  grant {}  {} may {}{extra}{}",
+            word(&g.id),
             validator_text(&g.holder, &n),
-            acts_text(&g.acts)
+            acts_text(&g.acts),
+            beyond(law, g)
         );
     }
     for p in s.proposals.iter().filter(|p| p.target == id) {
@@ -667,14 +668,14 @@ fn show(s: &Store, id: &str) {
             continue;
         }
         println!(
-            "  waiting   a change proposed at {} against revision {}, takes effect from {}",
+            "  waiting   a change proposed at {} against revision {}, takes effect {}",
             p.made_at,
             p.revision,
-            p.made_at.saturating_add(if s.recovering.contains(id) {
+            from(p.made_at.saturating_add(if s.recovering.contains(id) {
                 law.recovery_delay
             } else {
                 law.amend_delay
-            })
+            }))
         );
     }
 }
@@ -725,6 +726,28 @@ fn powers(reach: Level, pass_on: bool) -> String {
         String::new()
     } else {
         format!(" ({})", out.join(", "))
+    }
+}
+
+/// What a grant names and does not give, now.
+fn beyond(law: &Law, g: &Grant) -> String {
+    if !g.live(now()) {
+        return ", but it has ended".to_owned();
+    }
+    let not: Vec<String> = g.acts.iter().filter(|a| !g.reaches(law, a)).cloned().collect();
+    if not.is_empty() {
+        String::new()
+    } else {
+        format!(", but it does not reach {}", acts_text(&not))
+    }
+}
+
+/// From when something that waits can take effect.
+fn from(due: u64) -> String {
+    if due > LARGEST {
+        "never: its wait ends after the last time there is".to_owned()
+    } else {
+        format!("from {due}")
     }
 }
 
@@ -905,6 +928,9 @@ fn run(a: &Args) -> Result<(), FileError> {
             let t = s.account(target)?;
             let keys = s.speakers(a.who()?)?;
             let law = law_of(&s, &t)?;
+            if !nameable(act) {
+                return Err(FileError(format!("no law can name the act {act:?}, so nobody may do it")));
+            }
             let at = match a.flag("--at") {
                 Some(at) if *verb == "check" => at
                     .parse()
@@ -1024,14 +1050,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                 let mark = mark(&name);
                 for g in law.grants.iter().filter(|g| g.id.starts_with(&mark)) {
                     let more = powers(g.reach, g.pass_on);
-                    let beyond: Vec<String> =
-                        g.acts.iter().filter(|a| !g.reaches(&law, a)).cloned().collect();
-                    let beyond = if beyond.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", but it does not reach {}", acts_text(&beyond))
-                    };
-                    println!("  {} may {}{more}{beyond}", validator_text(&g.holder, &N(&s)), acts_text(&g.acts));
+                    println!("  {} may {}{more}{}", validator_text(&g.holder, &N(&s)), acts_text(&g.acts), beyond(&law, g));
                 }
             }
         }
@@ -1176,9 +1195,9 @@ fn run(a: &Args) -> Result<(), FileError> {
                         st,
                         sigs,
                         true,
-                        format!("{what} proposed; takes effect from {when} unless cancelled"),
+                        format!("{what} proposed; takes effect {} unless cancelled", from(when)),
                     )?;
-                    println!("Proposed a {what}. It can take effect from {when} (in {delay}s). Until then {} or the veto ({}) may cancel it.", validator_text(&old.amend, &N(&s)), validator_text(&old.veto, &N(&s)));
+                    println!("Proposed a {what}. It can take effect {} (in {delay}s). Until then {} or the veto ({}) may cancel it.", from(when), validator_text(&old.amend, &N(&s)), validator_text(&old.veto, &N(&s)));
                 }
                 None => {
                     let why = format!(
@@ -1263,7 +1282,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                     let why = if law.revision != p.revision {
                         "refused: the law moved since it was proposed (cancelled or changed)".to_owned()
                     } else if at < due {
-                        format!("not yet: its delay ends at {due}")
+                        format!("not yet: it can take effect {}", from(due))
                     } else {
                         // Its wait is over, so waiting longer is no answer.
                         format!(

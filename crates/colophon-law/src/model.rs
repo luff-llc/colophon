@@ -512,7 +512,7 @@ pub fn permits_because(w: &World, keys: &[KeyId], target: &str, act: &str) -> Op
 
 /// Could a law name this act? One whose name needs an escape can stand in no law file, so nobody may
 /// do it. Lean: `LawFile.asIs`.
-fn nameable(act: &str) -> bool {
+pub fn nameable(act: &str) -> bool {
     crate::file::written_as_is(act)
 }
 
@@ -861,7 +861,8 @@ pub fn permits_statement(w: &World, now: u64, domain: &str, ev: &[Signed], s: &S
     let What::Act(act) = &s.what else {
         return false;
     };
-    if s.domain != domain
+    if !nameable(act)
+        || s.domain != domain
         || !(w.fresh(&s.seen) || (w.known(&s.seen) && w.everyday(&s.target, act)))
         || !s.seen.iter().any(|(id, _)| id == &s.target)
     {
@@ -1157,7 +1158,7 @@ pub fn paying_grant(
     spent: &Ledger,
 ) -> Option<Grant> {
     let live = w.at(now);
-    let law = live.law(target)?;
+    let law = live.law(target).filter(|_| nameable(act))?;
     let lvl = law.level_of(act);
     if lvl == Level::Amend {
         return None;
