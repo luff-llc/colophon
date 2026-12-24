@@ -29,11 +29,16 @@ impl Drop for Relay {
 }
 
 pub fn start(dir: &Path) -> Relay {
+    start_at(dir, ORIGIN, None)
+}
+
+/// A relay under its own address, on the clock kept in a file when one is given.
+pub fn start_at(dir: &Path, origin: &str, clock: Option<&Path>) -> Relay {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let wasm = std::env::var("COLOPHON_HOME_WASM")
         .expect("COLOPHON_HOME_WASM names the home module's wasm build");
     std::fs::create_dir_all(dir).unwrap();
-    let sk = p256::ecdsa::SigningKey::from_slice(&[0x6b; 32]).unwrap();
+    let sk = p256::ecdsa::SigningKey::from_slice(&Sha256::digest(origin.as_bytes())).unwrap();
     let point = sk.verifying_key().to_encoded_point(false);
     let e = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
     let jwk = json!({"kty": "EC", "crv": "P-256", "x": e(point.x().unwrap()),
@@ -45,15 +50,20 @@ pub fn start(dir: &Path) -> Relay {
     let config = dir.join("config.json");
     std::fs::write(
         &config,
-        json!({"provision": {"enabled": true, "prefix": format!("{ORIGIN}/v1/libraries/"),
+        json!({"provision": {"enabled": true, "prefix": format!("{origin}/v1/libraries/"),
                              "gate": "token", "tokenSha256": hash}})
         .to_string(),
     )
     .unwrap();
-    let mut child = Command::new("bun")
+    let mut command = Command::new("bun");
+    if let Some(clock) = clock {
+        command.env("COLOPHON_RELAY_CLOCK_FILE", clock);
+    }
+    let mut child = command
         .arg(root.join("relay/server.js"))
         .arg("--config")
         .arg(&config)
+        .args(clock.map(|_| "--test-clock"))
         .env("COLOPHON_RELAY_PORT", "0")
         .env("COLOPHON_RELAY_DATA", dir.join("data"))
         .env_remove("COLOPHON_RELAY_HOME_SLOTS")

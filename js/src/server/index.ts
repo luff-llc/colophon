@@ -6,6 +6,7 @@ import { retained, type EffectRecord, type ReplayKey, type ReplayReservation, ty
 export { HomeAuthority, type HomeAuthorityOptions, type AuthorityObjects } from './home-authority.js';
 export { FileReplayStore, type FileReplayOptions } from './file-replay.js';
 export { MemoryReplayStore, type EffectRecord, type ReplayKey, type ReplayReservation, type ReplayRow, type ReplayStore, type Reservation } from './replay.js';
+export { TierError, checkTierListener, markedTier, nearestTier, pageTier, tierArrival, tierGuard, tierMark, tierReaches, tierWords, type AccessTier, type TierWords } from './tier.js';
 
 export type CallRequest = RequestToSign & {
   headers: Pick<Headers, 'get'> | Readonly<Record<string, string | readonly string[] | undefined>>
