@@ -263,8 +263,7 @@ extension DeviceLibraryFlow {
               note.account == account, note.home != nil else { throw SessionError.destinationChanged }
         let context = session.context
         if let replacing {
-            // The new key comes in first: the last owner's key can't go before that.
-            try await session.worker.checkKeyReplacement(replacing, isLast: keys.first { $0.id == replacing }?.isLastOwner == true)
+            try await session.worker.checkKeyReplacement(replacing)
             guard session.context == context else { throw SessionError.destinationChanged }
         }
         let pending: PendingLibraryKey

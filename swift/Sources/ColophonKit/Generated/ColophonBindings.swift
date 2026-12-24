@@ -1889,8 +1889,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
-     * turns: at once the one whose key made the latest change of law, then an hour later each of
-     * the others, so two rarely record the same thing and one that is gone holds up nothing.
+     * turns of a few minutes by the clock, so two never record the same thing at once and one that
+     * is gone holds up nothing. Never to a passkey or a recovery kit.
      */
     func upkeepFallsTo(key: String) throws  -> Bool
     
@@ -3774,8 +3774,8 @@ open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
     
     /**
      * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
-     * turns: at once the one whose key made the latest change of law, then an hour later each of
-     * the others, so two rarely record the same thing and one that is gone holds up nothing.
+     * turns of a few minutes by the clock, so two never record the same thing at once and one that
+     * is gone holds up nothing. Never to a passkey or a recovery kit.
      */
 open func upkeepFallsTo(key: String)throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -23807,7 +23807,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() != 27259) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() != 12063) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() != 13329) {

@@ -925,7 +925,7 @@ export class SessionWorker {
   }
   /**
    * After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody and
-   * it is its turn (`upkeep_falls_to`), so two rarely race to record the same thing. Whether anything was
+   * it is its turn (`upkeep_falls_to`), so two never record the same thing at once. Whether anything was
    * made, which the next exchange publishes.
    */
   keepUp(signal?: AbortSignal): Promise<boolean> {

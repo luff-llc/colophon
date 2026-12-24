@@ -781,15 +781,16 @@ impl Session {
     /// waits for a later sync and does not fail this one.
     fn upkeep(&mut self, env: &mut Env) -> CliResult<bool> {
         let me = [self.id().to_owned()];
-        // The owners' devices take turns, so that two rarely race to record the same thing.
+        // The owners' devices take turns, so that two never record the same thing at once.
         let account = self.engine.account();
-        let from = account.upkeep_from_ms(&me[0]);
-        if account.now_ms() < from {
+        let turn = account.upkeep_turn_ms(&me[0]);
+        if turn != Some(account.now_ms()) {
             if matches!(account.begin_upkeep(&me, fresh()?), Ok(Some(_))) {
+                let own = turn.map_or(String::new(), |at| {
+                    format!(" This computer's next turn starts at {}.", colophon_core::v05::write::format_date(at))
+                });
                 env.say(&format!(
-                    "The library still owes new keys. Another of its owners' devices makes them at its next sync. \
-                     If none has by {}, this computer does when you next use it.",
-                    colophon_core::v05::write::format_date(from)
+                    "The library still owes new keys. Its owners' devices take turns to make them after they sync.{own}"
                 ));
             }
             return Ok(false);

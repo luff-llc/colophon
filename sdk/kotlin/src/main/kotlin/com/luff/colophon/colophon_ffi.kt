@@ -2972,7 +2972,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() and 0xFFFF) != 6179) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() and 0xFFFF) != 27259) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() and 0xFFFF) != 12063) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() and 0xFFFF) != 13329) {
@@ -5731,8 +5731,8 @@ public interface AccountEngineInterface {
     
     /**
      * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
-     * turns: at once the one whose key made the latest change of law, then an hour later each of
-     * the others, so two rarely record the same thing and one that is gone holds up nothing.
+     * turns of a few minutes by the clock, so two never record the same thing at once and one that
+     * is gone holds up nothing. Never to a passkey or a recovery kit.
      */
     fun `upkeepFallsTo`(`key`: kotlin.String): kotlin.Boolean
     
@@ -8227,8 +8227,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     
     /**
      * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
-     * turns: at once the one whose key made the latest change of law, then an hour later each of
-     * the others, so two rarely record the same thing and one that is gone holds up nothing.
+     * turns of a few minutes by the clock, so two never record the same thing at once and one that
+     * is gone holds up nothing. Never to a passkey or a recovery kit.
      */
     @Throws(AccountException::class)override fun `upkeepFallsTo`(`key`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(

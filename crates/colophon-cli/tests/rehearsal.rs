@@ -1936,8 +1936,8 @@ fn an_answer_signs_what_was_shown_and_is_dated_when_it_came() {
     assert!(due < asked_at + HOUR, "{held}");
 }
 
-/// What the library owes once access ran out is made by one owner's device. The other says so, and does it an hour
-/// later if that one is gone.
+/// What the library owes once access ran out is made by one owner's device. The other says so, and does it at
+/// its own turn if that one is gone.
 #[test]
 fn an_owners_device_makes_the_key_that_is_owed_when_the_other_is_gone() {
     let rig = Rig::at(LOOPBACK_ORIGIN);
@@ -1951,22 +1951,28 @@ fn an_owners_device_makes_the_key_that_is_owed_when_the_other_is_gone() {
     ]);
     // The second desk makes the latest change, and the access it gives ends in a day.
     rig.agent_ok(&["approve", agent["request"].as_str().unwrap(), "--expires", "1d", "--yes"]);
-    rig.clock.set(rig.clock.get() + 24 * 3_600 * SEC);
     // What an owner runs syncs first.
     let sync = |root: &Path| {
         rig.diag.borrow_mut().clear();
         rig.ok(root, &["keys"]);
         rig.diag.borrow().join("\n")
     };
+    // Turns are by the clock, in the order of the keys' IDs. This one is the second desk's, which is gone.
+    let second = asked["key"].as_str().unwrap();
+    let keys = rig.owner_ok(&["keys"]);
+    let others = keys["keys"].as_array().unwrap().iter().map(|k| k["key"].as_str().unwrap()).filter(|id| *id < second);
+    let (turn, at) = (300 * SEC, others.count() as i64);
+    let starts = |n: i64| rig.clock.set((rig.clock.get() / turn / 2 + 1) * 2 * turn + (at + n) * turn);
+    rig.clock.set(rig.clock.get() + 24 * 3_600 * SEC);
+    starts(0);
     let said = sync(&rig.owner_root);
-    assert!(said.contains("still owes new keys") && said.contains("this computer does"), "{said}");
-    rig.clock.set(rig.clock.get() + 3_600 * SEC);
-    sync(&rig.owner_root);
-    // Its turn would start anew if anything was still owed.
+    assert!(said.contains("still owes new keys") && said.contains("next turn starts at"), "{said}");
+    // At its own turn this one makes them, and in the next the second desk has nothing to do.
+    starts(1);
     let said = sync(&rig.owner_root);
     assert!(!said.contains("still owes"), "{said}");
-    // The second desk comes back to nothing left to do.
-    let said = sync(&rig.agent_root);
+    starts(0);
+    let said = sync(&rig.owner_root);
     assert!(!said.contains("still owes"), "{said}");
 }
 

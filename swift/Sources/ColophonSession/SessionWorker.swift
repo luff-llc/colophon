@@ -1911,7 +1911,7 @@ actor SessionWorker {
         }
     }
     /// After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody
-    /// and it is its turn (`upkeepFallsTo`), so two rarely race to record the same thing. Whether
+    /// and it is its turn (`upkeepFallsTo`), so two never record the same thing at once. Whether
     /// anything was made, which the next exchange publishes.
     func keepUp() async throws -> Bool {
         try await gated {
@@ -2137,11 +2137,11 @@ actor SessionWorker {
     }
 
     /// The key-management screen promises a completed removal. Leave a delayed proposal to the explicit law workflow.
-    /// While the key `isLast`, the library refuses to plan its removal, so only the wait is asked about.
-    func checkKeyReplacement(_ id: String, isLast: Bool = false) async throws {
+    /// The library refuses to plan the last owner's removal, so only the wait is asked about until another key is in.
+    func checkKeyReplacement(_ id: String) async throws {
         try await gated {
             guard let engine else { throw SessionError.notReady }
-            if isLast {
+            guard try await engine.run({ try $0.controllers() }).contains(where: { $0.id != id && $0.roles.contains(.control) }) else {
                 guard try await lawDelay(engine) == 0 else { throw SessionError.needsProposal }
                 return
             }
