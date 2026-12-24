@@ -1784,8 +1784,35 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     let _ = rig.owner(&["sync"]);
     let refused = add(&[&limits[..], &["12d"]].concat()).unwrap_err();
     assert!(refused.reason() == "conflict" && refused.detail().contains("member.add"), "{refused:?}");
-    // With the level back in the rules it goes on as before.
+    // So are limits for what the rules keep for the owners, and for a purpose that would then leave another grant's reach.
+    let enacts = |draft: &Value| {
+        let _ = rig.owner(&["sync"]);
+        std::fs::write(&file, draft.to_string()).unwrap();
+        let held = rig.owner_ok(&["law", "propose", file.to_str().unwrap(), "--yes"]);
+        later(&json!({"held": true}));
+        rig.owner_ok(&["law", "enact", held["proposal"].as_str().unwrap(), "--yes"]);
+        let _ = rig.owner(&["sync"]);
+    };
     draft["levels"]["member.add"] = json!("sensitive");
+    let plain = draft.clone();
+    let chat = "https://relay.example#chat";
+    draft["levels"][chat] = json!("amend");
+    enacts(&draft);
+    let refused = add(&[&limits[..], &["12d"]].concat()).unwrap_err();
+    assert!(refused.detail().contains(chat) && refused.detail().contains("hand out"), "{refused:?}");
+    draft["levels"].as_object_mut().unwrap().remove(chat);
+    draft["levels"]["https://relay.example#*"] = json!("use");
+    let grants = draft["grants"].as_array_mut().unwrap();
+    let mut whole = grants.iter().find(|g| g["id"].as_str().unwrap().starts_with("approver:")).unwrap().clone();
+    whole["id"] = json!("whole");
+    whole["reach"] = json!("use");
+    whole["acts"] = json!(["https://relay.example#*"]);
+    grants.push(whole);
+    enacts(&draft);
+    let refused = add(&[&limits[..], &["12d"]].concat()).unwrap_err();
+    assert!(refused.detail().contains(chat) && refused.detail().contains("no level"), "{refused:?}");
+    // With the rules as they were it goes on as before.
+    let mut draft = plain;
     std::fs::write(&file, draft.to_string()).unwrap();
     let held = rig.owner_ok(&["law", "propose", file.to_str().unwrap(), "--yes"]);
     later(&json!({"held": true}));
@@ -1794,7 +1821,8 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     let _ = rig.owner(&["sync"]);
     // A waiting change that gives it those limits and does something else too is never finished by this command.
     let mut draft = rig.owner_ok(&["law", "show"])["law"].clone();
-    let end = (rig.clock.get() + 10 * 24 * HOUR).div_euclid(SEC);
+    // As the command would count it from the proposal, which is made five seconds from here.
+    let end = (rig.clock.get() + 5 * SEC + 10 * 24 * HOUR).div_euclid(SEC);
     let grants = draft["grants"].as_array_mut().unwrap();
     let grant = grants.iter_mut().find(|g| g["id"].as_str().unwrap().starts_with("approver:")).unwrap();
     grant["expires"] = json!(end);

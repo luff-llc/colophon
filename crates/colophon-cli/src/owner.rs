@@ -4212,10 +4212,16 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     // owner's to change, not this command's.
     let law = &world.accounts[&me];
     let own = colophon_law::modules::approvers::approver_id(id);
+    // Another grant for the whole of a service covers a purpose there until that purpose has a level it doesn't reach.
+    let whole = |act: &str| act.rsplit_once('#').map(|(audience, _)| format!("{audience}#*"));
+    let touches = |act: &String, level: colophon_law::Level| {
+        law.grants.iter().filter(|g| g.id != own).any(|g| {
+            g.acts.contains(act) || whole(act).is_some_and(|all| g.acts.contains(&all) && !g.covers(level, &all))
+        })
+    };
     let missing: Vec<&str> = built.law.levels.iter()
         .filter(|(act, level)| {
-            law.levels.get(*act) != Some(level)
-                && (act.starts_with("member.") || law.grants.iter().any(|g| g.id != own && g.acts.contains(*act)))
+            law.levels.get(*act) != Some(level) && (act.starts_with("member.") || touches(act, **level))
         })
         .map(|(act, _)| act.as_str()).collect();
     if !missing.is_empty() {
@@ -4227,6 +4233,28 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
                 missing.join(", ")
             ),
         ));
+    }
+    // Nor is anything promised that the rules keep from every approver.
+    if let Some(g) = &asked {
+        let handed = |act: &String| colophon_law::modules::approvers::Handing {
+            acts: vec![act.clone()],
+            ends: g.expires,
+            lasts: 1,
+        };
+        let kept: Vec<&str> = g.acts.iter()
+            .filter(|act| act.contains('#'))
+            .filter(|act| colophon_law::modules::approvers::may_hand(&built.law, g, "member.add", &handed(act)).is_err())
+            .map(String::as_str).collect();
+        if !kept.is_empty() {
+            return Err(CliError::refused(
+                "conflict",
+                &format!(
+                    "the library's rules don't let an approver hand out {}: change its level in the rules first \
+                     (colophon law propose or law adopt), or ask for less. Nothing changed",
+                    kept.join(", ")
+                ),
+            ));
+        }
     }
     // The same request again: its length, counted from when the waiting one was signed, comes to the same end. New
     // limits for an approver bring no key in: their wait shows in its grant alone.
