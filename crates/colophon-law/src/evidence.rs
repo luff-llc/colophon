@@ -45,7 +45,7 @@ fn sign_bytes(key: &SigningKey, bytes: &[u8]) -> String {
     B64.encode(sig.to_bytes())
 }
 
-fn verify_bytes(public_b64: &str, bytes: &[u8], sig_b64: &str) -> bool {
+pub(crate) fn verify_bytes(public_b64: &str, bytes: &[u8], sig_b64: &str) -> bool {
     let Ok(pk) = B64.decode(public_b64) else {
         return false;
     };

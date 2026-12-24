@@ -313,8 +313,7 @@ fn two_owners_decide_together() {
         "request", "--account", &account, "--home", &home, "--label", "Late", "--read", "notes",
     ]);
     let late = line(&run(&one, p, &["approve", &line(&asked, "request"), "--yes"]), "cosign");
-    let half = run(&two, p, &["revoke", "Agent two"]);
-    both(&line(&half, "cosign"), &two, &one);
+    run(&two, p, &["revoke", "Agent two"]);
     assert!(refused(&two, p, &["cosign", &late, "--yes"]).contains("make it again"));
     assert_eq!(run(&one, p, &["cosign"])["waiting"].as_array().unwrap().len(), 0);
 
