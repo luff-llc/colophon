@@ -25,6 +25,8 @@ use std::path::PathBuf;
 const MAX_STEPS: usize = 20_000;
 /// Passes in one sync: repeated while a pass moves something.
 const MAX_PASSES: usize = 4;
+/// Times one sync starts over with the earlier homes because a later one brought records.
+const MAX_ROUNDS: usize = 4;
 /// Passes in one sync that each stopped at `MAX_STEPS` while still moving records: a large
 /// library's first publish (40,000 podcasts are about 119,000 records, six passes). They don't
 /// count toward `MAX_PASSES`; this bounds them.
@@ -181,6 +183,8 @@ pub fn sign_steps(id: &SoftwareIdentity, steps: &[SigningStep]) -> CliResult<Vec
 pub struct Synced {
     /// Objects stored from the home.
     pub stored: usize,
+    /// How many times records from a home changed a namespace.
+    records: usize,
     /// Namespaces whose folds changed.
     pub changed: Vec<String>,
     /// What the homes did that was not followed, in words.
@@ -860,9 +864,12 @@ impl Session {
         }
         let mut outcome = Ok(());
         // A home learned from another one is visited in the same exchange: until then this
-        // member hasn't read everything the library has.
+        // member hasn't read everything the library has. Homes don't carry records to one
+        // another, so what a later home had goes to the earlier ones too.
+        let mut rounds = 0;
         'homes: while let Some(home) = self.next_home(&visited) {
             let (mut n, mut long) = (0, 0);
+            let before = out.records;
             loop {
                 let pass = self.pass(env, &home, &mut out);
                 if self.engine.stopped().is_some() {
@@ -885,6 +892,14 @@ impl Session {
                         outcome = Err(e);
                         break 'homes;
                     }
+                }
+            }
+            if out.records != before && !visited.is_empty() {
+                if rounds < MAX_ROUNDS {
+                    rounds += 1;
+                    visited.clear();
+                } else {
+                    out.faults.push("the homes are still changing. Sync again".into());
                 }
             }
             visited.push(home);
@@ -998,6 +1013,7 @@ impl Session {
                     moved |= authority.seq.0 != authority.seq.1
                         || authority.reorganized
                         || !report.changes.namespaces.is_empty();
+                    out.records += report.changes.namespaces.len();
                     for ns in report.changes.namespaces.keys() {
                         if !out.changed.contains(ns) {
                             out.changed.push(ns.clone());

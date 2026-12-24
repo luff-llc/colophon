@@ -593,7 +593,7 @@ impl State {
             "invalid folded checkpoint shape",
         )?;
         // This is corruption detection, not authentication of a peer's state.
-        let parsed = Keyring::parse(self.keyring.raw.clone(), 0)?;
+        let parsed = Keyring::parse_kept(self.keyring.raw.clone(), 0, self.is_v1())?;
         crate::v05::require(
             parsed == self.keyring,
             "checkpoint keyring differs from its validated representation",
@@ -3660,7 +3660,7 @@ fn vault_entry(s: &State, e: &Entry) -> Step<State> {
         m.insert("slots".into(), Value::Array(slots.clone()));
     }
     let mut n = s.clone();
-    n.keyring = Keyring::parse(raw, 1)?;
+    n.keyring = Keyring::parse_kept(raw, 1, s.is_v1())?;
     check_keyring_keys(s, &n.keyring)?;
     n.retiring = None;
     charge_rate(&mut n, e, false)?;

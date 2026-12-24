@@ -6541,6 +6541,25 @@ fn a_member_that_leaves_stops_reading_and_keeps_what_it_wrote() {
     assert!(notebooks(&f).contains("Plans"));
 }
 
+/// A change that leaves the grant and takes only its act `member` away ends the member as one
+/// that takes the grant does: what it wrote is kept, and nothing later is let in.
+#[test]
+fn a_member_whose_grant_stays_without_the_act_keeps_what_it_wrote() {
+    let (mut f, writer) = with_writer();
+    let mut late = member_session(&f, &writer);
+    let late = write_note(&mut late, &mut f.host, "late", "Too late");
+    let mut law = law_in_force(&f);
+    let grant = law.grants.iter_mut().find(|g| g.id == writer).unwrap();
+    grant.acts = vec!["publish".into()];
+    change_law(&mut f, LawChange::Amend(law));
+    assert!(law_in_force(&f).grants.iter().any(|g| g.id == writer), "the grant stays");
+    assert!(f.account.members().iter().all(|m| m.member.id != writer || m.readable.is_empty()));
+    assert_eq!(f.account.namespaces_to_rekey(), ["notes"]);
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: late.records }, now).unwrap();
+    assert!(notebooks(&f).contains("Plans") && !notebooks(&f).contains("Too late"));
+}
+
 #[test]
 fn a_member_that_leaves_does_not_block_a_change_that_waits_for_it() {
     let (mut f, writer) = with_writer();
