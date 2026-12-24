@@ -780,6 +780,24 @@ impl Session {
         Ok(synced)
     }
 
+    /// Sync after a write here, and say so when it can't go: a closing library takes no more changes.
+    pub(crate) fn publish(&mut self, env: &mut Env) -> CliResult<Synced> {
+        let synced = self.sync_active(env)?;
+        self.require_open()?;
+        Ok(synced)
+    }
+
+    pub(crate) fn require_open(&self) -> CliResult<()> {
+        self.successor().map_or(Ok(()), |into| Err(CliError::refused("notGranted", &format!(
+            "This library is closing into {into} and takes no more changes. This one is only on this computer."
+        ))))
+    }
+
+    /// What the library that keeps this one's records is called, once this one names it.
+    pub(crate) fn successor(&self) -> Option<String> {
+        Some(self.engine.account()).filter(|account| account.is_closing())?.combined_into().map(|into| into.label.clone().unwrap_or_else(|| into.into.as_str().to_owned()))
+    }
+
     /// Sync a step that must finish before a multi-library operation can continue.
     pub(crate) fn sync_required(&mut self, env: &mut Env) -> CliResult<()> {
         let outcome = self.sync(env)?;

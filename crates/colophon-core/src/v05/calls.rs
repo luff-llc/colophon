@@ -1949,10 +1949,10 @@ fn verify_parsed(
     if v.vouched_fork {
         return Err(refused(Reason::Fork));
     }
-    // A library that names the one that keeps its records takes no more of them, so what its last
-    // reader finds is all there is. The home decides: a writer may not have read the entry yet.
+    // A library that is closing takes no more records, so what its last reader finds is all there is.
+    // The home decides: a writer may not have read the entry yet.
     require_refused(
-        mode.signer || writes.is_empty() || view.state.as_deref().is_none_or(|state| state.combined_into.is_none()),
+        mode.signer || writes.is_empty() || view.state.as_deref().is_none_or(|state| !state.closing()),
         Reason::NotGranted,
     )?;
     // 5. Signer at S, with removals beyond S applied.

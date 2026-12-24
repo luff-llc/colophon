@@ -17,6 +17,7 @@ native05 = []
 zero-on-free = []
 
 [dependencies]
+colophon-agent = { path = "../colophon-agent" }
 colophon-books = { path = "../colophon-books" }
 colophon-listening = { path = "../colophon-listening" }
 colophon-notes = { path = "../colophon-notes" }

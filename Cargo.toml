@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/colophon-core",
+    "crates/colophon-agent",
     "crates/colophon-books",
     "crates/colophon-listening",
     "crates/colophon-notes",

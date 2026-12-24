@@ -475,7 +475,7 @@ pub fn run(env: &mut Env, s: &mut Session, path: &str, dry_run: bool) -> CliResu
     }
     let wrote = run.wrote;
     let published = if wrote {
-        match s.sync_active(env) {
+        match s.publish(env) {
             Ok(_) => true,
             Err(e) => {
                 env.say(&format!(

@@ -102,6 +102,7 @@ fn a_rehearsal_against_the_reference_relay() {
         env: &mut e,
         session,
         synced_ms: None,
+        agent: None, hears: false,
     });
     let mut ask = |v: Value| server.handle(v.to_string().as_bytes()).unwrap();
     ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -314,6 +315,10 @@ fn an_upgrade_against_the_reference_relay() {
     let held = ops_held(&tmp.join("relay"));
     let late = cli(&["--as", &device, "write", "reading.books", "addBook", r#"{"id": "late", "title": "Late", "creator": "A"}"#]);
     assert_eq!(ops_held(&tmp.join("relay")), held, "{:?}", late.map(|r| r.value));
+    let books = tmp.join("books.csv");
+    std::fs::write(&books, "index,Title,Author,Format,Status,Ownership,Added date,Started date,Finished date,Archived\n1,Emma,Jane Austen,,,,,,,\n").unwrap();
+    let import = cli(&["--as", &device, "import", "books", books.to_str().unwrap()]).unwrap().value;
+    assert_eq!((&import["books"]["added"], &import["published"], ops_held(&tmp.join("relay"))), (&json!(1), &json!(false), held), "{import:#}");
     // It is on this computer, so it can still come along, and only then is the old one closed.
     let missing = approve(&close, None).unwrap_err();
     assert!(missing.detail().contains("missing a source operation"), "{}", missing.detail());

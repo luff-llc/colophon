@@ -812,8 +812,10 @@ export function validKinds(kinds) {
  * The kind of data a namespace holds, for a paid slot's limit (the same map as the relay's
  * chat-app gateways): `listening.*` podcasts; `reading.books` and `reading.projects` books;
  * `reading.saved` saved; `notes`, `marks`, `connections` (and below) notes. `library` and
- * `library.*` (the catalog, defaults, purchases) every paid library may write: null. Anything
- * else is `other`, covered only by `*`.
+ * `library.*` (the catalog, defaults, purchases) every paid library may write: null. Any other
+ * app's section is its own kind, by its first word: `kitchen` and `kitchen.lists` are `kitchen`. So
+ * a purchase can name an app this home has never heard of. A section that takes one of the four
+ * names above for itself is `other`, covered only by `*`.
  */
 export function kindOfNamespace(ns) {
   if (ns === 'library' || ns.startsWith('library.')) return null;
@@ -821,7 +823,8 @@ export function kindOfNamespace(ns) {
   if (ns === 'reading.books' || ns === 'reading.projects') return 'books';
   if (ns === 'reading.saved') return 'saved';
   if (['notes', 'marks', 'connections'].some((p) => ns === p || ns.startsWith(`${p}.`))) return 'notes';
-  return 'other';
+  const own = ns.split('.')[0];
+  return ['podcasts', 'books', 'saved', 'other'].includes(own) ? 'other' : own;
 }
 
 /** Whether a slot whose `by.kinds` is `kinds` (undefined: every kind) takes a data write at

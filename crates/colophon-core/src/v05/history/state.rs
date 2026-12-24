@@ -471,6 +471,12 @@ impl State {
         self.combined_into.is_some() && self.frozen_law()
     }
 
+    /// Whether the library names the one that keeps its records and can close at once. Where a change
+    /// of law waits, naming one stops nobody: others still have that time to object.
+    pub(crate) fn closing(&self) -> bool {
+        self.combined_into.is_some() && (self.combined_frozen() || self.law_in_force().amend_delay == 0)
+    }
+
     pub(super) fn frozen_law(&self) -> bool {
         let mut frozen = colophon_law::Law::single(colophon_law::Validator::Nobody);
         frozen.revision = self.law_revision();
