@@ -451,6 +451,8 @@ the kept library, and the available source keys must satisfy its amend rule.
 A close first names the kept library in the source. From then on the source's
 home takes no more changes, and it is read and checked once more before it
 closes for good. What a device had not sent by then stays on that device.
+Update every home of the source to this version first: an older one goes on
+taking changes until the last step, and the command can't tell.
 Other source devices can follow the signed address to request access.
 
 ```sh
