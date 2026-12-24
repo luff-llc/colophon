@@ -1285,6 +1285,34 @@ impl State {
             .collect()
     }
 
+    /// Each change of law still waiting whose recording by its ordering home is known: its ID,
+    /// when it was issued and when it takes effect, that recording's time plus the law's delay
+    /// (the time its enactment is judged by). `drafted` is a recording this home has yet to sign.
+    pub(super) fn waiting_law_times(
+        &self,
+        pending: &Pending,
+        heads: &HeadSet,
+        drafted: impl Fn(&str) -> Option<i64>,
+    ) -> Vec<(String, i64, i64)> {
+        let law = self.law_in_force();
+        self.waiting_proposals()
+            .into_iter()
+            .filter_map(|(id, _, issued, value)| {
+                let entry = self.waiting_proposal(&id).ok()?;
+                let home = self.constitution.proposal_homes.get(&id);
+                let signed = self.recording_time(&entry, home, pending, heads).ok();
+                let recorded = signed.into_iter().chain(drafted(&id)).min()?;
+                let delay = if value["operation"] == "proposeRecovery" {
+                    law.recovery_delay
+                } else {
+                    law.amend_delay
+                };
+                let delay = i64::try_from(delay).unwrap_or(i64::MAX).saturating_mul(1000);
+                Some((id, issued, recorded.saturating_add(delay)))
+            })
+            .collect()
+    }
+
     fn waiting_proposal(&self, id: &str) -> Result<Entry> {
         let bytes = self
             .constitution

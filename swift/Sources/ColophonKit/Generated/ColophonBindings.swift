@@ -1919,6 +1919,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginCall(key: Data, links: [ByteString], audience: String, purpose: String, argsJson: String, target: CallTarget, entropy: Data) throws  -> AccountAction
     
     /**
+     * Prepare the call for a request the host itself makes, outside a pass, to the home at base
+     * URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)
+     * and exactly `body`, signed by this session's own `key`. 32 bytes of entropy (the request
+     * ID). `finish` judges it by the home's own rule and returns the envelope as `artifact`.
+     */
+    func beginHomeCall(audience: String, method: String, path: String, body: Data, key: Data, entropy: Data) throws  -> AccountAction
+    
+    /**
      * Prepare a link (§12): `prior` the chain so far, `to_signing` the next key, `terms_json`
      * the narrowed terms. No entropy. `finish` returns the link envelope as `artifact`.
      */
@@ -3836,6 +3844,27 @@ open func beginCall(key: Data, links: [ByteString], audience: String, purpose: S
         FfiConverterString.lower(purpose),
         FfiConverterString.lower(argsJson),
         FfiConverterTypeCallTarget_lower(target),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Prepare the call for a request the host itself makes, outside a pass, to the home at base
+     * URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)
+     * and exactly `body`, signed by this session's own `key`. 32 bytes of entropy (the request
+     * ID). `finish` judges it by the home's own rule and returns the envelope as `artifact`.
+     */
+open func beginHomeCall(audience: String, method: String, path: String, body: Data, key: Data, entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_home_call(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(audience),
+        FfiConverterString.lower(method),
+        FfiConverterString.lower(path),
+        FfiConverterData.lower(body),
+        FfiConverterData.lower(key),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -23688,6 +23717,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_call() != 12728) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_home_call() != 34467) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_link() != 48167) {

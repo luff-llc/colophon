@@ -1116,6 +1116,11 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountengine_accept_seed_transfer(uint
 uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_call(uint64_t ptr, RustBuffer key, RustBuffer links, RustBuffer audience, RustBuffer purpose, RustBuffer args_json, RustBuffer target, RustBuffer entropy, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_HOME_CALL
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_HOME_CALL
+uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_home_call(uint64_t ptr, RustBuffer audience, RustBuffer method, RustBuffer path, RustBuffer body, RustBuffer key, RustBuffer entropy, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_LINK
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_BEGIN_LINK
 uint64_t uniffi_colophon_ffi_fn_method_accountengine_begin_link(uint64_t ptr, RustBuffer prior, RustBuffer to_signing, RustBuffer terms_json, int64_t not_before_ms, int64_t expires_ms, RustCallStatus *_Nonnull out_status
@@ -3643,6 +3648,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer(
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_CALL
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_CALL
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_call(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_HOME_CALL
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_BEGIN_HOME_CALL
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_begin_home_call(void
     
 );
 #endif
