@@ -2816,6 +2816,158 @@ import ColophonHosts
         await flow.session?.lock()
     }
 
+    enum BadCopy: String, CaseIterable, Sendable { case gone, empty, damaged, damagedItems, newerFormat, noKey, unreadable, diskFull, inICloud }
+
+    /// A device with two libraries whose person chose Not Now, and then one library's copy here never reads again. The
+    /// launch never asks again and never chooses; when trying again can't help there is another way on, and it records nothing.
+    @Test(arguments: [LibrarySide.earlier, .kept], BadCopy.allCases)
+    func aCopyThatNeverReadsHasAWayOn(side: LibrarySide, copy: BadCopy) async throws {
+        if side == .kept, copy == .inICloud { return } // this device's own copy of the kept library is never in iCloud
+        let fixture = try Fixture()
+        let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
+        let home = FlowHome(clock: clock)
+        var phone = fixture.app("Phone", folder: true, transport: home)
+        phone.now = { clock.date }
+        func place(_ name: String) -> (URL, HomeConfiguration) {
+            let address = fixture.homeBase.appendingPathComponent(name)
+            return (address, HomeConfiguration(endpoint: address, label: "Home", request: { id in
+                try await home.request(account: id, address: address)
+            }, transport: home))
+        }
+        let made = try await ColophonDevice.create(phone, home: place("earlier").1, owner: phone.keychain.ownerKeys)
+        let earlier = try #require(made.libraryID)
+        try await made.ensureCatalog()
+        _ = try await made.perform(.saveLink(id: "first-link", url: #require(URL(string: "https://example.org/first")), title: "Saved before"),
+                                   observed: made.observedRevision)
+        try #require(await made.syncNow())
+        await made.lock()
+        var mac = fixture.app("Mac", items: MemoryKeychainItems(), transport: home)
+        mac.now = { clock.date }
+        let (keptPlace, keptHome) = place("kept")
+        let kept = try await ColophonDevice.create(mac, home: keptHome, owner: mac.keychain.ownerKeys)
+        defer { kept.stopSync() }
+        try await kept.ensureCatalog()
+        try #require(await kept.syncNow())
+        let keptID = try #require(kept.libraryID)
+        try phone.keychain.deselect(earlier)
+        var joining = phone
+        joining.privateContainer = phone.privateContainer.appendingPathComponent("Libraries").appendingPathComponent(keptID)
+        joining.records = .privateContainer(joining.privateContainer)
+        joining.namespaces.append(ColophonSession.deviceNamespace)
+        joining.deviceNamespaces.append(ColophonSession.deviceNamespace)
+        guard case .waiting(let ask) = try await ColophonDevice.join(joining, account: keptID, home: keptPlace, homeLabel: "Home")
+        else { Issue.record("Expected the phone to ask to join the kept library"); return }
+        let scanned = try await kept.scanRequest(ask.request)
+        try await kept.approve(scanned.request, pairing: scanned.pairing)
+        try #require(await kept.syncNow())
+        guard case .opened(let joined) = try await ColophonDevice.open(joining) else { Issue.record("Not admitted"); return }
+        joined.stopSync()
+        await joined.lock()
+
+        func launch(patience: Duration = .seconds(60)) async -> DeviceLibraryFlow {
+            var settings = LibraryFlowSettings(appName: "Reader", defaultHomeBase: fixture.homeBase, defaultHomeLabel: "Home",
+                                               relyingParty: "example.org", now: phone.now)
+            settings.downloadPatience = patience
+            let flow = DeviceLibraryFlow(app: phone, settings: settings)
+            await flow.start()
+            await flow.journeyRefreshFinished()
+            return flow
+        }
+        var flow = await launch()
+        guard case .otherLibrary = flow.state else { Issue.record("Expected the gate, got \(flow.state)"); return }
+        await flow.continueWithoutCombining()
+        #expect(flow.session?.libraryID == earlier)
+        await flow.session?.lock()
+
+        // The chosen side's copy goes bad.
+        let files = FileManager.default
+        guard case .folder(let records) = phone.records else { Issue.record("Expected a folder"); return }
+        let folder = side == .earlier ? records : joining.privateContainer
+        let bad = side == .earlier ? earlier : keptID
+        func each(_ body: (URL) throws -> Void) throws {
+            for path in try files.subpathsOfDirectory(atPath: folder.path) {
+                let file = folder.appendingPathComponent(path)
+                if path.contains("colophon.nosync") || path.contains("Libraries/") { continue }
+                if try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true { try body(file) }
+            }
+        }
+        defer { DeviceLibraryFlow.copyFailuresForTests[bad] = nil }
+        switch copy {
+        case .gone: try files.removeItem(at: folder)
+        case .empty:
+            try files.removeItem(at: folder)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        case .damaged:
+            // Every record, and what this device saved from reading them before.
+            try each { try Data("damaged".utf8).write(to: $0) }
+            try? files.removeItem(at: phone.privateContainer.appendingPathComponent("Sources"))
+            try? files.removeItem(at: joining.privateContainer.deletingLastPathComponent().appendingPathComponent(keptID + ".decisions"))
+        case .damagedItems: // the history reads; nothing kept in it does, this device's decision included
+            try each { if $0.path.contains("/ops/") { try Data("damaged".utf8).write(to: $0) } else if $0.path.contains("/Checkpoints/") { try files.removeItem(at: $0) } }
+            try? files.removeItem(at: phone.privateContainer.appendingPathComponent("Sources"))
+            try? files.removeItem(at: joining.privateContainer.deletingLastPathComponent().appendingPathComponent(keptID + ".decisions"))
+        case .newerFormat: DeviceLibraryFlow.copyFailuresForTests[bad] = ColophonError.newerFormat(code: "newerFormat", detail: "")
+        case .noKey: DeviceLibraryFlow.copyFailuresForTests[bad] = SessionKeyFailure(detail: "no key")
+        case .unreadable: DeviceLibraryFlow.copyFailuresForTests[bad] = StorageError.unavailable("Input/output error")
+        case .diskFull: DeviceLibraryFlow.copyFailuresForTests[bad] = StorageError.unavailable(String(cString: strerror(ENOSPC)))
+        case .inICloud:
+            try each { try files.moveItem(at: $0, to: $0.deletingLastPathComponent().appendingPathComponent("." + $0.lastPathComponent + ".icloud")) }
+        }
+
+        for round in 1...2 {
+            flow = await launch(patience: copy == .inICloud ? .milliseconds(500) : .seconds(60))
+            #expect(flow.journey?.step != .found, "asked again")
+            if case .otherLibrary = flow.state { Issue.record("asked again"); return }
+            switch copy {
+            case .gone, .empty:
+                // Nothing to read is not a failed read: the other side answers.
+                #expect(flow.session?.libraryID == (side == .earlier ? keptID : earlier), "round \(round): \(flow.state)")
+            case .damagedItems:
+                // The other library's record still answers.
+                #expect(flow.session?.libraryID == earlier && flow.journey?.step == .notNow, "round \(round): \(flow.state)")
+            case .damaged where side == .earlier:
+                // Nothing left even names the library: found records, which the person can set aside.
+                guard case .foundRecords = flow.state else { Issue.record("round \(round): \(flow.state)"); return }
+                guard round == 2 else { continue }
+                await flow.setAsideAndContinue()
+                #expect(flow.session?.libraryID == keptID, "\(flow.state) \(String(describing: flow.notice))")
+            case .diskFull:
+                #expect(flow.state == .cannotOpen(.deviceFull) && flow.session == nil)
+            case .inICloud:
+                #expect(flow.notice?.cause == .iCloudStopped && flow.session == nil, "round \(round): \(flow.state)")
+            case .damaged, .newerFormat, .noKey, .unreadable:
+                guard case .cannotOpen(.choiceUnread(let choice)) = flow.state else {
+                    Issue.record("round \(round): expected the stop with a way on, got \(flow.state) \(String(describing: flow.lastFailure))"); return
+                }
+                #expect(choice.unread == side && choice.needsUpdate == (copy == .newerFormat))
+                #expect(choice.choiceKnown == (side == .earlier)) // the kept copy, read first, names the earlier library
+                #expect(flow.session == nil)
+                await flow.openWithoutUnread()
+                #expect(flow.session?.libraryID == (side == .earlier ? keptID : earlier), "\(flow.state) \(String(describing: flow.notice))")
+                #expect(flow.state == .open(.returning) && flow.journey == nil)
+                // Nothing is settled: an app that finishes taking its library over when none is left beside it doesn't.
+                #expect(flow.asideLibraries == LibraryPair(source: earlier, kept: keptID))
+                #expect(flow.notice?.kind == .openedWithout(name: choice.unreadName))
+            }
+            await flow.session?.lock()
+        }
+        // The copy reads again: the choice is as it was.
+        if [.newerFormat, .noKey, .unreadable, .diskFull, .inICloud].contains(copy) {
+            DeviceLibraryFlow.copyFailuresForTests[bad] = nil
+            if copy == .inICloud {
+                try each { file in
+                    let name = file.lastPathComponent
+                    guard name.hasSuffix(".icloud") else { return }
+                    try files.moveItem(at: file, to: file.deletingLastPathComponent().appendingPathComponent(String(name.dropFirst().dropLast(7))))
+                }
+            }
+            flow = await launch()
+            #expect(flow.session?.libraryID == earlier, "\(flow.state)")
+            #expect(flow.journey?.step == .notNow)
+            await flow.session?.lock()
+        }
+    }
+
     /// The library journey end to end on simulated homes: two libraries on one device, Not Now keeps the app on its own
     /// library (writable, not asked again), Bring In asks the kept library's key elsewhere, the safety period runs with
     /// the app still on its own library, and the records come in by themselves after it, with a relaunch at each step.

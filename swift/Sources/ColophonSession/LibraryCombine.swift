@@ -132,8 +132,8 @@ struct CombineSigningSession: Sendable {
                         DispatchQueue.global(qos: .userInitiated).async {
                             continuation.resume(with: Result {
                                 do { try from.closeAsideRun(into: into, held: held, host: host) }
-                                catch AccountError.Host(let code, let detail) {
-                                    DeviceLibraryFlow.trace("close: the host refused: \(code) \(detail)")
+                                catch AccountError.Host(let code, _) {
+                                    DeviceLibraryFlow.trace("close: the host refused: \(code)")
                                     if let refusal = CloseAsideFailure(rawValue: code) { throw refusal }
                                     if code == "closeCancelled" { throw CancellationError() }
                                     throw CombineFailure.itemsUnavailable
@@ -173,7 +173,7 @@ private func perform<T: Sendable>(_ operation: @escaping @Sendable () async thro
         let code = failure == .pendingAccess ? "combineAccessPending" : "combineHost"
         throw AccountError.Host(code: code, detail: failure.message)
     } catch {
-        DeviceLibraryFlow.trace("close: a step failed: \(DeviceLibraryFlow.kind(of: error)) \(String(reflecting: error))")
+        DeviceLibraryFlow.trace("close: a step failed: \(DeviceLibraryFlow.kind(of: error))")
         throw AccountError.Host(code: "combineHost", detail: "The combine could not finish.")
     }
 }

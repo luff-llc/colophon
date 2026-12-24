@@ -426,6 +426,10 @@ import os
     @ObservationIgnored private var quietPasskeyTried = false
     /// The last launch ended because iCloud stopped sending files.
     @ObservationIgnored private var iCloudStopped = false
+    /// The library an arrival couldn't read the person's decision from (`readingChoice`).
+    @ObservationIgnored private var unreadChoice: UnreadChoice?
+    /// iCloud stopped sending the files an arrival waited for.
+    @ObservationIgnored private var arrivalWaitsForICloud: StorageError?
 
     // The launch in progress, for the core's device machine (`drive`).
     @ObservationIgnored var machine = DeviceMachine()
@@ -581,7 +585,11 @@ import os
         return source
     }
 
+    /// Fails the read of a library's copy on this device, by its ID, as a full disk or a newer format would.
+    static var copyFailuresForTests: [String: any Error] = [:]
+
     private func openAsideSourceAnew(_ id: String, localOnly: Bool) async throws -> ColophonSession {
+        if let failure = Self.copyFailuresForTests[id] { throw failure }
         let note = try originalApp.keychain.savedLibrary(id)
         let credentials = adoptedEarlier?.account == id ? adoptedEarlier?.session.worker.configuration : nil
         if credentials == nil, try !originalApp.keychain.hasMemberKey() { throw NoAccessToEarlier() }
@@ -606,7 +614,8 @@ import os
             guard source.libraryID == id, source.hasUsableContent || source.combinedInto != nil else {
                 Self.trace("earlier library didn't open: \(Self.label(source.phase))")
                 if [.waitingForApproval, .denied].contains(source.phase) { throw NoAccessToEarlier() }
-                throw SessionError.notReady
+                if source.phase == .updateRequired { throw ColophonError.newerFormat(code: "newerFormat", detail: "") }
+                throw source.lastFailure ?? SessionError.notReady
             }
             return source
         }
@@ -627,6 +636,9 @@ import os
     /// The earlier library's own history says this device's key reads nothing in it, so it holds nothing this device
     /// recorded either. Any other failure to open says neither.
     struct NoAccessToEarlier: Error {}
+
+    /// The earlier library's verified history says it was closed into the kept one.
+    struct ClosedIntoKept: Error {}
 
     /// The earlier library's home didn't answer while it was read for a bring-in (not the kept library's home).
     struct EarlierHomeUnreachable: Error {}
@@ -1742,7 +1754,9 @@ import os
     /// Nil when the device has no copy yet (no bring-in or switch happened) or the record isn't there; throws when the
     /// copy couldn't be read.
     private func keptCopyDecisions(_ pair: LibraryPair) async throws -> PairDecisions? {
-        guard let kept = try? keptApp(pair.kept), FileManager.default.fileExists(atPath: kept.privateContainer.path) else { return nil }
+        guard let kept = try? keptApp(pair.kept), FileManager.default.fileExists(atPath: kept.privateContainer.path),
+              // An emptied copy holds nothing this device recorded; a listing that fails says so instead.
+              try kept.records.resolve().listing().contains(where: { !$0.path.hasPrefix("requests/") }) else { return nil }
         var config = SessionConfiguration(memberLabel: kept.deviceLabel, namespaces: [ColophonSession.deviceNamespace],
             access: [.read], location: kept.records,
             privateContainer: kept.privateContainer.deletingLastPathComponent()
@@ -1756,11 +1770,14 @@ import os
         await reader.restore()
         let read: PairDecisions?
         do {
+            if let failure = Self.copyFailuresForTests[pair.kept] { throw failure }
             read = switch reader.phase {
             // An empty folder, or a library that never let this device in or removed it: it holds nothing this device recorded.
             case .noLibrary, .denied, .waitingForApproval: nil
             case .updateRequired: throw ColophonError.newerFormat(code: "newerFormat", detail: "")
-            default: try await reader.pairDecisions(pair)
+            default:
+                if !reader.hasUsableContent, let failure = reader.lastFailure { throw failure }
+                else { try await reader.pairDecisions(pair) }
             }
         } catch {
             await reader.lock()
@@ -2037,6 +2054,7 @@ import os
     private func openEarlier(_ pair: LibraryPair) async throws {
         if session?.libraryID == pair.source { return }
         let keychain = originalApp.keychain
+        if let failure = Self.copyFailuresForTests[pair.source] { throw failure }
         guard try keychain.account()?.account == pair.kept else { throw SessionError.destinationChanged }
         let note = try keychain.savedLibrary(pair.source)
         let candidate: ColophonSession
@@ -2095,7 +2113,9 @@ import os
     private static func checkEarlier(_ candidate: ColophonSession, _ pair: LibraryPair, member: String) throws {
         guard candidate.libraryID == pair.source, candidate.memberID == member, candidate.hasUsableContent else {
             trace("earlier library did not open: right library \(candidate.libraryID == pair.source), key matches \(candidate.memberID == member), usable \(candidate.hasUsableContent)")
-            throw SessionError.notReady
+            if candidate.combinedInto?.into == pair.kept { throw ClosedIntoKept() }
+            if candidate.phase == .updateRequired { throw ColophonError.newerFormat(code: "newerFormat", detail: "") }
+            throw candidate.lastFailure ?? SessionError.notReady
         }
     }
 
@@ -2211,6 +2231,70 @@ import os
         checkChoice(waiting, for: pair, replaying: true)
     }
 
+    /// Reads the person's decision from one side. When iCloud holds some of its files, waits for them and reads once
+    /// more; a copy that still doesn't read is named, so the stop can offer the other library.
+    /// `known`: the decision itself was read, and names the library being opened.
+    private func readingChoice<T>(in side: LibrarySide, of pair: LibraryPair, known: Bool = false, _ read: () async throws -> T) async throws -> T {
+        do {
+            do { return try await read() }
+            catch let error where side == .earlier && !(error is CancellationError) {
+                var waited = false
+                do {
+                    defer { downloading = nil }
+                    try await RecordsDownload.wait(for: originalApp.records, patience: settings.downloadPatience) { [weak self] in
+                        waited = true
+                        self?.downloading = $0
+                    }
+                } catch StorageError.downloading(let files) {
+                    arrivalWaitsForICloud = StorageError.downloading(files)
+                    throw StorageError.downloading(files)
+                }
+                guard waited else { throw error }
+                recordsArrived?()
+                return try await read()
+            }
+        } catch {
+            switch error {
+            case is CancellationError, StorageError.downloading: break
+            default:
+                switch DeviceMachine.fault(for: error) {
+                case .deviceFull: break // the person can put it right, and its screen says how
+                // A locked device stops a launch before it gets here, so a key failure is about this copy.
+                case let fault:
+                    let named = names(pair)
+                    unreadChoice = UnreadChoice(pair: pair, unread: side, unreadName: side == .earlier ? named.earlier : named.kept,
+                                                otherName: side == .earlier ? named.kept : named.earlier, needsUpdate: fault == .newerFormat,
+                                                choiceKnown: known)
+                }
+            }
+            throw error
+        }
+    }
+
+    /// Opens the library that can be read, when the one that may hold the person's decision can't be. Records nothing, so
+    /// the next launch looks for the decision again.
+    public func openWithoutUnread() async {
+        guard allowsDeviceLibraryActions, !isWorking, session == nil,
+              case .cannotOpen(.choiceUnread(let choice)) = state else { return }
+        isWorking = true
+        notice = nil
+        defer { isWorking = false }
+        do {
+            switch choice.unread {
+            case .earlier: try await showKept(choice.pair.kept)
+            case .kept: try await openEarlier(choice.pair)
+            }
+            // The pair stays known: an app reads "open with nothing beside it" as settled for good, and this settles nothing.
+            asideLibraries = choice.pair
+            journey = nil
+            heldDecisions[Self.pairKey(choice.pair)] = nil
+            notice = LibraryNotice(kind: .openedWithout(name: choice.unreadName))
+        } catch {
+            state = .cannotOpen(.choiceUnread(choice))
+            notice = failed(error)
+        }
+    }
+
     private func arrive(at pair: LibraryPair, records: LibraryRecords) async throws {
         // An adoption arrives while it holds `isWorking`: the quiet check below runs inside that step, not after it.
         let insideWork = isWorking
@@ -2222,7 +2306,7 @@ import os
         var stopped = false
         // A record that couldn't be read stops the open with Try Again (`cannotOpen`): never the question again, and never
         // a library picked without it.
-        if let kept = try await keptCopyDecisions(pair) {
+        if let kept = try await readingChoice(in: .kept, of: pair, { try await self.keptCopyDecisions(pair) }) {
             // The two histories have no shared revision order. If a recorded copy conflicts
             // with a signed stop, ask again without writing either side. A completed switch
             // still follows the kept library.
@@ -2232,7 +2316,7 @@ import os
                 stopped = true
                 heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
             } else if kept.bringing, kept.choice == .bringIn, !kept.broughtIn,
-               let earlier = try await earlierRecords(pair)?.pairDecisions(pair),
+               let earlier = try await readingChoice(in: .earlier, of: pair, { try await self.earlierRecords(pair)?.pairDecisions(pair) }),
                !earlier.bringing, !earlier.broughtIn, earlier.choice == .notNow || earlier.choice == .separate {
                 heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
             } else {
@@ -2240,7 +2324,7 @@ import os
             }
         }
         if decisions(pair) == nil {
-            try await loadDecisions(pair, from: try await earlierRecords(pair))
+            try await readingChoice(in: .earlier, of: pair) { try await self.loadDecisions(pair, from: try await self.earlierRecords(pair)) }
         }
         if let waiting, !stopped {
             if decisions(pair) != nil { forgetUnkeptDecisions(pair) }
@@ -2256,8 +2340,14 @@ import os
                 }
             }
         }
-        if try await reopenKept(pair) { return }
-        if try await resumeJourney(pair) {
+        // The library they chose may be the one that can't be read: the same stop, saying so.
+        let chosen = decisions(pair)?.side ?? .earlier
+        let opened = try await readingChoice(in: chosen, of: pair, known: true) { () -> (kept: Bool, resumed: Bool) in
+            if try await self.reopenKept(pair) { return (true, false) }
+            return (false, try await self.resumeJourney(pair))
+        }
+        if opened.kept { return }
+        if opened.resumed {
             // With the kept library open, its own first finished pass replays the choice (`noteSynced`).
             if session?.libraryID == pair.source { replayWaitingChoice(pair) }
             return
@@ -2362,8 +2452,9 @@ import os
     private func resumeJourney(_ pair: LibraryPair) async throws -> Bool {
         guard let record = decisions(pair) else { return false }
         do { try await resume(record, for: pair) }
-        catch where record.side == .earlier {
-            // The earlier library can't open here any more: the kept one still can, and the journey says why.
+        catch let error as ClosedIntoKept {
+            // The earlier library's own history says it closed into the kept one, so that is the one to open. Any other
+            // failure (a full disk, a damaged copy) never picks the library they didn't choose: the launch stops and says so.
             recordFailure(error)
             try await showKept(pair.kept)
             asideLibraries = pair
@@ -2499,6 +2590,7 @@ import os
     private func performAdoption(_ existing: ExistingLibrary) async {
         isWorking = true
         notice = nil
+        unreadChoice = nil
         defer { isWorking = false }
         do {
             let note = try app.keychain.account()
@@ -2589,6 +2681,7 @@ import os
             if isOffline || candidate.settledSyncState == .unauthorized { notice = LibraryNotice(kind: .notSyncing) }
             keepSession = true
         } catch {
+            if let unreadChoice { state = .cannotOpen(.choiceUnread(unreadChoice)); return }
             if pendingAdoption == nil || state == .starting { state = .unreachable }
             notice = failed(error)
         }
@@ -2695,7 +2788,16 @@ import os
         launchSelected = selectedLibrary
         unfinishedRejected = false
         launchListing = nil
-        let (records, listing) = try await OpenTiming.measure("launch.inspect") { try await arrivedRecords() }
+        unreadChoice = nil
+        arrivalWaitsForICloud = nil
+        var (records, listing) = try await OpenTiming.measure("launch.inspect") { try await arrivedRecords() }
+        // This app's own records are gone, and this device has a copy of its library beside them: that copy is what opens.
+        let earlierGone = try selectedLibrary == nil && app.privateContainer == originalApp.privateContainer && !records.hasRecords && heldKeptCopy() != nil
+        if earlierGone, let kept = try heldKeptCopy() {
+            Self.trace("launch: the earlier library's records are gone; opening this device's copy of the kept one")
+            app = kept
+            (records, listing) = try await arrivedRecords()
+        }
         launchListing = listing
         defer { launchListing = nil }
         let facts = try await deviceFacts(records)
@@ -2704,6 +2806,19 @@ import os
             else { throw SessionError.destinationChanged }
         }
         await drive(.launch(facts))
+        if earlierGone, case .open = state, notice == nil {
+            notice = LibraryNotice(kind: .openedWithout(name: "\(settings.appName)’s earlier library"))
+        }
+        // The launch's caller says what the person can do about iCloud.
+        if let held = arrivalWaitsForICloud { arrivalWaitsForICloud = nil; throw held }
+    }
+
+    /// This device's own copy of the library its note names, kept beside the app's earlier records, when it holds one.
+    private func heldKeptCopy() throws -> DeviceApp? {
+        guard let note = try originalApp.keychain.account(), let kept = try? keptApp(note.account),
+              FileManager.default.fileExists(atPath: kept.privateContainer.path),
+              try kept.records.resolve().listing().contains(where: { !$0.path.hasPrefix("requests/") }) else { return nil }
+        return kept
     }
 
     /// What the device holds, for the machine: keychain and a file listing, no network and no engine.
@@ -2850,7 +2965,8 @@ import os
                 state = .unreachable
                 notice = LibraryNotice(kind: .homeBusy(retryAt: at))
             default:
-                let problem = Self.problem(for: reason)
+                var problem = Self.problem(for: reason)
+                if let unreadChoice, [.other, .updateRequired, .keysUnavailable].contains(problem) { problem = .choiceUnread(unreadChoice) }
                 state = .cannotOpen(problem)
                 // A problem with no screen of its own (an unexpected fault) also says that nothing was changed and
                 // it can be tried again; the others' screens say it themselves.
