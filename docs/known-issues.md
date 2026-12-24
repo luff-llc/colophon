@@ -69,12 +69,16 @@ in 0.5.x or in a host.
 
 ## Blobs
 
-- No session frees the space of unused files yet. The core can say which chunks may leave a device
-  ([bindings](bindings-05.md), "Freeing the space of unused files"), but the Swift session's
-  `collectBlobGarbage` still removes nothing and the Kotlin and JS sessions have no such call. Homes
-  never delete blob copies.
+- No app frees the space of unused files yet. The Swift session's `collectBlobGarbage` does it when
+  called ([session](session.md)) and needs homes that run this version's relay; the Kotlin and JS
+  sessions have no such call. Homes never delete blob copies.
 - A home added after devices freed a file's chunks doesn't get them: devices bring a new home what they
   hold. Before the last home that has them is removed, open the files you want to keep.
+- Under its exclusive lock `collectBlobGarbage` lists the whole library, so in a very large one other
+  apps on the same folder can find it busy for a moment. A library of more than 262,144 files is
+  refused (`bound`) and nothing is freed.
+- After a record could not be read even once (a busy folder, a file still in iCloud), nothing is freed
+  until the library is opened again, and `collectBlobGarbage` does not say so: it returns zero.
 - The files of a deleted record stay while its module keeps the record, as `reading.saved` does.
 - A manifest holds up to 8,192 chunks of 64 KiB (512 MiB, spec §20), but the 1 MiB bound on a
   `colophon.blobPublish` operation's metadata can impose a smaller limit, about 250 MiB; larger

@@ -1130,7 +1130,8 @@ import Observation
     }
 
     /// Runs one exchange pass with every home now and refreshes when something arrived. Returns false when it failed.
-    @discardableResult public func syncNow() async -> Bool {
+    @discardableResult public func syncNow() async -> Bool { await syncNow(checking: nil) }
+    @discardableResult func syncNow(checking check: UnusedCheck?) async -> Bool {
         guard homesConfigured, !suspended else { return false }
         // Passes never overlap: a caller waits for the pass in flight, then runs its own.
         let previous = syncChain
@@ -1140,7 +1141,7 @@ import Observation
             guard let self, !Task.isCancelled else { return false }
             let lease = self.context, generation = self.lockGeneration
             await self.worker.startsReadingHomes()
-            let ok = await self.runSync()
+            let ok = await self.runSync(checking: check)
             await self.tellWhatHomesShowed(lease, generation)
             await self.packAfterSync()
             await self.finishWaitingSlots()
@@ -1156,7 +1157,7 @@ import Observation
         guard let read = await worker.noticesReadFromHome(), canPublish(lease, generation) else { return }
         if let onNoticesSynced { await onNoticesSynced(read) } else { unheardNotices = read }
     }
-    private func runSync() async -> Bool {
+    private func runSync(checking check: UnusedCheck?) async -> Bool {
         let lease = context, generation = lockGeneration
         await restore()
         guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return false }
@@ -1173,7 +1174,8 @@ import Observation
             syncState = .syncing
         }
         do {
-            let result = try await worker.exchange()
+            let result = try await worker.exchange(checkingUnused: check != nil)
+            check?.freed = result.freed
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
             let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable }
             if result.unauthorized || result.failed || offline {

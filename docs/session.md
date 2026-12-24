@@ -258,8 +258,18 @@ readers need nothing new.
 
 The blob API includes `putBlob`, `blobAvailability`, `blobData`, `blobFile`, `blobStream`, `prefetchBlob`,
 `downloadRequiredBlobs` and `setBlobReference`. Chunks are written before the manifest is published; a required blob arrives with
-the exchange, an optional one on `prefetchBlob`. `collectBlobGarbage` does nothing yet
-([known issues](known-issues.md)).
+the exchange, an optional one on `prefetchBlob`. When a file is published already and some of its chunks are not on this
+device, `putBlob` stores those before it adds the reference, and once more afterwards if freeing space took some
+meanwhile.
+
+`collectBlobGarbage()` frees the space of files nothing in the library uses any more, and returns the chunks and bytes it
+deleted. Nothing calls it by itself. It syncs with every home and asks each which of the unused chunks it holds; then, under
+the store's exclusive lock (`RecordMedium.removeBlobs`), it lists the store, asks the core which of them may go and deletes
+exactly those ([the rules](bindings-05.md#freeing-the-space-of-unused-files)). It repeats that until nothing more goes. A
+chunk that one of the homes lacks stays, a home that can't be reached frees nothing, and a file used again is downloaded again. A deletion
+cut short leaves a library that opens; the next call finishes it. In an iCloud folder the chunks leave every device that
+shares the folder. The homes must run this version's relay: an earlier one answers that it holds a chunk from its index
+alone, also when the file is lost. A medium of your own that doesn't implement `removeBlobs` can't free space.
 
 No file work runs on the main actor or inside the session's gate. `putBlob(contentsOf:)` reads the file twice, 64 KiB at a
 time, on a background executor (once to address it, once to encrypt and store each chunk); only `begin_blob` and the final

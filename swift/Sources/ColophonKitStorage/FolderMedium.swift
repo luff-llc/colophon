@@ -843,6 +843,42 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     private static func describe(_ error: any Error) -> String { (error as? LocalizedError)?.errorDescription ?? String(describing: error) }
 
+    // MARK: Deleting chunks
+
+    public func removeBlobs(_ choose: ([String]) throws -> [String]) throws -> (chunks: Int, bytes: Int) {
+        // Also after a failure: chunks may be gone, and recovering an earlier batch may have changed the folder.
+        defer { signal() }
+        return try downloadAfterUnlock {
+            // While iCloud still holds part of the folder, a listing can miss what is in it.
+            let url = URL(fileURLWithPath: folder.path)
+            guard try checkAvailability(url) != .notDownloaded else { throw DownloadPending(urls: [url]) }
+            return try coordinate { () throws -> (chunks: Int, bytes: Int) in
+                guard let root = try DirectoryHandle.open(folder.path) else { return (0, 0) }
+                let journal = try openJournal(root)
+                let exclusive = try FolderFiles.Lock(journal, exclusive: true)
+                return try withExtendedLifetime(exclusive) { () throws -> (chunks: Int, bytes: Int) in
+                    try recover(root, journal)
+                    var entries: [MediumEntry] = []
+                    try listComplete(root, prefix: "", into: &entries)
+                    try addPacked(root, prefix: "", into: &entries)
+                    let held = entries.map(\.path).sorted()
+                    var removed = (chunks: 0, bytes: 0)
+                    var parents: [String: DirectoryHandle] = [:]
+                    for path in try RecordPaths.chunks(try choose(held), of: held) {
+                        let (parent, leaf) = try resolveParent(root, path, create: false)
+                        guard let parent, let info = try parent.info(leaf) else { continue }
+                        try parent.remove(leaf)
+                        removed.chunks += 1
+                        removed.bytes += Int(info.st_size)
+                        parents[String(path.dropLast(leaf.count))] = parent
+                    }
+                    for parent in parents.values { try parent.sync() }
+                    return removed
+                }
+            }
+        }
+    }
+
     // MARK: Change hints
 
     public func changes() -> AsyncStream<Void> {

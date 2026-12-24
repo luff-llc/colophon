@@ -3693,6 +3693,8 @@ actor SessionWorker {
         /// A folder hint arrived during the exchange and was left to the refresh after it (`refreshIfStale`): the caller
         /// refreshes even when nothing changed.
         var owesRefresh = false
+        /// What was deleted after an exchange that checked the unused chunks (`checkingUnused`).
+        var freed: Result<BlobCollection, any Error>?
         /// The pass moved forward but stopped before the end: only `.more` faults and step-limit issues.
         var stoppedShort: Bool {
             guard !faults.isEmpty || !issues.isEmpty, !unauthorized, !stopped else { return false }
@@ -3725,7 +3727,8 @@ actor SessionWorker {
         return entries
     }
 
-    func exchange(nowMsOverride: Int64? = nil, signingAs owner: CombineSigningSession? = nil) async throws -> ExchangeResult {
+    /// `checkingUnused`: each home is asked which chunks nothing here uses it holds, and those are then deleted.
+    func exchange(nowMsOverride: Int64? = nil, signingAs owner: CombineSigningSession? = nil, checkingUnused: Bool = false) async throws -> ExchangeResult {
         let trackInputs = finalExchange != nil
         if let finalExchange {
             guard case .signing(let expected) = finalExchange, owner?.engine === expected else { throw SessionError.notReady }
@@ -3820,6 +3823,8 @@ actor SessionWorker {
                 passInputs = try Self.signingInputs(entries)
             }
             progress = false; passIndex += 1
+            // Every pass, since each one forgets what the home said in the one before.
+            if checkingUnused { try await gated { try await engine.run { try $0.exchangeCheckUnused(home: home.id) } } }
             var steps = 0
             loop: while true {
                 steps += 1
@@ -3994,6 +3999,12 @@ actor SessionWorker {
                 await abortPass(engine, home: home.id)
             }
         }
+        if checkingUnused, !result.stopped {
+            // Locked or closed before the deletion: it didn't get there, as when that happens during a pass.
+            do { result.freed = .success(try await removeUnusedChunks(engine)) }
+            catch is CancellationError {} catch SessionError.destinationChanged {}
+            catch { result.freed = .failure(error) }
+        }
         faults = result.faults
         issues = result.issues
         if owner == nil, result.clean, !result.deferred { heard = (at: heardAt, homes: quiet) }
@@ -4010,6 +4021,22 @@ actor SessionWorker {
         let used = homes.filter { transport(for: $0) != nil }
         guard let heard, !used.isEmpty, heard.at >= since else { return false }
         return used.allSatisfy { heard.homes.contains($0.id) }
+    }
+
+    /// Deletes the chunks the engine names, and nothing else (docs/bindings-05.md, "Freeing the space of unused files").
+    /// Its answer holds only for the store as listed under the store's exclusive lock, so it is asked there. The whole
+    /// step runs on the engine's queue: no other call of this engine can be waiting for that lock.
+    private func removeUnusedChunks(_ engine: ColophonEngine) async throws -> BlobCollection {
+        try await gated {
+            guard self.engine === engine else { throw SessionError.destinationChanged }
+            let medium = try storage(), time = nowMs
+            // The call below advances the engine too and does not report what changed: with the time taken in here, nothing does.
+            try await advance(engine, to: time)
+            let removed = try await engine.run { engine in
+                try medium.removeBlobs { held in try engine.removableBlobChunks(held: held, nowMs: time) }
+            }
+            return BlobCollection(removedChunks: removed.chunks, removedBytes: removed.bytes)
+        }
     }
 
     /// Abandons the pass with `home` (`exchange_abort`) and persists what it took. It enters the gate without checking

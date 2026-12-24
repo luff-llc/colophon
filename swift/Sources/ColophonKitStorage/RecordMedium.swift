@@ -68,6 +68,11 @@ public protocol RecordMedium: Sendable {
     /// `conflict` except at a replaceable path (`state/`, `heads/`). `StorageError.recorded` is the only error after
     /// which anything of the batch is stored, and it says what isn't; after any other nothing is, now or later.
     func write(_ writes: [MediumWrite]) throws
+    /// Deletes blob chunks, and is the only call that does. `choose` gets every path held and answers with the chunks to
+    /// delete: exactly those go. From the listing to the last deletion no other process writes, so `choose` must be short
+    /// and must not use the medium. An answer that names anything but held chunks is `invalidPath`, and nothing is
+    /// deleted. Each deletion stands alone: one cut short leaves the rest of the chunks as they were.
+    func removeBlobs(_ choose: ([String]) throws -> [String]) throws -> (chunks: Int, bytes: Int)
     /// Wake-up hints when something changes (including this process's own writes). A hint carries
     /// nothing: the consumer lists again.
     func changes() -> AsyncStream<Void>
@@ -78,6 +83,9 @@ public protocol RecordMedium: Sendable {
 
 public extension RecordMedium {
     var isPacking: Bool { false }
+    func removeBlobs(_ choose: ([String]) throws -> [String]) throws -> (chunks: Int, bytes: Int) {
+        throw StorageError.unavailable("This store does not delete chunks")
+    }
     func listing(prefix: String) throws -> [MediumEntry] {
         try listing().filter { $0.path.hasPrefix(prefix) }
     }
@@ -105,4 +113,10 @@ public enum RecordPaths {
     /// Live slots and head marks are replaced by newer bytes; everything else is immutable.
     public static func isReplaceable(_ path: String) -> Bool { path.hasPrefix("state/") || path.hasPrefix("heads/") }
     public static func isBlob(_ path: String) -> Bool { path.hasPrefix("blobs/") }
+    /// The answer of a `removeBlobs` choice, in path order, once all of it is held chunks.
+    static func chunks(_ chosen: [String], of held: [String]) throws -> [String] {
+        let held = Set(held)
+        for path in chosen where !isBlob(path) || !held.contains(path) { throw StorageError.invalidPath(path) }
+        return Set(chosen).sorted()
+    }
 }
