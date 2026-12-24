@@ -323,7 +323,11 @@ fn answer(case: &Value) -> Value {
         })
         .collect();
     let law = file::law_json(state.law_in_force());
+    let mut ended: Vec<_> =
+        state.ended_grants().iter().map(|e| (&e.account, &e.grant, e.since)).collect();
+    ended.sort();
     json!({
+        "ended": ended.into_iter().map(|(account, grant, since)| json!({"account": account, "grant": grant, "since": since})).collect::<Vec<_>>(),
         "result": match &verdict.stop {
             None => "ok".to_owned(),
             Some(Stop::Held { .. }) => "held".to_owned(),
@@ -356,6 +360,9 @@ fn the_core_answers_every_law_case() {
         let name = path.file_stem().unwrap().to_str().unwrap();
         let case: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let (got, want) = (answer(&case), &case["expect"]);
+        if want.get("ended").is_none() && got["ended"] != json!([]) {
+            wrong.push(format!("{name}: ended: {}, not none", got["ended"]));
+        }
         for (field, want) in want.as_object().unwrap() {
             if &got[field] == want {
                 continue;

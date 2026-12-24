@@ -64,7 +64,7 @@ impl State {
     /// Whether the signers do `act` by their own standing in the law, not by a grant.
     fn stands_for(&self, signers: &[String], act: &str, at_ms: i64) -> bool {
         let world = self.world().at(model_time(at_ms));
-        let law = self.law_in_force();
+        let law = self.standing_law();
         Speakers::compute(&world, signers).speaks(signers, law.validator(law.level_of(act)))
     }
 
@@ -87,7 +87,7 @@ impl State {
         let now = model_time(issued_ms);
         let world = self.world().at(now);
         let speakers = Speakers::compute(&world, signers);
-        let law = self.law_in_force();
+        let law = self.standing_law();
         let what = Handing {
             acts: acts(records, services),
             ends: ends_ms.map(whole_seconds),
@@ -107,7 +107,7 @@ impl State {
             if only.is_some_and(|had| had != &via) {
                 continue;
             }
-            match may_hand(law, g, act, &what) {
+            match may_hand(&law, g, act, &what) {
                 Ok(()) => return Ok(Some(via)),
                 Err(refused) => why = why.or(Some(refused.0)),
             }
@@ -229,8 +229,9 @@ impl State {
             .find(|m| m.request.member_id() == id)
             .and_then(|m| m.via.as_ref())
             .is_none_or(|via| {
-                let law = self.law_in_force();
-                via.stands(law) && grant(law, &via.grant).is_some_and(|g| g.live(model_time(at_ms)))
+                let law = self.standing_law();
+                via.stands(&law)
+                    && grant(&law, &via.grant).is_some_and(|g| g.live(model_time(at_ms)))
             })
     }
 

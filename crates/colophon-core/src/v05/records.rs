@@ -906,11 +906,8 @@ impl RecordAuthority {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    // In a 1.0 library a member ends once: a change that waited meanwhile
-                    // does not decide again what is kept.
-                    if !(state.is_v1() && revokes.contains_key(member)) {
-                        revokes.insert(member.to_string(), RevokeInfo { kept, heads });
-                    }
+                    // A member ends once: a change that waited meanwhile may name it again.
+                    revokes.entry(member.to_string()).or_insert(RevokeInfo { kept, heads });
                 }
             }
         }

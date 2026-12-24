@@ -54,6 +54,8 @@ for (const file of cases) {
       branch: s.branch,
       setAside: v.setAside,
       law: s.law,
+      ended: s.ended.length === 0 ? undefined : [...s.ended].sort((a, b) =>
+        law.byCodePoint(`${a.account} ${a.grant}`, `${b.account} ${b.grant}`) || a.since - b.since),
       lawDigest: sha(law.canonical(s.law)),
       waiting: [...s.proposals.keys()].sort(),
       owned: s.owned,
@@ -74,6 +76,8 @@ for (const file of cases) {
       });
     else expectSame(`${file}: ${field}`, got[field] ?? null, c.expect[field] ?? null);
 }
+const shapes = Object.fromEntries(Object.entries(json("../format.json").statement.shapes));
+expectSame("the statement shapes listed", law.STATEMENTS, shapes);
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);
 

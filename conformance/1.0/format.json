@@ -8,11 +8,6 @@
       "what": "The reader of libraries founded before 1.0 leaves once no library needs it."
     },
     {
-      "id": "joint-act-and-leave",
-      "waitsFor": "Merge and extend the constitution model",
-      "what": "Two added statement shapes: an act that needs several accounts (parts) and a holder ending its own grant (leave)."
-    },
-    {
       "id": "epoch-key-sharers",
       "waitsFor": "Write and freeze the 1.0 format",
       "what": "A signed case for who may make or share an epoch key: a reader that holds the epoch, signing the whole step."
@@ -171,15 +166,6 @@
           "access"
         ]
       },
-      "end": {
-        "required": [
-          "keys",
-          "evidence",
-          "statement",
-          "removed"
-        ],
-        "optional": []
-      },
       "cancel": {
         "required": [
           "keys",
@@ -197,6 +183,17 @@
           "statement"
         ],
         "optional": []
+      },
+      "leave": {
+        "required": [
+          "keys",
+          "evidence",
+          "statement"
+        ],
+        "optional": [
+          "removed",
+          "retained"
+        ]
       },
       "enact": {
         "required": [
@@ -243,15 +240,64 @@
   },
   "statement": {
     "domain": "colophon-law/v1",
-    "fields": [
-      "domain",
-      "target",
-      "seen"
-    ],
-    "oneOf": [
-      "act",
-      "amend"
-    ]
+    "shapes": {
+      "act": {
+        "fields": [
+          "domain",
+          "target",
+          "seen",
+          "act"
+        ],
+        "operations": [
+          "act",
+          "admit",
+          "cancel"
+        ]
+      },
+      "amend": {
+        "fields": [
+          "domain",
+          "target",
+          "seen",
+          "amend"
+        ],
+        "operations": [
+          "amend",
+          "propose",
+          "proposeRecovery"
+        ]
+      },
+      "joint": {
+        "fields": [
+          "domain",
+          "parts",
+          "seen"
+        ],
+        "part": [
+          "target",
+          "act"
+        ],
+        "operations": [
+          "act"
+        ]
+      },
+      "leave": {
+        "fields": [
+          "domain",
+          "target",
+          "seen",
+          "leave"
+        ],
+        "leave": [
+          "grant",
+          "since"
+        ],
+        "operations": [
+          "leave"
+        ]
+      }
+    },
+    "scope": "A joint act and a leave name only the library and accounts it owns. An act shared by two libraries is not part of 1.0."
   },
   "results": [
     "ok",

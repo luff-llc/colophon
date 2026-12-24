@@ -53,7 +53,18 @@ impl Account {
                 model::speaks(&world, keys, &law.amend) || model::speaks(&world, keys, &law.veto)
             }
             LawChange::End => st.permits_at(keys, authority::MEMBER_REMOVE, self.now_ms),
-            LawChange::Admit(name) | LawChange::Act(name) => st.permits_at(keys, name, self.now_ms),
+            LawChange::Admit(name) | LawChange::Act(name) => {
+                st.permits_at(keys, name, self.now_ms)
+            }
+            LawChange::Together(parts) => {
+                let now = u64::try_from(self.now_ms.max(0)).unwrap_or(0) / 1000;
+                parts.iter().all(|(id, act)| model::permits_at(&world, now, keys, id, act))
+            }
+            LawChange::Leave { account, grant } => world.law(account).is_some_and(|law| {
+                law.grants
+                    .iter()
+                    .any(|g| &g.id == grant && model::speaks(&world, keys, &g.holder))
+            }),
         }
     }
 
@@ -94,7 +105,11 @@ impl Account {
             LawChange::Propose(law) => ("propose", Some(law)),
             LawChange::ProposeRecovery(law) => ("proposeRecovery", Some(law)),
             LawChange::Cancel => ("cancel", None),
-            LawChange::Admit(_) | LawChange::End | LawChange::Act(_) => {
+            LawChange::Admit(_)
+            | LawChange::End
+            | LawChange::Act(_)
+            | LawChange::Together(_)
+            | LawChange::Leave { .. } => {
                 return Err(malformed("a named act is signed by itself"))
             }
         };
@@ -144,7 +159,8 @@ impl Account {
         let statement = match &change {
             LawChange::Amend(law) | LawChange::Propose(law) => authority::statement(st, law),
             LawChange::ProposeRecovery(law) => authority::recovery_statement(st, law),
-            _ => authority::cancel_statement(st),
+            LawChange::Cancel => authority::cancel_statement(st),
+            _ => return Err(bad()),
         };
         let by = text("by")?.to_owned();
         require(by != cosigner, "this key signed that change already: another owner signs it")?;
@@ -162,7 +178,7 @@ impl Account {
             library: self.id().as_str().to_owned(),
             prove: st.proves_new_keys(),
             change,
-            statement,
+            statement: (&statement).into(),
             keys: list("keys")?,
             signers: vec![by, cosigner.to_owned()],
             issued_ms,

@@ -907,7 +907,7 @@ impl Account {
                     },
                     declared_writable,
                     limited: m.revoked_seq.is_none()
-                        && colophon_law::modules::grants::member_grant(st.law_in_force(), &id)
+                        && colophon_law::modules::grants::member_grant(&st.standing_law(), &id)
                             .is_some_and(colophon_law::modules::grants::limited),
                     readable,
                     writable,
@@ -1051,7 +1051,7 @@ impl Account {
     /// When the law ends a member's membership (`member.limit` with an end), ms; none when
     /// only its terms end it.
     pub fn member_law_end_ms(&self, id: &str) -> Option<i64> {
-        colophon_law::modules::grants::member_grant(self.d.auth.state().law_in_force(), id)
+        colophon_law::modules::grants::member_grant(&self.d.auth.state().standing_law(), id)
             .and_then(|g| g.expires)
             .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
     }
@@ -1906,18 +1906,9 @@ impl Account {
             did.push(("linked", "linked a member to a person".to_owned()));
         }
         match v["operation"].as_str() {
-            Some("cancel") => {
-                return (
-                    "lawCancelled",
-                    format!("{who} cancelled the waiting changes."),
-                )
-            }
-            Some("enact") => {
-                return (
-                    "lawEnacted",
-                    "A waiting change of the rules took effect.".into(),
-                )
-            }
+            Some("cancel") => return ("lawCancelled", format!("{who} cancelled the waiting changes.")),
+            Some("enact") => return ("lawEnacted", "A waiting change of the rules took effect.".into()),
+            Some("leave") => return ("left", format!("{who} gave up access.")),
             Some("act") => return ("acted", format!("{who} recorded an act.")),
             _ => {}
         }

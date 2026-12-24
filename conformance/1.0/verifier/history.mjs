@@ -187,7 +187,7 @@ function genesis(e) {
   return {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
     keys: new Map(controllers.map((c) => [c.id, c.value])), added: new Map(controllers.map((c) => [c.id, 1])),
-    links: new Map(), points, members: new Map(), proposals: new Map(),
+    links: new Map(), points, members: new Map(), proposals: new Map(), ended: [],
   };
 }
 
@@ -199,7 +199,15 @@ function take(points, point) {
   }
 }
 
-const worldOf = (s, libraries) => ({ ...libraries, ...s.owned, [s.library]: s.law });
+const isEnded = (s, account) => (g) =>
+  s.ended.some((e) => e.account === account && e.grant === g.id && e.since === g.since);
+/** An account's law without the grants that ended while its text stayed. */
+const standing = (s, account, law) => ({ ...law, grants: law.grants.filter((g) => !isEnded(s, account)(g)) });
+const lawOf = (s) => standing(s, s.library, s.law);
+const worldOf = (s, libraries) => {
+  const own = { ...s.owned, [s.library]: s.law };
+  return { ...libraries, ...Object.fromEntries(Object.entries(own).map(([id, law]) => [id, standing(s, id, law)])) };
+};
 const place = (law, id, act) => law.grants.some((g) => g.id === `home:${id}` && g.acts.includes(act));
 const carries = (law, id) => place(law, id, "home.carry");
 /** The home that orders the library's entries. */
@@ -212,8 +220,9 @@ const stands = (law, via, now) => via === undefined ||
     (now === undefined || g.expires === undefined || now <= g.expires));
 
 export function memberGranted(s, world, id, ms) {
-  return stands(s.law, s.members.get(id)?.via, seconds(ms)) &&
-    s.law.grants.some((g) => g.id === id && g.acts.includes("member") && levelOf(s.law, "member") !== "amend" &&
+  const law = lawOf(s);
+  return stands(law, s.members.get(id)?.via, seconds(ms)) &&
+    law.grants.some((g) => g.id === id && g.acts.includes("member") && levelOf(law, "member") !== "amend" &&
     (g.expires === undefined || seconds(ms) <= g.expires) && speaks(world, [id], g.holder));
 }
 
@@ -257,7 +266,8 @@ const CHANGE = ["law", ...VOTE];
 const CARRIED = ["accounts", "founded", "members", "access", "links", "removed", "retained", "proofs"];
 const OPERATIONS = {
   amend: [CHANGE, CARRIED], propose: [CHANGE, CARRIED], proposeRecovery: [CHANGE, CARRIED],
-  admit: [VOTE, ["members", "access"]], cancel: [VOTE, ["proofs"]], act: [VOTE, []], enact: [["proposal"], []],
+  admit: [VOTE, ["members", "access"]], cancel: [VOTE, ["proofs"]], act: [VOTE, []],
+  leave: [VOTE, ["removed", "retained"]], enact: [["proposal"], []],
 };
 
 function readOperation(e) {
@@ -439,7 +449,7 @@ function handedUnder(s, world, signers, act, terms, issued) {
   const calls = readServices(terms).flatMap(({ audience, purposes }) =>
     purposes.map((p) => [`${audience}#${p}`, `${audience}#*`]));
   const ends = terms.expires === undefined ? undefined : date(terms.expires);
-  const g = s.law.grants.find((g) =>
+  const g = lawOf(s).grants.find((g) =>
     (g.expires === undefined || now <= g.expires) && covers(g, act) && speaks(world, signers, g.holder) &&
     g.passOn && g.budget === undefined && calls.every((names) => names.some((n) => covers(g, n))) &&
     ends !== undefined && (g.expires === undefined || Math.ceil(ends / 1000) <= g.expires) &&
@@ -461,7 +471,8 @@ function applyLaw(s, e, evidence, now) {
   }
   const act = operation === "act";
   const b = source.body;
-  const statement = readStatement(b.statement);
+  const statement = readStatement(b.statement, operation);
+  if (statement.shape === "joint" || operation === "leave") return applyTogether(s, e, statement, world, evidence, now);
   need(statement.domain === DOMAIN && statement.target === s.library, "another domain or library");
   const everyday = act && levelOf(s.law, statement.act ?? "") === "use";
   need(everyday || (e.body.revision === s.law.revision && b.revision === s.law.revision), "revision");
@@ -545,6 +556,69 @@ function applyLaw(s, e, evidence, now) {
   return change(s, b.law, carried);
 }
 
+/** One act of several accounts, or a holder ending its own grant. */
+function applyTogether(s, e, statement, world, evidence, now) {
+  const { body: b } = e;
+  const allowed = (ok, why) => need(ok, why, "badSignature");
+  const here = (account) => account === s.library || Object.hasOwn(s.owned, account);
+  const { parts, target, leave } = statement;
+  need(Array.isArray(b.keys) && b.keys.length === 0, "it brings no keys");
+  need([...statement.seen.map((p) => p.account), ...(parts?.map((p) => p.target) ?? [target])].every(here),
+    "an account whose law is not in this history");
+  if (b.retained !== undefined) throw new NotRead("record access");
+  const removed = readRemoved(b.removed);
+  const seen = visible(world, statement.seen);
+  if (leave) {
+    need(b.revision === s.law.revision, "revision");
+    // A member's own key is enough: the law's directory need not have it.
+    const own = [...s.members.values()].map((m) =>
+      [m.id, { key: { form: "raw", signing: m.point.toString("base64") } }]);
+    const signers = votes(e, new Map([...own, ...s.keys]));
+    allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, true), "domain or seen");
+    const g = seen[target]?.grants.find((g) => g.id === leave.grant && g.since === leave.since);
+    allowed(g && speaks(seen, signers, g.holder), "not its holder");
+    return endGrant(s, { account: target, grant: g.id, since: g.since }, removed, e.body.seq);
+  }
+  const signers = votes(e, s.keys);
+  need(parts.every((p) => p.act !== "cancel"), "a cancellation");
+  const everyday = parts.every((p) => levelOf(world[p.target], p.act) === "use");
+  need(everyday || b.revision === s.law.revision, "revision");
+  const at = recordedAt(s, homeOf(s), e, [...s.branch, e.digest], evidence);
+  if (at > now) throw new Held("recorded later than this clock");
+  allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, everyday), "domain or seen");
+  allowed(parts.length > 0 && parts.every((p, i) => i === 0 || byCodePoint(parts[i - 1].target, p.target) < 0),
+    "each account once, in rising order");
+  allowed(parts.every((p) => seen[p.target] && levelOf(seen[p.target], p.act) !== "amend" &&
+    permits(seen, signers, p.target, p.act, seconds(at))), "a part is not permitted");
+  return s;
+}
+
+/** End a grant and whoever was in by it. The law's text and revision stay, and so does what waits. */
+function endGrant(s, grant, removed, seq) {
+  const next = { ...s, ended: [...s.ended, grant], members: new Map(s.members) };
+  const homes = (l) => l.grants.filter((g) => g.id.startsWith("home:") && g.acts.includes("home.carry")).length;
+  need(homes(lawOf(next)) === homes(lawOf(s)), "a home's place goes by a change of law");
+  const out = [];
+  for (let moved = true; moved; ) {
+    moved = false;
+    const law = lawOf(next);
+    for (const m of next.members.values()) {
+      const own = law.grants.find((g) => g.id === m.id);
+      if (stands(law, m.via) && own?.acts.includes("member")) continue;
+      need(!m.home, "a home goes by a change of law");
+      if (own) next.ended.push({ account: s.library, grant: own.id, since: own.since });
+      next.members.delete(m.id);
+      out.push(m.id);
+      moved = true;
+      break;
+    }
+  }
+  need(same(out.sort(), [...removed].sort()), "removed says what is kept of exactly the members this ends");
+  next.gone = new Map([...(s.gone ?? []), ...out.map((id) => [id, seq])]);
+  next.endedAt = [...(s.endedAt ?? []), ...next.ended.slice(s.ended.length).map(() => seq)];
+  return next;
+}
+
 /** The grant that says a key belongs to the library. */
 const memberGrant = ({ id, item }) => ({
   id, holder: { key: id }, acts: ["member"], passOn: (item.terms.depth ?? 0) > 0, reach: "sensitive", since: 0,
@@ -563,6 +637,17 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
       delete next.owned[id];
     }
   for (const l of Object.values(next.owned)) keysOf(l.use).forEach((k) => ended.delete(k));
+  // A grant that ended after the change was signed does not come back by being written anew.
+  next.ended = [...s.ended];
+  next.endedAt = [...(s.endedAt ?? [])];
+  s.ended.forEach((was, i) => {
+    const l = was.account === s.library ? next.law : next.owned[was.account];
+    const g = l?.grants.find((g) => g.id === was.grant);
+    if (g && g.since !== was.since && s.endedAt[i] > signed) {
+      next.ended.push({ ...was, since: g.since });
+      next.endedAt.push(s.endedAt[i]);
+    }
+  });
   for (const m of s.members.values()) if (!stands(next.law, m.via)) ended.add(m.id);
   next.law.grants = next.law.grants.filter((g) => !ended.has(g.id));
   const own = [next.law.use, next.law.sensitive, next.law.amend].flatMap(keysOf);
@@ -571,11 +656,14 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
 
   const granted = (l, id) => l.grants.some((g) => g.id === id && g.acts.includes("member"));
   next.members = new Map(s.members);
-  const out = [...s.members.values()].filter((m) => granted(s.law, m.id) && !granted(next.law, m.id));
+  const out = [...s.members.values()].filter((m) => granted(lawOf(s), m.id) && !granted(lawOf(next), m.id));
   out.forEach((m) => next.members.delete(m.id));
   // Whoever was let in while the change waited ends with it, and nobody could have named them.
   const gone = out.filter((m) => !m.home && m.seq <= signed).map((m) => m.id);
-  need(same(gone.sort(), [...removed].sort()), "removed says what is kept of exactly the members this ends");
+  // Who is out already, since the change was signed, is out on its own entry's word.
+  const left = (id) => (s.gone?.get(id) ?? 0) > signed;
+  need(same(gone.sort(), removed.filter((id) => !left(id)).sort()),
+    "removed says what is kept of exactly the members this ends");
   for (const m of admitted) {
     need(granted(next.law, m.id), "a member without its grant");
     need(!m.home || carries(next.law, m.id), "a home without its place");
@@ -583,7 +671,7 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
     next.members.set(m.id, { ...m, seq: entry.body.seq });
   }
   next.links = new Map(s.links);
-  for (const link of links) {
+  for (const link of links.filter((l) => !left(l.body.member))) {
     checkLink(next, link, entry.issued);
     next.links.set(link.body.member, link.body);
   }

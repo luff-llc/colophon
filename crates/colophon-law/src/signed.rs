@@ -49,6 +49,17 @@ pub enum Signable {
     Admit(AdmitStatement),
 }
 
+impl From<&Signable> for Signable {
+    fn from(s: &Signable) -> Self {
+        s.clone()
+    }
+}
+impl From<&Statement> for Signable {
+    fn from(s: &Statement) -> Self {
+        Self::Single(s.clone())
+    }
+}
+
 const NOTHING: &Value = &Value::Null;
 
 fn field<'a>(m: &'a Map<String, Value>, key: &str) -> &'a Value {

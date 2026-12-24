@@ -677,7 +677,7 @@ fn seq_two_is_a_rekey_when_namespaces_are_declared() {
     let sigs = f.host.sign(batch.steps());
     assert!(batch.finish(sigs).is_err());
     // The rekey introducing epoch 1 is accepted. Seals are opaque values from package E4.
-    let epoch = json!({"namespace": "notes", "epoch": 1, "check": "0".repeat(64),
+    let epoch = json!({"namespace": "notes", "epoch": 1,
         "seals": {f.a.id.clone(): {"enc": b64(&key(0x70).point), "ciphertext": b64(&[3u8; 48])}}});
     chain.signed(
         &f.host,
