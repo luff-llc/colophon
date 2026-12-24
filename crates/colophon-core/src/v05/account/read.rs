@@ -30,7 +30,7 @@ const MAX_TURNS_AHEAD: i64 = 10_000;
 /// Which of `all` devices has turn number `turn`: drawn from the number alone (SplitMix64), the same
 /// on every device and in no pattern that a regular sync could stay out of step with.
 fn whose_turn(turn: i64, all: usize) -> usize {
-    let mut x = turn.cast_unsigned().wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut x = turn.unsigned_abs().wrapping_add(0x9e37_79b9_7f4a_7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^= x >> 31;
