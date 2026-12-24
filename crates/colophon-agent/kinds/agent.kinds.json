@@ -1,0 +1,107 @@
+[
+  {
+    "name": "agent",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "about": { "type": "string", "max": 500 },
+      "label": { "type": "string", "max": 100 },
+      "looks": { "type": "integer" }
+    },
+    "required": ["label", "looks"],
+    "maxBytes": 2048
+  },
+  {
+    "name": "allow",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "agent": { "type": "id" },
+      "fields": { "type": "list", "of": "string", "max": 64 },
+      "kind": { "type": "string", "max": 128 },
+      "make": { "type": "boolean" },
+      "off": { "type": "boolean" },
+      "until": { "type": "timestamp" }
+    },
+    "required": ["agent", "fields", "kind"],
+    "maxBytes": 8192,
+    "rules": {
+      "writers": {
+        "agent": ["controllers"],
+        "fields": ["controllers"],
+        "kind": ["controllers"],
+        "make": ["controllers"],
+        "off": ["controllers"],
+        "until": ["controllers"]
+      }
+    }
+  },
+  {
+    "name": "change",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "agent": { "type": "id" },
+      "answer": { "type": "string", "max": 16 },
+      "form": { "type": "string", "max": 8 },
+      "kind": { "type": "string", "max": 128 },
+      "label": { "type": "string", "max": 300 },
+      "made": { "type": "boolean" },
+      "quote": { "type": "string", "max": 1000 },
+      "record": { "type": "id" },
+      "request": { "type": "id" },
+      "set": { "type": "json", "max": 16384 },
+      "was": { "type": "json", "max": 16384 },
+      "why": { "type": "string", "max": 1000 }
+    },
+    "required": ["agent", "form", "kind", "label", "record", "set"],
+    "maxBytes": 40960,
+    "rules": {
+      "transitions": {
+        "answer": {
+          "": ["accepted", "declined", "undone"],
+          "accepted": ["undone"],
+          "declined": ["accepted"],
+          "undone": ["accepted"]
+        }
+      }
+    }
+  },
+  {
+    "name": "request",
+    "version": 2,
+    "merge": "fields",
+    "fields": {
+      "about": { "type": "ref" },
+      "at": { "type": "timestamp" },
+      "by": { "type": "id" },
+      "changes": { "type": "integer" },
+      "day": { "type": "string", "max": 10 },
+      "problem": { "type": "string", "max": 32 },
+      "removed": { "type": "boolean" },
+      "reply": { "type": "string", "max": 4000 },
+      "since": { "type": "timestamp" },
+      "status": { "type": "string", "max": 16 },
+      "text": { "type": "string", "max": 8000 },
+      "tries": { "type": "integer" }
+    },
+    "required": ["text"],
+    "maxBytes": 32768,
+    "rules": {
+      "transitions": {
+        "status": {
+          "": ["waiting", "working"],
+          "done": [],
+          "failed": ["waiting"],
+          "waiting": ["working", "failed"],
+          "working": ["waiting", "done", "failed"]
+        }
+      },
+      "requiredWhen": {
+        "status=done": ["reply"],
+        "status=failed": ["problem"],
+        "status=working": ["by", "since"]
+      }
+    }
+  }
+]
