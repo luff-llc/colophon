@@ -190,20 +190,29 @@ impl State {
             .collect()
     }
 
-    /// A change signed before a grant ended does not bring the grant back by writing it anew.
-    pub(super) fn keep_ended(&mut self, signed: u64) {
-        let me = self.account().as_str().to_owned();
-        let c = &mut self.constitution;
+    /// The law of `account` as written, if this history holds it.
+    fn written_law(&self, account: &str) -> Option<&Law> {
+        if account == self.account().as_str() {
+            return Some(self.law_in_force());
+        }
+        self.constitution.owned.get(account).map(|law| &law.0)
+    }
+
+    /// A change signed before a grant ended does not bring the grant back by writing it anew
+    /// for the same holder. Given to another holder it is another grant, which nobody has
+    /// ended. `before` is the state the change replaces.
+    pub(super) fn keep_ended(&mut self, before: &State, signed: u64) {
         let mut more = Vec::new();
-        for l in c.left.iter().filter(|l| l.seq > signed) {
-            let law = if l.account == me { Some(&c.law) } else { c.owned.get(&l.account) };
-            if let Some(g) = law.and_then(|law| grant(&law.0, &l.grant)) {
-                if g.since != l.since {
-                    more.push(EndedGrant { since: g.since, ..l.clone() });
-                }
+        for l in self.constitution.left.iter().filter(|l| l.seq > signed) {
+            let find = |state: &State| {
+                state.written_law(&l.account).and_then(|law| grant(law, &l.grant)).cloned()
+            };
+            let (Some(was), Some(now)) = (find(before), find(self)) else { continue };
+            if was.since == l.since && now.since != l.since && now.holder == was.holder {
+                more.push(EndedGrant { since: now.since, ..l.clone() });
             }
         }
-        c.left.extend(more);
+        self.constitution.left.extend(more);
     }
 
     /// This library once these grants, each named by its account, id and `since`, have ended,

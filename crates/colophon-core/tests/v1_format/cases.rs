@@ -513,6 +513,7 @@ pub fn build(format: &Value) -> Out {
     owned_accounts(&mut out);
     joint_acts(&mut out);
     departures(&mut out);
+    departures_while_waiting(&mut out);
     members(&mut out);
     approvers(&mut out);
     links(&mut out);
@@ -1834,6 +1835,69 @@ fn departures(out: &mut Out) {
     c.left(env, &app, "helper", 0);
     c.answer(sg![app_key], "notes.write", 130, false);
     c.write(out, "leave-account");
+}
+
+/// A change waits that writes a grant anew, in the library's law and in its app's, and the
+/// holder of both ends them before it takes effect.
+fn departures_while_waiting(out: &mut Out) {
+    const RULE: &str = "A grant that ended after a change was signed stays ended when that change writes it anew for the same holder, whatever else it changes. A change that gives the ID to another holder makes another grant, and nobody has ended that one.";
+    let (a, b, k1) = (A.clone(), B.clone(), K1.clone());
+    for (name, title, holder, acts) in [
+        ("leave-then-other-holder", "The change that waited gives the ended grant to someone else",
+            key(&k1), &["notes.write"][..]),
+        ("leave-then-other-acts", "The change that waited gives the same holder other acts",
+            key(&b), &["notes.write", "notes.read"][..]),
+    ] {
+        let mut c = Case::new(title, RULE, &a);
+        let home = c.home(&a, 10);
+        let me = c.id();
+        let founding = with(&law(key(&a)), json!({
+            "amend": account(&me, "amend"), "grants": [grant("helper", key(&b), &["notes.write"])],
+        }));
+        let app = account_of(&founding, "notes");
+        let mut l = c.next(json!({"use": at_least(1, &[key(&a), account(&app, "sensitive")]),
+            "sensitive": key(&a), "amend": key(&a), "defaultLevel": "use", "amendDelay": 100}));
+        l["grants"].as_array_mut().unwrap().push(grant("helper", key(&b), &["notes.write"]));
+        let mut e = c.change("amend", &l, sg![a], 60);
+        e.keys = vec![descriptor(&b, "Helper"), descriptor(&k1, "Other")];
+        e.fields["accounts"] = json!({app.clone(): founding});
+        e.fields["founded"] = json!({app.clone(): "notes"});
+        let env = c.sign(&e);
+        c.installed(env, &l);
+        c.owned.insert(app.clone(), founding.clone());
+
+        let anew = |law: &Value| {
+            let mut law = law.clone();
+            for g in law["grants"].as_array_mut().unwrap() {
+                if g["id"] == "helper" {
+                    *g = grant("helper", holder.clone(), acts);
+                }
+            }
+            law
+        };
+        let (wanted, replaced) = (anew(&c.law), anew(&founding));
+        let mut e = c.change("propose", &wanted, sg![a], 120);
+        e.fields["accounts"] = json!({app.clone(): replaced});
+        let p = c.sign(&e);
+        c.accept(p.clone());
+        c.receipts.push(c.receipt(&home, &p, 130));
+        let env = c.sign(&c.leave(&me, "helper", 2, &[(&me, 2)], sg![b], 140));
+        c.left(env, &me, "helper", 2);
+        let env = c.sign(&c.leave(&app, "helper", 0, &[(&app, 0)], sg![b], 150));
+        c.left(env, &app, "helper", 0);
+
+        let env = c.enact(&p, 300);
+        c.installed(env, &wanted);
+        c.owned.insert(app.clone(), install(&founding, &replaced));
+        let same = holder == key(&b);
+        if same {
+            c.ended.extend([(me, "helper".into(), 3), (app, "helper".into(), 1)]);
+        }
+        c.answer(sg![k1], "notes.write", 300, !same);
+        c.answer(sg![b], "notes.write", 300, false);
+        c.answer(sg![b], "notes.read", 300, false);
+        c.write(out, name);
+    }
 }
 
 /// An agent as an entry lets it in: its request to `library`, its terms and no shares.

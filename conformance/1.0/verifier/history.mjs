@@ -637,13 +637,16 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
       delete next.owned[id];
     }
   for (const l of Object.values(next.owned)) keysOf(l.use).forEach((k) => ended.delete(k));
-  // A grant that ended after the change was signed does not come back by being written anew.
+  // A grant that ended after the change was signed does not come back by being written anew for
+  // the same holder. Given to another holder, it is another grant.
   next.ended = [...s.ended];
   next.endedAt = [...(s.endedAt ?? [])];
   s.ended.forEach((was, i) => {
-    const l = was.account === s.library ? next.law : next.owned[was.account];
-    const g = l?.grants.find((g) => g.id === was.grant);
-    if (g && g.since !== was.since && s.endedAt[i] > signed) {
+    const written = (state) => (was.account === s.library ? state.law : state.owned[was.account])
+      ?.grants.find((g) => g.id === was.grant);
+    const old = written(s);
+    const g = written(next);
+    if (old?.since === was.since && g && g.since !== was.since && same(g.holder, old.holder) && s.endedAt[i] > signed) {
       next.ended.push({ ...was, since: g.since });
       next.endedAt.push(s.endedAt[i]);
     }
