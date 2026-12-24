@@ -162,7 +162,8 @@ pub struct Persisted {
 /// 20: writing kept from a member that stays names chains by their heads.
 /// 21: grants end without a change of law.
 /// 22: a member keeps every share it was given, and an epoch names its key.
-const CHECKPOINT_VERSION: u32 = 22;
+/// 23: who was ended without a change of law, until the next one.
+const CHECKPOINT_VERSION: u32 = 23;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {

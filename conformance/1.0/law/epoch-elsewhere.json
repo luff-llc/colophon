@@ -118,6 +118,6 @@
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",
-  "rule": "An epoch is made by signers the law permits the entry's act and who may together read, or change the law. It names its key by check: SHA-256 in lowercase hex over colophon/epoch-check/1, the library ID, the namespace and the epoch's number, a newline after each, and then the 32 bytes of the key. A share made later has no check.",
+  "rule": "An epoch is made by signers the law permits the entry's act, one of whom may read alone or change the law alone, even where such a change must wait: whoever makes a key knows it, so two who read only together make none. It names its key by check: SHA-256 in lowercase hex over colophon/epoch-check/1, the library ID, the namespace and the epoch's number, a newline after each, and then the 32 bytes of the key. A share made later has no check.",
   "title": "An epoch of a namespace nobody added"
 }

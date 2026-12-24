@@ -5,8 +5,8 @@ use colophon_core::crypto::Entropy;
 use colophon_core::hpke::SealedKey;
 
 const NS: &str = "notes";
-const MAKES: &str = "An epoch is made by signers the law permits the entry's act and who may together read, or change the law. It names its key by check: SHA-256 in lowercase hex over colophon/epoch-check/1, the library ID, the namespace and the epoch's number, a newline after each, and then the 32 bytes of the key. A share made later has no check.";
-const SHARES: &str = "A renew without expires seals more epochs to a member, at most one share of each. Signers without the act renew may do it by rekey, when they and the member may both read. A member keeps every share it was sent, and uses the first that opens to the key the epoch's check names.";
+const MAKES: &str = "An epoch is made by signers the law permits the entry's act, one of whom may read alone or change the law alone, even where such a change must wait: whoever makes a key knows it, so two who read only together make none. It names its key by check: SHA-256 in lowercase hex over colophon/epoch-check/1, the library ID, the namespace and the epoch's number, a newline after each, and then the 32 bytes of the key. A share made later has no check.";
+const SHARES: &str = "A renew without expires seals more epochs to a member, at most one share of each. Signers without the act renew may do it by rekey, when one of them may read alone and the member may read. A member keeps every share it was sent, and uses the first that opens to the key the epoch's check names.";
 
 fn seed(label: &str) -> [u8; 32] {
     sha_raw(label.as_bytes()).try_into().unwrap()
@@ -145,6 +145,39 @@ fn makers(out: &mut Out) {
         c.stops = Some((env, "badSignature"));
         c.write(out, name);
     }
+
+    // The first epoch was made while each owner read alone.
+    let mut c = library("Two who read only together make no key", MAKES);
+    made(&mut c, "namespace.add", sg![A], 120);
+    let mut l = c.law.clone();
+    l["levels"]["read"] = json!("sensitive");
+    l["sensitive"] = at_least(2, &[key(&*A), key(&*B)]);
+    c.amend(&l, sg![A, B], 130);
+    c.answer(sg![A, B], "rekey", 140, true);
+    c.answer(sg![A, B], "read", 140, true);
+    c.answer(sg![A], "read", 140, false);
+    let env = plain(
+        &c,
+        "rekey",
+        json!({"epochs": [epoch(&c, 2)]}),
+        sg![A, B],
+        140,
+    );
+    c.stops = Some((env, "badSignature"));
+    c.write(out, "epoch-by-two-who-read-together");
+
+    let mut c = library(
+        "Who alone changes the law makes keys, though a change must wait",
+        MAKES,
+    );
+    let mut l = c.law.clone();
+    l["levels"]["read"] = json!("amend");
+    l["amend"] = key(&*A);
+    l["amendDelay"] = json!(100);
+    c.amend(&l, sg![A, B], 110);
+    made(&mut c, "namespace.add", sg![A], 120);
+    made(&mut c, "rekey", sg![A], 130);
+    c.write(out, "epoch-by-who-changes-the-law");
 }
 
 fn shares(out: &mut Out) {

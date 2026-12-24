@@ -485,6 +485,9 @@ pub(super) struct Constitution {
     // The grants that ended without a change of law, for good.
     #[serde(default)]
     left: Vec<EndedGrant>,
+    /// The members ended without a change of law since the last one, and the entry that did it.
+    #[serde(default)]
+    put_out: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -503,6 +506,7 @@ impl Constitution {
             directory: None,
             owned: BTreeMap::new(),
             left: Vec::new(),
+            put_out: BTreeMap::new(),
         }
     }
 }
@@ -736,13 +740,10 @@ impl State {
     /// library on a device with nothing yet.
     pub(crate) fn controller_may_read(&self, id: &str, at_ms: i64) -> bool {
         let keys = [id.to_owned()];
-        self.signer_directory().contains_key(id) && self.signers_may_read(&keys, at_ms)
-    }
-
-    /// The same of keys that sign together.
-    pub(crate) fn signers_may_read(&self, keys: &[String], at_ms: i64) -> bool {
-        self.permits_at(keys, "read", at_ms)
-            || (self.adopted() && model::speaks(&self.world(), keys, &self.law_in_force().amend))
+        self.signer_directory().contains_key(id)
+            && (self.permits_at(&keys, "read", at_ms)
+                || (self.adopted()
+                    && model::speaks(&self.world(), &keys, &self.law_in_force().amend)))
     }
 
     /// The controller's call permission after standing, expiry and suspension are checked.
@@ -1816,6 +1817,8 @@ impl State {
             directory: Some(directory),
             owned: std::mem::take(&mut next.constitution.owned),
             left: std::mem::take(&mut next.constitution.left),
+            // A change signed from here on knows who is out.
+            put_out: BTreeMap::new(),
         };
         let ended = next.install_owned(&founded);
         next.keep_ended(self, proposal.seq);

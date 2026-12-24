@@ -180,6 +180,6 @@
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",
-  "rule": "A renew without expires seals more epochs to a member, at most one share of each. Signers without the act renew may do it by rekey, when they and the member may both read. A member keeps every share it was sent, and uses the first that opens to the key the epoch's check names.",
+  "rule": "A renew without expires seals more epochs to a member, at most one share of each. Signers without the act renew may do it by rekey, when one of them may read alone and the member may read. A member keeps every share it was sent, and uses the first that opens to the key the epoch's check names.",
   "title": "A later share puts a wrong one right"
 }

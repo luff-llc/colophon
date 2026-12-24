@@ -190,7 +190,7 @@ function genesis(e) {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
     keys: new Map(controllers.map((c) => [c.id, c.value])), added: new Map(controllers.map((c) => [c.id, 1])),
     links: new Map(), points, members: new Map(), proposals: new Map(), ended: [],
-    vault: keyId(bytes(ring.vault.signing)), epochs: {}, sent: [], adopted: false,
+    vault: keyId(bytes(ring.vault.signing)), putOut: new Map(), epochs: {}, sent: [], adopted: false,
   };
 }
 
@@ -412,14 +412,17 @@ function signersOf(s, e) {
   });
 }
 
+const readsAlone = (s, world, id, at) => permits(world, [id], s.library, "read", seconds(at));
+
 /** `namespace.add` and `rekey`: epochs, each named by its key's check. */
 function makeEpochs(s, e, world) {
   const { body: b } = e;
   const signers = signersOf(s, e);
   const may = (act) => permits(world, signers, s.library, act, seconds(e.issued));
   need(may(b.kind), "not permitted", "badSignature");
-  // Whoever makes a key knows it.
-  need(may("read") || speaks(world, signers, s.law.amend), "a key by who may not read", "badSignature");
+  // Whoever makes a key knows it, so reading must not take two of them.
+  need(signers.some((id) => readsAlone(s, world, id, e.issued) || speaks(world, [id], s.law.amend)),
+    "a key by who may not read alone", "badSignature");
   const adds = b.kind === "namespace.add";
   closed(b, [...HEADER, "epochs", ...(adds ? ["namespaces"] : [])]);
   need(Array.isArray(b.epochs) && b.epochs.length > 0, "epochs");
@@ -455,7 +458,8 @@ function renew(s, e, world) {
   const signers = signersOf(s, e);
   const may = (act) => permits(world, signers, s.library, act, seconds(e.issued));
   if (Object.hasOwn(b, "expires")) throw new NotRead("a later end");
-  need(may("renew") || (may("rekey") && may("read")), "not permitted", "badSignature");
+  need(may("renew") || (may("rekey") && signers.some((id) => readsAlone(s, world, id, e.issued))),
+    "not permitted", "badSignature");
   closed(b, [...HEADER, "member", "shares"]);
   const m = s.members.get(b.member);
   need(m && !m.home && memberGranted(s, world, m.id, e.issued) && (m.ends === undefined || e.issued <= m.ends),
@@ -644,9 +648,10 @@ function applyLaw(s, e, evidence, now) {
       need(s.members.has(id), "a member that is not in");
       need(!s.members.get(id).home, "a home goes by a change of law");
     }
-    const theirs = (g) => removed.includes(g.id) || removed.some((id) => same(g.holder, { key: id }));
+    const theirs = (g) => removed.includes(g.id) || heldOnlyBy(g, removed);
     const grants = lawOf(s).grants.filter(theirs).map((g) => ({ account: s.library, grant: g.id, since: g.since }));
-    return endGrants(s, grants, removed, e.body.seq);
+    const next = endGrants(s, grants, removed, e.body.seq);
+    return { ...next, putOut: new Map([...s.putOut, ...removed.map((id) => [id, e.body.seq])]) };
   }
   if (operation === "cancel") {
     need(statement.act === "cancel", "a cancellation");
@@ -717,6 +722,13 @@ function applyTogether(s, e, statement, world, evidence, now) {
   return s;
 }
 
+/** Do only `ids` hold it: keys, all of them theirs, no account beside them, not open to anyone? */
+const heldOnlyBy = ({ holder }, ids) => {
+  const keys = keysOf(holder);
+  return keys.length > 0 && keys.every((id) => ids.includes(id)) && accountsOf(holder).length === 0
+    && !speaks({}, [], holder);
+};
+
 /** End grants and whoever was in by them. The law's text and revision stay, and so does what waits. */
 function endGrants(s, grants, removed, seq) {
   const next = { ...s, ended: [...s.ended, ...grants], members: new Map(s.members) };
@@ -775,6 +787,14 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
       next.endedAt.push(s.endedAt[i]);
     }
   });
+  // Whoever was put out since gets nothing from the change, under any grant.
+  const putOut = [...s.putOut].filter(([, seq]) => seq > signed).map(([id]) => id);
+  for (const g of next.law.grants)
+    if (heldOnlyBy(g, putOut) && !isEnded(next, s.library)(g)) {
+      next.ended.push({ account: s.library, grant: g.id, since: g.since });
+      next.endedAt.push(entry.body.seq);
+    }
+  next.putOut = new Map();
   for (const m of s.members.values()) if (!stands(next.law, m.via)) ended.add(m.id);
   next.law.grants = next.law.grants.filter((g) => !ended.has(g.id));
   const own = [next.law.use, next.law.sensitive, next.law.amend].flatMap(keysOf);

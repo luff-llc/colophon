@@ -3912,10 +3912,12 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
         };
         s.check_immediate_votes(act, &signers, e.issued)?;
     }
-    // Whoever makes an epoch knows its key, so it takes signers who may have it.
+    // Whoever makes an epoch knows its key, so one of its signers may read alone. Two who read
+    // only together make none: the device that made the key would read without the other. A key
+    // that alone changes the law counts, though a change of law may have to wait.
     if s.is_v1()
         && matches!(e.kind.as_str(), "rekey" | "namespace.add")
-        && !s.signers_may_read(&signers, e.issued)
+        && !signers.iter().any(|id| s.controller_may_read(id, e.issued))
     {
         return Err(bad_signature("a key is made only by who may read with it").into());
     }
@@ -3984,7 +3986,8 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             }
             let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued);
             if act == "rekey" {
-                if s.is_v1() && !s.permits_at(&signers, "read", e.issued) {
+                let alone = |id: &String| s.permits_at(std::slice::from_ref(id), "read", e.issued);
+                if s.is_v1() && !signers.iter().any(alone) {
                     return Err(bad_signature(
                         "renew: an owner alone seals only what both may read",
                     )

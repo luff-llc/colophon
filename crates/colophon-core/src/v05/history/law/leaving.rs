@@ -15,7 +15,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_law::leaving::{may_leave, permits_joint, Departure, JointStatement, LeaveStatement};
 use colophon_law::modules::grant;
 use colophon_law::signed::Signable;
-use colophon_law::{Grant, Law, Validator, World};
+use colophon_law::{Grant, Law, World};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -106,6 +106,16 @@ pub fn joint_statement(state: &State, parts: &BTreeMap<String, String>) -> Resul
         parts: parts.iter().map(|(account, act)| (account.clone(), act.clone())).collect(),
         seen: seen.into_iter().collect(),
     })
+}
+
+/// Whether nobody else holds a grant: it names keys, all of them `theirs`, no account, and is
+/// not open to anyone.
+fn held_only_by(g: &Grant, theirs: impl Fn(&String) -> bool) -> bool {
+    let keys = g.holder.keys();
+    !keys.is_empty()
+        && keys.iter().all(theirs)
+        && g.holder.accounts().is_empty()
+        && !g.holder.open()
 }
 
 /// A member's own key, as the descriptor its signature is checked with.
@@ -220,6 +230,35 @@ impl State {
                 more.extend(first.map(|l| EndedGrant { since: again.since, ..(*l).clone() }));
             }
         }
+        // Whoever an owner put out gets nothing from a change signed before that, by any grant.
+        let out: BTreeMap<_, _> = before
+            .constitution
+            .put_out
+            .iter()
+            .filter(|(_, seq)| **seq > signed)
+            .collect();
+        let me = self.account().as_str();
+        for g in &self.constitution.law.0.grants {
+            let ended = |l: &EndedGrant| l.account == me && l.grant == g.id && l.since == g.since;
+            if !held_only_by(g, |id| out.contains_key(id))
+                || self.constitution.left.iter().chain(&more).any(ended)
+            {
+                continue;
+            }
+            let seq = g
+                .holder
+                .keys()
+                .iter()
+                .filter_map(|id| out.get(id))
+                .map(|seq| **seq)
+                .max();
+            more.extend(seq.map(|seq| EndedGrant {
+                account: me.to_owned(),
+                grant: g.id.clone(),
+                since: g.since,
+                seq,
+            }));
+        }
         self.constitution.left.extend(more);
     }
 
@@ -297,7 +336,7 @@ impl State {
     }
 
     /// The grants that end with these members: each one's own, and every other grant of the
-    /// library's law that its key alone holds. An approver that is out lets nobody in.
+    /// library's law that nobody else holds. An approver that is out lets nobody in.
     fn grants_of(&self, members: &[String]) -> Result<Vec<(String, String, u64)>> {
         for id in members {
             let m = self
@@ -310,9 +349,8 @@ impl State {
             require(m.home == HomeStatus::NotHome, HOME_STAYS)?;
         }
         let me = self.account().as_str();
-        let theirs = |g: &&Grant| {
-            members.contains(&g.id) || matches!(&g.holder, Validator::Key(id) if members.contains(id))
-        };
+        let theirs =
+            |g: &&Grant| members.contains(&g.id) || held_only_by(g, |id| members.contains(id));
         let law = self.standing_law();
         Ok(law.grants.iter().filter(theirs).map(|g| (me.to_owned(), g.id.clone(), g.since)).collect())
     }
@@ -343,7 +381,11 @@ impl State {
             "expected the act that ends members",
         )?;
         require(!removed.is_empty(), "member.remove says whom it ends")?;
-        self.end_grants(entry, self.grants_of(removed)?, removed, None)
+        let mut next = self.end_grants(entry, self.grants_of(removed)?, removed, None)?;
+        next.constitution
+            .put_out
+            .extend(removed.iter().map(|id| (id.clone(), entry.seq)));
+        Ok(next)
     }
 
     /// A joint act or a departure: `told` is what its signers signed.

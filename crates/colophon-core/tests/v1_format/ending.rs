@@ -2,7 +2,7 @@
 
 use super::*;
 
-const RULE: &str = "Whoever the law permits member.remove ends members with the operation end, alone and at once, even where a change of law needs more owners or a wait. A law that does not list the act keeps it for the amend level. Each member's own grant ends, and every other grant of the library's law that its key alone holds; a grant it holds with others stays. removed names exactly everyone who ends. The law, its revision and whatever waits stay.";
+const RULE: &str = "Whoever the law permits member.remove ends members with the operation end, alone and at once, even where a change of law needs more owners or a wait. A law that does not list the act keeps it for the amend level. Each member's own grant ends, and every other grant of the library's law that nobody else holds; a grant it holds with others stays. A change signed before gives it nothing when it takes effect, under any grant only it holds. removed names exactly everyone who ends. The law, its revision and whatever waits stay.";
 
 /// Two owners change the law together, after 100 s; each ends members if the act is `listed`. The
 /// agent holds a grant of its own beside its membership, and one with a helper.
@@ -95,6 +95,24 @@ pub fn cases(out: &mut Out) {
             g["acts"] = json!(["notes.write", "publish"]);
         }
     }
+    wanted["levels"]["notes.list"] = json!("use");
+    // Grants the law did not have when the agent was put out.
+    wanted["grants"].as_array_mut().unwrap().extend([
+        with(
+            &grant("gate", key(&*AGENT_K), &["publish"]),
+            json!({"reach": "sensitive"}),
+        ),
+        with(
+            &grant("list", at_least(1, &[key(&*AGENT_K)]), &["publish"]),
+            json!({"reach": "sensitive"}),
+        ),
+        // Not the agent's alone: this one stays.
+        grant(
+            "open",
+            at_least(1, &[key(&*AGENT_K), json!("anyone")]),
+            &["notes.list"],
+        ),
+    ]);
     let p = c.propose("propose", &wanted, sg![A, B], 100);
     c.receipts.push(c.receipt(&home, &p, 110));
     let env = c.sign(&end(&c, gone.clone(), sg![A], 120));
@@ -110,8 +128,11 @@ pub fn cases(out: &mut Out) {
     c.write(out, "end-while-waiting");
     let env = done.enact(&p, 210);
     done.installed(env, &wanted);
-    done.ended.push((done.id(), "desk".into(), 3));
+    for id in ["desk", "gate", "list"] {
+        done.ended.push((done.id(), id.into(), 3));
+    }
     done.answer(sg![AGENT_K], "member", 210, false);
     done.answer(sg![AGENT_K], "publish", 210, false);
+    done.answer(sg![AGENT_K], "notes.list", 210, true);
     done.write(out, "end-then-change");
 }
