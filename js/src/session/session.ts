@@ -5,7 +5,7 @@ import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTr
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
   type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LinkedPerson, type ObservedRevision, type ScannedRequest, type SessionConfiguration, type SessionNotices,
-  type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type WriteReceipt, type ServiceGrant,
+  type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type WriteReceipt, type ServiceGrant, type ChangeOptions, type LibraryReader,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
 import { canonicalJson, narrowedTerms, SessionWorker } from './worker.js';
@@ -78,6 +78,8 @@ export class ColophonSession {
   get homes(): Home[] { return this.current.homes; }
   /** When this test library ends (ms since the epoch), or undefined for a lasting library. */
   get testLibraryEndsMs(): number | undefined { return this.current.testLibraryEndsMs; }
+  /** Since when this app has got no further though a home has more: say so only after `CANNOT_FOLLOW_MS`. */
+  get cannotFollowSinceMs(): number | undefined { return this.current.cannotFollowSinceMs; }
   get duties(): HostDuties { return this.current.duties; }
   get homeFaults(): HomeFault[] { return this.current.homeFaults; }
   get homeIssues(): HomeIssue[] { return this.current.homeIssues; }
@@ -212,10 +214,10 @@ export class ColophonSession {
    * whatever the answer. The default omits services. Explicit `terms` overrides the requested terms: their JSON as given, or a `ServiceGrant` that narrows the
    * request (its services, an expiry, conditions; `narrowedTerms`), refused as `invalidCommand` if it would widen it.
    */
-  async approve(request: AccessRequest, pairing: glue.AccountPairing, terms?: string | ServiceGrant): Promise<void> {
+  async approve(request: AccessRequest, pairing: glue.AccountPairing, terms?: string | ServiceGrant, options: ChangeOptions = {}): Promise<void> {
     this.worker.requireOwnerController();
     const termsJson = typeof terms === 'object' ? narrowedTerms(request.termsJson, terms) : terms;
-    return this.owner(signal => this.worker.approve(request, pairing, termsJson, signal));
+    return this.owner(signal => this.worker.approve(request, pairing, termsJson, signal, options.leaveBehind));
   }
 
   // Calls for services (§12)
@@ -278,15 +280,15 @@ export class ColophonSession {
   /** What one named act of the library's law would change, before anyone signs. `args` is the act's one object. */
   async previewAct(act: string, args: unknown): Promise<string> { await this.restore(); return this.worker.previewAct(act, args); }
   /** Does one named act of the library's law, signed by the owner key on this device. */
-  performAct(act: string, args: unknown): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.performAct(act, args, signal))); }
-  revoke(memberId: string): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.revoke(memberId, signal))); }
+  performAct(act: string, args: unknown, options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.performAct(act, args, signal, options.leaveBehind))); }
+  revoke(memberId: string, options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.revoke(memberId, signal, options.leaveBehind))); }
   /** Declares namespaces with kind documents. Open one to an existing member afterwards with `performAct('member.access', …)`. */
-  addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {
-    return this.owner(signal => this.worker.addNamespaces(JSON.stringify(declarations), signal));
+  addNamespaces(declarations: { namespace: string; kinds: unknown[] }[], options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.worker.addNamespaces(JSON.stringify(declarations), signal, options.leaveBehind));
   }
   /** Replaces one kind document with an additive higher version. */
-  updateKind(namespace: string, document: unknown): Promise<void> {
-    return this.owner(signal => this.worker.updateKind(namespace, JSON.stringify(document), signal));
+  updateKind(namespace: string, document: unknown, options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.worker.updateKind(namespace, JSON.stringify(document), signal, options.leaveBehind));
   }
   /** Signs an attestation from this person's account for a member key in a project account. */
   async memberLinkProof(project: string, member: string, home: string): Promise<Uint8Array> {
@@ -295,8 +297,8 @@ export class ColophonSession {
     return this.worker.memberLinkProof(project, member, home, this.life.signal);
   }
   /** Verifies a member-link attestation at the person's home and stores it in this project. */
-  linkMember(proof: Uint8Array, transport?: HomeTransport): Promise<void> {
-    return this.owner(signal => this.worker.linkMember(proof, transport, signal));
+  linkMember(proof: Uint8Array, transport?: HomeTransport, options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.worker.linkMember(proof, transport, signal, options.leaveBehind));
   }
   /** Resolves a project member's stored link at the person's home. */
   async linkedPerson(member: string, transport?: HomeTransport): Promise<LinkedPerson | undefined> {
@@ -304,7 +306,7 @@ export class ColophonSession {
     return this.worker.linkedPerson(member, transport, this.life.signal);
   }
   /** Admits this device's member key with the owner controller it also holds, for this session's namespaces. */
-  admitThisDevice(): Promise<void> { return this.owner(signal => this.worker.admitOwnDevice(signal)); }
+  admitThisDevice(options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.worker.admitOwnDevice(signal, options.leaveBehind)); }
   /** Every declared namespace: `{namespace, epoch, kinds}` from the verified history. */
   async declaredNamespaces(): Promise<{ namespace: string; epoch: number; kinds: unknown[] }[]> {
     await this.restore();
@@ -388,37 +390,39 @@ export class ColophonSession {
     if (!this.hasUsableContent) throw new SessionError('notReady');
     return this.worker.view(namespace);
   }
+  /** Who follows the library and how far, as its homes last heard, newest call first. Empty until a home has said. */
+  async readers(): Promise<LibraryReader[]> { await this.restore(); return this.worker.readers(); }
   /** The verified history as the engine reports it (JSON). */
   async ledger(): Promise<string> { await this.restore(); return this.worker.ledger(); }
 
   // Adding a device, pending changes
 
   /** Adds one of the library's own keys: a second device's owner key, or a passkey. With `Control` it may change the rules; without, only let others in. */
-  async addController(key: AsyncKeyProvider, label: string, roles: glue.ControllerRole[] = [glue.ControllerRole.Approve]): Promise<void> {
+  async addController(key: AsyncKeyProvider, label: string, roles: glue.ControllerRole[] = [glue.ControllerRole.Approve], options: ChangeOptions = {}): Promise<void> {
     this.worker.requireOwnerController();
     const descriptor = await keyDescriptorOf(key);
-    return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal)));
+    return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal, options.leaveBehind)));
   }
   /** Puts a waiting change of law in force once it is due (`notices.waiting`). */
-  enactChange(id: string): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, signal))); }
+  enactChange(id: string, options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, signal, options.leaveBehind))); }
   /** Calls off every waiting change of law. */
-  cancelChanges(): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal))); }
+  cancelChanges(options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal, options.leaveBehind))); }
   /** The existing device's half of "add a device": seals the vault seed to the new device. */
   async transferSeed(pairing: glue.AccountPairing): Promise<SealedSeed> { this.worker.requireOwnerController(); await this.restore(); return this.worker.transferSeed(pairing, this.life.signal); }
   /** The new device's half: takes the sealed seed and builds this controller's own slot. */
-  acceptSeedTransfer(key: glue.PairingTransferKey, pairing: glue.AccountPairing, sealed: SealedSeed, label: string): Promise<void> {
-    return this.owner(signal => this.worker.acceptSeedTransfer(key, pairing, sealed, label, signal));
+  acceptSeedTransfer(key: glue.PairingTransferKey, pairing: glue.AccountPairing, sealed: SealedSeed, label: string, options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.worker.acceptSeedTransfer(key, pairing, sealed, label, signal, options.leaveBehind));
   }
   /** The removal follow-up (§17.5, `duties.removals`): revokes and removes in one action what a removed key admitted. */
-  removeFollowUp(seq: bigint): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.removeFollowUp(seq, signal))); }
+  removeFollowUp(seq: bigint, options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.removeFollowUp(seq, signal, options.leaveBehind))); }
   /** The person keeps what a removed key admitted; the card is not shown again. */
   keepFollowUp(seq: bigint): Promise<void> { return this.owner(() => this.worker.keepFollowUp(seq)); }
   /** One call to veto a pending transition (§17.5): signs, stores, and submits to every home until each receipted it or 300 s passed. */
-  async veto(transition: string): Promise<void> {
+  async veto(transition: string, options: ChangeOptions = {}): Promise<void> {
     // What is submitted and waited for is the veto object itself, by its own digest.
     // It is done when every home receipted it, or when the transition is no longer pending (a home recorded the veto,
     // after which the other homes have nothing left to receipt).
-    await this.submitted('veto', signal => this.worker.veto(transition, signal), () => !this.worker.isPending(transition));
+    await this.submitted('veto', signal => this.worker.veto(transition, signal, options.leaveBehind), () => !this.worker.isPending(transition));
   }
   private async submitted(kind: Submission['kind'], body: (signal: AbortSignal) => Promise<{ digest: string; snapshot: SessionSnapshot }>, settled?: () => boolean): Promise<string> {
     this.worker.requireOwnerController();
@@ -610,14 +614,14 @@ export class ColophonSession {
     this.set({
       phase: s.phase, revision: s.revision, namespaceRevisions: s.namespaceRevisions, libraryId: s.libraryId ?? this.current.libraryId,
       memberId: s.memberId ?? this.current.memberId, members: s.members, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
-      testLibraryEndsMs: s.testLibraryEndsMs, duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
+      testLibraryEndsMs: s.testLibraryEndsMs, cannotFollowSinceMs: s.cannotFollowSinceMs, duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
     });
     this.usable = !lost;
     if (!lost) this.scheduleCheckpoint();
   }
   private invalidateContext(): void {
     this.usable = false;
-    this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });
+    this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined, cannotFollowSinceMs: undefined });
   }
   private handleCommandError(error: unknown): void {
     if (isAccountFault(error) && error.kind === 'Denied') {

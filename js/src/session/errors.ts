@@ -16,7 +16,7 @@ export class StorageError extends Error {
 /** What a write says when this reader is stopped for the library: reads go on, writes need a newer Colophon. */
 export const UPDATE_TO_WRITE = 'Update to a newer Colophon to keep writing to this library. What this device holds stays readable.';
 
-export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'cancelled';
+export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'cancelled' | 'leavesBehind';
 const sessionMessages: Record<SessionErrorCode, string> = {
   notReady: 'The library is not ready. Restore access and retry.',
   staleRevision: 'The library changed while this action was open. Review the current values and try again.',
@@ -27,9 +27,21 @@ const sessionMessages: Record<SessionErrorCode, string> = {
   noOwnerController: 'No passkey or security key that can change this library is on this device.',
   insecureHome: 'A home must be reached over HTTPS. This one is not, so it was not used.',
   cancelled: 'Cancelled. Nothing changed.',
+  leavesBehind: 'Some devices couldn’t follow your library after this change. Nothing changed.',
 };
 export class SessionError extends Error {
   constructor(readonly code: SessionErrorCode, options?: ErrorOptions & { message?: string }) { super(options?.message ?? sessionMessages[code], options); this.name = 'SessionError'; }
+}
+
+/** Who a change would leave behind: a device, app, agent or key whose version couldn't read the library after it. */
+export interface LeftBehind { id: string; label: string; /** Empty when it did not say. */ app: string; version: string; lastMs: number | null }
+/**
+ * `who` reads the library now and couldn't read it after this change. Nothing was signed or changed. Show them to the
+ * person, and make the same call again with `{ leaveBehind: error.who }` when they go ahead
+ * (`approve` needs a new pairing for it: each is used once).
+ */
+export class LeavesBehindError extends SessionError {
+  constructor(readonly who: readonly LeftBehind[]) { super('leavesBehind'); this.name = 'LeavesBehindError'; }
 }
 
 export type HomeTransportReason = 'offline' | 'invalidRequest' | 'responseTooLarge' | 'insecureEndpoint' | 'redirected' | 'timeout';
