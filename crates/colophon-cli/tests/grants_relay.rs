@@ -249,7 +249,11 @@ fn two_owners_decide_together() {
     let request = line(&asked, "request");
     // Nobody on the way can turn the request into one for a key that decides alone.
     let mut v: Value = serde_json::from_slice(&decode(&request)).unwrap();
-    v.as_object_mut().unwrap().remove("together");
+    v["controller"]
+        .as_object_mut()
+        .unwrap()
+        .remove("holder")
+        .unwrap();
     assert!(refused(&one, p, &["keys", "add", &encode(&v), "--yes"]).starts_with("notGranted"));
     let added = run(&one, p, &["keys", "add", &request, "--yes"]);
     assert_eq!(added["done"], true, "{added}");
@@ -286,8 +290,11 @@ fn two_owners_decide_together() {
         both(&change, first, second);
         run(&agent, p, &["read", "notes"]);
     }
-    // An answer is used once, and either owner ends an agent's access alone.
-    run(&two, p, &["revoke", "Agent one"]);
+    // Ending an agent's access is a change of law too: both owners sign it.
+    let half = run(&two, p, &["revoke", "Agent one"]);
+    assert_eq!(half["waiting"], true, "{half}");
+    run(&tmp.join("Agent one"), p, &["read", "notes"]);
+    both(&line(&half, "cosign"), &two, &one);
     assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
     run(&one, p, &["say", "after Agent one"]);
     assert!(run(&tmp.join("Agent two"), p, &["read", "notes"]).to_string().contains("after Agent one"));
@@ -306,7 +313,8 @@ fn two_owners_decide_together() {
         "request", "--account", &account, "--home", &home, "--label", "Late", "--read", "notes",
     ]);
     let late = line(&run(&one, p, &["approve", &line(&asked, "request"), "--yes"]), "cosign");
-    run(&two, p, &["revoke", "Agent two"]);
+    let half = run(&two, p, &["revoke", "Agent two"]);
+    both(&line(&half, "cosign"), &two, &one);
     assert!(refused(&two, p, &["cosign", &late, "--yes"]).contains("make it again"));
     assert_eq!(run(&one, p, &["cosign"])["waiting"].as_array().unwrap().len(), 0);
 

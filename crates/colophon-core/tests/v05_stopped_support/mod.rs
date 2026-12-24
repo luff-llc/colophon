@@ -24,7 +24,7 @@ pub fn fixture(history: &str, homes: &[(&HomeKeys, &str)]) -> Fixture {
     params.controllers[1]["roles"] = json!(["approve", "control"]);
     params.controllers[2]["roles"] = json!(["control", "recover"]);
     params.policy.as_mut().unwrap()["history"] = json!(history);
-    let mut c = Creation::begin_with_modules(
+    let mut c = crate::support::found(
         params,
         Identity::Controller(d.clone()),
         T0,

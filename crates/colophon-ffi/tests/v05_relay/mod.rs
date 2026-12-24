@@ -23,17 +23,26 @@ use std::time::Duration;
 pub fn prerequisites() -> (PathBuf, PathBuf) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let relay = root.join("relay/server.js");
-    let wasm = std::env::var("COLOPHON_HOME_WASM").map(PathBuf::from).unwrap_or_else(|_| {
-        std::env::var("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| root.join("target"))
-            .join("wasm32-unknown-unknown/release/colophon_home_wasm.wasm")
-    });
+    let wasm = std::env::var("COLOPHON_HOME_WASM")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::var("CARGO_TARGET_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| root.join("target"))
+                .join("wasm32-unknown-unknown/release/colophon_home_wasm.wasm")
+        });
     assert!(
-        Command::new("bun").arg("--version").output().is_ok_and(|o| o.status.success()),
+        Command::new("bun")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success()),
         "Bun is required for the relay journeys"
     );
-    assert!(wasm.exists(), "the home module is required: {} (build it with scripts/test-home.sh)", wasm.display());
+    assert!(
+        wasm.exists(),
+        "the home module is required: {} (build it with scripts/test-home.sh)",
+        wasm.display()
+    );
     (relay, wasm)
 }
 
@@ -55,7 +64,8 @@ impl HomeKey {
 pub struct Scratch(pub PathBuf);
 impl Scratch {
     pub fn new(name: &str) -> Self {
-        let d = std::env::temp_dir().join(format!("colophon-ffi-relay-{}-{name}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("colophon-ffi-relay-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         Self(d)
@@ -81,28 +91,55 @@ pub struct Relay {
 impl Relay {
     /// Start the relay for `account` at `base`, signing with `key`; `peers` maps other homes'
     /// bases to their ports (for forwarding).
-    pub fn start(key: &HomeKey, account: &str, base: &str, clock_ms: i64, peers: &[(&str, u16)], name: &str) -> Self {
+    pub fn start(
+        key: &HomeKey,
+        account: &str,
+        base: &str,
+        clock_ms: i64,
+        peers: &[(&str, u16)],
+        name: &str,
+    ) -> Self {
         Self::start_on(key, account, base, clock_ms, peers, name, 0)
     }
     /// The same on a chosen port (0: any).
-    pub fn start_on(key: &HomeKey, account: &str, base: &str, clock_ms: i64, peers: &[(&str, u16)], name: &str, port: u16) -> Self {
+    pub fn start_on(
+        key: &HomeKey,
+        account: &str,
+        base: &str,
+        clock_ms: i64,
+        peers: &[(&str, u16)],
+        name: &str,
+        port: u16,
+    ) -> Self {
         let (relay, wasm) = prerequisites();
         let dir = Scratch::new(name);
         let clock = dir.0.join("clock");
         std::fs::write(&clock, clock_ms.to_string()).unwrap();
         let resolve: serde_json::Map<String, serde_json::Value> = peers
             .iter()
-            .map(|(b, p)| (b.to_string(), serde_json::json!(format!("http://127.0.0.1:{p}/v1/libraries/home"))))
+            .map(|(b, p)| {
+                (
+                    b.to_string(),
+                    serde_json::json!(format!("http://127.0.0.1:{p}/v1/libraries/home")),
+                )
+            })
             .collect();
         let resolve_file = dir.0.join("resolve.json");
-        std::fs::write(&resolve_file, serde_json::Value::Object(resolve).to_string()).unwrap();
+        std::fs::write(
+            &resolve_file,
+            serde_json::Value::Object(resolve).to_string(),
+        )
+        .unwrap();
         let mut child = Command::new("bun")
             .arg(relay)
             .arg("--test-clock")
             .env("COLOPHON_RELAY_RESOLVE_FILE", &resolve_file)
             .env("COLOPHON_RELAY_PORT", port.to_string())
             .env("COLOPHON_RELAY_DATA", dir.0.join("data"))
-            .env("COLOPHON_RELAY_HOME_SLOTS", format!("home={account}@{base}"))
+            .env(
+                "COLOPHON_RELAY_HOME_SLOTS",
+                format!("home={account}@{base}"),
+            )
             .env("COLOPHON_HOME_KEY", key.jwk())
             .env("COLOPHON_HOME_WASM", wasm)
             .env("COLOPHON_PEER_ALLOW_PRIVATE", "1")
@@ -121,12 +158,25 @@ impl Relay {
         let v: serde_json::Value = serde_json::from_str(&line).expect("the relay's listening line");
         let port = v["listening"]["port"].as_u64().unwrap() as u16;
         let control = Mutex::new((stdin, stdout));
-        Self { child, control, port, base: base.trim_end_matches('/').to_string(), clock, _dir: dir }
+        Self {
+            child,
+            control,
+            port,
+            base: base.trim_end_matches('/').to_string(),
+            clock,
+            _dir: dir,
+        }
     }
     /// Publish peers only after their relays have bound port 0.
     pub fn set_resolve(&self, peers: &[(&str, u16)]) {
-        let resolve: serde_json::Map<String, serde_json::Value> = peers.iter()
-            .map(|(b, p)| (b.to_string(), serde_json::json!(format!("http://127.0.0.1:{p}/v1/libraries/home"))))
+        let resolve: serde_json::Map<String, serde_json::Value> = peers
+            .iter()
+            .map(|(b, p)| {
+                (
+                    b.to_string(),
+                    serde_json::json!(format!("http://127.0.0.1:{p}/v1/libraries/home")),
+                )
+            })
             .collect();
         let staged = self._dir.0.join("resolve.tmp");
         std::fs::write(&staged, serde_json::Value::Object(resolve).to_string()).unwrap();
@@ -142,8 +192,13 @@ impl Relay {
         stdin.flush().unwrap();
         loop {
             let mut line = String::new();
-            assert!(stdout.read_line(&mut line).unwrap() > 0, "the relay exited before it ticked");
-            if serde_json::from_str::<serde_json::Value>(&line).ok() == Some(serde_json::json!({"ticked": true})) {
+            assert!(
+                stdout.read_line(&mut line).unwrap() > 0,
+                "the relay exited before it ticked"
+            );
+            if serde_json::from_str::<serde_json::Value>(&line).ok()
+                == Some(serde_json::json!({"ticked": true}))
+            {
                 return;
             }
         }
@@ -167,12 +222,25 @@ impl Relay {
         std::fs::write(&self.clock, ms.to_string()).unwrap();
     }
     /// Send one request for `url` (at this relay's base) and return `(status, body)`.
-    pub fn send(&self, method: &str, url: &str, headers: &[(String, String)], body: &[u8], now_ms: i64) -> (u16, Vec<u8>) {
+    pub fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        now_ms: i64,
+    ) -> (u16, Vec<u8>) {
         self.set_clock(now_ms);
         let rest = url.strip_prefix(&self.base).expect("a URL at this relay");
         self.request(method, rest, headers, body)
     }
-    fn request(&self, method: &str, rest: &str, headers: &[(String, String)], body: &[u8]) -> (u16, Vec<u8>) {
+    fn request(
+        &self,
+        method: &str,
+        rest: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> (u16, Vec<u8>) {
         let path = format!("/v1/libraries/home{rest}");
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -201,12 +269,21 @@ impl Relay {
 
 fn read_response(method: &str, response: &mut impl BufRead) -> (u16, Vec<u8>) {
     let mut line = String::new();
-    response.read_line(&mut line).expect("read HTTP status line");
-    let status = line.split_ascii_whitespace().nth(1).expect("HTTP status").parse().unwrap();
+    response
+        .read_line(&mut line)
+        .expect("read HTTP status line");
+    let status = line
+        .split_ascii_whitespace()
+        .nth(1)
+        .expect("HTTP status")
+        .parse()
+        .unwrap();
     let mut length = None;
     loop {
         line.clear();
-        response.read_line(&mut line).expect("read HTTP response header");
+        response
+            .read_line(&mut line)
+            .expect("read HTTP response header");
         if line == "\r\n" {
             break;
         }
@@ -219,7 +296,9 @@ fn read_response(method: &str, response: &mut impl BufRead) -> (u16, Vec<u8>) {
         return (status, Vec::new());
     }
     let mut body = vec![0; length.expect("the relay frames its response with Content-Length")];
-    response.read_exact(&mut body).expect("complete HTTP response body");
+    response
+        .read_exact(&mut body)
+        .expect("complete HTTP response body");
     (status, body)
 }
 impl Drop for Relay {

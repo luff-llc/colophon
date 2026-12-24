@@ -40,6 +40,7 @@
 //! it, see the E4 report).
 use super::encoding::{bounds, canonical, is_lower_hex, Obj};
 use super::history::envelope::AuthEnvelope;
+use super::history::law::Retained;
 use super::history::{verify_history, MemberRecord, Objects, Persisted, State, Stop};
 use super::ids::{is_key_id, AccountId};
 use super::signature::RawEnvelope;
@@ -409,7 +410,10 @@ pub fn admit_opened(
     if kind == crate::imports::BATCH_KIND {
         if let Some(children) = payload["children"].as_array() {
             for child in children {
-                if child["kind"].as_str().is_some_and(crate::imports::blob_kind) {
+                if child["kind"]
+                    .as_str()
+                    .is_some_and(crate::imports::blob_kind)
+                {
                     let admission = admit_opened(child, entry, terms);
                     if admission != Admission::Admitted {
                         return admission;
@@ -645,9 +649,6 @@ pub struct OwedShare {
     pub epoch: u64,
     /// The member is provisional (its activation is not final yet).
     pub provisional: bool,
-    /// The member has no expiry, so only the shares-only `renew` (§9.4, no `expires`) can carry
-    /// the share.
-    pub shares_only: bool,
 }
 /// What an ECDH needs to open an epoch seal: the peer point to agree with.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -686,7 +687,8 @@ fn entry_value(bytes: &[u8]) -> Option<(String, Value)> {
         bounds::AUTHORITY_BODY,
         bounds::AUTHORITY_BODY.saturating_mul(2),
         false,
-    ).ok()?;
+    )
+    .ok()?;
     Some((env.digest, env.value))
 }
 
@@ -753,13 +755,46 @@ impl RecordAuthority {
         let mut sealed: BTreeMap<(String, u64), BTreeMap<String, SealedBox>> = BTreeMap::new();
         let mut revokes = BTreeMap::new();
         let mut member_links: BTreeMap<String, Vec<u64>> = BTreeMap::new();
-        for (seq, v) in &by_seq {
+        // What a change of law carries counts from the entry that puts it in force. A change
+        // that waits, or was cancelled, gives nobody anything.
+        let mut waiting: BTreeMap<String, &Value> = BTreeMap::new();
+        for (seq, entry) in &by_seq {
+            let mut v = entry;
             let kind = v.get("kind").and_then(Value::as_str);
+            if kind == Some("law") {
+                match v.get("operation").and_then(Value::as_str) {
+                    Some("propose" | "proposeRecovery") => {
+                        waiting.insert(verdict.branch[(*seq - 1) as usize].clone(), v);
+                        continue;
+                    }
+                    Some("enact") => {
+                        let proposal = v.get("proposal").and_then(Value::as_str);
+                        let Some(change) = proposal.and_then(|id| waiting.get(id)) else {
+                            continue;
+                        };
+                        v = change;
+                    }
+                    _ => {}
+                }
+            }
             if kind == Some("member.link") {
-                if let Some(link) = v.get("proof").and_then(|proof| {
-                    super::member_link::MemberLink::parse(proof).ok()
-                }) {
+                if let Some(link) = v
+                    .get("proof")
+                    .and_then(|proof| super::member_link::MemberLink::parse(proof).ok())
+                {
                     member_links.entry(link.member).or_default().push(*seq);
+                }
+            }
+            if kind == Some("law") {
+                for proof in v
+                    .get("links")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Ok(link) = super::member_link::MemberLink::parse(proof) {
+                        member_links.entry(link.member).or_default().push(*seq);
+                    }
                 }
             }
             // A change of law that admits members carries each one's shares with it.
@@ -831,9 +866,7 @@ impl RecordAuthority {
                 _ => Vec::new(),
             };
             for v in ended {
-                let member = v
-                    .get("member")
-                    .and_then(Value::as_str);
+                let member = v.get("member").and_then(Value::as_str);
                 if let Some(member) = member {
                     let kept = v
                         .get("kept")
@@ -895,7 +928,8 @@ impl RecordAuthority {
         let namespace = &header.namespace;
         if self.epoch_at(namespace, acked) != Some(header.epoch)
             || self.member_links.get(&header.author).is_some_and(|seqs| {
-                seqs.iter().any(|seq| acked < *seq && *seq <= header.authority)
+                seqs.iter()
+                    .any(|seq| acked < *seq && *seq <= header.authority)
             })
         {
             return true;
@@ -915,18 +949,26 @@ impl RecordAuthority {
             Level::Write => Access::Write,
             Level::Propose => Access::Propose,
         };
-        let expiry = member.renewals.iter().rev().find(|(seq, _)| *seq <= acked)
-            .map(|(_, expiry)| *expiry).or_else(|| member.terms.expires_ms());
+        let expiry = member
+            .renewals
+            .iter()
+            .rev()
+            .find(|(seq, _)| *seq <= acked)
+            .map(|(_, expiry)| *expiry)
+            .or_else(|| member.terms.expires_ms());
         if grant.access < needed || expiry.is_some_and(|expiry| header.created.1 > expiry) {
             return true;
         }
-        let changed_kinds = self.state.kinds_changed_between(namespace, acked, header.authority);
+        let changed_kinds = self
+            .state
+            .kinds_changed_between(namespace, acked, header.authority);
         let restricted = grant.kinds.is_some()
             && member.record_entry_at(namespace, header.authority) != Some(grant);
         if !changed_kinds && !restricted {
             return false;
         }
-        let Some(plaintext) = keys.get(&header.account, namespace, header.epoch)
+        let Some(plaintext) = keys
+            .get(&header.account, namespace, header.epoch)
             .and_then(|key| key.open(header).ok())
         else {
             // Without the epoch key, the record's kind cannot be proved independent.
@@ -935,7 +977,11 @@ impl RecordAuthority {
         let Some(kind) = plaintext.get("kind").and_then(Value::as_str) else {
             return true;
         };
-        let document = |seq| self.state.kind_at(namespace, kind, seq).map(|kind| &kind.document);
+        let document = |seq| {
+            self.state
+                .kind_at(namespace, kind, seq)
+                .map(|kind| &kind.document)
+        };
         (changed_kinds && document(acked) != document(header.authority))
             || (restricted && admit_opened(&plaintext, grant, &member.terms) != Admission::Admitted)
     }
@@ -998,15 +1044,20 @@ impl RecordAuthority {
     /// for example an epoch made while it was expired or provisional (§9.4: a `renew` carries
     /// the shares; a member that was provisional when an epoch was made gets its shares by a
     /// `renew` once its activation is final). Sorted by member, namespace, epoch.
-    pub fn owed_shares(&self) -> Vec<OwedShare> {
+    /// A member whose own end has passed at `at_ms` is owed nothing until it is given a later one.
+    pub fn owed_shares(&self, at_ms: i64) -> Vec<OwedShare> {
         let mut out = Vec::new();
+        let now = at_ms.max(self.state.last_issued_ms());
         for m in self.state.members() {
-            if m.revoked_seq.is_some() || !self.state.member_granted(&m.request.member_id(), false)
+            if m.revoked_seq.is_some()
+                || m.expires_ms.is_some_and(|end| now > end)
+                || !self
+                    .state
+                    .member_granted_at(&m.request.member_id(), false, now)
             {
                 continue;
             }
             let id = m.request.member_id();
-            let now = self.state.last_issued_ms();
             for entry in m.terms.records().unwrap_or_default() {
                 // A key the law keeps out of a namespace is owed nothing there.
                 if !self
@@ -1022,7 +1073,6 @@ impl RecordAuthority {
                             namespace: entry.namespace.clone(),
                             epoch: e,
                             provisional: m.provisional.is_some(),
-                            shares_only: m.expires_ms.is_none(),
                         });
                     }
                 }
@@ -1032,6 +1082,25 @@ impl RecordAuthority {
             (&a.member, &a.namespace, a.epoch).cmp(&(&b.member, &b.namespace, b.epoch))
         });
         out
+    }
+    /// The namespaces whose latest epoch is sealed to someone who may no longer read them: a
+    /// member that ended, expired, left or was held to less, or a vault since replaced. Each
+    /// needs a new epoch before more is written, however the reader was lost.
+    pub fn stale_epochs(&self, at_ms: i64) -> Vec<String> {
+        if self.vault_retiring() {
+            return Vec::new();
+        }
+        let now = at_ms.max(self.state.last_issued_ms());
+        self.namespaces
+            .iter()
+            .filter(|ns| {
+                let readers = self.recipients(ns, now, None);
+                self.sealed_to(ns, self.latest_epoch(ns))
+                    .iter()
+                    .any(|id| readers.iter().all(|r| &r.id != id))
+            })
+            .cloned()
+            .collect()
     }
     /// The latest epoch of `namespace` in the verified history (0: none yet).
     pub fn latest_epoch(&self, namespace: &str) -> u64 {
@@ -1363,6 +1432,9 @@ pub(crate) struct KeptSet {
     /// changes the kept set.
     pub missing: BTreeSet<String>,
 }
+/// The kept set of a member's revocation (`None`), or of its writing change at an index that
+/// names chain heads (`retained`).
+type KeptSets = BTreeMap<(String, Option<usize>), KeptSet>;
 /// Compute the §9.5 kept set from `kept` and `heads` over the held headers by digest.
 pub(crate) fn kept_set(
     kept: &BTreeSet<String>,
@@ -1558,8 +1630,12 @@ fn stage_one(
     let Some(member) = auth.member(&hd.author) else {
         return Stage::Unknown(Arc::new(c));
     };
-    let already =
-        known.is_some_and(|k| k.contains(&verified_key(&bytes_digest(&h.bytes), &member.request.signing)));
+    let already = known.is_some_and(|k| {
+        k.contains(&verified_key(
+            &bytes_digest(&h.bytes),
+            &member.request.signing,
+        ))
+    });
     if !skip_signature && !already {
         *sigs += 1;
         let sig =
@@ -1625,8 +1701,9 @@ struct JudgeEnv<'a> {
     auth: &'a RecordAuthority,
     keys: &'a EpochKeys,
     account: AccountId,
-    /// The §9.5 kept set of each revoked member whose revocation is on the verified branch.
-    kept: &'a BTreeMap<String, KeptSet>,
+    /// The §9.5 kept set of each revoked member whose revocation is on the verified branch, and
+    /// of each writing permission that ended.
+    kept: &'a KeptSets,
 }
 /// What the walk in fold order carries from one candidate to the next: the highest admitted
 /// clock per namespace, the budget slots reserved per author, and the `(author, id)` pairs
@@ -1738,11 +1815,21 @@ fn judge_candidate(
         hd.authority,
         hd.created.1,
         &c.digest,
+        |index| env.kept.get(&(hd.author.clone(), Some(index))),
     );
+    // Only the chain of durable records is walked: a live copy is kept by its own digest.
+    let interval = match interval {
+        Some(Retained::Unavailable) if hd.live.is_some() => Some(Retained::Lost),
+        other => other,
+    };
+    if interval == Some(Retained::Unavailable) {
+        j.outcome = Outcome::Held("unavailable");
+        return j;
+    }
     // A revoked author still has to pass the separate signed revocation below.
     // For a continuing member the law checked at the cited interval applies.
     // Its current membership was checked above in both open and closed intervals.
-    if interval == Some(false)
+    if interval == Some(Retained::Lost)
         || (member.revoked_seq.is_none()
             && interval.is_none()
             && !auth
@@ -1755,7 +1842,7 @@ fn judge_candidate(
     let entry = member.record_entry_at(&hd.namespace, hd.authority);
     let kept = match member.revoked_seq {
         None => Kept::NotKept,
-        Some(_) => match env.kept.get(&hd.author) {
+        Some(_) => match env.kept.get(&(hd.author.clone(), None)) {
             Some(set) if set.digests.contains(&c.digest) => Kept::Kept,
             Some(set) if set.incomplete => Kept::Incomplete,
             _ => Kept::NotKept,
@@ -1893,9 +1980,9 @@ fn judge_candidate(
     j
 }
 
-/// The §9.5 kept set of every member whose revocation is on the verified branch, over the
-/// candidates held.
-fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> BTreeMap<String, KeptSet> {
+/// The §9.5 kept set of every member whose revocation is on the verified branch, and of every
+/// writing permission closed with chain heads, over the candidates held.
+fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
     let owners: Vec<String> = auth
         .state()
         .members()
@@ -1904,7 +1991,8 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> BTreeMap<String, K
         .map(|m| m.request.member_id())
         .filter(|id| auth.revokes.contains_key(id))
         .collect();
-    if owners.is_empty() {
+    let retained = auth.state().retained_heads();
+    if owners.is_empty() && retained.is_empty() {
         return BTreeMap::new();
     }
     let walkable: BTreeMap<String, Walk> = cands
@@ -1926,8 +2014,12 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> BTreeMap<String, K
         .filter_map(|id| {
             let info = auth.revokes.get(&id)?;
             let set = kept_set(&info.kept, &info.heads, &id, &walkable);
-            Some((id, set))
+            Some(((id, None), set))
         })
+        .chain(retained.into_iter().map(|(id, index, heads)| {
+            let set = kept_set(&BTreeSet::new(), &heads, &id, &walkable);
+            ((id, Some(index)), set)
+        }))
         .collect()
 }
 
@@ -1958,7 +2050,7 @@ pub struct JudgeStats {
 struct Last {
     print: [u8; 32],
     keys: Vec<(String, u64)>,
-    kept: BTreeMap<String, KeptSet>,
+    kept: KeptSets,
     by_digest: BTreeMap<String, Arc<Judged>>,
     state: WalkState,
     last_key: Option<FoldKey>,
@@ -2061,11 +2153,20 @@ fn hex32(b: &[u8; 32]) -> String {
     crate::v05::encoding::hex(b)
 }
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if s.len() % 2 != 0
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return None;
     }
     let digit = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
-    Some(s.as_bytes().chunks_exact(2).map(|p| digit(p[0]) * 16 + digit(p[1])).collect())
+    Some(
+        s.as_bytes()
+            .chunks_exact(2)
+            .map(|p| digit(p[0]) * 16 + digit(p[1]))
+            .collect(),
+    )
 }
 fn unhex32(s: &str) -> Option<[u8; 32]> {
     if s.len() != 64 || !is_lower_hex(s, 64) {
@@ -2089,7 +2190,10 @@ impl JudgeCache {
         self.imported_floor = 0;
         if let Some(last) = self.last.as_mut() {
             for j in last.by_digest.values_mut() {
-                if let Some(p) = Arc::get_mut(j).and_then(|j| j.plaintext.as_mut()).and_then(std::sync::Arc::get_mut) {
+                if let Some(p) = Arc::get_mut(j)
+                    .and_then(|j| j.plaintext.as_mut())
+                    .and_then(std::sync::Arc::get_mut)
+                {
                     crate::v05::account::wipe_value(p);
                 }
             }
@@ -2112,54 +2216,63 @@ impl JudgeCache {
     }
     /// Remember an opened payload.
     pub(crate) fn opened_put(&mut self, body: &str, v: Option<Value>) {
-        self.opened.insert(body.to_string(), v.map(std::sync::Arc::new));
+        self.opened
+            .insert(body.to_string(), v.map(std::sync::Arc::new));
     }
     /// The memo of the given held records.
-    pub(crate) fn export_memo<'a>(&self, held: impl Iterator<Item = &'a HeldRecord>) -> Vec<RecordMemo> {
+    pub(crate) fn export_memo<'a>(
+        &self,
+        held: impl Iterator<Item = &'a HeldRecord>,
+    ) -> Vec<RecordMemo> {
         held.map(|h| self.memo_of(h)).collect()
     }
     fn memo_of(&self, h: &HeldRecord) -> RecordMemo {
         use sha2::{Digest, Sha256};
         {
-                let d: [u8; 32] = Sha256::digest(&h.bytes).into();
-                let entry = self.stage.get(&(h.path.clone(), d));
-                let (verified, body, plaintext, header) = match entry.map(|e| (&e.stage, &e.signing)) {
-                    Some((Stage::Ready(c), Some(sk))) => {
-                        let vk = verified_key(&d, sk);
-                        let verified = self.verified.contains(&vk);
-                        let plaintext = self.opened.get(&c.digest).cloned().flatten();
-                        // Stage one is kept only for a record whose signature verified and whose payload opened:
-                        // then nothing of the envelope but these facts is read again.
-                        let header = (verified && plaintext.is_some()).then(|| {
-                            let hd = &c.header;
-                            HeaderMemo {
-                                namespace: hd.namespace.clone(),
-                                author: hd.author.clone(),
-                                epoch: hd.epoch,
-                                id: hd.id.clone(),
-                                clock: hd.clock,
-                                authority: hd.authority,
-                                created: hd.created.clone(),
-                                level: hd.level,
-                                previous: hd.previous.clone(),
-                                nonce: crate::v05::engine::hex(&hd.nonce),
-                                live: hd.live.clone(),
-                                unknown: hd.unknown.clone(),
-                                signing: Some(crate::v05::engine::hex(sk)),
-                            }
-                        });
-                        (verified.then(|| hex32(&vk)), Some(c.digest.clone()), plaintext, header)
-                    }
-                    _ => (None, None, None, None),
-                };
-                RecordMemo {
-                    path: h.path.clone(),
-                    sha256: hex32(&d),
-                    verified,
-                    body,
-                    plaintext,
-                    header,
+            let d: [u8; 32] = Sha256::digest(&h.bytes).into();
+            let entry = self.stage.get(&(h.path.clone(), d));
+            let (verified, body, plaintext, header) = match entry.map(|e| (&e.stage, &e.signing)) {
+                Some((Stage::Ready(c), Some(sk))) => {
+                    let vk = verified_key(&d, sk);
+                    let verified = self.verified.contains(&vk);
+                    let plaintext = self.opened.get(&c.digest).cloned().flatten();
+                    // Stage one is kept only for a record whose signature verified and whose payload opened:
+                    // then nothing of the envelope but these facts is read again.
+                    let header = (verified && plaintext.is_some()).then(|| {
+                        let hd = &c.header;
+                        HeaderMemo {
+                            namespace: hd.namespace.clone(),
+                            author: hd.author.clone(),
+                            epoch: hd.epoch,
+                            id: hd.id.clone(),
+                            clock: hd.clock,
+                            authority: hd.authority,
+                            created: hd.created.clone(),
+                            level: hd.level,
+                            previous: hd.previous.clone(),
+                            nonce: crate::v05::engine::hex(&hd.nonce),
+                            live: hd.live.clone(),
+                            unknown: hd.unknown.clone(),
+                            signing: Some(crate::v05::engine::hex(sk)),
+                        }
+                    });
+                    (
+                        verified.then(|| hex32(&vk)),
+                        Some(c.digest.clone()),
+                        plaintext,
+                        header,
+                    )
                 }
+                _ => (None, None, None, None),
+            };
+            RecordMemo {
+                path: h.path.clone(),
+                sha256: hex32(&d),
+                verified,
+                body,
+                plaintext,
+                header,
+            }
         }
     }
     /// Take a memo back. The caller vouches for it (the engine, from a sealed checkpoint).
@@ -2169,16 +2282,20 @@ impl JudgeCache {
             if let Some(v) = verified {
                 self.verified.insert(v);
             }
-            let (Some(body), Some(pt)) = (m.body, m.plaintext) else { continue };
+            let (Some(body), Some(pt)) = (m.body, m.plaintext) else {
+                continue;
+            };
             if !is_lower_hex(&body, 64) {
                 continue;
             }
             self.opened.insert(body.clone(), Some(pt));
-            let (Some(h), Some(sha), true) = (m.header, unhex32(&m.sha256), verified.is_some()) else { continue };
-            let (Some(signing), Some(nonce)) = (
-                h.signing.as_deref().and_then(unhex),
-                unhex(&h.nonce),
-            ) else {
+            let (Some(h), Some(sha), true) = (m.header, unhex32(&m.sha256), verified.is_some())
+            else {
+                continue;
+            };
+            let (Some(signing), Some(nonce)) =
+                (h.signing.as_deref().and_then(unhex), unhex(&h.nonce))
+            else {
                 continue;
             };
             let header = OperationHeader {
@@ -2198,10 +2315,19 @@ impl JudgeCache {
                 live: h.live,
                 unknown: h.unknown,
             };
-            let cand = Cand { path: m.path.clone(), digest: body, header, aad: Vec::new() };
+            let cand = Cand {
+                path: m.path.clone(),
+                digest: body,
+                header,
+                aad: Vec::new(),
+            };
             self.stage.insert(
                 (m.path, sha),
-                StageEntry { author: Some(h.author), signing: Some(signing), stage: Stage::Ready(Arc::new(cand)) },
+                StageEntry {
+                    author: Some(h.author),
+                    signing: Some(signing),
+                    stage: Stage::Ready(Arc::new(cand)),
+                },
             );
         }
         self.imported_floor = self.imported_floor.max(self.opened.len());
@@ -2507,7 +2633,13 @@ fn judge_with_prepared(
         });
         // A memo taken back from a sealed checkpoint is kept until the records it covers are held (the first walks of
         // an open judge the authority side before any record is read).
-        if c.stage.len() > held.len().max(c.imported_floor).saturating_mul(2).saturating_add(64) {
+        if c.stage.len()
+            > held
+                .len()
+                .max(c.imported_floor)
+                .saturating_mul(2)
+                .saturating_add(64)
+        {
             let held_keys: BTreeSet<(String, [u8; 32])> = held
                 .iter()
                 .map(|h| (h.path.clone(), Sha256::digest(&h.bytes).into()))
@@ -2518,7 +2650,9 @@ fn judge_with_prepared(
     let records: Vec<Arc<Judged>> = records
         .into_iter()
         .enumerate()
-        .map(|(i, j)| j.unwrap_or_else(|| Arc::new(Judged::invalid(&held[i].path, malformed("not judged")))))
+        .map(|(i, j)| {
+            j.unwrap_or_else(|| Arc::new(Judged::invalid(&held[i].path, malformed("not judged"))))
+        })
         .collect();
     let (proposals, held_resolutions) = fold_proposals(auth, &records);
     Judgement {
@@ -2730,7 +2864,7 @@ pub(crate) fn judge_extend(
     }
     // From here nothing refuses: the walk resumes.
     let mut last = cache.last.take()?;
-    let kept: BTreeMap<String, KeptSet> = last.kept.clone();
+    let kept: KeptSets = last.kept.clone();
     let env = JudgeEnv {
         auth,
         keys,
@@ -3022,11 +3156,7 @@ pub fn verified_headers(auth: &RecordAuthority, held: &[HeldRecord]) -> Vec<Head
 pub fn chain_heads(headers: &[HeaderInfo], author: &str, namespace: &str) -> Vec<String> {
     let mine: Vec<&HeaderInfo> = headers
         .iter()
-        .filter(|h| {
-            h.author == author
-                && h.namespace == namespace
-                && !h.live
-        })
+        .filter(|h| h.author == author && h.namespace == namespace && !h.live)
         .collect();
     let named: BTreeSet<&str> = mine.iter().filter_map(|h| h.previous.as_deref()).collect();
     let mut heads: Vec<String> = mine
@@ -3286,14 +3416,17 @@ mod cache_tests {
             cache.opened.is_empty(),
             "normal pruning resumes after the full load"
         );
-        cache.import_memo(vec![RecordMemo {
-            path: String::new(),
-            sha256: String::new(),
-            verified: None,
-            body: Some(format!("{:064x}", 1)),
-            plaintext: Some(Value::Null.into()),
-            header: None,
-        }], auth.account());
+        cache.import_memo(
+            vec![RecordMemo {
+                path: String::new(),
+                sha256: String::new(),
+                verified: None,
+                body: Some(format!("{:064x}", 1)),
+                plaintext: Some(Value::Null.into()),
+                header: None,
+            }],
+            auth.account(),
+        );
         cache.wipe_plaintext();
         assert_eq!(cache.imported_floor, 0);
     }

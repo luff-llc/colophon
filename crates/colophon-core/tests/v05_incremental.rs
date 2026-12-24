@@ -167,6 +167,7 @@ fn journey(seed: u64, steps: usize) {
 
 #[test]
 fn the_maintained_derivation_equals_a_rebuild_after_every_step_of_random_journeys() {
+    support::before_v1();
     for seed in [
         0x9e37_79b9_7f4a_7c15u64,
         0x2545_f491_4f6c_dd1d,

@@ -132,7 +132,8 @@ record! { js = "NowPlayingProjection";
 fn busy() -> AccountError {
     AccountError::Reentered {
         code: "nowPlaying:busy".into(),
-        detail: "another call on this now-playing machine is running: run one serialised loop".into(),
+        detail: "another call on this now-playing machine is running: run one serialised loop"
+            .into(),
     }
 }
 fn coding(e: np::CodingError) -> AccountError {
@@ -262,9 +263,11 @@ impl NowPlayingCore {
                 position_timeout_ms: options.position_timeout_ms,
                 ping_ms: options.ping_ms,
             };
-            let m = np::NowPlaying::new(&member, &policy, o, seed).map_err(|e| AccountError::Malformed {
-                code: "nowPlaying:options".into(),
-                detail: e.to_string(),
+            let m = np::NowPlaying::new(&member, &policy, o, seed).map_err(|e| {
+                AccountError::Malformed {
+                    code: "nowPlaying:options".into(),
+                    detail: e.to_string(),
+                }
             })?;
             Ok(Self { s: Cell::new(m) })
         });
@@ -272,7 +275,10 @@ impl NowPlayingCore {
         r
     }
     /// Run `f` on the machine and package what it returned.
-    fn step(&self, f: impl FnOnce(&mut np::NowPlaying) -> R<(Option<u64>, Vec<np::Effect>)>) -> R<NowPlayingStep> {
+    fn step(
+        &self,
+        f: impl FnOnce(&mut np::NowPlaying) -> R<(Option<u64>, Vec<np::Effect>)>,
+    ) -> R<NowPlayingStep> {
         guard(|| {
             let mut m = self.s.lock_now(busy)?;
             let (request, effects) = f(&mut m)?;
@@ -326,12 +332,20 @@ impl NowPlayingCore {
         self.plain(|m| m.open_failed(why, now_ms))
     }
     /// The endpoint's view after a step (deliver it before that step's events).
-    pub fn cell_view(&self, view: NowPlayingCellView, now_ms: u64) -> Result<NowPlayingStep, AccountError> {
+    pub fn cell_view(
+        &self,
+        view: NowPlayingCellView,
+        now_ms: u64,
+    ) -> Result<NowPlayingStep, AccountError> {
         let v = view_in(view);
         self.plain(|m| m.cell_view(v, now_ms))
     }
     /// One event of an endpoint step, as its `event_json`, in order.
-    pub fn cell_event(&self, event_json: String, now_ms: u64) -> Result<NowPlayingStep, AccountError> {
+    pub fn cell_event(
+        &self,
+        event_json: String,
+        now_ms: u64,
+    ) -> Result<NowPlayingStep, AccountError> {
         let ev: Event = guard(|| strict!(Event, &event_json, "the session event"))?;
         self.plain(|m| m.cell_event(ev, now_ms))
     }
@@ -356,7 +370,11 @@ impl NowPlayingCore {
     }
     /// This device's playback changed. A value outside the anchor's format is
     /// `nowPlaying:<code>` and changes nothing.
-    pub fn update(&self, playback: NowPlayingCorePlayback, now_ms: u64) -> Result<NowPlayingStep, AccountError> {
+    pub fn update(
+        &self,
+        playback: NowPlayingCorePlayback,
+        now_ms: u64,
+    ) -> Result<NowPlayingStep, AccountError> {
         let p = playback_in(playback);
         self.step(|m| m.update(&p, now_ms).map(|e| (None, e)).map_err(coding))
     }
@@ -370,7 +388,11 @@ impl NowPlayingCore {
         })
     }
     /// Stop waiting: one request, or every one.
-    pub fn cancel_request(&self, request: Option<u64>, now_ms: u64) -> Result<NowPlayingStep, AccountError> {
+    pub fn cancel_request(
+        &self,
+        request: Option<u64>,
+        now_ms: u64,
+    ) -> Result<NowPlayingStep, AccountError> {
         self.plain(|m| m.cancel_request(request, now_ms))
     }
     /// The player's reading for the `ReadPosition` effect `read`.
@@ -384,7 +406,11 @@ impl NowPlayingCore {
         self.plain(|m| m.position_read(read, np::Reading::Player(p), now_ms))
     }
     /// The player has nothing loaded, for the `ReadPosition` effect `read`.
-    pub fn position_nothing_loaded(&self, read: u64, now_ms: u64) -> Result<NowPlayingStep, AccountError> {
+    pub fn position_nothing_loaded(
+        &self,
+        read: u64,
+        now_ms: u64,
+    ) -> Result<NowPlayingStep, AccountError> {
         self.plain(|m| m.position_read(read, np::Reading::NothingLoaded, now_ms))
     }
     /// The position provider failed, for the `ReadPosition` effect `read`.
@@ -408,7 +434,10 @@ impl NowPlayingCore {
         self.plain(|m| m.close(now_ms))
     }
     /// What this device does with an ask, from now on.
-    pub fn set_handoff_policy(&self, policy: NowPlayingCoreHandoffPolicy) -> Result<(), AccountError> {
+    pub fn set_handoff_policy(
+        &self,
+        policy: NowPlayingCoreHandoffPolicy,
+    ) -> Result<(), AccountError> {
         guard(|| {
             self.s.lock_now(busy)?.set_handoff_policy(policy_in(policy));
             Ok(())
@@ -463,7 +492,8 @@ impl NowPlayingCore {
         restored_anchor: Option<Vec<u8>>,
         id_seed: Vec<u8>,
     ) -> Result<std::sync::Arc<Self>, AccountError> {
-        Self::new_inner(member, policy_json, options, restored_anchor, id_seed).map(std::sync::Arc::new)
+        Self::new_inner(member, policy_json, options, restored_anchor, id_seed)
+            .map(std::sync::Arc::new)
     }
 }
 #[cfg(feature = "web05")]

@@ -133,44 +133,90 @@ fn saved_connection_creation_checks_the_writers_observed_items() {
     let mut engine = member_engine(&s.f, &s.f.host, &src, &members[0], NOW);
     let host = &mut s.f.host;
     for id in ["source", "target"] {
-        engine_write(&mut engine, host, &src, NS, "capture", json!({"id":id,"title":id}));
+        engine_write(
+            &mut engine,
+            host,
+            &src,
+            NS,
+            "capture",
+            json!({"id":id,"title":id}),
+        );
     }
     let item = json!({"kind":"item","item":"source"});
     let other = json!({"kind":"item","item":"target"});
     let evidence = json!({"item":"source","source":"exact-source"});
     let ambiguous = json!({"kind":"item","item":"source","source":"exact-source"});
-    let edge = |id: &str, source: &Value, target: &Value| json!({
-        "id":id,"connection":id,"source":source,"target":target,"parents":[],
-        "relation":"related","reason":"Context","retracted":false
-    });
+    let edge = |id: &str, source: &Value, target: &Value| {
+        json!({
+            "id":id,"connection":id,"source":source,"target":target,"parents":[],
+            "relation":"related","reason":"Context","retracted":false
+        })
+    };
     let reject = |engine: &Engine<MemSource>, payload, detail: &str| {
-        let error = engine.begin_write(NS, "reviseConnection", payload, Level::Write, [7; 32])
+        let error = engine
+            .begin_write(NS, "reviseConnection", payload, Level::Write, [7; 32])
             .expect_err("refuse before requesting a signature");
         assert!(error.to_string().contains(detail), "{error}");
     };
-    for payload in [edge("ambiguous", &ambiguous, &other), edge("mixed", &item, &evidence)] {
+    for payload in [
+        edge("ambiguous", &ambiguous, &other),
+        edge("mixed", &item, &evidence),
+    ] {
         reject(&engine, payload, "operation schema");
     }
 
     let mut revision = edge("edge", &item, &other);
-    engine_write(&mut engine, host, &src, NS, "reviseConnection", revision.clone());
-    let Outcome::Success { value, .. } = engine.query(NS, "item", json!({"id":"source"})).unwrap() else {
+    engine_write(
+        &mut engine,
+        host,
+        &src,
+        NS,
+        "reviseConnection",
+        revision.clone(),
+    );
+    let Outcome::Success { value, .. } = engine.query(NS, "item", json!({"id":"source"})).unwrap()
+    else {
         panic!("source item is readable");
     };
     let activity = &value["value"]["heads"]["activity"];
     assert!(activity.is_string());
-    engine_write(&mut engine, host, &src, NS, "delete", json!({"id":"source","expectActivity":activity}));
+    engine_write(
+        &mut engine,
+        host,
+        &src,
+        NS,
+        "delete",
+        json!({"id":"source","expectActivity":activity}),
+    );
 
     for endpoint in [&item, &evidence] {
-        reject(&engine, edge("deleted-source", endpoint, &other), "endpoint item is deleted");
-        reject(&engine, edge("deleted-target", &other, endpoint), "endpoint item is deleted");
+        reject(
+            &engine,
+            edge("deleted-source", endpoint, &other),
+            "endpoint item is deleted",
+        );
+        reject(
+            &engine,
+            edge("deleted-target", &other, endpoint),
+            "endpoint item is deleted",
+        );
     }
     for (id, parent, retracted) in [("edit", "edge", false), ("retract", "edit", true)] {
         revision["id"] = json!(id);
         revision["parents"] = json!([parent]);
         revision["retracted"] = json!(retracted);
-        engine_write(&mut engine, host, &src, NS, "reviseConnection", revision.clone());
-        let Outcome::Success { value, .. } = engine.query(NS, "connection", json!({"id":"edge"})).unwrap() else {
+        engine_write(
+            &mut engine,
+            host,
+            &src,
+            NS,
+            "reviseConnection",
+            revision.clone(),
+        );
+        let Outcome::Success { value, .. } = engine
+            .query(NS, "connection", json!({"id":"edge"}))
+            .unwrap()
+        else {
             panic!("connection is readable");
         };
         assert_eq!(value["value"]["current"]["id"], id);
@@ -295,7 +341,11 @@ fn signed_put_reports_a_named_refusal_and_the_pass_continues() {
     let home = w.s.home.clone();
     for show in ["first", "second"] {
         engine_write(
-            &mut w.phone, &mut w.host, &w.phone_src, LISTEN, "follow",
+            &mut w.phone,
+            &mut w.host,
+            &w.phone_src,
+            LISTEN,
+            "follow",
             json!({"id":show,"url":format!("https://example.org/{show}"),"title":show}),
         );
     }
@@ -310,23 +360,33 @@ fn signed_put_reports_a_named_refusal_and_the_pass_continues() {
                 return;
             }
             Step::Waiting => panic!("every request is answered"),
-            Step::NeedCall(need) => w.phone.exchange_provide_call(&home, need.ticket, b"call").unwrap(),
+            Step::NeedCall(need) => w
+                .phone
+                .exchange_provide_call(&home, need.ticket, b"call")
+                .unwrap(),
             Step::Request(request) => {
-                let refusal = if request.method == Method::Put {
-                    assert!(request.headers.iter().any(|(name, value)|
-                        name == "Authorization" && value == "Colophon Y2FsbA"));
-                    assert!(!format!("{request:?}").contains("Y2FsbA"));
-                    puts += 1;
-                    puts == 1
-                } else {
-                    false
-                };
+                let refusal =
+                    if request.method == Method::Put {
+                        assert!(request
+                            .headers
+                            .iter()
+                            .any(|(name, value)| name == "Authorization"
+                                && value == "Colophon Y2FsbA"));
+                        assert!(!format!("{request:?}").contains("Y2FsbA"));
+                        puts += 1;
+                        puts == 1
+                    } else {
+                        false
+                    };
                 let answer = if refusal {
                     resp(403, json!({"result":"refused:outOfScope"}))
                 } else {
                     w.s.sim.call(&w.host, &request, now)
                 };
-                let report = w.phone.exchange_answer(&home, request.ticket, answer).unwrap();
+                let report = w
+                    .phone
+                    .exchange_answer(&home, request.ticket, answer)
+                    .unwrap();
                 if refusal {
                     assert!(matches!(
                         report.faults.as_slice(),
@@ -848,6 +908,7 @@ impl Shared {
 /// admitted, though the owner asked to keep everything.
 #[test]
 fn check_keep_everything_revocation_loses_retained_live_copies() {
+    support::before_v1();
     let mut s = shared(&[LISTEN]);
     let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
     let ctl_id = s.f.d.clone();
@@ -902,6 +963,7 @@ fn check_keep_everything_revocation_loses_retained_live_copies() {
 /// it. Revoking with exactly that item as a head keeps nothing of it; listing it in `kept` keeps it.
 #[test]
 fn a_live_copy_named_as_a_revoke_head_is_kept_only_by_kept() {
+    support::before_v1();
     for by_kept in [false, true] {
         let mut s = shared(&[LISTEN]);
         let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
@@ -1023,6 +1085,7 @@ fn check_a_member_cannot_set_another_members_slot() {
 /// then the authority arrives. The engine must end where a cold open over the same files does.
 #[test]
 fn check_records_before_their_grant_and_revocation_equal_a_cold_open() {
+    support::before_v1();
     let mut w = notes(6);
     // A second member, granted later, writes; then the first is revoked keeping nothing.
     let second = w.f.host.identity(41);
@@ -1449,7 +1512,9 @@ fn exchange_retries_missing_bytes_and_only_replaces_verified_junk() {
     let mut other = member_engine(&w.s.f, &w.host, &src, &w.phone_id, NOW + 2_000);
     src.remove(&path);
     let faults = sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 2_000);
-    assert!(faults.iter().any(|f| matches!(f, Fault::More { feed, .. } if feed == "records")));
+    assert!(faults
+        .iter()
+        .any(|f| matches!(f, Fault::More { feed, .. } if feed == "records")));
     assert!(src.get(&path).is_none());
     assert!(other.stats().skipped_reads > 0);
     assert!(other.check_final_sync_reads().is_err());

@@ -61,7 +61,7 @@ extension DeviceLibraryFlow {
             }
             let outcome: HomesAppointment
             do {
-                outcome = try await session.appointHomes([configuration], cosigners: try otherOwnerKeys(in: session))
+                outcome = try await session.appointHomes([configuration])
             } catch let refused as HomeProvisioning.Refused {
                 notice = LibraryNotice(kind: Self.notice(for: refused))
                 return
@@ -82,8 +82,7 @@ extension DeviceLibraryFlow {
     public func makeMainHome(_ id: String) async {
         await manage { session in
             guard homes.contains(where: { $0.id == id && !$0.isMain }) else { return }
-            guard let change = SessionWorker.canonicalJSON(["policy": ["primaryHome": id]]) else { throw SessionError.invalidCommand }
-            try await session.proposeTransition(change, cosigners: try otherOwnerKeys(in: session))
+            try await session.performAct("home.main", arguments: try JSONEncoder().encode(["home": id]))
             _ = await session.syncNow()
         }
     }
@@ -95,9 +94,7 @@ extension DeviceLibraryFlow {
                 notice = LibraryNotice(kind: .homeCannotRemove)
                 return
             }
-            // Signed with every key this device can ask for, so a home that is gone is not needed as a witness (§8.7).
-            guard let change = SessionWorker.canonicalJSON(["homes": ["revoke": [id]]]) else { throw SessionError.invalidCommand }
-            try await session.proposeTransition(change, cosigners: try otherOwnerKeys(in: session))
+            try await session.performAct("home.remove", arguments: try JSONEncoder().encode(["home": id]))
             _ = await session.syncNow()
         }
     }

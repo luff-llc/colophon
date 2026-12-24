@@ -4,10 +4,8 @@ import ColophonKit
 import ColophonSavedKit
 @testable import ColophonSession
 
-/// A library with two homes, against two REAL relays (`RelayHome`): a home added to a library that already has one, with
-/// the device's owner key and the library's passkey signing (every key that can change it: a full set, spec §8.7, due as
-/// soon as the homes receipt it). The session waits for those receipts itself (`submitUntilReceipted`), so these relays
-/// run their own scheduler. The device and both relays read one test clock that moves with real time; the test never
+/// A library with two homes, against two REAL relays (`RelayHome`): a home added to a library that already has one, by
+/// the device's owner key alone, in one change of law that takes effect at once. The relays run their own scheduler. The device and both relays read one test clock that moves with real time; the test never
 /// sleeps: each exchange is followed by one relay pass, and a pass that leaves something waiting moves the clock past the
 /// home's `Retry-After`.
 @MainActor @Suite(.serialized) struct SecondHomeTests {
@@ -71,21 +69,8 @@ import ColophonSavedKit
     private func homeID(_ session: ColophonSession, _ relay: RelayHome) -> String? {
         session.homes.first { $0.endpoints.contains { $0.hasPrefix(relay.base) } }?.id
     }
-    /// The library's delay in milliseconds, as the history on the device's medium states it.
-    private func recoveryDelayMs(_ device: Device, clock: Clock) async throws -> Int64 {
-        let medium = device.medium
-        let engine = try await ColophonEngine.open(label: "test.policy", source: MediumSource(medium),
-            listing: medium.listing().map { ListedPath(path: $0.path, version: $0.version) },
-            identity: AccountIdentity(kind: .controller, id: try await KeyCustody.keyID(of: device.owner)),
-            account: try #require(device.session.libraryID), namespaces: [], saved: nil,
-            deviceKey: SecretBytes(copying: Data(repeating: 0x33, count: 32)), nowMs: clock.ms)
-        let policy = try await engine.run { try $0.policy() }
-        await engine.lock()
-        return Int64(policy.recoveryDelay) * 1000
-    }
-
-    /// The library made without a home, then the first home and a passkey (control, recover) in one transition (final at
-    /// once: no home before), then the second home appointed with the device's owner key and the passkey.
+    /// The library made without a home, then the first home and a passkey (control, recover) in one change of law, then the
+    /// second home, let in by the device's owner key.
     private func libraryWithTwoHomes(_ a: RelayHome, _ b: RelayHome, router: Router, clock: Clock) async throws -> (Device, TestPasskey) {
         let device = Device(createWithoutHome: true, clock: { clock.date })
         await device.session.create()
@@ -96,11 +81,10 @@ import ColophonSavedKit
         device.session.stopSync()
         try #require(first == .done)
         try await settle(device.session, [a], clock: clock)
-        let started = clock.ms
-        let second = try await device.session.appointHomes([appointable(b, peers: [a], router: router)], cosigners: [passkey])
+        let second = try await device.session.appointHomes([appointable(b, peers: [a], router: router)])
         device.session.stopSync()
-        #expect(second == .done, "the owner key and the passkey are every control key: appointed at once")
-        #expect(clock.ms - started < (try await recoveryDelayMs(device, clock: clock)), "never the library's delay")
+        #expect(second == .done, "in at once")
+        #expect(device.session.notices.waiting.isEmpty)
         try await settle(device.session, [a, b], clock: clock)
         try #require(current(device.session).count == 2, "\(describe(device.session))")
         return (device, passkey)
@@ -124,7 +108,7 @@ import ColophonSavedKit
         again.stopSync()
         try #require(again.phase == .ready, "\(describe(again))")
         #expect(current(again).count == 2, "the history on the device names both homes before any sync: \(describe(again))")
-        #expect(again.notices.pending.isEmpty, "the appointment is recorded, not pending")
+        #expect(again.notices.waiting.isEmpty, "the home is in, not waiting")
         try await settle(again, [a, b], clock: clock)
         try await again.perform(try .saveLink(id: "after", url: URL(string: "https://example.org/after")!, title: "After"), observed: again.observedRevision)
         let before = router.sent(to: b)
@@ -157,29 +141,24 @@ import ColophonSavedKit
         #expect(rows.contains { $0.id == "survivor" && $0.title == "Still here" && $0.url == url.absoluteString })
     }
 
-    /// (c) A stopped home is removed at once when the device's owner key and the passkey sign: a full set needs no receipt
-    /// from the home it removes.
-    @Test func aStoppedHomeIsRemovedAtOnceWithEveryControlKey() async throws {
+    /// (c) A stopped home is removed at once by the device's owner key: nothing is needed from the home it removes.
+    @Test func aStoppedHomeIsRemovedAtOnce() async throws {
         let clock = Clock()
         let a = RelayHome(base: "https://remove-a.test/v1/accounts/swift", clock: { clock.ms }, scheduling: true)
         let b = RelayHome(base: "https://remove-b.test/v1/accounts/swift", clock: { clock.ms }, scheduling: true)
         defer { a.stop(); b.stop() }
         let router = Router(); router.add(a); router.add(b)
-        let (device, passkey) = try await libraryWithTwoHomes(a, b, router: router, clock: clock)
+        let (device, _) = try await libraryWithTwoHomes(a, b, router: router, clock: clock)
         let session = device.session
         let gone = try #require(homeID(session, b))
         b.stop()
 
         // What `DeviceLibraryFlow.removeHome` signs.
-        let change = try #require(SessionWorker.canonicalJSON(["homes": ["revoke": [gone]]]))
-        let started = clock.ms
-        try await session.proposeTransition(change, cosigners: [passkey])
+        try await session.performAct("home.remove", arguments: try JSONEncoder().encode(["home": gone]))
         session.stopSync()
-        // The revocation is final once the one remaining witness, A, has a head covering it recorded (§8.7 "Final").
         try await settle(session, [a], clock: clock) { s in !current(s).contains { $0.id == gone } }
         #expect(!current(session).contains { $0.id == gone }, "removed: \(describe(session))")
         #expect(current(session).count == 1)
-        #expect(session.notices.pending.isEmpty, "not waiting out the delay")
-        #expect(clock.ms - started < (try await recoveryDelayMs(device, clock: clock)))
+        #expect(session.notices.waiting.isEmpty && session.notices.pending.isEmpty, "nothing waits")
     }
 }

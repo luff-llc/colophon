@@ -329,6 +329,7 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
             "veto",
             "recovery",
             "recoveryDelay",
+            "proveNewKeys",
             "version",
         ],
         "a law",
@@ -350,6 +351,11 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     let revision = opt_nat("revision")?;
     let amend_delay = opt_nat("amendDelay")?;
     let recovery_delay = opt_nat("recoveryDelay")?;
+    let prove_new_keys = match m.get("proveNewKeys") {
+        None => true,
+        Some(Value::Bool(b)) => *b,
+        Some(other) => return err(format!("\"proveNewKeys\" must be true or false, got {other}")),
+    };
     let opt_validator = |k: &str| -> Result<Validator, FileError> {
         m.get(k).map_or(Ok(Validator::Nobody), parse_validator)
     };
@@ -402,6 +408,7 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
         veto,
         recovery,
         recovery_delay,
+        prove_new_keys,
     })
 }
 
@@ -594,7 +601,7 @@ pub fn law_json(l: &Law) -> Value {
         .iter()
         .map(|(k, v)| (k.clone(), level_json(*v)))
         .collect();
-    json!({
+    let mut j = json!({
         "use": validator_json(&l.use_),
         "sensitive": validator_json(&l.sensitive),
         "amend": validator_json(&l.amend),
@@ -607,7 +614,12 @@ pub fn law_json(l: &Law) -> Value {
         "recovery": validator_json(&l.recovery),
         "recoveryDelay": l.recovery_delay,
         "version": LANGUAGE_VERSION,
-    })
+    });
+    // Written only when it is off, so a law that keeps the default has the digest it always had.
+    if !l.prove_new_keys {
+        j["proveNewKeys"] = json!(false);
+    }
+    j
 }
 
 pub fn world_json(w: &World) -> Value {
@@ -619,7 +631,7 @@ pub fn world_json(w: &World) -> Value {
     json!({ "accounts": accounts })
 }
 
-/// The law in the model's normal form: every field written, thresholds kept as written
+/// The law in the model's normal form: every field written (`proveNewKeys` only when false), thresholds kept as written
 /// (`{"atLeast":k,"of":[...]}`, never spelled out). Digests and account ids are taken of this.
 pub fn law_json_normal(l: &Law) -> Value {
     law_json(l)

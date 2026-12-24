@@ -107,6 +107,28 @@ impl Host {
         seed[..4].copy_from_slice(&self.counter.to_le_bytes());
         seed
     }
+    /// Each signer's signature over the statement of a change of law.
+    pub fn vote(&self, evidence: &LawEvidence) -> Vec<SignatureResult> {
+        let bytes = evidence.statement_bytes();
+        evidence
+            .signers()
+            .iter()
+            .map(|id| match (self.ids.get(id), &self.passkey) {
+                (Some(key), _) => SignatureResult {
+                    signature: key.sign(&bytes).to_vec(),
+                    assertion: None,
+                },
+                (None, Some((auth, passkey))) if passkey == id => {
+                    let a = auth.assertion(&bytes, RP, ORIGIN, 0x05, false).unwrap();
+                    SignatureResult {
+                        signature: a.signature,
+                        assertion: Some((a.assertion.authenticator_data, a.assertion.client_data)),
+                    }
+                }
+                _ => panic!("no key {id}"),
+            })
+            .collect()
+    }
     pub fn sign(&self, steps: &[SigningStep]) -> Vec<SignatureResult> {
         steps
             .iter()
@@ -184,9 +206,64 @@ impl Host {
     }
 }
 
-pub fn run(a: &mut Account, host: &Host, action: PendingAction) -> Finished {
+thread_local! {
+    static OLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From here on, this test's libraries are founded and written as they were before 1.0: a member
+/// comes in by a grant and a home by a transition. The reader still opens such histories.
+pub fn before_v1() {
+    OLD.with(|old| old.set(true));
+}
+
+pub fn old() -> bool {
+    OLD.with(std::cell::Cell::get)
+}
+
+/// Start a library, as before 1.0 when the test asks for that.
+pub fn found(
+    params: CreateParams,
+    me: Identity,
+    now_ms: i64,
+    modules: colophon_core::domain::ModuleRegistry,
+) -> colophon_core::v05::Result<Creation> {
+    if old() {
+        Creation::begin_before_v1(params, me, now_ms, modules)
+    } else {
+        Creation::begin_with_modules(params, me, now_ms, modules)
+    }
+}
+
+/// What a host signs: an action, or a change of law that needs its statement signed first.
+pub trait Signed {
+    fn action(self, a: &Account, host: &Host) -> PendingAction;
+}
+impl Signed for PendingAction {
+    fn action(self, _: &Account, _: &Host) -> PendingAction {
+        self
+    }
+}
+impl Signed for LawEvidence {
+    fn action(self, a: &Account, host: &Host) -> PendingAction {
+        let votes = host.vote(&self);
+        a.begin_law(self, votes).unwrap()
+    }
+}
+
+pub fn run(a: &mut Account, host: &Host, action: impl Signed) -> Finished {
+    let action = action.action(a, host);
     let sigs = host.sign(action.steps());
     a.finish(action, sigs).unwrap()
+}
+
+/// Do one named act of the law, signed by the device key.
+pub fn act(f: &mut Fixture, name: &str, args: Value) -> Finished {
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_act(name, &args, vec![], std::slice::from_ref(&f.d), Some(seed))
+        .unwrap();
+    run(&mut f.account, &f.host, evidence)
 }
 
 pub struct Fixture {
@@ -259,7 +336,7 @@ pub fn create_with_owner_label(namespaces: &[&str], v: u8, owner_label: &str) ->
     let p = host.passkey();
     let mut params = params(&mut host, &d, &p, &k, namespaces);
     params.controllers[0]["label"] = json!(owner_label);
-    let mut creation = Creation::begin_with_modules(
+    let mut creation = found(
         params,
         Identity::Controller(d.clone()),
         T0,
@@ -337,6 +414,14 @@ pub fn admit(f: &mut Fixture, member: &str, label: &str, kind: &str, asked: Valu
     let req = request_for(f, host, member, label, kind, asked, f.account.now_ms());
     let seed = f.host.fresh();
     let pairing = paired(f, &req);
+    if old() {
+        let action = f
+            .account
+            .begin_grant(&req.raw, granted, &[f.d.clone()], seed, pairing)
+            .unwrap();
+        run(&mut f.account, &f.host, action);
+        return;
+    }
     let action = f
         .account
         .begin_approve(&req.raw, granted, &[f.d.clone()], seed, pairing)
@@ -350,7 +435,10 @@ pub fn paired(f: &Fixture, req: &AccessRequest) -> colophon_core::v05::pairing::
     paired_on(&f.account, req)
 }
 /// The same, on `a`'s account at `a`'s time.
-pub fn paired_on(a: &Account, req: &AccessRequest) -> colophon_core::v05::pairing::ConfirmedPairing {
+pub fn paired_on(
+    a: &Account,
+    req: &AccessRequest,
+) -> colophon_core::v05::pairing::ConfirmedPairing {
     colophon_core::v05::pairing::scanned_request(
         a.id(),
         &req.raw,
@@ -1138,20 +1226,28 @@ pub fn appoint_home(f: &mut Fixture) -> String {
         assertion: None,
     };
     let req = finish_request(&prepared, &sig).unwrap();
-    let change = Change::homes(
-        json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]}),
+    if old() {
+        let change = Change::homes(
+            json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]}),
+        );
+        let action = f
+            .account
+            .begin_transition(
+                &change,
+                &[f.d.clone(), f.k.clone()],
+                TransitionRule::Control,
+            )
+            .unwrap();
+        run(&mut f.account, &f.host, action);
+        assert_eq!(f.account.record_due().unwrap().len(), 1);
+        return h;
+    }
+    act(
+        f,
+        "home.add",
+        json!({"request": b64(&req.raw), "terms": {"serves": ["home"]}}),
     );
-    let action = f
-        .account
-        .begin_transition(
-            &change,
-            &[f.d.clone(), f.k.clone()],
-            TransitionRule::Control,
-        )
-        .unwrap();
-    run(&mut f.account, &f.host, action);
-    let rec = f.account.record_due().unwrap();
-    assert_eq!(rec.len(), 1);
+    assert_eq!(f.account.homes().len(), 1);
     h
 }
 
@@ -1269,8 +1365,9 @@ pub fn engine_finish(
     e: &mut AccountEngine<MemSource>,
     host: &Host,
     src: &MemSource,
-    action: PendingAction,
+    action: impl Signed,
 ) -> colophon_core::v05::engine::Written {
+    let action = action.action(e.account(), host);
     let sigs = host.sign(action.steps());
     let w = e.finish_write(action, sigs).unwrap();
     src.publish_stores(&w.stores);

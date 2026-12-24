@@ -70,8 +70,6 @@ export class SessionJournal {
   seenActivations = new Set<bigint>();
   /** Homes that hold this host's delivery routes (true), or said they offer no registration (false). */
   routes = new Map<string, boolean>();
-  /** The change of each transition this device signed, by digest, so a dead one can be signed again. */
-  signedChanges = new Map<string, string>();
   /** Removal follow-ups the person answered, by activation seq. */
   answeredRemovals = new Set<bigint>();
 
@@ -79,7 +77,7 @@ export class SessionJournal {
     return text.encode(JSON.stringify({
       account: this.account ?? null, left: this.left, setupPending: this.setupPending, shownSeq: this.shownSeq.toString(), shownTransitions: this.shownTransitions,
       seenActivations: [...this.seenActivations].map(String), routes: Object.fromEntries(this.routes),
-      signedChanges: Object.fromEntries(this.signedChanges), answeredRemovals: [...this.answeredRemovals].map(String),
+      answeredRemovals: [...this.answeredRemovals].map(String),
     }));
   }
 
@@ -103,7 +101,6 @@ export class SessionJournal {
     j.shownTransitions = strings(m.shownTransitions);
     j.seenActivations = new Set(seqs(m.seenActivations));
     j.routes = new Map(entries(m.routes).filter((e): e is [string, boolean] => typeof e[1] === 'boolean'));
-    j.signedChanges = new Map(entries(m.signedChanges).filter((e): e is [string, string] => typeof e[1] === 'string'));
     j.answeredRemovals = new Set(seqs(m.answeredRemovals));
     return j;
   }

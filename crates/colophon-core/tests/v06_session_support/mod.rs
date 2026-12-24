@@ -33,7 +33,10 @@ impl Ghost {
         self.owed_passes.retain(|(a, p, _)| a != me && p != me);
     }
     fn expose(&mut self, me: &str, c: &Claim) {
-        let e = self.exposed.entry(me.to_owned()).or_insert_with(|| c.clone());
+        let e = self
+            .exposed
+            .entry(me.to_owned())
+            .or_insert_with(|| c.clone());
         if *c > *e {
             *e = c.clone();
         }
@@ -98,7 +101,15 @@ pub fn check_step_input(
     }) = delivered
     {
         let renewed = outs.iter().any(|o| {
-            matches!(o, Output::Event { event: Event::BecameHolder { via: Via::Renew, .. } })
+            matches!(
+                o,
+                Output::Event {
+                    event: Event::BecameHolder {
+                        via: Via::Renew,
+                        ..
+                    }
+                }
+            )
         });
         if next.holder == me && before.is_holder() && renewed {
             let reported = outs.iter().any(|o| {
@@ -130,11 +141,15 @@ pub fn check_step_input(
                     // A displaced member that holds again kept its own state.
                     ghost.owed.retain(|(_, d, _)| d != me);
                     if *via == Via::Pass {
-                        ghost.owed_passes.retain(|(a, _, c)| !(a == me && c == claim));
+                        ghost
+                            .owed_passes
+                            .retain(|(a, _, c)| !(a == me && c == claim));
                     }
                 }
                 Event::LatePass { claim, .. } => {
-                    ghost.owed_passes.retain(|(a, _, c)| !(a == me && c == claim));
+                    ghost
+                        .owed_passes
+                        .retain(|(a, _, c)| !(a == me && c == claim));
                 }
                 _ => {}
             }
@@ -145,11 +160,17 @@ pub fn check_step_input(
             Output::Send { frame } => {
                 if let Body::Bye { claim: Some(c), .. } = &frame.body {
                     if c.holder == me {
-                        ghost.released.entry(me.to_owned()).or_default().insert(c.clone());
+                        ghost
+                            .released
+                            .entry(me.to_owned())
+                            .or_default()
+                            .insert(c.clone());
                     }
                 }
                 if matches!(frame.body, Body::Take { .. }) || frame.body.is_holder_frame() {
-                    if let (Some(c), false) = (frame.body.claim(), matches!(frame.body, Body::Pass { .. })) {
+                    if let (Some(c), false) =
+                        (frame.body.claim(), matches!(frame.body, Body::Pass { .. }))
+                    {
                         if c.holder == me {
                             let c = c.clone();
                             ghost.expose(me, &c);
@@ -293,8 +314,14 @@ pub fn check_converged_topo(members: &[Session], reach: &[Vec<bool>]) -> Result<
         }
     }
     for c in 0..n {
-        let joined: Vec<usize> = (0..n).filter(|i| comp[*i] == c && members[*i].joined()).collect();
-        let holders: Vec<usize> = joined.iter().copied().filter(|i| members[*i].is_holder()).collect();
+        let joined: Vec<usize> = (0..n)
+            .filter(|i| comp[*i] == c && members[*i].joined())
+            .collect();
+        let holders: Vec<usize> = joined
+            .iter()
+            .copied()
+            .filter(|i| members[*i].is_holder())
+            .collect();
         if holders.is_empty() {
             // No live holder: dead claims may differ (G4).
             continue;
@@ -303,7 +330,10 @@ pub fn check_converged_topo(members: &[Session], reach: &[Vec<bool>]) -> Result<
             return Err(format!(
                 "G4: {} members of one component act as holder: {:?}",
                 holders.len(),
-                holders.iter().map(|i| members[*i].me().to_owned()).collect::<Vec<_>>()
+                holders
+                    .iter()
+                    .map(|i| members[*i].me().to_owned())
+                    .collect::<Vec<_>>()
             ));
         }
         let h = holders[0];
@@ -320,7 +350,10 @@ pub fn check_converged_topo(members: &[Session], reach: &[Vec<bool>]) -> Result<
                     hm.accepted().map(show_claim)
                 ));
             }
-            if m != h && reach[h][m] && (!s.synced() || s.seq() != hm.seq() || s.state() != hm.state()) {
+            if m != h
+                && reach[h][m]
+                && (!s.synced() || s.seq() != hm.seq() || s.state() != hm.state())
+            {
                 return Err(format!(
                     "G4: {} at seq {} synced {} state {:?} differs from holder {} at seq {} state {:?}",
                     s.me(),
@@ -347,7 +380,11 @@ pub fn show_output(o: &Output) -> String {
             show_body(&frame.body)
         ),
         Output::Persist { claim, released } => {
-            format!("persist {}{}", show_claim(claim), if *released { " (released)" } else { "" })
+            format!(
+                "persist {}{}",
+                show_claim(claim),
+                if *released { " (released)" } else { "" }
+            )
         }
         Output::Forward { to, frame } => format!(
             "forward ->{to} [{}'s {}]",
@@ -368,7 +405,12 @@ pub fn show_claim(c: &Claim) -> String {
 pub fn show_body(b: &Body) -> String {
     let s = |x: &Bytes| String::from_utf8_lossy(&x.0).into_owned();
     match b {
-        Body::Hello { seen, lapsed, heard, .. } => format!(
+        Body::Hello {
+            seen,
+            lapsed,
+            heard,
+            ..
+        } => format!(
             "hello seen={} heard={heard:?} lapsed={lapsed}",
             seen.as_ref().map_or("null".into(), |x| format!(
                 "{}@{:?}",
@@ -383,7 +425,10 @@ pub fn show_body(b: &Body) -> String {
         } => format!("state {}@{seq} {:?}", show_claim(claim), s(snapshot)),
         Body::Beat { claim, seq } => format!("beat {}@{seq}", show_claim(claim)),
         Body::Msg {
-            claim, seq, payload, ..
+            claim,
+            seq,
+            payload,
+            ..
         } => format!("msg {}@{seq} {:?}", show_claim(claim), s(payload)),
         Body::Pass {
             claim,
@@ -399,11 +444,19 @@ pub fn show_body(b: &Body) -> String {
         Body::Take { claim, .. } => format!("take {}", show_claim(claim)),
         Body::Ask { claim } => format!("ask {}", show_claim(claim)),
         Body::Decline { claim } => format!("decline {}", show_claim(claim)),
-        Body::Bye { claim, leaving } => format!("bye {:?} leaving={leaving}", claim.as_ref().map(show_claim)),
-        Body::Yielded { claim, snapshot, .. } => {
+        Body::Bye { claim, leaving } => {
+            format!("bye {:?} leaving={leaving}", claim.as_ref().map(show_claim))
+        }
+        Body::Yielded {
+            claim, snapshot, ..
+        } => {
             format!("yielded {} {:?}", show_claim(claim), s(snapshot))
         }
-        Body::Ack { yielded, passed } => format!("ack yielded={:?} passed={:?}", yielded.as_ref().map(show_claim), passed.as_ref().map(show_claim)),
+        Body::Ack { yielded, passed } => format!(
+            "ack yielded={:?} passed={:?}",
+            yielded.as_ref().map(show_claim),
+            passed.as_ref().map(show_claim)
+        ),
         other => other.kind().to_owned(),
     }
 }
@@ -425,7 +478,13 @@ pub struct Prefix {
 impl Prefix {
     /// The holder sent `frame` (fold `latest` only).
     pub fn sent(&mut self, frame: &Frame) {
-        if let Body::Msg { claim, seq, payload, .. } = &frame.body {
+        if let Body::Msg {
+            claim,
+            seq,
+            payload,
+            ..
+        } = &frame.body
+        {
             self.msgs.insert((claim.clone(), *seq), payload.clone());
             let top = self.top.entry(claim.clone()).or_insert(0);
             *top = (*top).max(*seq);
@@ -440,7 +499,12 @@ impl Prefix {
             let key = (c.clone(), s.seq());
             if let Some(old) = self.held.get(&key) {
                 if old != s.state() && s.synced() {
-                    return Err(format!("G4: holder {} changed its state at {} seq {}", s.me(), show_claim(&c), s.seq()));
+                    return Err(format!(
+                        "G4: holder {} changed its state at {} seq {}",
+                        s.me(),
+                        show_claim(&c),
+                        s.seq()
+                    ));
                 }
             } else if s.synced() {
                 self.held.insert(key, s.state().clone());
@@ -459,9 +523,24 @@ impl Prefix {
         let key = (c.clone(), s.seq());
         match self.held.get(&key).or_else(|| self.msgs.get(&key)) {
             Some(st) if st == s.state() => Ok(()),
-            Some(_) => Err(format!("G4: {} at {} seq {} holds a state its holder never had there", s.me(), show_claim(&c), s.seq())),
-            None if s.seq() > top => Err(format!("G4: {} at {} seq {} is ahead of its holder (seq {top})", s.me(), show_claim(&c), s.seq())),
-            None => Err(format!("G4: {} at {} seq {} holds a position its holder never had", s.me(), show_claim(&c), s.seq())),
+            Some(_) => Err(format!(
+                "G4: {} at {} seq {} holds a state its holder never had there",
+                s.me(),
+                show_claim(&c),
+                s.seq()
+            )),
+            None if s.seq() > top => Err(format!(
+                "G4: {} at {} seq {} is ahead of its holder (seq {top})",
+                s.me(),
+                show_claim(&c),
+                s.seq()
+            )),
+            None => Err(format!(
+                "G4: {} at {} seq {} holds a position its holder never had",
+                s.me(),
+                show_claim(&c),
+                s.seq()
+            )),
         }
     }
 }

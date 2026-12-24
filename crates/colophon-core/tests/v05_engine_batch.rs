@@ -770,7 +770,10 @@ fn a_batch_reading_pass_still_skips_other_authors_records() {
     assert_eq!(count(&reqs, "Get /records/ops/"), 0, "{reqs:?}");
     assert_eq!(notebooks(&r), 3 + 2 + 1);
     // Only the reader's own records go up; none of the other member's.
-    let puts: Vec<&String> = reqs.iter().filter(|q| q.starts_with("Put /records/")).collect();
+    let puts: Vec<&String> = reqs
+        .iter()
+        .filter(|q| q.starts_with("Put /records/"))
+        .collect();
     assert!(
         puts.iter().any(|q| q.contains(&format!("/{}/", ids[1]))),
         "{puts:?}"

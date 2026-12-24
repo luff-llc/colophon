@@ -977,12 +977,25 @@ fn the_first_rows_come_from_the_saved_fold_and_the_load_runs_when_needed() {
     r.unlock_epochs_before_load(w.f.host.answer_epochs(&w.member, steps))
         .unwrap();
     assert!(r.is_load_deferred());
-    assert!(r.query("notes", "notebooks", json!({})).is_err(), "records not loaded yet");
+    assert!(
+        r.query("notes", "notebooks", json!({})).is_err(),
+        "records not loaded yet"
+    );
     let early = r.query_saved("notes", "notebooks", json!({})).unwrap();
     assert_eq!(early, want);
     let reader = r.saved_reader().expect("a reader apart from the engine");
-    assert_eq!(reader.query("notes", "notebooks", &json!({})).unwrap().unwrap(), want);
-    assert_eq!(r.revisions(), e.revisions(), "the revisions the saved state recorded");
+    assert_eq!(
+        reader
+            .query("notes", "notebooks", &json!({}))
+            .unwrap()
+            .unwrap(),
+        want
+    );
+    assert_eq!(
+        r.revisions(),
+        e.revisions(),
+        "the revisions the saved state recorded"
+    );
     r.ensure_loaded().unwrap();
     assert!(!r.is_load_deferred());
     assert!(r.take_load_changes().is_some());
@@ -1029,10 +1042,16 @@ fn the_saved_fold_does_not_answer_for_records_it_never_folded() {
     // An ordinary save after the new record leaves the fold part behind (it is sealed again only past a tail).
     let behind = r.save([7; 32]).unwrap();
     let b = open_before_load(&w, &behind);
-    assert!(b.query_saved("notes", "notebooks", json!({})).is_err(), "the part is behind the fold");
+    assert!(
+        b.query_saved("notes", "notebooks", json!({})).is_err(),
+        "the part is behind the fold"
+    );
     let fresh = r.save_for_next_open([8; 32]).unwrap();
     let f = open_before_load(&w, &fresh);
-    assert_eq!(f.query_saved("notes", "notebooks", json!({})).unwrap(), want);
+    assert_eq!(
+        f.query_saved("notes", "notebooks", json!({})).unwrap(),
+        want
+    );
 }
 
 /// The saved record notes stay sealed until the load, so a damaged one is found late. It is refused then exactly as at an
@@ -1057,16 +1076,26 @@ fn a_damaged_note_found_at_the_load_is_refused_and_what_it_covered_is_judged_aga
     bytes[middle] ^= 1;
 
     let mut r = open_before_load(&w, &bad);
-    assert_eq!(r.query_saved("notes", "notebooks", json!({})).unwrap(), want);
+    assert_eq!(
+        r.query_saved("notes", "notebooks", json!({})).unwrap(),
+        want
+    );
     r.ensure_loaded().unwrap();
     assert_eq!(r.stats().refused_parts, 1);
     assert!(matches!(r.open_mode(), OpenMode::Invalidated(why) if why.contains(&note)));
-    assert!(r.stats().signatures_verified >= 8, "every record it covered was verified again");
+    assert!(
+        r.stats().signatures_verified >= 8,
+        "every record it covered was verified again"
+    );
     assert_eq!(view(&r), rows);
     let healed = r.save([2; 32]).unwrap().over(&bad);
     let mut again = open_before_load(&w, &healed);
     again.ensure_loaded().unwrap();
-    assert_eq!(*again.open_mode(), OpenMode::Resumed, "the next save wrote it again");
+    assert_eq!(
+        *again.open_mode(),
+        OpenMode::Resumed,
+        "the next save wrote it again"
+    );
     assert_eq!(again.stats().refused_parts, 0);
 }
 
@@ -1087,15 +1116,27 @@ fn a_write_before_the_notes_are_checked_waits_for_the_load() {
     for saved in [saved, damaged] {
         let mut r = open_before_load(&w, &saved);
         let write = |r: &Engine<MemSource>| {
-            r.begin_write("notes", "createNotebook", json!({"id": "early", "title": "Early"}), Level::Write, [3; 32])
+            r.begin_write(
+                "notes",
+                "createNotebook",
+                json!({"id": "early", "title": "Early"}),
+                Level::Write,
+                [3; 32],
+            )
         };
         assert!(write(&r).is_err(), "a write");
         assert!(r.save([4; 32]).is_err(), "a save");
         assert!(r.exchange_next("any").is_err(), "a sync step");
         assert!(r.view("notes").is_err(), "a judged read");
-        assert!(r.is_load_deferred(), "a refused call loads nothing by itself");
+        assert!(
+            r.is_load_deferred(),
+            "a refused call loads nothing by itself"
+        );
         r.ensure_loaded().unwrap();
-        assert!(write(&r).unwrap().is_ok(), "the same write, once the records are judged");
+        assert!(
+            write(&r).unwrap().is_ok(),
+            "the same write, once the records are judged"
+        );
     }
 }
 
@@ -1109,8 +1150,13 @@ fn an_empty_namespace_answers_from_its_saved_fold() {
     let saved = e.save([9; 32]).unwrap();
     let r = open_before_load(&w, &saved);
     assert!(r.is_load_deferred());
-    assert_eq!(r.query_saved("notes", "notebooks", json!({})).unwrap(), want);
-    assert!(r.saved_reader().is_some_and(|s| s.namespaces().iter().any(|n| n == "notes")));
+    assert_eq!(
+        r.query_saved("notes", "notebooks", json!({})).unwrap(),
+        want
+    );
+    assert!(r
+        .saved_reader()
+        .is_some_and(|s| s.namespaces().iter().any(|n| n == "notes")));
 }
 
 /// A part is named by what it holds and everything it is sealed under: the same fold saved by an open that reads one
@@ -1123,18 +1169,36 @@ fn a_part_sealed_under_another_scope_is_another_name() {
         let mut o = EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
             .with_modules(support::data_modules::registry());
         o.namespaces = namespaces;
-        let mut e = Engine::open(w.src.clone(), w.src.listing(), Identity::Member(w.member.clone()), o, saved,
-            w.f.account.now_ms()).unwrap();
+        let mut e = Engine::open(
+            w.src.clone(),
+            w.src.listing(),
+            Identity::Member(w.member.clone()),
+            o,
+            saved,
+            w.f.account.now_ms(),
+        )
+        .unwrap();
         let steps = e.begin_unlock_epochs();
-        e.finish_unlock_epochs(w.f.host.answer_epochs(&w.member, steps)).unwrap();
+        e.finish_unlock_epochs(w.f.host.answer_epochs(&w.member, steps))
+            .unwrap();
         e
     };
     let mut narrow = opened(vec!["notes".into()], None);
     let a = narrow.save_for_next_open([1; 32]).unwrap();
     let mut wide = opened(vec!["notes".into(), "library.devices".into()], None);
     let b = wide.save_for_next_open([2; 32]).unwrap();
-    let names = |s: &Saved| s.parts.keys().cloned().collect::<std::collections::BTreeSet<_>>();
-    assert!(names(&a).is_disjoint(&names(&b)), "{:?} / {:?}", names(&a), names(&b));
+    let names = |s: &Saved| {
+        s.parts
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert!(
+        names(&a).is_disjoint(&names(&b)),
+        "{:?} / {:?}",
+        names(&a),
+        names(&b)
+    );
     // A host that kept the narrow scope's files too: the header names only its own parts, so the others are not read.
     let mut held = b.clone();
     held.parts.extend(a.parts.clone());
@@ -1155,7 +1219,10 @@ fn a_kept_part_that_is_missing_or_changed_opens_cold_once_and_is_written_again()
     write_one(&mut w, "late", "Late");
     e.refresh(w.src.listing()).unwrap();
     let second = e.save([2; 32]).unwrap();
-    assert!(!second.kept.is_empty(), "the parts from before stay where the host keeps them");
+    assert!(
+        !second.kept.is_empty(),
+        "the parts from before stay where the host keeps them"
+    );
     assert!(second.kept.iter().all(|n| first.parts.contains_key(n)));
     let held = second.clone().over(&first);
     let want = open(&w, &w.src, w.src.listing(), Some(&held));
@@ -1172,17 +1239,29 @@ fn a_kept_part_that_is_missing_or_changed_opens_cold_once_and_is_written_again()
             // The tag at the end (the header names another sealing) or a byte inside (the seal does not open).
             _ => {
                 let bytes = bad.parts.get_mut(&victim).unwrap();
-                let n = if damage == "changed" { bytes.len() - 1 } else { bytes.len() / 2 };
+                let n = if damage == "changed" {
+                    bytes.len() - 1
+                } else {
+                    bytes.len() / 2
+                };
                 bytes[n] ^= 1;
             }
         }
         let mut r = open(&w, &w.src, w.src.listing(), Some(&bad));
         assert_eq!(r.stats().refused_parts, 1, "{damage}");
-        assert!(matches!(r.open_mode(), OpenMode::Invalidated(_)), "{damage}");
+        assert!(
+            matches!(r.open_mode(), OpenMode::Invalidated(_)),
+            "{damage}"
+        );
         assert_eq!(view(&r), rows, "{damage}: opened cold, the same rows");
         let healed = r.save([3; 32]).unwrap();
-        assert!(healed.parts.keys().any(|n| n.split_once('/').map(|x| x.0) == victim.split_once('/').map(|x| x.0)),
-            "{damage}: a part for that namespace is written again");
+        assert!(
+            healed
+                .parts
+                .keys()
+                .any(|n| n.split_once('/').map(|x| x.0) == victim.split_once('/').map(|x| x.0)),
+            "{damage}: a part for that namespace is written again"
+        );
         let again = open(&w, &w.src, w.src.listing(), Some(&healed.over(&bad)));
         assert_eq!(again.stats().refused_parts, 0, "{damage}");
         assert_eq!(*again.open_mode(), OpenMode::Resumed, "{damage}");
@@ -1204,5 +1283,9 @@ fn saving_and_compacting_never_move_the_revisions() {
     assert_eq!(e.revisions(), seen);
     assert!(!e.wants_compaction());
     let r = open_before_load(&w, &saved);
-    assert_eq!(r.revisions(), seen, "the saved revisions are the ones the load derives");
+    assert_eq!(
+        r.revisions(),
+        seen,
+        "the saved revisions are the ones the load derives"
+    );
 }

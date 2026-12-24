@@ -67,8 +67,8 @@ impl HomeRefusal {
             // Paid access that ended, or a slot the home closed.
             "lapsed" | "subscriptionLapsed" | "closed" => HomeRefusal::AccessEnded,
             // Never paid for, or never given: access to add, not access that ended.
-            "notSubscribed" | "noEntitlement" | "notProvisioned" | "boundElsewhere" | "notGranted"
-            | "outOfScope" => HomeRefusal::NeedsAccess,
+            "notSubscribed" | "noEntitlement" | "notProvisioned" | "boundElsewhere"
+            | "notGranted" | "outOfScope" => HomeRefusal::NeedsAccess,
             _ => return None,
         })
     }
@@ -170,9 +170,11 @@ impl Reason {
             | PasskeyForAnotherLibrary
             | EarlierHomeUnreachable
             | KeptHomeUnreachable
-            | BringInStopped | WriteRefused | ChangedSinceSeen | ForAnotherLibrary | InvalidChange => {
-                StillWorks::Everything
-            }
+            | BringInStopped
+            | WriteRefused
+            | ChangedSinceSeen
+            | ForAnotherLibrary
+            | InvalidChange => StillWorks::Everything,
             TooManyWaiting => StillWorks::ReadingOnDevice,
             UpdateRequired | HomeGone | TestLibraryEnded { .. } => StillWorks::ReadingOnDevice,
             Removed { can_still_read, .. } => {
@@ -243,7 +245,12 @@ impl Reason {
 
     /// What every platform shows for this reason, so no platform keeps its own table.
     pub fn info(&self) -> ReasonInfo {
-        ReasonInfo { still_works: self.still_works(), way_on: self.way_on(), quiet: self.is_quiet(), bug: self.is_bug() }
+        ReasonInfo {
+            still_works: self.still_works(),
+            way_on: self.way_on(),
+            quiet: self.is_quiet(),
+            bug: self.is_bug(),
+        }
     }
 }
 

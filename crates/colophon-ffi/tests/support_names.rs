@@ -226,7 +226,10 @@ pub fn scan(feature: &str, glue: Option<&Path>) -> BTreeSet<String> {
             let callbacks = combine.split_once(&declaration).unwrap().1;
             for line in callbacks.lines().take_while(|line| *line != "}") {
                 if let Some(method) = line.trim().strip_prefix("fn ") {
-                    out.insert(format!("callback:{interface}.{}", method.split('(').next().unwrap()));
+                    out.insert(format!(
+                        "callback:{interface}.{}",
+                        method.split('(').next().unwrap()
+                    ));
                 }
             }
         }
@@ -249,7 +252,10 @@ pub fn scan(feature: &str, glue: Option<&Path>) -> BTreeSet<String> {
             ("fn call_read(", "callback:HostSource.read"),
             ("fn call_read_blob(", "callback:HostSource.read_blob"),
             // A JS source answers `read_many` through `callRead`, one path at a time.
-            ("fn read_many(&self, paths: Vec<String>)", "callback:HostSource.read_many"),
+            (
+                "fn read_many(&self, paths: Vec<String>)",
+                "callback:HostSource.read_many",
+            ),
         ] {
             if text.contains(decl) {
                 out.insert(name.to_string());

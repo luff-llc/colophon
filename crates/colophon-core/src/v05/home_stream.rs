@@ -438,8 +438,14 @@ mod tests {
             ("delegation", Some(Value::Null)),
             ("delegation", Some(serde_json::json!({}))),
             ("delegation", Some(serde_json::json!({"anything": [1, 2]}))),
-            ("delegation", Some(serde_json::json!({"body": "e30=", "signature": zeros(64)}))),
-            ("delegation", Some(serde_json::json!({"body": zeros(1_500), "signature": zeros(64)}))),
+            (
+                "delegation",
+                Some(serde_json::json!({"body": "e30=", "signature": zeros(64)})),
+            ),
+            (
+                "delegation",
+                Some(serde_json::json!({"body": zeros(1_500), "signature": zeros(64)})),
+            ),
         ] {
             let mut b = body();
             match value {
@@ -507,9 +513,11 @@ mod tests {
         // Not an object, not strict JSON, or not canonical.
         let canonical_text = String::from_utf8(frame(body())).unwrap();
         let spaced = canonical_text.replacen(':', ": ", 1);
-        let reordered = serde_json::to_string(&body())
-            .unwrap()
-            .replacen("{\"account\"", "{\"zz\":0,\"account\"", 1);
+        let reordered = serde_json::to_string(&body()).unwrap().replacen(
+            "{\"account\"",
+            "{\"zz\":0,\"account\"",
+            1,
+        );
         let duplicate = canonical_text.replacen("{", "{\"account\":\"x\",", 1);
         let escaped = canonical_text.replacen("now-playing", "now\\u002dplaying", 1);
         let float = canonical_text.replacen("\"n\":1", "\"n\":1.0", 1);

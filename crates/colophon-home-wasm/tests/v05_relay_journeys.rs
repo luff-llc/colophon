@@ -12,7 +12,6 @@ mod support_relay;
 use support_relay::*;
 use colophon_core::blobs::BlobRead;
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::RevokeKeep;
 use colophon_core::v05::engine::blobs::BlobAvailability;
 use colophon_core::v05::engine::exchange::Fault;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -416,7 +415,7 @@ fn journey_reading_a_required_original_an_optional_image_and_a_revoked_device() 
     let seed = host.fresh();
     let action = ctl
         .account()
-        .begin_revoke(&old_id, &RevokeKeep::Everything, &[s.f.d.clone()], seed)
+        .begin_act("device.remove", &json!({"key": old_id}), vec![], &[s.f.d.clone()], Some(seed))
         .unwrap();
     engine_finish(&mut ctl, &host, &ctl_src, action);
     let faults = relay_pass(&mut ctl, &ctl_src, &home, &mut wire, &host, NOW + 4_000);

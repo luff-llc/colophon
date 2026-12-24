@@ -5,16 +5,16 @@
 //! library ([`Account::law_change_from`]), so it judges the change itself and signs no more
 //! than it was shown. Both then build the same body: the change says when it was made and at
 //! which head, and a copy of the library that is at another head refuses it.
-use super::{authority, evidence_law, Account, LawChange, LawEvidence};
+use super::{authority, Account, LawChange, LawEvidence};
 use crate::v05::encoding::decode_base64;
 use crate::v05::encoding::bounds;
 use crate::v05::{malformed, require, Result};
 use colophon_law::{file, model};
 use serde_json::{json, Map, Value};
 
-const FIELDS: [&str; 13] = [
+const FIELDS: [&str; 16] = [
     "account", "seq", "head", "change", "law", "keys", "issued", "accounts", "members", "access",
-    "removed", "retained", "by",
+    "removed", "retained", "by", "founded", "links", "proofs",
 ];
 
 impl LawEvidence {
@@ -52,7 +52,9 @@ impl Account {
             LawChange::Cancel => {
                 model::speaks(&world, keys, &law.amend) || model::speaks(&world, keys, &law.veto)
             }
-            LawChange::Act(name) => st.permits_at(keys, name, self.now_ms),
+            LawChange::Admit(name) | LawChange::Act(name) => {
+                st.permits_at(keys, name, self.now_ms)
+            }
         }
     }
 
@@ -86,16 +88,21 @@ impl Account {
             "account": self.id().as_str(), "seq": seq, "head": head,
             "keys": evidence.keys, "issued": evidence.issued_ms, "by": evidence.signers[0],
             "members": c.members, "access": c.access, "removed": c.removed, "retained": c.retained,
+            "founded": c.founded, "links": c.links, "proofs": c.proofs,
         });
         out["change"] = json!(match &evidence.change {
             LawChange::Amend(_) => "amend",
             LawChange::Propose(_) => "propose",
             LawChange::ProposeRecovery(_) => "proposeRecovery",
             LawChange::Cancel => "cancel",
-            LawChange::Act(_) => return Err(malformed("a named act is signed by itself")),
+            LawChange::Admit(_) | LawChange::Act(_) => {
+                return Err(malformed("a named act is signed by itself"))
+            }
         });
-        if !matches!(evidence.change, LawChange::Cancel) {
-            out["law"] = file::law_json(&evidence_law(&evidence.change));
+        if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
+            &evidence.change
+        {
+            out["law"] = file::law_json(law);
         }
         out["accounts"] = Value::Object(
             c.accounts.iter().map(|(id, law)| (id.clone(), file::law_json(law))).collect(),
@@ -139,7 +146,7 @@ impl Account {
         let statement = match &change {
             LawChange::Amend(law) | LawChange::Propose(law) => authority::statement(st, law),
             LawChange::ProposeRecovery(law) => authority::recovery_statement(st, law),
-            LawChange::Cancel | LawChange::Act(_) => authority::cancel_statement(st),
+            LawChange::Cancel | LawChange::Admit(_) | LawChange::Act(_) => authority::cancel_statement(st),
         };
         let by = text("by")?.to_owned();
         require(by != cosigner, "this key signed that change already: another owner signs it")?;
@@ -147,6 +154,12 @@ impl Account {
         for (id, v) in o.get("accounts").and_then(Value::as_object).ok_or_else(bad)? {
             accounts.insert(id.clone(), law(v)?);
         }
+        let texts = |name: &str| o.get(name).and_then(Value::as_object).ok_or_else(bad);
+        let mut founded = std::collections::BTreeMap::new();
+        for (id, nonce) in texts("founded")? {
+            founded.insert(id.clone(), nonce.as_str().ok_or_else(bad)?.to_owned());
+        }
+        let proofs = texts("proofs")?.iter().map(|(id, v)| (id.clone(), v.clone())).collect();
         Ok(LawEvidence {
             change,
             statement,
@@ -160,9 +173,14 @@ impl Account {
                 access: list("access")?,
                 removed: list("removed")?,
                 retained: list("retained")?,
+                founded,
+                links: list("links")?,
+                proofs,
             },
             approved: true,
             copies: Vec::new(),
+            library: self.id().as_str().to_owned(),
+            prove: st.proves_new_keys(),
         })
     }
 
