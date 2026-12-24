@@ -239,8 +239,12 @@ pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -
             .iter()
             .any(|s| s.engine.account().is_combined_frozen())
     {
-        // Publish a previously recorded successor before syncing its readers on a retry.
-        source.sort_by_key(|s| s.engine.account().combined_into().is_none());
+        // Publish a previously recorded successor before syncing its readers on a retry. A key
+        // of the library goes before them too: its sync may record what is due, and a preview
+        // must bind the history every reader then has.
+        source.sort_by_key(|s| {
+            (s.engine.account().combined_into().is_none(), !s.member.controller)
+        });
         source.retain_mut(|session| match session.sync_required(env) {
             Ok(()) => true,
             Err(error) => {
