@@ -10,6 +10,7 @@ import {
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
 import { libraryAddress, parseAddress } from '../src/session/address.js';
+import { keyIdOf } from '../src/session/keys.js';
 import { decodeSaved, encodeSaved, SavedStateCache, SessionJournal } from '../src/session/private.js';
 import { raceAbort } from '../src/session/errors.js';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
@@ -470,6 +471,55 @@ describe('a session without a home', () => {
     expect(asked).toEqual([undefined, true]);
     device.close();
   });
+
+  test('a due change takes effect only after a sync with the home since it was due', async () => {
+    const relay = await RelayHome.make(host, `https://wait.test/v1/accounts/js-${crypto.randomUUID().slice(0, 8)}`);
+    const direct = relay.transport(); let offline = false;
+    const transport: HomeTransport = { send: (request, signal) => offline ? Promise.reject(new HomeTransportError('offline', 'no network')) : direct.send(request, signal) };
+    const device = await Device.make({ homes: [{ endpoint: `${relay.base}/`, label: 'Relay', transport,
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    const { session } = device;
+    const synced = async (): Promise<void> => { expect([await settle(device), device.describe()]).toEqual([true, device.describe()]); };
+    const add = async (label: string): Promise<string> => {
+      await session.addController(await WebCryptoKeyProvider.generate(), label, [glue.ControllerRole.Approve, glue.ControllerRole.Control]);
+      await synced();
+      const [change] = session.notices.waiting;
+      expect(change?.addsKeys[0]?.label).toBe(label);
+      await sleep(Math.max(0, Number(change!.dueMs) - Date.now()) + 1_500);
+      return change!.id;
+    };
+    try {
+      await session.create();
+      session.stopSync();
+      await synced();
+      await session.performAct('delay.set', { seconds: 2, veto: { key: await keyIdOf(await WebCryptoKeyProvider.generate()) } });
+      await synced();
+
+      await add('First');
+      expect((await session.worker.recordDue()).notices.waiting.length).toBe(1);
+      offline = true;
+      expect(await session.syncNow()).toBe(false);
+      expect((await session.worker.recordDue()).notices.waiting.length).toBe(1);
+      offline = false;
+      await synced();
+      expect((await session.worker.recordDue()).notices.waiting.length).toBe(0);
+      await synced();
+
+      const second = await add('Second');
+      offline = true;
+      await expect(session.enactChange(second)).rejects.toMatchObject({ code: 'notReady' });
+      expect(session.notices.waiting.length).toBe(1);
+      offline = false;
+      await session.enactChange(second);
+      expect(session.notices.waiting.length).toBe(0);
+      await synced();
+
+      const third = await add('Third');
+      offline = true;
+      await session.enactChange(third, { withoutLateWrites: true });
+      expect(session.notices.waiting.length).toBe(0);
+    } finally { device.close(); }
+  }, 60_000);
 
   test('a store that refuses a finished write leaves nothing half applied and the session recovers', async () => {
     const device = await Device.make();

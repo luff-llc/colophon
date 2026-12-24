@@ -7,7 +7,9 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.minutes
@@ -353,6 +355,53 @@ class DeviceAppsTest {
 
     private suspend fun refused(block: suspend () -> Unit) {
         try { block(); fail("expected a refusal") } catch (_: SessionError.DestinationChanged) {}
+    }
+
+    /** Let In gives the records on the screen, with their limits and the end the person chose, and nothing else. */
+    @Test(timeout = 300_000)
+    fun letInGivesOnlyWhatTheScreenShows() = runBlocking<Unit> {
+        val relay = RelayHome(base)
+        val made = ArrayList<App>()
+        val passkey = TestPasskey()
+        val passkeys = object : LibraryPasskeys {
+            override suspend fun register(account: String, name: String) =
+                RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+            override fun authenticator() = passkey.authenticator()
+            override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
+            override fun isCancellation(error: Throwable) = false
+        }
+        val app = App("Taupe", "notes", mutableListOf(), relay).also { made.add(it) }
+        val owner = DeviceLibraryFlow(app.device, LibraryFlowSettings(appName = "Taupe", relyingParty = passkey.rp, homeFor = { "$base/" },
+            homeLabel = "Test home", homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }), passkeys, SoftwareKeys())
+        try {
+            owner.start()
+            owner.startNewLibrary()
+            owner.addPasskey()
+            val session = assertIs<LibraryFlowState.Open>(owner.state.value).session
+            settle(session)
+            val service = ServiceTerms("https://door.test/v1/provision", listOf("home.provision"))
+            for (endsMs in listOf(null, System.currentTimeMillis() + 3_600_000)) {
+                val rig = Device(medium = app.medium, services = listOf(service),
+                    homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false)
+                try {
+                    rig.session.restore()
+                    val request = assertNotNull(owner.read(P256.base64url(rig.session.exportRequest())), "${owner.letInProblem.value}")
+                    owner.allow(request.copy(endsMs = endsMs))
+                    assertEquals(null, owner.notice.value)
+                    settle(rig.session)
+                    assertEquals("refused:outOfScope",
+                        assertFailsWith<com.luff.colophon.AccountException.Refused> { rig.session.signCall(service.audience, "home.provision", "{}") }.code,
+                        "end: $endsMs")
+                } finally { rig.close() }
+            }
+            val limits = """"conditions":[{"prefix":["args.slot","ci-"]}],"expires":"2027-01-01T00:00:00Z","records":[{"access":"write","kinds":["note"],"namespace":"notes"}],"writes":5"""
+            assertEquals(Json.parse("{$limits}"),
+                owner.shownTerms("""{$limits,"services":[],"depth":1,"serves":["home"],"import":true,"later":1}"""))
+        } finally {
+            owner.session?.shutdown()
+            made.forEach { it.close() }
+            relay.stop()
+        }
     }
 
     @Test(timeout = 60_000)

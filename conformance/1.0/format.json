@@ -337,7 +337,20 @@
         "bytes": [4194304, 268435456]
       }
     },
-    "rateHours": 24
+    "rateHours": 24,
+    "rateEighths": {
+      "act": 4,
+      "admit": 4,
+      "leave": 4,
+      "renew": 4,
+      "end": 5,
+      "proposeRecovery": 5,
+      "cancelNothing": 4,
+      "propose": 6,
+      "amend": 8,
+      "cancel": 8,
+      "enact": 8
+    }
   },
   "suites": [
     "conformance/0.5",

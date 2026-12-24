@@ -477,10 +477,13 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     } }
     /**
      * Puts a waiting change of law in force once it is due (`notices.waiting`). It is refused when someone who loses access by it
-     * wrote since it was signed. [withoutLateWrites] goes ahead without that, so that they can't hold it off by writing.
+     * wrote since it was signed, so it syncs first, and is refused ([SessionError.NotReady]) where it can't. [withoutLateWrites] goes ahead without that, so that they can't hold it off by writing.
      */
     suspend fun enactChange(id: String, withoutLateWrites: Boolean = false) =
-        syncMutex.withLock { owner { worker.enactChange(id, withoutLateWrites) } }
+        syncMutex.withLock {
+            if (!withoutLateWrites && homesConfigured && !facade { runSync() }) throw worker.syncFirst()
+            owner { worker.enactChange(id, withoutLateWrites) }
+        }
     /** Calls off every waiting change of law. */
     suspend fun cancelChanges() = syncMutex.withLock { owner { worker.cancelChanges() } }
     /**

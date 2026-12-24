@@ -73,6 +73,8 @@ export interface ExchangeResult {
   homeUnavailable?: boolean;
 }
 
+export const syncFirst = (): SessionError =>
+  new SessionError('notReady', { message: 'Sync with every home first: someone may have written since this change was signed.' });
 const waitingChanges = (engine: ColophonEngine): WaitingChange[] =>
   (JSON.parse(engine.run(e => e.law_waiting_json())) as WaitingRow[]).map(waitingChange);
 
@@ -835,6 +837,7 @@ export class SessionWorker {
     await owner.execute(custody, e => withEntropy(32, entropy => e.begin_approve(raw, terms, [ownerId], [vote], pairing, entropy)), this.persistOn(owner), waiting);
   }
   /** The changes this device's owner key signed take effect here once their delay has passed. One device does it, so two never race to record the same change.
+   *  Each waits for an exchange that began after it was due, so that what others wrote meanwhile is held here and can hold it off.
    *  The answer is the refusal of one that only late writes hold off: a person decides about it. */
   private async enactOwnDue(engine: ColophonEngine): Promise<AccountFault | undefined> {
     const due = waitingChanges(engine).filter(c => c.dueMs <= this.nowMs);
@@ -842,7 +845,7 @@ export class SessionWorker {
     if (due.length === 0 || !controller) return undefined;
     const ownerId = await keyIdOf(controller).catch(() => undefined);
     let held: AccountFault | undefined;
-    for (const change of due) if (change.by === ownerId) {
+    for (const change of due) if (change.by === ownerId && this.heardSince(engine, change.dueMs)) {
       try {
         await engine.execute(await KeyCustody.of([]), e => e.begin_law_enact(change.id, NOTHING), written => this.persist(written.stores));
       } catch (error) {
@@ -857,10 +860,13 @@ export class SessionWorker {
   private heldByLateWrites(engine: ColophonEngine, id: string): boolean {
     try { engine.run(e => e.begin_law_enact_as_signed(id, NOTHING)).free(); return true; } catch { return false; }
   }
-  /** Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature. `withoutLateWrites`: as it was
+  /** Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature. It is refused (`notReady`)
+   *  until this device has heard from every home since it was due: what others wrote meanwhile may hold it off. `withoutLateWrites`: as it was
    *  signed, losing what someone who loses access by it wrote since, so that they can't hold it off by writing. */
   enactChange(id: string, withoutLateWrites = false, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      const due = waitingChanges(owner).find(c => c.id === id)?.dueMs;
+      if (!withoutLateWrites && due !== undefined && due <= this.nowMs && !this.heardSince(owner, due)) throw syncFirst();
       await owner.execute(custody, e => withoutLateWrites ? e.begin_law_enact_as_signed(id, NOTHING) : e.begin_law_enact(id, NOTHING),
         this.persistOn(owner), waiting);
       await this.upkeep(owner, custody, ownerId, waiting);
@@ -1370,6 +1376,8 @@ export class SessionWorker {
     if (!engine) return result;
     const passLimit = Math.min(maxPasses ?? HomeLimits.passes, HomeLimits.passes);
     const homes = plain<Home[]>(engine.run(e => e.exchange_homes()));
+    const heardAt = this.nowMs; const quiet = new Set<string>();
+    if (!owner) this.heard = undefined;
     // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
     let awaitingApproval = false;
     try { awaitingApproval = plain<Standing>(engine.run(e => e.me())).kind === glue.StandingKind.Unknown; } catch { /* not known */ }
@@ -1410,7 +1418,7 @@ export class SessionWorker {
             if (elapsed() > this.exchangeTimeMs) { stopped = tooSlow(); break homeLoop; }
             const step = await this.gated(async () => this.nextStepOverride?.(home.id) ?? plain<ExchangeStep>(engine.run(e => e.exchange_next(home.id))));
             if (step.kind === glue.ExchangeStepKind.Done) {
-              if (!progress && !followUp) owner?.settled.add(home.id);
+              if (!progress && !followUp) { quiet.add(home.id); owner?.settled.add(home.id); }
               break;
             }
             if (step.kind === glue.ExchangeStepKind.Waiting) {
@@ -1560,7 +1568,20 @@ export class SessionWorker {
       if (result.stopped) break;
       if (stopped) record(destination, stopped);
     }
+    const clean = !result.unauthorized && !result.failed && !result.homeUnavailable && !result.stopped
+      && result.faults.length === 0 && result.issues.length === 0;
+    if (!owner && clean) this.heard = { at: heardAt, homes: quiet };
     return result;
+  }
+  /** The last exchange, if nothing went wrong in it: when it began, and the homes that had nothing more for this device. */
+  private heard?: { at: number; homes: Set<string> };
+  /** Whether the last exchange began at `since` or later and left nothing to fetch from any home this device is set to use. */
+  private heardSince(engine: ColophonEngine, since: bigint): boolean {
+    const homes = plain<Home[]>(engine.run(e => e.exchange_homes()));
+    if (homes.length === 0) return true;
+    const used = homes.filter(home => this.transportFor(home));
+    const { heard } = this;
+    return used.length > 0 && heard !== undefined && heard.at >= since && used.every(home => heard.homes.has(home.id));
   }
 
   /** Abandons the pass in flight with `home`. Never throws: a locked or discarded engine has nothing to abandon. */
