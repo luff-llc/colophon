@@ -146,6 +146,13 @@ impl Transport for Net {
             now += 61 * SEC;
             self.clock.set(now);
         }
+        // This home judges no calls, so what a real one refuses of a closing library is said here
+        // (`calls.rs`; `rehearsal_relay.rs` asks the real one).
+        if req.method == Method::Put && req.url.starts_with(&format!("{base}/records/")) && !req.url.contains("/records/heads/")
+            && w.sims[&base].entries.values().any(|e| names_successor(e))
+        {
+            return Ok(Response { status: 403, headers: vec![], body: br#"{"result":"refused:notGranted"}"#.to_vec() });
+        }
         let response = w.sims.get_mut(&base).unwrap().call(&w.host, &r, now);
         if w.slow_pending
             && req.url.starts_with(&format!("{base}/pending?"))
@@ -173,6 +180,16 @@ impl Transport for Net {
         }
         Ok(response)
     }
+}
+
+/// Whether an entry is the one that names the library that keeps the records.
+fn names_successor(entry: &[u8]) -> bool {
+    use base64::Engine as _;
+    let envelope: Value = serde_json::from_slice(entry).unwrap();
+    let text = envelope["body"].as_str().unwrap();
+    let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(text.trim_end_matches('='))
+        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(text)).unwrap();
+    String::from_utf8(body).unwrap().contains("library.combined")
 }
 
 struct Rig {

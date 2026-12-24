@@ -949,6 +949,21 @@ impl VerifiedOperation {
         }
     }
 
+    /// What it refers to in other parts of its own library, by namespace and revision. A move points
+    /// these at the library that then has them.
+    fn own_references(&self, modules: &crate::domain::ModuleRegistry) -> Vec<(String, String)> {
+        let Some(module) = modules.module(&self.namespace).filter(|_| !self.declared) else {
+            return Vec::new();
+        };
+        let schema = module.operation_spec(&self.kind).map_or(&Value::Null, |spec| &spec.input_schema);
+        module.library_references().iter()
+            .filter(|field| declares(schema, field))
+            .filter_map(|field| self.payload.get(*field))
+            .filter(|reference| reference["library"] == self.source_library.as_str())
+            .filter_map(|r| Some((r["namespace"].as_str()?.to_owned(), r["revision"].as_str()?.to_owned())))
+            .collect()
+    }
+
     /// A single destination write binds its projected operation and source evidence. `kind` is the
     /// kept library's document for a declared kind, which says which of its fields are links.
     pub fn import_batch(
@@ -2665,8 +2680,11 @@ impl Account {
 
     /// What an operation links to by an ID that a move changes: those operations of `items`.
     fn links_to(&self, op: &VerifiedOperation, items: &BTreeSet<(String, String)>, revisions: &Revisions) -> bool {
+        if op.own_references(self.modules()).iter().any(|named| items.contains(named)) {
+            return true;
+        }
         if !op.declared {
-            // A module's operation names only those of its own part.
+            // A module's operation names only those of its own part, but for its references.
             let any = items.range((op.namespace.clone(), String::new())..).next().is_some_and(|(ns, _)| *ns == op.namespace);
             let Some(module) = self.modules().module(&op.namespace).filter(|_| any) else {
                 return false;
@@ -2794,7 +2812,15 @@ impl Account {
         };
         // A module's change that names one this key can't read could never be pointed at it later.
         let unread: BTreeSet<_> = from.unread_operations()?.iter().map(key).collect();
-        let stays = |op: &VerifiedOperation| if op.declared { !admits(op) } else { from.links_to(op, &unread, &revisions) };
+        // One that refers to a record of another part waits for that record, or it would point at nothing.
+        // What this key can't read there may arrive through another key.
+        let shut: BTreeSet<_> = from.d.auth.namespaces().iter().filter(|ns| from.access(ns).is_some()).collect();
+        let out: BTreeSet<_> = source.iter().filter(|op| !admits(op) && is_new(op)).map(key).collect();
+        let waits = |op: &VerifiedOperation| op.own_references(from.modules()).iter()
+            .any(|named| out.contains(named) || unread.contains(named) || shut.contains(&named.0));
+        let stays = |op: &VerifiedOperation| {
+            waits(op) || if op.declared { !admits(op) } else { from.links_to(op, &unread, &revisions) }
+        };
         let behind = with_links(source.iter().filter(|op| op.omission.is_none() && stays(op) && is_new(op)).map(key).collect());
         let idle = with_links(source.iter().map(key).filter(|op| without.contains(op)).collect());
         let mut no_effect_here = BTreeMap::<String, BTreeMap<String, usize>>::new();
@@ -2822,7 +2848,8 @@ impl Account {
             let prepared = into.plan_writes(&source, &revisions, ImportMode::BringIn, &mut report);
             gone.extend(prepared.excluded_ids.iter().cloned());
             let linked = |op: &VerifiedOperation| {
-                op.declared && !prepared.excluded_ids.contains(&key(op)) && from.links_to(op, &gone, &revisions) && is_new(op)
+                (op.declared || op.own_references(from.modules()).iter().any(|named| gone.contains(named)))
+                    && !prepared.excluded_ids.contains(&key(op)) && from.links_to(op, &gone, &revisions) && is_new(op)
             };
             let (behind, rest): (Vec<_>, Vec<_>) = source.into_iter().partition(linked);
             source = rest;

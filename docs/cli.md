@@ -444,6 +444,9 @@ keys. Check `alreadyImported` and approve the remaining work.
 The owner can separately choose to close the source permanently. Use the full
 source ID. Its local device must be able to check the source records against
 the kept library, and the available source keys must satisfy its amend rule.
+A close first names the kept library in the source. From then on the source's
+home takes no more changes, and it is read and checked once more before it
+closes for good. What a device had not sent by then stays on that device.
 Other source devices can follow the signed address to request access.
 
 ```sh
@@ -515,7 +518,8 @@ stay in the source, and each later bring-in tries them again. `--close` refuses 
   for an entry that reads differently here, and what builds on them. When they would instead end the
   effect of a change the kept library has, all of that part waits.
 - `cantBringHere` also counts a change that names one the source key can't read, and what builds on
-  it. Bring it in through a key that reads every kind in that part.
+  it. Bring it in through a key that reads every kind in that part. A notebook's attachment waits with
+  the article it names.
 - `missingFiles`: files whose bytes are not on this computer, with `filesNotHere` as their number.
   Approving asks the source's homes for them. A file that arrives changes the selection, so preview
   again. A file that every home says it doesn't have is left out, under `filesLeftBehind`. When a

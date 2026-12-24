@@ -184,12 +184,12 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             for f in &synced.faults {
                 env.say(f);
             }
-            let closed = Some(s.engine.account()).filter(|account| account.is_combined_frozen())
-                .and_then(|account| account.combined_into().cloned());
-            let text = if let Some(into) = &closed {
+            let account = s.engine.account();
+            let (frozen, into) = (account.is_combined_frozen(), account.combined_into().cloned());
+            let text = if let Some(into) = &into {
                 format!(
-                    "This library was closed into {}. Anything written here and not sent before that is only on this computer.",
-                    into.label.clone().unwrap_or_else(|| into.into.as_str().to_owned())
+                    "This library {} into {}. Anything written here and not sent before that is only on this computer.",
+                    if frozen { "was closed" } else { "is closing" }, successor_name(into),
                 )
             } else if synced.changed.is_empty() {
                 "Up to date with the library's home.".to_string()
@@ -202,7 +202,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             Ok(Reply::ok(json!({
                 "ok": true, "stored": synced.stored, "changed": synced.changed,
                 "faults": synced.faults, "warnings": synced.warnings, "standing": s.state.standing,
-                "closedInto": closed,
+                "closedInto": into.filter(|_| frozen),
             }))
             .with_text(text))
         }
@@ -288,9 +288,21 @@ pub fn call_tool(
 
 /// The local write is durable even when its publication fails. Keep the receipt
 /// and report the sync error separately for write, call and MCP.
-pub(crate) fn publish_write(env: &mut Env, s: &mut Session, value: Value) -> Reply {
+pub(crate) fn publish_write(env: &mut Env, s: &mut Session, mut value: Value) -> Reply {
     let result = s.sync_active(env);
+    if let (Ok(_), Some(into)) = (&result, s.engine.account().combined_into()) {
+        let detail = format!("This library is closing into {} and takes no more changes. This one is only on this computer.", successor_name(into));
+        env.say(&detail);
+        let error = CliError::refused("notGranted", &detail);
+        value["published"] = json!(false);
+        value["sync"] = error.to_json();
+        return Reply { exit: error.exit_code(), ..Reply::ok(value) };
+    }
     publication_result(env, value, result)
+}
+
+fn successor_name(into: &colophon_core::v05::account::CombinedLibrary) -> &str {
+    into.label.as_deref().unwrap_or(into.into.as_str())
 }
 
 /// Report the completed exchange without starting another one after a refusal.

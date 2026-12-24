@@ -1644,11 +1644,6 @@ fn a_close_that_was_cut_off_looks_again() {
     assert_eq!(preview.value["otherWriters"], json!(["Phone"]));
     assert!(preview.text.unwrap().contains("What they have not sent"));
 
-    // The successor arrives, and the connection goes before the close itself does.
-    let entries = rig.world.borrow().sims[home.trim_end_matches('/')].head_seq();
-    rig.world.borrow_mut().cut_at_entry = Some(entries + 1);
-    assert_eq!(step("--close").unwrap_err().reason(), "transport");
-    rig.world.borrow_mut().cut_at_entry = None;
     phone("second");
     let error = step("--close").unwrap_err();
     assert!(error.detail().contains("missing a source operation"), "{}", error.detail());
@@ -1731,9 +1726,86 @@ fn a_close_that_was_cut_off_looks_again() {
     rig.owner_ok(&["--as", &importer, "sync"]);
     let done = whole(&bring).value;
     assert_eq!((&done["noEffectHere"], &done["operations"]["notes"]["reviewProposal"]), (&Value::Null, &json!(1)), "{done:#}");
+
+    // The successor arrives, and the connection goes before the close itself does. From then on the home
+    // takes nothing more, so nobody's change can end up in a library that closes without being seen.
+    let entries = rig.world.borrow().sims[home.trim_end_matches('/')].head_seq();
+    rig.world.borrow_mut().cut_at_entry = Some(entries + 1);
+    assert_eq!(step("--close").unwrap_err().reason(), "transport");
+    rig.world.borrow_mut().cut_at_entry = None;
+    let sent = rig.home_ops();
+    let late = rig.agent(&["--as", "phone", "write", "notes", "createNotebook", r#"{"id": "late", "title": "late"}"#]);
+    assert_eq!(late.unwrap().value["published"], false);
+    assert_eq!(rig.home_ops(), sent, "a library that names its successor takes no more");
+    assert_eq!(whole(&bring).value["left"], 0, "it can still be read");
     assert_eq!(step("--close").unwrap().value["combinedInto"]["into"], new);
     let synced = rig.agent(&["--as", "phone", "sync"]).unwrap();
     assert!(synced.text.unwrap().contains("was closed into"));
+    let kept = rig.agent_ok(&["--as", "phone", "read", "notes"]).to_string();
+    assert!(kept.contains("late"), "what the phone could not send stays on it: {kept}");
+}
+
+/// A notebook's article may be in a part that can't come in. The attachment then waits with it, and
+/// never names a record that the kept library does not have.
+#[test]
+fn an_attachment_waits_for_the_article_it_names() {
+    let rig = Rig::new();
+    let library = |spaces: &str| {
+        // One folder makes one library, so each is made elsewhere and moved here.
+        let made = rig.ok(&rig.agent_root, &["create", "--home", ORIGIN, "--namespaces", spaces]);
+        let id = made["account"].as_str().unwrap();
+        colophon_cli::dir::Dir::root(&rig.owner_root).unwrap();
+        std::fs::rename(rig.agent_root.join(id), rig.owner_root.join(id)).unwrap();
+        (made["account"].as_str().unwrap().to_owned(), made["home"].as_str().unwrap().to_owned())
+    };
+    let move_it = |id: &str| {
+        let preview = rig.owner_ok(&["upgrade", "--from", id]);
+        rig.owner_ok(&["upgrade", "--from", id, "--yes", "--review", preview["review"].as_str().unwrap()])["into"].as_str().unwrap().to_owned()
+    };
+    let (from, home) = library("notes,reading.saved");
+    let device = format!("{from}/device");
+    let write = |ns: &str, kind: &str, payload: Value| rig.owner_ok(&["--as", &device, "write", ns, kind, &payload.to_string()]);
+    write("reading.saved", "capture", json!({"id": "link", "url": "https://example.org/a", "title": "Article"}));
+    write("notes", "createNotebook", json!({"id": "one", "title": "One"}));
+    let saved = rig.owner_ok(&["--as", &device, "read", "reading.saved"]);
+    let revision = saved["value"]["state"].pointer("/items/0/revision").or(saved["value"]["state"].pointer("/items/link/revision")).unwrap().clone();
+    write("notes", "addAttachment", json!({"id": "page", "notebook": "one", "role": "reading", "name": "Page",
+        "source": {"kind": "library", "library": from, "namespace": "reading.saved", "artifact": "link", "revision": revision}}));
+    let address = colophon_cli::join::address(&from, &home);
+    let asked = rig.owner(&["--as", "reader", "join", &address, "--label", "Reader", "--ask", "notes:read"]).unwrap();
+    rig.owner_ok(&["--as", &format!("{from}/owner"), "approve", asked.value["request"].as_str().unwrap(), "--yes"]);
+    let reader = format!("{from}/reader");
+    let bring = |key: &str, into: &str| {
+        for key in [key, &format!("{into}/importer")] {
+            rig.owner_ok(&["--as", key, "sync"]);
+        }
+        let importer = format!("{into}/importer");
+        let args = ["combine", "--from", key, "--into", &importer, "--bring-in"];
+        let preview = rig.owner_ok(&args);
+        let done = rig.owner(&[&args[..], &["--yes", "--review", preview["review"].as_str().unwrap()]].concat()).unwrap();
+        assert_eq!(done.exit, 0, "{:#}", done.value);
+        rig.owner_ok(&["--as", &format!("{into}/device"), "sync"]);
+        done.value
+    };
+    let attached = |id: &str| rig.owner_ok(&["--as", &format!("{id}/device"), "read", "notes"])["value"]["state"]["attachments"].clone();
+
+    // The kept library has no saved articles at all.
+    let notes = move_it(&library("notes").0);
+    let done = bring(&device, &notes);
+    assert_eq!((&done["cantBringHere"]["notes"], &done["cantBringHere"]["reading.saved"]),
+        (&json!({"addAttachment": 1}), &json!({"capture": 1})), "{done:#}");
+    assert_eq!(attached(&notes), json!([]));
+
+    // It has them, but the first key can't read them. The next one can, and then the source can close.
+    let both = move_it(&library("notes,reading.saved").0);
+    let done = bring(&reader, &both);
+    assert_eq!((&done["cantBringHere"], attached(&both)), (&json!({"notes": {"addAttachment": 1}}), json!([])), "{done:#}");
+    bring(&device, &both);
+    assert_eq!(attached(&both)[0]["source"]["library"], both.as_str());
+    let importer = format!("{both}/importer");
+    let close = ["combine", "--from", &from, "--into", &importer, "--close"];
+    let preview = rig.owner_ok(&close);
+    rig.owner_ok(&[&close[..], &["--yes", "--review", preview["review"].as_str().unwrap()]].concat());
 }
 
 /// Two libraries that each brought in the other hold one of each thing, and a kind only an owner's
