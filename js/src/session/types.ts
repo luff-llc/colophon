@@ -182,7 +182,7 @@ export interface ApprovalStart { pairing: glue.AccountPairing; nonce: Uint8Array
 export interface ScannedRequest { request: AccessRequest; pairing: glue.AccountPairing }
 /**
  * A request that someone else carried (a home, a message, a link, a pasted line), with its `check`: twelve characters in
- * three groups that the joining device shows too (`requestCheck`). `approve` refuses `pairing` until `pairing.confirm()`,
+ * three groups that the joining device shows too (`requestCheck`). `approve` refuses `pairing` until `confirmPairing(pairing)`,
  * called only when the person says both screens show the same; otherwise `rejectPairing(pairing)`.
  */
 export interface RelayedRequest extends ScannedRequest { check: string }

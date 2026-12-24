@@ -719,6 +719,17 @@ export class SessionWorker {
       });
     });
   }
+  /**
+   * The person says both screens show the same: `approve` takes `pairing` now, and the ledger is kept at once, so an
+   * approval that fails or never comes doesn't hold up the next request, also after the page closes.
+   */
+  confirmPairing(pairing: glue.AccountPairing): Promise<void> {
+    return this.gated(async () => {
+      const account = this.accountId;
+      if (account === undefined) throw new SessionError('notReady');
+      await this.withLedger(account, () => pairing.confirm());
+    });
+  }
   /** Ends a ceremony this device started, in any stage before it is confirmed. It stays counted. */
   abandonApproval(pairing: glue.AccountPairing): Promise<void> {
     return this.gated(async () => {
@@ -808,13 +819,14 @@ export class SessionWorker {
     });
   }
 
-  /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused; it is spent whatever the answer. */
+  /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused. Signing the approval spends it. */
   approve(request: AccessRequest, pairing: glue.AccountPairing, termsJson?: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      // The confirmed pairing gave its reservation back; keep the ledger whatever comes of the approval (a lost write only
+      // leaves it counted).
+      if (this.accountId !== undefined) await this.keepLedgerChange(this.accountId);
       const granted = termsJson ?? narrowedTerms(request.termsJson);
       await this.approveByLaw(owner, custody, ownerId, request.record, granted, pairing, waiting);
-      // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
-      if (this.accountId !== undefined) await this.keepLedgerChange(this.accountId);
     });
   }
   /** What a key gives a change it agrees to, or proves it is held with: its signature over `statement`, a passkey's as an assertion. */
@@ -1776,7 +1788,8 @@ export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = { 
       const a = asked.find(x => x.audience === g.audience);
       if (!a || !purposesCover(a.purposes, g.purposes)) throw new SessionError('invalidCommand');
     }
-    if (grant.services.length > 0) terms.services = sortedServices(grant.services); else delete terms.services;
+    if (grant.services.length > 0) terms.services = sortedServices(grant.services);
+    else { delete terms.services; delete terms.depth; } // without services it may not start sessions either
   }
   if (grant.expires !== undefined) {
     if (typeof terms.expires === 'string' && grant.expires > terms.expires) throw new SessionError('invalidCommand');

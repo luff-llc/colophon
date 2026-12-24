@@ -234,7 +234,7 @@ class ScannedRequest(val request: AccessRequest, val pairing: AccountPairing)
 /**
  * A request that someone else carried (a home, a message, a link, a pasted line), with its [check]: twelve characters in
  * three groups that the joining device shows too (`accountRequestCheck` of its own request). `approve` refuses [pairing]
- * until `pairing.confirm()`, called only when the person says both screens show the same; otherwise `rejectPairing(pairing)`.
+ * until `confirmPairing(pairing)`, called only when the person says both screens show the same; otherwise `rejectPairing(pairing)`.
  */
 class RelayedRequest(val request: AccessRequest, val pairing: AccountPairing, val check: String)
 

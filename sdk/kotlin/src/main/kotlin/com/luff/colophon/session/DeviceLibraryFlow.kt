@@ -10,6 +10,7 @@ import com.luff.colophon.PairingStage
 import com.luff.colophon.SignForm
 import com.luff.colophon.accountCheckLibraryExpiry
 import com.luff.colophon.accountRequestCheck
+import com.luff.colophon.accountRequestInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -804,6 +805,9 @@ class DeviceLibraryFlow(
         val named = OwnRequest.account(envelope)
         if (named != null && named != session.libraryId) { _letInProblem.value = LetInProblem.OtherLibrary; return@withLock null }
         requestEnd(envelope)?.let { if (it <= settings.now()) { _letInProblem.value = LetInProblem.Ended(it); return@withLock null } }
+        // Let In gives records only, so a request for nothing but services has nothing to allow here.
+        val terms = try { Json.obj(accountRequestInfo(envelope).termsJson) } catch (_: AccountException) { null }
+        if (terms != null && terms["records"] == null) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
         val r: AccessRequest
         val pairing: AccountPairing
         val check: String
@@ -837,7 +841,7 @@ class DeviceLibraryFlow(
     /** They Match: the person says the asking device shows the same [DeviceAsking.check], and [allow] may let it in. */
     suspend fun confirmCheck(asking: DeviceAsking) = act {
         val approval = pendingApproval?.takeIf { it.asking.id == asking.id && it.asking.check == asking.check } ?: throw SessionError.DestinationChanged()
-        if (approval.pairing.stage() == PairingStage.CODE) approval.pairing.confirm()
+        if (approval.pairing.stage() == PairingStage.CODE) openSession().confirmPairing(approval.pairing)
     }
 
     /** They Don't Match: the request is turned down and counts toward the five an hour; nothing is signed. */

@@ -283,6 +283,7 @@ class LibraryFlowWords(
         LetInProblem.ThisDevice -> "That is $thisDevice’s own request. Scan the code on the device that is asking."
         LetInProblem.AnotherBeingChecked -> "Another request is being checked on this device. Finish that one first, or try again in 10 minutes."
         LetInProblem.TooManyRequests -> "Too many requests were read on this device without being let in. Try again in an hour."
+        LetInProblem.OnlyServices -> "That request asks only to use other services with your library, which can’t be allowed here. The computer that has your library’s key takes it with colophon."
         LetInProblem.KeyRequest -> "That code asks to become a key of your library. The computer that has your library’s key takes it with colophon."
         is LetInProblem.Ended -> "That request ended ${onDay(p.atMs, nowMs)}. On the other device, ask again for a new code."
     }

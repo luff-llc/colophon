@@ -1043,7 +1043,7 @@ describe('approval and pairing', () => {
     expect(carried.check).toBe(shown);
     await expect(first.session.approve(carried.request, carried.pairing)).rejects.toThrow();
     expect(await isMember(second, first)).toBe(false);
-    carried.pairing.confirm();
+    await first.session.confirmPairing(carried.pairing);
     await first.session.approve(carried.request, carried.pairing);
     expect(await isMember(second, first)).toBe(true);
     first.close(); second.close(); other.close();
@@ -1141,6 +1141,18 @@ describe('approval and pairing', () => {
     await first.session.abandonApproval(live.pairing);
     await first.session.beginApproval(await commitment(second));
     first.close(); second.close();
+  });
+
+  test('a confirmed pairing frees the next, also after the page closes', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    const raw = await second.session.exportRequest();
+    const left = await first.session.relayedRequest(raw);
+    const again = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
+    await again.session.restore();
+    await expect(again.session.relayedRequest(raw)).rejects.toMatchObject({ code: 'pairing:busy' });
+    await first.session.confirmPairing(left.pairing);
+    await again.session.rejectPairing((await again.session.relayedRequest(raw)).pairing);
+    first.close(); second.close(); again.close();
   });
 
   test('many starts through one session yield one nonce (its worker serializes them; the core lets one live)', async () => {

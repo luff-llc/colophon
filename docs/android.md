@@ -99,7 +99,7 @@ session.state.collect { render(it.phase, it.notices) }                    // pen
   `SessionPhase.WaitingForApproval` (no code). Approval spends a confirmed pairing for exactly its key (spec §7.3, §9.1):
   the owner device scans the request the new device shows (`exportRequest()` as a QR code, then `scanRequest(bytes)` and
   `approve(scanned.request, scanned.pairing)`), or the two run the six-digit code (`beginJoinPairing()` on the new device;
-  `beginApproval(commitment)`, `approvalCode(pairing, e, nb)` and `pairing.confirm()` on the owner device; `rejectPairing`
+  `beginApproval(commitment)`, `approvalCode(pairing, e, nb)` and `confirmPairing(pairing)` on the owner device; `rejectPairing`
   on both when the digits differ; `abandonApproval` to cancel). A request that came without the camera goes to
   `relayedRequest(bytes)`, and its `check` is compared with the one the new device shows (`accountRequestCheck`). One ceremony at a time and five failures an hour, kept in a
   sealed ledger in the private directory, as `docs/session.md` describes. The new device learns its approval through the

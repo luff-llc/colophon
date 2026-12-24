@@ -93,7 +93,7 @@ class ApprovalPairingTest {
             assertEquals(shown, carried.check)
             assertFails { first.session.approve(carried.request, carried.pairing) }
             assertFalse(isMember(second, first))
-            carried.pairing.confirm()
+            first.session.confirmPairing(carried.pairing)
             first.session.approve(carried.request, carried.pairing)
             assertTrue(isMember(second, first))
         } finally { first.close(); second.close(); other.close() }
@@ -171,6 +171,20 @@ class ApprovalPairingTest {
             first.session.abandonApproval(live.pairing)
             first.session.beginApproval(commitment(second.session))
         } finally { first.close(); second.close() }
+    }
+
+    /** A confirmed pairing holds up nobody, also when the app closed before the approval: the ledger is kept at once. */
+    @Test fun aConfirmedPairingFreesTheNextAlsoAfterTheAppCloses() = runBlocking<Unit> {
+        val (first, second) = world()
+        val again = Device(medium = first.medium, member = first.member, owner = first.owner, secrets = first.secrets, dir = first.dir)
+        try {
+            val raw = second.session.exportRequest()
+            val left = first.session.relayedRequest(raw)
+            again.session.restore()
+            assertEquals("pairing:busy", assertFailsWith<AccountException.Refused> { again.session.relayedRequest(raw) }.code)
+            first.session.confirmPairing(left.pairing)
+            again.session.rejectPairing(again.session.relayedRequest(raw).pairing)
+        } finally { again.session.shutdown(); first.close(); second.close() }
     }
 
     /** Many starts through one session (its worker serializes them; the core lets one live) get one nonce. */

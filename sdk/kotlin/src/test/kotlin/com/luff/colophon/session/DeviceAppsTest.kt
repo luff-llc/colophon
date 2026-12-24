@@ -367,6 +367,15 @@ class DeviceAppsTest {
                 } finally { rig.close() }
             }
 
+            // With nothing but services there is nothing to allow, and the screen says so before anyone compares.
+            val door = Device(medium = made.first().medium, namespaces = listOf(), services = listOf(service),
+                homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false)
+            try {
+                door.session.restore()
+                assertEquals(null, owner.read(P256.base64url(door.session.exportRequest()), RequestSource.RELAYED))
+                assertEquals(LetInProblem.OnlyServices, owner.letInProblem.value)
+            } finally { door.close() }
+
             // A request this app's camera read needs no comparison, and five that nobody confirmed close the hour.
             val (_, third) = ask("Fawn")
             val scanned = assertNotNull(owner.read(third.code, RequestSource.CAMERA))

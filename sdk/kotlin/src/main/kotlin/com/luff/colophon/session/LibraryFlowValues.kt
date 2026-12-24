@@ -157,6 +157,8 @@ sealed class LetInProblem {
     data object AnotherBeingChecked : LetInProblem()
     /** Five requests were read within an hour and not confirmed. */
     data object TooManyRequests : LetInProblem()
+    /** It asks for no records, only to sign for services, which a computer with the library's key gives. */
+    data object OnlyServices : LetInProblem()
     /** A request to become a key, which the computer that made the library takes. */
     data object KeyRequest : LetInProblem()
     /** The request ended unanswered at [atMs]; the other device asks again. */

@@ -161,7 +161,7 @@ that holds its own verified revocation is `denied`, as before.
   * **Check (JavaScript and Kotlin):** a request that came any other way than from the owner device's camera (a home, a
     message, a link, a pasted line) goes to `relayedRequest(bytes)`. It returns the request, its pairing and its `check`,
     twelve characters in three groups. The joining device shows the same for its own request (`requestCheck(bytes)`,
-    `accountRequestCheck(bytes)`); the person compares them, then `pairing.confirm()` and `approve`, or `rejectPairing`.
+    `accountRequestCheck(bytes)`); the person compares them, then `confirmPairing(pairing)` and `approve`, or `rejectPairing`.
   * **One ceremony at a time, five failures an hour.** The core keeps the owner device's ledger: while one ceremony is live
     (not confirmed, rejected or abandoned, and younger than ten minutes) another start is refused (`pairing:busy`), and every
     start counts toward five an hour until it confirms (`pairing:limit`). A ceremony starts only when the person starts it;
