@@ -254,6 +254,8 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("retainedHeads", colophon_core::v05::history::law::MAX_RETAINED_HEADS as u64),
         ("largestInteger", bounds::MAX_INTEGER),
         ("namespaces", colophon_core::v05::history::MAX_NAMESPACES as u64),
+        ("foundingKeys", colophon_core::v05::history::keyring::MAX_CONTROLLERS as u64),
+        ("slots", colophon_core::v05::history::keyring::MAX_SLOTS as u64),
     ] {
         assert_eq!(b[name], value, "{name}");
     }
@@ -400,7 +402,7 @@ fn epochs(branch: &[String], objects: &Objects) -> BTreeMap<String, Vec<String>>
         .entries
         .iter()
         .map(|e| body_of(&serde_json::from_slice(e).unwrap()))
-        .map(|body| (sha(&body), serde_json::from_slice(&body).unwrap()))
+        .filter_map(|body| Some((sha(&body), serde_json::from_slice(&body).ok()?)))
         .collect();
     for made in branch.iter().filter_map(|id| bodies[id]["epochs"].as_array()).flatten() {
         let name = made["check"].as_str().unwrap().to_owned();

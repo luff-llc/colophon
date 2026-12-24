@@ -9,6 +9,7 @@ pub fn cases(out: &mut Out) {
     keys_without_end(out);
     a_day_of_a_key(out);
     a_day_of_a_library(out);
+    a_second_home_ends_in_the_wait(out);
 }
 
 fn founded_with(title: &'static str, rule: &'static str, signer: u64, account: u64) -> Case {
@@ -161,4 +162,73 @@ pub fn founding(format: &Value) -> Vec<u8> {
         add(&format!("{at} is {v}").chars().take(80).collect::<String>(), &edit(at, v), &*A, expect);
     }
     pretty(&json!({"rule": rule, "now": ts(now), "cases": cases}))
+}
+
+/// The time of another home, of its terms or its member grant, is over before the change is due.
+fn a_second_home_ends_in_the_wait(out: &mut Out) {
+    const ENDS: i64 = 90;
+    let other = derived("v1/other-home");
+    let place = grant(&format!("home:{}", other.id), key(&other), &["home.carry", "home.order"]);
+    let joins = |c: &Case, by_grant: bool| {
+        let mut terms = json!({"serves": ["home"]});
+        let mut member = member_grant(&other);
+        if by_grant {
+            member["expires"] = json!(T0_SECONDS + ENDS);
+        } else {
+            terms["expires"] = json!(ts(ENDS));
+        }
+        let service = json!({"endpoints": ["https://other.example/v1"]});
+        let agree = derived("v1/other-home/agreement");
+        let request = request(&c.id(), &other, &agree, "server", terms.clone(), "Home", Some(service));
+        ([place.clone(), member], json!({"request": request, "terms": terms, "shares": []}))
+    };
+    for (name, by_grant) in [("second-home-over-in-a-wait", false), ("second-homes-grant-over-in-a-wait", true)] {
+        let mut c = Case::new(
+            "A second home's time ends while a change waits",
+            "A wait turns on the ordering home alone. Another home whose time runs out meanwhile holds nothing up, whether the change keeps it or takes it out.",
+            &A,
+        );
+        let (home, mut l, item) = c.homed(&c.law.clone(), json!({"serves": ["home"]}));
+        let (grants, theirs) = joins(&c, by_grant);
+        l["grants"].as_array_mut().unwrap().extend(grants);
+        let mut e = c.change("amend", &l, sg![A], 10);
+        e.fields["members"] = json!([item, theirs]);
+        let env = c.sign(&e);
+        c.installed(env, &l);
+        let slow = c.next(json!({"amendDelay": 100}));
+        c.amend(&slow, sg![A], 20);
+        for (at, keeps) in [(60, true), (162, false)] {
+            let mut wanted = c.next(json!({"defaultLevel": if keeps { "sensitive" } else { "amend" }}));
+            if !keeps {
+                wanted["grants"].as_array_mut().unwrap().retain(|g| !g["id"].as_str().unwrap().contains(&other.id));
+            }
+            let env = c.propose("propose", &wanted, sg![A], at);
+            c.receipts.push(c.receipt(&home, &env, at + 1));
+            c.installed(c.enact(&env, at + 101), &wanted);
+        }
+        c.members.push(home.id.clone());
+        c.write(out, name);
+    }
+    let mut c = Case::new(
+        "A change that waits brings a home whose grant is over by then",
+        "Whoever a change lets in is a member by its grant when the change takes effect. Where that grant is over by then the change never does: it waits until it is called off, and nothing else is held up.",
+        &A,
+    );
+    let home = c.home(&A, 10);
+    let slow = c.next(json!({"amendDelay": 100}));
+    c.amend(&slow, sg![A], 20);
+    let (grants, theirs) = joins(&c, true);
+    let mut wanted = c.next(json!({}));
+    wanted["grants"].as_array_mut().unwrap().extend(grants);
+    let mut e = c.change("propose", &wanted, sg![A], 60);
+    e.fields["members"] = json!([theirs]);
+    let env = c.sign(&e);
+    c.receipts.push(c.receipt(&home, &env, 61));
+    c.accept(env.clone());
+    c.refuse(c.enact(&env, 161), "malformed");
+    let next = c.next(json!({"defaultLevel": "sensitive"}));
+    let env = c.propose("propose", &next, sg![A], 170);
+    c.receipts.push(c.receipt(&home, &env, 171));
+    c.installed(c.enact(&env, 271), &next);
+    c.write(out, "a-home-over-before-it-is-in");
 }

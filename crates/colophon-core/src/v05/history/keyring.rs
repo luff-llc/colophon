@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The most keys a keyring entry or a genesis names.
 pub const MAX_CONTROLLERS: usize = 64;
+/// The most ways into the vault a library keeps at once.
+pub const MAX_SLOTS: usize = 256;
 
 /// A validated keyring.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -156,7 +158,7 @@ impl Keyring {
             "addThreshold out of range",
         )?;
         require(
-            (min_slots..=256).contains(&self.slots.len()),
+            (min_slots..=MAX_SLOTS).contains(&self.slots.len()),
             "slot count out of range",
         )?;
         for s in &self.slots {

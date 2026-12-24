@@ -201,7 +201,8 @@ fn rename(v: &mut Value, names: &BTreeMap<String, String>) {
 
 fn damaged(case: &Value, signers: &Signers, dice: &mut Dice) -> Option<Value> {
     let entries = case["entries"].as_array().unwrap();
-    if entries.len() < 2 {
+    let read = |env| serde_json::from_slice::<Value>(&body_of(env)).is_ok();
+    if entries.len() < 2 || !entries.iter().all(read) {
         return None;
     }
     let library = sha(&body_of(&entries[0]));

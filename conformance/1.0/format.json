@@ -314,7 +314,9 @@
     "foundingNonce": 128,
     "retainedHeads": 16,
     "largestInteger": 9007199254740991,
-    "namespaces": 64
+    "namespaces": 64,
+    "foundingKeys": 64,
+    "slots": 256
   },
   "founding": {
     "policy": {
