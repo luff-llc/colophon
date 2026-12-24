@@ -4074,13 +4074,25 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .accounts
         .get(&lib)
         .is_some_and(|law| !law.recovery.closed());
+    // Rules a person wrote may say otherwise: only what they allow is promised.
+    let alone = |act: &str| {
+        let account = s.engine.account();
+        [&me, &id].iter().all(|key| account.keys_may_after("owner.add", &args, act, std::slice::from_ref(*key)).unwrap_or(false))
+    };
+    let lets_in = ["member.add", "member.access"];
+    let delegated = world.accounts.get(&lib).is_some_and(|law| {
+        law.grants.iter().any(|g| g.acts.iter().any(|act| lets_in.contains(&act.as_str())))
+    });
     env.say(&match (together, shared) {
         (true, _) => format!(
             "\"{label}\" asks to be an owner of library {account} beside you.\n  Its key: {id}\nFrom then on the \
-             owners decide together: letting anyone in, giving more access and changing the rules need \
-             each owner's signature. Each still reads and writes, and can end an agent's or a device's access, alone. \
+             owners decide together: {} each owner's signature.{} Each still reads and writes alone{}. \
              If an owner loses their only key, nobody can ever change these things again{}: give each \
              owner a second key.",
+            if lets_in.iter().any(|act| alone(act)) { "changing the rules needs" }
+            else { "letting anyone in, giving more access and changing the rules need" },
+            if delegated { " A key that already lets others in within limits still does." } else { "" },
+            if alone("member.remove") { ", and can end an agent's or a device's access alone" } else { "" },
             if recovers { ", unless the library is recovered" } else { "" }
         ),
         (false, true) => format!(

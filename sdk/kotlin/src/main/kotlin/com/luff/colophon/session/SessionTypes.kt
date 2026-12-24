@@ -259,6 +259,8 @@ data class WaitingChange(
     val addsOwners: List<String>,
     /** The library's own keys it removes. */
     val dropsKeys: List<String>,
+    /** It takes that one key out and does nothing beside it: removing the key again finishes it (`removeLibraryKey`). */
+    val removesKeyOnly: Boolean,
     /** It changes which homes keep the library, or which one orders it. */
     val homes: Boolean,
     /** The addresses of the homes it lets in. */
@@ -272,7 +274,7 @@ data class WaitingChange(
             fun texts(name: String) = m[name] as List<String>
             fun keys(name: String) = (m[name] as List<List<String>>).map { (id, label) -> Key(id, label) }
             WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), m["recorded"] as Boolean, (m["due_ms"] as Number).toLong(),
-                m["recovery"] as Boolean, keys("admits"), texts("removes"), m["ends_writing"] as Boolean, texts("widens"), keys("adds_keys"), texts("adds_owners"), texts("drops_keys"),
+                m["recovery"] as Boolean, keys("admits"), texts("removes"), m["ends_writing"] as Boolean, texts("widens"), keys("adds_keys"), texts("adds_owners"), texts("drops_keys"), m["removes_key_only"] as Boolean,
                 m["homes"] as Boolean, texts("home_endpoints"))
         }
     }

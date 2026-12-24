@@ -205,7 +205,8 @@ class LibraryFlowWords(
         when {
             key.isUnfinished || (key.isWaiting && (key.waitingUntilMs ?: Long.MAX_VALUE) <= nowMs) -> add("not finished: finish adding it to use it")
             key.isWaiting -> add("becomes a key ${at(key.waitingUntilMs)}")
-            key.isBeingRemoved && (key.removingAtMs ?: Long.MAX_VALUE) <= nowMs -> add("being removed: remove it again to finish")
+            key.isBeingRemoved && (key.removingAtMs ?: Long.MAX_VALUE) <= nowMs ->
+                add(if (key.isRemovedWithMore) "being removed with other changes: finish them where you made them" else "being removed: remove it again to finish")
             key.isBeingRemoved -> add("removed ${at(key.removingAtMs)}")
             key.madeMs != null -> add("added ${day(key.madeMs, nowMs)}")
         }

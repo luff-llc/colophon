@@ -380,10 +380,9 @@ import ColophonSavedKit
             await #expect(throws: (any Error).self) { try await first.session.enactChange(removal) }
             await first.session.refresh()
             #expect(first.session.notices.waiting.count == 1, "nothing is half done")
-            // Removing the key again does not finish it: the change that waits may do more than that.
+            // Removing the key again finishes it: the change that waits does that and nothing more.
+            #expect(first.session.notices.waiting.first?.removesKeyOnly == true)
             try await first.session.removeLibraryKey(id, keeping: [passkey])
-            #expect(first.session.notices.waiting.count == 1)
-            try await first.session.enactChange(removal, keeping: [passkey])
         }
         await first.session.refresh()
         #expect(first.session.notices.waiting.isEmpty && !first.session.notices.notices.vaultRetiring, "the lock it opened is replaced")

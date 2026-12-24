@@ -33,6 +33,7 @@ extension DeviceLibraryFlow {
             if let removal = waiting.first(where: { $0.dropsKeys.contains(controller.id) }) {
                 key.isBeingRemoved = true
                 key.removingAt = Self.date(removal.dueMs)
+                key.isRemovedWithMore = !removal.removesKeyOnly
             }
             return key
         }

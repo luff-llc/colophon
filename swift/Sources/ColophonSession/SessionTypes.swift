@@ -425,14 +425,16 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let addsOwners: [String]
     /// The library's own keys it removes.
     public let dropsKeys: [String]
+    /// It takes that one key out and does nothing beside it: removing the key again finishes it (`removeLibraryKey`).
+    public let removesKeyOnly: Bool
     /// It changes which homes keep the library, or which one orders it.
     public let homes: Bool
     /// The addresses of the homes it lets in.
     public let homeEndpoints: [String]
     public init(id: String, by: String, issuedMs: Int64, recorded: Bool = true, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [], endsWriting: Bool = false,
-                widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], dropsKeys: [String] = [], homes: Bool = false, homeEndpoints: [String] = []) {
+                widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], dropsKeys: [String] = [], removesKeyOnly: Bool = false, homes: Bool = false, homeEndpoints: [String] = []) {
         self.id = id; self.by = by; self.issuedMs = issuedMs; self.recorded = recorded; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
-        self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.dropsKeys = dropsKeys; self.homes = homes
+        self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.dropsKeys = dropsKeys; self.removesKeyOnly = removesKeyOnly; self.homes = homes
         self.homeEndpoints = homeEndpoints
     }
     /// `lawWaitingJson`'s rows.

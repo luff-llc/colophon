@@ -680,7 +680,8 @@ class DeviceLibraryFlow(
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended && !unfinished, isWaiting = unfinished, isUnfinished = unfinished,
                 isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
-                isBeingRemoved = removal != null, removingAtMs = removal?.dueMs)
+                isBeingRemoved = removal != null, removingAtMs = removal?.dueMs,
+                isRemovedWithMore = removal != null && !removal.removesKeyOnly)
         }.toMutableList()
         // The key this app is still adding is not one yet: shown as waiting, with its date.
         if (waiting != null && rows.none { it.id == waiting.id }) {

@@ -6787,6 +6787,65 @@ fn giving_more_with_an_earlier_end_is_refused() {
     sign_law(&mut f, later);
 }
 
+/// The end is compared to the millisecond, and in a batch with what the acts before it leave.
+#[test]
+fn an_earlier_end_is_judged_where_the_act_stands() {
+    let (mut f, writer) = with_writer();
+    limit_writer(&mut f, &writer, 48, "write");
+    let now = f.account.now_ms();
+    let end = now + 48 * HOUR;
+    let date = colophon_core::v05::write::format_date;
+    let limit = |hours: i64| {
+        ("member.limit".to_owned(), json!({"member": writer, "scope": {"notes": "read"}, "expires": (now + hours * HOUR) / 1000}))
+    };
+    let give = |end: i64| {
+        ("member.access".to_owned(), json!({"member": writer, "records": [{"namespace": "notes", "access": "write"}], "expires": date(end)}))
+    };
+    let sign = |acts: &[(String, serde_json::Value)]| f.account.begin_acts(acts, vec![], std::slice::from_ref(&f.d), Some([7; 32])).map(drop);
+    let early = |r: colophon_core::v05::Result<()>| r.unwrap_err().detail().contains("before its access ends now");
+    assert!(early(sign(&[give(end / 1000 * 1000 - 500)])), "half a second is sooner too");
+    sign(&[limit(24), give(now + 36 * HOUR)]).expect("later than the limit before it");
+    assert!(early(sign(&[limit(96), give(now + 72 * HOUR)])), "sooner than the limit before it");
+    assert!(early(sign(&[give(now + 96 * HOUR), give(now + 72 * HOUR)])));
+}
+
+/// A waiting change that takes a key out says whether it does anything beside that.
+#[test]
+fn a_waiting_removal_says_whether_it_does_more() {
+    let mut f = create(&["notes"]);
+    appoint_home(&mut f);
+    let id = f.host.identity(61);
+    let descriptor = f.host.raw_controller(&id, "Tablet", &["approve"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": descriptor, "standing": "owner"})), "in force at once");
+    delay_changes(&mut f, 3_600);
+    assert!(do_act(&mut f, "key.remove", json!({"key": id})));
+    let waiting = f.account.law_waiting().pop().unwrap();
+    assert_eq!((waiting.drops_keys, waiting.removes_key_only), (vec![id.clone()], true));
+
+    let mut law = f.account.waiting_law(&waiting.id).unwrap();
+    law.amend_delay = 60;
+    change_law(&mut f, LawChange::Propose(law));
+    let waiting = f.account.law_waiting().into_iter().find(|w| w.id != waiting.id).unwrap();
+    assert_eq!((waiting.drops_keys, waiting.removes_key_only), (vec![id], false));
+}
+
+/// What each owner may do alone once another joined is read from the rules, which a person may have changed.
+#[test]
+fn what_joint_owners_do_alone_follows_the_rules() {
+    let mut f = create(&["notes"]);
+    let id = f.host.identity(61);
+    let args = json!({"key": f.host.raw_controller(&id, "Robin", &["approve", "control"])});
+    let alone = |f: &Fixture, act: &str| {
+        [&f.d, &id].map(|key| f.account.keys_may_after("owner.add", &args, act, std::slice::from_ref(key)).unwrap())
+    };
+    assert_eq!(alone(&f, "member.remove"), [true, true]);
+    assert_eq!(alone(&f, "member.add"), [false, false]);
+    let mut law = law_in_force(&f);
+    law.levels.insert("member.remove".into(), colophon_law::Level::Amend);
+    change_law(&mut f, LawChange::Amend(law));
+    assert_eq!(alone(&f, "member.remove"), [false, false]);
+}
+
 fn limit_writer(f: &mut Fixture, writer: &str, hours: i64, level: &str) {
     let until = (f.account.now_ms() + hours * HOUR) / 1000;
     let args = json!({"member": writer, "scope": {"notes": level}, "expires": until});

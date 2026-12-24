@@ -188,6 +188,8 @@ pub struct WaitingLaw {
     pub adds_limited: Vec<String>,
     /// The library's own keys it removes.
     pub drops_keys: Vec<String>,
+    /// It takes that one key out as `key.remove` would now, and does nothing beside it.
+    pub removes_key_only: bool,
     /// It changes which homes keep the library, or which one orders it.
     pub homes: bool,
     /// The addresses of the homes it lets in.
@@ -1823,6 +1825,13 @@ impl Account {
                 let drops_keys = proposed.as_ref().map_or_else(Vec::new, |next| {
                     own_keys(law).difference(&own_keys(next)).cloned().collect()
                 });
+                // Who confirms the removal of the key again confirms all this does.
+                let removes_key_only = match drops_keys.as_slice() {
+                    [key] => self
+                        .begin_act("key.remove", &serde_json::json!({ "key": key }), Vec::new(), std::slice::from_ref(&by), None)
+                        .is_ok_and(|would| self.waiting_is(&id, &would, None)),
+                    _ => false,
+                };
                 let next_law = proposed.map(|next| *next);
                 let homes = next_law.as_ref().is_some_and(|next| moves_homes(law, next));
                 // Also what it takes from someone let in, or given more, since it was signed.
@@ -1853,6 +1862,7 @@ impl Account {
                     adds_owners,
                     adds_limited,
                     drops_keys,
+                    removes_key_only,
                     homes,
                     home_endpoints: requests
                         .iter()

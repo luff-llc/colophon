@@ -626,7 +626,7 @@ impl Account {
         if shares || model::speaks(&st.world(), signers, amend) {
             return self.begin_act(act, args, Vec::new(), signers, seed);
         }
-        let (_, carried) = self.act_members(act, args, seed, &mut Vec::new())?;
+        let (_, carried) = self.act_members(act, args, seed, &mut self.unchanged())?;
         require(
             !carried.members.is_empty() || !carried.access.is_empty(),
             "member.access: its terms already give that. Only a key that may change the law lifts the law's limit",
@@ -656,6 +656,30 @@ impl Account {
         Ok(evidence.with_copies(copies))
     }
 
+    /// The law in force, before any act.
+    fn unchanged(&self) -> Built {
+        Built {
+            law: self.d.auth.state().law_in_force().clone(),
+            carried: authority::Carried::default(),
+            keys: Vec::new(),
+        }
+    }
+
+    /// When the member's access ends once the acts `built` holds are in: its terms' end or the law's, the sooner.
+    fn access_end(&self, member: &str, built: &Built) -> Result<i64> {
+        let none = crate::v05::account::read::NO_END_MS;
+        let st = self.d.auth.state();
+        let mut terms = st.members().iter().rev().find(|m| m.request.member_id() == member).and_then(|m| m.expires_ms).unwrap_or(none);
+        for given in built.carried.access.iter().filter(|a| a["member"] == member) {
+            if let Some(later) = given["expires"].as_str() {
+                terms = terms.max(crate::v05::encoding::date(later, "expires")?);
+            }
+        }
+        let law = built.law.grants.iter().find(|g| g.id == member).and_then(|g| g.expires);
+        let law = law.map_or(none, |end| i64::try_from(end.saturating_mul(1000)).unwrap_or(none));
+        Ok(terms.min(law))
+    }
+
     /// What named acts come to against the law in force: the one place an act is built, for
     /// signing, for a draft and for a preview.
     pub(crate) fn build_acts(
@@ -665,15 +689,11 @@ impl Account {
     ) -> Result<Built> {
         require(!acts.is_empty(), "name an act")?;
         let st = self.d.auth.state();
-        let mut built = Built {
-            law: st.law_in_force().clone(),
-            carried: authority::Carried::default(),
-            keys: Vec::new(),
-        };
+        let mut built = self.unchanged();
         for (index, (act, args)) in acts.iter().enumerate() {
             let refused = |r: colophon_law::modules::Refused| malformed(r.0);
             let (args, mut carried) =
-                self.act_members(act, args, act_seed(seed, index), &mut built.keys)?;
+                self.act_members(act, args, act_seed(seed, index), &mut built)?;
             // A law that names no places is served by the homes the library has. Naming one
             // would leave the others out, so the first change of a home names them all.
             if act.starts_with("home.") && places::homes(&built.law).is_empty() {
@@ -710,13 +730,13 @@ impl Account {
     /// carries, and the module is told the key and whether it may start sessions. So does
     /// `home.add` with a home's `request` and `terms`. `member.access` gives a member more: its
     /// `records` travel with the shares, and `expires` is a later end. `member.link` carries
-    /// the `proof` a person's key signed.
+    /// the `proof` a person's key signed. `built` holds the acts before this one.
     fn act_members(
         &self,
         act: &str,
         args: &Value,
         seed: Option<[u8; 32]>,
-        carried_keys: &mut Vec<Value>,
+        built: &mut Built,
     ) -> Result<(Value, authority::Carried)> {
         let mut carried = authority::Carried::default();
         match act {
@@ -755,13 +775,8 @@ impl Account {
                 };
                 // This only gives: an end before the one it has would be passed over in silence.
                 if let Some(expires) = expires {
-                    let asked = crate::v05::encoding::date(expires, "expires")?;
-                    let seconds = u64::try_from(asked).unwrap_or(0).div_ceil(1000);
-                    let st = self.d.auth.state();
-                    let terms = st.members().iter().rev().find(|m| m.request.member_id() == member).and_then(|m| m.expires_ms);
-                    let law = st.law_in_force().grants.iter().find(|g| g.id == member).and_then(|g| g.expires);
                     require(
-                        asked >= terms.unwrap_or(crate::v05::account::read::NO_END_MS) || law.is_some_and(|end| seconds >= end),
+                        crate::v05::encoding::date(expires, "expires")? >= self.access_end(member, built)?,
                         "member.access: that is before its access ends now. member.limit ends it sooner",
                     )?;
                 }
@@ -825,7 +840,7 @@ impl Account {
                 crate::v05::names::check_label(c.label())?;
                 let mut module = args.clone();
                 module["key"] = json!(c.id());
-                carried_keys.push(args["key"].clone());
+                built.keys.push(args["key"].clone());
                 Ok((module, carried))
             }
             _ => Ok((args.clone(), carried)),

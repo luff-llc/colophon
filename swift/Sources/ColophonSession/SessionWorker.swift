@@ -2462,7 +2462,7 @@ actor SessionWorker {
     }
 
     func removeLibraryKey(_ id: String, replacement: String?, keeping keys: [any AsyncKeyProvider]) async throws -> SessionSnapshot {
-        let waits = try await gated { () -> Bool in
+        let waiting = try await gated { () -> WaitingChange? in
             if engine == nil { _ = try await reconcile() }
             guard let engine else { throw SessionError.notReady }
             let ownerSlots = try await engine.run {
@@ -2470,10 +2470,14 @@ actor SessionWorker {
             }
             guard ownerSlots.contains(where: { !$0.contains(id) }) else { throw SessionError.invalidCommand }
             if let replacement, !ownerSlots.contains(Set([replacement])) { throw SessionError.invalidCommand }
-            return try await engine.run { try Self.waitingChanges($0) }.contains { $0.dropsKeys.contains(id) }
+            return try await engine.run { try Self.waitingChanges($0) }.first { $0.dropsKeys.contains(id) }
         }
-        // The change that waits may do more than this: it is finished by name, with `enactChange`.
-        if waits { return try await gated { try await reconcile() } }
+        if let waiting {
+            // Once its wait is over this finishes it, with the passkeys whose lock is made again. One that does more is
+            // finished by name, with `enactChange`.
+            guard waiting.removesKeyOnly, waiting.recorded, waiting.dueMs <= nowMs else { return try await gated { try await reconcile() } }
+            return try await enactChange(waiting.id, keeping: keys)
+        }
         let arguments = try JSONSerialization.data(withJSONObject: ["key": id])
         return try await performAct("key.remove", arguments: arguments, mode: .revokeLocally, keeping: keys)
     }

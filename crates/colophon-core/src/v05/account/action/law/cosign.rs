@@ -86,6 +86,13 @@ impl Account {
         self.d.auth.state().permits_at(keys, act, self.now_ms)
     }
 
+    /// [`Self::keys_may`], once the act `change` is in force.
+    pub fn keys_may_after(&self, change: &str, args: &Value, act: &str, keys: &[String]) -> Result<bool> {
+        let built = self.build_acts(&[(change.to_owned(), args.clone())], None)?;
+        let after = self.d.auth.state().preview_law(&built.law, &built.carried.accounts);
+        Ok(after.permits_at(keys, act, self.now_ms))
+    }
+
     /// The device keys any one of which completes this change, beside the keys that signed it.
     pub fn law_cosigners(&self, evidence: &LawEvidence) -> Vec<String> {
         let st = self.d.auth.state();
