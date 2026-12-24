@@ -400,7 +400,7 @@ struct SyncOutcome: Sendable {
             try refuseWhatCannotBeAllowed(request)
             let scan = try await session.scanRequest(request)
             scanned = Asking(request: scan.request, pairing: scan.pairing, check: try accountRequestCheck(request: request), comparesCheck: false)
-            record("scanned a request from \(scan.request.label) \(scan.request.id)")
+            record("scanned a request from \(accountShownName(name: scan.request.label)) \(scan.request.id)")
         }
     }
 
@@ -414,7 +414,7 @@ struct SyncOutcome: Sendable {
             try refuseWhatCannotBeAllowed(request)
             let relayed = try await session.relayedRequest(request)
             scanned = Asking(request: relayed.request, pairing: relayed.pairing, check: relayed.check, comparesCheck: true)
-            record("read a request from \(relayed.request.label) \(relayed.request.id)")
+            record("read a request from \(accountShownName(name: relayed.request.label)) \(relayed.request.id)")
         }
     }
 
@@ -449,7 +449,7 @@ struct SyncOutcome: Sendable {
             try await session.confirmPairing(asking.pairing)
             guard scanned?.id == id else { return }
             scanned?.comparesCheck = false
-            record("the check matches for \(asking.request.label)")
+            record("the check matches for \(accountShownName(name: asking.request.label))")
         }
     }
 
@@ -460,7 +460,7 @@ struct SyncOutcome: Sendable {
             guard let session, let asking = scanned, asking.id == id else { return }
             scanned = nil
             try await session.rejectPairing(asking.pairing)
-            record("the check does not match for \(asking.request.label)")
+            record("the check does not match for \(accountShownName(name: asking.request.label))")
             rejected = true
         }
         if rejected { actionError = TrustWords.differs }
@@ -468,7 +468,7 @@ struct SyncOutcome: Sendable {
 
     /// The person does not want this device: the request and its pairing are dropped. Nothing was stored.
     func rejectScanned() async {
-        if let s = scanned { record("rejected the request \(s.request.label) \(s.request.id)") }
+        if let s = scanned { record("rejected the request \(accountShownName(name: s.request.label)) \(s.request.id)") }
         await dropScanned()
     }
     private func dropScanned() async {
@@ -480,7 +480,7 @@ struct SyncOutcome: Sendable {
     /// Approves the scanned request, spending its pairing (the core refuses any other).
     func approveScanned() async {
         guard let s = scanned, !s.comparesCheck else { return }
-        await perform("Approve \(s.request.label)") {
+        await perform("Approve \(accountShownName(name: s.request.label))") {
             guard let session else { throw SessionError.notReady }
             scanned = nil
             // It can end while it is on screen.
@@ -489,7 +489,7 @@ struct SyncOutcome: Sendable {
                 throw error
             }
             try await session.approve(s.request, pairing: s.pairing)
-            record("approved \(s.request.label) \(s.request.id)")
+            record("approved \(accountShownName(name: s.request.label)) \(s.request.id)")
             await sync()
         }
     }

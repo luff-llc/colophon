@@ -122,7 +122,7 @@ extension DeviceLibraryFlow {
                     }
                     self.meeting = nil
                     anotherDevice = nil
-                    answeredMeeting = (meeting.id, meeting.place, answer.from, false)
+                    answeredMeeting = (meeting.id, meeting.place, accountShownName(name: answer.from), false)
                     // The same join as a typed address: what this device holds is set aside, and put back if it fails.
                     // It runs outside this watch: the screen that watches goes away as the join starts, and its task's
                     // cancellation would cancel the join's requests, which then read as "not online".
@@ -232,7 +232,8 @@ extension DeviceLibraryFlow {
         // Everything that can turn the request away is read first: reviewing one counts toward five an hour.
         guard let info = try? accountRequestInfo(raw: envelope) else { return nil }
         guard accountRequestIsPlain(request: envelope) else {
-            letInProblem = .notPlain
+            // One that isn't written the one way a request is has no check either: it stays "not a request".
+            if (try? accountRequestCheck(request: envelope)) != nil { letInProblem = .notPlain }
             return nil
         }
         let kind: DeviceAsking.Kind? = switch info.kind {

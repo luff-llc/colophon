@@ -3833,7 +3833,7 @@ import os
     public var devicesAsking: [LibraryDeviceRequest] {
         guard allowsDeviceLibraryActions, let session, canChangeKeys else { return [] }
         return session.requests.filter { $0.kind == .device }.map {
-            LibraryDeviceRequest(id: $0.id, name: $0.label, code: SessionWorker.base64url($0.record))
+            LibraryDeviceRequest(id: $0.id, name: accountShownName(name: $0.label), code: SessionWorker.base64url($0.record))
         }
     }
 

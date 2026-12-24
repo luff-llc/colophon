@@ -478,6 +478,10 @@ import Testing
         #expect(world.owner.pendingApproval == nil)
         let entry = HomeInbox.Entry(id: try accountRequestInfo(raw: request).member, request: request, asked: Date(), ends: Date(timeIntervalSinceNow: 3600))
         #expect(DeviceLibraryFlow.joinRequest(entry, library: world.library, now: Date()) == nil, "nor is it listed")
+        // One that is only written another way is no request, whatever its words are.
+        let spaced = SessionWorker.base64url(Data("{ ".utf8) + made.dropFirst())
+        #expect(await world.owner.read(code: spaced, from: .relayed) == nil)
+        #expect(world.owner.letInProblem == .notARequest)
         // None of them counted: a plain one is still read.
         #expect(await world.owner.read(code: SessionWorker.base64url(made), from: .relayed) != nil)
         await world.lock()
