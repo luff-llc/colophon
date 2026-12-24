@@ -127,7 +127,12 @@ const WASM_B64 = "__WASM__";
 const START = __WORLD__;
 const NAMES = {keys:{phoneKey:"Mike's phone",laptopKey:"Mike's laptop",passkey:"Mike's passkey",taupeKey:"Taupe",otherPlayerKey:"Other player",agentKey:"Agent",sessionKey:"Agent session",founderA:"Founder A",founderB:"Founder B",officerKey:"Officer",strangerKey:"Stranger"},
   accounts:{mike:"Mike",taupe:"Taupe (app)",otherPlayer:"Other player (app)",agent:"Agent",project:"Project",companyA:"Company A",companyB:"Company B",venture:"Venture",luff:"LUFF payroll",loopA:"Loop A",loopB:"Loop B",openDoor:"Open door"}};
-const ACTS = ["recordListening","readHistory","takeNote","publish","addMember","preparePayout","executePayout","changeLaw"];
+const KNOWN = ["recordListening","readHistory","takeNote","publish","addMember","preparePayout","executePayout","changeLaw"];
+// whatever the laws here name can be picked, also what an adopted law brings
+const named = (x, field) => x === null || typeof x !== "object" ? [] : Object.entries(x).flatMap(([k, v]) => k === "with" ? [] : k === field && typeof v === "string" ? [v] : named(v, field));
+const allKeys = () => [...new Set([...Object.keys(NAMES.keys), ...named(Object.values(world), "key")])];
+const acts = () => [...new Set([...KNOWN, ...Object.values(world).flatMap(l => [...Object.keys(l.levels || {}), ...(l.grants || []).flatMap(g => g.acts)])])];
+const actName = a => a === "" ? '""' : a;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const nameA = a => NAMES.accounts[a] || a, nameK = k => NAMES.keys[k] || k;
@@ -145,7 +150,7 @@ const accts = () => Object.keys(world).sort((a,b) => nameA(a).localeCompare(name
 const fill = (sel, items, label, keep) => { sel.innerHTML = items.map(i => `<option value="${esc(i)}">${esc(label(i))}</option>`).join(""); if (keep && items.includes(keep)) sel.value = keep; };
 
 function chips(){
-  $("keys").innerHTML = Object.keys(NAMES.keys).map(k => `<button class="chip" data-k="${esc(k)}" aria-pressed="${selected.has(k)}">${esc(nameK(k))}</button>`).join("");
+  $("keys").innerHTML = allKeys().map(k => `<button class="chip" data-k="${esc(k)}" aria-pressed="${selected.has(k)}">${esc(nameK(k))}</button>`).join("");
 }
 function ask(){
   const r = call({op:"permit", now:Math.floor(Date.now()/1000), world, keys:[...selected], target:$("target").value, act:$("act").value});
@@ -157,8 +162,8 @@ function ask(){
 // null: it turns on a rule, and this page runs none
 const cell = p => `<td class="${p?"y":"n"}">${p?"yes":p===null?"a rule says":"·"}</td>`;
 function matrix(){
-  const r = call({op:"matrix", now:Math.floor(Date.now()/1000), world, keys:[...selected], acts:ACTS});
-  const head = `<thead><tr><th>Account</th>${ACTS.map(a => `<th>${esc(a)}</th>`).join("")}<th>change its law</th></tr></thead>`;
+  const r = call({op:"matrix", now:Math.floor(Date.now()/1000), world, keys:[...selected], acts:acts()});
+  const head = `<thead><tr><th>Account</th>${acts().map(a => `<th>${esc(actName(a))}</th>`).join("")}<th>change its law</th></tr></thead>`;
   const rows = r.rows.sort((a,b) => nameA(a.target).localeCompare(nameA(b.target))).map(row =>
     `<tr><td>${esc(nameA(row.target))}</td>${row.permits.map(p => cell(p)).join("")}${cell(row.amend)}</tr>`).join("");
   $("matrix").innerHTML = head + "<tbody>" + rows + "</tbody>";
@@ -171,7 +176,7 @@ function readDraft(){
 }
 function preview(){
   const law = readDraft(); if (!law) return;
-  const r = call({op:"preview", now:Math.floor(Date.now()/1000), world, target:$("dtarget").value, law, speakers:Object.keys(NAMES.keys)});
+  const r = call({op:"preview", now:Math.floor(Date.now()/1000), world, target:$("dtarget").value, law, speakers:allKeys()});
   if (r.error){ $("pv").innerHTML = `<p class="err">${esc(r.error)}</p>`; return; }
   const items = r.changes.map(c => {
     const bits = [];
@@ -185,8 +190,10 @@ function preview(){
     (r.rulesMoved.length ? `<p>May be decided by other rules than before, or other settings: <b>${r.rulesMoved.map(esc).join(", ")}</b>.</p>` : "") +
     (r.decidedAnew.length ? `<p>Decided otherwise than before, so amounts, links, waits and signed statements may fare differently: <b>${r.decidedAnew.map(esc).join(", ")}</b>.</p>` : "") +
     (r.edits.length ? `<ul class="changes">${r.edits.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : "") +
-    (r.linksEnd.length ? `<p>Links end that rest on: <b>${r.linksEnd.map(esc).join(", ")}</b>. An edited grant is a new grant.</p>` : "") +
-    `<p class="small">Adopting it asks for ${esc(r.adoptionAsks)}.</p>`;
+    (r.linksEnd.length ? `<p>Links end that rest on: <b>${r.linksEnd.map(esc).join(", ")}</b>. An edited grant is a new grant, and its budget begins again.</p>` : "") +
+    "<p>A statement signed before this change counts afterwards only for an act at the use level. Anything else is signed again.</p>" +
+    (r.waits ? `<p class="small">This law makes a change wait ${r.waits}s. Proposing it asks for ${esc(r.adoptionAsks)}, and this page cannot wait: use the law command.</p>`
+      : `<p class="small">Adopting it asks for ${esc(r.adoptionAsks)}.</p>`);
 }
 function log(t){ const li = document.createElement("li"); li.textContent = t; $("log").appendChild(li); }
 function adopt(){
@@ -203,7 +210,9 @@ async function graph(){
   try { const {svg} = await mermaid.render("g" + Date.now(), call({op:"graph", world}).mermaid); $("graph").innerHTML = svg; }
   catch(e){ $("graph").textContent = "Could not draw the graph: " + e.message; }
 }
-function refresh(){ ask(); matrix(); graph(); }
+function refresh(){
+  chips(); fill($("act"), acts(), actName, $("act").value || "recordListening");
+  ask(); matrix(); graph(); }
 
 async function start(){
   try {
@@ -211,8 +220,7 @@ async function start(){
     x = (await WebAssembly.instantiate(bin, {})).instance.exports;
   } catch(e){ $("status").textContent = "This browser could not start the checker: " + e.message; return; }
   $("status").textContent = `Checker loaded: ${Math.round(WASM_B64.length*3/4/1024)} KB of WebAssembly, running on this device. Nothing is sent anywhere.`;
-  chips();
-  fill($("target"), accts(), nameA, "mike"); fill($("act"), ACTS, a => a, "recordListening");
+  fill($("target"), accts(), nameA, "mike");
   fill($("dtarget"), accts(), nameA, "mike"); loadDraft();
   refresh();
 }

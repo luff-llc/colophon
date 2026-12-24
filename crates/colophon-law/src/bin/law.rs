@@ -30,7 +30,7 @@ use colophon_law::modules::without_holder;
 use colophon_law::rules::{
     decided_anew, ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
 };
-use colophon_law::show::{edits, mermaid, rule_text, validator_text, Names};
+use colophon_law::show::{act_text, edits, mermaid, rule_text, validator_text, Names};
 use colophon_law::store::{now, short, Store};
 
 /// What the rules of a law are asked about when the law itself is to change: one name for each
@@ -261,13 +261,6 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             lines.push(format!("  {} level: {was} becomes {is}{code}", lvl.name()));
         }
     }
-    if old.default_level != new_law.default_level {
-        lines.push(format!(
-            "  acts not listed: {} becomes {}",
-            old.default_level.name(),
-            new_law.default_level.name()
-        ));
-    }
     if !last && old.veto != new_law.veto {
         lines.push(format!(
             "  who may cancel a waiting change: {} becomes {}",
@@ -354,6 +347,7 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     }
     let told = |all: Vec<(AccountId, String)>| -> String {
         let named = all.into_iter().map(|(account, what)| {
+            let what = act_text(&what);
             if account == target {
                 what
             } else {
@@ -376,6 +370,9 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     if lines.is_empty() {
         lines.push("  nothing changes for any key, alone or all together".into());
     }
+    lines.push(
+        "  a statement signed before this counts afterwards only for an act at the use level".into(),
+    );
     for r in new_law.rules() {
         match s.rule(r.digest()).map(|d| d.check()) {
             Some(Ok(())) => {}
@@ -385,8 +382,13 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     }
     for id in old.restamped(new_law) {
         lines.push(format!(
-            "  grant {id} becomes a new grant: links resting on it end"
+            "  grant {id} becomes a new grant: links resting on it end, and a budget begins again"
         ));
+    }
+    for g in &old.grants {
+        if new_law.grants.iter().all(|n| n.id != g.id) {
+            lines.push(format!("  grant {} goes: links resting on it end", g.id));
+        }
     }
     lines.extend(warning_lines(s, &after, target));
     lines

@@ -33,7 +33,8 @@ fn says(v: &Value) -> Says {
         let answer = match text(&r["says"]).as_str() {
             "yes" => Answer::Yes,
             "no" => Answer::No,
-            _ => Answer::Unknown,
+            "unknown" => Answer::Unknown,
+            other => panic!("no answer of a rule: {other}"),
         };
         (used.voice().to_owned(), answer)
     };
@@ -59,8 +60,12 @@ fn warning_json(w: Warning) -> Value {
         Warning::GrantToBareKey { grant, key } => {
             json!({ "grantToBareKey": { "grant": grant, "key": key } })
         }
+        Warning::NamesMissingAccount(account) => json!({ "namesMissingAccount": account }),
         Warning::ChangeWaitsOnRule => json!("changeWaitsOnRule"),
-        other => panic!("not in these worlds: {other:?}"),
+        Warning::LawFrozen => json!("lawFrozen"),
+        Warning::LawOpen => json!("lawOpen"),
+        Warning::VetoOpen => json!("vetoOpen"),
+        Warning::LockedOut => json!("lockedOut"),
     }
 }
 
@@ -105,13 +110,13 @@ fn answer(world: &World, v: &Value) -> Value {
     let target = v["target"].as_str().unwrap_or_default().to_owned();
     let keys = || texts(&v["keys"]);
     let law = || world.law(&target).expect("target exists");
-    let now = v["now"].as_u64().unwrap_or(0);
+    let now = || v["now"].as_u64().expect("a time");
     match text(&v["kind"]).as_str() {
-        "ruled" => answer_json(ruled_at(world, now, &says(&v["says"]), &keys(), &target, &text(&v["act"]))),
+        "ruled" => answer_json(ruled_at(world, now(), &says(&v["says"]), &keys(), &target, &text(&v["act"]))),
         "ruledVia" => {
             let link = parse_link(&v["link"]).expect("link reads");
             let says = says(&v["says"]);
-            answer_json(ruled_via(world, now, &says, &keys(), &link, &target, &text(&v["act"])))
+            answer_json(ruled_via(world, now(), &says, &keys(), &link, &target, &text(&v["act"])))
         }
         "ruledAmend" => {
             let nobody = Validator::Nobody;
@@ -134,7 +139,7 @@ fn answer(world: &World, v: &Value) -> Value {
             };
             json!(ruled_leave(world, &left(&v["left"]), &text(&v["domain"]), &keys(), &statement))
         }
-        "readers" => json!(readers(world, &left(&v["left"]), now, &target, &text(&v["act"]))),
+        "readers" => json!(readers(world, &left(&v["left"]), now(), &target, &text(&v["act"]))),
         "requirements" => requirements(world, &target)
             .iter()
             .map(|(r, held)| json!({ "reason": reason_json(r), "requires": colophon_law::file::validator_json(held) }))
@@ -514,7 +519,7 @@ fn a_preview_names_what_no_question_about_who_may_shows() {
         // who holds it is decided in another account
         (
             world("anyone", 0, none.clone(), json!([a, b])),
-            vec!["me pay", "me read"],
+            vec!["me pay", "me read", "me leaving a grant"],
         ),
     ] {
         assert_eq!(told(&new), expect);

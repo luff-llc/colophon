@@ -239,11 +239,12 @@ pub fn installed(law: &Law) -> Vec<String> {
 }
 
 /// The law with these grants in place of whatever carried this mark: putting a module in, or
-/// upgrading it. Refused if the mark is not one, a grant does not carry it, two share an id, or no law
-/// file could hold the result.
+/// upgrading it. The first grant that fits is the one that pays, so a grant the module had keeps its
+/// place and what is new comes last. Refused if the mark is not one, a grant does not carry it, two
+/// share an id, or no law file could hold the result.
 /// Lean: `Law.putIn`.
 pub fn with_module(law: &Law, mark: &str, grants: Vec<Grant>) -> Result<Law, Refused> {
-    let mut next = without_module(law, mark)?;
+    let rest = without_module(law, mark)?;
     if let Some(g) = grants.iter().find(|g| !g.id.starts_with(mark)) {
         return refuse(format!("grant {} does not carry the mark {mark}", g.id));
     }
@@ -257,7 +258,20 @@ pub fn with_module(law: &Law, mark: &str, grants: Vec<Grant>) -> Result<Law, Ref
         since: if g.since > law.revision { 0 } else { g.since },
         ..g
     };
-    next.grants.extend(grants.into_iter().map(begun));
+    let mut brought: Vec<Grant> = grants.into_iter().map(begun).collect();
+    let mut placed = vec![];
+    for g in &law.grants {
+        if !g.id.starts_with(mark) {
+            placed.push(g.clone());
+        } else if let Some(i) = brought.iter().position(|n| n.id == g.id) {
+            placed.push(brought.remove(i));
+        }
+    }
+    placed.extend(brought);
+    let next = Law {
+        grants: placed,
+        ..rest
+    };
     check_law(&next).map_err(|e| Refused(e.0))?;
     Ok(next)
 }

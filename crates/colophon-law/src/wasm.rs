@@ -13,7 +13,7 @@ use crate::file::{
 };
 use crate::model::{self, AccountId, Because, KeyId, Level, World};
 use crate::rules::{decided_anew, ruled_speaks, rules_moved, settle, turned, Answer};
-use crate::show::{edits, mermaid, validator_text, Names};
+use crate::show::{act_text, edits, mermaid, validator_text, Names};
 
 const LAST: &str = "this law has the last revision there is, so nothing changes it any more";
 
@@ -225,7 +225,7 @@ fn handle(text: &str) -> Result<Value, FileError> {
             for (name, ks) in groups {
                 let mut changed: [Vec<String>; 3] = Default::default();
                 for (account, what, answer) in turned(&was, &is, &ks) {
-                    changed[answer as usize].push(format!("{what}{}", on(&account)));
+                    changed[answer as usize].push(format!("{}{}", act_text(&what), on(&account)));
                 }
                 let [allowed, refused, waits] = changed;
                 if ![&allowed, &refused, &waits].iter().all(|c| c.is_empty()) {
@@ -234,10 +234,14 @@ fn handle(text: &str) -> Result<Value, FileError> {
             }
             let told = |all: Vec<(AccountId, String)>| -> Vec<String> {
                 let all = all.into_iter();
-                all.map(|(account, what)| format!("{what}{}", on(&account))).collect()
+                all.map(|(account, what)| format!("{}{}", act_text(&what), on(&account))).collect()
             };
+            // every grant that is not there afterwards as the grant it was
+            let is: Vec<_> = after.accounts[&t].grants.iter().map(|g| (&g.id, g.since)).collect();
+            let ended = old.grants.iter().filter(|g| !is.contains(&(&g.id, g.since)));
+            let ended: Vec<&String> = ended.map(|g| &g.id).collect();
             Ok(json!({"changes": out, "adoptionAsks": validator_text(&old.amend, &names), "rulesMoved": told(rules_moved(&before, &after)),
-                "decidedAnew": told(decided_anew(&before, &after)), "edits": edits(old, &new_law, &names), "linksEnd": old.restamped(&new_law),
+                "decidedAnew": told(decided_anew(&before, &after)), "edits": edits(old, &new_law, &names), "linksEnd": ended, "waits": old.amend_delay,
                 "last": !after.accounts[&t].can_change()}))
         }
         "amend" => {

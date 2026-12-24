@@ -213,6 +213,11 @@ pub fn mermaid(w: &World, n: &dyn Names) -> String {
     m.out.join("\n")
 }
 
+/// An act as a preview names it: one with an empty name shows as such.
+pub fn act_text(act: &str) -> String {
+    if act.is_empty() { "\"\"".to_owned() } else { act.to_owned() }
+}
+
 /// What was edited in this law, line by line, where a list of who may do what would not tell: the
 /// level of an act, each field of a grant, the order in which grants pay, and the waits.
 pub fn edits(old: &Law, new: &Law, n: &dyn Names) -> Vec<String> {
@@ -224,11 +229,16 @@ pub fn edits(old: &Law, new: &Law, n: &dyn Names) -> Vec<String> {
     for act in acts {
         let (was, is) = (old.level_of(&act), new.level_of(&act));
         if was != is {
-            out.push(format!("{act}: {} level becomes {}", was.name(), is.name()));
+            out.push(format!("{}: {} level becomes {}", act_text(&act), was.name(), is.name()));
         }
     }
+    let (was, is) = (old.default_level, new.default_level);
+    if was != is {
+        out.push(format!("acts not listed: {} level becomes {}", was.name(), is.name()));
+    }
     let field = |g: &Grant, name: &str| match name {
-        "holder" => validator_text(&g.holder, n),
+        // an account may be called what a key is called
+        "holder" => canonical(&crate::file::validator_json(&g.holder)),
         _ => grant_json(g).get(name).map_or("none".to_owned(), canonical),
     };
     let kept: Vec<(&Grant, &Grant)> = old
@@ -236,21 +246,24 @@ pub fn edits(old: &Law, new: &Law, n: &dyn Names) -> Vec<String> {
         .iter()
         .filter_map(|o| Some((o, new.grants.iter().find(|g| g.id == o.id)?)))
         .collect();
-    for (was, is) in &kept {
+    for (o, g) in &kept {
         for name in ["holder", "acts", "passOn", "reach", "expires", "cap", "budget"] {
-            let (was, is, id) = (field(was, name), field(is, name), &is.id);
-            if was != is {
-                out.push(format!("grant {id}: {name} {was} becomes {is}"));
+            let (was, is, id) = (field(o, name), field(g, name), &g.id);
+            if was == is {
+                continue;
             }
+            let [a, b] = [&o.holder, &g.holder].map(|v| validator_text(v, n));
+            let (was, is) = if name == "holder" && a != b { (a, b) } else { (was, is) };
+            out.push(format!("grant {id}: {name} {was} becomes {is}"));
         }
     }
-    let order = |law: &Law| -> Vec<String> {
-        let ids = law.grants.iter().map(|g| g.id.clone());
-        ids.filter(|id| kept.iter().any(|(g, _)| g.id == *id)).collect()
+    let order = |law: &Law| {
+        let ids: Vec<&str> = law.grants.iter().map(|g| g.id.as_str()).collect();
+        if ids.is_empty() { "none".to_owned() } else { ids.join(", ") }
     };
     let (was, is) = (order(old), order(new));
     if was != is {
-        out.push(format!("grants pay in the order {}, not {}", is.join(", "), was.join(", ")));
+        out.push(format!("the grants, first to pay first, are {is}; before, {was}"));
     }
     if old.install(new).can_change() {
         for (what, was, is) in [

@@ -551,7 +551,7 @@ impl Store {
             found.push(a.clone());
             if let Some(l) = self.world.law(&a) {
                 let mut next = vec![];
-                for v in [&l.use_, &l.sensitive, &l.amend, &l.veto] {
+                for v in [&l.use_, &l.sensitive, &l.amend, &l.veto, &l.recovery] {
                     walk(v, &mut next);
                 }
                 for g in &l.grants {

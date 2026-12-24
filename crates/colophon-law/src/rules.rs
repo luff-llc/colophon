@@ -393,6 +393,7 @@ fn written(w: &World, ways: Vec<Way>, only_rules: bool) -> String {
 }
 
 const UNLISTED: &str = "any act not listed";
+const LEAVING: &str = "leaving a grant";
 const DOORS: [&str; 3] = ["changing its law", "cancelling a change", "recovery"];
 
 /// The ways to change a law, in words, and who holds each. A rule is told which one it is asked
@@ -402,7 +403,13 @@ fn doors(law: &Law) -> Vec<(&'static str, Vec<Way<'_>>)> {
         return vec![];
     }
     let way = |v, name: &str| (v, name.to_owned());
-    let waits = |v, delay| (v, format!("{delay} {}", law.prove_new_keys));
+    // whether a new key must prove that it is held, and which keys are not new
+    let proves = if law.prove_new_keys {
+        format!("{:?}", BTreeSet::from_iter(crate::signed::door_keys(law)))
+    } else {
+        String::new()
+    };
+    let waits = |v, delay| (v, format!("{delay} {proves}"));
     vec![
         (DOORS[0], vec![waits(&law.amend, law.amend_delay)]),
         (
@@ -510,12 +517,14 @@ fn moved(before: &World, after: &World, only_rules: bool) -> Vec<(AccountId, Str
         w.law(account).map_or(String::new(), |law| {
             // what else is paid from the same budgets counts too: it decides what is left of them
             let mut paid = vec![act];
+            let mut known = BTreeSet::from([act]);
+            let mut pays = BTreeSet::new();
             let mut next = 0;
             while let Some(act) = paid.get(next).copied() {
                 next += 1;
-                for g in covering(law, act).filter(|g| g.budget.is_some()) {
-                    for other in &g.acts {
-                        if !paid.contains(&other.as_str()) {
+                for g in covering(law, act).filter(|g| pays.insert(g.id.as_str())) {
+                    for other in g.acts.iter().filter(|_| g.budget.is_some()) {
+                        if known.insert(other) {
                             paid.push(other);
                         }
                     }
@@ -525,9 +534,23 @@ fn moved(before: &World, after: &World, only_rules: bool) -> Vec<(AccountId, Str
             for act in paid {
                 let level = law.level_of(act);
                 ways.push((law.validator(level), format!("{act:?} {}", level.name())));
-                ways.extend(covering(law, act).map(|g| (&g.holder, terms(g))));
             }
+            let held = law.grants.iter().filter(|g| pays.contains(g.id.as_str()));
+            ways.extend(held.map(|g| (&g.holder, terms(g))));
             written(w, ways)
+        })
+    };
+    // who holds a grant may leave it, whether or not it reaches anything
+    let by_leaving = |w: &World, account: &str| {
+        w.law(account).map_or(String::new(), |law| {
+            let mut held: Vec<&Grant> = law.grants.iter().collect();
+            held.sort_by(|a, b| a.id.cmp(&b.id));
+            let ways = held.into_iter();
+            written(
+                w,
+                ways.map(|g| (&g.holder, format!("{:?} {}", g.id, g.since)))
+                    .collect(),
+            )
         })
     };
     let by_door = |w: &World, account: &str, what: &str| {
@@ -558,6 +581,9 @@ fn moved(before: &World, after: &World, only_rules: bool) -> Vec<(AccountId, Str
             if by_door(before, account, what) != by_door(after, account, what) {
                 out.push((account.clone(), what.to_owned()));
             }
+        }
+        if by_leaving(before, account) != by_leaving(after, account) {
+            out.push((account.clone(), LEAVING.to_owned()));
         }
     }
     out
