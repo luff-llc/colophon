@@ -4,7 +4,7 @@
 use crate::commands::{ok, Reply};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
-use crate::owner::{agree, dirs, link_importer, namespace_add};
+use crate::owner::{agree, dirs, held, link_importer, namespace_add};
 use crate::words::part;
 use colophon_core::tier::{self, Tier};
 use colophon_core::v05::records::Level;
@@ -116,50 +116,92 @@ fn set(
     if !keeps(&owner, ns) {
         return Err(unknown(ns));
     }
-    let from = read(&owner, ns)?;
+    let declared = keeps(&owner, tier::NAMESPACE);
+    let mut from = read(&owner, ns)?;
+    let device = crate::state::MemberFile::load(&device_dir)?;
+    // A link this library's own key did not make says whose the device is elsewhere: keep it.
+    let elsewhere = owner
+        .engine
+        .account()
+        .member_link_proof(&device.member)
+        .is_some_and(|proof| proof["body"]["person"] != owner.engine.account().id().as_str());
+    drop(owner);
+    // The device signs the tiers, so it may hold one that never reached the home: publish that
+    // first and compare with what the device has, or the earlier write would win later.
+    let has_part = declared && device.namespaces.iter().any(|n| n == tier::NAMESPACE);
+    let mut linked = false;
+    if has_part {
+        let mut s = Session::open(env, device_dir.clone())?;
+        s.sync(env)?;
+        from = read(&s, ns)?;
+        linked = s.engine.account().can_import_display_names();
+    }
+    if !linked && elsewhere {
+        return Err(CliError::refused(
+            "outOfScope",
+            "this computer's device is linked to a person's own library, so it can't set tiers here",
+        ));
+    }
     let was = json!({"from": from.code()});
     let reply = |published: bool, text: String| {
         let mut value = json_of(ns, to);
         value["ok"] = json!(true);
         value["from"] = was["from"].clone();
         value["published"] = json!(published);
+        value["linksDevice"] = json!(!linked);
         ok(value, text)
     };
     if from == to {
-        return Ok(reply(true, format!("{ns} is already {}. {}.", to.name(), to.about())));
+        let mut r = reply(true, format!("{ns} is already {}. {}.", to.name(), to.about()));
+        r.value["linksDevice"] = json!(false);
+        return Ok(r);
     }
     env.say(&format!(
-        "{}: {} -> {}\n{}.\nAccess does not change: who may read or change it stays as it is.",
+        "{}: {} -> {}\n{}.\nThe tier gives no one access: who may read or change it stays as it is.",
         part(ns), from.name(), to.name(), to.about(),
     ));
+    if !linked {
+        env.say(
+            "This computer's device is not marked as yours yet, and only an owner's device may set \
+             a tier. This marks it, once. An owner's device that may write display names can then \
+             also rename the library's keys.",
+        );
+    }
     if dry_run {
         let mut r = reply(false, "Nothing changed (dry run).".into());
         r.value["dryRun"] = json!(true);
         return Ok(r);
     }
-    // Only reaching further is asked about; bringing a part nearer is always safe.
-    if to > from {
-        agree(env, yes, "Let it be opened from further away?", "nothing changed")?;
+    // Bringing a part nearer is always safe. Reaching further, and marking the device, is asked.
+    match (to > from, linked) {
+        (true, _) => agree(env, yes, "Let it be opened from further away?", "nothing changed")?,
+        (false, false) => agree(env, yes, "Mark this device as yours and set it?", "nothing changed")?,
+        (false, true) => {}
     }
 
     // The record is the device's, so the device needs the namespace and the library's word that
     // it belongs to the person who holds the library's key. Each step is skipped once done.
-    let declared = keeps(&owner, tier::NAMESPACE);
-    drop(owner);
-    let device = crate::state::MemberFile::load(&device_dir)?;
-    if !declared || !device.namespaces.iter().any(|n| n == tier::NAMESPACE) {
+    if !has_part {
         let added = namespace_add(env, wanted, &["add".into(), tier::NAMESPACE.into()])?;
         if added.value["held"] == true {
             return Ok(added);
         }
     }
-    let mut owner = Session::open(env, owner_dir)?;
-    owner.sync(env)?;
-    if owner.engine.account().member_link_proof(&device.member).is_none() {
-        link_importer(&mut owner, &device.member)?;
+    if !linked {
+        let mut owner = Session::open(env, owner_dir)?;
+        owner.sync(env)?;
+        if let Some(id) = link_importer(&mut owner, &device.member)? {
+            let mut value = json_of(ns, from);
+            value["ok"] = json!(true);
+            let mut waits = held(&owner, value, "marking this computer's device as yours", &id);
+            waits.text = waits.text.map(|text| {
+                format!("{text}\nThe tier is still {}. Set it again once that is done.", from.name())
+            });
+            owner.sync(env)?;
+            return Ok(waits);
+        }
         owner.sync(env)?;
     }
-    drop(owner);
 
     let mut s = Session::open(env, device_dir)?;
     s.sync(env)?;

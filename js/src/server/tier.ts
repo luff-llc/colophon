@@ -103,13 +103,14 @@ export function tierGuard(listener: AccessTier,
     const answer = await handler(request, arrived);
     if (!/^text\/html\b/i.test(answer.headers.get('Content-Type') ?? '') || answer.body === null) return answer;
     const encoded = answer.headers.has('Content-Encoding');
-    const html = encoded ? '' : await answer.text();
-    const tier = markedTier(html);
+    // The page's own bytes go out: it may be in another charset, and the mark is ASCII in all but UTF-16.
+    const page = encoded ? new ArrayBuffer(0) : await answer.arrayBuffer();
+    const tier = markedTier(new TextDecoder().decode(page));
     if (tier === undefined) return refusal(500, 'This page does not say who can open it, so it is not shown.');
     if (!tierReaches(tier, arrived)) return refusal(404, 'Nothing here opens from this address.');
     const headers = new Headers(answer.headers);
     headers.delete('Content-Length');
     headers.set('Colophon-Tier', tier);
-    return new Response(html, { status: answer.status, statusText: answer.statusText, headers });
+    return new Response(page, { status: answer.status, statusText: answer.statusText, headers });
   };
 }

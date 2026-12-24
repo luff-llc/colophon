@@ -792,7 +792,8 @@ fn create(
         if !homeless {
             appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
         }
-        if spaces.iter().any(|ns| ns == names::NAMESPACE) {
+        // Both hold records only an owner's member may write.
+        if spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
             link_importer(&mut owner, member)?;
         }
@@ -1193,16 +1194,16 @@ pub(crate) fn prepare_device(
     .store(dir)
 }
 
-/// Endorse this importer's display-name writes under the library's ordinary control rule.
-pub(crate) fn link_importer(owner: &mut Session, member: &str) -> CliResult<()> {
+/// Endorse this member's writes to controller-only records (display names, tiers) under the
+/// library's ordinary control rule. The waiting change's ID when the law holds it.
+pub(crate) fn link_importer(owner: &mut Session, member: &str) -> CliResult<Option<String>> {
     let account = owner.engine.account();
     let proof = account.begin_member_link_proof(
         account.id().as_str(), member, owner.member.home.trim_end_matches('/'),
     )?;
     let bytes = owner.sign_artifact(proof)?;
     let proof = strict_parse(&bytes)?;
-    owner.act_by_law("member.link", &json!({"proof": proof}))?;
-    Ok(())
+    owner.act_by_law("member.link", &json!({"proof": proof}))
 }
 
 /// Give an admitted importer the epoch shares its grant did not carry.

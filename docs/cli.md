@@ -350,7 +350,9 @@ internet, after signing in) or `public` (anyone with the address). Every part st
 `colophon tier <part> tailnet` changes one. Reaching further asks first, or needs `--yes`;
 `--dry-run` shows the change. The first change adds the `library.tiers` part to the library and
 records that this computer's device belongs to the holder of the library's key, because only such
-a device may write a tier. A server that shows pages needs read access to `library.tiers`.
+a device may write a tier. It says so and asks first: an owner's device that may write
+`library.names` can then also rename keys. A key that may not read `library.tiers` is told that,
+while a server treats a tier it can't read as `local`. A server that shows pages needs read access to `library.tiers`.
 
 A tier gives no one access. Who may read or change a part is still its grants alone. Servers
 enforce it with [the page guard](server-calls.md#show-and-enforce-access-tiers).
