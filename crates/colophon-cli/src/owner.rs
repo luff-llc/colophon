@@ -4077,7 +4077,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     env.say(&match (together, shared) {
         (true, _) => format!(
             "\"{label}\" asks to be an owner of library {account} beside you.\n  Its key: {id}\nFrom then on the \
-             owners decide together: letting anyone in, changing or ending access and changing the rules need \
+             owners decide together: letting anyone in, giving more access and changing the rules need \
              each owner's signature. Each still reads and writes, and can end an agent's or a device's access, alone. \
              If an owner loses their only key, nobody can ever change these things again{}: give each \
              owner a second key.",

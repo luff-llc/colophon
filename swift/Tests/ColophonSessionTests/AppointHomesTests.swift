@@ -348,7 +348,7 @@ import ColophonSavedKit
     }
 
     /// (5c) A removed key's lock is replaced for every key that stays, in the same step. With a passkey among them nothing
-    /// happens in the background: removing the key again, with the passkey to confirm, finishes it.
+    /// happens in the background: `enactChange`, with the passkey to confirm, finishes it.
     @Test(arguments: [false, true]) func aRemovalThatWaitedReplacesTheLock(withPasskey: Bool) async throws {
         let clock = TestClock(Self.t0)
         let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-lock-\(withPasskey)", clock: { clock.now })
@@ -376,10 +376,14 @@ import ColophonSavedKit
         #expect(passkey.assertCount + passkey.prfRequests == prompts, "no passkey is asked in the background")
         #expect(due.notices.waiting.count == (withPasskey ? 1 : 0))
         if withPasskey {
-            await #expect(throws: (any Error).self) { try await first.session.removeLibraryKey(id) }
+            let removal = try #require(first.session.notices.waiting.first?.id)
+            await #expect(throws: (any Error).self) { try await first.session.enactChange(removal) }
             await first.session.refresh()
             #expect(first.session.notices.waiting.count == 1, "nothing is half done")
+            // Removing the key again does not finish it: the change that waits may do more than that.
             try await first.session.removeLibraryKey(id, keeping: [passkey])
+            #expect(first.session.notices.waiting.count == 1)
+            try await first.session.enactChange(removal, keeping: [passkey])
         }
         await first.session.refresh()
         #expect(first.session.notices.waiting.isEmpty && !first.session.notices.notices.vaultRetiring, "the lock it opened is replaced")

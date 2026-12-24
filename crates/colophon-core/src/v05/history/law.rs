@@ -1036,7 +1036,7 @@ impl State {
 
     // Preview the same account and grant changes that installation makes, including
     // keys shared by an account being removed and one that stays.
-    fn preview_law(&self, law: &Law, founded: &BTreeMap<String, Law>) -> Self {
+    pub(crate) fn preview_law(&self, law: &Law, founded: &BTreeMap<String, Law>) -> Self {
         let mut next = self.clone();
         next.constitution.law = LawFile(self.law_in_force().install(law));
         next.constitution.directory = Some(self.signer_directory().clone());

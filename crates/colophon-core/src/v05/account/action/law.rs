@@ -753,6 +753,18 @@ impl Account {
                             .ok_or_else(|| malformed("member.access: \"expires\" is a date"))?,
                     ),
                 };
+                // This only gives: an end before the one it has would be passed over in silence.
+                if let Some(expires) = expires {
+                    let asked = crate::v05::encoding::date(expires, "expires")?;
+                    let seconds = u64::try_from(asked).unwrap_or(0).div_ceil(1000);
+                    let st = self.d.auth.state();
+                    let terms = st.members().iter().rev().find(|m| m.request.member_id() == member).and_then(|m| m.expires_ms);
+                    let law = st.law_in_force().grants.iter().find(|g| g.id == member).and_then(|g| g.expires);
+                    require(
+                        asked >= terms.unwrap_or(crate::v05::account::read::NO_END_MS) || law.is_some_and(|end| seconds >= end),
+                        "member.access: that is before its access ends now. member.limit ends it sooner",
+                    )?;
+                }
                 // What its terms already give is the law's alone to let up: the entry carries the rest.
                 let give = crate::v05::write::records::member_access(
                     &self.writable_objects(),

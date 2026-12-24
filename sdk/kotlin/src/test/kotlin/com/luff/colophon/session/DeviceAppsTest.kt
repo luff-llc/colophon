@@ -264,6 +264,14 @@ class DeviceAppsTest {
             val joined = assertIs<LibraryFlowState.Open>(second.state.value, "${second.notice.value}")
             assertEquals(opened.session.libraryId, joined.session.libraryId)
             write(joined.session, "notes", "b")
+            // Changing access only gives more: an end before the one it has is refused, not passed over.
+            opened.session.syncNow()
+            val letIn = joined.session.memberId!!
+            fun ends() = opened.session.state.value.members.single { it.id == letIn }.expiresMs
+            val had = ends()
+            first.changeAccess(letIn, listOf(), listOf(), listOf("notes"), System.currentTimeMillis() + 60_000)
+            assertEquals(LibraryFlowNotice.CouldNotFinish, first.notice.value)
+            assertEquals(had, ends())
             joined.session.shutdown()
             val prompts = passkey.assertCount
             val relaunch = flow(tawny)

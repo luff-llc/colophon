@@ -131,10 +131,13 @@ class WaitingChangesTest {
                 assertEquals(asked, passkey.assertCount, "no passkey is asked in the background")
                 assertEquals(if (withPasskey) 1 else 0, due.notices.waiting.size)
                 if (withPasskey) {
-                    // Without the passkey nothing is half done; with it, removing the key again finishes the removal.
-                    assertFailsWith<SessionError.InvalidCommand> { owner.session.removeLibraryKey(id) }
-                    assertEquals(1, owner.session.notices.waiting.size)
+                    // Without the passkey nothing is half done; with it, the change is finished by its name.
+                    val removal = owner.session.notices.waiting.single().id
+                    assertFailsWith<SessionError.InvalidCommand> { owner.session.enactChange(removal) }
+                    // Removing the key again does not: the change that waits may do more than that.
                     owner.session.removeLibraryKey(id, listOf(passkey))
+                    assertEquals(1, owner.session.notices.waiting.size)
+                    owner.session.enactChange(removal, listOf(passkey))
                 }
                 owner.session.refresh()
                 assertTrue(owner.session.notices.waiting.isEmpty())

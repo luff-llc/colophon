@@ -887,7 +887,8 @@ class DeviceLibraryFlow(
 
     /**
      * Changes what device or app [id] may do: [reads], [suggests] and [changes] only widen it here (each part at the
-     * highest level asked). [endsMs]: the new end (null: no end); access that ended starts again until then.
+     * highest level asked). [endsMs]: the end it has now or a later one (null: no end). Access that ended is refused here:
+     * [ColophonSession.renewAccess] starts it again, with everything it had.
      */
     suspend fun changeAccess(id: String, reads: List<String>, suggests: List<String>, changes: List<String>, endsMs: Long?) = act {
         val session = openSession()
@@ -904,13 +905,10 @@ class DeviceLibraryFlow(
         records.sortBy { it["namespace"] }
         val had = end(member.expiresMs)
         val now = settings.now()
-        val renew = when {
-            endsMs == null && had == null -> null
-            endsMs == null -> NO_END_MS
-            had == null -> endsMs
-            endsMs != had || had < now -> endsMs
-            else -> null
-        }
+        if (had != null && had < now) throw SessionError.StaleRevision()
+        val renew = if (endsMs == had) null else endsMs ?: NO_END_MS
+        // Nothing here takes access away, so an earlier end is refused, never passed over.
+        if (renew != null && (had == null || renew <= had)) throw SessionError.InvalidCommand()
         if (renew != null || records.isNotEmpty()) {
             val waitsUntil = delayEnd(session)
             // One change of law: where changes wait, a second one would be judged without the first.

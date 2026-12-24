@@ -116,13 +116,21 @@ impl Account {
         )
     }
 
+    /// `world` once `draft` is in force with the accounts it founds. A law still writes the grants that ended without a
+    /// change of it (someone an owner put out, or who left): installed again as they were they stay ended, so nobody
+    /// is told that they come back.
+    fn world_after(&self, world: &World, draft: &Law, founded: &BTreeMap<String, Law>) -> World {
+        let mut after = world.clone();
+        after.accounts.extend(self.d.auth.state().preview_law(draft, founded).world().accounts);
+        after
+    }
+
     /// What a draft would newly allow and refuse for every key, what adopting it needs, and its
     /// warnings: `{"changes", "adoptionNeeds", "warnings"}`.
     pub fn law_preview(&self, draft: &Law) -> crate::v05::Result<LawView> {
         let (me, world, law, n) = self.law_parts()?;
-        let mut after = world.clone();
-        after.accounts.insert(me.clone(), draft.clone());
-        let mut view = preview(&world, &after, &law, draft, &me, &n);
+        let after = self.world_after(&world, draft, &BTreeMap::new());
+        let mut view = preview(&world, &after, &law, &after.accounts[&me], &me, &n);
         view.value["endsWriting"] = self.ends_writing(draft, &BTreeMap::new());
         Ok(view)
     }
@@ -136,10 +144,8 @@ impl Account {
             return Ok(ok(json!({"cancels": true}), "Calls off every change that is waiting.\n".into()));
         };
         let (me, world, law, n) = self.law_parts()?;
-        let mut after = world.clone();
-        after.accounts.extend(evidence.founded().clone());
-        after.accounts.insert(me.clone(), draft.clone());
-        let mut view = preview(&world, &after, &law, draft, &me, &n);
+        let after = self.world_after(&world, draft, evidence.founded());
+        let mut view = preview(&world, &after, &law, &after.accounts[&me], &me, &n);
         view.value["endsWriting"] = self.ends_writing(draft, evidence.founded());
         view.value["endsReading"] = json!(self.law_change_ends_reading(evidence));
         Ok(view)
@@ -159,11 +165,9 @@ impl Account {
         let (me, world, law, n) = self.law_parts()?;
         let built = self.build_acts(acts, None)?;
         let created = &built.carried.accounts;
-        let mut after = world.clone();
         let writing = self.ends_writing(&built.law, created);
-        after.accounts.extend(created.clone());
-        after.accounts.insert(me.clone(), built.law.clone());
-        let mut view = preview(&world, &after, &law, &built.law, &me, &n);
+        let after = self.world_after(&world, &built.law, created);
+        let mut view = preview(&world, &after, &law, &after.accounts[&me], &me, &n);
         // The namespaces a reader leaves: the host starts a new key there once the act is in.
         // Whether the law holds the act for its delay: nothing follows it until it is enacted.
         // Use the same membership decision as begin_act. A host must collect the

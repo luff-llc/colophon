@@ -929,12 +929,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val engine = engine ?: throw SessionError.NotReady()
             val ownerSlots = usableOwnerSlots(engine.run { it.controllers() }, engine.run { it.slots() })
             if (ownerSlots.none { id !in it }) throw SessionError.InvalidCommand("Removing this key would leave no key that changes keys.")
-            engine.run(::waitingChanges).firstOrNull { id in it.dropsKeys }
+            engine.run(::waitingChanges).any { id in it.dropsKeys }
         }
-        if (removing != null) {
-            // Once its wait is over this finishes it, with the passkeys whose lock is made again.
-            return if (removing.recorded && removing.dueMs <= nowMs) enactChange(removing.id, keeping) else gated { reconcile() }
-        }
+        // The change that waits may do more than this: it is finished by name, with [enactChange].
+        if (removing) return gated { reconcile() }
         return performAct("key.remove", Json.write(mapOf("key" to id)), keeping = keeping)
     }
     /** Gives a member already in a new end for its access (`member.access`), signed by the owner key: an access that ended starts again. */

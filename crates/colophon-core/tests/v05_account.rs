@@ -6740,6 +6740,53 @@ fn a_clock_a_little_behind_still_ends_a_member_and_makes_the_next_key() {
     run(&mut f.account, &f.host, ends);
 }
 
+#[test]
+fn a_change_after_a_member_ended_does_not_say_it_comes_back() {
+    let (mut f, writer) = with_writer();
+    let mut law = law_in_force(&f);
+    law.levels.insert("member.remove".into(), colophon_law::Level::Sensitive);
+    change_law(&mut f, LawChange::Amend(law));
+    let me = [f.d.clone()];
+    let end = f.account.begin_end_member(&writer, &me).unwrap();
+    sign_law(&mut f, end);
+
+    let args = json!({"key": f.host.identity(77), "services": {"https://deploy.example": ["deploy"]},
+        "expires": f.account.now_ms() / 1000 + 86_400});
+    let key = f.host.raw_controller(args["key"].as_str().unwrap(), "CI", &["approve"]);
+    let mut args = args;
+    args["key"] = key;
+    let evidence = f.account.begin_act("approver.add", &args, vec![], &me, None).unwrap();
+    let LawChange::Amend(next) = evidence.change().clone() else { panic!("in force at once") };
+    assert!(next.grants.iter().any(|g| g.id == writer), "the law as written still lists it");
+    for view in [
+        f.account.law_preview(&next).unwrap(),
+        f.account.law_change_preview(&evidence).unwrap(),
+        f.account.act_preview("approver.add", &args).unwrap(),
+    ] {
+        assert!(view.text.contains("deploy.example"), "{}", view.text);
+        let said = view.value.to_string();
+        assert!(!said.contains(&writer) && !view.text.contains(&writer), "{said}\n{}", view.text);
+    }
+    sign_law(&mut f, evidence);
+    assert!(f.account.members().iter().all(|m| m.member.id != writer || m.member.revoked_at.is_some()));
+}
+
+/// Giving access never ends any: an earlier end is refused, with what comes beside it.
+#[test]
+fn giving_more_with_an_earlier_end_is_refused() {
+    let (mut f, writer) = with_writer();
+    let date = |f: &Fixture, hours: i64| colophon_core::v05::write::format_date(f.account.now_ms() + hours * HOUR);
+    limit_writer(&mut f, &writer, 48, "write");
+    let give = |f: &Fixture, end: String| {
+        let args = json!({"member": writer, "records": [{"namespace": "notes", "access": "write"}], "expires": end});
+        f.account.begin_act("member.access", &args, vec![], std::slice::from_ref(&f.d), Some([7; 32]))
+    };
+    let refused = give(&f, date(&f, 24)).err().expect("an earlier end");
+    assert!(refused.detail().contains("before its access ends now"), "{refused:?}");
+    let later = give(&f, date(&f, 72)).unwrap();
+    sign_law(&mut f, later);
+}
+
 fn limit_writer(f: &mut Fixture, writer: &str, hours: i64, level: &str) {
     let until = (f.account.now_ms() + hours * HOUR) / 1000;
     let args = json!({"member": writer, "scope": {"notes": level}, "expires": until});
