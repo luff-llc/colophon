@@ -129,7 +129,7 @@ impl Transport for Failing {
             (_, false) => self.1.send(req),
             (Uploads::Lost, _) => Err("the connection was lost".into()),
             (Uploads::Unanswered, _) => self.1.send(req).and(Err("the connection was lost".into())),
-            (Uploads::Wait, _) => Ok(wait("1")),
+            (Uploads::Wait, _) => Ok(wait("7")),
         }
     }
 }
@@ -164,7 +164,7 @@ fn a_change_that_is_not_confirmed_says_so_and_the_next_one_is_signed_after_it() 
         assert_eq!((reply.exit, &reply.value["published"], at_home()), (4, &json!(false), json!(held)), "{}", reply.value);
         assert!(reply.value["sync"].is_object(), "{}", reply.value);
         assert_eq!(reply.value["sync"]["reason"] == "rateLimited", matches!(uploads, Uploads::Wait), "{}", reply.value);
-        assert_eq!(reply.value["sync"]["retryAfter"].is_u64(), matches!(uploads, Uploads::Wait), "{}", reply.value);
+        assert_eq!(reply.value["sync"]["retryAfter"], if matches!(uploads, Uploads::Wait) { json!(7) } else { json!(null) }, "{}", reply.value);
 
         // While the earlier one can't go out, nothing is signed after it.
         if matches!(uploads, Uploads::Lost) {
@@ -181,7 +181,7 @@ fn a_change_that_is_not_confirmed_says_so_and_the_next_one_is_signed_after_it() 
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
 fn a_named_key_sets_the_tiers_of_its_own_library_only() {
-    let (relay, owner, _) = library("tier-named", "notes");
+    let (relay, owner, account) = library("tier-named", "notes");
     let p = relay.port;
     let visitor = owner.with_file_name("visitor");
     let made = run(&visitor, p, &["create", "--home", ORIGIN, "--namespaces", "notes"]).unwrap();
@@ -198,6 +198,13 @@ fn a_named_key_sets_the_tiers_of_its_own_library_only() {
     assert!(refused.to_string().contains("does not hold a library's key"), "{refused}");
     assert_eq!(run(&owner, p, &["--as", "device", "tier", "notes"]).unwrap()["tier"], "local");
     run(&owner, p, &["--as", "device", "tier", "notes", "tailnet", "--yes"]).unwrap();
+
+    // Both libraries have a `work` key now, and only one is owned here: no command picks for the person.
+    copy_folder(&owner.join(&account).join("device"), &owner.join(&account).join("work"));
+    for words in [&["namespace", "add", "library.names"][..], &["tier", "notes", "local"]] {
+        let refused = run(&owner, p, &[&["--as", "work"], words].concat()).unwrap_err();
+        assert!(refused.to_string().contains("more than one"), "{refused}");
+    }
 }
 
 fn device_of(owner: &Path, account: &str) -> String {
@@ -320,7 +327,10 @@ fn a_tier_set_on_another_device_is_seen_before_this_one_changes_it() {
         let copy = owner.with_file_name(format!("cut-{lost}"));
         copy_folder(&owner, &copy);
         match after(lost, &copy) {
-            Err(_) => refused += 1,
+            Err(_) => {
+                refused += 1;
+                std::fs::remove_dir_all(copy).unwrap();
+            }
             Ok(_) => {
                 signed = Some(copy);
                 break;

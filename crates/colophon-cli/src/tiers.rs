@@ -62,7 +62,8 @@ fn json_of(ns: &str, tier: Tier) -> Value {
 
 fn open(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
     let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
-    s.sync(env)?;
+    // A library this program can no longer follow has no current tiers to show.
+    s.sync_active(env)?;
     Ok(s)
 }
 
@@ -165,7 +166,7 @@ fn set(
     let declared = keeps(&owner, tier::NAMESPACE);
     let mut from = read(&owner, ns)?;
     let device = crate::state::MemberFile::load(&device_dir)?;
-    let linked = marked(&owner, &device.member)?;
+    let mut links = !marked(&owner, &device.member)?;
     let standing = owner.engine.members().into_iter().find(|m| m.member.id == device.member);
     drop(owner);
     let has_part = declared && device.namespaces.iter().any(|n| n == tier::NAMESPACE);
@@ -195,15 +196,15 @@ fn set(
         from = read(&s, ns)?;
     }
     drop(s);
-    let answer = || {
+    let answer = |links: bool| {
         let mut value = json_of(ns, to);
         value["ok"] = json!(true);
         value["from"] = json!(from.code());
-        value["linksDevice"] = json!(!linked && from != to);
+        value["linksDevice"] = json!(links && from != to);
         value
     };
     if from == to {
-        let mut value = answer();
+        let mut value = answer(links);
         value["published"] = json!(true);
         return Ok(ok(value, format!("{ns} is already {}. {}.", to.name(), to.about())));
     }
@@ -211,7 +212,7 @@ fn set(
         "{}: {} -> {}\n{}.\nThe tier gives no one access: who may read or change it stays as it is.",
         part(ns), from.name(), to.name(), to.about(),
     ));
-    if !linked {
+    if links {
         env.say(
             "This computer's device is not marked as yours yet, and only an owner's device may set \
              a tier. This marks it, once. An owner's device that may write display names can then \
@@ -219,10 +220,10 @@ fn set(
         );
     }
     // Bringing a part nearer is always safe. Reaching further, and marking the device, is asked.
-    match (to > from, linked) {
+    match (to > from, links) {
         (true, _) => agree(env, yes, "Let it be opened from further away?", "nothing changed")?,
-        (false, false) => agree(env, yes, "Mark this device as yours and set it?", "nothing changed")?,
-        (false, true) => {}
+        (false, true) => agree(env, yes, "Mark this device as yours and set it?", "nothing changed")?,
+        (false, false) => {}
     }
 
     // The record is the device's, so the device needs the namespace and the library's word that
@@ -233,11 +234,11 @@ fn set(
             return Ok(added);
         }
     }
-    if !linked {
+    if links {
         let mut owner = Session::open(env, owner_dir)?;
         catch_up(&mut owner, env)?;
-        let marked_since = marked(&owner, &device.member)?;
-        let waiting = if marked_since { None } else { link_importer(&mut owner, &device.member)? };
+        links = !marked(&owner, &device.member)?;
+        let waiting = if links { link_importer(&mut owner, &device.member)? } else { None };
         if let Some(id) = waiting {
             let mut value = json_of(ns, from);
             value["ok"] = json!(true);
@@ -259,8 +260,13 @@ fn set(
         now if now == from => write(&mut s, ns, to)?,
         now => return Err(changed(now)),
     }
-    let mut reply = publish_write(env, &mut s, answer());
-    let now = read(&s, ns)?;
+    let mut reply = publish_write(env, &mut s, answer(links));
+    let now = match read(&s, ns) {
+        Ok(now) => now,
+        Err(e) if reply.exit == 0 => return Err(e),
+        // The unconfirmed publication is what to report: it says when to retry.
+        Err(_) => to,
+    };
     if now != to {
         // Someone else's tier stands. An unconfirmed publication still says when to retry.
         if reply.exit == 0 {
