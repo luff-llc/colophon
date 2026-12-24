@@ -211,7 +211,8 @@ pub struct Session {
     replica: Replica,
     identity: SoftwareIdentity,
     seal_nonce: [u8; 32],
-    _lock: MemberLock,
+    /// None in a trial, which the session it was made from outlives.
+    lock: Option<MemberLock>,
 }
 
 /// The engine over a member's replica, unlocked for the parts its file names.
@@ -296,12 +297,30 @@ impl Session {
             replica,
             identity,
             seal_nonce: fresh()?,
-            _lock: held,
+            lock: Some(held),
         };
         if persist && !settled.is_empty() {
             s.commit_ledger()?;
         }
         Ok(s)
+    }
+
+    /// This member once more, to see what a change would do: nothing it writes is kept or sent.
+    pub(crate) fn trial(&self, env: &Env) -> CliResult<Self> {
+        let key = KeyFile::load(&self.dir)?;
+        let replica = self.replica.trial();
+        let identity = identity_of(&key)?;
+        let engine = open_engine(&replica, &self.member, &identity, *key.seal, &self.state, env.now())?;
+        Ok(Self {
+            dir: self.dir.clone(),
+            member: self.member.clone(),
+            state: self.state.clone(),
+            engine,
+            replica,
+            identity,
+            seal_nonce: fresh()?,
+            lock: None,
+        })
     }
 
     /// This member's ID.
@@ -312,6 +331,9 @@ impl Session {
     /// Commit the engine's sealed state, the request ledger and the standing together.
     /// Receipts older than the retention are pruned first.
     pub fn persist(&mut self) -> CliResult<()> {
+        if self.lock.is_none() {
+            return Ok(());
+        }
         self.seal_nonce = fresh()?;
         let saved = self.engine.save(self.seal_nonce)?;
         // One state file holds every part: the parts this save keeps come from the one before it.
@@ -336,6 +358,9 @@ impl Session {
     /// before a reserved call is signed.
     pub fn commit_ledger(&mut self) -> CliResult<()> {
         self.state.ledger = self.engine.account().tool_ledger();
+        if self.lock.is_none() {
+            return Ok(());
+        }
         state::commit(&self.dir, &self.state)
     }
 
@@ -549,6 +574,12 @@ impl Session {
                 let manifest = match self.engine.blob_manifest(namespace, &descriptor.digest)? {
                     Outcome::Success { value, .. } if value.descriptor == descriptor
                         && self.engine.blob_availability(namespace, &descriptor.digest)? == BlobAvailability::Complete => value,
+                    // The library keeps the manifest it has, so its bytes are what is missing here.
+                    Outcome::Success { value, .. } if value.descriptor == descriptor => {
+                        let data = zeroize::Zeroizing::new(read_blob(namespace, &descriptor.digest)?);
+                        self.store_chunks(&self.engine.restore_blob(namespace, &value, &data)?)?;
+                        value
+                    }
                     _ => {
                         let data = zeroize::Zeroizing::new(read_blob(namespace, &descriptor.digest)?);
                         let mut writer = match self.engine.begin_blob(

@@ -482,10 +482,34 @@ colophon --json upgrade --from "$OLD" --rehearse
 ```
 
 Add `--with "$SECOND"` to also rehearse bringing a second library's records in. Its result is
-under `with`: what arrived, what could not (`cantBringHere`), and what both hold.
+under `with`: what arrived, what could not (`cantBringHere`), what both hold, and what the two did
+to each other. All that either held must still be there: `changedRecords` counts values of the
+first library that read differently, `differsFromSource` those of the second one, `newConflicts`
+changes that conflict with the other library's, `refused` changes that arrived and are refused, and
+`firstDifferences` says where. A field added to a record that both have counts as a change to it.
+`sharedSettings` names settings that only one of the two had made and that hold for both now. A
+record that links to an item left behind is left behind too: the item has another ID in the new
+library. Access tiers (`library.tiers`) are never brought in: set them in the kept library.
+
+`combine --bring-in` shows the same in its preview, with `late`: changes older than one that an
+earlier bring-in brought. They keep their place in the library they come from and count as newer
+here. The bring-in is tried in memory first, so nothing is saved or sent before you approve what it does,
+and it is refused when a change would have no effect here. It exits 0 when the kept library reads
+as the preview said.
+
+What the source key does not bring along is named in the preview and again at the end: parts it
+can't read (`unread`), changes of kinds it can't read (`unreadKinds`), records that are stored here
+and not in effect or are only in another key's copy (`held`), and unanswered suggestions. `copy`
+names the same, and refuses a key that can't read every kind of change in a part. `--close` refuses
+while something of the source is only on this computer, or when a change that was brought in no
+longer takes effect in the kept library.
 
 Parts that no key here can read are listed as `unread`. A rehearsal goes on without them and
-does not exit 0; the move itself refuses until a key here can read them.
+does not exit 0; the move itself refuses until a key here can read them. The same goes for a
+key kept here that could not be opened or synced (`keysLeftOut`), files whose bytes are not
+here (`filesNotHere`), and records that are stored but not verified yet (`held`). A key kept here
+that has ended is named with the reason (`keysEnded`). What such a key, or any other copy kept
+here, has and the copy that is read does not counts as `held` too, under `otherCopy`.
 
 Then preview and apply with the returned `review`, as for `combine`:
 
@@ -494,9 +518,15 @@ colophon --json upgrade --from "$OLD"
 colophon --json upgrade --from "$OLD" --yes --review "$REVIEW"
 ```
 
-It exits 0 only when the new library, as its home returns it, holds the same as the old one.
-After an interruption, or a later change to the old library, preview and apply again: it goes
-on with the same new library and moves only the rest. `toDoAgain` lists what cannot move:
+It exits 0 only when the new library, as its home returns it, holds the same as the old one. Run
+again after that, it says `movedEarlier` and checks nothing: the new library is in use.
+After an interruption, preview and apply again: it goes on with the same new library until
+`importUntil`, a week after that library was made. If a change older than some already moved has
+reached the old library meanwhile, it can't go in at its place, and the move asks you to start again
+with another new library. Once the two were compared and found the same,
+the move is over. A change made to the old library after that is named (`changedSince`) and
+refused: make it again in the new library, or bring it in with `combine --bring-in`, through a key
+that may import. `toDoAgain` lists what cannot move:
 members ask to join again, other keys are added again, and the law and thresholds are set
 again. The old library stays open until you close it with `combine --close`.
 

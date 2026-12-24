@@ -1,6 +1,6 @@
 {
   "title": "Who first wrote an imported record",
-  "rule": "An import batch's evidence may carry written: the first writer's member ID, label and kind, and the date exactly as signed, empty when there was none. Exactly those four fields. Left out, the record is the importer's.",
+  "rule": "An import batch's evidence may carry written: the first writer's member ID, label and kind, and the date exactly as signed, empty when there was none. Exactly those four fields. Left out, the record is the importer's. Whoever gives a key the right to import trusts it to say who that was: the name also satisfies a rule that only the writer may change a record. Who imported it stays recorded.",
   "cases": [
     {
       "why": "every field",

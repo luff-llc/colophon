@@ -117,8 +117,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
     } else {
         None
     };
-    // A key asked for here (`keys request`) that was added since is taken up first.
-    if name != "create" && !(name == "keys" && rest.first().is_some_and(|v| v == "request")) {
+    // A key asked for here (`keys request`) that was added since is taken up first, except for a
+    // rehearsal, which asks no home and changes nothing.
+    let rehearsal = name == "upgrade" && rest.iter().any(|a| a == "--rehearse");
+    if name != "create" && !rehearsal && !(name == "keys" && rest.first().is_some_and(|v| v == "request")) {
         if let Ok((owner, _)) = dirs(env, wanted) {
             if wanted.is_none_or(|w| w.rsplit('/').next() == Some(OWNER)) && !MemberFile::load(&owner)?.joined {
                 drop(crate::join::open(env, owner)?);
@@ -586,6 +588,8 @@ pub(crate) struct InitialImport<'a> {
     pub policy: Option<Value>,
     /// Ask no home for a place and appoint none: a rehearsal's library, kept only on disk.
     pub homeless: bool,
+    /// A file left beside the library's key once the library is whole here, before its home has it.
+    pub note: Option<(&'static str, Vec<u8>)>,
 }
 
 pub(crate) fn create_import_destination(
@@ -599,7 +603,7 @@ pub(crate) fn create_import_destination(
 ) -> CliResult<Reply> {
     let rows = declarations.as_array().ok_or_else(|| CliError::local("invalid namespaces"))?;
     found_for_import(env, origin, label, spaces,
-        InitialImport { declarations: rows, copy, expires, policy: None, homeless: false })
+        InitialImport { declarations: rows, copy, expires, policy: None, homeless: false, note: None })
 }
 
 pub(crate) fn found_for_import(
@@ -830,6 +834,11 @@ fn create(
         if let Some((dir, _)) = importer {
             Replica::open(&dir)?.store(&stores)?;
         }
+    }
+
+    // The library is whole here from now on: a run that stops goes on with it, not with another.
+    if let Some((name, bytes)) = import.as_ref().and_then(|setup| setup.note.as_ref()) {
+        owner.dir.open(false)?.write_atomic(name, bytes)?;
     }
 
     // 7. The first upload, then the device catches up.

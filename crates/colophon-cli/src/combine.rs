@@ -1,8 +1,9 @@
 //! Reviewed operations on two local replicas. Only an explicit close signs source history.
 use crate::commands::Reply;
-use crate::dir::{list_members, select_member, MemberDir};
+use crate::dir::{list_members, select_member, unusable_members, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
+use crate::upgrade::{behind_text, file_digest, merge_text, note_merge, only_for_good, try_merge};
 use crate::owner::{
     create_import_destination, library_expiry, split_home, COMBINE_IMPORTER, DEVICE,
 };
@@ -221,9 +222,37 @@ fn prepare_kept(
     Ok(reply(result))
 }
 
-pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -> Vec<Session> {
+/// A library's keys kept here, opened.
+pub(crate) struct Sources {
+    pub keys: Vec<Session>,
+    /// The names of those that could not be read or synced now.
+    pub left_out: Vec<String>,
+    /// Those the home refuses, or that no longer act in the library, and why. What such a key wrote
+    /// and never sent is only in its own copy.
+    pub ended: Vec<(Session, String)>,
+}
+
+/// The sessions of a library's keys kept here, synced unless this is a preview.
+pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<Sources> {
+    let mut dirs = list_members(&env.root)?;
+    dirs.retain(|dir| dir.account == id);
+    let mut left_out = unusable_members(&env.root, id)?;
+    for name in &left_out {
+        env.say(&format!("Skipping a source key ({name}): its folder can't be used"));
+    }
+    let mut ended = Vec::new();
+    let mut skip = |env: &mut Env, name: &str, session: Option<Session>, error: &CliError| {
+        env.say(&format!("Skipping a source key ({name}): {}", error.detail()));
+        match (error, session) {
+            (CliError::Standing { reason, .. }, Some(session)) => ended.push((session, reason.clone())),
+            // It was never let in, so it has written nothing.
+            (CliError::Standing { .. }, None) => {}
+            _ => left_out.push(name.to_owned()),
+        }
+    };
     let mut source = Vec::new();
     for dir in dirs {
+        let name = dir.name.clone();
         let opened = if preview {
             Session::open_snapshot(env, dir)
         } else {
@@ -231,7 +260,7 @@ pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -
         };
         match opened {
             Ok(session) => source.push(session),
-            Err(error) => env.say(&format!("Skipping a source key: {}", error.detail())),
+            Err(error) => skip(env, &name, None, &error),
         }
     }
     if !preview
@@ -245,36 +274,44 @@ pub(crate) fn open_sources(env: &mut Env, dirs: Vec<MemberDir>, preview: bool) -
         source.sort_by_key(|s| {
             (s.engine.account().combined_into().is_none(), !s.member.controller)
         });
-        source.retain_mut(|session| match session.sync_required(env) {
-            Ok(()) => true,
-            Err(error) => {
-                env.say(&format!("Skipping a source key: {}", error.detail()));
-                false
+        // Sync those `due` says, and set aside the ones that can't.
+        let mut sync = |env: &mut Env, source: &mut Vec<Session>, due: &dyn Fn(&Session) -> bool| {
+            for mut session in std::mem::take(source) {
+                match if due(&session) { session.sync_required(env) } else { Ok(()) } {
+                    Ok(()) => source.push(session),
+                    Err(error) => {
+                        let name = session.dir.name.clone();
+                        skip(env, &name, Some(session), &error);
+                    }
+                }
             }
-        });
+        };
+        sync(env, &mut source, &|_| true);
         if source.iter().filter(|s| !s.member.controller).count() > 1 {
-            source.retain_mut(|session| {
-                session.member.controller
-                    || session
-                        .sync_required(env)
-                        .map_err(|error| {
-                            env.say(&format!("Skipping a source reader: {}", error.detail()));
-                        })
-                        .is_ok()
-            });
+            sync(env, &mut source, &|session| !session.member.controller);
         }
         // An owner's sync may add an entry, as when someone's access ran out: a key synced
         // before it is behind, and the next preview would not match this one.
         let newest = source.iter().map(|s| s.engine.account().head().0).max();
-        source.retain_mut(|session| {
-            Some(session.engine.account().head().0) == newest
-                || session
-                    .sync_required(env)
-                    .map_err(|error| env.say(&format!("Skipping a source key: {}", error.detail())))
-                    .is_ok()
-        });
+        sync(env, &mut source, &|session| Some(session.engine.account().head().0) != newest);
     }
-    source
+    Ok(Sources { keys: source, left_out, ended })
+}
+
+/// The other copies of a key's library kept here, as they are, and the names of those that can't be read.
+fn other_copies(env: &Env, key: &MemberDir) -> CliResult<(Vec<Session>, Vec<String>)> {
+    let mut left_out = unusable_members(&env.root, &key.account)?;
+    let mut copies = Vec::new();
+    for dir in list_members(&env.root)?.into_iter().filter(|dir| dir.account == key.account && dir.name != key.name) {
+        let name = dir.name.clone();
+        match Session::open_snapshot(env, dir) {
+            Ok(session) => copies.push(session),
+            // It was never let in, so it has written nothing.
+            Err(CliError::Standing { .. }) => {}
+            Err(_) => left_out.push(name),
+        }
+    }
+    Ok((copies, left_out))
 }
 
 /// A bare library ID selects its device. A key selector always selects that exact replica.
@@ -373,24 +410,68 @@ fn bring_in(
     } else {
         Session::open_snapshot(env, dir)?
     };
-    let from = source.engine.account();
-    let kept = into.engine.account();
-    let spaces = &into.member.namespaces;
-    let plan = Account::bring_in_plan(from, kept, spaces)?;
-    let mut result = json!(plan);
+    // The trial leaves out files whose bytes are not here, so they are all here before the real step.
+    let mut fetched = 0;
+    if review.is_some() {
+        let spaces = into.member.namespaces.clone();
+        for (ns, batch) in Account::bring_in_batches(source.engine.account(), into.engine.account(), &spaces)? {
+            let published = batch.children.iter().filter(|child| child.kind == "colophon.blobPublish");
+            let Some(digest) = published.filter_map(file_digest).next() else { continue };
+            if !matches!(source.engine.read_blob(&ns, digest)?, colophon_core::blobs::BlobRead::Available(_)) {
+                source.import_blob(env, &ns, digest)?;
+                fetched += 1;
+            }
+        }
+    }
+    // Tried first, in memory: what it would do to the records of both is in the review.
+    let (others, left_out) = other_copies(env, &source.dir)?;
+    let copies: Vec<_> = others.iter().map(|s| s.engine.account()).collect();
+    let (mut result, tried) = try_merge(&source, &copies, &mut into.trial(env)?)?;
+    if !left_out.is_empty() {
+        result["keysLeftOut"] = json!(left_out);
+    }
     result["from"] = json!(source.dir.account);
     result["into"] = json!(into.dir.account);
     let subject = json!([snapshot(&source), snapshot(into)]);
-    if reviewed("bring-in", subject, &mut result, review)? {
-        if !plan.blockers.is_empty() {
-            return Err(CliError::refused("notGranted", &plan.blockers.join(" ")));
-        }
-        let batches = Account::bring_in_batches(from, kept, spaces)?;
-        into.publish_imports(batches, |ns, digest| source.import_blob(env, ns, digest))?;
-        into.sync_import(env)?;
-        result["ok"] = json!(true);
+    let approved = reviewed("bring-in", subject, &mut result, review).map_err(|error| if fetched == 0 { error } else {
+        CliError::refused("conflict", &format!("{fetched} files the preview could not read are on this computer now. Preview this step again"))
+    })?;
+    if !approved {
+        let text = Some(format!("{}{}", behind_text(&result), merge_text(&result))).filter(|text| !text.is_empty())
+            .map(|text| format!("Not everything is brought in as it is there.{text}\nTo go on: --yes --review {}",
+                result["review"].as_str().unwrap_or_default()));
+        return Ok(Reply { value: result, text, exit: 0 });
     }
-    Ok(reply(result))
+    let blockers: Vec<_> = result["blockers"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !blockers.is_empty() {
+        return Err(CliError::refused("notGranted", &blockers.join(" ")));
+    }
+    let (from, kept) = (source.engine.account(), into.engine.account());
+    let spaces = into.member.namespaces.clone();
+    let batches = Account::bring_in_batches(from, kept, &spaces)?;
+    let tried = tried.ok_or_else(|| CliError::refused("unavailable", "this could not be tried first"))?;
+    if !tried.check.refused.is_empty() {
+        return Err(CliError::refused("conflict", &format!(
+            "some changes would have no effect in the kept library, so nothing was brought in.{}", merge_text(&result),
+        )));
+    }
+    let before = kept.before_merge()?;
+    into.publish_imports(batches, |ns, digest| source.import_blob(env, ns, digest))?;
+    into.sync_import(env)?;
+    let check = into.engine.account().check_merge(&before, source.engine.account(), &spaces, &tried.absent)?;
+    let whole = check == tried.check;
+    if !whole {
+        // Someone else wrote to the kept library meanwhile, or this did what the trial had not shown.
+        note_merge(&mut result, &check);
+    }
+    result["ok"] = json!(whole);
+    let text = format!(
+        "{}{}{}",
+        if whole { "Brought in." } else { "Brought in, and the kept library is NOT as the preview showed." },
+        behind_text(&result),
+        merge_text(&result),
+    );
+    Ok(Reply { value: result, text: Some(text), exit: i32::from(!whole) })
 }
 
 fn close_aside(
@@ -404,9 +485,7 @@ fn close_aside(
             "give the full ID of a different source library".into(),
         ));
     }
-    let mut dirs = list_members(&env.root)?;
-    dirs.retain(|dir| dir.account == id);
-    let mut source = open_sources(env, dirs, review.is_none());
+    let Sources { keys: mut source, left_out, ended } = open_sources(env, id, review.is_none())?;
     // Check every source namespace through the device that reads its records.
     // Other local keys only supply signatures required by the source's own law.
     let newest = source.iter().map(|s| s.engine.account().head().0).max();
@@ -428,6 +507,21 @@ fn close_aside(
         from.engine.check_final_sync_reads()?;
         into.engine.check_final_sync_reads()?;
         account.check_aside_copies(into.engine.account())?;
+        // It can't be opened again, so nothing that is only on this computer may be in it.
+        if !left_out.is_empty() {
+            return Err(CliError::refused("unavailable", &format!(
+                "these keys of the source library kept here could not be read or synced, and may hold changes of \
+                 their own: {}", left_out.join(", "),
+            )));
+        }
+        let copies: Vec<_> = source.iter().chain(ended.iter().map(|(s, _)| s)).map(|s| s.engine.account()).collect();
+        let held = account.held_back(&[account], &copies, &[]);
+        if !only_for_good(&held) {
+            return Err(CliError::refused("unavailable", &format!(
+                "some records of the source library are stored here and not in effect in it ({}): sync its keys first",
+                held.iter().map(|(why, n)| format!("{n} {why}")).collect::<Vec<_>>().join(", "),
+            )));
+        }
     }
     let mut result = json!({
         "from": id, "into": into.dir.account, "keptLabel": into.engine.account().library_label(),

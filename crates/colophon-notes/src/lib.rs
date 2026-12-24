@@ -412,6 +412,10 @@ impl NotesData {
     }
 }
 impl DomainModule for Notes {
+    fn revision_fields(&self) -> &'static [&'static str] {
+        &["expect", "resolves", "inputs.*"]
+    }
+
     fn new_state(&self) -> Box<dyn ModuleState> {
         Box::new(NotesState::default())
     }

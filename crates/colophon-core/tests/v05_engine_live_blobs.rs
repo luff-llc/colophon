@@ -702,6 +702,14 @@ fn a_chunk_opens_only_under_its_own_account_namespace_epoch_and_bytes() {
         e.read_blob(NOTES, &d.digest).unwrap(),
         BlobRead::Invalid(_)
     ));
+    // From the same bytes the same chunks are made again; from others, none.
+    let chunks = e.restore_blob(NOTES, &m, &bytes).unwrap();
+    assert!(chunks[1] == (m.chunks[1].path.clone(), ct1));
+    s.src.put(&chunks[1].0, chunks[1].1.clone());
+    assert!(matches!(e.read_blob(NOTES, &d.digest).unwrap(), BlobRead::Available(_)));
+    let mut other = bytes;
+    other[70_000] ^= 1;
+    assert!(e.restore_blob(NOTES, &m, &other).is_err());
 }
 
 #[test]
@@ -806,10 +814,10 @@ fn an_import_batch_needs_the_import_term_in_the_engine_and_in_the_fold() {
     let mut s = shared(&[NOTES]);
     let plain = s.admit(32, terms_for(&[(NOTES, "write")]));
     let batch = colophon_core::imports::ImportBatch {
-        key: "unit-1".into(),
-        evidence: json!({"source": "synthetic"}),
+        key: format!("copy-{}", "a".repeat(64)),
+        evidence: json!({"copy": "a".repeat(64), "kind": "createNotebook"}),
         children: vec![colophon_core::imports::ImportChild {
-            key: "c1".into(),
+            key: "0".into(),
             kind: "createNotebook".into(),
             payload: json!({"id": "imported", "title": "Imported"}),
             baseline: false,
@@ -1173,7 +1181,7 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     let reopened = member_engine(&f, &host, &src, &importer, now + 3 * HOUR);
     assert!(reopened
         .account()
-        .import_operation(&records[0], &mut Default::default())
+        .import_operation(&records[0], &Default::default())
         .unwrap()
         .is_none());
     let plan = colophon_core::v05::account::Account::combine_plan(
@@ -1188,8 +1196,9 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     mark_test_copy(&mut third);
     let inner = reopened.account().copy_plan().unwrap();
     let (_, carried) = third.account.copy_run(&inner).unwrap().pop().unwrap();
-    assert_eq!(carried.key, batch.key);
-    assert_eq!(carried.evidence, batch.evidence);
+    // A test copy names neither the library it came from nor an earlier one.
+    assert!(carried.key.starts_with("copy-"), "{}", carried.key);
+    assert_eq!(carried.evidence, json!({"copy": carried.key["copy-".len()..], "kind": "createNotebook"}));
     let nb = match e.query(NOTES, "notebooks", json!({})).unwrap() {
         Outcome::Success { value, .. } => value.to_string(),
         o => panic!("{o:?}"),
@@ -1385,6 +1394,39 @@ fn mark_test_copy(copy: &mut Fixture) {
     run(&mut copy.account, &copy.host, action);
 }
 
+/// A key that reads notes and not the notebooks they are in: a copy through it would hold none of
+/// them, so it leaves them out and counts them.
+/// A key that reads some kinds only would show an archived notebook as open.
+#[test]
+fn a_key_that_cannot_read_every_change_makes_no_copy() {
+    let mut source = create_v(&[NOTES], 1);
+    let writer = source.host.identity(40);
+    let reader = source.host.identity(41);
+    let terms = terms_for(&[(NOTES, "write")]);
+    admit(&mut source, &writer, "Writer", "device", terms.clone(), terms);
+    let terms = json!({"records": [{"namespace": NOTES, "access": "read", "kinds": ["createNotebook"]}]});
+    admit(&mut source, &reader, "Reader", "device", terms.clone(), terms);
+    let mut session = member_session(&source, &writer);
+    let blockers = |source: &Fixture, member: &str| {
+        json!(member_session(source, member).copy_plan().unwrap())["operationBlockers"].clone()
+    };
+    for (kind, payload) in [
+        ("createNotebook", json!({"id": "n", "title": "N"})),
+        ("archiveNotebook", json!({"id": "n", "archived": true})),
+    ] {
+        assert_eq!(blockers(&source, &reader), json!([]), "it reads all there is");
+        let write = session
+            .begin_write(NOTES, kind, payload, colophon_core::v05::records::Level::Write, source.host.fresh())
+            .unwrap()
+            .unwrap();
+        let written = run(&mut session, &source.host, write);
+        merge_done(&mut source.account, &written, T0);
+    }
+    assert_eq!(blockers(&source, &writer), json!([]));
+    let stopped = blockers(&source, &reader);
+    assert_eq!((&stopped[0]["kind"], &stopped[0]["count"]), (&json!("archiveNotebook"), &json!(1)), "{stopped:#}");
+}
+
 #[test]
 fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
     support::before_v1();
@@ -1422,6 +1464,7 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         .unwrap();
     let written = run(&mut session, &source.host, write);
     merge_done(&mut source.account, &written, T0);
+    let less = member_session(&source, &reader).copy_plan().unwrap();
     let agent = source.host.identity(43);
     let terms = terms_for(&[(NOTES, "propose")]);
     admit(
@@ -1599,6 +1642,9 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         before,
         (from.head(), from.records().len(), from.law_revision())
     );
+    // A copy can't go on once the source has less than when it was begun.
+    let error = destination.account().copy_run(&less).unwrap_err();
+    assert!(error.detail().contains("no longer holds"), "{}", error.detail());
     let mut writer_session = member_session(&source, &writer);
     for _ in 0..2 {
         let action = writer_session
