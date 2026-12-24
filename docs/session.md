@@ -245,7 +245,8 @@ readers need nothing new.
 
 The blob API includes `putBlob`, `blobAvailability`, `blobData`, `blobFile`, `blobStream`, `prefetchBlob`,
 `downloadRequiredBlobs` and `setBlobReference`. Chunks are written before the manifest is published; a required blob arrives with
-the exchange, an optional one on `prefetchBlob`. `collectBlobGarbage` does nothing: the core collects none.
+the exchange, an optional one on `prefetchBlob`. `collectBlobGarbage` does nothing yet
+([known issues](known-issues.md)).
 
 No file work runs on the main actor or inside the session's gate. `putBlob(contentsOf:)` reads the file twice, 64 KiB at a
 time, on a background executor (once to address it, once to encrypt and store each chunk); only `begin_blob` and the final

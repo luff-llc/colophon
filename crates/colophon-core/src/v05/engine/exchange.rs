@@ -6,7 +6,8 @@
 //! request the engine did not make. A pass goes in the order the spec asks: the head, the
 //! authority history (pulled, then pushed), pending objects (pulled; ours submitted), the change
 //! feed with the scoped cursor, blob chunks pushed before records, immutable records pulled and
-//! pushed, live slots by conditional replacement, then the chunks of required blobs.
+//! pushed, live slots by conditional replacement, then the chunks of required blobs and, when the
+//! host asked, whether the home holds the unused ones.
 //!
 //! **A home is untrusted.** Every object it serves goes to the account, which verifies it, and
 //! to nothing else: an entry is taken only if the history verifier accepts it; a head only if
@@ -51,6 +52,8 @@ pub const MAX_PULLS_PER_PASS: usize = MAX_CHANGE_ENTRIES;
 pub const MAX_LIVE_PULLS_PER_PASS: usize = 16_384;
 /// Digests of junk a home served that the engine remembers.
 pub const MAX_JUNK: usize = 4_096;
+/// Unused chunks one pass asks a home about (16 MiB of files): one signed request each.
+pub const MAX_CHECKED_CHUNKS: usize = 256;
 const MAX_CHANGE_CURSOR_BYTES: usize = 256;
 /// Entries, objects or receipts per authority and pending page (§14).
 pub const PAGE: usize = 64;
@@ -339,6 +342,10 @@ enum Tag {
     PullBlob {
         path: String,
     },
+    /// Whether the home holds this chunk, which nothing here uses.
+    CheckBlob {
+        path: String,
+    },
     PullLive {
         path: String,
         sha: String,
@@ -439,6 +446,12 @@ struct Home {
     /// rest of the session once it answered one with a 4xx other than 429 (a 0.5 home answers
     /// 405 or 404).
     batch: Option<bool>,
+    /// The host asked that the next pass check the unused chunks.
+    check_unused: bool,
+    /// Unused chunks this home said, in its latest pass, that it holds. Never saved.
+    confirmed: BTreeSet<String>,
+    /// Something went wrong since the latest pass began: `confirmed` counts for nothing.
+    faulted: bool,
     /// A batch failed for a reason that may pass (429, 5xx): the rest of this pass reads singly.
     batch_off_pass: bool,
 }
@@ -484,6 +497,9 @@ impl Default for Home {
             pulled: Vec::new(),
             batch: None,
             batch_off_pass: false,
+            check_unused: false,
+            confirmed: BTreeSet::new(),
+            faulted: false,
         }
     }
 }
@@ -853,6 +869,8 @@ impl<S: RecordSource> Engine<S> {
                 // A frozen pass can end without a response. Its planning
                 // warnings must not be attached to a later upload.
                 h.notes.clear();
+                h.confirmed.clear();
+                h.faulted = false;
                 h.ahead = None;
                 h.head_seq = None;
                 h.refreshed_for_call = false;
@@ -907,6 +925,7 @@ impl<S: RecordSource> Engine<S> {
             h.halted = false;
             h.stalls = 0;
             h.verified_live.clear();
+            h.faulted = true;
         }
         self.flush_pulled(home, &mut report)?;
         self.store_unsaved_branch(&mut report);
@@ -1047,7 +1066,10 @@ impl<S: RecordSource> Engine<S> {
             }
             Phase::Live => self.plan_live(home),
             Phase::LivePush => self.plan_live_push(home, endpoint),
-            Phase::PullBlobs => self.plan_pull_blobs(home)?,
+            Phase::PullBlobs => {
+                self.plan_pull_blobs(home)?;
+                self.plan_check_unused(home);
+            }
             Phase::Done => {}
         }
         Ok(())
@@ -1688,6 +1710,90 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
+    /// Ask that the next pass with `home` check which of the chunks nothing uses it holds, at
+    /// most [`MAX_CHECKED_CHUNKS`]. Once that pass is done without a fault, the host calls
+    /// [`Engine::removable_blob_chunks`]; it goes round again until that answers with nothing.
+    pub fn exchange_check_unused(&mut self, home: &str) -> Result<()> {
+        self.check_ready()?;
+        self.account.refuse_call_if_stopped()?;
+        self.home_mut(home).check_unused = true;
+        Ok(())
+    }
+
+    /// Each chunk is asked for by name, so that the answer is of this pass and a feed read for
+    /// some namespaces only, which lists no chunk, does not matter. The condition spares the
+    /// bytes: 304 says the home holds them.
+    fn plan_check_unused(&mut self, home: &str) {
+        if !std::mem::take(&mut self.home_mut(home).check_unused) {
+            return;
+        }
+        let unused = self.unused_chunks();
+        let held = unused.into_iter().filter(|p| self.ix.listing.contains(p));
+        for path in held.take(MAX_CHECKED_CHUNKS).collect::<Vec<_>>() {
+            let name = path.strip_prefix("blobs/").unwrap_or_default();
+            let condition = ("If-None-Match".into(), format!("\"{name}\""));
+            let url = format!("/records/{path}");
+            self.enqueue(
+                home,
+                Tag::CheckBlob { path },
+                Method::Get,
+                url,
+                vec![],
+                vec![condition],
+            );
+        }
+    }
+
+    fn on_check_blob(&mut self, home: &str, path: &str, r: &Response, report: &mut Report) {
+        let name = path.strip_prefix("blobs/").unwrap_or_default();
+        match r.status {
+            304 => {}
+            200 if super::hex(&super::sha(&r.body)) == name => {}
+            200 => {
+                report.faults.push(Fault::Mismatch {
+                    home: home.into(),
+                    path: path.into(),
+                });
+                return self.forget_listing(home, path);
+            }
+            // It lost the chunk or never had it: the next pass uploads it.
+            404 => return self.forget_listing(home, path),
+            status => {
+                return report.faults.push(Fault::Status {
+                    home: home.into(),
+                    status,
+                })
+            }
+        }
+        self.home_mut(home).confirmed.insert(path.to_string());
+    }
+
+    /// The chunks a home of the account holds, by its own word in a pass that was recent and
+    /// finished without a fault, and after which every record it listed is loaded here. A home
+    /// that expired, was removed or is being removed counts for nothing.
+    pub(super) fn confirmed_chunks(&self) -> BTreeSet<&String> {
+        let now = self.account.now_ms();
+        let fresh = (self.account.policy().head_max_age as i64).saturating_mul(1_000);
+        let current = self.account.homes();
+        current
+            .iter()
+            .filter(|info| info.status == "home")
+            .filter_map(|info| self.exchange.homes.get(&info.id))
+            .filter(|h| {
+                h.phase == Phase::Head
+                    && h.inflight.is_none()
+                    && !h.faulted
+                    && h.head_seq.is_some()
+                    && now.saturating_sub(h.heads_requested_ms) <= fresh
+                    && h.remote.keys().all(|p| {
+                        !matches!(paths::classify(p), Some(paths::Kind::Op { .. }))
+                            || self.ix.have.contains_key(p)
+                    })
+            })
+            .flat_map(|h| &h.confirmed)
+            .collect()
+    }
+
     /// Queue the pulls of the chunks of one blob this device does not hold and the home lists
     /// (an optional blob is fetched lazily, on first read: 0.3 §7.2). The next
     /// [`Engine::exchange_next`] sends them. Returns how many were queued.
@@ -1739,7 +1845,13 @@ impl<S: RecordSource> Engine<S> {
         ticket: u64,
         response: Response,
     ) -> Result<Report> {
-        let mut report = self.exchange_answer_inner(home, ticket, response)?;
+        let answered = self.exchange_answer_inner(home, ticket, response);
+        if answered.as_ref().map_or(true, |r| !r.faults.is_empty()) {
+            if let Some(h) = self.exchange.homes.get_mut(home) {
+                h.faulted = true;
+            }
+        }
+        let mut report = answered?;
         self.store_unsaved_branch(&mut report);
         Ok(report)
     }
@@ -1926,6 +2038,7 @@ impl<S: RecordSource> Engine<S> {
             }
             Tag::PutBlob { path } => self.on_put(home, &path, "", false, &response, &mut report),
             Tag::PullBlob { path } => self.on_pull_blob(home, &path, &response, &mut report),
+            Tag::CheckBlob { path } => self.on_check_blob(home, &path, &response, &mut report),
             Tag::PullLive { path, sha } => {
                 self.on_pull_live(home, &path, &sha, &response, &mut report)?
             }
@@ -1967,6 +2080,7 @@ impl<S: RecordSource> Engine<S> {
     fn halt(&mut self, home: &str) {
         let h = self.home_mut(home);
         h.halted = true;
+        h.faulted = true;
         h.queue.clear();
     }
 

@@ -1019,6 +1019,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_next(
@@ -1119,11 +1121,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_rejudged(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_removable_blob_chunks(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_renewal_scope_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_reseal_blob_chunk(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_revision(
     ): Int
@@ -1684,6 +1690,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_answer(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_check_unused(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_homes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_next(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1784,11 +1792,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_rejudged(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_removable_blob_chunks(`ptr`: Long,`held`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_removal_follow_up(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_renewal_scope_json(`ptr`: Long,`member`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_required_blob_fetches(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_reseal_blob_chunk(`ptr`: Long,`namespace`: RustBuffer.ByValue,`digest`: RustBuffer.ByValue,`index`: Long,`plaintext`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_revision(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -2746,6 +2758,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() and 0xFFFF) != 46719) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() and 0xFFFF) != 64060) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes() and 0xFFFF) != 19345) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2896,6 +2911,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_rejudged() and 0xFFFF) != 45353) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_removable_blob_chunks() and 0xFFFF) != 57067) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() and 0xFFFF) != 53938) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2903,6 +2921,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches() and 0xFFFF) != 25336) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_reseal_blob_chunk() and 0xFFFF) != 61503) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_revision() and 0xFFFF) != 44890) {
@@ -5326,6 +5347,12 @@ public interface AccountEngineInterface {
     fun `exchangeAnswer`(`home`: kotlin.String, `ticket`: kotlin.ULong, `answer`: HttpAnswer): Report
     
     /**
+     * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
+     * After that pass, call `removable_blob_chunks`; repeat until it answers with nothing.
+     */
+    fun `exchangeCheckUnused`(`home`: kotlin.String)
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     fun `exchangeHomes`(): List<Home>
@@ -5591,6 +5618,14 @@ public interface AccountEngineInterface {
     fun `rejudged`(): List<kotlin.String>
     
     /**
+     * The chunks the host may delete now. Call it holding the store's exclusive lock, with any
+     * batch a crash left half written finished first; `held` is every path the store lists
+     * under that lock. Delete the paths returned before releasing it. The call reads nothing
+     * from the host. Empty when anything is in doubt.
+     */
+    fun `removableBlobChunks`(`held`: List<kotlin.String>, `nowMs`: kotlin.Long): List<kotlin.String>
+    
+    /**
      * The removal follow-up (§17.5): per activation that removed controllers, the current
      * members whose grant a removed key signed and the `approve`/`sign` controllers it added by
      * immediate entries since the transition's anchor. The host offers to remove them in one
@@ -5608,6 +5643,13 @@ public interface AccountEngineInterface {
      * Chunk paths of required blobs this device does not hold.
      */
     fun `requiredBlobFetches`(`namespace`: kotlin.String): List<kotlin.String>
+    
+    /**
+     * Seal chunk `index` (64 KiB each) of a published blob again from its plaintext, for a
+     * device that has the content and lacks chunks: store the result as `begin_blob`'s chunks
+     * are stored. It is byte for byte the chunk the manifest names; other content is `Malformed`.
+     */
+    fun `resealBlobChunk`(`namespace`: kotlin.String, `digest`: kotlin.String, `index`: kotlin.ULong, `plaintext`: kotlin.ByteArray): BlobChunk
     
     /**
      * The revision of a namespace's fold.
@@ -6911,6 +6953,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
+     * After that pass, call `removable_blob_chunks`; repeat until it answers with nothing.
+     */
+    @Throws(AccountException::class)override fun `exchangeCheckUnused`(`home`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_check_unused(
+        it,
+        
+        FfiConverterString.lower(`home`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     @Throws(AccountException::class)override fun `exchangeHomes`(): List<Home> {
@@ -7823,6 +7883,28 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * The chunks the host may delete now. Call it holding the store's exclusive lock, with any
+     * batch a crash left half written finished first; `held` is every path the store lists
+     * under that lock. Delete the paths returned before releasing it. The call reads nothing
+     * from the host. Empty when anything is in doubt.
+     */
+    @Throws(AccountException::class)override fun `removableBlobChunks`(`held`: List<kotlin.String>, `nowMs`: kotlin.Long): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_removable_blob_chunks(
+        it,
+        
+        FfiConverterSequenceString.lower(`held`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The removal follow-up (§17.5): per activation that removed controllers, the current
      * members whose grant a removed key signed and the `approve`/`sign` controllers it added by
      * immediate entries since the transition's anchor. The host offers to remove them in one
@@ -7872,6 +7954,29 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`namespace`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Seal chunk `index` (64 KiB each) of a published blob again from its plaintext, for a
+     * device that has the content and lacks chunks: store the result as `begin_blob`'s chunks
+     * are stored. It is byte for byte the chunk the manifest names; other content is `Malformed`.
+     */
+    @Throws(AccountException::class)override fun `resealBlobChunk`(`namespace`: kotlin.String, `digest`: kotlin.String, `index`: kotlin.ULong, `plaintext`: kotlin.ByteArray): BlobChunk {
+            return FfiConverterTypeBlobChunk.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_reseal_blob_chunk(
+        it,
+        
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`digest`),
+        FfiConverterULong.lower(`index`),
+        FfiConverterByteArray.lower(`plaintext`),_status)
 }
     }
     )

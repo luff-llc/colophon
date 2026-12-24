@@ -74,6 +74,7 @@ AccountEngine.copy_run
 AccountEngine.exchange_abort
 AccountEngine.exchange_answer
 AccountEngine.exchange_begin_call
+AccountEngine.exchange_check_unused
 AccountEngine.exchange_homes
 AccountEngine.exchange_next
 AccountEngine.exchange_provide_call
@@ -129,9 +130,11 @@ AccountEngine.record_due
 AccountEngine.record_verdict
 AccountEngine.refresh
 AccountEngine.rejudged
+AccountEngine.removable_blob_chunks
 AccountEngine.removal_follow_up
 AccountEngine.renewal_scope_json
 AccountEngine.required_blob_fetches
+AccountEngine.reseal_blob_chunk
 AccountEngine.restore_tool_ledger
 AccountEngine.revision
 AccountEngine.revisions
