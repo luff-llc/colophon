@@ -2943,8 +2943,8 @@ fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
         }
         [ns, query] | [ns, query, _] => {
             let args: Value = match o.positionals.get(2) {
-                Some(a) => serde_json::from_str(a)
-                    .map_err(|_| usage("the query's input is a JSON object"))?,
+                Some(a) => crate::args::parse_json(a)
+                    .map_err(|e| usage(format!("the query's input is a JSON object: {e}")))?,
                 None => json!({}),
             };
             serde_json::to_value(s.engine.query(ns, query, args)?)
@@ -2969,7 +2969,7 @@ fn sign(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply
         .get("--purpose")
         .ok_or_else(|| usage("sign needs --purpose"))?;
     let args: Value = match o.get("--args") {
-        Some(a) => serde_json::from_str(a).map_err(|_| usage("--args is a JSON object"))?,
+        Some(a) => crate::args::parse_json(a).map_err(|e| usage(format!("--args is a JSON object: {e}")))?,
         None => json!({}),
     };
     if !args.is_object() {

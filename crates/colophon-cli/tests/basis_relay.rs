@@ -56,6 +56,31 @@ fn two_agents_race_for_a_request_and_the_loser_is_told() {
         "fields": {"text": text, "taker": text, "basis": {"type": "id"}, "removed": {"type": "boolean"}},
         "rules": {"basis": "basis", "basisFree": ["removed"]},
     }]).to_string()).unwrap();
+    // Whatever is signed is what was read: a name given twice is refused wherever JSON is handed over.
+    let twice = tmp.join("twice.json");
+    let text = std::fs::read_to_string(&kinds).unwrap();
+    std::fs::write(&twice, text.replacen('{', r#"{"maxBytes":9,"#, 1)).unwrap();
+    for asked in [
+        vec![
+            "namespace",
+            "add",
+            "work",
+            "--kinds",
+            twice.to_str().unwrap(),
+        ],
+        vec![
+            "sign",
+            "--audience",
+            "https://a.example",
+            "--purpose",
+            "test",
+            "--args",
+            r#"{"a":1,"a":2}"#,
+        ],
+    ] {
+        let refused = try_run(&owner, p, &asked).unwrap_err();
+        assert_eq!(refused.reason(), "usage", "{asked:?} {refused:?}");
+    }
     run(
         &owner,
         p,

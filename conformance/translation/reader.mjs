@@ -153,9 +153,10 @@ function namesOnce(text) {
 }
 
 /** A document from its text. Once parsed, `1.0` cannot be told from `1`, nor a name given twice from one
- *  given once, so where the text is at hand read it with this. */
+ *  given once, so where the text is at hand read it with this. Needs `source` in a reviver (Node 21, Chrome 114, Firefox 135, Safari 18.4). */
 export function parseTranslation(text) {
   try {
+    JSON.parse(text); // Only text that is JSON is walked: in any other, an open string is searched again and again.
     namesOnce(text);
     return JSON.parse(text, (name, v, { source }) => {
       malformed(isText(name) && (typeof v !== "string" || isText(v)), "a text that is not Unicode");

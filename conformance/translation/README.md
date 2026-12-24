@@ -167,7 +167,8 @@ write after which the record may be out of view, and by the check at installing 
 Once it is written the record is out of view, so nothing more can be written to it this way. The answer
 therefore also has `undo`: what to write to the original to take the removal back. That is the earlier value of each field written, `null` where
 there was none, or the whole earlier record when the original kind is `replace`. It is empty if nothing was written. The app
-keeps it for as long as it offers to undo. It holds no `basis`: if the kind has one and the fields need it, whoever takes the
+keeps it for as long as it offers to undo, and reads the record again first: `undo` also goes over what
+someone else has written to those fields since. It holds no `basis`: if the kind has one and the fields need it, whoever takes the
 removal back adds the operation that last wrote the record then. The original kind judges it like any write, so a
 field it lists in `once` stays, and so may one that `transitions` lets go only one way.
 
