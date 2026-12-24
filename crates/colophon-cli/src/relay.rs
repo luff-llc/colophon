@@ -269,6 +269,11 @@ fn app_answers(app: Option<&App>) -> String {
     ))
 }
 
+/// The person's yes to the program and the tools just shown.
+fn agree(env: &mut Env, yes: bool) -> CliResult<()> {
+    crate::owner::agree(env, yes, "Let this chat app use that program? [y/N] ", "nothing was allowed, and the request still waits")
+}
+
 /// The program whose tools the running relay server serves, from its status.
 struct App {
     command: String,
@@ -358,6 +363,7 @@ pub fn command(
     let mut wait = None;
     let mut code = None;
     let mut tools: Option<Vec<String>> = None;
+    let mut yes = false;
     let mut positional = Vec::new();
     let mut it = rest.iter();
     while let Some(a) = it.next() {
@@ -368,6 +374,7 @@ pub fn command(
         };
         match a.as_str() {
             "--propose" => allowed.propose = true,
+            "--yes" => yes = true,
             "--save" => allowed.save = value()?.split(',').map(|n| n.trim().to_string()).collect(),
             "--tools" => tools = Some(value()?.split(',').map(|n| n.trim().to_string()).collect()),
             "--days" => {
@@ -445,7 +452,10 @@ pub fn command(
             if let Some(n) = allowed.save.iter().find(|n| !writes(&dir, n)) {
                 return Err(CliError::refused("notGranted", &format!("this key can't change anything in {n} itself, so it can't let a chat app save there")));
             }
-            if let Some(more) = tools.filter(|_| approve) {
+            if !approve && (tools.is_some() || yes) {
+                return Err(usage("mcp-deny takes the code and nothing else"));
+            }
+            if let Some(more) = tools {
                 let [id] = positional.as_slice() else {
                     return Err(usage("mcp-approve --tools <a,b> <pairing id> (mcp-pairings lists them)"));
                 };
@@ -486,7 +496,13 @@ pub fn command(
                         p["code"].as_str().unwrap_or("?")
                     ));
                     let shown = match code {
-                        Some(c) => c,
+                        Some(c) => {
+                            // A code given beforehand is no yes to what was just shown.
+                            if app.is_some() {
+                                agree(env, yes)?;
+                            }
+                            c
+                        }
                         None => {
                             eprint!("Type the code the chat app shows: ");
                             let mut line = String::new();
@@ -502,7 +518,13 @@ pub fn command(
                     }
                     pairings.answer(&p, true, &allowed, ends)?
                 }
-                (None, [c]) => pairings.decide(c, approve, &allowed, ends, now)?,
+                (None, [c]) => {
+                    if let Some(app) = app.as_ref().filter(|_| approve) {
+                        env.say(app_answers(Some(app)).trim_start());
+                        agree(env, yes)?;
+                    }
+                    pairings.decide(c, approve, &allowed, ends, now)?
+                }
                 _ => {
                     return Err(usage(format!(
                         "{name} <code>, or mcp-approve --wait <seconds> [--code <code>]"
@@ -973,9 +995,9 @@ impl Served {
     /// and whoever runs this server hears which chat apps can't use one yet.
     fn step_app(&mut self, member: &mut MemberTools, namespaces: Option<&[String]>, pairings: &Pairings, now: i64) -> Vec<Answered> {
         let Some(through) = &mut self.through else { return Vec::new() };
-        let known = through.tools().map(<[String]>::len);
+        let known = through.tools().map(<[String]>::to_vec);
         let out = through.step(member, namespaces, &mut AppDoor { pairings, command: through.command().to_string(), now });
-        if through.tools().map(<[String]>::len) != known {
+        if through.tools() != known.as_deref() {
             self.status(pairings, true, now);
             if let Some(app) = self.app() {
                 for p in pairings.list(now).iter().filter(|p| p["state"] == "approved") {

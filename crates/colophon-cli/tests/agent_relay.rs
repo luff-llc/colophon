@@ -502,7 +502,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     use std::time::{Duration, Instant};
     for (name, fits) in [
         ("kitchen__add_to_list", true), ("k9__a-B", true), ("add_to_list", false), ("my-app__add", false), ("Kitchen__add", false),
-        ("kitchen__", false), ("__add", false), ("library__status", false), ("notes__add", false), ("reading__x", false), ("9k__a", false),
+        ("kitchen__", false), ("__add", false), ("library__status", false), ("notes__add", false), ("reading__x", false), ("listening__x", false), ("9k__a", false),
     ] {
         assert_eq!(tool_name(name), fits, "{name}");
     }
@@ -646,6 +646,14 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     app.step(&mut member, None, &mut door);
     assert_eq!((app.busy(), app.forget(), app.busy()), (true, vec![7], false));
 
+    // Only so many wait.
+    for n in 1..=16 {
+        assert!(take(&mut app, n, "a", true, &tool("deaf", json!({}))).is_none());
+    }
+    assert_eq!(reason(take(&mut app, 17, "a", true, &tool("who", json!({}))).unwrap().1), "busy");
+    app.forget();
+    assert_eq!(reason(take(&mut app, 1, "a", true, &tool("who", json!({"long": "x".repeat(5 << 20)}))).unwrap().1), "busy");
+
     // Ending the server ends the program, and what a wrapper left behind.
     let started = Instant::now();
     drop(app);
@@ -680,7 +688,9 @@ fn the_tunnel_stays_open_while_an_app_works() {
             let _ = self.0.wait();
         }
     }
-    let program = format!("bun {}", file("tools.js"));
+    // Beside the program runs something that doesn't care whether its input is closed.
+    let mark = g.tmp.join("alive");
+    let program = format!("(while sleep 0.2; do touch {}; done) & exec bun {}", mark.display(), file("tools.js"));
     let serve = |more: bool| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_colophon"));
         c.args(["--dir", g.agent.to_str().unwrap(), "mcp", "--relay", &origin, "--through", &program]);
@@ -709,7 +719,10 @@ fn the_tunnel_stays_open_while_an_app_works() {
     let code = gateway::sign_in::code(&asking.digest(asked["nonce"].as_str().unwrap()).unwrap());
     let until = Instant::now() + Duration::from_secs(20);
     let said = loop {
-        let argv = strs(&["mcp-approve", &code]);
+        // Without a yes to the program it shows, nothing is allowed.
+        let unsaid = g.try_run(&g.agent, &["mcp-approve", &code]).unwrap_err();
+        assert!(unsaid.reason() == "notRunning" || unsaid.detail().contains("--yes"), "{unsaid:?}");
+        let argv = strs(&["mcp-approve", &code, "--yes"]);
         match colophon_cli::commands::run(&mut env(&g.agent, g.relay.port), &colophon_cli::args::parse(&argv).unwrap()) {
             Ok(r) => break r.text.unwrap_or_default(),
             Err(e) => assert!(e.reason() == "notRunning" && Instant::now() < until, "{e:?}"),
@@ -762,6 +775,10 @@ fn the_tunnel_stays_open_while_an_app_works() {
     // The program gets one more tool. It waits for another yes, and the rest goes on.
     drop(server);
     drop(socket);
+    std::thread::sleep(Duration::from_millis(2_700));
+    std::fs::remove_file(&mark).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!mark.exists(), "a killed server takes everything it started with it");
     let _server = serve(true);
     let mut socket = open();
     post(&mut socket, 4, "tools/list", json!({}));

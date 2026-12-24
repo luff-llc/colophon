@@ -24,12 +24,14 @@
 //!   there too, and a request ID counts once for each chat app.
 //! - **Time.** A message has [`ANSWER`] from the moment it came, less than a chat app waits. One still in line
 //!   when a fifth of it is left is refused and never passed on. One the program has gets an error, the program
-//!   `notifications/cancelled`, and its late answer is dropped; after two in a row the program is started again.
+//!   `notifications/cancelled`, and its late answer is dropped; after two in a row that weren't
+//!   the home's doing the program is started again.
 //!   No library call begins after that time, and no call is ever repeated from here. [`Through::step`] never
 //!   waits for the program, so the tunnel stays open meanwhile.
 //! - **End.** When the program stops, the open message gets an error, and it is started again after a pause that
 //!   doubles up to a minute. To end it, its input is closed; whatever is left of its process group is killed
-//!   [`GRACE`] later, or as soon as the command itself has ended: it has to stay in the foreground.
+//!   [`GRACE`] later, or as soon as the command itself has ended: it has to stay in the foreground. A second
+//!   process in the group does the same when this server is killed.
 //!
 //! What a tool gives back, its `_meta` included, passes unchanged. What the program does outside the library is
 //! its own: Colophon can't see it. It runs as the same user, so "holds no key" is a rule for it that nothing here
@@ -57,8 +59,13 @@ const PAUSE: Duration = Duration::from_secs(3);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// The names of all its tools together, in bytes: they are kept in small files beside the pairings.
 const MAX_NAMES: usize = 3_000;
+/// How many messages wait at most, and how many bytes of them.
+const MAX_LINE_UP: (usize, usize) = (16, 4 << 20);
+/// Ends its own process group once its input closes, which happens however this server ends.
+const WATCH: &str = "while read -r _; do :; done; sleep 2; kill -9 0";
 /// The longest command.
 const MAX_COMMAND: usize = 1_000;
+const BUSY: &str = "The app was still busy with something else, so this wasn't passed on. Nothing was done: ask again.";
 /// JSON-RPC: the program gave no answer.
 const NO_ANSWER: i64 = -32000;
 
@@ -98,6 +105,8 @@ pub struct Through {
     not_before: Option<Instant>,
     /// Messages the program was too late with, in a row.
     late: u32,
+    /// The longest the library took for one call of the message the program has.
+    home: Duration,
     line: VecDeque<Open>,
     /// The program has the first message of the line, under this number.
     with: Option<u64>,
@@ -121,6 +130,8 @@ enum Stage {
 
 struct Running {
     child: Child,
+    /// Runs [`WATCH`]; its input closes with this server.
+    watch: Option<Child>,
     input: Option<SyncSender<String>>,
     lines: Receiver<Value>,
     stage: Stage,
@@ -143,6 +154,21 @@ impl Running {
             c.process_group(0);
         }
         let mut child = c.spawn()?;
+        let mut watch = Command::new("/bin/sh");
+        watch.args(["-c", WATCH]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            watch.process_group(i32::try_from(child.id()).unwrap_or(0));
+        }
+        let watch = match watch.spawn() {
+            Ok(w) => Some(w),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
         // Few, since the program has one message at a time: one that doesn't read is ended before this is full.
         let (input, to_write) = sync_channel::<String>(16);
         if let Some(mut stdin) = child.stdin.take() {
@@ -178,7 +204,7 @@ impl Running {
                 }
             });
         }
-        Ok(Self { child, input: Some(input), lines, stage: Stage::Ready })
+        Ok(Self { child, watch, input: Some(input), lines, stage: Stage::Ready })
     }
 
     /// Whether it took the message; one that doesn't has stopped reading.
@@ -218,6 +244,9 @@ impl Drop for Running {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(watch) = &mut self.watch {
+            let _ = watch.wait();
+        }
     }
 }
 
@@ -279,7 +308,7 @@ impl Through {
     /// The same, with another time for each message.
     pub fn waiting(command: &str, answer: Duration) -> Self {
         Self {
-            command: command.into(), answer, running: None, last: 0, pause: Duration::ZERO, not_before: None, late: 0,
+            command: command.into(), answer, running: None, last: 0, pause: Duration::ZERO, not_before: None, late: 0, home: Duration::ZERO,
             line: VecDeque::new(), with: None, tools: None,
         }
     }
@@ -309,7 +338,13 @@ impl Through {
             Step::Done(Some(v)) if asked["method"] == "tools/list" && v.get("result").is_some() => {}
             Step::Done(v) => return Some((call.call, v)),
         }
-        self.line.push_back(Open { call, asked, until: at + self.answer });
+        let bytes: usize = self.line.iter().map(|o| o.call.body.len()).sum();
+        let full = self.line.len() >= MAX_LINE_UP.0 || bytes + call.body.len() > MAX_LINE_UP.1;
+        let open = Open { call, asked, until: at + self.answer };
+        if full {
+            return Some(open.refuse("busy", BUSY));
+        }
+        self.line.push_back(open);
         None
     }
 
@@ -381,7 +416,8 @@ impl Through {
         let now = Instant::now();
         if self.with.is_some() && self.line.front().is_some_and(|o| now >= o.until) {
             self.cancel("no answer in time");
-            self.late += 1;
+            // A slow home isn't the program's doing.
+            self.late += u32::from(self.home < self.answer / 2);
             if let Some(open) = self.line.pop_front() {
                 out.push(open.refuse("timedOut", "The app gave no answer in time. What was asked for may still have been done: look before asking again."));
             }
@@ -394,7 +430,7 @@ impl Through {
         let passed = usize::from(self.with.is_some());
         while self.line.get(passed).is_some_and(|o| now + self.answer / 5 >= o.until) {
             if let Some(open) = self.line.remove(passed) {
-                out.push(open.refuse("busy", "The app was still busy with something else, so this wasn't passed on. Nothing was done: ask again."));
+                out.push(open.refuse("busy", BUSY));
             }
         }
     }
@@ -417,6 +453,7 @@ impl Through {
             }
             let (method, params) = (open.method().to_string(), open.params(may_propose(member, namespaces)));
             self.line.push_front(open);
+            self.home = Duration::ZERO;
             self.with = Some(self.request(&method, params));
         }
     }
@@ -484,7 +521,10 @@ impl Through {
         if !door.live(&open.call.from.id) {
             return Ok(json!({"ok": false, "reason": "revoked", "detail": "this chat app's access has ended"}));
         }
-        Ok(match member.dispatch(tool, input, request_id, Some((&open.call, namespaces))) {
+        let began = Instant::now();
+        let called = member.dispatch(tool, input, request_id, Some((&open.call, namespaces)));
+        self.home = self.home.max(began.elapsed());
+        Ok(match called {
             Called::Reply(v) | Called::Failed(v) => v,
             Called::Unknown => json!({"ok": false, "reason": "unknownTool", "detail": format!("no tool `{tool}`")}),
         })
@@ -599,6 +639,9 @@ fn may_propose(member: &MemberTools<'_>, namespaces: Option<&[String]>) -> bool 
 pub(crate) fn read(command: &str) -> CliResult<Through> {
     if command.trim().is_empty() {
         return Err(CliError::Usage("--through needs a command: an MCP server on standard input and output".into()));
+    }
+    if cfg!(not(unix)) {
+        return Err(CliError::Usage("--through needs /bin/sh, so it doesn't work on this system".into()));
     }
     if command.len() > MAX_COMMAND {
         return Err(CliError::Usage("--through takes a short command: put a long one in a script".into()));

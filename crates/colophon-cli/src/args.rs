@@ -246,6 +246,8 @@ commands:
                       default, never past this key's own end); --propose lets it suggest,
                       --save lets it save in these sections what you ask it for (through
                       agent mcp --relay, with an undo; its word for what you asked is trusted)
+                      While mcp --through runs, it shows the program and its tools and asks
+                      (--yes for scripts)
   mcp-approve --tools <a,b> <id>
                       let a connected chat app use tools the program behind --through got later
   mcp-deny <code>     refuse a waiting chat app

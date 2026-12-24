@@ -275,7 +275,7 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
 - A tool's name is `section__tool`: the section in small letters and digits and the app's own (`kitchen__add_to_list`), the tool in
   letters, digits, `_` and `-`. Other names, and the shared sections (`library`, `notes`, `reading`, …), are left
   out, with a line in the terminal. A relay goes by the section when it checks payment.
-- A person says yes to the program and the tools it has then: `mcp-approve` names both. A tool that appears
+- A person says yes to the program and the tools it has then: `mcp-approve` shows both and asks. A tool that appears
   later, or a pairing approved before the server ran with `--through`, waits for
   `mcp-approve --tools <a,b> <pairing id>`; `mcp-pairings` lists what waits. What a known tool does can change
   without another yes.
@@ -289,9 +289,11 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
 - A message has 25 seconds from when it came. If the program hasn't answered by then, the chat app gets the reason `timedOut`, the
   program gets `{"method": "notifications/cancelled", "params": {"requestId": 7, "reason": "…"}}`, its late answer
   is dropped and a `colophon/call` for that message gets an `error`. Stop working on it: the next message comes
-  at once. A message still in line after 20 seconds is refused as `busy` and never passed on. Colophon never repeats a call.
+  at once. A message still in line after 20 seconds is refused as `busy` and never passed on; so is
+  one that comes while 16 others, or 4 MiB, wait. Colophon never repeats a call.
 - A program that stops, or is late twice in a row, is started again after a pause that doubles up to a minute.
-  At the end its input is closed, and what is left of its process group is killed two seconds later. The command
+  When the server ends, however it ends, the program's input is closed and what is left of its process group is
+  killed two seconds later. The command
   has to stay in the foreground, and needs `/bin/sh`, so this doesn't work on Windows.
 
 The program runs as the same user as Colophon. It is given no key and no `COLOPHON_…` variable, but nothing here
