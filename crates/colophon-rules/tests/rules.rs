@@ -178,7 +178,7 @@ fn a_hostile_rule_costs_little_and_breaks_nothing() {
             allows(source, settings, &Question { at: 0, ..question }),
             *expected,
             "{}",
-            &source.chars().take(120).collect::<String>()
+            source.chars().take(120).collect::<String>()
         );
         // a time Cedar cannot write is a no, never a crash
         assert_ne!(allows(source, settings, &question), Some(true));
