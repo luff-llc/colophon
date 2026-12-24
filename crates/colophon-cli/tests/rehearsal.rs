@@ -46,6 +46,8 @@ struct World {
     cut: bool,
     /// No request arrives once the homes hold this many record files.
     cut_at_ops: Option<usize>,
+    /// The homes answer that they have no file.
+    lost_files: bool,
     /// No change to a library's own history arrives once its home has this many.
     cut_at_entry: Option<u64>,
 }
@@ -151,6 +153,9 @@ impl Transport for Net {
         if w.cut_at_entry == Some(w.sims[&base].head_seq()) && req.method == Method::Post && req.url == format!("{base}/authority") {
             return Err("no connection".into());
         }
+        if w.lost_files && req.method == Method::Get && req.url.starts_with(&format!("{base}/records/blobs/")) {
+            return Ok(Response { status: 404, headers: vec![], body: b"{}".to_vec() });
+        }
         let r = Request {
             ticket: 0,
             home: String::new(),
@@ -236,6 +241,7 @@ impl Rig {
                 cut_after_provision: false,
                 cut: false,
                 cut_at_ops: None,
+                lost_files: false,
                 cut_at_entry: None,
             })),
             clock: Rc::new(Cell::new(T0 + 60 * SEC)),
@@ -1890,7 +1896,9 @@ fn a_close_stops_at_a_change_that_no_longer_takes_effect() {
 }
 
 /// A close cut off before the home has it closes nothing: what another device sent since is found by
-/// the next run, and is not left in a library nobody opens again.
+/// the next run, and is not left in a library nobody opens again. A bring-in is never stuck on what can't
+/// come in yet: a change that would have no effect, one that names a change its key can't read, and a
+/// file nobody has are left out by name, stop the close, and come in once they can.
 #[test]
 fn a_close_that_was_cut_off_looks_again() {
     let rig = Rig::new();
@@ -1927,8 +1935,82 @@ fn a_close_that_was_cut_off_looks_again() {
 
     let device = format!("{old}/device");
     let bring = ["combine", "--from", &device, "--into", &importer, "--bring-in"];
-    let review = rig.owner_ok(&bring)["review"].as_str().unwrap().to_owned();
-    rig.owner_ok(&[&bring[..], &["--yes", "--review", &review]].concat());
+    let approve = |args: &[&str], preview: &Value| {
+        rig.owner(&[args, &["--yes", "--review", preview["review"].as_str().unwrap()]].concat())
+    };
+    let whole = |args: &[&str]| {
+        let done = approve(args, &rig.owner_ok(args)).unwrap();
+        assert_eq!((done.exit, &done.value["ok"]), (0, &json!(true)), "{:#}", done.value);
+        done
+    };
+    whole(&bring);
+
+    // Through a key that can't read cells, an edit that names one waits for a key that can.
+    let there = format!("{new}/device");
+    let write = |who: &str, kind: &str, payload: Value| rig.owner_ok(&["--as", who, "write", "notes", kind, &payload.to_string()]);
+    let cell = |who: &str, id: &str| {
+        let read = rig.owner_ok(&["--as", who, "read", "notes"]);
+        let cells = read["value"]["state"]["cells"].as_array().unwrap().clone();
+        cells.into_iter().find(|c| c["id"] == id).unwrap_or_default()
+    };
+    write(&device, "putEntry", json!({"id": "week", "notebook": "first"}));
+    write(&device, "putCell", json!({"id": "theirs", "notebook": "first", "entry": "week", "kind": "markdown", "source": "Draft"}));
+    let base = cell(&device, "theirs")["revision"].clone();
+    write(&device, "editNote", json!({"id": "theirs", "notebook": "first", "text": "Better", "expect": base}));
+    let address = colophon_cli::join::address(old, home);
+    let asked = rig.owner(&["--as", "reader", "join", &address, "--label", "Reader", "--ask", "notes:read",
+        "--kinds", "createNotebook,putEntry,editNote"]).unwrap();
+    rig.owner_ok(&["--as", &format!("{old}/owner"), "approve", asked.value["request"].as_str().unwrap(), "--yes"]);
+    let reader = format!("{old}/reader");
+    rig.owner_ok(&["--as", &reader, "sync"]);
+    let done = whole(&["combine", "--from", &reader, "--into", &importer, "--bring-in"]).value;
+    assert_eq!((&done["unreadKinds"], &done["cantBringHere"], &done["operations"]), (&json!({"notes": {"putCell": 1}}),
+        &json!({"notes": {"editNote": 1}}), &json!({"notes": {"createNotebook": 2, "putEntry": 1}})), "{done:#}");
+    std::fs::remove_dir_all(rig.owner_root.join(&reader)).unwrap();
+
+    // A suggestion made for the cells of an entry has no effect beside another cell, nor has its answer.
+    rig.owner_ok(&["--as", &there, "sync"]);
+    write(&there, "putCell", json!({"id": "ours", "notebook": "first", "entry": "week", "kind": "markdown", "source": "Ours"}));
+    rig.owner_ok(&["--as", &importer, "sync"]);
+    let inputs = json!({"theirs": cell(&device, "theirs")["revision"]});
+    write(&device, "proposeEntry", json!({"id": "p", "notebook": "first", "entry": "week", "markdown": "Tidy", "inputs": inputs}));
+    write(&device, "reviewProposal", json!({"id": "p", "notebook": "first", "keep": true}));
+    let idle = json!({"notes": {"proposeEntry": 1, "reviewProposal": 1}});
+    let preview = rig.owner(&bring).unwrap();
+    assert_eq!((&preview.value["noEffectHere"], &preview.value["refused"]), (&idle, &json!({})), "{:#}", preview.value);
+    assert!(preview.text.unwrap().contains("1 proposeEntry changes stay behind"));
+    let done = whole(&bring);
+    assert_eq!(done.value["noEffectHere"], idle);
+    assert!(done.text.unwrap().contains("1 reviewProposal changes stay behind"));
+    rig.owner_ok(&["--as", &there, "sync"]);
+    assert_eq!(cell(&there, "theirs")["source"], "Better", "the edit came in with the cell it names");
+    let error = step("--close").unwrap_err();
+    assert!(error.detail().contains("missing a source operation"), "{}", error.detail());
+
+    // A file that neither this computer nor its home has waits too. No answer is not that answer.
+    publish_file(&rig, old, "cover", b"a cover", true);
+    std::fs::remove_dir_all(rig.owner_root.join(&device).join("replica/blobs")).unwrap();
+    let preview = rig.owner(&bring).unwrap();
+    assert_eq!((&preview.value["filesNotHere"], &preview.value["missingFiles"][0]["digest"]),
+        (&json!(1), &json!(colophon_core::records::digest(b"a cover"))), "{:#}", preview.value);
+    assert!(preview.text.unwrap().contains("is not on this computer"));
+    rig.world.borrow_mut().cut = true;
+    assert_eq!(approve(&bring, &preview.value).unwrap_err().reason(), "transport");
+    (rig.world.borrow_mut().cut, rig.world.borrow_mut().lost_files) = (false, true);
+    let done = approve(&bring, &preview.value).unwrap();
+    assert_eq!((done.exit, done.value["filesLeftBehind"].as_array().unwrap().len()), (0, 1), "{:#}", done.value);
+    assert!(done.text.unwrap().contains("neither this computer nor its home has it"));
+    rig.world.borrow_mut().lost_files = false;
+    let preview = rig.owner_ok(&bring);
+    assert_eq!(approve(&bring, &preview).unwrap_err().reason(), "conflict", "the home has it again");
+    assert_eq!(whole(&bring).value["filesNotHere"], 0);
+
+    // Once the entry's cells are those the suggestion names, it comes in, and the close goes on.
+    rig.owner_ok(&["--as", &there, "sync"]);
+    write(&there, "deleteCell", json!({"id": "ours", "notebook": "first"}));
+    rig.owner_ok(&["--as", &importer, "sync"]);
+    let done = whole(&bring).value;
+    assert_eq!((&done["noEffectHere"], &done["operations"]["notes"]["reviewProposal"]), (&Value::Null, &json!(1)), "{done:#}");
     assert_eq!(step("--close").unwrap().value["combinedInto"]["into"], new);
     let synced = rig.agent(&["--as", "phone", "sync"]).unwrap();
     assert!(synced.text.unwrap().contains("was closed into"));

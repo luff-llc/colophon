@@ -731,22 +731,40 @@ impl Session {
         namespace: &str,
         digest: &str,
     ) -> CliResult<Vec<u8>> {
+        self.fetch_blob(env, namespace, digest)?
+            .ok_or_else(|| CliError::refused("unavailable", &format!("cannot read blob {namespace}/{digest}")))
+    }
+
+    /// The same, or none when every home of the library answers that it doesn't have the file. No
+    /// answer is an error.
+    pub(crate) fn fetch_blob(
+        &mut self,
+        env: &mut Env,
+        namespace: &str,
+        digest: &str,
+    ) -> CliResult<Option<Vec<u8>>> {
         use colophon_core::blobs::BlobRead;
         match self.engine.read_blob(namespace, digest)? {
-            BlobRead::Available(bytes) => return Ok(bytes),
+            BlobRead::Available(bytes) => return Ok(Some(bytes)),
             BlobRead::Missing => {}
             BlobRead::Inaccessible(detail) | BlobRead::Invalid(detail) =>
                 return Err(CliError::refused("unavailable", &detail)),
         }
         self.sync_import(env)?;
         let homes = self.engine.exchange_homes();
+        let mut lacking = !homes.is_empty();
         for home in homes {
             if self.engine.exchange_want_blob(&home.id, namespace, digest)? != 0 {
                 self.sync_import(env)?;
-                if let BlobRead::Available(bytes) = self.engine.read_blob(namespace, digest)? {
-                    return Ok(bytes);
-                }
             }
+            // The sync above may have brought a file that every device fetches.
+            if let BlobRead::Available(bytes) = self.engine.read_blob(namespace, digest)? {
+                return Ok(Some(bytes));
+            }
+            lacking &= self.engine.exchange_lacks_blob(&home.id, namespace, digest)?;
+        }
+        if lacking {
+            return Ok(None);
         }
         Err(CliError::refused("unavailable", &format!("cannot read blob {namespace}/{digest}")))
     }

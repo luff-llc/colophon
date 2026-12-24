@@ -3,7 +3,7 @@ use crate::commands::Reply;
 use crate::dir::{list_members, select_member, unusable_members, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
-use crate::upgrade::{behind_text, file_digest, merge_text, note_merge, only_for_good, try_merge};
+use crate::upgrade::{behind_text, file_digest, file_here, merge_text, note_merge, only_for_good, try_merge};
 use crate::owner::{
     create_import_destination, library_expiry, split_home, COMBINE_IMPORTER, DEVICE,
 };
@@ -12,6 +12,7 @@ use colophon_core::v05::encoding::{digest, is_lower_hex};
 use colophon_core::v05::engine::RecordSource;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Step {
@@ -411,24 +412,29 @@ fn bring_in(
     } else {
         Session::open_snapshot(env, dir)?
     };
-    // The trial leaves out files whose bytes are not here, so they are all here before the real step.
+    let (others, left_out) = other_copies(env, &source.dir)?;
+    // The trial leaves out files whose bytes are not here, so they are all here before the real step, but
+    // those that no home of the source has either.
     let mut fetched = 0;
     if review.is_some() {
         let spaces = into.member.namespaces.clone();
+        let mut asked = BTreeSet::new();
         for (ns, batch) in Account::bring_in_batches(source.engine.account(), into.engine.account(), &spaces)? {
             let published = batch.children.iter().filter(|child| child.kind == "colophon.blobPublish");
             let Some(digest) = published.filter_map(file_digest).next() else { continue };
-            let has = |library: &Session| Ok::<_, CliError>(matches!(library.engine.read_blob(&ns, digest)?, colophon_core::blobs::BlobRead::Available(_)));
-            if !has(&source)? {
-                source.import_blob(env, &ns, digest)?;
+            if asked.insert((ns.clone(), digest.to_owned()))
+                && file_here([&source, &*into].into_iter().chain(&others), &ns, digest)?.is_none()
+                && source.fetch_blob(env, &ns, digest)?.is_some()
+            {
                 fetched += 1;
             }
         }
     }
     // Tried first, in memory: what it would do to the records of both is in the review.
-    let (others, left_out) = other_copies(env, &source.dir)?;
     let copies: Vec<_> = others.iter().map(|s| s.engine.account()).collect();
-    let (mut result, tried) = try_merge(&source, &copies, &mut into.trial(env)?)?;
+    let (mut result, tried, _) = try_merge(source.engine.account(), &copies, into, env, &|ns, digest| {
+        file_here([&source, &*into].into_iter().chain(&others), ns, digest)
+    })?;
     if !left_out.is_empty() {
         result["keysLeftOut"] = json!(left_out);
     }
@@ -456,15 +462,21 @@ fn bring_in(
     }
     let (from, kept) = (source.engine.account(), into.engine.account());
     let spaces = into.member.namespaces.clone();
-    let batches = Account::bring_in_batches(from, kept, &spaces)?;
     let tried = tried.ok_or_else(|| CliError::refused("unavailable", "this could not be tried first"))?;
     if !tried.check.refused.is_empty() {
         return Err(CliError::refused("conflict", &format!(
             "some changes would have no effect in the kept library, so nothing was brought in.{}", merge_text(&result),
         )));
     }
+    let step = Account::bring_in(from, kept, &spaces, &tried.without)?;
+    step.plan.imports.require_clear()?;
+    let mut batches = step.batches;
+    batches.retain(|(ns, batch)| !tried.skipped.contains(&(ns.clone(), batch.key.clone())));
     let before = kept.before_merge()?;
-    into.publish_imports(batches, |ns, digest| source.import_blob(env, ns, digest))?;
+    into.publish_imports(batches, |ns, digest| {
+        file_here(std::iter::once(&source).chain(&others), ns, digest)?
+            .ok_or_else(|| CliError::refused("unavailable", "a file is no longer on this computer. Preview this step again"))
+    })?;
     into.sync_import(env)?;
     let check = into.engine.account().check_merge(&before, source.engine.account(), &spaces, &tried.absent)?;
     let whole = check == tried.check;
@@ -473,6 +485,9 @@ fn bring_in(
         note_merge(&mut result, &check);
     }
     result["ok"] = json!(whole);
+    if let Some(files) = result.as_object_mut().and_then(|result| result.remove("missingFiles")) {
+        result["filesLeftBehind"] = files;
+    }
     let text = format!(
         "{}{}{}",
         if whole { "Brought in." } else { "Brought in, and the kept library is NOT as the preview showed." },

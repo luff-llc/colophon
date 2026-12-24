@@ -62,6 +62,9 @@ pub struct MergeCheck {
     pub new_conflicts: BTreeMap<String, usize>,
     /// Changes that arrived and are refused or have no effect here, and did where they came from.
     pub refused: BTreeMap<String, usize>,
+    /// Which those are, by namespace and their ID in the library they came from.
+    #[serde(skip)]
+    pub refused_operations: BTreeSet<(String, String)>,
     /// Settings that only one of the two had made, which now hold for the records of both.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub shared_settings: BTreeMap<String, Vec<String>>,
@@ -349,14 +352,17 @@ impl Account {
             let new = conflicts(&after)
                 .filter(|c| !had.contains(&kept.sort_key(c, false)) && !had.contains(&theirs.sort_key(c, true)))
                 .count();
-            let refused = self.idle(ns)?.iter()
-                .filter(|id| !before.idle.contains(*id) && !idle.contains(&theirs.old_text(id)))
-                .count();
-            for (n, counts) in [(new, &mut out.new_conflicts), (refused, &mut out.refused)] {
+            let refused: Vec<_> = self.idle(ns)?.iter()
+                .filter(|id| !before.idle.contains(*id))
+                .map(|id| (ns.clone(), theirs.old_text(id)))
+                .filter(|(_, id)| !idle.contains(id))
+                .collect();
+            for (n, counts) in [(new, &mut out.new_conflicts), (refused.len(), &mut out.refused)] {
                 if n != 0 {
                     counts.insert(ns.clone(), n);
                 }
             }
+            out.refused_operations.extend(refused);
             if !brought {
                 continue;
             }

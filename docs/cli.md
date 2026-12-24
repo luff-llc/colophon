@@ -478,8 +478,8 @@ Add `--with "$SECOND"` to also rehearse bringing a second library's records in. 
 under `with`: what arrived, what could not (`cantBringHere`), what both hold, and what the two did
 to each other. All that either held must still be there: `changedRecords` counts values of the
 first library that read differently, `differsFromSource` those of the second one, `newConflicts`
-changes that conflict with the other library's, `refused` changes that arrived and are refused, and
-`firstDifferences` says where. A field added to a record that both have counts as a change to it.
+changes that conflict with the other library's, `noEffectHere` changes left out because they would
+have no effect, and `firstDifferences` says where. A field added to a record that both have counts as a change to it.
 `sharedSettings` names settings that only one of the two had made and that hold for both now. A
 record that links to an item left behind is left behind too: the item has another ID in the new
 library. Access tiers (`library.tiers`) are never brought in: set them in the kept library.
@@ -487,9 +487,21 @@ library. Access tiers (`library.tiers`) are never brought in: set them in the ke
 `combine --bring-in` shows the same in its preview, with `late`: changes older than one that an
 earlier bring-in brought. They keep their place in the library they come from and count as newer
 here. A record that the source had from the kept library is that library's own, and does not come
-in twice. The bring-in is tried in memory first, so nothing is saved or sent before you approve what it does,
-and it is refused when a change would have no effect here. It exits 0 when the kept library reads
-as the preview said.
+in twice. The bring-in is tried in memory first, so nothing is saved or sent before you approve what it does.
+It exits 0 when the kept library reads as the preview said.
+
+Three things can't come in yet and never stop the rest. The preview and the result name them, they
+stay in the source, and each later bring-in tries them again. `--close` refuses until all are in.
+
+- `noEffectHere`: changes that would have no effect in the kept library, as an old suggestion made
+  for an entry that reads differently here, and what builds on them. When they would instead end the
+  effect of a change the kept library has, all of that part waits.
+- `cantBringHere` also counts a change that names one the source key can't read, and what builds on
+  it. Bring it in through a key that reads every kind in that part.
+- `missingFiles`: files whose bytes are not on this computer, with `filesNotHere` as their number.
+  Approving asks the source's homes for them. A file that arrives changes the selection, so preview
+  again. A file that every home says it doesn't have is left out, under `filesLeftBehind`. When a
+  home gives no answer, the bring-in stops, and nothing is brought in.
 
 What the source key does not bring along is named in the preview and again at the end: parts it
 can't read (`unread`), changes of kinds it can't read (`unreadKinds`), records that are stored here

@@ -215,7 +215,7 @@ fn rehearse_in(env: &Env, old: &mut Old, other: Option<&Old>, folder: &Folder) -
         && old.check_reads().is_ok() && old.account().unanswered_proposals(&old.readers()) == 0;
     result["check"] = json!(check);
     if let Some(other) = other {
-        let mut added = add(other, &mut new)?;
+        let mut added = add(other, &mut new, &away)?;
         added["keysLeftOut"] = json!(other.left_out);
         // Everything of the first library is still there beside the second one's records.
         let kept = old.compare(new.engine.account(), &absent)?;
@@ -251,13 +251,15 @@ fn freshness(key: &Session) -> (u64, usize) {
 }
 
 /// Bring the second library's records into the rehearsal's, as `combine --bring-in` does.
-fn add(library: &Old, into: &mut Session) -> CliResult<Value> {
-    let (other, from) = (&library.keys[0], library.account());
-    let (mut result, check) = try_merge(other, &library.copies(), into)?;
+fn add(library: &Old, into: &mut Session, env: &Env) -> CliResult<Value> {
+    let from = library.account();
+    let (mut result, check, tried) = try_merge(from, &library.copies(), into, env, &|ns, digest| library.file(ns, digest))?;
+    // The rehearsal goes on with what the trial made.
+    *into = tried;
     let behind = from.left_behind(&library.copies())?;
     let nothing = |field: &str| result[field].as_object().is_none_or(serde_json::Map::is_empty);
     let whole = check.is_some_and(|Merged { check, .. }| check.kept_whole() && check.differs_from_source.is_empty())
-        && result["left"] == 0 && result["filesNotHere"] == 0 && nothing("cantBringHere")
+        && result["left"] == 0 && result["filesNotHere"] == 0 && nothing("cantBringHere") && nothing("noEffectHere")
         // What this key can't read is unknown here, so it never counts as arrived.
         && behind.unread.is_empty() && behind.unread_kinds.is_empty() && behind.unanswered_suggestions == 0
         && only_for_good(&behind.held) && library.check_reads().is_ok();
@@ -269,63 +271,101 @@ fn add(library: &Old, into: &mut Session) -> CliResult<Value> {
     Ok(result)
 }
 
-/// Bring what `into` lacks of another library into it, but the files that are not on this computer, and
-/// say what that did to the records of both. Run on a trial, it shows what a bring-in would do. No check
-/// when nothing could be brought in.
-/// `copies` are the other copies of the other library kept here: what only they hold is named.
-pub(crate) fn try_merge(other: &Session, copies: &[&Account], into: &mut Session) -> CliResult<(Value, Option<Merged>)> {
-    let from = other.engine.account();
+/// Try to bring what `into` lacks of another library into it, but the files that are not on this computer,
+/// and say what that would do to the records of both. What would have no effect is left out by name, and
+/// the rest is tried again. Answers the trial, too. No check when nothing could be brought in.
+/// `copies` are the other copies of the other library kept here: what only they hold is named. `file`
+/// reads a file from this computer.
+pub(crate) fn try_merge(
+    from: &Account,
+    copies: &[&Account],
+    into: &Session,
+    env: &Env,
+    file: &dyn Fn(&str, &str) -> CliResult<Option<Vec<u8>>>,
+) -> CliResult<(Value, Option<Merged>, Session)> {
     let spaces = into.member.namespaces.clone();
-    let plan = Account::bring_in_plan(from, into.engine.account(), &spaces)?;
-    let mut result = json!(plan);
-    if let (Some(result), Value::Object(behind)) = (result.as_object_mut(), json!(from.left_behind(copies)?)) {
-        result.extend(behind);
-    }
-    if plan.imports.require_clear().is_err() || !plan.blockers.is_empty() {
-        return Ok((result, None));
-    }
+    let behind = json!(from.left_behind(copies)?);
     let mut files = std::collections::BTreeMap::new();
-    let mut absent = BTreeSet::new();
-    let mut skipped = BTreeSet::new();
-    let mut here = Vec::new();
-    let before = into.engine.account().before_merge()?;
-    for (ns, batch) in Account::bring_in_batches(from, into.engine.account(), &spaces)? {
-        if let Some(digest) = batch.children.iter().find_map(file_digest) {
-            let file = (ns.clone(), digest.to_owned());
-            if !files.contains_key(&file) {
-                match other.engine.read_blob(&ns, digest)? {
-                    BlobRead::Available(bytes) => { files.insert(file.clone(), bytes); }
-                    _ => { absent.insert(file.clone()); }
+    let mut without = BTreeSet::new();
+    loop {
+        let mut trial = into.trial(env)?;
+        let step = Account::bring_in(from, trial.engine.account(), &spaces, &without)?;
+        let mut result = json!(step.plan);
+        if let (Some(result), Value::Object(behind)) = (result.as_object_mut(), behind.clone()) {
+            result.extend(behind);
+        }
+        if step.plan.imports.require_clear().is_err() || !step.plan.blockers.is_empty() {
+            return Ok((result, None, trial));
+        }
+        let mut absent = BTreeSet::new();
+        let mut missing = std::collections::BTreeMap::new();
+        let mut skipped = BTreeSet::new();
+        let mut here = Vec::new();
+        let before = trial.engine.account().before_merge()?;
+        for (ns, batch) in step.batches {
+            if let Some(digest) = batch.children.iter().find_map(file_digest) {
+                let name = (ns.clone(), digest.to_owned());
+                if !files.contains_key(&name) {
+                    files.insert(name.clone(), file(&ns, digest)?);
+                }
+                if files[&name].is_none() {
+                    absent.insert(name.clone());
+                }
+                let published = batch.children[0].kind == "colophon.blobPublish";
+                // Only the bytes are missing: who keeps a file that is in the kept library goes on.
+                let named = || matches!(trial.engine.blob_manifest(&ns, digest), Ok(colophon_core::model::Outcome::Success { .. }));
+                if absent.contains(&name) && (published || !named()) {
+                    let descriptor = &batch.children[0].payload["manifest"]["descriptor"];
+                    if published {
+                        missing.insert(name, json!({"namespace": ns, "digest": digest,
+                            "mediaType": descriptor["mediaType"], "size": descriptor["size"]}));
+                    }
+                    skipped.insert((ns, batch.key));
+                    continue;
                 }
             }
-            // Only the bytes are missing: who keeps a file that is in the kept library goes on.
-            let named = || matches!(into.engine.blob_manifest(&ns, digest), Ok(colophon_core::model::Outcome::Success { .. }));
-            if absent.contains(&file) && (batch.children[0].kind == "colophon.blobPublish" || !named()) {
-                skipped.insert((ns, batch.key));
-                continue;
-            }
+            here.push((ns, batch));
         }
-        here.push((ns, batch));
+        trial.publish_imports(here, |ns, digest| {
+            files.get(&(ns.to_owned(), digest.to_owned())).cloned().flatten()
+                .ok_or_else(|| CliError::local("a file is not on this computer"))
+        })?;
+        // All that the two held must still be there, side by side.
+        let check = trial.engine.account().check_merge(&before, from, &spaces, &absent)?;
+        let tried = without.len();
+        for ns in check.refused.keys() {
+            let of = |ops: &BTreeSet<(String, String)>| ops.iter().filter(|(space, _)| space == ns).cloned().collect::<BTreeSet<_>>();
+            let brought = of(&step.operations);
+            let idle: Vec<_> = brought.intersection(&check.refused_operations).cloned().collect();
+            // When it is a change of the kept library that lost its effect, nothing says to which of
+            // these, so none of this part comes in.
+            without.extend(if idle.is_empty() { brought.into_iter().collect() } else { idle });
+        }
+        if without.len() != tried {
+            continue;
+        }
+        let left = Account::bring_in(from, trial.engine.account(), &spaces, &without)?;
+        left.plan.imports.require_clear()?;
+        let left = left.batches.iter().filter(|(ns, batch)| !skipped.contains(&(ns.clone(), batch.key.clone()))).count();
+        result["filesNotHere"] = json!(absent.len());
+        if !missing.is_empty() {
+            result["missingFiles"] = json!(missing.into_values().collect::<Vec<_>>());
+        }
+        result["left"] = json!(left);
+        note_merge(&mut result, &check);
+        return Ok((result, Some(Merged { check, absent, skipped, without }), trial));
     }
-    into.publish_imports(here, |ns, digest| {
-        files.get(&(ns.to_owned(), digest.to_owned())).cloned().ok_or_else(|| CliError::local("a file is not on this computer"))
-    })?;
-    let left = Account::bring_in_batches(from, into.engine.account(), &spaces)?
-        .iter()
-        .filter(|(ns, batch)| !skipped.contains(&(ns.clone(), batch.key.clone())))
-        .count();
-    // All that the two held must still be there, side by side.
-    let check = into.engine.account().check_merge(&before, from, &spaces, &absent)?;
-    result["filesNotHere"] = json!(absent.len());
-    result["left"] = json!(left);
-    note_merge(&mut result, &check);
-    Ok((result, Some(Merged { check, absent })))
 }
 
-/// What a merge did, but to the files it left out.
+/// What a merge did, but to what it left out.
 pub(crate) struct Merged {
     pub check: MergeCheck,
+    /// Files that are not on this computer: namespace and digest.
     pub absent: BTreeSet<(String, String)>,
+    /// The publications that wait for them: namespace and key.
+    pub skipped: BTreeSet<(String, String)>,
+    /// The other library's changes that would have no effect: namespace and ID.
+    pub without: BTreeSet<(String, String)>,
 }
 
 /// Say in `result` what a merge did to the records of both libraries.
@@ -341,11 +381,24 @@ pub(crate) fn behind_text(v: &Value) -> String {
     for ns in v["unread"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         out.push_str(&format!("\nIts key can't read all of {ns}, so that part is left out."));
     }
-    for (field, what) in [("unreadKinds", "its key can't read them"), ("cantBringHere", "the kept library can't take them")] {
+    for (field, what) in [
+        ("unreadKinds", "its key can't read them"),
+        ("cantBringHere", "the kept library can't take them, or they build on some that stay behind"),
+        ("noEffectHere", "they, or changes they go with, would have no effect in the kept library or end the effect of others"),
+    ] {
         for (ns, kinds) in v[field].as_object().into_iter().flatten() {
             for (kind, n) in kinds.as_object().into_iter().flatten().filter(|(_, n)| **n != 0) {
                 out.push_str(&format!("\n{ns}: {n} {kind} changes stay behind, because {what}."));
             }
+        }
+    }
+    for (field, what) in [
+        ("missingFiles", "is not on this computer. If its home doesn't have it either, it stays behind"),
+        ("filesLeftBehind", "stays behind: neither this computer nor its home has it. A later bring-in brings it once one does"),
+    ] {
+        for file in v[field].as_array().into_iter().flatten() {
+            out.push_str(&format!("\n{}: the file {} ({}, {} bytes) {what}.", file["namespace"].as_str().unwrap_or_default(),
+                file["digest"].as_str().unwrap_or_default(), file["mediaType"].as_str().unwrap_or_default(), file["size"]));
         }
     }
     for (why, n) in v["held"].as_object().into_iter().flatten() {
@@ -383,6 +436,16 @@ pub(crate) fn merge_text(v: &Value) -> String {
         out.push_str(&format!("\n  {at}"));
     }
     out
+}
+
+/// A file's bytes, from the first of `keys` that has them on this computer.
+pub(crate) fn file_here<'a>(keys: impl IntoIterator<Item = &'a Session>, ns: &str, digest: &str) -> CliResult<Option<Vec<u8>>> {
+    for key in keys {
+        if let BlobRead::Available(bytes) = key.engine.read_blob(ns, digest)? {
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
 }
 
 /// The file an import's child publishes or refers to.
@@ -594,12 +657,7 @@ impl Old {
 
     /// A file's bytes as this computer holds them.
     fn file(&self, ns: &str, digest: &str) -> CliResult<Option<Vec<u8>>> {
-        for key in &self.keys {
-            if let BlobRead::Available(bytes) = key.engine.read_blob(ns, digest)? {
-                return Ok(Some(bytes));
-            }
-        }
-        Ok(None)
+        file_here(&self.keys, ns, digest)
     }
 
     /// Give the new library the old one's private display name, stored under the new ID.
@@ -815,7 +873,7 @@ fn text(v: &Value) -> String {
             .sum::<u64>();
         out.push_str(&format!(
             "\nSecond library: {} records brought in, {} could not be, {} things in both, {} files not on this computer.",
-            sum(&with["operations"]), sum(&with["cantBringHere"]), count(&with["itemsPresentInBoth"]),
+            sum(&with["operations"]), sum(&with["cantBringHere"]) + sum(&with["noEffectHere"]), count(&with["itemsPresentInBoth"]),
             count(&with["filesNotHere"]),
         ));
         out.push_str(&merge_text(with));

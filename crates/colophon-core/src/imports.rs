@@ -917,6 +917,33 @@ impl VerifiedOperation {
         evidence
     }
 
+    /// Replace what `new` answers for among the operations of its own part that a module's operation
+    /// names in `payload`.
+    fn point_operations<'a>(
+        &self,
+        module: &dyn crate::domain::DomainModule,
+        revisions: &Revisions,
+        payload: &mut Value,
+        new: &impl Fn(&str) -> Option<&'a String>,
+    ) {
+        let record = revisions.records.get(&self.namespace);
+        // Only what this operation declares: anything else in it is the writer's own.
+        let schema = module.operation_spec(&self.kind)
+            .map_or(&Value::Null, |spec| &spec.input_schema);
+        for path in module.revision_fields().iter().filter(|path| declares(schema, path)) {
+            point_revisions(payload, path, new);
+        }
+        for (path, of) in module.record_or_revision_fields().iter().filter(|(path, _)| declares(schema, path)) {
+            let of = if of.is_empty() { &self.kind } else { *of };
+            point_revisions(payload, path, &|id| {
+                // A record named only later was none when this was written.
+                let named = record.and_then(|kinds| kinds.get(of)).and_then(|ids| ids.get(id))
+                    .is_some_and(|(clock, author, first)| (*clock, author.as_str(), first.as_str()) <= self.position());
+                new(id).filter(|_| !named)
+            });
+        }
+    }
+
     /// A single destination write binds its projected operation and source evidence. `kind` is the
     /// kept library's document for a declared kind, which says which of its fields are links.
     pub fn import_batch(
@@ -935,22 +962,9 @@ impl VerifiedOperation {
                 });
             }
         } else if let (Some(module), Some(ids)) = (modules.module(&self.namespace), revisions.ids.get(&self.namespace)) {
-            let record = revisions.records.get(&self.namespace);
-            // Only what this operation declares: anything else in it is the writer's own.
+            self.point_operations(module, revisions, &mut payload, &|id| ids.get(id));
             let schema = module.operation_spec(&self.kind)
                 .map_or(&Value::Null, |spec| &spec.input_schema);
-            for path in module.revision_fields().iter().filter(|path| declares(schema, path)) {
-                point_revisions(&mut payload, path, &|id| ids.get(id));
-            }
-            for (path, of) in module.record_or_revision_fields().iter().filter(|(path, _)| declares(schema, path)) {
-                let of = if of.is_empty() { &self.kind } else { *of };
-                point_revisions(&mut payload, path, &|id| {
-                    // A record named only later was none when this was written.
-                    let named = record.and_then(|kinds| kinds.get(of)).and_then(|ids| ids.get(id))
-                        .is_some_and(|(clock, author, first)| (*clock, author.as_str(), first.as_str()) <= self.position());
-                    ids.get(id).filter(|_| !named)
-                });
-            }
             for field in module.library_references().iter().filter(|field| declares(schema, field)) {
                 let Some(reference) = payload.get_mut(*field) else { continue };
                 if reference["library"] != self.source_library.as_str() {
@@ -1103,6 +1117,10 @@ pub struct CombinePlan {
     /// Source operations outside this app’s write access in the kept library.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub cant_bring_here: BTreeMap<String, BTreeMap<String, usize>>,
+    /// Source operations left out because a trial showed no effect for them in the kept library, and
+    /// what builds on those.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub no_effect_here: BTreeMap<String, BTreeMap<String, usize>>,
     /// The built-in operation kinds in the source, for clients grouping counts by domain.
     pub known_kinds: BTreeMap<String, Vec<String>>,
     /// Binds a bring-in review to these libraries, readers, heads and ordered operations.
@@ -1143,6 +1161,17 @@ pub struct CombinePlan {
     pub law_preview: Value,
     /// Ordinary law check.
     pub law_check: Value,
+}
+
+/// A bring-in at the current heads: its preview, what it publishes, and the operations those
+/// publications carry, by namespace and their ID in the source.
+pub struct BringIn {
+    /// The preview.
+    pub plan: CombinePlan,
+    /// What it publishes, in order.
+    pub batches: Vec<(String, ImportBatch)>,
+    /// The operations in `batches`.
+    pub operations: BTreeSet<(String, String)>,
 }
 
 /// Hosts hold the keys and persist each phase before the next is prepared.
@@ -1315,6 +1344,8 @@ impl ImportReport {
 #[derive(Default)]
 pub(super) struct PreparedImports {
     pub(super) writes: Vec<(String, ImportBatch)>,
+    /// The operations in `writes`, by namespace and their ID in the source.
+    written: BTreeSet<(String, String)>,
     shared: BTreeSet<(String, String, String)>,
     already_imported: usize,
     conflicts_expected: usize,
@@ -1972,22 +2003,29 @@ impl Account {
 
     /// Changes in the parts this key reads that are of a kind it can't read, by part and kind.
     pub(super) fn unread_kinds(&self) -> TransferResult<BTreeMap<String, BTreeMap<String, usize>>> {
+        let mut out = BTreeMap::<String, BTreeMap<String, usize>>::new();
+        for op in self.unread_operations()? {
+            *out.entry(op.namespace).or_default().entry(op.kind).or_default() += 1;
+        }
+        Ok(out)
+    }
+
+    /// The changes [`Self::unread_kinds`] counts.
+    fn unread_operations(&self) -> TransferResult<Vec<VerifiedOperation>> {
         let limits: BTreeMap<_, _> = self.d.auth.member(self.identity().id())
             .and_then(|member| member.terms.records())
             .into_iter().flatten()
             .filter_map(|entry| Some((entry.namespace.as_str(), entry.kinds.as_ref()?)))
             .collect();
-        let mut out = BTreeMap::<String, BTreeMap<String, usize>>::new();
         if limits.is_empty() {
-            return Ok(out);
+            return Ok(Vec::new());
         }
-        for op in self.scan_import(self.read_import_operations(true, None)?, |_| true).1 {
-            let unread = limits.get(op.namespace.as_str()).is_some_and(|kinds| !kinds.contains(&op.kind));
-            if unread && op.omission.is_none() && op.namespace != crate::catalog::DEVICE_DECISIONS.namespace {
-                *out.entry(op.namespace).or_default().entry(op.kind).or_default() += 1;
-            }
-        }
-        Ok(out)
+        let mut operations = self.scan_import(self.read_import_operations(true, None)?, |_| true).1;
+        operations.retain(|op| {
+            limits.get(op.namespace.as_str()).is_some_and(|kinds| !kinds.contains(&op.kind))
+                && op.omission.is_none() && op.namespace != crate::catalog::DEVICE_DECISIONS.namespace
+        });
+        Ok(operations)
     }
 
     fn scoped_import_operations(&self) -> TransferResult<(ImportReport, Vec<VerifiedOperation>)> {
@@ -2471,6 +2509,7 @@ impl Account {
             app_access,
             operations,
             cant_bring_here: BTreeMap::new(),
+            no_effect_here: BTreeMap::new(),
             review: None,
             can_close_source: false,
             import_access_namespaces: Vec::new(),
@@ -2558,7 +2597,7 @@ impl Account {
         into: &Account,
         spaces: &[String],
     ) -> TransferResult<CombinePlan> {
-        Ok(Self::prepare_bring_in(from, into, spaces)?.0)
+        Ok(Self::bring_in(from, into, spaces, &BTreeSet::new())?.plan)
     }
 
     /// Recheck access and prepare the existing import publications at the current heads.
@@ -2567,7 +2606,7 @@ impl Account {
         into: &Account,
         spaces: &[String],
     ) -> TransferResult<Vec<(String, ImportBatch)>> {
-        let (plan, batches) = Self::prepare_bring_in(from, into, spaces)?;
+        let BringIn { plan, batches, .. } = Self::bring_in(from, into, spaces, &BTreeSet::new())?;
         plan.imports.require_clear()?;
         if !plan.blockers.is_empty() {
             return Err(Failure::Refused(crate::v05::Reason::NotGranted));
@@ -2605,7 +2644,20 @@ impl Account {
     }
 
     /// What an operation links to by an ID that a move changes: those operations of `items`.
-    fn links_to(&self, op: &VerifiedOperation, items: &BTreeSet<(String, String)>) -> bool {
+    fn links_to(&self, op: &VerifiedOperation, items: &BTreeSet<(String, String)>, revisions: &Revisions) -> bool {
+        if !op.declared {
+            // A module's operation names only those of its own part.
+            let any = items.range((op.namespace.clone(), String::new())..).next().is_some_and(|(ns, _)| *ns == op.namespace);
+            let Some(module) = self.modules().module(&op.namespace).filter(|_| any) else {
+                return false;
+            };
+            let found = std::cell::Cell::new(false);
+            op.point_operations(module, revisions, &mut op.payload.clone(), &|id| {
+                found.set(found.get() || items.contains(&(op.namespace.clone(), id.to_owned())));
+                None
+            });
+            return found.get();
+        }
         let Some(kind) = self.d.auth.kinds(&op.namespace).and_then(|kinds| kinds.get(&op.kind)) else {
             return false;
         };
@@ -2623,11 +2675,14 @@ impl Account {
         Ok(self.scoped_import_operations()?.1)
     }
 
-    fn prepare_bring_in(
+    /// Prepare a bring-in without the source's operations in `without`, by namespace and ID, and what
+    /// builds on them: a trial showed that the kept library would give them no effect.
+    pub fn bring_in(
         from: &Account,
         into: &Account,
         spaces: &[String],
-    ) -> TransferResult<(CombinePlan, Vec<(String, ImportBatch)>)> {
+        without: &BTreeSet<(String, String)>,
+    ) -> TransferResult<BringIn> {
         require(from.id() != into.id(), "choose two different libraries")?;
         into.require_writable()?;
         let (mut imports, mut source) = from.scoped_import_operations()?;
@@ -2699,37 +2754,43 @@ impl Account {
                     })
         };
         // What stays behind takes along what links to it, unless an earlier step brought it in.
-        let mut behind = BTreeSet::new();
-        for op in source.iter().filter(|op| op.declared && op.omission.is_none() && !admits(op)) {
-            if !matches!(into.import_operation(op, &revisions), Ok(None)) {
-                behind.insert((op.namespace.clone(), op.operation_id.clone()));
+        let key = |op: &VerifiedOperation| (op.namespace.clone(), op.operation_id.clone());
+        let is_new = |op: &VerifiedOperation| !matches!(into.prepare_import(op, &revisions, ImportMode::BringIn), Ok(None));
+        let with_links = |mut out: BTreeSet<(String, String)>| {
+            while !out.is_empty() {
+                let more: Vec<_> = source.iter()
+                    .filter(|op| !out.contains(&key(op)) && from.links_to(op, &out, &revisions) && is_new(op))
+                    .map(key)
+                    .collect();
+                if more.is_empty() {
+                    break;
+                }
+                out.extend(more);
             }
-        }
-        while !behind.is_empty() {
-            let more: Vec<_> = source.iter()
-                .filter(|op| !behind.contains(&(op.namespace.clone(), op.operation_id.clone())) && from.links_to(op, &behind))
-                .map(|op| (op.namespace.clone(), op.operation_id.clone()))
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            behind.extend(more);
-        }
+            out
+        };
+        // A module's change that names one this key can't read could never be pointed at it later.
+        let unread: BTreeSet<_> = from.unread_operations()?.iter().map(key).collect();
+        let stays = |op: &VerifiedOperation| if op.declared { !admits(op) } else { from.links_to(op, &unread, &revisions) };
+        let behind = with_links(source.iter().filter(|op| op.omission.is_none() && stays(op) && is_new(op)).map(key).collect());
+        let idle = with_links(source.iter().map(key).filter(|op| without.contains(op)).collect());
+        let mut no_effect_here = BTreeMap::<String, BTreeMap<String, usize>>::new();
         // What had no result there, as a declined suggestion, has none to bring.
         source.retain(|op| op.omission.is_none());
         source.retain(|op| {
-            let admitted = admits(op) && !behind.contains(&(op.namespace.clone(), op.operation_id.clone()));
-            let counts = if admitted {
-                &mut operations
-            } else {
-                &mut cant_bring_here
+            let admitted = admits(op) && !behind.contains(&key(op));
+            let effective = !idle.contains(&key(op));
+            let counts = match (admitted, effective) {
+                (true, true) => &mut operations,
+                (true, false) => &mut no_effect_here,
+                (false, _) => &mut cant_bring_here,
             };
             *counts
                 .entry(op.namespace.clone())
                 .or_default()
                 .entry(op.kind.clone())
                 .or_default() += 1;
-            admitted
+            admitted && effective
         });
         // What the kept library refuses only once it is tried takes along what links to it, too.
         let mut gone = BTreeSet::new();
@@ -2738,8 +2799,7 @@ impl Account {
             let prepared = into.plan_writes(&source, &revisions, ImportMode::BringIn, &mut report);
             gone.extend(prepared.excluded_ids.iter().cloned());
             let linked = |op: &VerifiedOperation| {
-                !prepared.excluded_ids.contains(&(op.namespace.clone(), op.operation_id.clone())) && from.links_to(op, &gone)
-                    && !matches!(into.import_operation(op, &revisions), Ok(None))
+                op.declared && !prepared.excluded_ids.contains(&key(op)) && from.links_to(op, &gone, &revisions) && is_new(op)
             };
             let (behind, rest): (Vec<_>, Vec<_>) = source.into_iter().partition(linked);
             source = rest;
@@ -2786,6 +2846,7 @@ impl Account {
         }
         let can_close_source = prepared.writes.is_empty()
             && cant_bring_here.is_empty()
+            && no_effect_here.is_empty()
             && from.check_aside_copies(into).is_ok();
         let review = digest(&crate::v05::encoding::canonical(&json!([
             "bring-in",
@@ -2807,6 +2868,8 @@ impl Account {
                 .collect::<Vec<_>>(),
             operations,
             cant_bring_here,
+            no_effect_here,
+            idle,
             blockers,
             imports,
             prepared.conflicts_expected,
@@ -2815,8 +2878,8 @@ impl Account {
             can_close_source,
             import_access_namespaces
         ]))?);
-        Ok((
-            CombinePlan {
+        Ok(BringIn {
+            plan: CombinePlan {
                 review: Some(review),
                 can_close_source,
                 import_access_namespaces,
@@ -2830,6 +2893,7 @@ impl Account {
                 open_kept_library: None,
                 operations,
                 cant_bring_here,
+                no_effect_here,
                 known_kinds: from.combine_known_kinds(),
                 already_imported: prepared.already_imported,
                 items_present_in_both: prepared.shared.len(),
@@ -2846,8 +2910,9 @@ impl Account {
                 law_preview: Value::Null,
                 law_check: Value::Null,
             },
-            prepared.writes,
-        ))
+            batches: prepared.writes,
+            operations: prepared.written,
+        })
     }
 
     fn permits_bring_in_batch(&self, namespace: &str, batch: &ImportBatch) -> bool {
@@ -3041,6 +3106,7 @@ impl Account {
             if ordered {
                 *waiting.entry(ns.as_str()).or_insert(0) += 1;
             }
+            out.written.insert((ns.clone(), op.operation_id.clone()));
             out.writes.push((ns.clone(), batch));
         }
         out.conflicts_expected = projections
