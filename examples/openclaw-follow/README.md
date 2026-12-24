@@ -42,4 +42,4 @@ to the model your agent uses.
 
 **To stop**, remove the key in Settings > Library > Access.
 
-Tested with OpenClaw 2026.12.19.
+Tested with OpenClaw 2026.12.10 and 2026.12.19.
