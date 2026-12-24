@@ -403,7 +403,7 @@ mod tests {
         let shelf = |first: &str, second: &str, tagged: &str| {
             let mut keys = [json!([format!("7\0me\0{first}"), "one"]), json!([format!("7\0me\0{second}"), "two"])];
             keys.sort_by_key(Value::to_string);
-            let at = |item: &str| keys.iter().position(|k| k[1] == item).unwrap();
+            let at = |item: &str| keys.iter().position(|k| k[1] == item).expect("a listed item");
             let mut projection = json!({"Module": {"state": {"shelf": {"item_order": [
                 keys, [[0, 1], [at(tagged)]], {"all": {"added": 0}, "tag": {"added": 1}},
             ]}}}});
