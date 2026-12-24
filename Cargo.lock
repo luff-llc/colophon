@@ -401,6 +401,7 @@ dependencies = [
  "colophon-core",
  "serde",
  "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]

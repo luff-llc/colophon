@@ -312,7 +312,7 @@ values retrieved only by single-record queries. Any head array too large returns
 
 | Query(arguments) | Result value / ordering | UI path |
 | --- | --- | --- |
-| `items(query:ViewQuery,cursor?,limit?)` | Page ItemRow; requested sort then ID | Home/search/saved views, indexed filters; host savedText index joined by ID |
+| `items(query:ViewQuery,cursor?,limit?)` | Page ItemRow; requested sort then ID | Home/search/saved views, indexed filters. `search`, `source` and `availability` need the host: `colophon_saved::host` answers them over the engine, and the fold alone says `hostSearchIndexRequired` |
 | `item(id,includeDeleted:Bool=false)` | `{item:Attributed,heads:{state,metadata,source,position,activity},selectedSource?,metadataOnly:Bool,extensions}` | Details, pre-write CAS, reader destination |
 | `readingCounts(query?:ViewQuery)` | `{total,readingNow,unread,finished,archived,deleted,sourceOnly,notes,conflicts}` | Badges, empty-state headings |
 | `sources(item,kind:versions\|images,source?:ID,cursor?,limit?)` | Page SourceManifest or ImageAsset descriptor, source creation order/ID | Source picker/images; never embedded blob bytes |
