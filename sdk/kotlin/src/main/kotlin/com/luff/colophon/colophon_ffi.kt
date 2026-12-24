@@ -1025,6 +1025,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_retry_at(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_want_blob(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_finish(
@@ -1688,6 +1690,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_provide_call(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`call`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_retry_at(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_want_blob(`ptr`: Long,`home`: RustBuffer.ByValue,`namespace`: RustBuffer.ByValue,`digest`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_finish(`ptr`: Long,`action`: Long,`signatures`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2749,6 +2753,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call() and 0xFFFF) != 55178) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_retry_at() and 0xFFFF) != 23429) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_want_blob() and 0xFFFF) != 40897) {
@@ -5335,6 +5342,14 @@ public interface AccountEngineInterface {
     fun `exchangeProvideCall`(`home`: kotlin.String, `ticket`: kotlin.ULong, `call`: kotlin.ByteArray)
     
     /**
+     * When `home` may be asked again (ms on the engine's clock), when it answered a request busy
+     * (429, or 503 with `Retry-After`) and that time is still ahead: the home's wait, capped and
+     * jittered by the engine. The pass that met it has ended; run the next pass with this home
+     * then, and not before.
+     */
+    fun `exchangeRetryAt`(`home`: kotlin.String): kotlin.ULong?
+    
+    /**
      * Queue the pulls of the chunks of a blob this device lacks. Returns how many.
      */
     fun `exchangeWantBlob`(`home`: kotlin.String, `namespace`: kotlin.String, `digest`: kotlin.String): kotlin.ULong
@@ -6947,6 +6962,27 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 }
     }
     
+    
+
+    
+    /**
+     * When `home` may be asked again (ms on the engine's clock), when it answered a request busy
+     * (429, or 503 with `Retry-After`) and that time is still ahead: the home's wait, capped and
+     * jittered by the engine. The pass that met it has ended; run the next pass with this home
+     * then, and not before.
+     */
+    @Throws(AccountException::class)override fun `exchangeRetryAt`(`home`: kotlin.String): kotlin.ULong? {
+            return FfiConverterOptionalULong.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_retry_at(
+        it,
+        
+        FfiConverterString.lower(`home`),_status)
+}
+    }
+    )
+    }
     
 
     
