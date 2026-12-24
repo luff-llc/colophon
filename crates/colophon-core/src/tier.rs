@@ -136,12 +136,14 @@ pub fn may_bind(tier: Tier, address: IpAddr) -> Result<(), Misplaced> {
 /// How far a proxy's own request headers show that a request came from. A proxy on the same
 /// computer (`tailscale serve`, a tunnel's connector) hides the visitor's address behind
 /// loopback; the headers it adds are what is left. A visitor can add them too, which only makes
-/// the request look further away than it is, so they are safe to believe.
+/// the request look further away than it is, so they are safe to believe. What `tailscale serve`
+/// never adds came from some other proxy.
 fn carried(header: &str) -> Option<Tier> {
     match header.to_ascii_lowercase().as_str() {
-        "cf-ray" | "cf-connecting-ip" | "cdn-loop" | "tailscale-funnel-request" => Some(Tier::Tunnel),
+        "cf-ray" | "cf-connecting-ip" | "cf-visitor" | "cdn-loop" | "tailscale-funnel-request"
+        | "forwarded" | "via" | "x-real-ip" => Some(Tier::Tunnel),
         "tailscale-user-login" | "tailscale-headers-info" | "x-forwarded-for" | "x-forwarded-host"
-        | "forwarded" | "via" | "x-real-ip" => Some(Tier::Tailnet),
+        | "x-forwarded-proto" => Some(Tier::Tailnet),
         _ => None,
     }
 }
@@ -149,6 +151,11 @@ fn carried(header: &str) -> Option<Tier> {
 /// The tier a request on a listener arrived from: the listener's own, once nothing shows that
 /// the request came from further away. `peer` is the socket's address and `headers` the names of
 /// the request's headers. A refusal means the listener is reachable from where it should not be.
+///
+/// This catches a proxy that says what it is. One that adds nothing (`ssh -R`, a raw TCP forward),
+/// or on a Tailscale listener only the `X-Forwarded-*` that `tailscale serve` adds too, looks like
+/// the listener's own network. So a listener must sit behind no such proxy, and a tier never
+/// stands in for checking who is asking.
 pub fn arrival<'a>(
     listener: Tier,
     peer: IpAddr,
@@ -233,7 +240,13 @@ mod tests {
         // The proxies each tier is meant to sit behind.
         assert!(arrival(Tier::Tailnet, here, ["Tailscale-User-Login", "X-Forwarded-For"]).is_ok());
         assert!(arrival(Tier::Tunnel, here, ["CF-Ray", "CF-Connecting-IP"]).is_ok());
-        // Adding headers never brings a request nearer.
+        // Any other proxy in front of a Tailscale listener that names itself.
+        for header in ["CF-Visitor", "Forwarded", "Via", "X-Real-IP"] {
+            assert!(arrival(Tier::Tailnet, here, [header]).is_err(), "{header}");
+        }
+        assert!(arrival(Tier::Local, here, ["X-Forwarded-Proto"]).is_err());
+        // Adding or repeating headers never brings a request nearer.
+        assert!(arrival(Tier::Tailnet, here, ["CF-Ray", "CF-Ray", "X-Forwarded-For"]).is_err());
         assert!(arrival(Tier::Tailnet, here, ["Tailscale-User-Login", "CF-Ray"]).is_err());
     }
 }

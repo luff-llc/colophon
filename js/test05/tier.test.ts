@@ -56,7 +56,8 @@ test('proxy headers can only make a request look further away, and a mix of them
   // `tailscale serve` in front of a Tailscale listener on this computer.
   const serve = { 'Tailscale-User-Login': 'someone', 'X-Forwarded-For': '100.101.102.103' };
   expect((await ask('tailnet', page, serve, '127.0.0.1')).status).toBe(200);
-  for (const wider of [{ 'CF-Ray': '1' }, { 'CF-Connecting-IP': '203.0.113.9' }, { 'Tailscale-Funnel-Request': '?1' }]) {
+  for (const wider of [{ 'CF-Ray': '1' }, { 'CF-Connecting-IP': '203.0.113.9' }, { 'Tailscale-Funnel-Request': '?1' },
+    { 'CF-Ray': '' }, { 'X-Real-IP': '100.101.102.103' }, { Via: '1.1 proxy' }, { Forwarded: 'for=100.101.102.103' }]) {
     expect((await ask('tailnet', page, { ...serve, ...wider }, '127.0.0.1')).status).toBe(403);
     expect((await ask('local', page, wider)).status).toBe(403);
   }
