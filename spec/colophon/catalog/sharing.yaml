@@ -86,6 +86,82 @@
     ]
   },
   {
+    "id": "sharing.add-elsewhere",
+    "title": "Add one record to a collection the app doesn't open",
+    "summary": "An app opens only the collections it shows. To add something to another one, such as a book an episode suggested, it opens that collection for the one change, in a folder of its own, and closes it again. The device's access widens only when the person agrees, and only when the device holds a key of the library.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "An app adds a record to a collection it doesn't open",
+        "result": "The record is in the open library; the app's own session is unchanged"
+      },
+      {
+        "trigger": "The device may not change that collection",
+        "result": "Nothing changes, and the app is told whether the person can allow it on this device"
+      }
+    ],
+    "states": [
+      "added",
+      "needs access",
+      "unavailable",
+      "failed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "the collection being added to"
+      ],
+      "writes": [
+        "one operation",
+        "member.access when the person agrees"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "sharing.widen-access"
+    ],
+    "impact": "medium",
+    "platforms": {
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Adding.swift"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#anAppAddsToACollectionItDoesNotOpen"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    }
+  },
+  {
     "id": "sharing.record-ref",
     "title": "Point at a record in another app's data",
     "summary": "A ref field holds {namespace, kind, id, anchor}: a closed object checked for shape only. The anchor is an object of at most 1024 canonical bytes (a text range, a page, a second, a book location). A ref is not a grant: holding one gives no access to what it names.",

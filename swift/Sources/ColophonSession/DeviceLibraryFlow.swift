@@ -155,6 +155,8 @@ import os
     /// The app as it opens its own library, in its own container: where the earlier library's records stay.
     var ownApp: DeviceApp { originalApp }
     var app: DeviceApp
+    /// The last change made in a collection this app doesn't open (`add`), until it is sent and closed.
+    @ObservationIgnored var adding: Task<Void, Never>?
     /// The bring-in whose kept library this app opened in place of its earlier one.
     private var continued: LibraryPair?
     /// The earlier library whose records are all in the open one, which this app opened in its place; nil otherwise. Set
@@ -1538,6 +1540,8 @@ import os
                 // library stays open to read, so what the person has on screen stays there until the kept one opens.
                 let earlier = session?.libraryID == pair.source ? session : nil
                 do {
+                    // A record being added to a collection the app doesn't open lands first; a later one is refused.
+                    await adding?.value
                     try await earlier?.holdWrites()
                     await source.refresh()
                     // Nobody reviews the catch-up: when either library moves between its plan and its copy (the kept

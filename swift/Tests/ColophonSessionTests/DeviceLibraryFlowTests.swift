@@ -108,6 +108,38 @@ import ColophonHosts
         #expect(session.staysOpen)
     }
 
+    /// An episode suggests a book: Taupe adds it to a collection it doesn't open. The change lands in the one library, the
+    /// open session stays the same, and a device that may not change the collection adds nothing.
+    @Test func anAppAddsToACollectionItDoesNotOpen() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Adder")
+        app.deviceNamespaces = ["reading.saved", "reading.books"]
+        app.libraryNamespaces = ["reading.saved", "reading.books", "notes"]
+        let flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let context = session.context
+        func book(_ id: String) throws -> DomainCommand {
+            try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": id, "title": "Middlemarch", "creator": "George Eliot"])
+        }
+        let first = await flow.add(try book("one"))
+        #expect(first == .added)
+        // The second is signed after the first, which this device's key wrote from another session.
+        let second = await flow.add(try book("two"))
+        #expect(second == .added)
+        #expect(session.context == context)
+        #expect(flow.session === session)
+        await flow.adding?.value
+        let counts = try await session.worker.operationCounts()
+        #expect(counts["reading.books"] == 2)
+
+        let refused = await flow.add(try DomainCommand(namespace: "notes", kind: "putNotebook", payload: ["id": "n"]))
+        #expect(refused == .needsAccess(canAllow: true))
+        let absent = await flow.add(try DomainCommand(namespace: "example.absent", kind: "thing", payload: ["id": "n"]))
+        #expect(absent == .unavailable)
+    }
+
     @Test func everydayUseKeepsTheKeysWholeAccess() throws {
         let grant = AccountGrant(namespaces: ["listening.podcasts", "notes", "library"], declaredWritable: [], limited: false,
                                  readable: ["listening.podcasts", "notes", "library"], writable: ["listening.podcasts", "library"],

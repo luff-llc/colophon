@@ -4,6 +4,7 @@
 
 - **Several finishes wait together (Swift).** An `OutboxRule` keeps the heads a waiting change names in step with the changes this device made before it. `PlaybackCompletionRule` does so for `completePlayback`, so episodes that finish while the library is closed are all saved; pass it to `Library(app:settings:ceremonies:outboxRules:)`. A newer place or state from another device still refuses a finish.
 - **A finished bring-in no longer looks like a second launch.** The earlier library stays open and readable while the last records are copied, and the kept library takes its place in one step. `DeviceLibraryFlow.continuedLibrary` names the library the open one continues, so an app can keep its place. Changes made meanwhile wait in the outbox and go into the kept library.
+- **An app can add to a collection it doesn't open (Swift).** `DeviceLibraryFlow.add(_:allowing:)` opens the collection for one change and closes it again, so an episode or article can suggest a book without the app reading every book at launch. It widens this device's access only after the person agrees.
 
 ## 0.7.0 (10 December 2026)
 
