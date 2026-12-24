@@ -489,7 +489,11 @@ pub fn write(
                 crate::owner::agree(
                     env,
                     yes,
-                    "Sync this device before enacting? New writing requires a new proposal. [y/N] ",
+                    if drop_late {
+                        "Sync this device before enacting? What was written since the change was signed is left out. [y/N] "
+                    } else {
+                        "Sync this device before enacting? New writing requires a new proposal. [y/N] "
+                    },
                     "proposal remains pending",
                 )?;
                 Some(sync_writer(env, &mut s, device)?)

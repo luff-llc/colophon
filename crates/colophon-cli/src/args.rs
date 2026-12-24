@@ -52,7 +52,7 @@ keeping a library (in its own --dir):
   keys add <request> --service <audience> --purposes a,b --expires 30d [--longest 24h]
                       a key that asked only to let others in (keys request --approver): it may
                       give no more than this, no longer than --longest at a time, and whoever
-                      it let in goes when it does. --unlimited gives it no such limits
+                      is in through it goes when it does. --unlimited gives it no such limits
   keys request <address> --label <name> [--owner | --approver]
                       on another computer: ask to be a key of that library: your own second
                       computer, which decides alone as this one does; with --owner another

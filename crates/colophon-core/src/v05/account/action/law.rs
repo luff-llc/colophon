@@ -945,10 +945,13 @@ impl Account {
     /// Namespaces to rekey on enactment and whether to check for new writing first.
     pub fn proposal_effects(&self, id: &str) -> Result<(Vec<String>, bool)> {
         let (law, effects) = self.d.auth.state().proposed_law(id)?;
+        let newcomers = self.newcomers_ended(id)?;
+        let mut members = self.members().into_iter();
         Ok((
             self.ended_readers(&law, &effects.accounts),
             !effects.retained.is_empty()
                 || !effects.removed.is_empty()
+                || members.any(|m| newcomers.contains(&m.member.id) && !(m.writable.is_empty() && m.proposal_only.is_empty()))
                 || !self.writing_scopes(&law, &effects.accounts).is_empty(),
         ))
     }

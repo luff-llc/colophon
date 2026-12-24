@@ -4138,8 +4138,23 @@ fn waits_otherwise(label: &str, proposal: &str) -> CliError {
     )
 }
 
+/// Who is in through the approver's grant now and goes with it: their IDs, and the line that names them. Someone the
+/// owner renewed since is the owner's, and stays.
+fn goes_with(account: &Account, grant: &str) -> (Vec<String>, String) {
+    let ids = account.members_through(grant);
+    let names = account.key_names();
+    let named: Vec<String> =
+        ids.iter().map(|id| format!("\"{}\"", names.get(id).unwrap_or(id))).collect();
+    let line = match named.as_slice() {
+        [] => "Nobody loses access: no one is in through it now.".to_owned(),
+        [one] => format!("{one} came in through it, and loses access."),
+        all => format!("{} came in through it, and lose access.", all.join(", ")),
+    };
+    (ids, line)
+}
+
 /// `keys add` with limits: the key may let others in to one service, and only so far. Run for a key
-/// that is an approver already, the new limits replace the old and whoever it let in is out.
+/// that is an approver already, the new limits replace the old and whoever is in through it is out.
 fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str, controller: Value) -> CliResult<Reply> {
     let account = s.engine.account();
     if !account.law_installed() {
@@ -4212,6 +4227,9 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         if over {
             let ends = waits.as_ref().and_then(|g| g.expires).and_then(|at| i64::try_from(at).ok());
             // Its last second is still its own.
+            if world.accounts[&me].restamped(&account.waiting_law(&w.id)?).contains(&grant) {
+                env.say(&goes_with(account, &grant).1);
+            }
             if !o.has("--dry-run") {
                 agree(env, o.yes(), "Its wait is over. Let it approve that much now? [y/N] ", "nothing changed")?;
                 // Answering takes a while: the clock and the library may have moved on.
@@ -4239,14 +4257,21 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
         }
         return Ok(held(s, value, &format!("\"{label}\" may let others in"), &w.id));
     }
-    // The very same limits change nothing, and whoever it let in would stay.
-    if replaces && !world.accounts[&me].restamped(&built.law).contains(&grant) {
+    let ends = world.accounts[&me].restamped(&built.law).contains(&grant);
+    // The very same limits change nothing.
+    if replaces && !ends && built.law.levels == world.accounts[&me].levels {
+        if o.has("--dry-run") {
+            return Ok(dry_run());
+        }
         let value = json!({"ok": true, "key": id, "label": label, "approver": true, "limits": words, "waiting": false});
         return Ok(ok(value, format!("\"{label}\" may let others in already, only to: {words}. Nothing changed.")));
     }
     let mut preview = format!("\"{label}\" may let others in, only to: {words}.\n  Its key: {id}");
     if replaces {
-        preview.push_str("\n  It is an approver already: this replaces its limits, and whoever it let in so far loses access.");
+        preview.push_str("\n  It is an approver already: this replaces its limits.");
+    }
+    if ends {
+        preview.push_str(&format!("\n  {}", goes_with(account, &grant).1));
     }
     env.say(&preview);
     if o.has("--dry-run") {
@@ -4466,21 +4491,20 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
     Ok(ok(value, format!("Removed \"{label}\": it no longer opens your library.")))
 }
 
-/// A limited approver stops letting anyone in, and whoever it let in is out with it.
+/// A limited approver stops letting anyone in, and whoever is in through it is out with it.
 fn remove_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str) -> CliResult<Reply> {
-    env.say(&format!(
-        "Remove \"{label}\" ({id})? It will let nobody in any more, and whoever it let in loses access."
-    ));
+    let (gone, line) = goes_with(s.engine.account(), &colophon_law::modules::approvers::approver_id(id));
+    env.say(&format!("Remove \"{label}\" ({id})? It will let nobody in any more. {line}"));
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
     agree(env, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
     let done = crate::law::do_act(env, s, "approver.remove", &json!({"key": id}))?;
-    let value = json!({"ok": true, "key": id, "label": label, "removed": done.proposal.is_none()});
+    let value = json!({"ok": true, "key": id, "label": label, "removed": done.proposal.is_none(), "losesAccess": gone});
     if let Some(proposal) = done.proposal {
         return Ok(held(s, value, &format!("\"{label}\" stops letting others in"), &proposal));
     }
-    Ok(ok(value, format!("Removed \"{label}\", and everyone it let in.")))
+    Ok(ok(value, format!("Removed \"{label}\". {line}")))
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -174,7 +174,8 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     let members = run(&owner, p, &["members"]).to_string();
     assert!(members.contains(STAGING), "members says what each may do: {members}");
     let last = run(&agent, p, &sign)["call"].as_str().unwrap().to_string();
-    run(&owner, p, &["keys", "remove", "Lead agent", "--yes"]);
+    let removed = run(&owner, p, &["keys", "remove", "Lead agent", "--yes"]);
+    assert_eq!(removed["losesAccess"].as_array().unwrap().len(), 1, "{removed}");
     let gone = check(&last, STAGING).unwrap_err();
     assert_eq!(gone.reason(), "revoked", "{gone:?}");
     assert!(try_run(&agent, p, &sign).is_err(), "the agent the lead let in is out");
