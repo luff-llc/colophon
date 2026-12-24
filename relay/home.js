@@ -344,6 +344,11 @@ export class HomeSlot {
     this.noticeSeq = 0;
     this.commits = 0; // committed state changes, for long polls judged before one
     this.lastHead = null;
+    // Scheduling only (the module decides when a head is due): when this home's stored head was
+    // issued (ms; -Infinity with none), and the earliest time a request may ask for a settle
+    // again after one that left the head due.
+    this.headIssued = -Infinity;
+    this.headRetryAt = -Infinity;
     this.stream = new HomeStream(this, o.stream ?? {});
     this.suspended = false; // read-only (SUSPENSION_FILE); read at open
     // Aborted at shutdown: a forwarding pass's waits on other homes end at once.
@@ -402,6 +407,7 @@ export class HomeSlot {
     // (a missing entry, a head file older than the committed head) heals here, not later.
     await this.materialize(files);
     this.lastHead = await this.ownHeadMark();
+    this.headIssued = this.headIssuedOf(await this.headEnvelope().catch(() => null));
     // Every change-log entry is pushed to the stream with the cursor `/changes` gives it.
     this.slot.onEntry = (index) => this.stream.change(index);
     await this.openReplay();
@@ -532,6 +538,14 @@ export class HomeSlot {
     return this.headMark(await this.headEnvelope().catch(() => null));
   }
 
+  headIssuedOf(head) {
+    if (!head) return -Infinity;
+    try {
+      const at = Date.parse(JSON.parse(unb64(head.body)).issued);
+      return Number.isFinite(at) ? at : -Infinity;
+    } catch { return -Infinity; }
+  }
+
   headMark(head) {
     if (!head) return null;
     try {
@@ -628,6 +642,7 @@ export class HomeSlot {
         const signed = JSON.parse(body);
         const { seq, digest } = JSON.parse(unb64(signed.body)).authority;
         this.lastHead = { seq, digest };
+        this.headIssued = this.headIssuedOf(signed);
         this.stream.head(seq, digest);
       }
     }
@@ -723,6 +738,28 @@ export class HomeSlot {
       this.quiet = { state: asked, now, until: Math.min(recordWake, this.headWake), status: st };
     }
     return outcome;
+  }
+
+  /** Whether this home's head may be due at clock `now`, for ordering only: false while the last
+   * settle's quiet holds or the module's last `wakeAt` for the head has not come; true when no
+   * answer is known (a slot not settled since it opened, or one whose head was just signed). The
+   * module still decides, at the settle, whether a head is due. */
+  headMayBeDue(now = this.clock()) {
+    if (this.isQuiet(now)) return false;
+    return !(this.headWake !== null && this.headWake !== undefined && now < this.headWake);
+  }
+
+  /** After a call was refused `unavailable` (with no fresh head from a current home the module
+   * verifies no call): settle this slot now, ahead of the scheduler's round, so the caller's retry
+   * finds a fresh head. Not awaited: the refusal may be judged under the slot's lock, and the
+   * settle queues behind it. Only when the head may be due (a settle that left the head fresh
+   * would not help), one at a time, and not again within a second of one that left it due. */
+  kickHead(now = this.clock()) {
+    if (this.headSettling || !this.headMayBeDue(now) || now < this.headRetryAt) return;
+    this.headSettling = this.lock(() => this.settleForRead())
+      .then((outcome) => { if (outcome === 'due') this.headRetryAt = this.clock() + 1_000; })
+      .catch((error) => this.note('head kick', `home ${this.key.memberId}: a settle after a refusal failed: ${error.message}`))
+      .finally(() => { this.headSettling = null; });
   }
 
   /** Whether the last settle's quiet still holds at clock `now`: same state, and `now` in
@@ -1000,6 +1037,7 @@ export class HomeSlot {
         if (r.reserve) await this.reserve(r.reserve, effect);
         return r;
       }
+      if (r.result === 'unavailable') this.kickHead(now);
       switch (r.status) {
         case 401: throw new HttpError(401, 'A Colophon call is required', { 'www-authenticate': 'Colophon' });
         case 403: throw new HttpError(403, 'Forbidden', {}, { result: r.result });
