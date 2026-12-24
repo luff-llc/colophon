@@ -20,8 +20,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// How long the owners' devices leave what the library owes to the one before them ([`Account::upkeep_from_ms`]).
-pub const UPKEEP_TURN_MS: i64 = 3_600_000;
+/// How long one owner's device has for what the library owes, before the next ([`Account::upkeep_turn_ms`]).
+pub const UPKEEP_TURN_MS: i64 = 300_000;
+/// The end of a turn in which no device starts anything.
+const UPKEEP_GAP_MS: i64 = 60_000;
+/// How far ahead a device's next turn is looked for: about a month.
+const MAX_TURNS_AHEAD: i64 = 10_000;
+
+/// Which of `all` devices has turn number `turn`: drawn from the number alone (SplitMix64), the same
+/// on every device and in no pattern that a regular sync could stay out of step with.
+fn whose_turn(turn: i64, all: usize) -> usize {
+    let mut x = turn.unsigned_abs().wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    usize::try_from(x % (all as u64)).unwrap_or(0)
+}
 
 /// A controller, as the keyring holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -572,43 +586,48 @@ impl Account {
             .collect()
     }
 
-    /// From when the device of `key` does in the background what the library owes
-    /// ([`Account::begin_upkeep`]). The owners' devices take turns, so that two rarely record the
-    /// same thing at once, and one that is gone, or can't, holds up nothing for long. The first is
-    /// that of the key that signed the latest change of law, at once. The others follow by their
-    /// ID, each [`UPKEEP_TURN_MS`] later, and any other key last. A turn counts from what came
-    /// last: the newest entry, or the end of someone's access.
+    /// When the device of `key` may next do in the background what the library owes
+    /// ([`Account::begin_upkeep`]): now, or the start of its next turn. The owners' devices take
+    /// turns by the clock, each for [`UPKEEP_TURN_MS`]. Devices that hold the same entries so never
+    /// record the same thing at once, and one that is gone, or can't, costs the others only its
+    /// turns. No order repeats, so a device that syncs every ten minutes, or every hour, meets its
+    /// turn too.
     ///
-    /// Only a key that changes the library, opens it alone and asks nobody has a turn: no passkey,
-    /// and no recovery kit.
-    pub fn upkeep_from_ms(&self, key: &str) -> i64 {
-        let (st, at) = (self.d.auth.state(), self.issue_ms());
-        let alone: BTreeSet<String> = st
+    /// Only a key that changes the library and asks nobody has turns: `None` for a passkey and a
+    /// recovery kit. Nor does one that can't open the library alone, unless none can.
+    pub fn upkeep_turn_ms(&self, key: &str) -> Option<i64> {
+        let (st, at, now) = (self.d.auth.state(), self.issue_ms(), self.now_ms);
+        let alone: BTreeSet<Vec<String>> = st
             .keyring()
             .slots
             .iter()
             .filter_map(|slot| Slot::from_value(slot).ok())
-            .filter_map(|slot| <[String; 1]>::try_from(slot.controllers().to_vec()).ok())
-            .map(|[key]| key)
-            .filter(|key| {
-                st.signer_directory().get(key).is_some_and(|c| {
-                    c.has(&Role::Control) && matches!(c.key().form(), KeyForm::Raw { .. })
-                }) && st.permits_at(std::slice::from_ref(key), "rekey", at)
-            })
+            .map(|slot| slot.controllers().to_vec())
             .collect();
-        let latest = self
-            .law_steps()
-            .into_iter()
-            .rev()
-            .find_map(|step| step.signers.into_iter().find(|key| alone.contains(key)));
-        let turn = latest
+        let able: Vec<&String> = st
+            .signer_directory()
             .iter()
-            .chain(alone.iter().filter(|key| Some(*key) != latest.as_ref()))
-            .position(|has| has == key)
-            .unwrap_or(alone.len());
-        let ended = self.members().into_iter().filter_map(|m| m.expires_ms).filter(|end| *end <= at);
-        let since = ended.max().unwrap_or(0).max(st.last_issued_ms());
-        since.saturating_add(UPKEEP_TURN_MS.saturating_mul(i64::try_from(turn).unwrap_or(i64::MAX)))
+            .filter(|(id, c)| {
+                c.has(&Role::Control)
+                    && matches!(c.key().form(), KeyForm::Raw { .. })
+                    && st.permits_at(std::slice::from_ref(*id), "rekey", at)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        let opens = |id: &String| alone.contains(std::slice::from_ref(id));
+        let some = able.iter().any(|&id| opens(id));
+        let turns: Vec<&String> = able.into_iter().filter(|&id| !some || opens(id)).collect();
+        let mine = turns.iter().position(|id| *id == key)?;
+        let turn = now.div_euclid(UPKEEP_TURN_MS);
+        // The end of a turn is left free, for a clock that is behind and a write under way.
+        let open = now.rem_euclid(UPKEEP_TURN_MS) < UPKEEP_TURN_MS - UPKEEP_GAP_MS;
+        if turns.len() == 1 || (open && whose_turn(turn, turns.len()) == mine) {
+            return Some(now);
+        }
+        (1..=MAX_TURNS_AHEAD)
+            .map(|ahead| turn.saturating_add(ahead))
+            .find(|turn| whose_turn(*turn, turns.len()) == mine)
+            .map(|turn| turn.saturating_mul(UPKEEP_TURN_MS))
     }
 
     /// The changes of law on the verified branch, in order.

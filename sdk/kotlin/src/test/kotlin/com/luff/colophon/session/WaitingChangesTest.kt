@@ -124,10 +124,11 @@ class WaitingChangesTest {
             approveByCode(guest.session, phone.session, """{"expires":"$ends","records":[{"access":"read","namespace":"notes"}]}""")
             settle(phone, relay); settle(guest, relay); settle(tablet, relay)
 
-            now.addAndGet(3_700_000)
+            // The two take turns of five minutes by the clock.
+            now.set((now.get() / 300_000 + 13) * 300_000)
             phone.session.refresh(); tablet.session.refresh()
-            assertFalse(tablet.session.worker.keepUp(), "the phone made the latest change")
-            assertTrue(phone.session.worker.keepUp())
+            val made = listOf(phone, tablet).map { it.session.worker.keepUp() }
+            assertEquals(1, made.count { it }, "$made")
             settle(phone, relay); settle(tablet, relay)
             note(phone.session, "phone"); note(tablet.session, "tablet")
             settle(phone, relay); settle(tablet, relay); settle(phone, relay)

@@ -19,7 +19,9 @@
 //!   session is asynchronous (an app) uses [`Server::begin`], runs the [`PendingCall`] through its
 //!   own session, and passes the outcome to [`Server::finish`].
 //! - **Pairings.** [`pairing_tools`] is what a chat app paired through the gateway may see: reads,
-//!   and, when the pairing may propose, every operation as a proposal; never a write.
+//!   and, when the pairing may propose, every operation as a proposal; never a write. A pairing that
+//!   may save ([`super::Allowed::save`]) saves through an app's standing agent (`colophon agent mcp`),
+//!   whose rules keep the person's words and what was there before with each change.
 use crate::domain::{Effect, Spec};
 use serde_json::{json, Map, Value};
 

@@ -140,8 +140,10 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
     } else {
         None
     };
-    // A key asked for here (`keys request`) that was added since is taken up first.
-    if name != "create" && !(name == "keys" && rest.first().is_some_and(|v| v == "request")) {
+    // A key asked for here (`keys request`) that was added since is taken up first, except for a
+    // rehearsal, which asks no home and changes nothing.
+    let rehearsal = name == "upgrade" && rest.iter().any(|a| a == "--rehearse");
+    if name != "create" && !rehearsal && !(name == "keys" && rest.first().is_some_and(|v| v == "request")) {
         if let Ok((owner, _)) = dirs(env, wanted) {
             if wanted.is_none_or(|w| w.rsplit('/').next() == Some(OWNER)) && !MemberFile::load(&owner)?.joined {
                 drop(crate::join::open(env, owner)?);
@@ -203,7 +205,8 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             ))
         }
         "accept" | "decline" => resolve(env, wanted, name == "accept", rest),
-        "mcp" => crate::relay::serve(env, wanted, rest),
+        "mcp" => crate::relay::serve(env, wanted, rest, None),
+        "agent" => crate::agent::cli(env, wanted, rest),
         "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code" | "mcp-status" => {
             crate::relay::command(env, wanted, name, rest)
         }
@@ -280,14 +283,14 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
 }
 
 /// The options of one command: `--flag value` pairs and bare flags, then positionals.
-struct Opts {
+pub(crate) struct Opts {
     pairs: Vec<(String, String)>,
     flags: Vec<String>,
-    positionals: Vec<String>,
+    pub(crate) positionals: Vec<String>,
 }
 
 impl Opts {
-    fn parse(rest: &[String], with_value: &[&str], bare: &[&str]) -> CliResult<Self> {
+    pub(crate) fn parse(rest: &[String], with_value: &[&str], bare: &[&str]) -> CliResult<Self> {
         let mut o = Opts {
             pairs: Vec::new(),
             flags: Vec::new(),
@@ -313,13 +316,13 @@ impl Opts {
         }
         Ok(o)
     }
-    fn get(&self, k: &str) -> Option<&str> {
+    pub(crate) fn get(&self, k: &str) -> Option<&str> {
         self.pairs
             .iter()
             .find(|(n, _)| n == k)
             .map(|(_, v)| v.as_str())
     }
-    fn has(&self, k: &str) -> bool {
+    pub(crate) fn has(&self, k: &str) -> bool {
         self.flags.iter().any(|f| f == k)
     }
     fn yes(&self) -> bool {
@@ -606,6 +609,8 @@ pub(crate) struct InitialImport<'a> {
     pub policy: Option<Value>,
     /// Ask no home for a place and appoint none: a rehearsal's library, kept only on disk.
     pub homeless: bool,
+    /// A file left beside the library's key once the library is whole here, before its home has it.
+    pub note: Option<(&'static str, Vec<u8>)>,
 }
 
 pub(crate) fn create_import_destination(
@@ -619,7 +624,7 @@ pub(crate) fn create_import_destination(
 ) -> CliResult<Reply> {
     let rows = declarations.as_array().ok_or_else(|| CliError::local("invalid namespaces"))?;
     found_for_import(env, origin, label, spaces,
-        InitialImport { declarations: rows, copy, expires, policy: None, homeless: false })
+        InitialImport { declarations: rows, copy, expires, policy: None, homeless: false, note: None })
 }
 
 pub(crate) fn found_for_import(
@@ -840,8 +845,12 @@ fn create(
         if !homeless {
             appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
         }
-        // Both hold records only an owner's member may write.
-        if spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
+        // These hold records only an owner's member may write, and so may a kind of the library's own.
+        let guarded = import.as_ref().is_some_and(|setup| setup.declarations.iter()
+            .flat_map(|row| row["kinds"].as_array().into_iter().flatten())
+            .flat_map(|kind| kind["rules"]["writers"].as_object().into_iter().flatten())
+            .any(|(_, who)| who.as_array().is_some_and(|who| who.iter().any(|w| w == "controllers"))));
+        if guarded || spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
             link_importer(&mut owner, member)?;
         }
@@ -850,6 +859,11 @@ fn create(
         if let Some((dir, _)) = importer {
             Replica::open(&dir)?.store(&stores)?;
         }
+    }
+
+    // The library is whole here from now on: a run that stops goes on with it, not with another.
+    if let Some((name, bytes)) = import.as_ref().and_then(|setup| setup.note.as_ref()) {
+        owner.dir.open(false)?.write_atomic(name, bytes)?;
     }
 
     // 7. The first upload, then the device catches up.
@@ -2640,7 +2654,7 @@ fn requests_session(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
     Ok(s)
 }
 
-fn acting(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
+pub(crate) fn acting(env: &mut Env, wanted: Option<&str>) -> CliResult<Session> {
     let mut s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
     s.sync(env)?;
     Ok(s)
@@ -2689,7 +2703,7 @@ fn rename(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     let name = names::normalize(name)?;
     let mut s = acting(env, wanted)?;
     write_name(&mut s, id, &name)?;
-    let published = match s.sync_active(env) {
+    let published = match s.publish(env) {
         Ok(_) => true,
         Err(e) => {
             env.say(&format!(
@@ -2912,7 +2926,7 @@ const PACED_TOTAL_S: u64 = 3_600;
 /// waited out in the run and the publish goes on, so a bulk fill ends published instead of exiting
 /// "asked to wait". A refusal, or a wait longer than [`PACED_WAIT_S`], ends it as before.
 fn publish_paced(env: &mut Env, s: &mut Session, value: Value) -> Reply {
-    let result = paced(env, |env| s.sync_active(env).map(|_| ()));
+    let result = paced(env, |env| s.publish(env).map(|_| ()));
     crate::commands::publication_result(env, value, result)
 }
 

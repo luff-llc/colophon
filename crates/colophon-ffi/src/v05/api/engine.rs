@@ -1218,7 +1218,7 @@ impl AccountEngine {
     /// Counts in this source member's readable snapshot.
     pub fn copy_plan_json(&self) -> Result<String, AccountError> {
         self.acct(|from| {
-            serde_json::to_string(&from.copy_plan()?)
+            serde_json::to_string(&from.copy_plan(&[])?)
                 .map_err(|e| AccountError::internal(&e.to_string()))
         })
     }
@@ -1238,7 +1238,7 @@ impl AccountEngine {
     /// Return the detached publications for the destination host to sign with begin_import.
     pub fn copy_run(&self, into: &AccountEngine) -> Result<String, AccountError> {
         self.with_destination(into, |from, copy| {
-            let writes = copy.copy_run(&from.copy_plan()?)?;
+            let writes = copy.copy_run(&from.copy_plan(&[])?)?;
             serde_json::to_string(&writes).map_err(|e| AccountError::internal(&e.to_string()))
         })
     }
@@ -1389,10 +1389,10 @@ impl AccountEngine {
         self.acct(|a| Ok(a.owed_shares().iter().map(cv::owed).collect()))
     }
     /// Whether the library's upkeep falls to the device of `key` now. The owners' devices take
-    /// turns: at once the one whose key made the latest change of law, then an hour later each of
-    /// the others, so two rarely record the same thing and one that is gone holds up nothing.
+    /// turns of a few minutes by the clock, so two never record the same thing at once and one that
+    /// is gone holds up nothing. Never to a passkey or a recovery kit.
     pub fn upkeep_falls_to(&self, key: String) -> Result<bool, AccountError> {
-        self.acct(|a| Ok(a.now_ms() >= a.upkeep_from_ms(&key)))
+        self.acct(|a| Ok(a.upkeep_turn_ms(&key).is_some_and(|at| at <= a.now_ms())))
     }
     /// What a person must be shown (§17.5). The host keeps `shown_seq` and the transitions it
     /// showed.

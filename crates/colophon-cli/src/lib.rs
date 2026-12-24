@@ -9,6 +9,7 @@
 
 pub mod args;
 mod changes;
+mod agent;
 mod combine;
 mod conflicts;
 mod copy;

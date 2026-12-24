@@ -812,7 +812,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
     /**
      * After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody and
-     * it is its turn (`upkeepFallsTo`), so two rarely race to record the same thing. Whether anything
+     * it is its turn (`upkeepFallsTo`), so two never record the same thing at once. Whether anything
      * was made, which the next exchange publishes.
      */
     suspend fun keepUp(): Boolean = gated {

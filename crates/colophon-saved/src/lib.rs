@@ -302,6 +302,18 @@ pub fn validate_with_sources(
     Ok(())
 }
 impl DomainModule for ReadingSaved {
+    fn revision_fields(&self) -> &'static [&'static str] {
+        &["expect", "expectActivity"]
+    }
+
+    fn record_or_revision_fields(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("parents", ""), ("undoing", ""), ("annotation", "reviseAnnotation"),
+            ("evidence.annotation", "reviseAnnotation"), ("claims.citations.annotation", "reviseAnnotation"),
+            ("source.annotation", "reviseAnnotation"), ("target.annotation", "reviseAnnotation"),
+        ]
+    }
+
     fn new_state(&self) -> Box<dyn ModuleState> {
         Box::new(SavedState::default())
     }
@@ -551,6 +563,7 @@ impl SavedState {
                         author_label: &node["authorLabel"],
                         origin: strv(node, "origin"),
                         clock: node["clock"].as_u64().unwrap_or(0),
+                        revision: strv(node, "revision"),
                         at: node.get("created").cloned().unwrap_or(Value::Null),
                     },
                 ))
@@ -1779,6 +1792,10 @@ impl ModuleState for SavedState {
 
     fn conflict_count(&self) -> usize {
         self.conflicts.len()
+    }
+
+    fn without_effect(&self) -> std::collections::BTreeSet<String> {
+        self.invalid.iter().chain(self.pending.keys()).cloned().collect()
     }
 
     fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {

@@ -154,6 +154,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             request_id,
             read_only,
             no_sync,
+            propose,
         } => {
             let input = read_input(input)?;
             let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
@@ -171,7 +172,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                     "`{tool}` is not a read tool: use `colophon call`"
                 )));
             }
-            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, None)
+            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, propose.then_some("call-propose"))
         }
         // Served by `crate::mcp::serve` over the process's standard streams (`main.rs`); a
         // caller that reaches here has no streams to serve on.
@@ -184,7 +185,14 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             for f in &synced.faults {
                 env.say(f);
             }
-            let text = if synced.changed.is_empty() {
+            let account = s.engine.account();
+            let (frozen, into) = (account.is_combined_frozen(), account.combined_into().cloned());
+            let text = if let Some(name) = s.successor() {
+                format!(
+                    "This library {} into {name}. Anything written here and not sent before that is only on this computer.",
+                    if frozen { "was closed" } else { "is closing" },
+                )
+            } else if synced.changed.is_empty() {
                 "Up to date with the library's home.".to_string()
             } else {
                 format!(
@@ -195,6 +203,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             Ok(Reply::ok(json!({
                 "ok": true, "stored": synced.stored, "changed": synced.changed,
                 "faults": synced.faults, "warnings": synced.warnings, "standing": s.state.standing,
+                "closedInto": into.filter(|_| frozen),
             }))
             .with_text(text))
         }
@@ -281,7 +290,7 @@ pub fn call_tool(
 /// The local write is durable even when its publication fails. Keep the receipt
 /// and report the sync error separately for write, call and MCP.
 pub(crate) fn publish_write(env: &mut Env, s: &mut Session, value: Value) -> Reply {
-    let result = s.sync_active(env);
+    let result = s.publish(env);
     publication_result(env, value, result)
 }
 
@@ -291,7 +300,7 @@ pub(crate) fn publication_result<T>(env: &mut Env, mut value: Value, result: Cli
     let mut reply = Reply::ok(value);
     if let Err(e) = result {
         env.say(&format!(
-            "Saved on this computer, but the library's home has not confirmed it: {} The next sync sends it if it is missing there.",
+            "Saved on this computer, but the library's home has not confirmed it: {} The next sync sends it if it is missing there and still taken.",
             e.detail()
         ));
         reply.value["sync"] = e.to_json();

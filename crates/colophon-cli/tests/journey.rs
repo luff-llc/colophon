@@ -1364,6 +1364,7 @@ fn an_agent_uses_its_tools_over_mcp() {
         env: &mut env,
         session,
         synced_ms: None,
+        agent: None, hears: false,
     });
     let mut ask = |line: Value| server.handle(line.to_string().as_bytes());
     let init = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -1500,11 +1501,15 @@ fn an_agent_uses_its_tools_over_mcp() {
             env: &mut env,
             session: rig.session("helper"),
             synced_ms: None,
+            agent: None, hears: false,
         };
         let request = colophon_core::gateway::GatewayCall {
             call: 1,
-            pairing: pairing.into(),
-            propose,
+            from: colophon_core::gateway::Paired {
+                id: pairing.into(),
+                name: "Chat".into(),
+                allowed: colophon_core::gateway::Allowed { propose, save: vec!["reading.books".into()] },
+            },
             body: serde_json::to_vec(&body).unwrap(),
         };
         colophon_cli::relay::answer_call(&mut tools, &request, None).unwrap()
@@ -1540,6 +1545,14 @@ fn an_agent_uses_its_tools_over_mcp() {
     assert_eq!(rig.home_ops().len(), 3);
     let books = rig.ok(&["--as", "helper", "query", "books"]).to_string();
     assert!(books.contains("Dune") && !books.contains("Emma"), "{books}");
+
+    // A key that may write can hold back and only suggest.
+    rig.later(5 * SEC);
+    let persuasion = json!({"id": "b3", "title": "Persuasion", "creator": "Jane Austen"}).to_string();
+    let c = rig.ok(&["--as", "helper", "call", "reading.books__addBook", "--input", &persuasion, "--propose"]);
+    assert_eq!(c["result"]["effect"], "proposed", "{c}");
+    let books = rig.ok(&["--as", "helper", "query", "books"]).to_string();
+    assert!(!books.contains("Persuasion"), "{books}");
 }
 
 #[test]

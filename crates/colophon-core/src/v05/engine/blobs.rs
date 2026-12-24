@@ -86,6 +86,18 @@ impl<S: RecordSource> Engine<S> {
         ))
     }
 
+    /// The sealed chunks of a file this library already names and has no bytes of here, made again from
+    /// the same bytes: `(path, ciphertext)` to store.
+    pub fn restore_blob(&self, namespace: &str, manifest: &BlobManifest, data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+        self.check_ready()?;
+        let auth = self.account.record_authority();
+        let key = self.account.epoch_keys().get(auth.account(), namespace, manifest.epoch)
+            .ok_or_else(|| crate::v05::Failure::Unavailable("Namespace blob key is unavailable".into()))?;
+        BlobWriter::again(
+            key.expose().to_vec(), auth.account().as_str().chars().take(32).collect(), namespace.into(), manifest, data,
+        ).map_err(|e| malformed(e.to_string()))
+    }
+
     pub(super) fn check_import_blob(&self, namespace: &str, manifest: &BlobManifest) -> Result<()> {
         manifest
             .validate()

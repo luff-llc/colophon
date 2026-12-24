@@ -68,11 +68,15 @@ record! {
 }
 record! {
     /// A tool call for the host to answer with `answer(call, …)`: the JSON-RPC message (`body`),
-    /// the pairing that made it, and whether that pairing may suggest changes.
+    /// the pairing that made it with the name its chat app gave, whether that pairing may suggest
+    /// changes, and the namespaces it may save in: there, what the person asked for in that chat is
+    /// done at once (`agent_rule`, with their words and what was there before), and nothing else.
     pub struct GatewayToolCall {
         pub call: u64,
         pub pairing: String,
+        pub name: String,
         pub propose: bool,
+        pub save: Vec<String>,
         pub body: Vec<u8>,
     }
 }
@@ -338,8 +342,10 @@ impl LibraryGateway {
                     .into_iter()
                     .map(|c| GatewayToolCall {
                         call: c.call,
-                        pairing: c.pairing,
-                        propose: c.propose,
+                        pairing: c.from.id,
+                        name: c.from.name,
+                        propose: c.from.allowed.propose,
+                        save: c.from.allowed.save,
                         body: c.body,
                     })
                     .collect(),
@@ -373,24 +379,27 @@ impl LibraryGateway {
                 .map_err(gateway_error)
         })
     }
-    /// Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, ends,
-    /// lastUsed}]`.
+    /// Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, save,
+    /// ends, lastUsed}]`.
     pub fn pairings_json(&self, now_ms: i64) -> Result<String, AccountError> {
         self.with(|s| Ok(Value::Array(gw::Pairings::new(&s.store).list(now_ms)).to_string()))
     }
-    /// The person approves (with `propose` and an end, never past the device's own) or denies the
-    /// pending pairing showing `code`. Save `entries` after.
+    /// The person approves (with `propose`, the namespaces it may `save` in, and an end, never past the
+    /// device's own) or denies the pending pairing showing `code`. Pass only namespaces the person
+    /// was shown and this device writes. Save `entries` after.
+    #[allow(clippy::too_many_arguments)]
     pub fn decide(
         &self,
         code: String,
         approve: bool,
         propose: bool,
+        save: Vec<String>,
         ends_ms: i64,
         now_ms: i64,
     ) -> Result<String, AccountError> {
         self.with(|s| {
             gw::Pairings::new(&s.store)
-                .decide(&code, approve, propose, ends_ms, now_ms)
+                .decide(&code, approve, &gw::Allowed { propose, save }, ends_ms, now_ms)
                 .map(|v| v.to_string())
                 .map_err(gateway_error)
         })

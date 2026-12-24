@@ -1911,8 +1911,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
-     * turns: at once the one whose key made the latest change of law, then an hour later each of
-     * the others, so two rarely record the same thing and one that is gone holds up nothing.
+     * turns of a few minutes by the clock, so two never record the same thing at once and one that
+     * is gone holds up nothing. Never to a passkey or a recovery kit.
      */
     func upkeepFallsTo(key: String) throws  -> Bool
     
@@ -3859,8 +3859,8 @@ open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
     
     /**
      * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
-     * turns: at once the one whose key made the latest change of law, then an hour later each of
-     * the others, so two rarely record the same thing and one that is gone holds up nothing.
+     * turns of a few minutes by the clock, so two never record the same thing at once and one that
+     * is gone holds up nothing. Never to a passkey or a recovery kit.
      */
 open func upkeepFallsTo(key: String)throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -5790,10 +5790,11 @@ public protocol LibraryGatewayProtocol: AnyObject, Sendable {
     func connectUrl() throws  -> String
     
     /**
-     * The person approves (with `propose` and an end, never past the device's own) or denies the
-     * pending pairing showing `code`. Save `entries` after.
+     * The person approves (with `propose`, the namespaces it may `save` in, and an end, never past the
+     * device's own) or denies the pending pairing showing `code`. Pass only namespaces the person
+     * was shown and this device writes. Save `entries` after.
      */
-    func decide(code: String, approve: Bool, propose: Bool, endsMs: Int64, nowMs: Int64) throws  -> String
+    func decide(code: String, approve: Bool, propose: Bool, save: [String], endsMs: Int64, nowMs: Int64) throws  -> String
     
     /**
      * Sets the proof of purchase the relay asks of chat apps (opaque here; for Apple apps a
@@ -5819,8 +5820,8 @@ public protocol LibraryGatewayProtocol: AnyObject, Sendable {
     func opened(nowMs: Int64) throws  -> [String]
     
     /**
-     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, ends,
-     * lastUsed}]`.
+     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, save,
+     * ends, lastUsed}]`.
      */
     func pairingsJson(nowMs: Int64) throws  -> String
     
@@ -6001,10 +6002,11 @@ open func connectUrl()throws  -> String  {
 }
     
     /**
-     * The person approves (with `propose` and an end, never past the device's own) or denies the
-     * pending pairing showing `code`. Save `entries` after.
+     * The person approves (with `propose`, the namespaces it may `save` in, and an end, never past the
+     * device's own) or denies the pending pairing showing `code`. Pass only namespaces the person
+     * was shown and this device writes. Save `entries` after.
      */
-open func decide(code: String, approve: Bool, propose: Bool, endsMs: Int64, nowMs: Int64)throws  -> String  {
+open func decide(code: String, approve: Bool, propose: Bool, save: [String], endsMs: Int64, nowMs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_librarygateway_decide(
@@ -6012,6 +6014,7 @@ open func decide(code: String, approve: Bool, propose: Bool, endsMs: Int64, nowM
         FfiConverterString.lower(code),
         FfiConverterBool.lower(approve),
         FfiConverterBool.lower(propose),
+        FfiConverterSequenceString.lower(save),
         FfiConverterInt64.lower(endsMs),
         FfiConverterInt64.lower(nowMs),uniffiCallStatus
     )
@@ -6075,8 +6078,8 @@ open func opened(nowMs: Int64)throws  -> [String]  {
 }
     
     /**
-     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, ends,
-     * lastUsed}]`.
+     * Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, save,
+     * ends, lastUsed}]`.
      */
 open func pairingsJson(nowMs: Int64)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -10744,20 +10747,26 @@ public func FfiConverterTypeGatewayStep_lower(_ value: GatewayStep) -> RustBuffe
 
 /**
  * A tool call for the host to answer with `answer(call, …)`: the JSON-RPC message (`body`),
- * the pairing that made it, and whether that pairing may suggest changes.
+ * the pairing that made it with the name its chat app gave, whether that pairing may suggest
+ * changes, and the namespaces it may save in: there, what the person asked for in that chat is
+ * done at once (`agent_rule`, with their words and what was there before), and nothing else.
  */
 public struct GatewayToolCall: Equatable, Hashable {
     public let call: UInt64
     public let pairing: String
+    public let name: String
     public let propose: Bool
+    public let save: [String]
     public let body: Data
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(call: UInt64, pairing: String, propose: Bool, body: Data) {
+    public init(call: UInt64, pairing: String, name: String, propose: Bool, save: [String], body: Data) {
         self.call = call
         self.pairing = pairing
+        self.name = name
         self.propose = propose
+        self.save = save
         self.body = body
     }
 
@@ -10779,7 +10788,9 @@ public struct FfiConverterTypeGatewayToolCall: FfiConverterRustBuffer {
             try GatewayToolCall(
                 call: FfiConverterUInt64.read(from: &buf), 
                 pairing: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
                 propose: FfiConverterBool.read(from: &buf), 
+                save: FfiConverterSequenceString.read(from: &buf), 
                 body: FfiConverterData.read(from: &buf)
         )
     }
@@ -10787,7 +10798,9 @@ public struct FfiConverterTypeGatewayToolCall: FfiConverterRustBuffer {
     public static func write(_ value: GatewayToolCall, into buf: inout [UInt8]) {
         FfiConverterUInt64.write(value.call, into: &buf)
         FfiConverterString.write(value.pairing, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
         FfiConverterBool.write(value.propose, into: &buf)
+        FfiConverterSequenceString.write(value.save, into: &buf)
         FfiConverterData.write(value.body, into: &buf)
     }
 }
@@ -23146,6 +23159,20 @@ public func streamRedactUrl(url: String) -> String  {
 })
 }
 /**
+ * One rule of the standing agent (`colophon_agent::rule`, where the names and inputs are listed): JSON
+ * in, JSON out. An app that answers a chat app which may save, or runs an agent of its own, decides
+ * with these and never with a copy.
+ */
+public func agentRule(name: String, inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_agent_rule(
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
  * Read a book export (Goodreads, Booklist, a saved Amazon list or cart page, HTML or
  * `.webarchive`) into the candidates an import screen shows, each marked if the library
  * already has it. `library_rows_json` is the array of every `reading.books__books` row.
@@ -23518,6 +23545,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_stream_redact_url() != 1125) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_agent_rule() != 31629) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_books_import_preview() != 53565) {
@@ -23985,7 +24015,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() != 27259) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() != 12063) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_verdict_of() != 13329) {
@@ -24099,7 +24129,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_librarygateway_connect_url() != 41661) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_librarygateway_decide() != 30618) {
+    if (uniffi_colophon_ffi_checksum_method_librarygateway_decide() != 5552) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_librarygateway_entitlement() != 12684) {
@@ -24114,7 +24144,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_librarygateway_opened() != 58649) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json() != 46694) {
+    if (uniffi_colophon_ffi_checksum_method_librarygateway_pairings_json() != 41713) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_librarygateway_receive() != 32263) {

@@ -27,7 +27,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Paths in the replica, each with its bytes.
 type Stores = Vec<(String, Vec<u8>)>;
@@ -409,7 +409,7 @@ impl Dir {
     }
 
     /// Take the exclusive lock file `name`, without waiting.
-    fn lock(&self, name: &str) -> CliResult<File> {
+    pub(crate) fn lock(&self, name: &str) -> CliResult<File> {
         let what = format!("{}/{name}", self.what);
         let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = rustix::fs::openat(
@@ -507,6 +507,25 @@ pub fn list_members(root: &Path) -> CliResult<Vec<MemberDir>> {
     }
     out.sort_by(|a, b| (&a.account, &a.name).cmp(&(&b.account, &b.name)));
     Ok(out)
+}
+
+/// The keys kept for `account` under `root` that [`list_members`] passes over, by name: folders that
+/// hold a key and cannot be used as one. A command that must see every key names them.
+pub fn unusable_members(root: &Path, account: &str) -> CliResult<Vec<String>> {
+    if !root.join(account).exists() {
+        return Ok(Vec::new());
+    }
+    let Ok(folder) = Dir::root(root)?.sub(account, false) else {
+        return Ok(vec!["all of them".into()]);
+    };
+    let listed = list_members(root)?;
+    Ok(folder.entries()?.into_iter()
+        .filter(|(name, kind)| *kind == FileType::Directory
+            && !listed.iter().any(|m| m.account == account && m.name == *name)
+            // What cannot be looked into may hold one too.
+            && folder.sub(name, false).map_or(true, |dir| dir.has(KEY_FILE)))
+        .map(|(name, _)| name)
+        .collect())
 }
 
 /// The member `--as` (or `COLOPHON_MEMBER`) names: `<name>` or `<account>/<name>`. With no name,
@@ -703,6 +722,9 @@ fn replaceable(path: &str) -> bool {
 const TOGETHER: &str = ".together";
 const MAX_TOGETHER: u64 = 1 << 30;
 
+/// Files in memory, by store path.
+type Files = BTreeMap<String, Vec<u8>>;
+
 /// The replica: the record store the engine reads, as files at their store paths, reached only
 /// through the member directory's descriptor.
 #[derive(Debug, Clone)]
@@ -710,6 +732,8 @@ pub struct Replica {
     dir: Arc<Dir>,
     /// What an unfinished save still has to write, for a reader that may not write.
     unfinished: Arc<BTreeMap<String, Vec<u8>>>,
+    /// What a trial wrote: kept in memory over the files, and gone with it.
+    trial: Option<Arc<Mutex<Files>>>,
 }
 
 impl Replica {
@@ -718,6 +742,7 @@ impl Replica {
         let replica = Self {
             dir: Arc::new(member.open(true)?.sub("replica", true)?),
             unfinished: Arc::default(),
+            trial: None,
         };
         replica.finish_together()?;
         Ok(replica)
@@ -726,6 +751,7 @@ impl Replica {
         let mut replica = Self {
             dir: Arc::new(member.open(false)?.sub("replica", false)?),
             unfinished: Arc::default(),
+            trial: None,
         };
         if let Some(stores) = replica.unfinished_save()? {
             replica.unfinished = Arc::new(stores.into_iter().collect());
@@ -733,11 +759,23 @@ impl Replica {
         Ok(replica)
     }
 
+    /// The same files, where nothing that is stored from now on reaches the disk.
+    pub(crate) fn trial(&self) -> Self {
+        Self { trial: Some(Arc::default()), ..self.clone() }
+    }
+
+    fn trial_files(&self) -> Option<std::sync::MutexGuard<'_, Files>> {
+        self.trial.as_ref().map(|files| files.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
     /// Every stored path, sorted; hidden and temporary files are not listed.
     pub fn listing(&self) -> CliResult<Vec<String>> {
         let mut out = Vec::new();
         walk(&self.dir, "", &mut out)?;
         out.extend(self.unfinished.keys().cloned());
+        if let Some(files) = self.trial_files() {
+            out.extend(files.keys().cloned());
+        }
         out.sort();
         out.dedup();
         Ok(out)
@@ -756,6 +794,9 @@ impl Replica {
         Ok((d, file))
     }
     fn read_path(&self, path: &str) -> CliResult<Option<Vec<u8>>> {
+        if let Some(bytes) = self.trial_files().and_then(|files| files.get(path).cloned()) {
+            return Ok(Some(bytes));
+        }
         if let Some(bytes) = self.unfinished.get(path) {
             return Ok(Some(bytes.clone()));
         }
@@ -771,7 +812,7 @@ impl Replica {
     /// Store what one decision wrote, all or nothing: what a stopped process or a full disk
     /// leaves out is written when the replica is next opened.
     pub fn store_together(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
-        if stores.len() < 2 {
+        if stores.len() < 2 || self.trial.is_some() {
             return self.store(stores);
         }
         let mut batch: BTreeMap<&str, &[u8]> = BTreeMap::new();
@@ -823,10 +864,15 @@ impl Replica {
     /// other bytes is refused, never replaced.
     pub fn store(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
         for (path, bytes) in stores {
-            if self.missing_at(path, bytes)? {
-                let (d, file) = self.parent_of(path, true)?;
-                d.write_atomic(&file, bytes)?;
+            if !self.missing_at(path, bytes)? {
+                continue;
             }
+            if let Some(mut files) = self.trial_files() {
+                files.insert(path.clone(), bytes.clone());
+                continue;
+            }
+            let (d, file) = self.parent_of(path, true)?;
+            d.write_atomic(&file, bytes)?;
         }
         Ok(())
     }

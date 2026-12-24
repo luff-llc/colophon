@@ -16,6 +16,8 @@ use colophon_cli::args;
 use colophon_cli::commands::Reply;
 use colophon_cli::error::CliResult;
 use colophon_cli::host::Session;
+use colophon_cli::transport::{HttpRequest, Transport};
+use colophon_core::v05::engine::exchange::{Method, Response};
 use colophon_cli::mcp::{MemberTools, Server};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -100,6 +102,7 @@ fn a_rehearsal_against_the_reference_relay() {
         env: &mut e,
         session,
         synced_ms: None,
+        agent: None, hears: false,
     });
     let mut ask = |v: Value| server.handle(v.to_string().as_bytes()).unwrap();
     ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -297,5 +300,56 @@ fn an_upgrade_against_the_reference_relay() {
     assert_eq!((moved.exit, &moved.value["ok"]), (0, &json!(true)), "{:#}", moved.value);
     assert_eq!(moved.value["check"]["namespaces"]["reading.books"]["operations"], 5);
     assert_eq!(ops_held(&tmp.join("relay")), held + 5);
+
+    // A close that is cut off after the old library named the new one: its home takes no more.
+    let importer = format!("{}/importer", moved.value["into"].as_str().unwrap());
+    let approve = |argv: &[&str], cut: Option<usize>| {
+        let preview = cli(argv)?.value;
+        let mut env = env(&root, relay.port);
+        let net = std::mem::replace(&mut env.transport, Box::new(Gone));
+        env.transport = Box::new(CutAtEntry { net, after: cut });
+        colophon_cli::commands::run(&mut env, &args::parse(&strs(&[argv, &["--yes", "--review", preview["review"].as_str().unwrap()]].concat()))?)
+    };
+    let close = ["combine", "--from", old, "--into", &importer, "--close"];
+    assert_eq!(approve(&close, Some(1)).unwrap_err().reason(), "transport");
+    let held = ops_held(&tmp.join("relay"));
+    let late = cli(&["--as", &device, "write", "reading.books", "addBook", r#"{"id": "late", "title": "Late", "creator": "A"}"#]);
+    assert_eq!(ops_held(&tmp.join("relay")), held, "{:?}", late.map(|r| r.value));
+    let books = tmp.join("books.csv");
+    std::fs::write(&books, "index,Title,Author,Format,Status,Ownership,Added date,Started date,Finished date,Archived\n1,Emma,Jane Austen,,,,,,,\n").unwrap();
+    let import = cli(&["--as", &device, "import", "books", books.to_str().unwrap()]).unwrap().value;
+    assert_eq!((&import["books"]["added"], &import["published"], ops_held(&tmp.join("relay"))), (&json!(1), &json!(false), held), "{import:#}");
+    // It is on this computer, so it can still come along, and only then is the old one closed.
+    let missing = approve(&close, None).unwrap_err();
+    assert!(missing.detail().contains("missing a source operation"), "{}", missing.detail());
+    let brought = approve(&["combine", "--from", &device, "--into", &importer, "--bring-in"], None).unwrap();
+    assert_eq!((brought.exit, &brought.value["ok"]), (0, &json!(true)), "{:#}", brought.value);
+    let closed = approve(&close, None).unwrap().value;
+    assert_eq!(closed["combinedInto"]["into"], moved.value["into"], "{closed:#}");
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+struct Gone;
+impl Transport for Gone {
+    fn send(&mut self, _: &HttpRequest) -> Result<Response, String> {
+        Err("no connection".into())
+    }
+}
+
+/// Loses the connection once so many uploads of entries went through.
+struct CutAtEntry {
+    net: Box<dyn Transport>,
+    after: Option<usize>,
+}
+impl Transport for CutAtEntry {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            match &mut self.after {
+                Some(0) => return Gone.send(req),
+                Some(left) => *left -= 1,
+                None => {}
+            }
+        }
+        self.net.send(req)
+    }
 }
