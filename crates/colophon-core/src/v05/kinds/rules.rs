@@ -13,6 +13,8 @@ pub(super) struct Rules {
     transitions: BTreeMap<String, BTreeMap<String, Choices>>,
     required_when: BTreeMap<(String, String), Choices>,
     writers: BTreeMap<String, Choices>,
+    /// The field in which a write names the operation it was based on.
+    basis: Option<String>,
 }
 
 fn object(value: Value) -> Result<Map<String, Value>> {
@@ -63,7 +65,12 @@ fn matches(value: &Value, text: &str) -> bool {
 }
 
 impl Rules {
-    pub(super) fn parse(value: Value, fields: &BTreeMap<String, Field>) -> Result<Self> {
+    pub(super) fn parse(
+        value: Value,
+        fields: &BTreeMap<String, Field>,
+        merge: Merge,
+        required: &BTreeSet<String>,
+    ) -> Result<Self> {
         let mut obj = Obj::new(value, "kind.rules")?;
         let mut sections = |name| -> Result<Map<String, Value>> {
             obj.opt_value(name)?
@@ -111,18 +118,34 @@ impl Rules {
             rules.writers.insert(
                 name,
                 choices(values, |v| {
-                    v == "any" || v == "controllers" || is_lower_hex(v, 32)
+                    matches!(v, "any" | "controllers" | "maker") || is_lower_hex(v, 32)
                 })?,
             );
+        }
+        if let Some(name) = obj.opt_string("basis")? {
+            require(
+                fields.get(&name).is_some_and(|f| f.ty == FieldType::Scalar(super::Scalar::Id)),
+                "kind.rules: basis names a declared id field",
+            )?;
+            require(merge == Merge::Fields, "kind.rules: basis is for records merged by fields")?;
+            // The first write of a record has nothing to name.
+            require(!required.contains(&name), "kind.rules: the basis field cannot be required")?;
+            rules.basis = Some(name);
         }
         obj.finish_closed()?;
         Ok(rules)
     }
 
-    fn field_writer(writers: &Choices, author: &str, controller: bool) -> bool {
+    pub(super) fn basis(&self) -> Option<&str> {
+        self.basis.as_deref()
+    }
+
+    /// `made`: the author made the record, or is making it now.
+    fn field_writer(writers: &Choices, author: &str, controller: bool, made: bool) -> bool {
         writers.contains("any")
             || writers.contains(author)
             || (controller && writers.contains("controllers"))
+            || (made && writers.contains("maker"))
     }
 
     pub(super) fn can_retract(
@@ -131,10 +154,11 @@ impl Rules {
         merge: Merge,
         author: &str,
         controller: bool,
+        made: bool,
     ) -> bool {
         self.writers.iter().all(|(name, writers)| {
             (merge != Merge::Replace && payload.get(name).is_none())
-                || Self::field_writer(writers, author, controller)
+                || Self::field_writer(writers, author, controller, made)
         })
     }
 
@@ -146,20 +170,25 @@ impl Rules {
         author: &str,
         controller: bool,
     ) -> std::result::Result<(), String> {
-        let before = |name: &str| prior.and_then(|r| r.fields.get(name)).map(|(v, _)| v);
-        let after = |name: &str| {
-            payload.get(name).or_else(|| {
-                if merge == Merge::Fields {
-                    before(name)
-                } else {
-                    None
-                }
-            })
+        let before = |name: &str| prior.and_then(|r| r.get(name));
+        let after = |name: &str| match payload.get(name) {
+            None if merge == Merge::Fields => before(name),
+            given => given.filter(|v| !v.is_null()),
         };
+        // Whoever read another state of the record than the one it has here did not decide on this
+        // one. The basis is a field too, so every accepted write leaves its mark in `latest`.
+        if let Some(field) = &self.basis {
+            let named = payload.get(field);
+            let latest = prior.and_then(Record::latest).map(|s| s.stamp.id.as_str());
+            if named.is_some() != latest.is_some() || named.and_then(Value::as_str) != latest {
+                return Err(format!("basis: {field}"));
+            }
+        }
+        let made = prior.is_none_or(|r| r.maker.as_deref() == Some(author));
         for (field, writers) in &self.writers {
             let writes =
                 payload.contains_key(field) || (merge == Merge::Replace && before(field).is_some());
-            if writes && !Self::field_writer(writers, author, controller) {
+            if writes && !Self::field_writer(writers, author, controller, made) {
                 return Err(format!("writers: {field}"));
             }
         }
@@ -193,6 +222,11 @@ impl Rules {
         Ok(())
     }
 
+    /// Whether a write that takes this field away could ever be accepted.
+    pub(super) fn may_clear(&self, field: &str) -> bool {
+        self.basis() != Some(field) && !self.transitions.contains_key(field)
+    }
+
     pub(super) fn widens(&self, old: &Self, fields: &BTreeMap<String, Field>) -> bool {
         // Introducing a restriction on a previously unrestricted field can exclude old writes.
         self.transitions
@@ -213,6 +247,7 @@ impl Rules {
                     None => !fields.contains_key(f) || after.contains("any"),
                 })
             && old.writers.keys().all(|f| self.writers.contains_key(f))
+            && old.basis == self.basis
             && old
                 .required_when
                 .iter()

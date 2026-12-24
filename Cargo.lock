@@ -424,7 +424,9 @@ dependencies = [
  "colophon-law",
  "colophon-listening",
  "colophon-notes",
+ "colophon-rules",
  "colophon-saved",
+ "colophon-translate",
  "getrandom 0.4.3",
  "hkdf",
  "hmac",
@@ -567,6 +569,14 @@ dependencies = [
  "base64 0.22.1",
  "colophon-core",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "colophon-translate"
+version = "0.8.0-dev"
+dependencies = [
+ "colophon-core",
  "serde_json",
 ]
 

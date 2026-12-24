@@ -52,6 +52,21 @@
       ]
     },
     {
+      "name": "translation",
+      "command": "bash scripts/test-translation.sh",
+      "timeoutMs": 600000,
+      "definedBy": [
+        "checks.json",
+        "scripts/test-translation.sh",
+        "conformance/translation/",
+        "crates/colophon-translate/Cargo.toml",
+        "crates/colophon-translate/tests/",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".cargo/"
+      ]
+    },
+    {
       "name": "format-1.0",
       "command": "bash scripts/test-format.sh",
       "timeoutMs": 900000,

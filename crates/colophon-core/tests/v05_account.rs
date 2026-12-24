@@ -4402,6 +4402,30 @@ fn a_kind_namespace_offers_search_and_a_write_tool_per_kind_by_grant() {
         None,
     );
     assert_eq!(refused(wrong), "invalidPayload");
+    // Taking a field away is said by name. `null` is not: many clients send it for a field they
+    // were only told about.
+    let about = |w: &Account| {
+        let args = json!({"kind": "project", "id": id});
+        match w.query("reading.projects", "get", args).unwrap() {
+            colophon_core::model::Outcome::Success { value, .. } => value["value"]["about"].clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    for (input, refusal, left) in [
+        (json!({"id": id, "about": "Years"}), None, json!("Years")),
+        (json!({"id": id, "about": null}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "about": "Now", "clear-fields": ["about"]}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "clear-fields": ["name"]}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "clear-fields": []}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "clear-fields": ["about"]}), None, Value::Null),
+    ] {
+        let said = call_tool(&mut w, &mut f.host, "reading.projects__project", input.clone(), None);
+        match refusal {
+            Some(why) => assert_eq!(refused(said), why, "{input}"),
+            None => assert!(matches!(said, colophon_core::model::Outcome::Success { .. }), "{input}: {said:?}"),
+        }
+        assert_eq!(about(&w), left, "{input}");
+    }
     let found = call_tool(
         &mut w,
         &mut f.host,
@@ -4699,6 +4723,66 @@ fn kinds_v2_rules_refuse_and_fold_in_order() {
             .unwrap();
     }
     assert_eq!(kinds_v2_read(&reader), expected);
+}
+
+#[test]
+fn one_of_two_agents_gets_a_request_in_any_arrival_order() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let request = json!({"name": "request", "version": 2, "merge": "fields", "required": ["text"], "maxBytes": 400,
+        "fields": {"text": {"type": "string"}, "state": {"type": "string"}, "basis": {"type": "id"}},
+        "rules": {"basis": "basis"}});
+    let declaration = NamespaceDeclaration { namespace: "work".into(), kinds: vec![request], members: vec![] };
+    let action = f.account.begin_add_namespaces(&[declaration], &[f.d.clone()], f.host.fresh()).unwrap();
+    run(&mut f.account, &f.host, action);
+    let agents: Vec<String> = [30, 31].map(|seed| f.host.identity(seed)).to_vec();
+    for agent in &agents {
+        admit(&mut f, agent, "Agent", "agent", ns_terms("work", "write"), ns_terms("work", "write"));
+    }
+    let sign = |f: &mut Fixture, member: &str, payload| {
+        let objects = f.account.objects().clone();
+        kinds_v2_sign_kind(f, &objects, member, "request", payload)
+    };
+    let rows = |a: &Account| match a.query("work", "invalidOperations", json!({})).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    let asked = sign(&mut f, &agents[0], json!({"id": "r", "text": "Buy milk", "state": "waiting"}));
+    kinds_v2_merge(&mut f, asked);
+    let basis = kinds_v2_read(&f.account)["records"]["request"][0]["updated"]["operation"].clone();
+    // Both saw it waiting. Neither has seen the other.
+    let taken: Vec<HeldRecord> = agents
+        .iter()
+        .map(|agent| sign(&mut f, agent, json!({"id": "r", "state": "working", "basis": basis})))
+        .collect();
+    // Before signing, an app that has seen the first is told.
+    kinds_v2_merge(&mut f, taken[0].clone());
+    let late = member_session(&f, &agents[1]).begin_write("work", "request",
+        json!({"id": "r", "state": "working", "basis": basis}), Level::Write, f.host.fresh());
+    assert!(matches!(late, Err(Failure::Malformed(ref why)) if why.contains("basis")), "{late:?}");
+    kinds_v2_merge(&mut f, taken[1].clone());
+
+    let (read, refused) = (kinds_v2_read(&f.account), rows(&f.account));
+    assert_eq!(read["invalid"], 1);
+    assert_eq!(refused.as_array().unwrap().len(), 1);
+    assert_eq!(refused[0]["reason"], json!({"code": "rule", "detail": "basis: basis"}));
+    let winner = &read["records"]["request"][0]["updated"]["author"];
+    assert_ne!(winner, &refused[0]["author"]);
+    let records = f.account.records().to_vec();
+    assert_eq!(records.len(), 3);
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let mut reader = Account::open_with_modules(f.account.objects().clone(), vec![], None,
+            Identity::Member(agents[0].clone()), f.account.now_ms(), &data_modules::registry()).unwrap();
+        let secrets = f.host.answer_epochs(&agents[0], reader.begin_unlock_epochs());
+        reader.finish_unlock_epochs(secrets).unwrap();
+        for i in order {
+            let incoming = Incoming { records: vec![records[i].clone()], ..Default::default() };
+            reader.merge(incoming, f.account.now_ms()).unwrap();
+            // It can win only until the earlier one arrives.
+            kinds_v2_read(&reader);
+        }
+        assert_eq!((kinds_v2_read(&reader), rows(&reader)), (read.clone(), refused.clone()), "{order:?}");
+    }
 }
 
 #[test]

@@ -68,9 +68,10 @@ Amend (each is a change of TARGET's law, previewed, signed, checked under the la
 
 Modules (what an app, an agent or a rule brings comes as one file):
   law module read FILE                       what a module brings and asks for
-  law module install TARGET FILE --for HOLDER [--set RULE.FIELD=VALUE]... --as WHO
+  law module install TARGET FILE --for HOLDER [--into SECTION] [--set RULE.FIELD=VALUE]... --as WHO
                                              HOLDER gets what the module asks for, held to its
-                                             rules. Installing again upgrades it
+                                             rules. Installing again upgrades it. One that fits any
+                                             section goes --into one, and is NAME@SECTION from then on
   law module list TARGET
   law module remove TARGET NAME --as WHO     its grants go; what it recorded stays
 
@@ -686,6 +687,14 @@ fn read_module(path: &str) -> Result<(Module, serde_json::Value), FileError> {
     Ok((Module::read(&document)?, document))
 }
 
+/// `--into SECTION`, for a module that leaves its section open.
+fn placed(a: &Args, module: Module) -> Result<Module, FileError> {
+    match a.flag("--into") {
+        Some(section) => module.put_into(section).map_err(|e| FileError(e.0)),
+        None => Ok(module),
+    }
+}
+
 /// `--set RULE.FIELD=VALUE`, by rule. A value that reads as JSON is that; anything else is text.
 /// A rule's name may have dots in it, so the longest one the module brings is meant.
 fn settings(
@@ -753,9 +762,19 @@ fn from(due: u64) -> String {
 
 /// What a module brings, and what it asks for.
 fn module_text(m: &Module) -> String {
-    let mut out = format!("{} ({}): {}\n", m.name, short(&m.digest), m.about);
+    let mut out = format!("{} ({}): {}\n", m.called(), short(&m.digest), m.about);
     for ns in m.kinds.keys() {
         out += &format!("  keeps records in {ns}\n");
+    }
+    for (name, t) in &m.translations {
+        let end = |side: &str| {
+            let part = |name: &str| t[side][name].as_str().unwrap_or("?").to_owned();
+            format!("{}/{}", part("namespace"), part("kind"))
+        };
+        out += &format!("  brings the translation {name:?} of {:?} to {:?}\n", end("from"), end("to"));
+    }
+    if m.agent.is_some() {
+        out += "  brings what its agent is told (see its \"agent\")\n";
     }
     for (name, rule) in &m.rules {
         let readable = rule
@@ -1040,7 +1059,10 @@ fn run(a: &Args) -> Result<(), FileError> {
             law.levels.insert((*act).into(), l);
             amend_with(&mut s, &t, law, a.who()?, "level", None)?;
         }
-        ["module", "read", path] => print!("{}", module_text(&read_module(path)?.0)),
+        ["module", "read", path] => {
+            print!("{}", module_text(&placed(a, read_module(path)?.0)?));
+            println!("  its kinds and translations are not checked here: `colophon module read` does that");
+        }
         ["module", "list", target] => {
             let s = open(&dir, writes)?;
             let t = s.account(target)?;
@@ -1059,6 +1081,8 @@ fn run(a: &Args) -> Result<(), FileError> {
             let t = s.account(target)?;
             let law = law_of(&s, &t)?;
             let (module, document) = read_module(path)?;
+            let module = placed(a, module)?;
+            let called = module.called();
             let actor = match a.flag("--for") {
                 Some(who) => holder(&s, who)?,
                 None => return Err(FileError("say who does what it asks for with --for".into())),
@@ -1067,16 +1091,16 @@ fn run(a: &Args) -> Result<(), FileError> {
                 .grants(&actor, &settings(a, &module)?)
                 .map_err(|e| FileError(e.0))?;
             print!("{}", module_text(&module));
-            let there = modules_of(&s, &t, &law).contains_key(&module.name);
+            let there = modules_of(&s, &t, &law).contains_key(&called);
             let next = with_module(&law, &module.mark(), grants).map_err(|e| FileError(e.0))?;
             s.keep_module(&document)?;
             if law.stays(&next) {
-                note_module(&mut s, &t, a.who()?, &module.name, Some(module.digest.clone()))?;
-                println!("Installed {}. The law stays as it is.", module.name);
+                note_module(&mut s, &t, a.who()?, &called, Some(module.digest.clone()))?;
+                println!("Installed {called}. The law stays as it is.");
                 return Ok(());
             }
             let act = if there { "upgrade" } else { "install" };
-            let from = Some((module.name.as_str(), Some(module.digest.clone())));
+            let from = Some((called.as_str(), Some(module.digest.clone())));
             amend_with(&mut s, &t, next, a.who()?, act, from)?;
         }
         ["module", "remove", target, name] => {

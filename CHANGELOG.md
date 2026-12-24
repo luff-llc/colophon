@@ -2,6 +2,11 @@
 
 ## 0.8.0 (unreleased)
 
+- **Translations between kinds** ([the standard](conformance/translation/README.md)). A document says how records of one kind read as records of another and how a change is written back. The records stay as they were signed, no one gains access, and a write that would not read back exactly is refused. Translations can be used in a row. Two readers share no code and answer the same cases: the crate `colophon-translate`, and `conformance/translation/reader.mjs` for JavaScript. The apps' SDKs do not offer it yet.
+- **A write can say what it was based on.** A kind that merges by `fields` may have the rule `basis`: each write names the operation that last wrote the record, and one based on anything else is refused. Of two agents that take the same request, one gets it.
+- **Who made a record** can be the one who may write a field: `maker` in a kind's `writers`.
+- **A field can be taken away.** In a kind that merges by `fields`, `null` for a field that is not required leaves the record without it. A kind's write tool has `clear-fields` for this, and still refuses `null`.
+- **A module can bring translations and an agent** (`translations`, `agent`), and one module fits any app: a namespace that begins with `@` is the section it is installed into (`--into`). `colophon module read` checks a whole module as strictly as a library will.
 - **Access tiers.** Each part of a library says from where its pages can be opened: `local`, `tailnet`, `tunnel` or `public`. The owner sets it with `colophon tier`, as a signed record in the new catalog namespace `library.tiers`; a part with no record is `local`. In `@colophon/core/server`, `tierGuard` refuses an HTML page that does not show its tier, one asked for from further away than its tier, and a request that a proxy carried in from beyond the listener's network. A tier gives no one access.
 - **`namespace add`** declares a catalog namespace with its own kinds, without `--kinds`. `members` no longer tries to check a proof that marks the owner's own device.
 - **`colophon upgrade` moves a whole library into a new one.** `--rehearse` does it in a temporary folder with no home and compares the two; `--with` also brings a second library in. The real move goes on after an interruption, compares the new library as its home returns it, and leaves the old one open.

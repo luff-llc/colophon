@@ -165,7 +165,8 @@ pub struct Persisted {
 /// 23: who was ended without a change of law, until the next one.
 /// 24: writing whose time limit ran out before a change of law keeps what was written in time.
 /// 25: the documents of the rules a law names, and records held by one.
-const CHECKPOINT_VERSION: u32 = 25;
+/// 26: kinds with a `basis` or a `maker`, which an earlier build refused.
+const CHECKPOINT_VERSION: u32 = 26;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()

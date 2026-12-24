@@ -2,7 +2,7 @@
 //   node conformance/1.0/verifier/run.mjs
 //   node conformance/1.0/verifier/run.mjs FILE    # cases another program made, one on each line
 import { EPOCH, openEpoch } from "./epochs.mjs";
-import { KIND } from "./kinds.mjs";
+import { KIND, fold, kindAnswer } from "./kinds.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
 import { answer, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readWritten, RULE, sha, verify, POLICY, RATE, founds } from "./history.mjs";
@@ -191,6 +191,13 @@ for (const { library, signing, check } of values) {
     .map((five) => alphabet[parseInt(five, 2)]);
   expectSame(`the check of ${signing}`, letters.join("").match(/.{4}/g).join(" "), check);
 }
+
+// ---- records and the rules of their kind --------------------------------------------------------
+const { documents, folds } = json("../records/kinds.json");
+for (const c of documents) expectSame(`kind: ${c.why}`, kindAnswer(c.document), c.expect);
+for (const c of folds) expectSame(`fold: ${c.why}`, fold(c.kind, c.operations), { records: c.records, refused: c.refused });
+if (documents.length === 0 || folds.length === 0) wrong.push("no kind or no fold was found");
+console.log(`records: ${documents.length} kinds, ${folds.length} folds`);
 
 // ---- imported records --------------------------------------------------------------------------
 const imported = json("../import/written.json").cases;

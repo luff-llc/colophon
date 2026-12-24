@@ -112,6 +112,9 @@ keeping a library (in its own --dir):
                       from where a part's pages can be opened: this computer (every part starts
                       there), your Tailscale network, a tunnel after signing in, or by anyone.
                       It changes no one's access; reaching further asks first
+  module read <file> [--into <part>]
+                      what a module's document brings, and whether a library would take all of
+                      it; needs no library. --into puts one that fits any part into that part
   rename <id> <name>  a display name change; undo it by renaming again
   say <text> [--to <key>]   a short message in notes (anyone who reads notes reads it)
   inbox [--since <cursor>] [--watch]
@@ -542,7 +545,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "upgrade" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
-        | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
+        | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "module"
         | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "tier" | "say" | "inbox" | "requests"
         | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" => Command::Ext {

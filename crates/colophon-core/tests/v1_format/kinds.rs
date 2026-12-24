@@ -21,6 +21,15 @@ pub fn cases(out: &mut Out) {
     c.newer_kinds.insert(NS.into(), vec!["tally".into()]);
     c.write(out, "kind-later-language");
 
+    let request = json!({"name": "request", "version": 2, "merge": "fields", "required": ["text"], "maxBytes": 4096,
+        "fields": {"text": {"type": "string", "max": 200}, "state": {"type": "string", "max": 20}, "basis": {"type": "id"}},
+        "rules": {"basis": "basis", "transitions": {"state": {"": ["waiting"], "waiting": ["working"], "working": ["done", "waiting"]}}}});
+    let mut c = library("A kind whose writes name the operation they were based on", RULE);
+    let env = plain(&c, "namespace.add", adds(&c, json!([request])), sg![A], 120);
+    c.accept(env);
+    c.epochs.insert(NS.into(), vec![check(&c, 1)]);
+    c.write(out, "kind-basis");
+
     let without = |field: &str| {
         let mut kind = card.clone();
         kind.as_object_mut().unwrap().remove(field);
@@ -30,6 +39,8 @@ pub fn cases(out: &mut Out) {
         ("kind-first-language-written", "The first language is not written", json!([with(&card, json!({"language": 1}))])),
         ("kind-unknown-merge", "An unknown merge rule in the first language", json!([with(&card, json!({"merge": "counter"}))])),
         ("kind-unknown-field", "An unknown field in the first language", json!([with(&card, json!({"note": "more"}))])),
+        ("kind-unknown-rule", "An unknown rule in the first language", json!([with(&request, json!({"rules": {"unique": ["text"]}}))])),
+        ("kind-basis-replaced", "A basis is for records merged by fields", json!([with(&request, json!({"merge": "replace"}))])),
         ("kind-unnamed", "A kind without its name", json!([without("name")])),
         ("kind-later-unnamed", "A kind in a later language has a name", json!([{"version": 1, "language": 2}])),
         ("kind-later-reserved", "A kind in a later language takes no name of colophon's",

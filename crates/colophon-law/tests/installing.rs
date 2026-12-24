@@ -385,6 +385,40 @@ fn a_preview_tells_other_code_and_moved_rules_and_says_all_a_grant_gives() {
 }
 
 #[test]
+fn a_module_brings_translations_and_an_agent_and_both_are_part_of_what_it_is() {
+    let w = World::new("brings");
+    let translation = serde_json::json!({"format": "colophon/translation/1", "engine": "fields/1", "name": "tidied-as-card",
+        "from": {"namespace": "notes.tidy", "kind": "tidied"}, "to": {"namespace": "board", "kind": "card"},
+        "fields": {"title": {"from": "how"}}});
+    let plain = w.ok(&["module", "read", SCRIBE]);
+    let file = changed(&w, |m| {
+        m["translations"] = serde_json::json!({ "tidied-as-card": translation });
+        m["agent"] = serde_json::json!({"told": "Tidy the notes."});
+    });
+    let read = w.ok(&["module", "read", &file]);
+    assert!(
+        read.contains(r#"the translation "tidied-as-card" of "notes.tidy/tidied" to "board/card""#),
+        "{read}"
+    );
+    assert!(read.contains("what its agent is told"), "{read}");
+    let digest = |text: &str| text.split(')').next().map(str::to_owned);
+    assert_ne!(digest(&read), digest(&plain));
+    w.ok(&install(&file, &[]));
+    for wrong in [
+        serde_json::json!({"translations": {"other": translation}}),
+        serde_json::json!({"translations": [translation]}),
+        serde_json::json!({"agent": "Tidy the notes."}),
+    ] {
+        let file = changed(&w, |m| {
+            for (name, v) in wrong.as_object().expect("an object") {
+                m[name] = v.clone();
+            }
+        });
+        w.no(&["module", "read", &file]);
+    }
+}
+
+#[test]
 fn a_name_that_reads_as_a_flag_is_no_name_for_a_module() {
     let w = World::new("flag");
     let file = changed(&w, |m| m["name"] = "--scribe".into());
@@ -563,6 +597,61 @@ fn a_module_that_went_in_after_a_wait_can_be_tied_to_its_document() {
         .ok(&["module", "list", "ada"])
         .contains("unknown document"));
     assert_eq!(w.law(), before);
+}
+
+#[test]
+fn one_module_goes_into_two_sections_of_one_account() {
+    let w = World::new("sections");
+    let file = changed(&w, |m| {
+        m["asks"].as_array_mut().expect("asks").remove(1);
+        m["asks"][0]["acts"] = serde_json::json!(["@.read", "@.tidy.write"]);
+        m["kinds"] = serde_json::json!({ "@.tidy": [{ "name": "answer" }] });
+    });
+    assert!(w.no(&install(&file, &[])).contains("section"));
+    assert!(w
+        .no(&install(SCRIBE, &["--into", "stock"]))
+        .contains("names the sections"));
+    for bad in ["Stock", "a/b", "@", ""] {
+        w.no(&install(&file, &["--into", bad]));
+    }
+    w.ok(&install(&file, &["--into", "stock"]));
+    let one = w.law();
+    w.ok(&install(&file, &["--into", "notes"]));
+    let ids = |law: &serde_json::Value| -> Vec<String> {
+        let grants = law["grants"].as_array().expect("grants").iter();
+        grants
+            .map(|g| g["id"].as_str().expect("an id").to_owned())
+            .collect()
+    };
+    let both = w.law();
+    assert!(ids(&both)
+        .iter()
+        .any(|id| id.starts_with("module:scribe@stock/")));
+    assert!(ids(&both)
+        .iter()
+        .any(|id| id.starts_with("module:scribe@notes/")));
+    assert!(both.to_string().contains("\"stock.tidy.write\""));
+    let listed = w.ok(&["module", "list", "ada"]);
+    assert!(
+        listed.contains("scribe@stock (") && listed.contains("scribe@notes ("),
+        "{listed}"
+    );
+    assert!(!listed.contains("unknown document"), "{listed}");
+    // each goes by itself
+    w.no(&["module", "remove", "ada", "scribe", "--as", "ada"]);
+    w.ok(&["module", "remove", "ada", "scribe@notes", "--as", "ada"]);
+    assert_eq!(ids(&w.law()), ids(&one));
+}
+
+#[test]
+fn a_section_cannot_bring_two_kinds_lists_together() {
+    let w = World::new("twice");
+    let file = changed(&w, |m| {
+        m["kinds"] = serde_json::json!({ "@": [], "notes": [] });
+    });
+    assert!(w
+        .no(&install(&file, &["--into", "notes"]))
+        .contains("twice"));
 }
 
 /// The id of the account `helper`, as a grant to it names it.
