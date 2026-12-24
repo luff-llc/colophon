@@ -833,14 +833,15 @@ class DeviceLibraryFlow(
             return@withLock null
         }
         _letInProblem.value = null
-        val asking = DeviceAsking(r.id, r.label, kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA)
+        val asking = DeviceAsking(r.id, r.label, kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
+            request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)))
         pendingApproval = PendingApproval(asking, r, pairing)
         asking
     }
 
     /** They Match: the person says the asking device shows the same [DeviceAsking.check], and [allow] may let it in. */
     suspend fun confirmCheck(asking: DeviceAsking) = act {
-        val approval = pendingApproval?.takeIf { it.asking.id == asking.id && it.asking.check == asking.check } ?: throw SessionError.DestinationChanged()
+        val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
         if (approval.pairing.stage() == PairingStage.CODE) openSession().confirmPairing(approval.pairing)
     }
 
@@ -857,25 +858,29 @@ class DeviceLibraryFlow(
     suspend fun allow(asking: DeviceAsking) = act {
         val session = openSession()
         if (!facts(session.state.value).canChangeKeys) { _notice.value = LibraryFlowNotice.CannotLetIn; return@act }
-        val approval = pendingApproval?.takeIf { it.asking.id == asking.id } ?: throw SessionError.DestinationChanged()
+        val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
         if (approval.pairing.stage() == PairingStage.CODE) { _notice.value = LibraryFlowNotice.CompareCheckFirst(asking.name); return@act }
         val asked = approval.asking.askedEndMs
         if (asked != null && (asking.endsMs == null || asking.endsMs > asked)) throw SessionError.InvalidCommand()
         pendingApproval = null
-        val expires = asking.endsMs?.let { com.luff.colophon.accountFormatDate(it) }
-        // The screen doesn't list the services a request asks to sign for, so none is given, with an end or without one.
-        session.approve(approval.request, approval.pairing, ServiceGrant(services = listOf(), expires = expires))
+        val terms = shownTerms(approval.request.termsJson)
+        asking.endsMs?.let { terms["expires"] = com.luff.colophon.accountFormatDate(it) }
+        session.approve(approval.request, approval.pairing, Json.write(terms))
         // The other device reads its admission from the home: until the change is there, it keeps waiting.
         if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.LetInNotSent(asking.name)
         refreshDates(session)
     }
+
+    /** What Let In gives of the terms a request asks for: its records and what limits them, nothing the screen doesn't list. */
+    internal fun shownTerms(requestTerms: String): MutableMap<String, Any?> =
+        (Json.obj(requestTerms) ?: throw SessionError.InvalidCommand()).filterKeys { it in setOf("records", "expires", "writes", "conditions") }.toMutableMap()
 
     /** Turns down the request [read] returned; nothing is signed. */
     suspend fun refuse(asking: DeviceAsking) = act { turnDown(asking) }
 
     private suspend fun turnDown(asking: DeviceAsking) {
         val session = openSession()
-        val approval = pendingApproval?.takeIf { it.asking.id == asking.id } ?: throw SessionError.DestinationChanged()
+        val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
         pendingApproval = null
         session.rejectPairing(approval.pairing)
     }

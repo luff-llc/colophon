@@ -136,6 +136,8 @@ data class DeviceAsking(
      * ([DeviceLibraryFlow.confirmCheck], [DeviceLibraryFlow.checksDiffer]) before [DeviceLibraryFlow.allow].
      */
     val comparesCheck: Boolean = false,
+    /** The digest of the signed request on the screen: an answer counts for this one, not another from the same key. */
+    val request: String? = null,
 ) {
     enum class Kind { DEVICE, APP, AGENT }
 }

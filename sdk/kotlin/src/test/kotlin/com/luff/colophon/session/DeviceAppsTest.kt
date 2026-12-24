@@ -350,6 +350,18 @@ class DeviceAppsTest {
             asking.checkAgain()
             assertIs<LibraryFlowState.Open>(asking.state.value, "${asking.notice.value}")
 
+            // An answer counts for the request on the screen, not for another from the same key, which shows the same check.
+            val (_, again) = ask("Wren")
+            val onScreen = assertNotNull(owner.read(again.code, RequestSource.RELAYED))
+            owner.confirmCheck(onScreen.copy(request = "another"))
+            assertNotNull(owner.notice.value, "not this request")
+            owner.allow(onScreen)
+            assertEquals(LibraryFlowNotice.CompareCheckFirst(onScreen.name), owner.notice.value)
+            owner.confirmCheck(onScreen)
+            owner.refuse(onScreen)
+            assertEquals(setOf<String>("records", "expires", "writes", "conditions"),
+                owner.shownTerms("""{"records":[],"services":[],"depth":1,"serves":["home"],"import":true,"expires":"x","writes":1,"conditions":[],"later":1}""").keys.toSet())
+
             // The screen doesn't list what a request asks to sign for, so Let In gives none of it, also with an end.
             val service = ServiceTerms("https://door.test/v1/provision", listOf("home.provision"))
             for (endsMs in listOf(null, System.currentTimeMillis() + 3_600_000)) {
