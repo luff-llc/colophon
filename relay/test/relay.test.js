@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, symlink, writeFile, mkdir, appendFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, symlink, writeFile, mkdir, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createConnection } from 'node:net';
 import path from 'node:path';
@@ -72,6 +72,19 @@ describe('reference relay', () => {
     for (const section of ['head', 'authority', 'pending']) {
       assert.equal((await fetch(`${relay.home}/${section}`, { headers: auth })).status, 404, section);
     }
+  });
+
+  test('a conditional read says "you know it" only while the file is there', async () => {
+    const bytes = Buffer.from('a chunk only this relay may still hold');
+    const url = `${relay.home}/records/blobs/${sha(bytes)}`;
+    const known = { ...auth, 'if-none-match': `"${sha(bytes)}"` };
+    assert.equal((await put(url, bytes)).status, 201);
+    assert.equal((await fetch(url, { headers: known })).status, 304);
+    const file = (await readdir(dir, { recursive: true })).find((p) => p.endsWith(sha(bytes)));
+    await rm(path.join(dir, file));
+    assert.equal((await fetch(url, { headers: known })).status, 404);
+    await writeFile(path.join(dir, file), bytes);
+    assert.equal((await fetch(url, { headers: known })).status, 304);
   });
 
   test('put-if-absent, idempotent re-put, 412 on different bytes, exact bytes back', async () => {

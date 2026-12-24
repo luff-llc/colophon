@@ -1512,15 +1512,17 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (!entry) throw new HttpError(404, 'Not found');
     const etag = `"${entry.sha256}"`;
     const conditional = req.headers['if-none-match'];
-    if (conditional === '*' || conditional?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag)) {
-      res.writeHead(304, { etag, 'cache-control': 'no-store' });
-      return res.end();
-    }
-    if (req.method === 'HEAD') {
+    const known = conditional === '*' || conditional?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag);
+    if (known || req.method === 'HEAD') {
+      // Both answers say the record is held without sending it, and a client may delete its own copy on the 304.
       const file = await s.target(recordPath, false);
       const st = file && await fsp.lstat(file).catch((e) => { if (e.code !== 'ENOENT') throw e; });
       if (!st) throw new HttpError(404, 'Not found');
       if (!st.isFile() || st.size !== entry.size) throw new HttpError(500, 'Relay storage does not match index');
+      if (known) {
+        res.writeHead(304, { etag, 'cache-control': 'no-store' });
+        return res.end();
+      }
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': entry.size, etag });
       return res.end();
     }
