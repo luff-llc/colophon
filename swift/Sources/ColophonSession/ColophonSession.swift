@@ -902,7 +902,7 @@ import Observation
         await syncNow()
     }
     /// Records that the person has seen one activation (`notices.unseenActivations`). It marks that activation only:
-    /// a pending transition stays in `notices.pending` until it is vetoed, activates or is dead.
+    /// a waiting change stays in `notices.waiting` until it is cancelled or takes effect.
     public func acknowledgeActivation(seq: UInt64) async {
         do { apply(try await worker.acknowledgeActivation(seq: seq)) } catch { lastError = error.localizedDescription }
     }

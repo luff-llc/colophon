@@ -3,8 +3,8 @@ import Foundation
 
 /// The library already held by this app. Its old session uses the existing owner to admit the
 /// signed device request and add `deviceOwner` with control, approve and recover roles. Use
-/// `ColophonSession.addController(_:label:roles:immediate:)` with a label such as "iPhone (shared)" and
-/// `immediate: false`. Repeat after a hosted transition becomes final to provision the controller's slot.
+/// `ColophonSession.addController(_:label:roles:)` with a label such as "iPhone (shared)". Where the library's rules
+/// make a change wait, repeat it once the change is in force to provision the controller's slot.
 /// For a local library the old session and DeviceApp use the same record store. Sync both changes
 /// to the existing home if hosted, then lock the old session before returning.
 /// A retry can present the same request and owner again, so skip any admission steps already recorded.

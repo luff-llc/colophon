@@ -134,18 +134,19 @@ struct StatusView: View {
             row("Home issues", session.homeIssues.map { "\($0.home.prefix(8)): \(AppModel.describe($0.problem))" }.joined(separator: "\n").ifEmpty("none"))
             row("Held / refused notes", "\(model.heldAndRefused.held) / \(model.heldAndRefused.refused)")
             if session.notices.noHome { Text("This account has no home.").foregroundStyle(.red) }
-            if session.duties.soleDevice { Text("This account has one control key: a stolen device could not be vetoed.").font(.caption) }
+            if session.duties.soleDevice { Text("This account has one control key: no other key could cancel a stolen device’s change.").font(.caption) }
         }
         Section("Pending changes") {
-            if session.notices.pending.isEmpty { Text("None") }
-            ForEach(session.notices.pending, id: \.digest) { pending in
+            if session.notices.waiting.isEmpty { Text("None") }
+            ForEach(session.notices.waiting, id: \.id) { change in
                 VStack(alignment: .leading) {
-                    Text("\(pending.components.joined(separator: ", ")) by \(pending.signers.map(\.label).joined(separator: ", "))")
-                    Text("veto deadline: \(pending.vetoDeadlineMs.map { Date(timeIntervalSince1970: Double($0) / 1000).formatted() } ?? "-") · due: \(pending.dueMs.map { Date(timeIntervalSince1970: Double($0) / 1000).formatted() } ?? "-")")
-                        .font(.caption)
-                    Text(pending.digest).font(.caption2)
-                    if pending.vetoable { Button("Veto", role: .destructive) { Task { await model.veto(pending) } } }
+                    Text("\(AppModel.describe(change)) by \(session.keyNames[change.by] ?? String(change.by.prefix(8)))")
+                    Text("due: \(Date(timeIntervalSince1970: Double(change.dueMs) / 1000).formatted())").font(.caption)
+                    Text(change.id).font(.caption2)
                 }
+            }
+            if session.notices.mayCancelWaiting, !session.notices.waiting.isEmpty {
+                Button("Cancel waiting changes", role: .destructive) { Task { await model.cancelChanges() } }
             }
         }
         Section("Homes the account names") {

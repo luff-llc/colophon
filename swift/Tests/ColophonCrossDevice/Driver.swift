@@ -245,8 +245,8 @@ private struct Transport: HomeTransport {
             return a == .available ? "available" : "missing"
         case "blob": return try await s.blobData(namespace: "reading.saved", digest: text("digest")).base64EncodedString()
         case "prefetch": try await s.prefetchBlob(namespace: "reading.saved", digest: text("digest"))
-        case "propose": return try await s.proposeTransition(text("change"))
-        case "veto": try await s.veto(text("digest"))
+        case "act": try await s.performAct(text("act"), arguments: Data(text("args").utf8))
+        case "cancel": try await s.cancelChanges()
         case "transfer":
             let sealed = try await s.transferSeed(pairing: pairing!)
             return ["enc": sealed.enc.base64EncodedString(), "ciphertext": sealed.ciphertext.base64EncodedString()]
