@@ -664,6 +664,7 @@ import Observation
     /// Leaves locally; does not revoke the member or delete the person's records.
     public func leave() async throws {
         await restore()
+        await forgetPush()
         try await worker.leave()
         stopSync()
         invalidateContext(); phase = .noLibrary
@@ -1045,6 +1046,37 @@ import Observation
         lease == context && generation == lockGeneration && !suspended
     }
 
+    // MARK: Push
+
+    /// The app asked for pushes of waiting changes, or turned them off, at this launch (`Library.registerForPush`,
+    /// `turnOffPush`). Returns whether every home did it; one that couldn't be asked is asked after the next sync.
+    package func setPush(_ push: PushRoute) async -> Bool {
+        await restore()
+        let lease = context, generation = lockGeneration
+        let (done, snapshot) = await worker.setPush(push)
+        if let snapshot, canPublish(lease, generation) { apply(snapshot) }
+        return done
+    }
+    /// Beside the sync, which never waits for it.
+    private func registerOwedPush() {
+        let lease = context, generation = lockGeneration
+        Task { [weak self, worker] in
+            guard let snapshot = await worker.registerPush(), let self, canPublish(lease, generation) else { return }
+            apply(snapshot)
+        }
+    }
+    /// The person leaves this library: its homes are asked to delete this app's push address, for at most `limit`, so a
+    /// home that doesn't answer never keeps anyone in. Returns what was registered, for a leave that then fails.
+    @discardableResult
+    func forgetPush(within limit: Duration = .seconds(5)) async -> PushRoute? {
+        guard let registered = await worker.registeredPush else { return nil }
+        let asking = Task { await worker.setPush(PushRoute(app: registered.app, token: nil)) }
+        let clock = Task { try? await Task.sleep(for: limit); asking.cancel() }
+        _ = await asking.value
+        clock.cancel()
+        return registered
+    }
+
     // MARK: Exchange with the homes
 
     @ObservationIgnored var onVerifiedRemoval: (@MainActor () -> Void)?
@@ -1097,6 +1129,7 @@ import Observation
             await self.tellWhatHomesShowed(lease, generation)
             await self.packAfterSync()
             await self.finishWaitingSlots()
+            self.registerOwedPush()
             return ok
         }
         syncChain = task

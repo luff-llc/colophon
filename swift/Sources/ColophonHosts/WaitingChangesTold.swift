@@ -10,7 +10,8 @@ actor WaitingChangesTold {
     struct Front: Equatable, Sendable { var now: Bool; var times: Int }
     private let file: URL
     private let front: @Sendable () async -> Front
-    /// Shows one notification; false when the person hasn't allowed them. The same identifier replaces the earlier one.
+    /// Shows one notification; false when the person hasn't allowed them. The same identifier replaces the earlier one, and
+    /// the change's digest is also what a home gives Apple for its push.
     private let show: @Sendable (_ identifier: String, WaitingNotification) async throws -> Bool
     private var last: Task<Void, Never>?
     /// What was told since launch, also when the file couldn't be written.
@@ -65,7 +66,7 @@ actor WaitingChangesTold {
                 break
             }
             do {
-                guard try await show("colophon.waiting.\(library).\(change.change)", change) else {
+                guard try await show(change.change, change) else {
                     // Not allowed, or the app came to the front while that was asked.
                     if await self.front() != front { left[library, default: []].formUnion(changes[index...].map(\.change)) }
                     break

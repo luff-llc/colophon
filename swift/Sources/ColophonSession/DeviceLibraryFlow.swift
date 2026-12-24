@@ -3930,6 +3930,7 @@ import os
                     throw SessionError.destinationChanged
                 }
             }
+            let push = await leaving?.forgetPush()
             await leaving?.lock()
             // A library this device selected but never received holds nothing to keep aside.
             var nothingHere = false
@@ -3949,6 +3950,7 @@ import os
                 }
             } catch {
                 await leaving?.unlock()
+                if let leaving, let push { Task { _ = await leaving.setPush(push) } }
                 throw error
             }
             session = nil

@@ -339,6 +339,43 @@ hears of a change before it takes effect. Two apps on one device share nothing a
 
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
 
+### Pushes of waiting changes
+
+A home with an Apple push key tells a device through Apple's push service that a change waits, also while the app isn't
+running ([colophon-0.6-stream.md §6](colophon-0.6-stream.md#6-notices-and-routes)). It is opt-in for an app:
+
+1. The app has the Push Notifications capability (the `aps-environment` entitlement), and the home's settings hold a push key and
+   list the app's bundle ID.
+2. The app asks for the permission for notifications itself, and calls `registerForRemoteNotifications()` **at every launch**.
+3. It hands over the token of that launch, from its delegate:
+
+```swift
+func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+    library.registerForPush(token: token)
+}
+```
+
+`Library.registerForPush(token:)` returns at once and works before the library is open. The session asks each home's base, with
+no call, which apps it can push to. Only a home that names this bundle ID gets a signed request with the address, and addresses
+this app registered at earlier launches are then deleted there. The token is kept in memory only: an app never stores it, and
+hands over none from an earlier launch. A home that can't be asked is asked again after the next sync; one that refuses twice, or doesn't name the app,
+is left alone until the next launch. `duties.routes` shows a home that holds the address as `registered`. The
+address names Apple's development or production service, as the app's provisioning profile says.
+
+`Library.turnOffPush()` deletes this app's addresses at every home, and returns false when a home couldn't be asked. Call
+`unregisterForRemoteNotifications()` too: Apple then refuses the old token, and the home drops it. After that, don't register at
+the next launch until the person turns the pushes on again. Leaving the library also deletes the address, but waits at most 5
+seconds for the homes. The device's own key does all this, so other apps of the same publisher on the device keep theirs.
+
+A home pushes to every device registered there, also to the one that made the change: a change signed with the person's key
+is what they should hear of, wherever it was signed.
+
+A push is only a hint, and may never come. The app reads the change itself when it syncs, and a notification it shows by itself stays needed.
+Its request identifier must be the change's digest alone (`notices.pending[].digest`, `notices.waiting[].id`), which is what the
+home gives Apple as the collapse identifier: then one replaces the other.
+
+An app with its own `HomeTransport` implements `delete(url:headers:)` as well, or it can register but not turn pushes off.
+
 ## Lock
 
 `lock()` overwrites the engine's keys and opened plaintext, drops it, and publishes `locked`; call it when the app enters the

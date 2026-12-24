@@ -189,6 +189,26 @@ public final class Library: Sendable {
         return await handle.session.syncNow()
     }
 
+    // MARK: Push
+
+    /// Registers this device for pushes of changes that wait to take effect, at every home of the library that can push to
+    /// this app. Hand it the token the system gave at this launch, from
+    /// `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)`, at every launch, and never keep one: the
+    /// library doesn't either. Call it whether or not the library is open. A home that is offline is asked again after
+    /// the next sync, and one that can't push to this app gets nothing.
+    public func registerForPush(token: Data) {
+        guard let app = Bundle.main.bundleIdentifier else { return }
+        Task { @MainActor [host] in _ = await host.setPush(PushRoute(app: app, token: token)) }
+    }
+
+    /// The person turned these pushes off: every home deletes this app's address. Returns whether each home did. On false
+    /// a home may still push: it is asked again after the next sync while the app runs, or call this again.
+    @discardableResult
+    public func turnOffPush() async -> Bool {
+        guard let app = Bundle.main.bundleIdentifier else { return true }
+        return await host.setPush(PushRoute(app: app, token: nil))
+    }
+
     /// A projection of `kind` in the app's shared folder, for its extensions (`LibraryProjection`).
     public func projection<Value: Codable & Sendable>(_ kind: String, format: Int, of _: Value.Type, in folder: URL) -> LibraryProjection<Value> {
         LibraryProjection(kind: kind, format: format, folder: folder)
@@ -231,6 +251,9 @@ private actor Opener {
     private var streamsFor: ObjectIdentifier?
     private var approvalStreams: SessionStreams?
     private weak var approvalReader: ColophonSession?
+    /// What the app asked of push at this launch, and the session that has it.
+    private var push: PushRoute?
+    private weak var pushSession: ColophonSession?
     private var playing = false
     private var inForeground = true
     private var observers: [NSObjectProtocol] = []
@@ -367,6 +390,10 @@ private actor Opener {
             }
             streamsFor = id
         }
+        if let session, let push, session !== pushSession {
+            pushSession = session
+            Task { _ = await session.setPush(push) }
+        }
         if let synced = flow.session?.lastSynced, synced != lastSynced {
             lastSynced = synced
             Task { [outbox] in await outbox.synced(at: synced) }
@@ -414,6 +441,14 @@ private actor Opener {
         }
         if let unheard = session.takeUnheardNotices() { telling = Task { await tell(unheard) } }
         return telling
+    }
+
+    /// Without an open library, false: the next one to open is asked.
+    func setPush(_ push: PushRoute) async -> Bool {
+        self.push = push
+        guard let session = flow.session, session.hasUsableContent else { pushSession = nil; return false }
+        pushSession = session
+        return await session.setPush(push)
     }
 
     func drainOutbox() async {

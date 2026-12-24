@@ -1097,7 +1097,9 @@ actor SessionWorker {
             let configured = transport(for: home)
             let routes = configured?.deliveryRoutes ?? []
             let label = home.label
-            if Set(routes.map(\.reaches)).count < 2 {
+            if pushAnswers[home.id] == .registered {
+                duties.routes.append(RouteState(home: home.id, label: label, registered: true, detail: ""))
+            } else if Set(routes.map(\.reaches)).count < 2 {
                 duties.routes.append(RouteState(home: home.id, label: label, registered: false,
                     detail: "This app has fewer than two ways to reach you about changes to your account (on different devices or services). Add a second one."))
             } else if journal.routes[home.id] == true {
@@ -1124,9 +1126,10 @@ actor SessionWorker {
         return duties
     }
 
-    /// Registers this host's delivery routes with every home that offers it and has not got them (§17.5).
+    /// Registers this host's delivery routes with every home that offers it and has not got them (§17.5), then its push
+    /// address.
     func registerRoutes() async throws -> SessionSnapshot {
-        try await gated {
+        let registered = try await gated { () async throws -> SessionSnapshot in
             guard let engine, let account = accountID else { return snapshot(phase: lastPhase) }
             try loadJournal()
             for home in try await engine.run({ try $0.homes() }) where journal.routes[home.id] != true {
@@ -1136,6 +1139,147 @@ actor SessionWorker {
             }
             try saveJournal()
             return try await build()
+        }
+        return await registerPush() ?? registered
+    }
+
+    // MARK: Push (docs/colophon-0.6-stream.md §6)
+
+    /// What one home did with `push`: it holds this app's address, it holds none, or it refused twice.
+    private enum PushAnswer { case registered, absent, refused }
+    /// The home refused a request about push.
+    private struct PushRefused: Error { let status: UInt32 }
+    /// What the app asked at this launch, nil until it does, and each home's answer to it. Never written to disk.
+    private var push: PushRoute?
+    private var pushAnswers: [String: PushAnswer] = [:]
+    /// Homes that refused once: before a sync a home may not know this device yet, so each is asked once more.
+    private var pushRefusals: Set<String> = []
+    private var askingForPush: Task<Void, Never>?
+
+    /// The app asked for pushes, or turned them off, at this launch. Every home is asked now; one that couldn't be asked
+    /// is asked after the next sync. Returns whether each home did it, and the snapshot when an answer changed.
+    func setPush(_ asked: PushRoute) async -> (done: Bool, snapshot: SessionSnapshot?) {
+        push = asked; pushAnswers = [:]; pushRefusals = []
+        askingForPush?.cancel()
+        let snapshot = await registerPush()
+        guard push == asked, let homes = await pushHomes() else { return (false, snapshot) }
+        return (homes.allSatisfy { pushAnswers[$0.home.id] == (asked.route == nil ? PushAnswer.absent : .registered) }, snapshot)
+    }
+    /// What the app asked, when this device may be registered at a home.
+    var registeredPush: PushRoute? { push?.route == nil ? nil : push }
+
+    /// Asks the homes that haven't answered yet. One round at a time, so turning off always comes after a registration
+    /// under way. Nil when nothing changed.
+    func registerPush() async -> SessionSnapshot? {
+        while let asking = askingForPush { await asking.value }
+        guard push != nil else { return nil }
+        let before = pushAnswers
+        let asking = Task { await askHomesForPush() }
+        askingForPush = asking
+        await withTaskCancellationHandler { await asking.value } onCancel: { asking.cancel() }
+        guard pushAnswers != before else { return nil }
+        return try? await gated {
+            guard engine != nil, !locked else { throw SessionError.notReady }
+            return try await build()
+        }
+    }
+
+    /// The homes this session may reach; nil while the library isn't open.
+    private func pushHomes() async -> [(home: Home, configured: HomeConfiguration)]? {
+        guard let engine, !locked, phaseIsReady, let homes = try? await engine.run({ try $0.exchangeHomes() }) else { return nil }
+        var reached: [(home: Home, configured: HomeConfiguration)] = []
+        for home in homes {
+            if let configured = transport(for: home), configured.isAllowed { reached.append((home, configured)) }
+        }
+        return reached
+    }
+
+    private func askHomesForPush() async {
+        defer { askingForPush = nil }
+        guard let push, let homes = await pushHomes() else { return }
+        for (home, configured) in homes where pushAnswers[home.id] == nil && !waiting(for: home.id) {
+            do {
+                let answer = try await settle(push, at: configured, home: home.id)
+                // Something else was asked meanwhile: this answer isn't for that.
+                try Task.checkCancellation()
+                pushAnswers[home.id] = answer
+            } catch {
+                guard !Task.isCancelled else { return }
+                let refused = switch error {
+                case is PushRefused, ColophonError.refused, ColophonError.denied: true
+                default: false
+                }
+                if refused, !pushRefusals.insert(home.id).inserted { pushAnswers[home.id] = .refused }
+            }
+        }
+    }
+
+    /// Makes one home hold exactly the address in `push` for this app, or none. The home first says, to an unsigned
+    /// request, whether it can push to this app; only then is anything signed. What an earlier launch registered is deleted.
+    private func settle(_ push: PushRoute, at configured: HomeConfiguration, home: String) async throws -> PushAnswer {
+        guard let member = memberID else { throw SessionError.notReady }
+        var kept: String?
+        if let route = push.route {
+            guard push.isListed(in: try await ask(configured, home: home, "GET", "", signed: false).body) else { return .absent }
+            let fields = ["kind": route.kind.rawValue, "address": route.address, "reaches": route.reaches]
+            guard let body = Self.canonicalJSON(fields) else { throw SessionError.invalidCommand }
+            let answer = try await ask(configured, home: home, "POST", "/routes", body: Data(body.utf8))
+            let id = (try? JSONSerialization.jsonObject(with: answer.body) as? [String: Any])?["id"] as? String
+            kept = id.flatMap(PushRoute.checkedID)
+            guard kept != nil else { throw PushRefused(status: answer.status) }
+        }
+        let list = try await ask(configured, home: home, "GET", "/routes")
+        guard let ids = push.ids(in: list.body, by: member) else { throw PushRefused(status: list.status) }
+        for id in ids where id != kept { _ = try await ask(configured, home: home, "DELETE", "/routes/" + id) }
+        return kept == nil ? .absent : .registered
+    }
+
+    /// One request of this device's own, outside a pass. The gate is held only while it is signed, never while the home
+    /// answers. Throws for anything but a success; a DELETE of what is gone already is one.
+    private func ask(_ configured: HomeConfiguration, home: String, _ method: String, _ path: String, body: Data = Data(),
+                     signed: Bool = true) async throws -> HttpAnswer {
+        try Task.checkCancellation()
+        let base = Self.base(configured.endpoint.absoluteString), url = base + path
+        var headers: [Header] = []
+        if method == "POST" { headers.append(Header(name: "Content-Type", value: "application/json")) }
+        if signed {
+            let call = try await homeCall(audience: base, method: method, path: path, body: body)
+            headers.append(Header(name: "Authorization", value: "Colophon " + Self.base64url(call)))
+        }
+        let answer: HttpAnswer
+        if method == "DELETE" { answer = try await configured.transport.delete(url: url, headers: headers) }
+        else {
+            answer = try await configured.transport.send(HttpRequest(ticket: 0, home: home, method: method == "POST" ? .post : .get,
+                                                                     url: url, headers: headers, body: body))
+        }
+        let limit = HomeLimits.responseBytes(for: url)
+        guard answer.body.count <= limit else { throw HomeTransportError.responseTooLarge(limit: limit) }
+        if (200..<300).contains(answer.status) || (method == "DELETE" && answer.status == 404) { return answer }
+        // The home asked for time: neither this nor a sync contacts it before then.
+        let wait = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body)?.retryAfterSeconds
+        if let wait { pause(HomeIssue(home: home, problem: .homeUnavailable(retryAfterSeconds: wait)), seconds: wait) }
+        // 507 is the home's cap on routes: a refusal, not a home that is unavailable.
+        if wait != nil || answer.status == 429 || (answer.status >= 500 && answer.status != 507) {
+            throw HomeProblem.homeUnavailable(retryAfterSeconds: wait)
+        }
+        throw PushRefused(status: answer.status)
+    }
+
+    /// The call for a request this device makes itself, for exactly what is sent, signed by its member key and judged by
+    /// the core with the home's own rule before it is returned.
+    private func homeCall(audience: String, method: String, path: String, body: Data) async throws -> Data {
+        try await gated {
+            guard let engine, !locked, let custody = memberCustody, let id = memberID else { throw SessionError.notReady }
+            let signing = try await custody.provider(for: id).publicKeys().signing
+            try await advance(engine, to: nowMs)
+            let written = try await engine.execute(custody: custody) { engine in
+                try withEntropy(32) {
+                    try engine.beginHomeCall(audience: audience, method: method, path: path, body: body, key: signing, entropy: $0)
+                }
+            }
+            observeAuthorityChanges(written.changes, from: engine)
+            guard let artifact = written.artifact else { throw ColophonError.internalFailure(code: "internal", detail: "a call returned no envelope") }
+            return artifact
         }
     }
 
@@ -2822,6 +2966,7 @@ actor SessionWorker {
             try loadJournal()
             await engine?.lock(); engine = nil; memberOpened = false
             memberKeys = SessionKeys(base: keys); memberCustody = nil
+            pushAnswers = [:]; pushRefusals = []
             journal.left = false; try saveJournal()
             return try await reconcile()
         }

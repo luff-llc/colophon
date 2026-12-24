@@ -47,11 +47,11 @@ struct WaitingChangesToldTests {
         async let first: Void = told.tell(Self.notices(["a", "b"]), library: "one")
         async let second: Void = told.tell(Self.notices(["a", "b"]), library: "one")
         _ = await (first, second)
-        #expect(screen.shown == ["colophon.waiting.one.a", "colophon.waiting.one.b"])
+        #expect(screen.shown == ["a", "b"])
         await screen.told(file).tell(Self.notices(["a", "b", "c"]), library: "one")
-        #expect(screen.shown.count == 3 && screen.shown.last == "colophon.waiting.one.c")
+        #expect(screen.shown.count == 3 && screen.shown.last == "c")
         await told.tell(Self.notices(["a"]), library: "two")
-        #expect(screen.shown.last == "colophon.waiting.two.a", "another library's changes are its own")
+        #expect(screen.shown.last == "a", "another library's changes are its own")
     }
 
     /// A stop after a notification was shown and before it was noted repeats it with the same identifier: it takes the
@@ -86,13 +86,13 @@ struct WaitingChangesToldTests {
         #expect(screen.shown.isEmpty)
         screen.inFront = false; screen.comesToFront = true
         await told.tell(Self.notices(["a", "b"]), library: "one")
-        #expect(screen.shown == ["colophon.waiting.one.a"])
+        #expect(screen.shown == ["a"])
         screen.inFront = false; screen.comesToFront = false; screen.visits = true
         await told.tell(Self.notices(["a", "b"]), library: "one")
         #expect(screen.shown.count == 3, "back in the background, but it was in front meanwhile: each is tried, none is noted")
         screen.visits = false
         await told.tell(Self.notices(["a", "b"]), library: "one")
-        #expect(screen.shown.suffix(2) == ["colophon.waiting.one.a", "colophon.waiting.one.b"] && screen.shown.count == 5)
+        #expect(screen.shown.suffix(2) == ["a", "b"] && screen.shown.count == 5)
     }
 
     /// What the front held back is told of when the app leaves it, where it still waits, and nothing else is.
@@ -104,11 +104,11 @@ struct WaitingChangesToldTests {
         #expect(screen.shown.isEmpty, "no round left it")
         screen.comesToFront = true
         await told.tell(Self.notices(["a", "b", "c"]), library: "one")
-        #expect(screen.shown == ["colophon.waiting.one.a"])
+        #expect(screen.shown == ["a"])
         screen.inFront = false; screen.comesToFront = false
         // Meanwhile the person stopped b, and d came without a home's word.
         await told.leftFront(Self.notices(["a", "c", "d"]), library: "one")
-        #expect(screen.shown.suffix(2) == ["colophon.waiting.one.a", "colophon.waiting.one.c"] && screen.shown.count == 3)
+        #expect(screen.shown.suffix(2) == ["a", "c"] && screen.shown.count == 3)
         await told.leftFront(Self.notices(["a", "c", "d"]), library: "one")
         #expect(screen.shown.count == 3)
         screen.interrupts = true
@@ -116,9 +116,9 @@ struct WaitingChangesToldTests {
         #expect(screen.shown.count == 3)
         screen.inFront = false; screen.interrupts = false
         await told.leftFront(Self.notices(["e", "f"]), library: "two")
-        #expect(screen.shown.suffix(2) == ["colophon.waiting.two.e", "colophon.waiting.two.f"] && screen.shown.count == 5)
+        #expect(screen.shown.suffix(2) == ["e", "f"] && screen.shown.count == 5)
         await told.tell(Self.notices(["a", "c", "d"]), library: "one")
-        #expect(screen.shown.count == 6 && screen.shown.last == "colophon.waiting.one.d")
+        #expect(screen.shown.count == 6 && screen.shown.last == "d")
     }
 
     /// When the file can't be written, this launch still knows what it told.
@@ -147,7 +147,7 @@ struct WaitingChangesToldTests {
         #expect(screen.shown.isEmpty)
         screen.fails = false
         await told.tell(Self.notices(["a"]), library: "one")
-        #expect(screen.shown == ["colophon.waiting.one.a"])
+        #expect(screen.shown == ["a"])
     }
 
     /// The words name nobody, promise no stop, and carry a date.
