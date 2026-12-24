@@ -1106,14 +1106,6 @@ impl Account {
 
     /// Whether the held change keeps everything this device holds of whoever it takes access from.
     pub(super) fn keeps_all(&self, proposal: &str) -> Result<()> {
-        let st = self.d.auth.state();
-        let effects = st.proposed_law(proposal)?.1;
-        // Someone ended since stays as they were ended.
-        let out = st.members_ended_since(0);
-        let stays = |row: &Value| row["member"].as_str().is_none_or(|id| !out.contains(id));
-        let removed: Vec<Value> = effects.removed.into_iter().filter(stays).collect();
-        let ended: Vec<String> =
-            removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)).collect();
         require(
             !self.takes_back(self.enactment(proposal)?)?,
             "someone this takes access from wrote during the delay: cancel and propose again to keep that",
@@ -1122,27 +1114,6 @@ impl Account {
             self.d.auth.state().newcomers_ended(proposal, self.now_ms)?.is_empty(),
             "this would put out someone let in while it waited: cancel and propose again to keep them",
         )?;
-        // What closed since was settled by the entry that closed it.
-        let rows = st.still_to_close(proposal, effects.retained)?;
-        if !rows.is_empty() {
-            let scopes = rows
-                .iter()
-                .map(|row| {
-                    let id = row["member"]
-                        .as_str()
-                        .ok_or_else(|| malformed("missing member"))?;
-                    let ns = row["namespace"]
-                        .as_str()
-                        .ok_or_else(|| malformed("missing namespace"))?;
-                    Ok((id.to_owned(), ns.to_owned(), row["level"] == "propose"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let (current, copies) = self.final_writes(scopes)?;
-            require(
-                current == rows && copies.is_empty(),
-                "writing changed during the delay: cancel and propose again",
-            )?;
-        }
         Ok(())
     }
 
