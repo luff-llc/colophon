@@ -87,6 +87,8 @@ struct CallingHome {
     public_history: bool,
     accepted: usize,
     refused: Vec<(String, String)>,
+    /// A path this home answers with a fault of its own.
+    fails: Option<&'static str>,
 }
 impl CallingHome {
     fn new(sim: SimHome, public_history: bool) -> Self {
@@ -95,6 +97,7 @@ impl CallingHome {
             public_history,
             accepted: 0,
             refused: Vec::new(),
+            fails: None,
         }
     }
     /// The home's view: what it holds and its own head, now.
@@ -154,6 +157,13 @@ impl Wire for CallingHome {
         let path = req.url.strip_prefix(BASE).unwrap().to_string();
         let bare = path.split('?').next().unwrap_or("").to_string();
         let method = req.method.as_str();
+        if self.fails == Some(bare.as_str()) {
+            return Response {
+                status: 500,
+                headers: vec![],
+                body: vec![],
+            };
+        }
         let open = bare == "/head"
             || (method == "POST" && (bare == "/authority" || bare == "/pending"))
             || (method == "PUT" && bare.starts_with("/records/heads/"));
@@ -310,11 +320,42 @@ fn a_member_syncs_the_history_with_calls_when_the_history_is_for_members() {
     let mut host = std::mem::replace(&mut f.host, Host::new());
     home_w.sim = SimHome::new(&f, &home, BASE, NOW);
     let before = e.account().head().0;
+    assert!(e.exchange_history_read(&home));
+    home_w.fails = Some("/authority");
+    pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW + 500);
+    assert!(
+        !e.exchange_history_read(&home),
+        "the head is ahead of what was read"
+    );
+    home_w.fails = None;
     let p = pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW + 1_000);
     assert!(p.unbuilt.is_empty() && p.faults.is_empty(), "{p:?}");
     assert_eq!(e.account().head().0, before + 1, "the history was pulled");
+    assert!(
+        e.exchange_history_read(&home),
+        "also where reading it needed a call"
+    );
     assert!(home_w.sim.requests.iter().any(|r| r == "Get /authority"));
     assert_eq!(home_w.refused, Vec::<(String, String)>::new());
+
+    // Later its head can't be read, but it answers the upload of what the pass pulled with one.
+    f.host = host;
+    let third = f.host.identity(35);
+    admit(
+        &mut f,
+        &third,
+        "Watch",
+        "device",
+        terms_for(&[(NS, "write")]),
+        terms_for(&[(NS, "write")]),
+    );
+    let mut host = std::mem::replace(&mut f.host, Host::new());
+    home_w.sim = SimHome::new(&f, &home, BASE, NOW);
+    home_w.fails = Some("/head");
+    pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW + 1_500);
+    assert_eq!(e.account().head().0, before + 2);
+    assert!(home_w.sim.requests.iter().any(|r| r == "Post /authority"));
+    assert!(e.exchange_history_read(&home));
 }
 
 /// Gap 2. A member writes and pushes its own records with `colophon.home.write` calls although

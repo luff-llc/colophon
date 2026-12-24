@@ -111,7 +111,7 @@ swift.init HomeStreamHost.init(account:home:transport:socket:clock:configure:cur
 swift.init HostTimer.init(cancel:): init(cancel: @escaping @Sendable () -> Void)
 swift.init KeptInput.init(rawValue:): init?(rawValue: String)
 swift.init LeaveOutcome.init(rawValue:): init?(rawValue: String)
-swift.init Library.init(app:settings:ceremonies:): @MainActor init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies())
+swift.init Library.init(app:settings:ceremonies:): @MainActor convenience init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies())
 swift.init MemoryClaimStore.init(_:): init(_ initial: StoredClaim? = nil)
 swift.init RebuildReason.init(rawValue:): init?(rawValue: String)
 swift.init SQLiteClaimStore.init(path:name:busyTimeout:): init(path: URL, name: String, busyTimeout: Duration = .seconds(5)) async throws

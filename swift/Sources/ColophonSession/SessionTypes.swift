@@ -454,8 +454,14 @@ public struct SessionNotices: Equatable, Sendable {
     public let waiting: [WaitingChange]
     /// This device holds a key that may call them off.
     public let mayCancelWaiting: Bool
+    /// The changes in `waiting` that this app's own session signed. One signed elsewhere with a key this device also holds
+    /// (a synced passkey) is not among them.
+    package let madeHere: Set<String>
     public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false) {
-        self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting
+        self.init(notices: notices, waiting: waiting, mayCancelWaiting: mayCancelWaiting, madeHere: [])
+    }
+    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeHere: Set<String>) {
+        self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting; self.madeHere = madeHere
     }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }

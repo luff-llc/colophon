@@ -330,6 +330,13 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 * The session rebuilds `notices` after every sync, so each waiting change is shown with its due time on every sync (spec §17.5
   "Showing on sync"). 0.5 defines no notice delivery.
 
+`ColophonHosts.Library` also tells of `waiting` and `pending` by a local notification, on the device itself. When a sync has
+read all the history one of the homes shows and the app is not in front, each change is told of once, unless this app's own session signed it. A change signed
+elsewhere with a key this device also holds, such as a synced passkey, is told of. What the app's coming to the front held back is tried again when it leaves it, or at the next sync. The text names no device or key, since it
+can show on a locked screen. For this an app asks for the permission for notifications itself and calls
+`Library.backgroundRefresh()` from a `BGAppRefreshTask`. iOS decides when that runs, so nothing here promises that the person
+hears of a change before it takes effect. Two apps on one device share nothing about this: each tells of the same change once.
+
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
 
 ## Lock

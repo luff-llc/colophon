@@ -75,6 +75,7 @@ AccountEngine.exchange_abort
 AccountEngine.exchange_answer
 AccountEngine.exchange_begin_call
 AccountEngine.exchange_check_unused
+AccountEngine.exchange_history_read
 AccountEngine.exchange_homes
 AccountEngine.exchange_next
 AccountEngine.exchange_provide_call

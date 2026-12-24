@@ -1968,6 +1968,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func exchangeBeginCall(home: String, ticket: UInt64, key: Data, entropy: Data) throws  -> AccountAction
     
     /**
+     * Whether this pass read the history `home` showed: its head was accepted and is covered here.
+     * Ask when a pass is done, before the next one starts.
+     */
+    func exchangeHistoryRead(home: String) throws  -> Bool
+    
+    /**
      * Finish a paired suggestion once, with the engine that prepared it.
      */
     func finishToolProposal(proposal: ToolProposal, signatures: [Signature]) throws  -> Written
@@ -3986,6 +3992,20 @@ open func exchangeBeginCall(home: String, ticket: UInt64, key: Data, entropy: Da
         FfiConverterUInt64.lower(ticket),
         FfiConverterData.lower(key),
         FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether this pass read the history `home` showed: its head was accepted and is covered here.
+     * Ask when a pass is done, before the next one starts.
+     */
+open func exchangeHistoryRead(home: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_exchange_history_read(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(home),uniffiCallStatus
     )
 })
 }
@@ -23807,6 +23827,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_begin_call() != 45599) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_history_read() != 36917) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal() != 60281) {

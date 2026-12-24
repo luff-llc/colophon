@@ -414,8 +414,8 @@ struct Home {
     /// This pass's head, when it names an entry the account does not hold yet: judged again once
     /// the authority pull is complete (§13.3: the history is fetched further if needed).
     ahead: Option<Vec<u8>>,
-    /// The seq this pass's head covers, when the account accepted it (it is on our branch).
-    head_seq: Option<u64>,
+    /// The seq and digest of the history entry this pass's latest head covers, when the account accepted it.
+    accepted_head: Option<(u64, String)>,
     /// The request in flight, and whether it carried a call (for the 401 retry).
     last_item: Option<Queued>,
     carried_call: bool,
@@ -478,7 +478,7 @@ impl Default for Home {
             awaiting: None,
             provided: None,
             ahead: None,
-            head_seq: None,
+            accepted_head: None,
             last_item: None,
             carried_call: false,
             pass_pages: 0,
@@ -611,6 +611,18 @@ pub struct State {
     recordings: Recordings,
     /// Homes that have receipted an object: object digest to home IDs. Local memory only.
     receipted: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// The history entry a home's head says it covers, not verified here.
+fn claimed_head(head: &[u8]) -> Option<(u64, String)> {
+    let v = serde_json::from_slice::<Value>(head).ok()?;
+    let body = crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, 4_096).ok()?;
+    let body = serde_json::from_slice::<Value>(&body).ok()?;
+    let authority = &body["authority"];
+    Some((
+        authority["seq"].as_u64()?,
+        authority["digest"].as_str()?.to_owned(),
+    ))
 }
 
 fn is_public(tag: &Tag) -> bool {
@@ -872,7 +884,7 @@ impl<S: RecordSource> Engine<S> {
                 h.confirmed.clear();
                 h.faulted = false;
                 h.ahead = None;
-                h.head_seq = None;
+                h.accepted_head = None;
                 h.refreshed_for_call = false;
                 h.authority_refused = false;
                 h.pass_pages = 0;
@@ -930,6 +942,18 @@ impl<S: RecordSource> Engine<S> {
         self.flush_pulled(home, &mut report)?;
         self.store_unsaved_branch(&mut report);
         Ok(report)
+    }
+
+    /// Whether this pass read what `home` says is its history: the account accepted a head of the
+    /// home in this pass, and what that head covers is on the branch it holds now. Ask before the
+    /// next pass starts.
+    pub fn exchange_history_read(&self, home: &str) -> bool {
+        let branch = self.account.branch_digests();
+        self.exchange.homes.get(home).is_some_and(|h| {
+            h.accepted_head.as_ref().is_some_and(|(seq, digest)| {
+                branch.get(seq.saturating_sub(1) as usize) == Some(digest)
+            })
+        })
     }
 
     fn make_request(
@@ -1020,7 +1044,12 @@ impl<S: RecordSource> Engine<S> {
                 // The home's accepted head covers nothing beyond what we hold: there is nothing
                 // to pull, and the push needs no call (a device ahead of a home pushes to it
                 // even where reading the history needs a call it cannot build yet).
-                if self.home_mut(home).head_seq.is_some_and(|s| s <= after) {
+                if self
+                    .home_mut(home)
+                    .accepted_head
+                    .as_ref()
+                    .is_some_and(|(seq, _)| *seq <= after)
+                {
                     return Ok(());
                 }
                 self.enqueue(
@@ -1783,7 +1812,7 @@ impl<S: RecordSource> Engine<S> {
                 h.phase == Phase::Head
                     && h.inflight.is_none()
                     && !h.faulted
-                    && h.head_seq.is_some()
+                    && h.accepted_head.is_some()
                     && now.saturating_sub(h.heads_requested_ms) <= fresh
                     && h.remote.keys().all(|p| {
                         !matches!(paths::classify(p), Some(paths::Kind::Op { .. }))
@@ -2089,6 +2118,11 @@ impl<S: RecordSource> Engine<S> {
             return Ok(());
         }
         let now = self.account.now_ms();
+        let claimed = match objects.heads.as_slice() {
+            [head] => claimed_head(head),
+            _ => None,
+        };
+        let faults_before = report.faults.len();
         let mut pending = objects.pending.clone();
         // Store dependencies first so an interrupted host write can be reopened safely.
         pending.sort_by_key(|bytes| receipt(bytes).is_ok());
@@ -2127,6 +2161,12 @@ impl<S: RecordSource> Engine<S> {
             report
                 .faults
                 .push(Fault::ForeignAccount { home: home.into() });
+        }
+        // Also the head a home answers an upload with says how far it holds our history.
+        if report.faults.len() == faults_before && c.heads.accepted.iter().any(|h| h == home) {
+            if claimed.is_some() {
+                self.home_mut(home).accepted_head = claimed;
+            }
         }
         super::absorb(&mut report.changes, c);
         Ok(())
@@ -2289,7 +2329,10 @@ impl<S: RecordSource> Engine<S> {
                     heads: vec![r.body.clone()],
                     ..Default::default()
                 };
+                // The peer's own pass says what this device read from it.
+                let own = self.home_mut(peer).accepted_head.take();
                 self.merge_objects(o, report, peer)?;
+                self.home_mut(peer).accepted_head = own;
             }
             200 => report.faults.push(Fault::Malformed {
                 home: peer.into(),
@@ -2315,14 +2358,7 @@ impl<S: RecordSource> Engine<S> {
         last: bool,
         report: &mut Report,
     ) -> Result<()> {
-        let claimed = serde_json::from_slice::<Value>(&body)
-            .ok()
-            .and_then(|v| {
-                crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, 4_096)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            })
-            .and_then(|b| b["authority"]["seq"].as_u64());
+        let claimed = claimed_head(&body);
         let before = report.faults.len();
         let refused_before = report.changes.heads.refused.len();
         let accepted_before = report.changes.heads.accepted.len();
@@ -2341,7 +2377,9 @@ impl<S: RecordSource> Engine<S> {
                 // serves (§13.3: not wrong, but not to be hidden).
                 report.faults.push(Fault::HeadAhead { home: home.into() });
             } else {
-                self.home_mut(home).ahead = Some(body);
+                let h = self.home_mut(home);
+                h.ahead = Some(body);
+                h.accepted_head = None;
             }
         }
         if report.faults.len() == before {
@@ -2351,11 +2389,10 @@ impl<S: RecordSource> Engine<S> {
                 [accepted_before.min(report.changes.heads.accepted.len())..]
                 .iter()
                 .any(|h| h == home);
-            if let (Some(s), true) = (claimed, accepted) {
+            if let (Some((s, _)), true) = (claimed, accepted) {
                 let verified = self.account.head().0;
                 let h = self.home_mut(home);
                 h.acked = h.acked.max(s.min(verified));
-                h.head_seq = Some(s);
             }
         } else if !report.faults[before..]
             .iter()

@@ -1053,6 +1053,14 @@ import Observation
     @ObservationIgnored package var onPass: (@MainActor () -> Void)?
     /// A pass finished with every home (it sets `lastSynced`). The device flow keeps the time for the next launch.
     @ObservationIgnored package var onSynced: (@MainActor () -> Void)?
+    /// Called after an exchange in which a home showed all its history, before the next one starts, with the notices it left.
+    @ObservationIgnored package var onNoticesSynced: (@MainActor (SessionNotices) async -> Void)?
+    /// The notices of the last exchange that ended before anyone listened: the launch syncs before its session is handed out.
+    @ObservationIgnored private var unheardNotices: SessionNotices?
+    package func takeUnheardNotices() -> SessionNotices? {
+        defer { unheardNotices = nil }
+        return unheardNotices
+    }
 
     /// Shortens the successful-pass interval while a home has no live stream.
     package var livePollCeiling: Duration? = nil {
@@ -1083,7 +1091,10 @@ import Observation
             // Cancelling the newest pass (lock() does) cancels the one it waits behind, so the chain ends together.
             _ = await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
             guard let self, !Task.isCancelled else { return false }
+            let lease = self.context, generation = self.lockGeneration
+            await self.worker.startsReadingHomes()
             let ok = await self.runSync()
+            await self.tellWhatHomesShowed(lease, generation)
             await self.packAfterSync()
             await self.finishWaitingSlots()
             return ok
@@ -1092,6 +1103,11 @@ import Observation
         return await task.value
     }
     @ObservationIgnored private var syncChain: Task<Bool, Never>?
+    /// What one home has just shown is told of, however the rest of the sync ended.
+    private func tellWhatHomesShowed(_ lease: UUID, _ generation: UInt64) async {
+        guard let read = await worker.noticesReadFromHome(), canPublish(lease, generation) else { return }
+        if let onNoticesSynced { await onNoticesSynced(read) } else { unheardNotices = read }
+    }
     private func runSync() async -> Bool {
         let lease = context, generation = lockGeneration
         await restore()

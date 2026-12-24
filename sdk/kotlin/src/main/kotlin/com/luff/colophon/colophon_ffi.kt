@@ -1185,6 +1185,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_begin_call(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_history_read(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_is_locked(
@@ -1856,6 +1858,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_begin_call(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`key`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_history_read(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_finish_tool_proposal(`ptr`: Long,`proposal`: Long,`signatures`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_is_locked(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -3005,6 +3009,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_begin_call() and 0xFFFF) != 45599) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_history_read() and 0xFFFF) != 36917) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal() and 0xFFFF) != 60281) {
@@ -5803,6 +5810,12 @@ public interface AccountEngineInterface {
     fun `exchangeBeginCall`(`home`: kotlin.String, `ticket`: kotlin.ULong, `key`: kotlin.ByteArray, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * Whether this pass read the history `home` showed: its head was accepted and is covered here.
+     * Ask when a pass is done, before the next one starts.
+     */
+    fun `exchangeHistoryRead`(`home`: kotlin.String): kotlin.Boolean
+    
+    /**
      * Finish a paired suggestion once, with the engine that prepared it.
      */
     fun `finishToolProposal`(`proposal`: ToolProposal, `signatures`: List<Signature>): Written
@@ -8499,6 +8512,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterULong.lower(`ticket`),
         FfiConverterByteArray.lower(`key`),
         FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether this pass read the history `home` showed: its head was accepted and is covered here.
+     * Ask when a pass is done, before the next one starts.
+     */
+    @Throws(AccountException::class)override fun `exchangeHistoryRead`(`home`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_history_read(
+        it,
+        
+        FfiConverterString.lower(`home`),_status)
 }
     }
     )

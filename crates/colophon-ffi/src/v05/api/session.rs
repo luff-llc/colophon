@@ -77,6 +77,11 @@ impl AccountEngine {
             })
         })
     }
+    /// Whether this pass read the history `home` showed: its head was accepted and is covered here.
+    /// Ask when a pass is done, before the next one starts.
+    pub fn exchange_history_read(&self, home: String) -> Result<bool, AccountError> {
+        self.run(|e| Ok(e.exchange_history_read(&home)))
+    }
     /// Faults of the record source the host must show (it changed bytes it must never change).
     pub fn source_faults(&self) -> Result<Vec<SourceFault>, AccountError> {
         self.run(|e| {

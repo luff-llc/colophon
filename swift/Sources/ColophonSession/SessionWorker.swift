@@ -1009,6 +1009,17 @@ actor SessionWorker {
         if let kit = configuration.recoveryKeys, let id = try? await KeyCustody.keyID(of: kit) { ids.append(id) }
         return ids
     }
+    /// Whether, since the notices were last told of, a home showed its head in some pass and this device then held all that
+    /// head covers: it knows what waited there.
+    private var aHomeWasRead = false
+    /// A sync starts: what an earlier one read no longer counts.
+    func startsReadingHomes() { aHomeWasRead = false }
+    /// The notices to tell of after an exchange, or nil when no home was read since the last time. From the engine, not from the folder.
+    func noticesReadFromHome() async -> SessionNotices? {
+        guard aHomeWasRead, engine != nil, let notices = try? await currentNotices() else { return nil }
+        aHomeWasRead = false
+        return notices
+    }
     private func currentNotices() async throws -> SessionNotices {
         guard let engine else { return .empty }
         let keys = await localKeyIDs()
@@ -1020,21 +1031,24 @@ actor SessionWorker {
         let controllers = try await engine.run { try $0.controllers() }
         let ownerID = try? await KeyCustody.keyID(of: ownerController)
         let ownerMayVeto = controllers.first { $0.id == ownerID }.map { $0.roles.contains(.control) || $0.roles.contains(.recover) } ?? false
+            // Without its slot the key can't sign here yet.
+            && !raw.controllersWithoutSlot.contains(ownerID ?? "")
         let now = nowMs
         let pending = raw.pending.map { p in
             Pending(digest: p.digest, by: p.by, signers: p.signers, issuedMs: p.issuedMs, anchorSeq: p.anchorSeq, firstSeenSeq: p.firstSeenSeq,
                     dueMs: p.dueMs, vetoDeadlineMs: p.vetoDeadlineMs, fullSet: p.fullSet, components: p.components, removes: p.removes,
-                    adds: p.adds, vetoes: p.vetoes, vetoable: ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs.map { now <= $0 } ?? false))
+                    adds: p.adds, vetoes: p.vetoes, vetoable: ownerMayVeto && p.fullSet != true && !p.signers.contains { $0.id == ownerID } && (p.vetoDeadlineMs.map { now <= $0 } ?? false))
         }
         // This device's own bring-in permission is the journey's news, told in its own words (waiting, then "brought
         // in"): it raises no notice of its own.
         let own = ownImportMembers()
         let waiting = try await engine.run { try Self.waitingChanges($0) }.filter { change in
             change.admits.isEmpty || !change.admits.allSatisfy { own.contains($0.id) } || !change.addsKeys.isEmpty || !change.dropsKeys.isEmpty || change.homes
+                || !change.widens.isEmpty || !change.removes.isEmpty
         }
         return SessionNotices(notices: Notices(pending: pending, activations: raw.activations.filter { !journal.seenActivations.contains($0.seq) }, owed: raw.owed,
                                                controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome),
-                              waiting: waiting, mayCancelWaiting: ownerMayVeto)
+                              waiting: waiting, mayCancelWaiting: ownerMayVeto, madeHere: waiting.isEmpty ? [] : changesMadeHere())
     }
     /// Marks one activation seen, and nothing else: a pending transition is never dismissed by it (it stays until it is
     /// vetoed, activates or is dead). `shownSeq` moves up only over activations that are all seen, so an activation the
@@ -1812,6 +1826,23 @@ actor SessionWorker {
             return result
         } catch { await owner.lock(); throw error }
     }
+    /// Remembers the waiting change this session just signed, so this device doesn't tell its person of their own act. One
+    /// that can't be noted is told of.
+    private func noteChangesMadeHere(_ owner: ColophonEngine, before: Set<String>) async {
+        guard let waiting = try? await owner.run({ try Self.waitingChanges($0) }) else { return }
+        let now = Set(waiting.map(\.id)), made = now.subtracting(before)
+        // Calling changes off notes nothing: until that is saved, they still wait.
+        guard !made.isEmpty else { return }
+        let noted = changesMadeHere().intersection(now.union(before)).union(made)
+        do { try AtomicFile.write(JSONEncoder().encode(noted), to: madeHereURL) }
+        catch { NSLog("[colophon] a change made here could not be noted: %@", String(reflecting: error)) }
+    }
+    /// Apart from the journal, which another session on the same container may have written since this one read it.
+    private var madeHereURL: URL { journalURL.deletingLastPathComponent().appendingPathComponent("changes-made-here.json") }
+    /// The changes of law this app's own sessions signed that had to wait. One that no longer waits goes with the next one signed.
+    private func changesMadeHere() -> Set<String> {
+        (try? AtomicFile.read(madeHereURL, maximumBytes: 64 * 1024 * 1024)).flatMap { try? JSONDecoder().decode(Set<String>.self, from: $0) } ?? []
+    }
     private func ownerCustody() async throws -> KeyCustody {
         var list: [any AsyncKeyProvider] = [ownerController]
         if let kit = configuration.recoveryKeys { list.append(kit) }
@@ -1866,8 +1897,10 @@ actor SessionWorker {
     private func approveByLaw(_ raw: Data, terms: String, pairing: AccountPairing, owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws {
         let statement = try await owner.run { try $0.approveStatement(request: raw, termsJson: terms, signers: [ownerID]) }
         let vote = try await Self.vote(statement, by: ownerID, custody: custody)
-        let written = try await owner.execute(custody: custody) { engine in
-            try withEntropy(32) { try engine.beginApprove(request: raw, termsJson: terms, signers: [ownerID], evidence: [vote], pairing: pairing, entropy: $0) }
+        let written = try await notingChangesMadeHere(owner) {
+            try await owner.execute(custody: custody) { engine in
+                try withEntropy(32) { try engine.beginApprove(request: raw, termsJson: terms, signers: [ownerID], evidence: [vote], pairing: pairing, entropy: $0) }
+            }
         }
         try await persist(written, on: owner)
     }
@@ -1875,9 +1908,19 @@ actor SessionWorker {
     private func byLaw(_ change: String, owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws -> Written {
         let statement = try await owner.run { try $0.lawStatement(changeJson: change, keysJson: [], signers: [ownerID]) }
         let vote = try await Self.vote(statement, by: ownerID, custody: custody)
-        return try await owner.execute(custody: custody) { engine in
-            try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [vote], entropy: $0) }
+        return try await notingChangesMadeHere(owner) {
+            try await owner.execute(custody: custody) { engine in
+                try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [vote], entropy: $0) }
+            }
         }
+    }
+    /// Only the signature of `sign` comes in between, nothing from a home or another app: what waits afterwards and didn't
+    /// before was made here.
+    private func notingChangesMadeHere(_ owner: ColophonEngine, _ sign: () async throws -> Written) async throws -> Written {
+        let before = try? await owner.run { try Self.waitingChanges($0) }
+        let written = try await sign()
+        if let before { await noteChangesMadeHere(owner, before: Set(before.map(\.id))) }
+        return written
     }
     /// Named acts (their `{act, args}`) that stand or fall together, persisted, and what they leave owed.
     private func doActs(_ acts: [[String: Any]], owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws {
@@ -3510,8 +3553,11 @@ actor SessionWorker {
             loop: while true {
                 steps += 1
                 try Task.checkCancellation()
-                if steps > HomeLimits.stepsPerPass { stopped = .tooManySteps(HomeLimits.stepsPerPass); break homeLoop }
-                if ContinuousClock.now - started > HomeLimits.exchangeTime {
+                // A pass that already ended counts, however long it took.
+                var ended = false
+                if case .success(let ready)? = prefetched, ready.kind == .done { ended = true }
+                if !ended, steps > HomeLimits.stepsPerPass { stopped = .tooManySteps(HomeLimits.stepsPerPass); break homeLoop }
+                if !ended, ContinuousClock.now - started > HomeLimits.exchangeTime {
                     stopped = .tooSlow(seconds: Int(HomeLimits.exchangeTime.components.seconds)); break homeLoop
                 }
                 let step: ExchangeStep
@@ -3521,6 +3567,7 @@ actor SessionWorker {
                 if trackInputs, case .invalidated? = finalExchange { throw SessionError.staleRevision }
                 switch step.kind {
                 case .done:
+                    if owner == nil, (try? await engine.run { try $0.exchangeHistoryRead(home: home.id) }) == true { aHomeWasRead = true }
                     if let passInputs, !progress {
                         // Once two homes disagree, only a fresh sweep can establish agreement.
                         if result.settledHomes.isEmpty { result.signingInputs = passInputs }

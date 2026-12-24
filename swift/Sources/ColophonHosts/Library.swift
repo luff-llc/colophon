@@ -6,6 +6,8 @@ import Observation
 import os
 #if canImport(UIKit) && !os(watchOS)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 /// Who asks for the library.
@@ -59,7 +61,14 @@ public final class Library: Sendable {
     public static var shared: Library? { current.withLock { $0 } }
 
     @MainActor
-    public init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
+    public convenience init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
+        self.init(app: app, settings: settings, ceremonies: ceremonies, showing: { try await WaitingChangesTold.notify($0, $1) { await Host.front.now } })
+    }
+
+    /// `showing`: how a waiting change is shown, for a test.
+    @MainActor
+    package init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(),
+                 showing show: @escaping @Sendable (_ identifier: String, WaitingNotification) async throws -> Bool) {
         let scheduler = LibraryScheduler()
         var app = app
         app.scheduler = scheduler
@@ -67,7 +76,9 @@ public final class Library: Sendable {
         self.scheduler = scheduler
         outbox = LibraryOutbox(folder: app.privateContainer, secrets: app.keychain.secrets)
         flow = DeviceLibraryFlow(app: app, settings: settings, ceremonies: ceremonies)
-        host = Host(flow: flow, scheduler: scheduler, outbox: outbox)
+        host = Host(flow: flow, scheduler: scheduler, outbox: outbox,
+                    told: WaitingChangesTold(file: app.privateContainer.appendingPathComponent("waiting-changes-told.json"),
+                                             front: { await Host.front }, show: show))
         host.start()
         Self.current.withLock { $0 = self }
     }
@@ -167,11 +178,14 @@ public final class Library: Sendable {
     }
 
     /// A background task the system granted (`BGAppRefreshTask`): opens the library, applies what waits, and runs one
-    /// exchange with its homes. Returns whether the exchange finished.
+    /// exchange with its homes. Returns whether the exchange finished. Once it has read all the history one home
+    /// shows, the person gets a notification for each new change waiting to take effect, if the app has their permission for
+    /// notifications; also when another home could not be reached.
     @discardableResult
     public func backgroundRefresh() async -> Bool {
         guard let handle = try? await ready(.background) else { return false }
         await host.drainOutbox()
+        await host.tellWaitingChanges(of: handle.session)?.value
         return await handle.session.syncNow()
     }
 
@@ -223,9 +237,11 @@ private actor Opener {
     private var path: NWPathMonitor?
     private var lastPath: NWPath.Status?
     private var lastSynced: Date?
+    private let told: WaitingChangesTold
+    private var telling: Task<Void, Never>?
 
-    init(flow: DeviceLibraryFlow, scheduler: LibraryScheduler, outbox: LibraryOutbox) {
-        self.flow = flow; self.scheduler = scheduler; self.outbox = outbox
+    init(flow: DeviceLibraryFlow, scheduler: LibraryScheduler, outbox: LibraryOutbox, told: WaitingChangesTold) {
+        self.flow = flow; self.scheduler = scheduler; self.outbox = outbox; self.told = told
     }
 
     func start() {
@@ -246,6 +262,14 @@ private actor Opener {
         let application = UIApplication.value(forKey: "sharedApplication") as? UIApplication
         inForeground = application.map { $0.applicationState != .background } ?? true
         #endif
+        #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Self.timesInFront += 1 }
+        })
+        observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tellWhatTheFrontHeldBack() }
+        })
+        #endif
         let mode = currentMode
         Task { [scheduler] in await scheduler.setMode(mode) }
     }
@@ -260,6 +284,7 @@ private actor Opener {
 
     private func foreground() {
         inForeground = true
+        Self.timesInFront += 1
         streams?.foreground()
         approvalStreams?.foreground()
         Task { [scheduler] in await scheduler.setMode(.foreground) }
@@ -269,6 +294,7 @@ private actor Opener {
         inForeground = false
         let mode = currentMode
         let session = flow.session
+        tellWhatTheFrontHeldBack()
         Task { [scheduler, flow] in
             await scheduler.setMode(mode)
             await flow.enteredBackground()
@@ -345,7 +371,49 @@ private actor Opener {
             lastSynced = synced
             Task { [outbox] in await outbox.synced(at: synced) }
         }
-        if session != nil { Task { await drainOutbox() } }
+        if let session {
+            tellWaitingChanges(of: session)
+            Task { await drainOutbox() }
+        }
+    }
+
+    /// How often the app came to the front since it was launched.
+    static var timesInFront = 0
+    static var front: WaitingChangesTold.Front { .init(now: inFront, times: timesInFront) }
+    /// Whether the person has the app before them, where its notice cards show what waits.
+    private static var inFront: Bool {
+        #if canImport(UIKit) && !os(watchOS)
+        // `UIApplication.shared` is not for extensions, which are never in front in this sense.
+        let application = UIApplication.value(forKey: "sharedApplication") as? UIApplication
+        return application.map { $0.applicationState != .background } ?? false
+        #elseif canImport(AppKit)
+        return NSApp?.isActive ?? false
+        #else
+        return false
+        #endif
+    }
+
+    private func tellWhatTheFrontHeldBack() {
+        guard let session = flow.session, let library = session.libraryID else { return }
+        let notices = session.notices, mine = flow.ownKeyIDs
+        Task { [told] in await told.leftFront(notices, library: library, mine: mine) }
+    }
+
+    /// From now on each sync of `session` that read all the history a home shows ends by telling of the changes that wait, as it left them.
+    /// The launch's own sync can be over by now: what that one left is told of by the task returned.
+    @discardableResult
+    func tellWaitingChanges(of session: ColophonSession) -> Task<Void, Never>? {
+        let tell: @MainActor (SessionNotices) async -> Void = { [weak self, weak session] notices in
+            guard let self, let session, session === flow.session, let library = session.libraryID else { return }
+            await told.tell(notices, library: library, mine: flow.ownKeyIDs)
+        }
+        // What a later sync left is never overtaken by what the launch's did.
+        session.onNoticesSynced = { [weak self] notices in
+            await self?.telling?.value
+            await tell(notices)
+        }
+        if let unheard = session.takeUnheardNotices() { telling = Task { await tell(unheard) } }
+        return telling
     }
 
     func drainOutbox() async {
