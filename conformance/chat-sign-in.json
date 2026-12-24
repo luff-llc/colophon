@@ -172,6 +172,27 @@
    }
   },
   {
+   "name": "neighbours of what is refused",
+   "body": {
+    "name": "a⠁bㅥc d",
+    "clientId": "chat.example",
+    "redirect": "https://chat.example/callback?x=1",
+    "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+    "scopes": [
+     "library.read",
+     "library.propose"
+    ],
+    "ends": null
+   },
+   "nonce": "0000000000000000000000000000000000000000000000000000000000000001",
+   "expect": {
+    "digest": "170e281177d3834531d96c05e2e8f3ec8feefe762426c667e979b384fbda3041",
+    "code": "214-419",
+    "returnsTo": "chat.example",
+    "toApp": false
+   }
+  },
+  {
    "name": "an app on the same computer",
    "body": {
     "name": "Chat",
@@ -375,6 +396,24 @@
    "name": "a space around the client",
    "set": {
     "clientId": "chat.example "
+   }
+  },
+  {
+   "name": "a paragraph separator in the name",
+   "set": {
+    "name": "Chat x"
+   }
+  },
+  {
+   "name": "a port with a zero in front",
+   "set": {
+    "redirect": "https://chat.example:0443/cb"
+   }
+  },
+  {
+   "name": "a sentence that is no text",
+   "set": {
+    "client": 7
    }
   },
   {

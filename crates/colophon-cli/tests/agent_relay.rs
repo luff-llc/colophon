@@ -437,10 +437,11 @@ fn changes_put_into_a_request_by_others_are_never_made() {
     assert_eq!(refused.reason(), "notAllowed");
 
     // One yes makes all of an item or none of it: here the app's own rules refuse the second part.
-    let two = json!({"0": {"form": "offer", "kind": "plant", "id": "p2", "label": "Basil: to the sill", "was": {"place": "kitchen"}, "set": {"place": "sill"}},
+    let two = json!({"0": {"form": "offer", "kind": "plant", "id": "p2", "label": "Basil: to the sill", "condition": "if it\nstays dry", "was": {"place": "kitchen"}, "set": {"place": "sill"}},
         "1": {"form": "offer", "kind": "chore", "id": "z.1", "label": "", "set": {"title": 7}, "with": 0}});
     g.set("request", json!({"id": "z", "at": now, "status": "working", "by": agent, "since": now, "reply": "", "changes": two}));
     let shown = colophon_cli::commands::run(&mut env(&g.owner, g.relay.port), &colophon_cli::args::parse(&strs(&["agent", "show", "--brief", &file("brief.json")])).unwrap()).unwrap();
+    assert!(shown.text.as_deref().unwrap().contains("offered: Basil: to the sill, only if: \"if it stays dry\"  (z.0)"), "{:?}", shown.text);
     assert!(shown.text.as_deref().unwrap().contains("with it: chore {\"title\":7}"), "the parts are shown: {:?}", shown.text);
     g.on(&g.owner, "take", &["z.0"]).unwrap_err();
     assert_eq!(g.record("plant", "p2")["place"], "kitchen", "the first part was taken back");
@@ -460,7 +461,10 @@ fn changes_put_into_a_request_by_others_are_never_made() {
         if by_hand {
             g.set("plant", json!({"id": "p2", "place": "sill"}));
         }
+        let last = || g.run(&g.owner, &["query", "garden__get", "--input", r#"{"kind": "plant", "id": "p2"}"#])["result"]["value"]["updated"].clone();
+        let before = last();
         g.on(&g.agent, "run", &["--once", "--command", &program()]).unwrap();
+        assert_eq!(last() == before, by_hand, "written and taken back, or never touched");
         let r = g.request(id);
         assert_eq!((&r["status"], &r["left"]), (&json!("done"), &json!(2)), "{r}");
         assert!(["0", "1"].iter().all(|n| r["changes"][n]["form"] == "refused"), "none of it counts as done: {r}");

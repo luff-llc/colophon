@@ -60,8 +60,9 @@
 //!    that the words were said, not that they mean the change: that is the agent's reading, and why
 //!    everything done can be undone. In particular it does not show that the words were not denied ("don't put
 //!    milk on the list"), hung on a condition, or meant for more than once: a quote can leave out the "not".
-//!    The model can say so itself: a change with a `condition`, the words it hangs on, is always an offer, and the
-//!    app shows them. That only ever holds a change back. An app whose changes last, such as a rule about what never to suggest, checks for that itself, or offers them.
+//!    The model can say so itself: a change with a `condition`, the words it hangs on, is offered or dropped and never
+//!    done. That only ever holds a change back. They are the model's words, and nobody checks them: an app shows them
+//!    apart from the quote, wherever the person says yes. An app whose changes last, such as a rule about what never to suggest, checks for that itself, or offers them.
 //! 2. Everything else is an **offer**, which the person takes or leaves.
 //! 3. Removing something is done when the person asked for it, since it can be undone, and is otherwise
 //!    always an offer, whatever is allowed.
@@ -534,7 +535,7 @@ fn one(
     let removes = brief.remove.iter().any(|f| set.get(f) == Some(&Value::Bool(true)));
     let allowed = ground.allows.iter().any(|a| covers(a, ground, kind, &set, before.is_none()));
     // The model may hold a change back by itself, never let one through.
-    let condition = text("condition");
+    let condition = condition_of(change);
     let done = !ground.offers_only && condition.is_none() && (quote.is_some() || allowed && !removes);
     let why = text("why");
     let asked = ground.text.is_some();
@@ -587,9 +588,19 @@ fn one(
         out["why"] = json!(cut(w, 1000));
     }
     if let Some(c) = condition {
-        out["condition"] = json!(cut(c, 1000));
+        out["condition"] = json!(cut(&c, 1000));
     }
     Ok(out)
+}
+
+/// What a change hangs on. Whatever stands there counts, also something that is no text: only `null`, or a text of
+/// nothing but white space (Unicode's White_Space, which U+FEFF is not), says that there is no condition.
+fn condition_of(change: &Value) -> Option<String> {
+    match change.get("condition") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Some(other) => Some(other.to_string()),
+    }
 }
 
 /// Whether a standing permission covers a change: this agent, this kind, every field, in time.

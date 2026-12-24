@@ -239,6 +239,11 @@ fn writes(dir: &crate::dir::MemberDir, namespace: &str) -> bool {
 /// Said before the person approves, in this program's own words, whatever the relay sends.
 const RELAY_READS: &str = "The relay can read what it asks for and what it gets.";
 
+/// The relay's own sentence, marked as such.
+fn relay_says(note: &str) -> String {
+    if note.is_empty() { String::new() } else { format!(" The relay says: {note:?}.") }
+}
+
 /// Where a sign-in returns to, in words: an app's own scheme can look like a site. It comes before the name the
 /// chat app gives itself, which can hold anything.
 fn place(returns_to: &str) -> String {
@@ -356,10 +361,11 @@ pub fn command(
                 (Some(secs), []) if approve => {
                     let p = pairings.next_pending(env, secs)?;
                     env.say(&format!(
-                        "A chat app that returns to {} asks for access. It calls itself {:?} ({}). {RELAY_READS} Its code: {}",
+                        "A chat app that returns to {} asks for access. It calls itself {:?} ({}). {RELAY_READS}{} Its code: {}",
                         place(colophon_core::gateway::sign_in::returns_to(p["redirect"].as_str().unwrap_or("?"))),
                         p["name"].as_str().unwrap_or("?"),
                         p["clientId"].as_str().unwrap_or("?"),
+                        relay_says(p["client"].as_str().unwrap_or_default()),
                         p["code"].as_str().unwrap_or("?")
                     ));
                     let shown = match code {
@@ -1025,9 +1031,10 @@ fn tunnel_loop(
                     );
                     let _ = pairings.write_json(CODE_REPLY, &json!({"code": c}));
                 }
-                GatewayEvent::PairingRequested { name, returns_to, code, .. } => eprintln!(
-                    "colophon mcp: a chat app that returns to {} asks for access. It calls itself {name:?}. {RELAY_READS} Its code is {code}. Allow it with `colophon mcp-approve {code}`.",
-                    place(returns_to)
+                GatewayEvent::PairingRequested { name, client, returns_to, code } => eprintln!(
+                    "colophon mcp: a chat app that returns to {} asks for access. It calls itself {name:?}. {RELAY_READS}{} Its code is {code}. Allow it with `colophon mcp-approve {code}`.",
+                    place(returns_to),
+                    relay_says(client)
                 ),
                 GatewayEvent::Access(a) => {
                     // The relay asks for proof once per connection: sign it with this member's key.

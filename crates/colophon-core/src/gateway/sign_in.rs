@@ -62,7 +62,7 @@ impl SignIn {
             return Err(bad("the client ID"));
         }
         let note = b["client"].as_str().unwrap_or_default().to_string();
-        if note.len() > 256 || note.chars().any(unseen) {
+        if !(b["client"].is_null() || b["client"].is_string()) || note.len() > 256 || note.chars().any(unseen) {
             return Err(bad("at most a sentence for the person in client"));
         }
         let redirect = b["redirect"].as_str().unwrap_or_default().to_string();
@@ -160,7 +160,7 @@ fn returns(v: &str) -> bool {
                 Some((n, port)) if n.starts_with('[') => (n, port),
                 _ => host.find(':').map_or((host, ""), |at| host.split_at(at)),
             };
-            let port = port.is_empty() || port.strip_prefix(':').is_some_and(|p| p.bytes().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|p| p > 0));
+            let port = port.is_empty() || port.strip_prefix(':').is_some_and(|p| !p.starts_with('0') && p.bytes().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok());
             !name.is_empty() && port && !host.contains('@') && (scheme == "https" || ["127.0.0.1", "localhost", "[::1"].contains(&name))
         }
         Some((scheme, _)) => {

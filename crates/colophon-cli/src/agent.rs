@@ -1020,15 +1020,22 @@ fn show(env: &mut Env, wanted: Option<&str>, brief: &Brief) -> CliResult<Reply> 
         said.push_str(&format!("{asked}\n  {came}. {}\n", text(r, "reply")));
         for c in changes.iter().filter(|c| c["request"] == r["id"] && !c["with"].is_u64()) {
             let how = c["answer"].as_str().unwrap_or(if c["form"] == "done" { "done" } else { "offered" });
-            said.push_str(&format!("  {how}: {}  ({})\n", text(c, "label"), text(c, "ref")));
+            // What a yes would pass over is read before it is given: the words a change hangs on, on its own line.
+            let only = |c: &Value| c["condition"].as_str().map(|w| format!(", only if: {:?}", one_line(w))).unwrap_or_default();
+            said.push_str(&format!("  {how}: {}{}  ({})\n", one_line(&text(c, "label")), only(c), text(c, "ref")));
             // One yes makes every part, so every part is shown.
             for part in changes.iter().filter(|p| p["request"] == r["id"] && p["with"].as_u64().is_some_and(|h| text(c, "ref").ends_with(&format!(".{h}")))) {
                 let what = Some(text(part, "label")).filter(|l| !l.is_empty()).unwrap_or_else(|| format!("{} {}", text(part, "kind"), part["set"]));
-                said.push_str(&format!("    with it: {what}\n"));
+                said.push_str(&format!("    with it: {}{}\n", one_line(&what), only(part)));
             }
         }
     }
     Ok(ok(json!({"ok": true, "agents": agents, "requests": requests, "changes": changes}), said.trim_end().to_string()))
+}
+
+/// A text of the model's on one line of the terminal, so that it can't pass for a line of this program's.
+fn one_line(text: &str) -> String {
+    crate::words::plain(&text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 fn respond(env: &mut Env, wanted: Option<&str>, brief: &Brief, verb: &str, id: &str) -> CliResult<Reply> {
