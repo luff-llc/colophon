@@ -143,6 +143,20 @@ pub fn without(v: &Validator, gone: &Validator) -> Validator {
     }
 }
 
+/// The law in which `gone` holds no grant any more: it is taken out of every holder, whatever stands
+/// beside it, and a grant nobody is left to hold goes. `None` if it held none.
+pub fn without_holder(law: &Law, gone: &Validator) -> Option<Law> {
+    let mut next = law.clone();
+    next.grants.retain_mut(|g| {
+        if !names(&g.holder, gone) {
+            return true;
+        }
+        g.holder = without(&g.holder, gone);
+        g.holder != Validator::Nobody
+    });
+    (next != *law).then_some(next)
+}
+
 /// Does this validator name the source anywhere?
 pub fn names(v: &Validator, source: &Validator) -> bool {
     // Not `without(v, source) != *v`: taking nothing out of "1 of [a]" still rewrites it as "a".

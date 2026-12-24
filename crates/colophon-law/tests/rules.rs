@@ -2,8 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use colophon_law::evidence::law_digest;
 use colophon_law::file::{
-    law_json, open_law, parse_accounts, parse_grant, parse_json, parse_law, parse_link,
+    check_law, law_json, open_law, parse_accounts, parse_grant, parse_json, parse_law, parse_link,
     resolve_texts, Reading,
 };
 use colophon_law::leaving::{Departure, LeaveStatement};
@@ -12,7 +13,9 @@ use colophon_law::model::{
 };
 use colophon_law::modules::installed::{with_module, without_module};
 use colophon_law::modules::Refused;
-use colophon_law::rules::{ruled_at, ruled_leave, ruled_speaks, ruled_via, Answer, RuleUse, Says};
+use colophon_law::rules::{
+    ruled_at, ruled_leave, ruled_speaks, ruled_via, rules_moved, turns_on, Answer, RuleUse, Says,
+};
 use colophon_law::sealing::readers;
 use colophon_law::signed::new_keys_proven;
 use serde_json::{json, Value};
@@ -148,13 +151,13 @@ fn answer(world: &World, v: &Value) -> Value {
             .collect(),
         "warnings" => warnings(world, &target).into_iter().map(warning_json).collect(),
         "newKeys" => {
-            let next = parse_law(&v["law"]).expect("law reads");
+            let next = draft(&v["law"]);
             json!(new_keys_proven(world, &target, &next, &texts(&v["proven"])))
         }
         "install" => installed(law(), &draft(&v["law"])),
         "installOver" => installed(
             &parse_law(&v["old"]).expect("law reads"),
-            &parse_law(&v["law"]).expect("law reads"),
+            &draft(&v["law"]),
         ),
         "resolve" => {
             let layers = texts(&v["layers"]);
@@ -162,8 +165,11 @@ fn answer(world: &World, v: &Value) -> Value {
         }
         "withModule" => {
             let grants = v["grants"].as_array().expect("grants").iter();
-            let grants = grants.map(|g| parse_grant(g).expect("grant reads")).collect();
-            drafted(with_module(law(), &text(&v["mark"]), grants))
+            // a grant no law could hold is no grant
+            match grants.map(parse_grant).collect() {
+                Ok(grants) => drafted(with_module(law(), &text(&v["mark"]), grants)),
+                Err(_) => Value::Null,
+            }
         }
         "withoutModule" => drafted(without_module(law(), &text(&v["mark"]))),
         other => panic!("unknown kind {other}: this crate is behind the model"),
@@ -192,33 +198,57 @@ fn every_vector_about_rules_and_modules_matches_the_lean_model() {
         .map(|(n, w)| (n.clone(), parse_accounts(w).expect("world reads")))
         .collect();
     let count = check(include_str!("../conformance/rules.jsonl"), &worlds);
-    assert!(count > 2_000, "expected the full set, read {count}");
+    assert!(count >= 3_252, "expected the full set, read {count}");
 }
 
-/// Questions no one chose, answered by other readers: `node tools/attack.mjs --write FILE` beside the
-/// model writes them, with the world in each line.
+/// Questions no one chose, answered by other readers, and what they make of each law: a few are kept
+/// here, and `node tools/attack.mjs --write FILE` beside the model writes more.
 #[test]
 fn random_worlds_and_broken_files_get_the_answers_of_the_other_readers() {
+    let kept = check(
+        include_str!("../conformance/attack.jsonl"),
+        &BTreeMap::new(),
+    );
+    assert!(kept >= 1_000, "expected the kept ones, read {kept}");
     if let Some(file) = std::env::var_os("COLOPHON_LAW_ATTACK") {
         let lines = std::fs::read_to_string(file).expect("the lines");
-        println!("{} lines agree", check(&lines, &BTreeMap::new()));
+        let read = check(&lines, &BTreeMap::new());
+        assert!(read > kept, "only {read} lines");
+        println!("{read} lines agree");
     }
 }
 
+/// This law and what it becomes once installed are what the other readers wrote, and read again.
+fn same_law(law: &Law, old: &Law, v: &Value) {
+    check_law(law).expect("a law that was read can be read again");
+    assert_eq!(law_digest(law), text(&v["digest"]), "{v}");
+    let installed = old.can_change().then(|| law_digest(&old.install(law)));
+    assert_eq!(json!(installed), v["installed"], "{v}");
+}
+
 fn check(lines: &str, worlds: &BTreeMap<String, World>) -> usize {
-    let (mut count, mut wrong) = (0, vec![]);
+    let (mut count, mut wrong, mut laws) = (0, vec![], None);
     for line in lines.lines() {
         let v: Value = serde_json::from_str(line).expect("line reads");
+        if v["kind"] == "laws" {
+            laws = Some(parse_accounts(&v["laws"]).expect("world reads"));
+            continue;
+        }
         let got = if v["kind"] == "ruleText" {
             json!(rule_text(&text(&v["text"])))
         } else if v["kind"] == "lawread" {
             json!(match open_law(&text(&v["text"])) {
-                Reading::Law(_) => "law",
+                Reading::Law(law) => {
+                    if let (Some(world), Some(over)) = (&laws, v["over"].as_str()) {
+                        same_law(&law, world.law(over).expect("the old law"), &v);
+                    }
+                    "law"
+                }
                 Reading::UpdateRequired(_) => "update",
                 Reading::Malformed(_) => "malformed",
             })
-        } else if let Some(laws) = v.get("laws") {
-            answer(&parse_accounts(laws).expect("world reads"), &v)
+        } else if let Some(world) = &laws {
+            answer(world, &v)
         } else {
             answer(
                 worlds
@@ -245,4 +275,73 @@ fn check(lines: &str, worlds: &BTreeMap<String, World>) -> usize {
         wrong[..wrong.len().min(3)].join("\n")
     );
     count
+}
+
+#[test]
+fn a_change_of_rules_is_told_wherever_it_reaches() {
+    let rule = |n: u8| json!({ "rule": format!("{n:x}").repeat(64) });
+    let world = |n: u8, reach: &str| {
+        let holder = json!({ "both": [{ "key": "k" }, rule(3)] });
+        parse_accounts(&json!({
+            "far": { "use": rule(n), "sensitive": "nobody", "amend": "nobody", "defaultLevel": "use" },
+            "near": { "use": { "account": "far", "level": "use" }, "sensitive": "nobody", "amend": "nobody",
+                "defaultLevel": "sensitive", "levels": { "read": "use" },
+                "grants": [{ "id": "g", "holder": holder, "acts": ["write"], "reach": reach }] },
+        }))
+        .expect("a world")
+    };
+    let moved = |a: &World, b: &World| -> Vec<String> {
+        let told = rules_moved(a, b).into_iter();
+        told.map(|(account, what)| format!("{account} {what}"))
+            .collect()
+    };
+    let same = world(1, "use");
+    assert_eq!(moved(&same, &same), [""; 0]);
+    let read = moved(&same, &world(2, "use"));
+    assert!(
+        read.contains(&"near read".to_owned()) && !read.contains(&"near write".to_owned()),
+        "{read:?}"
+    );
+    assert_eq!(moved(&same, &world(1, "amend")), ["near write"]);
+    assert_eq!(moved(&world(1, "sensitive"), &world(1, "amend")), [""; 0]);
+}
+
+#[test]
+fn why_nobody_can_tell_names_only_the_rules_that_matter() {
+    let used = |n: u8| RuleUse::new(&n.to_string().repeat(64), &json!({})).expect("a rule");
+    let (a, b, c) = (used(1), used(2), used(3));
+    let holds = |yes: &[String]| [&a, &b].iter().all(|r| yes.iter().any(|y| y == r.voice()));
+    let all = || [a.clone(), b.clone(), c.clone()];
+    assert_eq!(turns_on(all(), &vec![], holds), [a.voice(), b.voice()]);
+    let says = vec![(a.voice().to_owned(), Answer::Yes)];
+    assert_eq!(turns_on(all(), &says, holds), [b.voice()]);
+}
+
+#[test]
+fn a_law_at_the_last_revision_offers_nothing_and_says_so() {
+    let mut last = Law::single(Validator::Key("k".into()));
+    last.revision = 9_007_199_254_740_991;
+    let mut next = last.clone();
+    next.grants = vec![
+        parse_grant(&json!({ "id": "g", "holder": "anyone", "acts": ["read"] })).expect("a grant"),
+    ];
+    last.grants = vec![
+        parse_grant(&json!({ "id": "g", "holder": "anyone", "acts": ["write"] })).expect("a grant"),
+    ];
+    let left = Departure {
+        account: "a".into(),
+        grant: "g".into(),
+        since: 0,
+    };
+    assert_eq!(last.restamped(&next), [""; 0]);
+    assert_eq!(last.still_left(&next, "a", &[left]), []);
+}
+
+#[test]
+fn a_key_named_like_a_rule_is_let_in_by_no_act() {
+    let law = Law::single(Validator::Key("k".into()));
+    let args = json!({ "key": "rule:x", "standing": "use" });
+    assert!(colophon_law::modules::named::build(&law, "a", "device.add", &args).is_err());
+    let args = json!({ "key": "k2", "standing": "use" });
+    assert!(colophon_law::modules::named::build(&law, "a", "device.add", &args).is_ok());
 }

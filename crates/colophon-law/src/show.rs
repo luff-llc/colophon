@@ -2,6 +2,9 @@
 //! The picture keeps "both" and "either" as junctions, so two co-owners who must act together
 //! look different from two who may act alone (GPT review gap E, 6 Dec 2026).
 
+use serde_json::Value;
+
+use crate::file::canonical;
 use crate::model::{Level, Validator, World};
 use crate::rules::RuleUse;
 
@@ -22,6 +25,16 @@ pub trait Names {
 pub struct Plain;
 impl Names for Plain {}
 
+/// A string as it is, unless that could be read as something else.
+fn word(s: &str) -> String {
+    let plain = s.chars().all(|c| c.is_alphanumeric() || "-_.:/+@#%".contains(c));
+    if plain && !s.is_empty() && serde_json::from_str::<Value>(s).is_err() {
+        s.to_owned()
+    } else {
+        Value::from(s).to_string()
+    }
+}
+
 /// "rule hours (from 9, to 17)".
 pub fn rule_text(r: &RuleUse, n: &dyn Names) -> String {
     let settings: Vec<String> = r
@@ -30,8 +43,8 @@ pub fn rule_text(r: &RuleUse, n: &dyn Names) -> String {
         .into_iter()
         .flatten()
         .map(|(k, v)| match v {
-            serde_json::Value::String(s) => format!("{k} {s}"),
-            v => format!("{k} {v}"),
+            Value::String(s) => format!("{} {}", word(k), word(s)),
+            v => format!("{} {}", word(k), canonical(v)),
         })
         .collect();
     let name = n.rule(r.digest());

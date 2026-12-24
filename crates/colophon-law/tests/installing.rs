@@ -357,7 +357,7 @@ fn a_preview_tells_other_code_and_moved_rules_and_says_all_a_grant_gives() {
     std::fs::write(&traded, law.to_string()).expect("written");
     let shown = w.ok(&["preview", "ada", traded.to_str().expect("path")]);
     assert!(
-        shown.contains("decided by other rules, or other settings: "),
+        shown.contains("may be decided by other rules, or other settings: "),
         "{shown}"
     );
 
@@ -407,4 +407,124 @@ fn a_change_whose_rule_stopped_saying_yes_is_refused_and_not_told_to_wait() {
     std::thread::sleep(std::time::Duration::from_millis(4100));
     let out = w.no(&["enact", "ada"]);
     assert!(out.contains("refused") && !out.contains("not yet"), "{out}");
+}
+
+#[test]
+fn revoking_who_does_a_modules_work_ends_it_though_a_rule_stands_beside_them() {
+    let w = World::new("revoke");
+    w.ok(&install(
+        SCRIBE,
+        &["--set", "hours.from=0h", "--set", "hours.to=24h"],
+    ));
+    w.ok(&["check", "ada", "notes.write", "--as", "helper"]);
+    w.ok(&["revoke", "ada", "helper", "--as", "ada"]);
+    w.no(&["check", "ada", "notes.write", "--as", "helper"]);
+    w.no(&["check", "ada", "notes.read", "--as", "helper"]);
+    assert_eq!(w.law()["grants"], serde_json::json!([]));
+    assert!(w
+        .no(&["revoke", "ada", "helper", "--as", "ada"])
+        .contains("holds no grant"));
+}
+
+#[test]
+fn nothing_goes_into_the_world_that_could_not_be_read_back() {
+    let w = World::new("deep");
+    let out = w.no(&install(SCRIBE, &["--set", r#"hours.a"b=x"#]));
+    assert!(out.contains("needs an escape"), "{out}");
+    // Each rule is one more `both` around the holder: 29 of them fit in a law and 30 do not.
+    let held_to = |n: usize| {
+        changed(&w, |m| {
+            let hours = m["rules"]["hours"].take();
+            let names: Vec<String> = (0..n).map(|i| format!("r{i}")).collect();
+            m["rules"] = names.iter().map(|r| (r.clone(), hours.clone())).collect();
+            let with = serde_json::json!({ "from": "0h", "to": "24h", "offset": "0h" });
+            m["asks"] = serde_json::json!([{ "id": "write", "acts": ["notes.write"],
+                "rules": names.iter().map(|r| (r.clone(), with.clone())).collect::<serde_json::Map<_, _>>() }]);
+        })
+    };
+    let out = w.no(&install(&held_to(30), &[]));
+    assert!(out.contains("no law file holds this law"), "{out}");
+    assert_eq!(w.ok(&["module", "list", "ada"]), "");
+    w.ok(&install(&held_to(29), &[]));
+    w.ok(&["check", "ada", "notes.write", "--as", "helper"]);
+
+    // The deepest law there is can be adopted, and the world around it still opens.
+    let mut law = w.law();
+    law["grants"] = serde_json::json!([]);
+    let mut deep = serde_json::json!({ "key": "k" });
+    for _ in 0..31 {
+        deep = serde_json::json!({ "either": ["nobody", deep] });
+    }
+    law["veto"] = deep.clone();
+    let file = w.0.join("deep.json");
+    std::fs::write(&file, law.to_string()).expect("written");
+    w.ok(&adopt(&file));
+    w.ok(&["show", "ada"]);
+    law["veto"] = serde_json::json!({ "either": ["nobody", deep] });
+    std::fs::write(&file, law.to_string()).expect("written");
+    w.no(&adopt(&file));
+    w.ok(&["evidence", "--verify"]);
+}
+
+#[test]
+fn a_module_without_grants_goes_into_a_law_whose_changes_wait() {
+    let w = World::new("waits-in");
+    let file = changed(&w, |m| {
+        let m = m.as_object_mut().expect("a module");
+        m.remove("asks");
+        m.remove("rules");
+    });
+    make_changes_wait(&w);
+    let mut as_helper = install(&file, &[]);
+    *as_helper.last_mut().expect("who") = "helper";
+    w.no(&as_helper);
+    assert_eq!(w.ok(&["module", "list", "ada"]), "");
+    w.ok(&install(&file, &[]));
+    assert!(w.ok(&["module", "list", "ada"]).starts_with("scribe ("));
+}
+
+#[test]
+fn a_module_without_grants_stays_when_nobody_can_tell_who_may_remove_it() {
+    let w = World::new("waits-unknown");
+    let file = changed(&w, |m| {
+        let m = m.as_object_mut().expect("a module");
+        m.remove("asks");
+        m.remove("rules");
+    });
+    w.ok(&install(&file, &[]));
+    let rule =
+        serde_json::json!({ "format": "colophon/rule/1", "engine": "later/1", "code": "AA==" });
+    let ruled = ruled_law(&w, &rule);
+    let mut law: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&ruled).expect("the law")).expect("JSON");
+    law["amendDelay"] = 1.into();
+    std::fs::write(&ruled, law.to_string()).expect("written");
+    w.ok(&adopt(&ruled));
+    let out = w.no(&["module", "remove", "ada", "scribe", "--as", "ada"]);
+    assert!(out.contains("cannot tell"), "{out}");
+}
+
+#[test]
+fn a_setting_that_changes_only_its_type_is_shown_as_that() {
+    let w = World::new("types");
+    w.ok(&install(SCRIBE, &["--set", "hours.n=1"]));
+    let out = w.ok(&install(SCRIBE, &["--set", r#"hours.n="1""#]));
+    assert!(
+        out.contains(r#"n "1""#) && out.contains("n 1") && !out.contains("other code"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_name_that_begins_with_dashes_can_still_be_said() {
+    let w = World::new("dashes");
+    let mut law = w.law();
+    law["grants"] = serde_json::json!([{ "id": "module:--scribe/read", "acts": ["notes.read"],
+        "holder": "anyone" }]);
+    let file = w.0.join("dashes.json");
+    std::fs::write(&file, law.to_string()).expect("written");
+    w.ok(&adopt(&file));
+    assert!(w.ok(&["module", "list", "ada"]).starts_with("--scribe"));
+    w.ok(&["module", "remove", "--as", "ada", "--", "ada", "--scribe"]);
+    assert_eq!(w.ok(&["module", "list", "ada"]), "");
 }

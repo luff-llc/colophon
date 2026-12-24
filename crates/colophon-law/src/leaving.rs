@@ -34,6 +34,9 @@ impl Law {
     /// installs the law. Another id or another holder makes a new grant, and live.
     /// Lean: `Law.stillLeft`.
     pub fn still_left(&self, new: &Law, account: &str, late: &[Departure]) -> Vec<Departure> {
+        if !self.can_change() {
+            return vec![];
+        }
         let had_left = |id: &str, since: u64| {
             late.iter()
                 .any(|d| d.account == account && d.grant == id && d.since == since)

@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::{refuse, Refused};
-use crate::file::{canonical, name, only_fields, parse_level, str_list, FileError};
+use crate::file::{canonical, check_law, name, only_fields, parse_level, str_list, FileError};
 use crate::model::{Act, Grant, Law, Level, Validator};
 use crate::rules::{RuleDocument, RuleUse};
 
@@ -230,7 +230,8 @@ pub fn installed(law: &Law) -> Vec<String> {
 }
 
 /// The law with these grants in place of whatever carried this mark: putting a module in, or
-/// upgrading it. Refused if the mark is not one, a grant does not carry it, or two share an id.
+/// upgrading it. Refused if the mark is not one, a grant does not carry it, two share an id, or no law
+/// file could hold the result.
 /// Lean: `Law.putIn`.
 pub fn with_module(law: &Law, mark: &str, grants: Vec<Grant>) -> Result<Law, Refused> {
     let mut next = without_module(law, mark)?;
@@ -243,6 +244,7 @@ pub fn with_module(law: &Law, mark: &str, grants: Vec<Grant>) -> Result<Law, Ref
         return refuse("two of the module's grants share an id");
     }
     next.grants.extend(grants);
+    check_law(&next).map_err(|e| Refused(e.0))?;
     Ok(next)
 }
 

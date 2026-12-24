@@ -22,7 +22,7 @@ use p256::ecdsa::SigningKey;
 use serde_json::{json, Map, Value};
 
 use crate::evidence::{self, Entry};
-use crate::file::{canonical, law_json, parse_json, parse_law, FileError};
+use crate::file::{canonical, check_law, law_json, parse_json, parse_law, FileError};
 use crate::model::{AccountId, KeyId, Law, Proposal, Statement, Validator, World};
 use crate::modules::installed::Module;
 use crate::rules::{ask, Question, RuleDocument, Says};
@@ -443,6 +443,7 @@ impl Store {
                 "a founding law claims no history: revision 0, every grant stamped 0".into(),
             ));
         }
+        check_law(&founding)?;
         let nonce = evidence::hex(&os_random::<16>()?);
         let id = account_id(&founding, &nonce);
         if self.world.accounts.contains_key(&id) {
