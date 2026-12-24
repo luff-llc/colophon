@@ -123,10 +123,11 @@ import ColophonKitStorage
         let fixture = try DeviceLibraryFlowTests.Fixture()
         let (app, _, session, _) = try await kept(fixture)
         session.stopSync()
-        for change: @MainActor (DeviceLibraryFlow) -> Void in [
+        let changes: [@MainActor @Sendable (DeviceLibraryFlow) -> Void] = [
             { $0.state = .unreachable }, { $0.state = .removed(RemovedDevice(since: nil, canStillRead: false)) },
             { $0.notice = LibraryNotice(kind: .openedWithout(name: "Another")) },
-        ] {
+        ]
+        for change in changes {
             let flow = DeviceLibraryFlow(app: app, settings: settings { current($0) })
             flow.showForTests(rows)
             #expect(flow.openingScreen == rows)
