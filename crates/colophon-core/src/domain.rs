@@ -404,6 +404,15 @@ pub trait ModuleState: Send + Sync {
         )
     }
 
+    /// The operations that have no effect here: invalid beside what this state holds, or waiting for
+    /// something it lacks. Takes the `read` query's `invalid` unless the module knows more.
+    fn without_effect(&self) -> std::collections::BTreeSet<String> {
+        let read = self.query("read", &Value::Object(Default::default())).unwrap_or(Value::Null);
+        read["invalid"].as_array().into_iter().flatten()
+            .filter_map(|row| Some(row.as_str().or_else(|| row["operation"].as_str())?.to_owned()))
+            .collect()
+    }
+
     /// Encode the projection for a device-local checkpoint, as JSON text written straight from the state.
     fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>>;
 
@@ -594,8 +603,12 @@ impl State {
         out
     }
 
-    pub(crate) fn conflict_count(&self) -> usize {
-        self.projection.conflict_count()
+    /// The operations a module holds without an effect (see [`ModuleState::without_effect`]).
+    pub(crate) fn without_effect(&self) -> std::collections::BTreeSet<String> {
+        match &self.projection {
+            ProjectionState::Module(state) => state.without_effect(),
+            _ => Default::default(),
+        }
     }
 
     pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {

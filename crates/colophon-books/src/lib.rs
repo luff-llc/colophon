@@ -751,6 +751,7 @@ impl BooksState {
                         author_label: &v["authorLabel"],
                         origin: s(v, "origin"),
                         clock: n.added.0 .0,
+                        revision: &n.added.2 .0,
                         at: v.get("created").cloned().unwrap_or(Value::Null),
                     },
                 )

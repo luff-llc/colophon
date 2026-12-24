@@ -583,6 +583,14 @@ fn a_chunk_opens_only_under_its_own_account_namespace_epoch_and_bytes() {
         e.read_blob(NOTES, &d.digest).unwrap(),
         BlobRead::Invalid(_)
     ));
+    // From the same bytes the same chunks are made again; from others, none.
+    let chunks = e.restore_blob(NOTES, &m, &bytes).unwrap();
+    assert!(chunks[1] == (m.chunks[1].path.clone(), ct1));
+    s.src.put(&chunks[1].0, chunks[1].1.clone());
+    assert!(matches!(e.read_blob(NOTES, &d.digest).unwrap(), BlobRead::Available(_)));
+    let mut other = bytes;
+    other[70_000] ^= 1;
+    assert!(e.restore_blob(NOTES, &m, &other).is_err());
 }
 
 #[test]
@@ -1265,6 +1273,35 @@ fn mark_test_copy(copy: &mut Fixture) {
     };
     let action = copy.account.begin_law(evidence, vec![sig]).unwrap();
     run(&mut copy.account, &copy.host, action);
+}
+
+/// A key that reads notes and not the notebooks they are in: a copy through it would hold none of
+/// them, so it leaves them out and counts them.
+#[test]
+fn a_copy_counts_what_needs_a_record_its_key_cannot_read() {
+    let mut source = create_v(&[NOTES], 1);
+    let writer = source.host.identity(40);
+    let reader = source.host.identity(41);
+    let terms = terms_for(&[(NOTES, "write")]);
+    admit(&mut source, &writer, "Writer", "device", terms.clone(), terms);
+    let terms = json!({"records": [{"namespace": NOTES, "access": "read", "kinds": ["addNote"]}]});
+    admit(&mut source, &reader, "Reader", "device", terms.clone(), terms);
+    let mut session = member_session(&source, &writer);
+    for (kind, payload) in [
+        ("createNotebook", json!({"id": "n", "title": "N"})),
+        ("addNote", json!({"id": "m", "notebook": "n", "text": "M"})),
+    ] {
+        let write = session
+            .begin_write(NOTES, kind, payload, colophon_core::v05::records::Level::Write, source.host.fresh())
+            .unwrap()
+            .unwrap();
+        let written = run(&mut session, &source.host, write);
+        merge_done(&mut source.account, &written, T0);
+    }
+    let notices = |member: &str| json!(member_session(&source, member).copy_plan().unwrap())["notices"].clone();
+    assert_eq!(notices(&writer), json!([]));
+    let left_out = notices(&reader);
+    assert_eq!((&left_out[0]["kind"], &left_out[0]["count"]), (&json!("addNote"), &json!(1)), "{left_out:#}");
 }
 
 #[test]

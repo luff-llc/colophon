@@ -130,6 +130,21 @@ impl BlobWriter {
             hash: Sha256::new(),
         })
     }
+    /// Seal the bytes of `manifest` again, exactly as they were: the same chunks at the same paths.
+    pub(crate) fn again(key: Vec<u8>, library: String, namespace: String, manifest: &BlobManifest, data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+        // One nonce seals one plaintext, so every part is what the manifest says before any is sealed.
+        let same = data.len() as u64 == manifest.descriptor.size
+            && data.chunks(CHUNK_BYTES).map(digest).eq(manifest.chunks.iter().map(|chunk| chunk.digest.clone()));
+        ensure(same, "The bytes are not those of this blob, or were divided otherwise")?;
+        let mut writer = Self::new(key, library, namespace, manifest.epoch, manifest.descriptor.media_type.clone(), [0; 32])?;
+        writer.manifest.upload.clone_from(&manifest.upload);
+        let stores = data.chunks(CHUNK_BYTES).map(|part| writer.push(part)).collect::<Result<Vec<_>>>()?;
+        ensure(
+            stores.iter().map(|(path, _)| path).eq(manifest.chunks.iter().map(|chunk| &chunk.path)),
+            "The blob's chunks are sealed otherwise",
+        )?;
+        Ok(stores)
+    }
     /// Seal at most 64 KiB and return (immutable path, ciphertext). Persist before publication.
     pub fn push(&mut self, plaintext: &[u8]) -> Result<(String, Vec<u8>)> {
         ensure(

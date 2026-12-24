@@ -21,11 +21,12 @@
 use crate::error::{CliError, CliResult};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The members' root: `COLOPHON_HOME`, else `~/.colophon`.
 pub fn default_root() -> CliResult<PathBuf> {
@@ -714,6 +715,8 @@ fn replaceable(path: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct Replica {
     dir: Arc<Dir>,
+    /// What a trial wrote: kept in memory over the files, and gone with it.
+    trial: Option<Arc<Mutex<BTreeMap<String, Vec<u8>>>>>,
 }
 
 impl Replica {
@@ -721,19 +724,34 @@ impl Replica {
     pub fn open(member: &MemberDir) -> CliResult<Self> {
         Ok(Self {
             dir: Arc::new(member.open(true)?.sub("replica", true)?),
+            trial: None,
         })
     }
     pub(crate) fn snapshot(member: &MemberDir) -> CliResult<Self> {
         Ok(Self {
             dir: Arc::new(member.open(false)?.sub("replica", false)?),
+            trial: None,
         })
+    }
+
+    /// The same files, where nothing that is stored from now on reaches the disk.
+    pub(crate) fn trial(&self) -> Self {
+        Self { dir: self.dir.clone(), trial: Some(Arc::default()) }
+    }
+
+    fn trial_files(&self) -> Option<std::sync::MutexGuard<'_, BTreeMap<String, Vec<u8>>>> {
+        self.trial.as_ref().map(|files| files.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// Every stored path, sorted; hidden and temporary files are not listed.
     pub fn listing(&self) -> CliResult<Vec<String>> {
         let mut out = Vec::new();
         walk(&self.dir, "", &mut out)?;
+        if let Some(files) = self.trial_files() {
+            out.extend(files.keys().cloned());
+        }
         out.sort();
+        out.dedup();
         Ok(out)
     }
     /// The directory holding `path`'s file, and the file's name.
@@ -750,6 +768,9 @@ impl Replica {
         Ok((d, file))
     }
     fn read_path(&self, path: &str) -> CliResult<Option<Vec<u8>>> {
+        if let Some(bytes) = self.trial_files().and_then(|files| files.get(path).cloned()) {
+            return Ok(Some(bytes));
+        }
         let (d, file) = match self.parent_of(path, false) {
             Ok(x) => x,
             Err(_) if !valid_store_path(path) => {
@@ -763,8 +784,10 @@ impl Replica {
     /// other bytes is refused, never replaced.
     pub fn store(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
         for (path, bytes) in stores {
-            let (d, file) = self.parent_of(path, true)?;
-            if let Some(old) = d.read(&file, colophon_core::v05::engine::MAX_RECORD as u64)? {
+            if !valid_store_path(path) {
+                return Err(CliError::local(format!("not a store path: {path}")));
+            }
+            if let Some(old) = self.read_path(path)? {
                 if &old == bytes {
                     continue;
                 }
@@ -774,6 +797,11 @@ impl Replica {
                     )));
                 }
             }
+            if let Some(mut files) = self.trial_files() {
+                files.insert(path.clone(), bytes.clone());
+                continue;
+            }
+            let (d, file) = self.parent_of(path, true)?;
             d.write_atomic(&file, bytes)?;
         }
         Ok(())

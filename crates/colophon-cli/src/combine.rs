@@ -3,6 +3,7 @@ use crate::commands::Reply;
 use crate::dir::{list_members, select_member, unusable_members, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
+use crate::upgrade::{merge_text, note_merge, try_merge};
 use crate::owner::{
     create_import_destination, library_expiry, split_home, COMBINE_IMPORTER, DEVICE,
 };
@@ -393,36 +394,46 @@ fn bring_in(
     } else {
         Session::open_snapshot(env, dir)?
     };
-    let from = source.engine.account();
-    let kept = into.engine.account();
-    let spaces = &into.member.namespaces;
-    let plan = Account::bring_in_plan(from, kept, spaces)?;
-    let mut result = json!(plan);
+    // Tried first, in memory: what it would do to the records of both is in the review.
+    let (mut result, tried) = try_merge(&source, &mut into.trial(env)?)?;
     result["from"] = json!(source.dir.account);
     result["into"] = json!(into.dir.account);
     let subject = json!([snapshot(&source), snapshot(into)]);
-    if reviewed("bring-in", subject, &mut result, review)? {
-        if !plan.blockers.is_empty() {
-            return Err(CliError::refused("notGranted", &plan.blockers.join(" ")));
-        }
-        let batches = Account::bring_in_batches(from, kept, spaces)?;
-        let before = kept.before_merge()?;
-        into.publish_imports(batches, |ns, digest| source.import_blob(env, ns, digest))?;
-        into.sync_import(env)?;
-        let check = into.engine.account().check_merge(
-            &before, source.engine.account(), &into.member.namespaces, &std::collections::BTreeSet::new(),
-        )?;
-        crate::upgrade::note_merge(&mut result, &check);
-        // What the two say differently about one thing was in the preview, and stays a conflict to
-        // settle. Anything else that changed was not asked for.
-        let conflicts = check.new_conflicts.values().sum::<usize>();
-        let whole = check.changed_records.is_empty() && check.refused.is_empty()
-            && conflicts <= plan.conflicts_expected.unwrap_or_default();
-        result["ok"] = json!(whole);
-        let text = format!("Brought in.{}", crate::upgrade::merge_text(&result));
-        return Ok(Reply { value: result, text: Some(text), exit: i32::from(!whole) });
+    if !reviewed("bring-in", subject, &mut result, review)? {
+        let text = tried.is_some().then(|| merge_text(&result)).filter(|text| !text.is_empty())
+            .map(|text| format!("Bringing this in would change more than it adds.{text}\nTo go on: --yes --review {}",
+                result["review"].as_str().unwrap_or_default()));
+        return Ok(Reply { value: result, text, exit: 0 });
     }
-    Ok(reply(result))
+    let blockers: Vec<_> = result["blockers"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !blockers.is_empty() {
+        return Err(CliError::refused("notGranted", &blockers.join(" ")));
+    }
+    let (from, kept) = (source.engine.account(), into.engine.account());
+    let spaces = into.member.namespaces.clone();
+    let batches = Account::bring_in_batches(from, kept, &spaces)?;
+    let tried = tried.ok_or_else(|| CliError::refused("unavailable", "this could not be tried first"))?;
+    if !tried.check.refused.is_empty() {
+        return Err(CliError::refused("conflict", &format!(
+            "some changes would have no effect in the kept library, so nothing was brought in.{}", merge_text(&result),
+        )));
+    }
+    let before = kept.before_merge()?;
+    into.publish_imports(batches, |ns, digest| source.import_blob(env, ns, digest))?;
+    into.sync_import(env)?;
+    let check = into.engine.account().check_merge(&before, source.engine.account(), &spaces, &tried.absent)?;
+    let whole = check == tried.check;
+    if !whole {
+        // Someone else wrote to the kept library meanwhile, or this did what the trial had not shown.
+        note_merge(&mut result, &check);
+    }
+    result["ok"] = json!(whole);
+    let text = format!(
+        "{}{}",
+        if whole { "Brought in." } else { "Brought in, and the kept library is NOT as the preview showed." },
+        merge_text(&result),
+    );
+    Ok(Reply { value: result, text: Some(text), exit: i32::from(!whole) })
 }
 
 fn close_aside(

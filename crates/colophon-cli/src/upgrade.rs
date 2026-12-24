@@ -15,7 +15,7 @@ use crate::owner::{
 use crate::transport::{HttpRequest, Transport};
 use colophon_core::blobs::BlobRead;
 use colophon_core::imports::ImportChild;
-use colophon_core::v05::account::{Account, CopyPlan, UpgradeCheck};
+use colophon_core::v05::account::{Account, CopyPlan, MergeCheck, UpgradeCheck};
 use colophon_core::v05::encoding::is_lower_hex;
 use colophon_core::v05::write::format_date;
 use colophon_core::v05::engine::exchange::Response;
@@ -96,7 +96,7 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
             unread.join(", "),
         )));
     }
-    let waiting = old.account().unanswered_proposals();
+    let waiting = old.account().unanswered_proposals(&old.readers());
     if waiting != 0 {
         return Err(CliError::refused("conflict", &format!(
             "{waiting} suggestions are unanswered, and only an answer can be moved: accept or decline \
@@ -202,7 +202,7 @@ fn rehearse_in(env: &Env, old: &mut Old, other: Option<&Old>, folder: &Folder) -
     let again = new.engine.account().upgrade_batches(&plan)?.len();
     let check = old.compare(new.engine.account(), &absent)?;
     let mut same = check.same && again == 0 && absent.is_empty() && old.require_whole().is_ok() && old.unread().is_empty()
-        && old.check_reads().is_ok() && old.account().unanswered_proposals() == 0;
+        && old.check_reads().is_ok() && old.account().unanswered_proposals(&old.readers()) == 0;
     result["check"] = json!(check);
     if let Some(other) = other {
         let mut added = add(other, &mut new)?;
@@ -243,16 +243,31 @@ fn freshness(key: &Session) -> (u64, usize) {
 /// Bring the second library's records into the rehearsal's, as `combine --bring-in` does.
 fn add(library: &Old, into: &mut Session) -> CliResult<Value> {
     let (other, from) = (&library.keys[0], library.account());
+    let (mut result, check) = try_merge(other, into)?;
+    // What this key cannot read is unknown here, so it can never count as arrived.
+    let unread = from.unread(&[from]);
+    let held = from.held_back(&[from], &library.copies(), &unread);
+    let nothing = |field: &str| result[field].as_object().is_none_or(serde_json::Map::is_empty);
+    let whole = check.is_some_and(|Merged { check, .. }| check.kept_whole() && check.differs_from_source.is_empty())
+        && result["left"] == 0 && result["filesNotHere"] == 0 && nothing("cantBringHere")
+        && unread.is_empty() && only_for_good(&held) && library.check_reads().is_ok() && from.unanswered_proposals(&[from]) == 0;
+    result["from"] = json!(from.id().as_str());
+    result["unread"] = json!(unread);
+    result["held"] = json!(held);
+    result["ok"] = json!(whole);
+    Ok(result)
+}
+
+/// Bring what `into` lacks of another library into it, but the files that are not on this computer, and
+/// say what that did to the records of both. Run on a trial, it shows what a bring-in would do. No check
+/// when nothing could be brought in.
+pub(crate) fn try_merge(other: &Session, into: &mut Session) -> CliResult<(Value, Option<Merged>)> {
+    let from = other.engine.account();
     let spaces = into.member.namespaces.clone();
     let plan = Account::bring_in_plan(from, into.engine.account(), &spaces)?;
     let mut result = json!(plan);
-    // What this key cannot read is unknown here, so it can never count as arrived.
-    let unread = from.unread(&[from]);
-    result["from"] = json!(from.id().as_str());
-    result["unread"] = json!(unread);
-    result["ok"] = json!(false);
     if plan.imports.require_clear().is_err() || !plan.blockers.is_empty() {
-        return Ok(result);
+        return Ok((result, None));
     }
     let mut files = std::collections::BTreeMap::new();
     let mut absent = BTreeSet::new();
@@ -282,19 +297,20 @@ fn add(library: &Old, into: &mut Session) -> CliResult<Value> {
         .count();
     // All that the two held must still be there, side by side.
     let check = into.engine.account().check_merge(&before, from, &spaces, &absent)?;
-    let held = from.held_back(&[from], &library.copies(), &unread);
     result["filesNotHere"] = json!(absent.len());
     result["left"] = json!(left);
     note_merge(&mut result, &check);
-    result["held"] = json!(held);
-    result["ok"] = json!(left == 0 && unread.is_empty() && plan.cant_bring_here.is_empty()
-        && absent.is_empty() && check.kept_whole() && check.differs_from_source.is_empty()
-        && only_for_good(&held) && library.check_reads().is_ok() && from.unanswered_proposals() == 0);
-    Ok(result)
+    Ok((result, Some(Merged { check, absent })))
+}
+
+/// What a merge did, but to the files it left out.
+pub(crate) struct Merged {
+    pub check: MergeCheck,
+    pub absent: BTreeSet<(String, String)>,
 }
 
 /// Say in `result` what a merge did to the records of both libraries.
-pub(crate) fn note_merge(result: &mut Value, check: &colophon_core::v05::account::MergeCheck) {
+pub(crate) fn note_merge(result: &mut Value, check: &MergeCheck) {
     if let (Some(result), Value::Object(check)) = (result.as_object_mut(), json!(check)) {
         result.extend(check);
     }
@@ -308,11 +324,16 @@ pub(crate) fn merge_text(v: &Value) -> String {
         ("changedRecords", "values the kept library had read differently now"),
         ("differsFromSource", "values of the other library are different here, or in another order"),
         ("newConflicts", "changes conflict with one in the other library"),
-        ("refused", "changes arrived and are refused"),
+        ("refused", "changes had an effect in the other library and have none here"),
+        ("late", "changes are older than some brought in before, and count here as newer"),
     ] {
         if sum(field) != 0 {
             out.push_str(&format!("\n{} {what}.", sum(field)));
         }
+    }
+    for (ns, fields) in v["sharedSettings"].as_object().into_iter().flatten() {
+        let fields: Vec<_> = fields.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        out.push_str(&format!("\n{ns}: only one library had set {}, which holds for both now.", fields.join(", ")));
     }
     for at in v["firstDifferences"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         out.push_str(&format!("\n  {at}"));
@@ -444,7 +465,7 @@ impl Old {
         result["keysEnded"] = json!(self.ended.iter()
             .map(|(s, why)| (&s.dir.name, why)).collect::<std::collections::BTreeMap<_, _>>());
         result["held"] = json!(self.held());
-        result["unansweredSuggestions"] = json!(account.unanswered_proposals());
+        result["unansweredSuggestions"] = json!(account.unanswered_proposals(&self.readers()));
         let here: BTreeSet<&str> = self.keys.iter().map(Session::id).collect();
         let policy = account.policy();
         result["toDoAgain"] = json!({
@@ -731,15 +752,15 @@ fn text(v: &Value) -> String {
         });
     } else if v["movedEarlier"] == true {
         out.push_str("\nAll of it was moved and compared earlier. Nothing was done or checked now.");
-        if let Some(why) = v["nameNotGiven"].as_str() {
-            out.push_str(&format!("\nThe new library has no private name yet: {why}"));
-        }
     } else if let Some(review) = v["review"].as_str() {
         if v["changedSince"] == true {
             out.push_str(&format!("\nThis can't go on: {CHANGED}."));
             return out;
         }
         out.push_str(&format!("\nNothing changed yet. To go on: --yes --review {review}"));
+    }
+    if let Some(why) = v["nameNotGiven"].as_str() {
+        out.push_str(&format!("\nThe new library has no private name yet: {why}"));
     }
     let with = &v["with"];
     if with.is_object() {

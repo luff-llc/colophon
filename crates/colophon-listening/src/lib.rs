@@ -94,6 +94,7 @@ impl PodcastsState {
                         author_label: &creation["authorLabel"],
                         origin: text(creation, "origin"),
                         clock: creation["clock"].as_u64().unwrap_or(0),
+                        revision: text(creation, "revision"),
                         at: v.get("created").cloned().unwrap_or(Value::Null),
                     },
                 )

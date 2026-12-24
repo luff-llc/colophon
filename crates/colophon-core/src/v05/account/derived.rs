@@ -533,13 +533,13 @@ impl Derived {
         if kind == "colophon.accept" || kind == "colophon.decline" {
             return None;
         }
-        // A proposal folds once, at its accept's position (§11.6), and never before.
+        // A proposal folds once, at its accept's clock (§11.6), and never before.
         let position = match j.level {
             Some(Level::Propose) => match accepted.get(&(ns.clone(), id.clone())) {
-                // One answer can let in several. A module lists them by who wrote them, so that is
-                // the order they take effect in too.
-                Some((c, a, i)) => (*c, a.clone(), i.clone(),
-                    if self.auth.kinds(ns).is_none() { module_tie(author, id) } else { dg.clone() }),
+                // A module knows one clock, the writer and the ID, and lists by them: that is the
+                // order they take effect in too.
+                Some((clock, ..)) if self.auth.kinds(ns).is_none() => (*clock, author.clone(), id.clone(), dg.clone()),
+                Some((c, a, i)) => (*c, a.clone(), i.clone(), dg.clone()),
                 None => return None,
             },
             _ => (j.clock, author.clone(), id.clone(), dg.clone()),
@@ -1759,8 +1759,3 @@ impl Derived {
 #[cfg(test)]
 #[path = "effective_tests.rs"]
 mod effective_tests;
-
-/// The order of module operations that one answer let in: by writer, then ID, as a read lists them.
-pub(crate) fn module_tie(author: &str, id: &str) -> String {
-    format!("{author}/{id}")
-}

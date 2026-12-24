@@ -2066,6 +2066,25 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
         .collect()
 }
 
+/// What a member's removal kept, walked over the records of several copies of the library.
+/// None when the member was not removed.
+pub(crate) fn kept_by_removal<'a>(
+    auth: &RecordAuthority,
+    member: &str,
+    held: impl Iterator<Item = &'a Judged>,
+) -> Option<KeptSet> {
+    let info = auth.revokes.get(member)?;
+    let walkable = held
+        .filter_map(|j| Some((j.digest.clone()?, Walk {
+            author: j.author.clone()?,
+            namespace: j.namespace.clone()?,
+            previous: j.previous.clone(),
+            live: j.live,
+        })))
+        .collect();
+    Some(kept_set(&info.kept, &info.heads, member, &walkable))
+}
+
 /// What the cache remembers of one held record's stage one, with what it was valid for.
 struct StageEntry {
     /// The author the header names, when it parsed.

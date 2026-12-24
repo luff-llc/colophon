@@ -86,7 +86,7 @@ fn copy_text(v: &Value) -> Option<String> {
     let left_out = if left_out == 0 {
         String::new()
     } else {
-        format!("\nLeft out: {left_out} changes that only their writer may make.")
+        format!("\nLeft out: {left_out} changes that only their writer may make, or that need a record this key can't read.")
     };
     match (v["copy"].as_str(), end) {
         (Some(id), Some(end)) => Some(format!(
