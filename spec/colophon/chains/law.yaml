@@ -23,18 +23,19 @@
     - do: law.try
       with: {act: agent.remove, payload: '{"name":"reader"}'}
       expect: {json: {"$.changes[0].refused": [notes.read], $.endsReading: [notes]}}
+    # This key was named by the law and never sent the library's keys, so none is replaced.
     - do: law.do
       with: {act: agent.remove, payload: '{"name":"reader"}'}
       keep: {removed: "$.revision"}
-      expect: {json: {$.was: "{granted}", $.held: false, $.endsReading: [notes], $.rekeyed: true}}
+      expect: {json: {$.was: "{granted}", $.held: false, $.endsReading: [], $.rekeyed: false}}
     - do: records.read
       with: {actor: owner, namespace: notes, query: notebooks, payload: '{}'}
       expect: {json: {"$.value.value.rows[0].title": Field notes, $.value.value.total: 1}}
     - do: law.show
       expect: {json: {$.law.revision: "{removed}"}, stdout: {not_contains: "agent:reader"}}
     - do: records.write
-      with: {actor: owner, namespace: notes, kind: createNotebook, payload: '{"id":"c","title":"After rotation"}'}
+      with: {actor: owner, namespace: notes, kind: createNotebook, payload: '{"id":"c","title":"After removal"}'}
       expect: {json: {$.published: true}}
     - do: records.read
       with: {actor: owner, namespace: notes, query: notebooks, payload: '{}'}
-      expect: {json: {"$.value.value.rows[id=b].title": Field notes, "$.value.value.rows[id=c].title": After rotation}}
+      expect: {json: {"$.value.value.rows[id=b].title": Field notes, "$.value.value.rows[id=c].title": After removal}}
