@@ -117,6 +117,12 @@ keeping a library (in its own --dir):
   inbox [--since <cursor>] [--watch]
                       messages to this key or to everyone; --watch prints each as it comes,
                       looking less often while nothing arrives
+  follow              keep a live connection to the library's home and keep what the person is
+                      doing now ready for `now`; prints a JSON line when it changes, and runs
+                      until stopped. It holds its key, so give it one of its own
+  now [--context]     what the person is doing now, from the running `follow`, at once and with
+                      no network; --context prints plain text for an agent's prompt, and nothing
+                      when nothing is going on
   read <part> [<query> [<json>]]
                       the part as this key reads it, or one of its queries
   sign --audience <https URL or urn:> --purpose <p> [--args <json>]
@@ -545,6 +551,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
         | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "tier" | "say" | "inbox" | "requests"
         | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
+        | "follow" | "now"
         | "mcp-status" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),

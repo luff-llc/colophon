@@ -200,6 +200,18 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
         "session" => session(env, wanted, rest),
         "check" => check(env, wanted, rest),
         "inbox" => inbox(env, wanted, rest),
+        "follow" => {
+            no_more(rest)?;
+            crate::follow::run(env, wanted)
+        }
+        "now" => {
+            let o = Opts::parse(rest, &[], &["--context"])?;
+            no_more(&o.positionals)?;
+            if o.has("--context") {
+                return Ok(crate::now::context(env, wanted));
+            }
+            crate::now::run(env, wanted)
+        }
         "requests" => {
             let mut s = requests_session(env, wanted)?;
             crate::requests::run(env, &mut s, rest)

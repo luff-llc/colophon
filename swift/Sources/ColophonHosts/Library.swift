@@ -158,6 +158,15 @@ public final class Library: Sendable {
         }
     }
 
+    // MARK: Live sessions
+
+    /// Calls `handler` now and each time the open library or the live stream to its main home is another one: what a
+    /// session cell joins over (`NowPlayingPublisher`). Both are nil while no library is open or it has no stream. The
+    /// Library starts and stops the stream; the last handler given is the one called.
+    @MainActor public func onHomeStream(_ handler: @escaping @MainActor (ColophonSession?, HomeStreamHost?) -> Void) {
+        host.onHomeStream = handler
+    }
+
     // MARK: The app's mode
 
     /// The app plays (or runs something the person started) in the background, or stopped. Background work keeps to the
@@ -213,8 +222,18 @@ private actor Opener {
     let flow: DeviceLibraryFlow
     let scheduler: LibraryScheduler
     let outbox: LibraryOutbox
-    private var streams: SessionStreams?
+    private var streams: SessionStreams? {
+        didSet {
+            guard streams !== oldValue else { return }
+            oldValue?.onMain = nil
+            streams?.onMain = { [weak self] in self?.reportHomeStream() }
+            reportHomeStream()
+        }
+    }
     private var streamsFor: ObjectIdentifier?
+    var onHomeStream: (@MainActor (ColophonSession?, HomeStreamHost?) -> Void)? {
+        didSet { reportHomeStream() }
+    }
     private var approvalStreams: SessionStreams?
     private weak var approvalReader: ColophonSession?
     private var playing = false
@@ -290,6 +309,11 @@ private actor Opener {
         defer { lastPath = status }
         guard let lastPath, lastPath != status, status == .satisfied else { return }
         Task { [scheduler] in await scheduler.fire(.networkChange) }
+    }
+
+    private func reportHomeStream() {
+        let stream = streams?.main
+        onHomeStream?(stream == nil ? nil : flow.session, stream)
     }
 
     // MARK: Following the open library

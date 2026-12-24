@@ -24,6 +24,8 @@
 - **CLI:** `changes`, `conflicts`, `purchases`, `address`, `homes main`, `homes remove`, key removal, and `access` that narrows as well as widens. `COLOPHON_LOOPBACK_ROOT_PEM` trusts a test home's own certificate authority, for this machine's homes only.
 - **Web and Android** have the same library, waiting and approval screens in the same words.
 - **The command line is checked end to end** by Concordance chains over the CLI and MCP (`scripts/test-cli.sh`), as part of the release check.
+- **An agent can follow along.** `colophon follow` keeps a live connection to the home, and `colophon now` says what the person is doing at this moment: the episode that plays and where it is, what was just said in it, their latest notes and what else changed. It reads only the parts its key was let into, and removing the key ends it. `examples/openclaw-follow` tells an OpenClaw agent before each reply; `docs/cli.md` has the hook for Claude Code.
+- **`NowPlayingPublisher`** (Swift): an app says what its player plays with one call, over the stream its `Library` already keeps (`Library.onHomeStream`).
 
 ## 0.7.0 (10 December 2026)
 

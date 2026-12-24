@@ -627,6 +627,11 @@ impl Session {
         self.persist()
     }
 
+    /// This key's public signing point, which names it in a call.
+    pub fn signing_key(&self) -> Vec<u8> {
+        self.identity.public().signing.to_vec()
+    }
+
     /// This device key's raw signature (`r ‖ s`) over exact bytes: a law statement's evidence.
     pub fn sign_raw(&self, bytes: &[u8]) -> Vec<u8> {
         self.identity.sign(bytes).to_vec()
