@@ -116,6 +116,15 @@ expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.st
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);
 
+// ---- the check of a request that someone carried -----------------------------------------------
+const { label, alphabet, bits, values } = json("../format.json").requestCheck;
+for (const { library, signing, check } of values) {
+  const digest = sha(Buffer.concat([Buffer.from(label + library), Buffer.from(signing, "base64")]));
+  const letters = BigInt(`0x${digest}`).toString(2).padStart(256, "0").slice(0, bits).match(/.{5}/g)
+    .map((five) => alphabet[parseInt(five, 2)]);
+  expectSame(`the check of ${signing}`, letters.join("").match(/.{4}/g).join(" "), check);
+}
+
 // ---- imported records --------------------------------------------------------------------------
 const imported = json("../import/written.json").cases;
 for (const c of imported) {

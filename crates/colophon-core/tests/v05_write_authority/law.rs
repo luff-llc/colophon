@@ -2084,6 +2084,14 @@ fn an_owner_who_left_neither_recovers_nor_calls_off() {
     assert!(takes(&chain, recover(&st, &two)));
     let waiting = with(&chain, recover(&st, &spare));
     assert!(takes(&waiting, cancel(&waiting.state(), &two)));
+    // Nobody signs an enactment. One that a stranger dates a year ahead keeps no owner from
+    // calling the recovery off, nor from writing anything else.
+    let id = body_digest_of_env(waiting.objects.entries.last().unwrap());
+    let body = authority::enact_body(&waiting.state(), &id, chain.now + 365 * 86_400 * SEC).unwrap();
+    let forged = with(&waiting, serde_json::to_vec(&json!({"body": STANDARD.encode(&body)})).unwrap());
+    assert!(takes(&forged, cancel(&waiting.state(), &two)));
+    let ids = [one.id.clone()];
+    prepare_rekey(&forged.objects, chain.now, &ids, chain.now, &["notes".into()], [8; 32]).unwrap();
 
     let left = law_act(&st, "owner.remove", &json!({"key": two.id}));
     adopt(&mut chain, &left, &[], &[&one, &two]);

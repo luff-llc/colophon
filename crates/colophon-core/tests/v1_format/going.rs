@@ -379,7 +379,7 @@ fn another_in_its_place(out: &mut Out) {
     let wanted = c.next(json!({"amend": key(&*B)}));
     let p = c.propose("propose", &wanted, sg![A], 100);
     let env = c.enact(&p, 300);
-    c.unjudged.push(env);
+    c.refuse(env, "malformed");
     let env = c.sign(&c.act("cancel", "cancel", sg![A], 300));
     let same = c.law.clone();
     c.installed(env, &same);

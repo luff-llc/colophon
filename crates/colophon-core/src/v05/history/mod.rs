@@ -1164,6 +1164,20 @@ impl Folder<'_> {
                         }
                         Some(s) => state::apply(s, e, self.pending, self.heads, now_ms),
                     };
+                    // Anyone can write an enactment, for nobody signs it: one that this clock or the
+                    // recordings held here do not allow yet stops nothing. It is judged again later.
+                    let r = match r {
+                        Err(state::Outcome::Held(why))
+                            if e.is_enactment() && st.as_ref().is_some_and(State::is_v1) =>
+                        {
+                            if e.issued > now_ms {
+                                let sooner = verdict.held_until.map_or(e.issued, |h| h.min(e.issued));
+                                verdict.held_until = Some(sooner);
+                            }
+                            Err(state::Outcome::Fail(crate::v05::malformed(why)))
+                        }
+                        r => r,
+                    };
                     match r {
                         Ok(next) => {
                             // Another envelope over the same genesis is set aside as one over any

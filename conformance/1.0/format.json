@@ -45,6 +45,7 @@
     "colophon/reading.saved/source/1": "derived",
     "colophon/receipt/5": "signed",
     "colophon/recovery/3": "derived",
+    "colophon/request-check/1": "derived",
     "colophon/request/5": "signed",
     "colophon/session-frame/6": "derived",
     "colophon/session-key/6": "derived",
@@ -355,5 +356,37 @@
     ],
     "check": "colophon/epoch-check/1",
     "info": "colophon/epoch/3"
+  },
+  "requestCheck": {
+    "label": "colophon/request-check/1",
+    "of": [
+      "label",
+      "library",
+      "member.signing"
+    ],
+    "bits": 60,
+    "groups": [
+      4,
+      4,
+      4
+    ],
+    "alphabet": "23456789ABCDEFGHJKLMNPQRSTUVWXYZ",
+    "values": [
+      {
+        "library": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+        "signing": "BJLGmie2CiHPn8co4z48rbJgKTtzRnKarwk3KD8dwhmXtwLK4uADyZySz8KYw1YwCkNpGiW+smoCg/wJ9O+VHI8=",
+        "check": "Z7DD 2Z4C 3MY8"
+      },
+      {
+        "library": "3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3",
+        "signing": "BJLGmie2CiHPn8co4z48rbJgKTtzRnKarwk3KD8dwhmXtwLK4uADyZySz8KYw1YwCkNpGiW+smoCg/wJ9O+VHI8=",
+        "check": "332M WUMK YYVC"
+      },
+      {
+        "library": "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+        "signing": "BPA51hVtCtJuyDJNb4HIqyuZw+c+FmxfbFrpZNqHRrR3QmdtJ67CXwFQle1aGPJdCMIjY7X8AwiRr85UDaS5i0c=",
+        "check": "UVYN HXZY E3BX"
+      }
+    ]
   }
 }

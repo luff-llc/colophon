@@ -1012,6 +1012,17 @@ export function readWritten(written) {
   return written;
 }
 
+const isEnactment = (e) => e.body.kind === "law" && e.body.operation === "enact";
+
+/** Which of the valid entries at one place stands, where no home's head may cover any of them. */
+function chosen(valid, heads) {
+  if (valid.length === 1) return valid[0][1];
+  const signed = valid.filter(([e]) => !isEnactment(e));
+  if (signed.length > 1 || heads.length > 0) throw new NotRead("a fork");
+  const earlier = ([a], [b]) => a.issued - b.issued || byCodePoint(a.digest, b.digest);
+  return (signed[0] ?? valid.toSorted(earlier)[0])[1];
+}
+
 /** Read a history: its branch, the law entries set aside, and the state at its end. */
 export function verify({ entries, receipts = [], heads = [], libraries = {}, now }) {
   const clock = date(now);
@@ -1058,21 +1069,25 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, now
     moved = false;
     let [held, stopped] = [false, false];
     const before = state;
+    const valid = [];
     for (const entry of at(before.branch.length + 1).filter(([c]) => c.body.previous === before.branch.at(-1)))
       for (const e of entry) {
         try {
-          const next = apply(before, e, evidence, clock);
-          if (moved) throw new NotRead("a fork");
-          state = next;
-          moved = true;
+          valid.push([e, apply(before, e, evidence, clock)]);
           break;
         } catch (error) {
-          if (error instanceof Held) held = true;
+          // Nobody signs an enactment, so one that is not due yet stops nothing.
+          if (error instanceof Held && isEnactment(e)) aside(e.id, new Refused("malformed", error.message));
+          else if (error instanceof Held) held = true;
           else if (error instanceof Stopped) stopped = true;
           else if (error instanceof Refused) aside(e.id, error);
           else throw error;
         }
       }
+    if (valid.length > 0) {
+      state = chosen(valid, heads);
+      moved = true;
+    }
     // Another entry in its place settles it.
     if (!moved && (held || stopped)) result = stopped ? "newerFormat" : "held";
   }

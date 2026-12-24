@@ -1415,15 +1415,50 @@ fn delays(out: &mut Out) {
     for (name, title, now, prepare) in held {
         let (mut c, home) = setup(
             title,
-            "Without the ordering home's signed recording inside 300 s of the entry, or before its time, an enactment is held: not refused, and not applied.",
+            "Without the ordering home's signed recording inside 300 s of the entry, or before its time, an enactment does nothing. Nobody signs one, so it stops nothing either: it is set aside until the recording is there and the clock has come to its date.",
         );
         let wanted = c.next(json!({"amend": key(&b)}));
         let p = c.propose("propose", &wanted, sg![a], SENT);
         prepare(&mut c, &home, &p);
-        c.stops = Some((c.enact(&p, SEEN + 100), "held"));
+        c.refuse(c.enact(&p, SEEN + 100), "malformed");
         c.now = now;
         c.write(out, name);
     }
+
+    // Anyone can write an enactment, and hand it to a device.
+    let rule = "Nobody signs an enactment, so none can stop the library: one dated ahead is set aside until then, one beside a signed entry counts only where a home's head covers it, and of two the earlier stands.";
+    let (mut c, home) = setup("A change is cancelled though an enactment dated a year ahead is there", rule);
+    let wanted = c.next(json!({"amend": key(&b)}));
+    let p = c.propose("propose", &wanted, sg![a], SENT);
+    c.receipts.push(c.receipt(&home, &p, SEEN));
+    c.refuse(c.enact(&p, 31_536_000), "malformed");
+    let env = c.sign(&c.act("cancel", "cancel", sg![a], SEEN + 50));
+    c.accept(env);
+    c.law["revision"] = json!(c.revision() + 1);
+    c.waiting.clear();
+    c.write(out, "enactment-a-year-ahead");
+
+    let (mut c, home) = setup("Two enactments of one change", rule);
+    let wanted = c.next(json!({"amend": key(&b)}));
+    let p = c.propose("propose", &wanted, sg![a], SENT);
+    c.receipts.push(c.receipt(&home, &p, SEEN));
+    c.unjudged.push(c.enact(&p, SEEN + 102));
+    c.unjudged.push(c.enact(&p, SEEN + 101));
+    let env = c.enact(&p, SEEN + 100);
+    c.installed(env, &wanted);
+    c.write(out, "enactment-twice");
+
+    let (mut c, home) = setup("An enactment beside a signed entry", rule);
+    let wanted = c.next(json!({"amend": key(&b)}));
+    let p = c.propose("propose", &wanted, sg![a], SENT);
+    c.receipts.push(c.receipt(&home, &p, SEEN));
+    c.unjudged.push(c.enact(&p, SEEN + 100));
+    let act = c.sign(&c.act("act", "publish", sg![a], SEEN + 110));
+    c.receipts.push(c.receipt(&home, &act, SEEN + 111));
+    c.accept(act);
+    let env = c.enact(&p, SEEN + 120);
+    c.installed(env, &wanted);
+    c.write(out, "enactment-beside-a-signed-entry");
 
     let (mut c, home) = setup(
         "The watcher cancels a waiting change",
