@@ -244,19 +244,24 @@ struct SyncOutcome: Sendable {
     struct PendingInvite: Equatable {
         let text: String
         let invite: PairingPayload.Invite
-        /// The setup form as it stood, when the invite came from there: joining starts from it, cancelling stores none of it.
+        /// The setup form as it stood, when it was on screen: joining starts from it, cancelling stores none of it.
         var form: Settings?
         /// The home's host, and the account ID in short form, as the confirmation screen shows them.
         var host: String { URL(string: invite.homePrefix)?.host ?? invite.homePrefix }
         var accountShort: String { String(invite.account.prefix(8)) + "…" + String(invite.account.suffix(4)) }
     }
     private(set) var pendingInvite: PendingInvite?
+    /// What the setup screen shows, saved or not, so that a link, a scan and a paste all join from the same settings.
+    @ObservationIgnored var form: Settings?
+    /// One join at a time: an older one that fails late would save its settings over the newer one's.
+    @ObservationIgnored private var joining = false
     /// A request scanned from the joining device's screen, with the confirmed pairing the scan made (spec §7.3, §9.1),
     /// shown in Devices until the person approves or rejects it. Nothing is stored for it.
     private(set) var scanned: ScannedRequest?
 
     /// Decodes an invite (bounded) and shows it for confirmation. Stores nothing.
-    func prepareJoin(_ text: String, form: Settings? = nil) async {
+    func prepareJoin(_ text: String) async {
+        guard !joining else { actionError = "A join is still running: try the invite again when it has finished."; return }
         await perform("Read invite") {
             try checkAttempts()
             do {
@@ -270,7 +275,9 @@ struct SyncOutcome: Sendable {
 
     /// Verify the test invite in memory, then join using its account and home.
     func confirmJoin() async {
-        guard let pending = pendingInvite else { return }
+        guard let pending = pendingInvite, !joining else { return }
+        joining = true
+        defer { joining = false }
         await perform("Join account") {
             try checkAttempts()
             let invite = pending.invite
