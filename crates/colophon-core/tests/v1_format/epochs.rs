@@ -45,7 +45,7 @@ pub(super) fn plain(c: &Case, kind: &str, fields: Value, signers: &[&dyn Signer]
     body.as_object_mut().unwrap().remove("revision");
     c.seal(&body, signers, PLAIN)
 }
-fn adds(epoch: Value) -> Value {
+pub(super) fn adds(epoch: Value) -> Value {
     json!({"namespaces": [{"namespace": NS, "kinds": []}], "epochs": [epoch]})
 }
 fn reads(c: &mut Case, epoch: u64, opens: bool) {
@@ -241,6 +241,6 @@ fn shares(out: &mut Out) {
     }
 }
 
-fn fstr_of(v: &Value, field: &str) -> String {
+pub(super) fn fstr_of(v: &Value, field: &str) -> String {
     v[field].as_str().unwrap().to_owned()
 }

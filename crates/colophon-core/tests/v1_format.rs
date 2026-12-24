@@ -27,7 +27,7 @@ use colophon_core::v05::records::RecordAuthority;
 use colophon_core::v05::vault::EcdhOutput;
 use colophon_core::v05::Failure;
 use colophon_law::file;
-use colophon_law::rules::Answer;
+use colophon_law::rules::{self, Answer};
 use kit::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -225,6 +225,10 @@ fn the_bounds_listed_are_the_bounds_read() {
         assert_eq!(b[name], value, "{name}");
     }
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
+    let rule = &format()["rule"];
+    assert_eq!(rule["format"], rules::RULE_FORMAT);
+    assert_eq!(rule["documentBytes"], rules::MAX_DOCUMENT);
+    assert_eq!(rule["engines"].as_object().unwrap().keys().collect::<Vec<_>>(), [rules::CEDAR]);
 }
 
 #[test]

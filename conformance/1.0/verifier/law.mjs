@@ -134,6 +134,9 @@ export function settle(rules, says, holds) {
   return holds(saying("yes", "unknown")) ? "unknown" : "no";
 }
 
+/** What `map` itself has under a name that came from a history, never what every object inherits. */
+export const own = (map, name) => (Object.hasOwn(map, name) ? map[name] : undefined);
+
 /** Do `keys` together meet `rule`? An account speaks when its own law, at that level, is met. */
 export function speaks(world, keys, rule) {
   const met = new Set();
@@ -156,12 +159,12 @@ export function speaks(world, keys, rule) {
   return holds(rule);
 }
 
-export const levelOf = (law, act) => (Object.hasOwn(law.levels, act) ? law.levels[act] : law.defaultLevel);
+export const levelOf = (law, act) => own(law.levels, act) ?? law.defaultLevel;
 const live = (now) => (x) => now === undefined || x.expires === undefined || now <= x.expires;
 
 /** May `keys` do `act` in `target` at `now` (seconds)? */
 export function permits(world, keys, target, act, now) {
-  const law = world[target];
+  const law = own(world, target);
   if (!law) return false;
   const level = levelOf(law, act);
   if (speaks(world, keys, law[level])) return true;
@@ -213,7 +216,7 @@ export function readStatement(s, operation) {
 }
 /** Every account seen is held, once, in rising order; and, unless `anyRevision`, is current. */
 export const seenHolds = (world, seen, anyRevision = false) =>
-  seen.every((p, i) => world[p.account] && (anyRevision || world[p.account].revision === p.revision) &&
+  seen.every((p, i) => own(world, p.account) && (anyRevision || own(world, p.account).revision === p.revision) &&
     (i === 0 || byCodePoint(seen[i - 1].account, p.account) < 0));
 /** Only the accounts the statement has seen may help its signers. */
 export const visible = (world, seen) =>

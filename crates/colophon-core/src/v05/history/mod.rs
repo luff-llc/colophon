@@ -166,6 +166,10 @@ pub struct Persisted {
 /// 24: the documents of the rules a law names, and records held by one.
 const CHECKPOINT_VERSION: u32 = 24;
 
+fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
+    serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Checkpoint {
     #[serde(default)]
@@ -465,11 +469,7 @@ impl Persisted {
             .and_then(|f| serde_json::from_value::<Option<(u64, Option<u64>)>>(f).ok())
             .flatten();
         let previous = Self {
-            libraries: saved
-                .get("libraries")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            libraries: saved_libraries(&saved),
             head_marks: marks,
             stop_floor: floor,
             ..Self::default()
@@ -492,7 +492,8 @@ impl Persisted {
         let objects: Objects =
             serde_json::from_value(saved["objects"].clone()).map_err(|_| unknown())?;
         let now_ms = saved["now_ms"].as_i64().ok_or_else(unknown)?;
-        let initial = Self::default();
+        // The laws of other libraries its entries were judged by are held nowhere else either.
+        let initial = Self { libraries: saved_libraries(&saved), ..Self::default() };
         let verdict = verify_history(&objects, &initial, now_ms);
         // Check the accepted branch before rebuilding discards the old checkpoint.
         if !saved["state"].is_null() {
@@ -1678,6 +1679,30 @@ mod tests {
         let folded = Persisted::refold_other_format(&bytes).unwrap();
         let again = Persisted::from_bytes(&folded.to_bytes().unwrap()).unwrap();
         assert_eq!(again.to_bytes().unwrap(), saved.to_bytes().unwrap());
+    }
+
+    /// The laws of other libraries it was judged by are kept: nothing else holds them.
+    #[test]
+    fn a_checkpoint_folded_again_keeps_the_laws_of_other_libraries() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/1.0/law/other-library.json");
+        let case: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let entries = |list: &serde_json::Value| Objects {
+            entries: list.as_array().unwrap().iter().map(|e| serde_json::to_vec(e).unwrap()).collect(),
+            ..Objects::default()
+        };
+        let now = crate::v05::encoding::parse_date(case["now"].as_str().unwrap()).unwrap();
+        let mut others = law::VerifiedLibraries::default();
+        for theirs in case["libraries"].as_object().unwrap().values() {
+            others.include(&entries(theirs), &Persisted::default(), now).unwrap();
+        }
+        let objects = entries(&case["entries"]);
+        let saved = Persisted::checkpoint(&objects, &Persisted::from_libraries(&others), now);
+        let alone = verify_history(&objects, &Persisted::default(), now);
+        assert_ne!(alone.branch, verify_history(&Objects::default(), &saved, now).branch);
+        let mut old: serde_json::Value = serde_json::from_slice(&saved.to_bytes().unwrap()).unwrap();
+        old["version"] = serde_json::json!(CHECKPOINT_VERSION - 1);
+        let folded = Persisted::refold_other_format(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(folded.to_bytes().unwrap(), saved.to_bytes().unwrap());
     }
 
     /// §1 "A stop": a `newerFormat` authority entry stops the reader at its seq, and the

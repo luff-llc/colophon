@@ -528,6 +528,12 @@ impl Account {
         pairing.spend_for_grant(self.d.auth.account(), &req.signing, self.now_ms)
     }
 
+    /// The time an entry made now is given: never before the last entry's, which another device
+    /// may have dated a little ahead of this clock.
+    pub(super) fn issue_ms(&self) -> i64 {
+        self.now_ms.max(self.d.auth.state().last_issued_ms())
+    }
+
     /// The shares-only form of `renew` (§9.4, revision 14: `expires` is optional): seal the
     /// epochs a member is owed (an import grant is a transition and carries none; a member that
     /// was provisional or expired when an epoch was made lacks it) and leave its expiry exactly
@@ -543,7 +549,7 @@ impl Account {
             &self.writable_objects(),
             self.now_ms,
             signers,
-            self.now_ms,
+            self.issue_ms(),
             member,
             &self.d.keys,
             seed,
@@ -580,7 +586,7 @@ impl Account {
             &self.writable_objects(),
             self.now_ms,
             signers,
-            self.now_ms,
+            self.issue_ms(),
             member,
             &epochs,
             &self.d.keys,
@@ -598,7 +604,7 @@ impl Account {
             Kind::EndSessions {
                 member: member.to_string(),
             },
-            self.now_ms,
+            self.issue_ms(),
             signers,
         )?;
         Ok(self.batch_action("endSessions", batch))
@@ -612,7 +618,7 @@ impl Account {
             &self.writable_objects(),
             self.now_ms,
             &me,
-            self.now_ms,
+            self.issue_ms(),
         )?;
         Ok(self.batch_action("endSessions", batch))
     }
@@ -630,7 +636,7 @@ impl Account {
             &self.writable_objects(),
             self.now_ms,
             signers,
-            self.now_ms,
+            self.issue_ms(),
             namespaces,
             seed,
         )?;
@@ -654,12 +660,12 @@ impl Account {
         if self.require_writable().is_err() || self.d.auth.vault_retiring() {
             return Ok(None);
         }
-        let may = |act: &str| st.permits_at(signers, act, self.now_ms);
+        let may = |act: &str| st.permits_at(signers, act, self.issue_ms());
         let stale = self.namespaces_to_rekey();
         if !stale.is_empty() && may("rekey") {
             return self.begin_rekey(&stale, signers, seed).map(Some);
         }
-        if !st.renew_act(false, signers, self.now_ms).is_ok_and(may) {
+        if !st.renew_act(false, signers, self.issue_ms()).is_ok_and(may) {
             return Ok(None);
         }
         // Only a device that opened every epoch a member lacks can pass them on.
@@ -704,7 +710,7 @@ impl Account {
             &self.writable_objects(),
             self.now_ms,
             signers,
-            self.now_ms,
+            self.issue_ms(),
             declarations,
             seed,
         )?;
@@ -730,7 +736,7 @@ impl Account {
                 namespace: namespace.into(),
                 document,
             },
-            self.now_ms,
+            self.issue_ms(),
             signers,
         )?;
         Ok(self.batch_action("kind.update", batch))
@@ -967,7 +973,7 @@ impl Account {
                     &self.writable_objects(),
                     self.now_ms,
                     Kind::Keyring { keyring: new },
-                    self.now_ms,
+                    self.issue_ms(),
                     &entry_signers,
                 )?;
                 self.batch_action("slot", batch)
@@ -990,7 +996,7 @@ impl Account {
                             .collect::<std::result::Result<_, _>>()?,
                         previous_vault: previous.to_value(),
                     },
-                    self.now_ms,
+                    self.issue_ms(),
                     &[signer],
                 )?;
                 let mut a = self.batch_action("vault", batch);

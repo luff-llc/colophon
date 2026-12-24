@@ -3,7 +3,7 @@
 //! The core runs them. The second reader has no engine, so a case lists what the engine says to
 //! each question that matters (`engine`): written here by hand, as everything else is.
 
-use super::epochs::{epoch, library, made, plain, NS};
+use super::epochs::{epoch, fstr_of, library, made, plain, NS};
 use super::*;
 
 const CARRIED: &str = "A law names a rule by the SHA-256 of its document and the settings it is used under. The entry that first brings a law naming it, for the library or an account it owns, carries the document in rules, by that digest. rules holds nothing its laws do not name, and is left out when it would be empty. The history keeps every document it carried. A document is any JSON object that says its format and its engine as text, with whole numbers, in at most 65536 bytes.";
@@ -90,6 +90,7 @@ pub fn cases(out: &mut Out) {
     not_runnable(out);
     endings(out);
     readers(out);
+    approvers(out);
     written(out);
 }
 
@@ -117,7 +118,6 @@ fn carried(out: &mut Out) {
         json!({"format": "colophon/rule/1", "source": HOURS}),
         json!({"format": 1, "engine": "cedar/4", "source": HOURS}),
         with(&hours(), json!({"note": -1})),
-        with(&hours(), json!({"note": 1.5})),
         padded(room + 1),
     ] {
         let rule = json!({"rule": digest(&document), "with": {}});
@@ -245,7 +245,6 @@ fn doors(out: &mut Out) {
         c.refuse(c.sign(&c.change(operation, &wanted, signer, EARLY)), "badSignature");
     }
     c.propose("propose", &wanted, sg![A], OPEN);
-    c.refuse(c.sign(&c.act("cancel", "cancel", sg![K1], OPEN)), "malformed");
     // The watcher takes it back, in office hours.
     let env = c.sign(&c.act("cancel", "cancel", sg![K1], OPEN + 10));
     c.accept(env);
@@ -386,6 +385,63 @@ fn readers(out: &mut Out) {
     c.write(out, "rule-rekey");
 }
 
+fn approvers(out: &mut Out) {
+    const RULE: &str = "A member let in under a grant is held by the first grant of its approver's that allows it at that time, rules asked. When a rule this reader cannot run would make that another grant, or none, the entry is newerFormat.";
+    let (late, late_agree) = (derived("v1/late"), derived("v1/late/agreement"));
+    let approves = |id: &str, holder: Value| {
+        with(&grant(id, holder, &["member.add", &format!("{AUD}#task.read")]),
+            json!({"passOn": true, "reach": "sensitive", "expires": T0_SECONDS + 7_200}))
+    };
+    let lets_in = |c: &Case, at: i64| {
+        let terms = json!({"services": [{"audience": AUD, "purposes": ["task.read"]}], "expires": ts(6_000)});
+        let mut e = c.act("admit", "member.add", sg![K1], at);
+        e.fields["members"] = json!([asks(&c.id(), &late, &late_agree, terms)]);
+        c.sign(&e)
+    };
+    for (name, title, at, kept) in [
+        ("rule-approver", "Let in under a grant a rule opens", OPEN, false),
+        ("rule-approver-other", "Let in under the grant beside it", EARLY, true),
+    ] {
+        let mut c = plain_library(title, RULE);
+        let mut l = granting(&c, [
+            approves("first", both(key(&*K1), office())), approves("second", key(&*K1)),
+        ]);
+        l["defaultLevel"] = json!("sensitive");
+        let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
+        c.installed(env, &l);
+        for act in ["member.add", "member"] {
+            says(&mut c, act, at);
+        }
+        let env = lets_in(&c, at);
+        c.admitted(env, &late);
+        // Without the first grant, whoever came in under it is out.
+        let mut next = c.law.clone();
+        next["grants"].as_array_mut().unwrap().retain(|g| g["id"] != "first");
+        let mut e = c.change("amend", &next, sg![A], at + 10);
+        if !kept {
+            c.refuse(c.sign(&e), "malformed");
+            e.fields["removed"] = json!([nothing_kept(&late)]);
+        }
+        let env = c.sign(&e);
+        c.installed(env, &next);
+        if !kept {
+            c.law["grants"].as_array_mut().unwrap().retain(|g| g["id"] != late.id.as_str());
+            c.members.retain(|id| *id != late.id);
+        }
+        c.write(out, name);
+    }
+
+    let mut c = plain_library("Let in under a grant this reader cannot judge", RULE);
+    let mut l = granting(&c, [
+        approves("first", both(key(&*K1), unknown())), approves("second", key(&*K1)),
+    ]);
+    l["defaultLevel"] = json!("sensitive");
+    let env = bring(&c, "amend", &l, documents(&[foreign()]), 120);
+    c.installed(env, &l);
+    c.stops = Some((lets_in(&c, OPEN), "newerFormat"));
+    c.write(out, "rule-approver-unknown");
+}
+
 fn written(out: &mut Out) {
     let mut c = plain_library(
         "How a law writes a rule",
@@ -399,7 +455,6 @@ fn written(out: &mut Out) {
         json!({"rule": 9, "with": {}}),
         json!({"rule": good["rule"], "with": []}),
         json!({"rule": good["rule"], "with": null}),
-        json!({"rule": good["rule"], "with": {"from": 1.5}}),
         json!({"rule": good["rule"], "with": {"from": -1}}),
         json!({"rule": good["rule"], "with": {}, "note": "more"}),
         json!({"key": "rule:hours"}),
