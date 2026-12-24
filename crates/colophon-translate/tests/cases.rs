@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use colophon_core::v05::kinds::Kind;
 use colophon_translate::{
-    way, Code, Installed, KindName, Read, Record, Refused, Row, Translation, Way,
+    parts, way, Code, Installed, KindName, Read, Record, Refused, Row, Translation, View, Way,
 };
 use serde_json::{json, Map, Value};
 
@@ -32,7 +32,18 @@ fn write(r: Result<Map<String, Value>, Refused>) -> Value {
 }
 
 fn answer(c: &Value, kinds: &Kinds) -> Value {
-    let documents = c["translations"].as_array().unwrap();
+    if c["do"] == "record" {
+        let mut all = parts().iter();
+        let part = all.find(|p| p.name.to_string() == c["part"]).unwrap();
+        return match part.record(&c["row"]) {
+            Some((id, value)) => json!({"id": id, "value": value}),
+            None => json!("misfit"),
+        };
+    }
+    let written = c["text"]
+        .as_str()
+        .map(|text| vec![serde_json::from_str(text).unwrap()]);
+    let documents = written.as_ref().or(c["translations"].as_array()).unwrap();
     let object = |v: &Value| v.as_object().cloned().unwrap();
     if c["do"] == "way" {
         let known: Vec<Translation> = documents
@@ -57,7 +68,7 @@ fn answer(c: &Value, kinds: &Kinds) -> Value {
         Err(Refused { code, .. }) => return json!(code.name()),
     };
     if c["do"] == "install" {
-        return json!({"notCarried": steps[0].not_carried(), "readOnly": steps[0].read_only()});
+        return json!({"notCarried": steps[0].not_carried(), "notGiven": steps[0].not_given(), "readOnly": steps[0].read_only()});
     }
     let steps: Vec<&Installed> = steps.iter().collect();
     let row = Row::new(&steps).unwrap();
@@ -68,20 +79,21 @@ fn answer(c: &Value, kinds: &Kinds) -> Value {
     let value = object(&c["record"]["value"]);
     if c["do"] == "read" {
         return match row.read(id, &value) {
-            Read::Value(v) => json!({ "value": v }),
+            Read::Value(v) if v.left_out.is_empty() => json!({ "value": v.value }),
+            Read::Value(v) => json!({"value": v.value, "leftOut": v.left_out}),
             Read::Skips => json!("skips"),
             Read::Misfit => json!("misfit"),
         };
     }
-    let operation = c["record"]["operation"].as_str();
-    write(row.write(
-        Record {
-            id,
-            value: &value,
-            operation,
-        },
-        &object(&c["change"]),
-    ))
+    let record = Record {
+        id,
+        value: &value,
+        operation: c["record"]["operation"].as_str(),
+    };
+    write(match c["do"].as_str() {
+        Some("remove") => row.remove(record),
+        _ => row.write(record, &object(&c["change"])),
+    })
 }
 
 #[test]
@@ -114,6 +126,13 @@ fn a_library_keeps_a_translation_as_an_ordinary_record() {
     let document = &cases["cases"][0]["translations"][0];
     kind.check(&json!({"id": document["name"], "document": document}))
         .unwrap();
+}
+
+#[test]
+fn every_part_that_is_named_can_be_read() {
+    let text = include_str!("../../../conformance/translation/parts.json");
+    let named: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(parts().len(), named.as_array().unwrap().len());
 }
 
 struct Rng(u64);
@@ -209,7 +228,12 @@ fn kind(r: &mut Rng, name: &str) -> Value {
     if merge == "fields" && r.one_in(3) {
         fields.insert("based".into(), json!({"type": "id"}));
         k["version"] = json!(2);
-        k["rules"] = json!({"basis": "based"});
+        let free: Vec<String> = fields
+            .keys()
+            .filter(|n| *n != "based" && r.one_in(3))
+            .cloned()
+            .collect();
+        k["rules"] = json!({"basis": "based", "basisFree": free});
     }
     k["fields"] = Value::Object(fields);
     k["required"] = json!(required);
@@ -219,6 +243,18 @@ fn kind(r: &mut Rng, name: &str) -> Value {
 fn rule(r: &mut Rng, from: &Map<String, Value>, to: &Value) -> Value {
     if r.one_in(12) {
         return json!({ "value": value(r, to) });
+    }
+    let ids: Vec<&String> = from
+        .iter()
+        .filter(|(_, f)| f["type"] == "id")
+        .map(|(n, _)| n)
+        .collect();
+    if to["type"] == "ref" && !ids.is_empty() && r.one_in(2) {
+        let mut rule = json!({"from": r.pick(&ids), "ref": {"namespace": "p", "kind": "a"}});
+        if r.one_in(4) {
+            rule["absent"] = value(r, to);
+        }
+        return rule;
     }
     if to["type"] == "ref" && r.one_in(2) {
         return json!({"record": true});
@@ -242,18 +278,27 @@ fn rule(r: &mut Rng, from: &Map<String, Value>, to: &Value) -> Value {
     } else if theirs["type"] == "list" && to["type"] != "list" {
         rule["list"] = json!("first");
     } else if theirs["type"] == "integer" && to["type"] == "integer" && r.one_in(2) {
-        rule["times"] = json!(r.pick(&[2, 3, 60]));
+        rule[r.pick(&["times", "per"])] = json!(r.pick(&[2, 3, 60]));
     } else if theirs["type"] != to["type"] || r.one_in(4) {
         let mut pairs: Vec<Value> = vec![];
         for _ in 0..1 + r.next(4) {
-            let pair = json!([value(r, theirs), value(r, to)]);
+            let ours = if r.one_in(6) {
+                Value::Null
+            } else {
+                value(r, to)
+            };
+            let pair = json!([value(r, theirs), ours]);
             if pairs.iter().all(|p| p[0] != pair[0]) || r.one_in(30) {
                 pairs.push(pair);
             }
         }
         rule["values"] = json!(pairs);
         if r.one_in(3) {
-            rule["else"] = value(r, to);
+            rule["else"] = if r.one_in(6) {
+                Value::Null
+            } else {
+                value(r, to)
+            };
         }
     }
     if r.one_in(3) {
@@ -291,7 +336,14 @@ fn translation(r: &mut Rng, kinds: &Value, from: &str, to: &str) -> Value {
     if r.one_in(5) {
         t["only"] = some(r, 4)
             .into_iter()
-            .map(|(n, f)| (n, json!([value(r, &f), value(r, &f)])))
+            .map(|(n, f)| {
+                let other = if r.one_in(2) {
+                    Value::Null
+                } else {
+                    value(r, &f)
+                };
+                (n, json!([value(r, &f), other]))
+            })
             .collect();
     }
     if r.one_in(2) {
@@ -299,6 +351,26 @@ fn translation(r: &mut Rng, kinds: &Value, from: &str, to: &str) -> Value {
             .into_iter()
             .map(|(n, f)| (n, value(r, &f)))
             .collect();
+    } else if r.one_in(20) {
+        t["back"] = json!(false);
+    }
+    let listable = |f: &Value| {
+        ["string", "integer", "boolean", "timestamp"].contains(&f["type"].as_str().unwrap())
+    };
+    let named: Vec<(&String, &Value)> = theirs.iter().filter(|(_, f)| listable(f)).collect();
+    if !named.is_empty() && r.one_in(4) {
+        let (name, f) = r.pick(&named);
+        if r.one_in(3) {
+            t["only"][name] = json!([value(r, f), null]);
+        } else {
+            t["only"] = json!({ name: [value(r, f), value(r, f), null] });
+        }
+        let mut remove: Map<String, Value> = some(r, 8)
+            .into_iter()
+            .map(|(n, f)| (n, value(r, &f)))
+            .collect();
+        remove.insert(name.clone(), value(r, f));
+        t["remove"] = json!(remove);
     }
     t
 }
@@ -370,10 +442,21 @@ fn what_is_written_reads_back() {
                 let given = record(r, end, 2);
                 let mut change = given.clone();
                 if r.one_in(2) {
-                    let shown = seen["value"]
-                        .as_object()
-                        .map(|v| v.keys().cloned().collect());
-                    let named: Vec<String> = shown.unwrap_or_else(Vec::new);
+                    let mut named: Vec<String> = vec![];
+                    named.extend(
+                        seen["value"]
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .map(|(n, _)| n.clone()),
+                    );
+                    named.extend(
+                        seen["leftOut"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|n| n.as_str().unwrap().into()),
+                    );
                     change.retain(|_, _| r.one_in(6));
                     change.extend(
                         named
@@ -388,16 +471,39 @@ fn what_is_written_reads_back() {
                 let made = say(
                     json!({"do": "write", "translations": row, "record": kept, "change": change}),
                 );
-                if let Some(written) = made["write"].as_object() {
+                let with = |written: &Map<String, Value>| {
                     let replaced = documents["p/a"]["merge"] == "replace" && !written.is_empty();
                     let mut after = if replaced { Map::new() } else { value.clone() };
                     after.extend(written.clone());
                     after.retain(|_, v| !v.is_null());
+                    after
+                };
+                let removed = say(json!({"do": "remove", "translations": row, "record": kept}));
+                if let Some(written) = removed["write"].as_object() {
+                    assert_eq!(
+                        through.read("r1", &with(written)),
+                        Read::Skips,
+                        "{kept} {written:?} {row:?}"
+                    );
+                }
+                if let Some(written) = made["write"].as_object() {
+                    let mut after = with(written);
                     taken +=
                         usize::from(!written.is_empty() && change.values().any(Value::is_null));
                     let mut wanted = seen["value"].as_object().unwrap().clone();
                     wanted.extend(change.clone());
                     wanted.retain(|_, v| !v.is_null());
+                    let mut left_out: Vec<&str> = seen["leftOut"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|n| n.as_str().unwrap())
+                        .collect();
+                    left_out.retain(|n| !change.contains_key(*n));
+                    let wanted = View {
+                        value: wanted,
+                        left_out: left_out.into_iter().map(str::to_owned).collect(),
+                    };
                     // The basis is the one field that may read differently without being asked for.
                     if let Some(basis) = parsed["p/a"].basis() {
                         match value.get(basis) {
@@ -424,7 +530,7 @@ fn what_is_written_reads_back() {
                     let Read::Value(v) = through.read("r1", new) else {
                         panic!("{new:?} does not read");
                     };
-                    assert!(given.iter().all(|(k, asked)| v.get(k) == Some(asked)));
+                    assert!(given.iter().all(|(k, asked)| v.value.get(k) == Some(asked)));
                 }
             }
         }
@@ -437,6 +543,7 @@ fn what_is_written_reads_back() {
         ("read done", 1000),
         ("read misfit", 100),
         ("read skips", 20),
+        ("remove done", 20),
         ("install type", 20),
         ("install value", 20),
         ("install required", 100),

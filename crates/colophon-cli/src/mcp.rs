@@ -129,6 +129,7 @@ impl MemberTools<'_> {
         }
         let pairing = chat.map(|(call, _)| call.pairing.as_str());
         match call_tool(self.env, &mut self.session, tool, input, request_id, true, pairing) {
+            Ok(r) if r.value["ok"] == false => Called::Failed(r.value),
             Ok(r) => Called::Reply(r.value),
             Err(e) => Called::Failed(e.to_json()),
         }

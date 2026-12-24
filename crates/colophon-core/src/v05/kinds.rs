@@ -232,6 +232,11 @@ impl Kind {
         self.language <= LANGUAGE
     }
 
+    /// Whether a write that changes these fields has to name the operation it was based on.
+    pub fn needs_basis<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> bool {
+        self.rules.needs_basis(fields.into_iter())
+    }
+
     /// The field in which a write names the operation it was based on, if the kind has one.
     pub fn basis(&self) -> Option<&str> {
         self.rules.basis()
@@ -241,6 +246,8 @@ impl Kind {
         self.rules.has_writers()
     }
 
+    /// `made`: whether the author wrote the operation being withdrawn, which stands in here for
+    /// having made the record. It is the stricter of the two.
     pub(crate) fn can_retract(
         &self,
         payload: &Value,
@@ -599,6 +606,11 @@ pub(crate) struct FoldContext<'a> {
 }
 
 impl FoldContext<'_> {
+    /// Where the operation folds.
+    pub(crate) fn source(&self, kind: &Kind, op: &OperationView) -> Source {
+        Source::of(op, (kind.version >= 2).then_some(self.position).flatten())
+    }
+
     pub(crate) fn writer<'w>(&'w self, author: &'w str) -> Writer<'w> {
         Writer {
             author,
@@ -626,7 +638,7 @@ impl Writer<'_> {
 
 /// Who wrote a value, for answers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Source {
+pub(crate) struct Source {
     stamp: Stamp,
     /// A proposal folds at its acceptance, with its own author, time and ID for attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -734,11 +746,14 @@ impl KindState {
         &self.kinds
     }
 
+    /// Whether the rules allow a write to the records as they are. `at` is where it folds, or
+    /// `None` for one not made yet, which will come after everything here.
     pub(crate) fn validate(
         &self,
         kind: &Kind,
         payload: &Value,
         writer: Writer<'_>,
+        at: Option<&Source>,
     ) -> std::result::Result<(), String> {
         kind.check(payload).map_err(str::to_string)?;
         let map = payload
@@ -748,7 +763,7 @@ impl KindState {
             .get("id")
             .and_then(Value::as_str)
             .and_then(|id| self.records.get(&kind.name)?.get(id));
-        kind.rules.check(map, prior, kind.merge, writer)
+        kind.rules.check(map, prior, kind.merge, writer, at)
     }
 
     /// Apply one admitted operation. An operation of an unknown kind, or whose payload does
@@ -771,20 +786,20 @@ impl KindState {
         if op.kind.starts_with("colophon.") {
             return;
         }
-        let Some(kind) = context.kind.filter(|k| {
-            self.validate(k, &op.payload, context.writer(&op.author))
-                .is_ok()
-        }) else {
+        let Some((kind, source)) = context
+            .kind
+            .map(|k| (k, context.source(k, op)))
+            .filter(|(k, at)| {
+                self.validate(k, &op.payload, context.writer(&op.author), Some(at))
+                    .is_ok()
+            })
+        else {
             self.invalid += 1;
             return;
         };
         let Some(payload) = op.payload.as_object() else {
             return;
         };
-        let source = Source::of(
-            op,
-            (kind.version >= 2).then_some(context.position).flatten(),
-        );
         if kind.merge == Merge::Append {
             let items = self.items.entry(kind.name.clone()).or_default();
             let at = items.partition_point(|i| i.source.position() < source.position());
@@ -1085,11 +1100,16 @@ impl Kind {
         let Some(map) = input.as_object_mut() else {
             return Ok(());
         };
-        let Some(Value::Array(names)) = map.remove(CLEAR_FIELDS) else {
-            return Ok(());
+        let names = match map.remove(CLEAR_FIELDS) {
+            None => return Ok(()),
+            Some(Value::Array(names)) => names,
+            Some(_) => return Err("clear-fields is a list of names"),
         };
-        for name in names.iter().filter_map(Value::as_str) {
-            if map.insert(name.into(), Value::Null).is_some_and(|v| !v.is_null()) {
+        for name in names {
+            let Value::String(name) = name else {
+                return Err("clear-fields is a list of names");
+            };
+            if map.insert(name, Value::Null).is_some_and(|v| !v.is_null()) {
                 return Err("a field is both given and taken away");
             }
         }
@@ -1172,6 +1192,11 @@ pub fn query_specs() -> Vec<crate::domain::Spec> {
             json!({"type": "object", "properties": {
                 "text": {"type": "string"}, "kind": {"type": "string"}, "limit": {"type": "integer"}
             }, "required": ["text"], "additionalProperties": false}),
+        ),
+        spec(
+            "invalidOperations",
+            "Writes that were stored but not accepted, because they broke a rule of their kind or another write came first: which one, on what record, and why.",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
         ),
     ]
 }
@@ -1320,6 +1345,39 @@ mod tests {
             assert_eq!(json!(records), c["records"], "{}", c["why"]);
             assert_eq!(Value::Object(refused), c["refused"], "{}", c["why"]);
         }
+    }
+
+    /// A writer picks its own clock, so a write can name the latest one and still sort before it.
+    /// Accepted, it would change what the latest left alone and let a second one name it too.
+    #[test]
+    fn a_write_that_sorts_before_its_basis_is_refused() {
+        let kind = json!({"name": "job", "version": 2, "merge": "fields", "required": [], "maxBytes": 1024,
+            "fields": {"a": {"type": "string"}, "b": {"type": "string"}, "seen": {"type": "id"}},
+            "rules": {"basis": "seen"}});
+        let kinds = Arc::new(Kinds::parse(vec![kind]).unwrap());
+        let mut state = KindState::new(kinds.clone());
+        let mut write = |clock, position: Option<(u64, String, String, String)>, id: &str, payload| {
+            let context = FoldContext {
+                kind: kinds.get("job"),
+                controller: false,
+                accepter: None,
+                position: position.as_ref(),
+            };
+            let refused = state.apply_with_rejection(&op("job", clock, "ann", id, payload), context);
+            refused.map(|r| r["reason"]["detail"].clone())
+        };
+        let at = |clock, id: &str| Some((clock, "ann".to_owned(), id.to_owned(), String::new()));
+        let early = Some(json!("basis: seen"));
+        assert_eq!(write(5, None, "1", json!({"id": "r", "a": "x", "b": "x"})), None);
+        assert_eq!(write(9, None, "2", json!({"id": "r", "a": "y", "seen": "1"})), None);
+        assert_eq!(write(7, None, "3", json!({"id": "r", "b": "z", "seen": "2"})), early);
+        assert_eq!(write(9, None, "0", json!({"id": "r", "b": "z", "seen": "2"})), early);
+        // Where a home gave it a place, that place counts and not the writer's clock.
+        assert_eq!(write(20, at(8, "4"), "4", json!({"id": "r", "b": "z", "seen": "2"})), early);
+        assert_eq!(write(3, at(10, "5"), "5", json!({"id": "r", "b": "z", "seen": "2"})), None);
+        assert_eq!(write(11, None, "6", json!({"id": "r", "b": "w", "seen": "2"})), early);
+        let value = state.query("get", &json!({"kind": "job", "id": "r"})).unwrap()["value"].clone();
+        assert_eq!(value, json!({"a": "y", "b": "z", "seen": "2"}));
     }
 
     #[test]

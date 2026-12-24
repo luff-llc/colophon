@@ -2470,7 +2470,12 @@ impl Account {
                         position: None,
                     };
                     if let Err(detail) =
-                        state.validate(kind, &projected.payload, fold.writer(&projected.author))
+                        state.validate(
+                            kind,
+                            &projected.payload,
+                            fold.writer(&projected.author),
+                            Some(&fold.source(kind, &projected)),
+                        )
                     {
                         if mode == ImportMode::BringIn {
                             *out.excluded

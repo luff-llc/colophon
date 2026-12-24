@@ -21,7 +21,7 @@ use crate::v05::records::{
     ProposalStatus, RecordAuthority,
 };
 use crate::v05::terms::Access;
-use crate::v05::{malformed, Failure, Result};
+use crate::v05::{malformed, Failure, Reason, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -55,6 +55,14 @@ fn kind_context<'a>(
                 || accept.is_some_and(|(by, seq)| controls(by, seq))),
         accepter: accept.map(|(by, _)| by),
         position: Some(position),
+    }
+}
+
+/// A write decided on an older state of the record can be decided again; any other was never right.
+fn broken_rule(kind: &str, why: &str) -> Failure {
+    match why.starts_with("basis:") {
+        true => Failure::Refused(Reason::Outdated),
+        false => malformed(format!("kind {kind}: {why}")),
     }
 }
 
@@ -1019,8 +1027,9 @@ impl Derived {
                 controller: state.member_is_controller_at(author, seq),
                 unsettled: level == Level::Propose,
             },
+            None,
         )
-        .map_err(|why| malformed(format!("kind {name}: {why}")))
+        .map_err(|why| broken_rule(name, &why))
     }
 
     fn check_module_acceptance(&self, ns: &str, proposals: &[String]) -> Result<()> {
@@ -1118,8 +1127,9 @@ impl Derived {
                     kind,
                     &operation.payload,
                     context.writer(&operation.author),
+                    Some(&context.source(kind, operation)),
                 )
-                .map_err(|detail| malformed(format!("kind {}: {detail}", kind.name)))?;
+                .map_err(|why| broken_rule(&kind.name, &why))?;
             trial.apply_version(operation, context);
         }
         Ok(())

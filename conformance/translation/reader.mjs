@@ -79,10 +79,10 @@ const TYPES = {
   timestamp: isTimestamp,
   id: isId,
   ref: isRef,
-  list: (v, max = Infinity, of) => Array.isArray(v) && v.length <= max && v.every((item) => TYPES[of](item)),
+  list: (v, max = Infinity, of) => Array.isArray(v) && v.length <= max && v.every((item) => accepts({ type: of }, item)),
   json: (v, max = Infinity) => isObject(v) && size(canonical(v)) <= max,
 };
-export const accepts = (field, v) => TYPES[field.type](v, field.max, field.of);
+export const accepts = (field, v) => Object.hasOwn(TYPES, field.type) && TYPES[field.type](v, field.max, field.of);
 
 /** Whether a kind takes `value` as what one write holds or, if `whole`, as a whole record. A write may take a field away with `null`. */
 export function fits(kind, id, value, whole = kind.merge !== "fields") {
@@ -103,6 +103,9 @@ function closed(v, required, optional = []) {
   for (const name of required) malformed(Object.hasOwn(v, name), `${name} is missing`);
   for (const name of Object.keys(v)) malformed(required.includes(name) || optional.includes(name), `unknown field ${name}`);
 }
+/** Whether every number is a whole one that is held exactly. `-0` is a fraction to other readers. */
+const isWhole = (v) => (typeof v === "number" ? Number.isSafeInteger(v) && !Object.is(v, -0)
+  : v === null || typeof v !== "object" || Object.values(v).every(isWhole));
 const isCount = (v, least, most) => Number.isSafeInteger(v) && v >= least && v <= most;
 const isList = (v, most) => Array.isArray(v) && isCount(v.length, 1, most);
 
@@ -120,16 +123,33 @@ function readRule(rule) {
     closed(rule, ["record"]);
     return malformed(rule.record === true, "record is true");
   }
-  const how = ["values", "times", "list"].filter((name) => Object.hasOwn(rule, name));
-  malformed(how.length <= 1, "one of values, times and list");
+  const how = ["values", "times", "per", "list", "ref"].filter((name) => Object.hasOwn(rule, name));
+  malformed(how.length <= 1, "one of values, times, per, list and ref");
   closed(rule, ["from"], ["absent", ...how, ...(how[0] === "values" ? ["else"] : [])]);
   malformed(typeof rule.from === "string", "from names a field");
   if (how[0] === "values") {
     malformed(isList(rule.values, 256) && rule.values.every((pair) => Array.isArray(pair) && pair.length === 2), "1 to 256 pairs");
     malformed(new Set(rule.values.map(([theirs]) => canonical(theirs))).size === rule.values.length, "a value listed twice");
   }
-  malformed(how[0] !== "times" || isCount(rule.times, 2, 1e9), "times is from 2 to 1,000,000,000");
+  for (const name of ["times", "per"]) {
+    malformed(how[0] !== name || isCount(rule[name], 2, 1e9), `${name} is from 2 to 1,000,000,000`);
+  }
   malformed(how[0] !== "list" || ["one", "first"].includes(rule.list), "list is one or first");
+  if (how[0] === "ref") readEnd(rule.ref);
+}
+
+/** A document from its text. Once parsed, `1.0` cannot be told from `1`, and only the second is a whole
+ *  number, so where the text is at hand read it with this. */
+export function parseTranslation(text) {
+  try {
+    return JSON.parse(text, (_, v, { source }) => {
+      malformed(typeof v !== "number" || /^-?[0-9]+$/.test(source), `${source} is not a whole number`);
+      return v;
+    });
+  } catch (error) {
+    if (error instanceof Refused) throw error;
+    throw new Refused("malformed", error.message);
+  }
 }
 
 /** The document, if it is a translation this reader knows. Otherwise `malformed` or `later`. */
@@ -147,14 +167,17 @@ export function readTranslation(document) {
     malformed(isOf(engine, /^[a-z]{1,32}\/[1-9][0-9]{0,8}$/), "engine");
     need(false, engine, "later");
   }
-  closed(document, ["format", "engine", "name", "from", "to", "fields"], ["about", "only", "back"]);
+  closed(document, ["format", "engine", "name", "from", "to", "fields"], ["about", "only", "back", "remove"]);
   malformed(isJson(document) && size(canonical(document)) <= 65536, "not JSON, or over 65,536 bytes");
-  const { about = "", only = {}, fields, back = {} } = document;
+  malformed(isWhole(document), "a number that is not a whole one, or past 2^53 - 1");
+  const { about = "", only = {}, fields, back = {}, remove = {} } = document;
   malformed(typeof about === "string" && size(about) <= 400, "about");
   malformed(isObject(only) && Object.values(only).every((values) => isList(values, 64)), "only");
   malformed(isObject(fields) && isCount(Object.keys(fields).length, 1, 64), "1 to 64 fields");
   Object.values(fields).forEach(readRule);
-  malformed(isObject(back), "back");
+  malformed(back === false || isObject(back), "back");
+  malformed(isObject(remove) && (document.remove === undefined || Object.keys(remove).length > 0), "remove");
+  malformed(back !== false || document.remove === undefined, "nothing is removed through what is only for reading");
   return document;
 }
 
@@ -169,17 +192,20 @@ function isCarried(rule, fields, to) {
   if (rule.from === undefined) return true;
   const from = fields[rule.from];
   if (rule.values) return isListed(from.type) && isSingle(to.type);
-  if (rule.times) return from.type === "integer" && to.type === "integer";
+  if (rule.times || rule.per) return from.type === "integer" && to.type === "integer";
+  if (rule.ref) return from.type === "id" && to.type === "ref";
   if (rule.list === "one") return isSingle(from.type) && to.type === "list" && carries(from.type, to.of);
   if (rule.list === "first") return from.type === "list" && isSingle(to.type) && carries(from.of, to.type);
   return from.type === "list" ? to.type === "list" && carries(from.of, to.of) : carries(from.type, to.type);
 }
 const isReadOnly = (rule, from) =>
   rule.from === undefined || rule.list === "first" || rule.from === from.rules?.basis;
+/** With `"back": false` nothing is ever written through it. */
+const isOnlyRead = (document) => document.back === false;
 
 /** What whoever approves the translation is told, or the first reason it cannot be installed. */
 export function install(document, fromKind, toKind) {
-  const { fields, only = {}, back = {} } = readTranslation(document);
+  const { fields, only = {}, back = {}, remove = {} } = readTranslation(document);
   need(isObject(fromKind) && isObject(toKind), "a kind is not known", "kind");
   need([fromKind, toKind].every((kind) => (kind.language ?? 1) === 1), "a kind in a later language", "later");
   need([fromKind, toKind].every((kind) => isObject(kind.fields) && Array.isArray(kind.required)), "not a kind document", "kind");
@@ -190,33 +216,38 @@ export function install(document, fromKind, toKind) {
     need(Object.hasOwn(to, name), name, "field");
     need(rule.from === undefined || Object.hasOwn(from, rule.from), rule.from, "field");
   }
-  for (const name of [...Object.keys(only), ...Object.keys(back)]) need(Object.hasOwn(from, name), name, "field");
+  for (const name of [only, back, remove].flatMap(Object.keys)) need(Object.hasOwn(from, name), name, "field");
 
-  for (const name of Object.keys(back)) need(name !== fromKind.rules?.basis, name, "field");
+  for (const name of [back, remove].flatMap(Object.keys)) need(name !== fromKind.rules?.basis, name, "field");
 
   for (const [name, rule] of rules) need(isCarried(rule, from, to[name]), name, "type");
   for (const name of Object.keys(only)) need(isListed(from[name].type), name, "type");
 
   for (const [name, rule] of rules) {
-    const ours = ["value", "absent", "else"].filter((key) => Object.hasOwn(rule, key)).map((key) => rule[key]);
+    need(["value", "absent"].every((key) => !Object.hasOwn(rule, key) || accepts(to[name], rule[key])), name, "value");
+    // `null` on our side is a field that is not there.
+    const isOurs = (v) => v === null || accepts(to[name], v);
     for (const [theirs, our] of rule.values ?? []) {
       need(accepts(from[rule.from], theirs), name, "value");
-      ours.push(our);
+      need(isOurs(our), name, "value");
     }
-    need(ours.every((v) => accepts(to[name], v)), name, "value");
+    need(isOurs(rule.else ?? null), name, "value");
   }
-  for (const [name, values] of Object.entries(only)) need(values.every((v) => accepts(from[name], v)), name, "value");
-  for (const [name, v] of Object.entries(back)) need(accepts(from[name], v), name, "value");
+  for (const [name, values] of Object.entries(only)) need(values.every((v) => v === null || accepts(from[name], v)), name, "value");
+  for (const [name, v] of [back, remove].flatMap(Object.entries)) need(accepts(from[name], v), name, "value");
+  need(document.remove === undefined || Object.entries(remove).some(([name, v]) => Object.hasOwn(only, name) && !only[name].some((x) => same(x, v))),
+    "what remove writes would still be shown", "value");
 
   for (const name of toKind.required) {
     const rule = get(fields, name);
-    need(rule && (rule.from === undefined || Object.hasOwn(rule, "absent") ||
-      ((fromKind.required.includes(rule.from) || Object.hasOwn(only, rule.from)) && rule.list !== "first")), name, "required");
+    need(rule && rule.else !== null && !rule.values?.some(([, our]) => our === null) && (rule.from === undefined || Object.hasOwn(rule, "absent") ||
+      ((fromKind.required.includes(rule.from) || (Object.hasOwn(only, rule.from) && !only[rule.from].includes(null))) && rule.list !== "first")), name, "required");
   }
   const taken = rules.map(([, rule]) => rule.from);
   return {
+    notGiven: Object.keys(to).filter((name) => !Object.hasOwn(fields, name)).sort(),
     notCarried: Object.keys(from).filter((name) => !taken.includes(name)).sort(),
-    readOnly: rules.filter(([, rule]) => isReadOnly(rule, fromKind)).map(([name]) => name).sort(),
+    readOnly: rules.filter(([, rule]) => isOnlyRead(document) || isReadOnly(rule, fromKind)).map(([name]) => name).sort(),
   };
 }
 
@@ -238,12 +269,14 @@ function open(row, kinds) {
   need(Array.isArray(row) && row.length > 0 && isObject(kinds), "a row of translations and their kinds", "row");
   const steps = row.map((document) => openStep(document, kinds));
   need(row.every(({ from }, i) => i === 0 || same(row[i - 1].to, from)), "each goes on from where the last one ends", "row");
+  need(row.length <= 4 && new Set([row[0].from, ...row.map(({ to }) => to)].map(canonical)).size === row.length + 1,
+    "at most four, and never back to a kind", "row");
   return steps;
 }
 
 // ---- reading ----------------------------------------------------------------------------------
 
-/** What a rule gives: a list of one value, of none if it is left out, or null if it does not fit. */
+/** What a rule gives: a list of one value, of none if there is none, or null if it does not fit. */
 function apply(rule, value, original) {
   if (rule.record) return [original];
   if (rule.from === undefined) return [rule.value];
@@ -254,47 +287,57 @@ function apply(rule, value, original) {
   }
   if (v === undefined) return Object.hasOwn(rule, "absent") ? [rule.absent] : [];
   if (rule.list === "one") return [[v]];
+  if (rule.ref) return [{ ...rule.ref, id: v }];
   if (rule.times) return Number.isSafeInteger(v) && Number.isSafeInteger(v * rule.times) ? [v * rule.times] : null;
+  if (rule.per) return Number.isSafeInteger(v) ? [(v - (v % rule.per)) / rule.per - (v % rule.per < 0 ? 1 : 0)] : null;
   if (!rule.values) return [v];
   const pair = rule.values.find(([theirs]) => same(theirs, v));
-  if (pair) return [pair[1]];
-  return Object.hasOwn(rule, "else") ? [rule.else] : null;
+  if (!pair && !Object.hasOwn(rule, "else")) return null;
+  const our = pair ? pair[1] : rule.else;
+  return our === null ? [] : [our];
 }
 
-/** One translation. `original` is the `ref` to the record as it is kept. */
-function translate({ document, to }, value, original) {
+/** One translation. `original` is the `ref` to the record as it is kept. Of the fields in `unknown`
+ *  the step before could only say that something is there. */
+function translate({ document, to }, value, original, unknown = []) {
+  if (Object.keys(document.only ?? {}).some((name) => unknown.includes(name))) return "misfit";
   for (const [name, values] of Object.entries(document.only ?? {})) {
-    const v = get(value, name);
-    if (v === undefined || !values.some((x) => same(x, v))) return "skips";
+    const v = get(value, name) ?? null; // where a field is not there, `null` names it
+    if (!values.some((x) => same(x, v))) return "skips";
   }
-  const read = [];
+  const read = [], leftOut = [];
   for (const [name, rule] of Object.entries(document.fields)) {
-    const given = apply(rule, value, original);
-    if (given === null) return "misfit";
-    if (given.length > 0) read.push([name, given[0]]);
+    const given = unknown.includes(rule.from) ? null : apply(rule, value, original);
+    if (given?.length === 0) continue;
+    if (given && accepts(to.fields[name], given[0])) read.push([name, given[0]]);
+    else if (to.required.includes(name)) return "misfit";
+    else leftOut.push(name);
   }
   const answer = Object.fromEntries(read);
-  return read.length > 0 && fits(to, original.id, answer, true) ? { value: answer } : "misfit";
+  return read.length > 0 && fits(to, original.id, answer, true) ? { value: answer, leftOut: leftOut.sort() } : "misfit";
 }
 
 /** The record as each kind on the way has it, the original first. Or `skips` or `misfit`. */
 function views(steps, value, original) {
   if (!isJson(value) || !isObject(value)) return "misfit";
-  const all = [value];
+  const all = [{ value, leftOut: [] }];
   for (const step of steps) {
-    const answer = translate(step, all.at(-1), original);
+    const answer = translate(step, all.at(-1).value, original, all.at(-1).leftOut);
     if (typeof answer === "string") return answer;
-    all.push(answer.value);
+    all.push(answer);
   }
   return all;
 }
 const refTo = ([{ document }], id) => ({ ...document.from, id });
 
-/** `record` has an `id` and a `value`. Gives `{ value }`, `"skips"` or `"misfit"`. */
+/** `record` has an `id` and a `value`. Gives `{ value }`, with `leftOut` where something
+ *  is there that does not fit, `"skips"` or `"misfit"`. */
 export function read(row, kinds, record) {
   const steps = open(row, kinds);
   const seen = isObject(record) ? views(steps, record.value, refTo(steps, record.id)) : "misfit";
-  return typeof seen === "string" ? seen : { value: seen.at(-1) };
+  if (typeof seen === "string") return seen;
+  const { value, leftOut } = seen.at(-1);
+  return leftOut.length > 0 ? { value, leftOut } : { value };
 }
 
 // ---- writing ----------------------------------------------------------------------------------
@@ -313,7 +356,9 @@ function undo({ document, from }, asked, original) {
     need(!isReadOnly(rule, from), `${name} is only read`);
     let theirs = v;
     if (v === null) {
-      // gone here is gone there
+      // Gone here is gone there, or where it has to be there, the value that stands for that.
+      const none = from.required.includes(rule.from) && rule.values?.find(([, ours]) => ours === null);
+      if (none) theirs = none[0];
     } else if (rule.values) {
       const pair = rule.values.find(([, ours]) => same(ours, v));
       need(pair, `${name} has no such value`);
@@ -321,9 +366,15 @@ function undo({ document, from }, asked, original) {
     } else if (rule.times) {
       need(Number.isSafeInteger(v) && v % rule.times === 0, `${name} is not a multiple of ${rule.times}`);
       theirs = v / rule.times;
+    } else if (rule.per) {
+      need(Number.isSafeInteger(v * rule.per), `${name} is too large`);
+      theirs = v * rule.per;
     } else if (rule.list === "one") {
       need(Array.isArray(v) && v.length === 1, `${name} holds one item`);
       theirs = v[0];
+    } else if (rule.ref) {
+      need(same(v, { ...rule.ref, id: v.id }), `${name} refers to a ${rule.ref.kind} and to nothing in it`);
+      theirs = v.id;
     }
     need(!undone.has(rule.from) || same(undone.get(rule.from), theirs), `${rule.from} would hold two values`);
     undone.set(rule.from, theirs);
@@ -332,9 +383,23 @@ function undo({ document, from }, asked, original) {
 }
 const holds = (value, name, v) => Object.hasOwn(value, name) && same(value[name], v);
 /** In a change, `null` asks for the field to be gone. */
-const readsAs = (value, name, v) => (v === null ? !Object.hasOwn(value, name) : holds(value, name, v));
+const readsAs = ({ value, leftOut }, name, v) =>
+  (v === null ? !Object.hasOwn(value, name) && !leftOut.includes(name) : holds(value, name, v));
 const takes = (kind, name, v) => (v === null ? !kind.required.includes(name) : accepts(kind.fields[name], v));
 const over = (value, change) => Object.fromEntries(Object.entries({ ...value, ...change }).filter(([, v]) => v !== null));
+/** A view with a change made. What was left out and is now written is known. */
+const changedTo = ({ value, leftOut }, change) => ({ value: over(value, change), leftOut: leftOut.filter((name) => !Object.hasOwn(change, name)) });
+
+/** What `write` and `remove` begin with: the original, and how each kind on the way sees it. */
+function toChange(row, steps, record) {
+  need(!row.some(isOnlyRead), "it is only for reading");
+  need(steps[0].from.merge !== "append", "it cannot be changed");
+  need(isObject(record), "a record");
+  const original = refTo(steps, record.id);
+  const seen = views(steps, record.value, original);
+  need(typeof seen !== "string", "the record cannot be read this way");
+  return { original, seen };
+}
 
 /**
  * What to write to the original so that it reads with `change` made. `record` has an `id`, a
@@ -342,32 +407,45 @@ const over = (value, change) => Object.fromEntries(Object.entries({ ...value, ..
  */
 export function write(row, kinds, record, change) {
   const steps = open(row, kinds);
-  const kind = steps[0].from;
-  need(kind.merge !== "append", "it cannot be changed");
-  need(isObject(record) && isJson(change) && isObject(change), "a record and a change");
-  const original = refTo(steps, record.id);
-  const seen = views(steps, record.value, original);
-  need(typeof seen !== "string", "the record cannot be read this way");
+  const { original, seen } = toChange(row, steps, record);
+  need(isJson(change) && isObject(change), "a change");
   const { fields } = steps.at(-1).to;
   for (const [name, v] of Object.entries(change)) {
     need(Object.hasOwn(fields, name) && (v === null || accepts(fields[name], v)), `${name} does not hold that`);
   }
+  return passBack(steps[0].from, steps, seen, original, record, change);
+}
 
+/** What to write to the original so that it is not shown any more: what the last translation says. */
+export function remove(row, kinds, record) {
+  const steps = open(row, kinds);
+  const { original, seen } = toChange(row, steps, record);
+  const { from, document } = steps.at(-1);
+  need(document.remove, "it does not say how a record is removed");
+  const asked = Object.fromEntries(Object.entries(document.remove).filter(([name, v]) => !readsAs(seen.at(-2), name, v)));
+  for (const [name, v] of Object.entries(asked)) need(takes(from, name, v), `${name} does not hold that`);
+  return passBack(steps[0].from, steps.slice(0, -1), seen, original, record, asked);
+}
+
+/** The write to the original, of `kind`, that the last of `steps` reads as `change` made and nothing else. */
+function passBack(kind, steps, seen, original, record, change) {
   // Each step reads back exactly, so the whole row does.
   let changed = change;
   for (let i = steps.length - 1; i >= 0; i -= 1) {
     const asked = Object.fromEntries(Object.entries(changed).filter(([name, v]) => !readsAs(seen[i + 1], name, v)));
     changed = undo(steps[i], asked, original);
     for (const [name, v] of Object.entries(changed)) need(takes(steps[i].from, name, v), `${name} does not hold that`);
-    const answer = translate(steps[i], over(seen[i], changed), original);
-    need(same(answer, { value: over(seen[i + 1], asked) }), "it would not read as asked, or more would change");
+    const after = changedTo(seen[i], changed);
+    const answer = translate(steps[i], after.value, original, after.leftOut);
+    need(same(answer, changedTo(seen[i + 1], asked)), "it would not read as asked, or more would change");
   }
   if (Object.keys(changed).length === 0) return { write: {} };
 
-  const basis = kind.rules?.basis;
-  const written = { ...(kind.merge === "replace" ? over(record.value, changed) : changed),
-    ...(basis === undefined ? {} : { [basis]: record.operation }) };
-  need(Object.keys(written).length > 0, "nothing of the record would be left");
+  const { basisFree = [] } = kind.rules ?? {};
+  const basis = Object.keys(changed).every((name) => basisFree.includes(name)) ? undefined : kind.rules?.basis;
+  const left = kind.merge === "replace" ? over(record.value, changed) : changed;
+  need(Object.keys(left).length > 0, "nothing of the record would be left");
+  const written = { ...left, ...(basis === undefined ? {} : { [basis]: record.operation }) };
   need(fits(kind, record.id, written), "the original kind does not accept it");
   return { write: written };
 }
@@ -379,13 +457,14 @@ const NOT_YET = "0".repeat(32);
 export function make(row, kinds, id, value) {
   const steps = open(row, kinds);
   const append = steps[0].from.merge === "append";
+  need(!row.some(isOnlyRead), "it is only for reading");
   need(append === (id === undefined), "an id, unless the record is appended");
   need(isJson(value) && isObject(value), "a value");
   const original = refTo(steps, append ? NOT_YET : id);
   const shows = (some, asked) => {
     const seen = views(some, made, original);
     need(typeof seen !== "string", "it would not read this way");
-    for (const [name, v] of Object.entries(asked)) need(holds(seen.at(-1), name, v), `${name} would not read as asked`);
+    for (const [name, v] of Object.entries(asked)) need(holds(seen.at(-1).value, name, v), `${name} would not read as asked`);
   };
 
   let made = value;
@@ -397,6 +476,28 @@ export function make(row, kinds, id, value) {
   }
   shows(steps, value);
   return { write: made };
+}
+
+// ---- built-in parts ---------------------------------------------------------------------------
+
+const find = (v, path) => path.split(".").reduce((at, name) => (isObject(at) ? get(at, name) : undefined), v);
+
+/** The rows in one answer of a part's query. `part` is one of `parts.json`. */
+export function rowsOf(part, answer) {
+  const rows = find(answer, part.rows);
+  return Array.isArray(rows) ? rows : [];
+}
+
+/** A row of a part's query as a record, or `"misfit"`. */
+export function recordOf(part, row) {
+  const held = (name) => find(row, get(part.at ?? {}, name) ?? name) ?? undefined;
+  const value = {};
+  for (const [name, field] of Object.entries(part.kind.fields)) {
+    const v = held(name);
+    if (v !== undefined) value[name] = field.type === "integer" && typeof v === "number" ? Math.floor(v) : v;
+  }
+  const id = held("id");
+  return isId(id) && fits(part.kind, id, value, true) ? { id, value } : "misfit";
 }
 
 // ---- in a row ---------------------------------------------------------------------------------

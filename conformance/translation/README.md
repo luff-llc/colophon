@@ -24,7 +24,7 @@ code. Where this page and the cases differ, the cases are right.
   "about": "Open and closed issues on the board",
   "from": { "namespace": "tracker", "kind": "issue" },
   "to": { "namespace": "board", "kind": "card" },
-  "only": { "draft": [false] },
+  "only": { "draft": [false, null] },
   "fields": {
     "title": { "from": "title" },
     "column": { "from": "state", "values": [["open", "doing"], ["closed", "done"]] },
@@ -32,7 +32,8 @@ code. Where this page and the cases differ, the cases are right.
     "minutes": { "from": "hours", "times": 60, "absent": 0 },
     "board": { "value": "main" },
     "source": { "record": true } },
-  "back": { "draft": false } }
+  "back": { "draft": false },
+  "remove": { "draft": true } }
 ```
 
 | Field | Holds |
@@ -42,24 +43,33 @@ code. Where this page and the cases differ, the cases are right.
 | `name` | 1 to 64 of `a–z 0–9 - .`, starting with a letter or digit |
 | `about` | Optional. Up to 400 bytes |
 | `from`, `to` | A closed object of `namespace` and `kind` (names as in a kind declaration, so none begins with `colophon.`). They differ |
-| `only` | Optional. Field of `from` to a list of 1 to 64 values. A record is translated only if each named field is there and holds one of its values |
+| `only` | Optional. Field of `from` to a list of 1 to 64 values. A record is translated only if each named field holds one of its values, where `null` stands for its not being there |
 | `fields` | Field of `to` to a rule. 1 to 64 |
-| `back` | Optional. Field of `from` to a value: what a record made through the translation starts with |
+| `back` | Optional. Field of `from` to a value: what a record made through the translation starts with. Or `false`: it is only for reading, and nothing is ever written or made through it |
+| `remove` | Optional, and not with `"back": false`. Field of `from` to a value, at least one: what to write so that a record is taken out |
 
 A rule is one of three closed objects:
 
 - `{"from": F}`: the value of field `F`. It may also have `absent` (the value when `F` is not
   there) and at most one of
   - `values`: 1 to 256 pairs `[theirs, ours]`, no two with the same `theirs`. With `values` it may
-    have `else`, the value for anything not listed.
+    have `else`, the value for anything not listed. `null` as `ours` or as `else` is a field that
+    is not there: `[["", null]]` reads an empty text as nothing.
   - `times`: an integer from 2 to 1,000,000,000 to multiply by.
+  - `per`: an integer in the same range to divide by, rounded down: minutes are seconds `"per": 60`,
+    where 119 reads as 1 and −1 as −1.
   - `list`: `"one"` makes a list of the one value; `"first"` takes the first of a list, and an
     empty list counts as `F` not being there.
+  - `ref`: a closed object of `namespace` and `kind`, as in `from` and `to`. An `id` becomes the `ref`
+    to the record of that kind with that `id`.
 - `{"value": V}`: always `V`.
 - `{"record": true}`: a `ref` to the original record.
 
 The document is at most 65,536 bytes in Colophon's canonical JSON (names sorted by their UTF-8 bytes,
-no spaces) and nests at most 64 deep. Where text is parsed, no name is given twice. Anything else is
+no spaces) and nests at most 64 deep. Every number in it is an integer from −(2^53 − 1) to 2^53 − 1,
+written without a point or an exponent, and not `-0`: some languages cannot tell `2.0` from `2` once it
+is parsed, so whoever has the text checks that there. Where text is parsed, no name is given twice.
+Anything else is
 **malformed**, with two exceptions that ask for a newer reader and are **later**: a `format`
 `colophon/translation/N` with `N` above 1 (nothing else in it is looked at), and an
 `engine` `WORD/N` (`WORD` 1 to 32 lowercase letters) other than
@@ -72,41 +82,51 @@ later `engine`.
 It is checked against the two kind documents. If either is in a later `language`, the answer is
 **later**. Otherwise it is refused, with the first of these that is so:
 
-1. `field`: a rule, `only` or `back` names a field that its kind does not declare (`id` is none),
-   or `back` names the field that `from` has as its `basis`: a first write has nothing to name.
+1. `field`: a rule, `only`, `back` or `remove` names a field that its kind does not declare (`id` is
+   none), or `back` or `remove` names the field that `from` has as its `basis`, which whoever writes
+   fills in.
 2. `type`: a value cannot be carried. A type carries to itself, `id` and `timestamp` also to
-   `string`, and a list to a list when its items do. `times` takes an integer to an integer.
+   `string`, and a list to a list when its items do. `times` and `per` take an integer to an integer.
    `values` takes any of `string`, `integer`, `boolean`, `id`, `timestamp` to any type that is not
    a list or `json`. `one` takes a type that is not a list or `json` to a list of what it carries
-   to, and `first` the reverse. `record` gives a `ref`. `only` names fields of the types `values`
+   to, and `first` the reverse. `ref` takes an `id` to a `ref`. `record` gives a `ref`. `only` names fields of the types `values`
    takes. What `values` lists is not compared with the type here.
 3. `value`: a value written in the document (`value`, `absent`, `else`, either side of `values`,
-   `only`, `back`) is not one its field accepts, bounds included. With `list`, `absent` is a value
-   of the field in `to`, like everywhere.
+   `only`, `back`, `remove`) is not one its field accepts, bounds included, but for the `null` that `only`,
+   `ours` and `else` may hold. With `list`, `absent` is a value of the field in `to`, like everywhere. Or
+   nothing `remove` writes is left out by `only`: the record would still be shown.
 4. `required`: a field that `to` requires has no rule, or may be left out: its rule has no `absent`
-   and takes its value from a field that `from` does not require and `only` does not name, or takes
-   the `first` of a list.
+   and takes its value from a field that may not be there (`from` does not require it, and `only` does
+   not name it or allows `null` for it), or takes the `first` of a list. Or its rule has `null` for `ours`
+   or `else`.
 
 A kind only ever widens, so a translation that was accepted stays accepted. Whether one record fits
 is seen when it is read.
 
-The answer names two lists for whoever approves it, each sorted. `notCarried`: fields of `from`
-that no rule takes (`only` and `back` don't count). `readOnly`: fields in `fields` that cannot be
-written back: `value`, `record`, `first`, and any that takes the field `from` names as its `basis`.
+The answer names three lists for whoever approves it, each sorted. `notGiven`: fields of `to` that have no
+rule. `notCarried`: fields of `from`
+that no rule takes (`only`, `back` and `remove` don't count). `readOnly`: fields in `fields` that cannot be
+written back: `value`, `record`, `first`, and any that takes the field `from` names as its `basis`;
+with `"back": false`, all of them.
 
 Rules of the two kinds (`transitions`, `requiredWhen`, `writers`) play no part in a translation. A
-write goes to the original kind, which judges it.
+write goes to the original kind, which judges it. So a record may read as one that the other kind's own
+rules would not have let anyone write.
 
 ## Reading
 
 Given a record of `from` (its `id` and `value`), the answer is one of
 
 - **skips**: `only` leaves it out.
-- **misfit**: a value is not of the type its rule works on; it is not listed and there is no `else`; a product is past 2^53 − 1 either way;
-  or the result is not a record `to` accepts: a required field is missing, a value is not one its
-  field accepts, it holds no field at all, or its canonical JSON (with `id`, unless `to` is
-  `append`) is over `maxBytes`.
-- its **value** as a record of `to`. It keeps the `id` of the original.
+- its **value** as a record of `to`. It keeps the `id` of the original. A field that `to` does not
+  require and whose value does not fit is left out, and `leftOut` names it (sorted, and only there when
+  it names something). A value does not fit if it is not of the type its rule works on, is not listed
+  where there is no `else`, gives a product past 2^53 − 1 either way, or gives what its field does not
+  accept.
+- **misfit**: a field `to` requires is not there or does not fit, no field is left, or the canonical JSON
+  (with `id`, unless `to` is `append`) is over `maxBytes`.
+
+An app shows a field that is left out as one it cannot show, never as empty.
 
 Values are the same when their canonical JSON is.
 
@@ -114,22 +134,32 @@ Values are the same when their canonical JSON is.
 
 Given the record and a change (fields of `to` with new values, or `null` for a field to take away),
 the answer is **refused** or what to
-write to the original:
+write to the original. It is refused whatever the change is if a translation used has `"back": false`,
+and so is making a record. Otherwise:
 
 1. If the original's kind is `append`, it cannot be changed. If the record does not read as a
    value, there is nothing to change. Every field in the change must be declared by `to` and hold a
    value it accepts, or `null`.
-2. A field that already reads as asked (for `null`: is not there) is left alone. So `"done"` written over `"done"` keeps
+2. A field that already reads as asked (for `null`: is not there, and not left out either) is left alone. So `"done"` written over `"done"` keeps
    whichever of several values the original has.
-3. Every other must have a rule that can be undone. `null` stays `null`. Plain: the value itself. `values`: the first
-   pair whose `ours` it is, never `else`. `times`: the exact quotient. `one`: the only item. Those
+3. Every other must have a rule that can be undone. `null` stays `null`, or, where
+   `from` requires the field, is the first of `values` whose `ours` is `null`. Plain: the value itself. `values`: the first
+   pair whose `ours` it is, never `else`. `times`: the exact quotient. `per`: the
+   product, if it is within 2^53 − 1 either way. `one`: the only item. `ref`: the `id`,
+   if the `ref` is to that kind and has no `anchor`. Those
    that are `readOnly` cannot. Two that give one original field different values are refused.
 4. The original kind must accept each new value (`null` where it does not require the field), and reading the changed record must give what it
-   read as before with exactly the change made. This is judged before a `basis` is filled in.
+   read as before with exactly the change made, and leave out what it left out but for what was written. This is judged before a `basis` is filled in.
 5. What to write is the new values, `null` included, when the original kind merges by `fields`, and
    the whole changed record when it is `replace`, which has to hold a field still. If nothing is left
    to change it is empty. If the original kind has a `basis` rule, the record's `operation` (the one that last wrote it) goes in that field, unless
-   nothing is written. The original kind must accept it, `id` included.
+   nothing is written or only fields that need none (`basisFree`). The original kind must accept it, `id` included.
+
+## Removing a record
+
+What `remove` says is written, but for the fields that hold it already, by 4 and 5 above. It is the only
+write after which the record may be out of view, and by the check at installing it always is. Without a
+`remove` it is **refused**, and the app says that the record can only be removed where it comes from.
 
 ## Making a record
 
@@ -145,8 +175,8 @@ given, or for an `append` kind with one of 32 zeros, as long as the one it will 
 ## In a row
 
 From one kind to another the way is the shortest row of installed translations, at most 4 long, that
-never comes back to a kind. If two are equally short the answer is **ambiguous** and the reader has
-to be told which to use. If there is none, it is **none**.
+never comes back to a kind. If two are equally short, as two between the same kinds are, the answer is
+**ambiguous** and the app says which to use. If there is none, it is **none**.
 
 Reading goes through each in turn, and the first `skips` or `misfit` is the answer. `record` is
 always the original record, not a step on the way.
@@ -157,18 +187,52 @@ step before it is asked for. So a field on the way that nobody would see at the 
 unnoticed either. Two things belong to the original kind alone: whether it is `append` or `replace`,
 and filling in the `basis`. A field that is `readOnly` in a step stays so in a row.
 
+A field that one step left out is unknown to the next, not absent: a rule that takes it does not fit
+either, `absent` does not apply, and an `only` that names it makes the record a misfit, whatever else
+`only` says.
+
+Removing starts with the `remove` of the last translation. The steps before it pass that back as an
+ordinary change, so their records stay in view. If one cannot, it is **refused**.
+
+## Kinds a library does not declare
+
+A translation needs the documents of its two kinds, not their declarations.
+
+- **An app's own.** An app that only shows things describes what it shows as a kind document and
+  brings it along. Nothing is kept as a record of it. Translations into it then say how anything else
+  is shown there.
+- **The built-in parts'.** Saved links, podcasts, books and notes are not records of declared kinds:
+  each has its own commands and queries. `parts.json` says which of their queries answer with rows,
+  and describes each row as a record of a kind, so that a translation can start from it. A record of a
+  part is written only by the part's own commands, so a translation `from` one has `"back": false`.
+
+An entry of `parts.json` has the `namespace`, the `query` to ask, where in its answer the `rows` are,
+the `kind`, and `at`: where in a row a field is, or the `id`, if not under its own name (`a.b` is `b` in
+`a`). To read a row as a record, take its `id` and each field the kind has. What is `null` or not there
+is left out, and so is anything the kind has no field for. A number in an `integer` field is rounded
+down. A row that is then not a record of the kind is a **misfit**.
+
+`consumption` of a saved link that nobody has set is not there, and means `notStarted`. `started` and
+`finished` of a book are as exact as the reader knew them: `2024`, `2024-03` or `2024-03-14`.
+`authorKind` of a mark is `agent` or `person`, and `origin` of a note is `ai` for an agent, so `only`
+can leave out what an agent wrote.
+
 ## What it does not do
 
-One record reads as one record. It does not join two, split one, or look anything up. Where an app
-appends a new record to amend an older one, each of them reads by itself, and which one stands is
-for the app that knows. A later engine may do more; `fields/1` stays as it is.
+One record reads as one record. Joining two, splitting one, looking something up in another record,
+grouping, local time in a time zone, and choosing by who wrote a record stay with the app, which
+does them before or after. Where an app appends a new record to amend an older one, each of them reads
+by itself, and which one stands is for the app that knows. A later engine may do more; `fields/1` stays
+as it is.
 
 ## Where it is kept
 
 In the library, as a record of kind `translation` in
 [`library.translations`](../../kinds/library.translations.kinds.json), with its name as `id`. Only
 the owner's keys may write one. A module may bring translations with it (`translations` in its
-document), and whoever installs the module installs them. Every member reads the same ones, and a
+document), and whoever installs the module installs them. The record then says which module brought it
+(`module`) and the SHA-256 of the canonical document it wrote (`brought`), so that taking the module out
+removes only what is still as the module brought it. Every member reads the same ones, and a
 record shown through one always says which record it really is.
 
 ## The cases
@@ -178,12 +242,13 @@ record shown through one always says which record it really is.
 
 | `do` | Also has | `expect` |
 | --- | --- | --- |
-| `install` | one translation | `{"notCarried": […], "readOnly": […]}`, `"malformed"`, `"later"`, `"field"`, `"type"`, `"value"`, `"required"` |
-| `read` | `record`: `{"id", "value"}` | `{"value": …}`, `"skips"`, `"misfit"` |
+| `install` | one translation, or `text`: the document as text | `{"notCarried": […], "notGiven": […], "readOnly": […]}`, `"malformed"`, `"later"`, `"field"`, `"type"`, `"value"`, `"required"` |
+| `read` | `record`: `{"id", "value"}` | `{"value": …}`, with `"leftOut": […]` if something is, `"skips"`, `"misfit"` |
 | `write` | `record` (with `operation` where there is a basis), `change` | `{"write": …}` (no `id`), `"refused"` |
+| `remove` | `record`, as in `write` | `{"write": …}` (no `id`), `"refused"` |
 | `make` | `id` (absent for `append`), `value` | `{"write": …}` (no `id`), `"refused"` |
+| `record` | `part`: `namespace/kind` in `parts.json`, `row` | `{"id": …, "value": …}`, `"misfit"` |
 | `way` | `from`, `to` (`namespace/kind`) | a list of names, `"none"`, `"ambiguous"` |
 
 `node run.mjs FILE` reads the cases of FILE instead, one JSON object on each line, with the same
-`kinds`; a case may bring its own `kinds`, which are used instead. Numbers in them are integers, since
-not every JSON parser can tell `1.0` from `1`.
+`kinds`; a case may bring its own `kinds`, which are used instead.

@@ -84,12 +84,21 @@ tested against the owner's own library.
      by the wrong member would do harm, use `controllers`. A member proves controller
      standing with a same-account member link. The authority cited by the operation determines
      that standing. A replace cannot clear a transition field or bypass its writer rule.
+     When the import that made a record is withdrawn, whoever wrote it next is its maker. A maker is
+     a member, so a device and not a person: what the phone wrote, the laptop cannot change.
+     `controllers` are only the owner's own devices whose link to the owner's account is signed.
      `basis` names a declared `id` field, in a `fields` kind only. Each write to a record that
      exists carries there the operation that last wrote it (`updated.operation` in answers), and
      the first write of a record leaves it out. A write based on anything else is rejected, so of
-     two agents that take the same request one gets it and the other is told. Rejected writes and
-     withdrawn imports are no basis. Until a home has ordered the write, an earlier one can still
-     arrive and win, so treat a claim as settled only then.
+     two agents that take the same request one gets it and the other is told (`outdated`).
+     `basisFree` lists fields a write may change without naming a basis, if it changes no other, such
+     as the one that cancels a request: it always counts, and the next write by whoever had not seen
+     it is rejected. Rejected writes and withdrawn imports are no basis, and a write that sorts before
+     the one it names is rejected. Fold order is clock, author, ID, and no home changes it, so a write
+     made at the same time or offline can still arrive and sort first. Before doing what cannot be
+     undone, sync, and write to the record once more: that write is accepted only if the first one
+     stands. `once` lists fields that keep the first value they get: a write that changes or clears
+     one is rejected, whoever makes it.
    - Every reader with the namespace key checks the rules at the operation's position in fold order. An SDK
      refuses an invalid write before signing. An invalid signed payload increments `invalid`
      and leaves the record alone. Homes verify the signed kind authority without opening records.

@@ -1,12 +1,12 @@
 //! The commands, as functions of an [`Env`] that return what to print and the exit code.
 use crate::args::{read_input, Args, Command, USAGE};
 use crate::dir::{list_members, lock, select_member};
-use crate::error::{CliError, CliResult, EXIT_NOT_JOINED, EXIT_OK};
+use crate::error::{CliError, CliResult, EXIT_NOT_JOINED, EXIT_OK, EXIT_REFUSED};
 use crate::host::{Env, Session};
 use crate::state::{self, MemberFile};
 use colophon_core::domain::Effect;
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::Account;
+use colophon_core::v05::account::{Account, CallResult};
 use serde_json::{json, Value};
 
 /// What a command prints, and how it exits.
@@ -271,11 +271,62 @@ pub fn call_tool(
         }
     })?;
     let value = json!({"ok": true, "tool": tool, "result": result});
-    let wrote = !matches!(result, colophon_core::v05::account::CallResult::Read { .. });
-    if wrote && publish {
-        return Ok(publish_write(env, s, value));
+    let CallResult::Written { namespace, operation, .. } = &result else {
+        let read = matches!(result, CallResult::Read { .. });
+        return Ok(if publish && !read { publish_write(env, s, value) } else { Reply::ok(value) });
+    };
+    if !publish {
+        return Ok(Reply::ok(value));
     }
-    Ok(Reply::ok(value))
+    let mut reply = publish_write(env, s, value);
+    if reply.value["published"] == true && names_a_basis(s, namespace, tool) {
+        // Somebody may have decided on the same state a moment ago. What they wrote can still
+        // arrive and sort first, so look once more before saying that this write counts.
+        (env.sleep)(BASIS_SETTLE_MS);
+        if let Err(e) = s.sync_active(env) {
+            reply.value["sync"] = e.to_json();
+            reply.exit = e.exit_code();
+        }
+    }
+    if let Some(why) = not_accepted(s, namespace, operation) {
+        let outdated = why.starts_with("basis:");
+        reply.value["ok"] = json!(false);
+        reply.value["reason"] = json!(if outdated { "outdated" } else { "notAccepted" });
+        reply.value["detail"] = json!(if outdated {
+            "Someone else's change to this record came first, so this one does not count. Read the record again before deciding.".into()
+        } else {
+            format!("The library did not accept this change ({why}). Read the record again.")
+        });
+        reply.exit = EXIT_REFUSED;
+    }
+    Ok(reply)
+}
+
+/// How long a write that names its basis waits for others made at the same moment.
+const BASIS_SETTLE_MS: u64 = 2_000;
+
+fn ask(s: &Session, namespace: &str, query: &str) -> Value {
+    match s.engine.account().query(namespace, query, json!({})) {
+        Ok(Outcome::Success { value, .. }) => value,
+        _ => Value::Null,
+    }
+}
+
+/// Whether the kind this tool writes has a `basis`.
+fn names_a_basis(s: &Session, namespace: &str, tool: &str) -> bool {
+    let kind = tool.rsplit_once("__").map_or(tool, |(_, kind)| kind);
+    let kinds = ask(s, namespace, "kinds");
+    let mut documents = kinds["kinds"].as_array().or(kinds.as_array()).into_iter().flatten();
+    documents.any(|k| k["name"] == kind && k["rules"]["basis"].is_string())
+}
+
+/// Why a stored write was refused where it folds, if it was and this key can read it.
+fn not_accepted(s: &Session, namespace: &str, operation: &str) -> Option<String> {
+    let refused = ask(s, namespace, "invalidOperations");
+    let row = refused.as_array()?.iter().find(|r| r["operation"] == operation)?;
+    let reason = &row["reason"];
+    let why = reason["detail"].as_str().or(reason["code"].as_str());
+    Some(why.unwrap_or("refused").to_owned())
 }
 
 /// The local write is durable even when its publication fails. Keep the receipt

@@ -20,7 +20,8 @@
 //! ```
 //!
 //! A module that fits more than one app does not name the section it works in: `@` where a namespace
-//! or an act begins is the section it is put into (`@`, `@.tidy`, `@.write`). The document and its
+//! or an act begins is the section it is put into (`@`, `@.tidy`, `@.write`),
+//! in translations too, also in the kind a rule makes a `ref` to. The document and its
 //! digest are the same everywhere, and its mark says where it went (`module:scribe@stock/`).
 //!
 //! A translation and an agent are kept here as they are written. Their own readers judge them, and
@@ -203,10 +204,11 @@ impl Module {
 
     /// Whether it leaves open which section it works in.
     pub fn is_open(&self) -> bool {
-        let ends = self
-            .translations
-            .values()
-            .flat_map(|t| [&t["from"], &t["to"]]);
+        let ends = self.translations.values().flat_map(|t| {
+            let rules = t["fields"].as_object().into_iter().flatten();
+            let refs = rules.map(|(_, rule)| &rule["ref"]);
+            [&t["from"], &t["to"]].into_iter().chain(refs)
+        });
         let sections = ends.filter_map(|end| end["namespace"].as_str());
         let acts = self.asks.iter().flat_map(|a| &a.acts);
         (self
@@ -215,22 +217,20 @@ impl Module {
             .chain(acts)
             .map(String::as_str)
             .chain(sections))
-        .any(|s| placed(s, "").is_some())
+        .any(|s| s.starts_with('@'))
     }
 
     /// The module as it is in this section.
     pub fn put_into(mut self, section: &str) -> Result<Module, Refused> {
-        let plain =
-            |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_');
-        if !(1..=128).contains(&section.len()) || !section.bytes().all(plain) {
-            return refuse(format!("{section:?} is not a section's name"));
+        if !is_section(section) {
+            return refuse(format!("{section:?} is not a section a module can go into"));
         }
         if !self.is_open() {
             return refuse(format!("{} names the sections it works in", self.name));
         }
         let mut kinds = Map::new();
         for (ns, documents) in std::mem::take(&mut self.kinds) {
-            let ns = placed(&ns, section).unwrap_or(ns);
+            let ns = placed(&ns, section)?;
             if kinds.contains_key(&ns) {
                 return refuse(format!("{} brings the kinds of {ns} twice", self.name));
             }
@@ -238,16 +238,23 @@ impl Module {
         }
         self.kinds = kinds;
         for act in self.asks.iter_mut().flat_map(|a| &mut a.acts) {
-            if let Some(there) = placed(act, section) {
-                *act = there;
-            }
+            *act = placed(act, section)?;
         }
         for t in self.translations.values_mut() {
-            for end in ["from", "to"] {
-                let ns = t.get_mut(end).and_then(|end| end.get_mut("namespace"));
-                if let Some(Value::String(ns)) = ns {
-                    if let Some(there) = placed(ns, section) {
-                        *ns = there;
+            let Some(t) = t.as_object_mut() else { continue };
+            for (part, v) in t {
+                // Both ends, and the kinds that rules make refs to.
+                let kinds: Vec<&mut Value> = match (part.as_str(), v) {
+                    ("from" | "to", end) => vec![end],
+                    ("fields", Value::Object(rules)) => rules
+                        .values_mut()
+                        .filter_map(|rule| rule.get_mut("ref"))
+                        .collect(),
+                    _ => vec![],
+                };
+                for kind in kinds {
+                    if let Some(Value::String(ns)) = kind.get_mut("namespace") {
+                        *ns = placed(ns, section)?;
                     }
                 }
             }
@@ -318,10 +325,25 @@ impl Module {
     }
 }
 
-/// A namespace or an act that begins with `@`, in the section it is put into.
-fn placed(name: &str, section: &str) -> Option<String> {
-    let rest = name.strip_prefix('@')?;
-    (rest.is_empty() || rest.starts_with('.')).then(|| format!("{section}{rest}"))
+/// Words of lowercase letters, digits and `_`, with a dot between them, and none of Colophon's own.
+fn is_section(s: &str) -> bool {
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    };
+    s.len() <= 128 && s.split('.').all(word) && s.split('.').next() != Some("colophon")
+}
+
+/// A namespace or an act in the section it is put into: `@` where it begins is the section.
+fn placed(name: &str, section: &str) -> Result<String, Refused> {
+    match name.strip_prefix('@') {
+        None => Ok(name.to_owned()),
+        Some(rest) if rest.is_empty() || rest.starts_with('.') => Ok(format!("{section}{rest}")),
+        Some(_) => refuse(format!(
+            "{name:?} names no section: '@' stands alone or before a dot"
+        )),
+    }
 }
 
 /// `module:NAME/`, where `NAME` is what [`Module::called`] says.

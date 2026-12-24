@@ -531,7 +531,11 @@ impl Account {
             Ok(Ok(action)) => action,
             Ok(Err(d)) => return Ok(Outcome::failure(d)),
             Err(Failure::Refused(r)) => {
-                return Ok(deny(r.as_str(), "Refused before signing, as a merge would"))
+                let why = match r {
+                    Reason::Outdated => "The record has changed since: read it again before deciding",
+                    _ => "Refused before signing, as a merge would",
+                };
+                return Ok(deny(r.as_str(), why));
             }
             Err(e) => return Err(e),
         };

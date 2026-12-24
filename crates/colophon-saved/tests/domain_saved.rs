@@ -1025,3 +1025,35 @@ fn marks_lists_the_current_head_of_each_live_thread_at_its_passage() {
     assert_eq!((n["quote"].as_str(), n["note"].as_str()), (Some("text"), Some("note a")));
     assert_eq!(n["at"], "2026-11-06T00:00:00Z");
 }
+
+/// Every row these queries answer with is a record that a translation can start from.
+fn records(s: &SavedState, query: &str, args: Value) -> Vec<Value> {
+    let parts = colophon_translate::parts().iter();
+    let part = parts
+        .filter(|p| p.name.namespace == "reading.saved" && p.query == query)
+        .collect::<Vec<_>>()[0];
+    let answer = ReadingSaved.query(s, query, &args).unwrap();
+    let rows = part.rows(&answer);
+    assert!(!rows.is_empty(), "{answer}");
+    let read = rows.iter().map(|row| part.record(row).unwrap_or_else(|| panic!("{row}")));
+    read.map(|(id, value)| json!({"id": id, "value": value})).collect()
+}
+
+#[test]
+fn rows_are_records_other_apps_can_translate() {
+    let (mut s, m) = populated();
+    add(&mut s, 3, "capture", json!({"id":"link","url":"https://example.org/a"}));
+    add(&mut s, 5, "editMetadata", json!({"id":"item","title":"Renamed","creator":"Ann","tags":["a"],"collection":"Later","expect":"op1"}));
+    add(&mut s, 6, "setState", json!({"id":"item","consumption":"reading","retention":"chosen","expect":"op1"}));
+    add(&mut s, 7, "reviseAnnotation", annotation("n1", json!([]), "create", &m));
+    let items = records(&s, "items", json!({"query":{"includeDeleted":true}}));
+    assert_eq!(items.len(), 2);
+    let item = |id: &str| items.iter().find(|i| i["id"] == id).unwrap()["value"].clone();
+    let at = "2026-11-06T00:00:00Z";
+    assert_eq!(item("item"), json!({"title":"Renamed","creator":"Ann","tags":["a"],"collection":"Later","kind":"text",
+        "consumption":"reading","retention":"chosen","added":at,"noteCount":1,"deleted":false}));
+    let url = "https://example.org/a";
+    assert_eq!(item("link"), json!({"title":url,"url":url,"kind":"link","retention":"saved","added":at,"noteCount":0,"deleted":false}));
+    assert_eq!(records(&s, "marks", json!({})), [json!({"id":"thread","value":{"on":"item","quote":"text","note":"note n1",
+        "authorLabel":"Owner","authorKind":"person","at":at}})]);
+}
