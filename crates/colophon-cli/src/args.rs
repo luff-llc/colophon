@@ -108,7 +108,7 @@ keeping a library (in its own --dir):
                       a test library only: n items of the app that owns the part
                       (listening.podcasts: shows, episodes, progress, finished, queue;
                       reading.saved: articles), published once at the end
-  tier [<part> [local|tailnet|tunnel|public]] [--yes] [--dry-run]
+  tier [<part> [local|tailnet|tunnel|public]] [--yes]
                       from where a part's pages can be opened: this computer (every part starts
                       there), your Tailscale network, a tunnel after signing in, or by anyone.
                       It changes no one's access; reaching further asks first

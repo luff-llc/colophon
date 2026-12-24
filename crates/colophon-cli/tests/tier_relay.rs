@@ -50,14 +50,10 @@ fn the_owner_says_how_far_a_part_reaches_and_no_one_gains_access() {
 
     let listed = run(&owner, p, &["tier"]).unwrap();
     assert!(!listed["tiers"].as_array().unwrap().is_empty());
-    // The first tier marks the device as the owner's, and says so before it does.
-    let first = run(&owner, p, &["tier", "notes", "tailnet", "--dry-run"]).unwrap();
-    assert_eq!((&first["linksDevice"], &first["published"]), (&json!(true), &json!(false)));
     assert!(listed["tiers"].as_array().unwrap().iter().all(|t| t["tier"] == "local"), "{listed}");
 
-    // Reaching further needs a yes; a dry run and a missing yes change nothing.
+    // Reaching further needs a yes, and changes nothing without one.
     assert!(run(&owner, p, &["tier", "notes", "tailnet"]).is_err());
-    run(&owner, p, &["tier", "notes", "tailnet", "--dry-run"]).unwrap();
     assert_eq!(run(&owner, p, &["tier", "notes"]).unwrap()["tier"], "local");
     assert!(run(&owner, p, &["tier", "notes", "everyone", "--yes"]).is_err());
     assert!(run(&owner, p, &["tier", "nothing.here", "public", "--yes"]).is_err());
@@ -72,7 +68,9 @@ fn the_owner_says_how_far_a_part_reaches_and_no_one_gains_access() {
     run(&owner, p, &["approve", &request, "--yes"]).unwrap();
     let held = run(&owner, p, &["members"]).unwrap();
 
+    // The first tier marks the device as the owner's.
     let set = run(&owner, p, &["tier", "notes", "tunnel", "--yes"]).unwrap();
+    assert_eq!(set["linksDevice"], true);
     assert_eq!((&set["from"], &set["tier"], &set["published"]), (&"local".into(), &"tunnel".into(), &true.into()));
     assert_eq!(run(&owner, p, &["tier", "notes"]).unwrap()["tier"], "tunnel");
     assert_eq!(run(&owner, p, &["tier", "reading.saved"]).unwrap()["tier"], "local");
@@ -101,7 +99,7 @@ fn the_owner_says_how_far_a_part_reaches_and_no_one_gains_access() {
     assert_eq!(run(&owner, p, &["tier", "notes"]).unwrap()["tier"], "tunnel");
 
     // The device is marked once, not each time.
-    assert_eq!(run(&owner, p, &["tier", "notes", "public", "--dry-run"]).unwrap()["linksDevice"], false);
+    assert_eq!(run(&owner, p, &["tier", "notes", "public", "--yes"]).unwrap()["linksDevice"], false);
 
     // Nearer needs no yes, and a member that reads the tiers sees it.
     run(&owner, p, &["tier", "notes", "local"]).unwrap();
@@ -109,14 +107,30 @@ fn the_owner_says_how_far_a_part_reaches_and_no_one_gains_access() {
     assert_eq!(seen["value"]["value"]["tier"], "local", "{seen}");
 }
 
-/// A connection that is lost after this many uploads.
-struct Uploads(usize, Box<dyn Transport>);
-impl Transport for Uploads {
+/// A home whose uploads go wrong.
+#[derive(Clone, Copy)]
+enum Uploads {
+    /// The connection is lost before the home has it.
+    Lost,
+    /// The home takes it, and its answer is lost.
+    Unanswered,
+    /// The home asks to wait.
+    Wait,
+}
+struct Failing(Uploads, Box<dyn Transport>);
+impl Transport for Failing {
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
-        if req.method == Method::Put {
-            self.0 = self.0.checked_sub(1).ok_or("the connection was lost")?;
+        let wait = |after: &str| Response {
+            status: 429,
+            headers: vec![("retry-after".into(), after.into())],
+            body: Vec::new(),
+        };
+        match (self.0, req.method == Method::Put) {
+            (_, false) => self.1.send(req),
+            (Uploads::Lost, _) => Err("the connection was lost".into()),
+            (Uploads::Unanswered, _) => self.1.send(req).and(Err("the connection was lost".into())),
+            (Uploads::Wait, _) => Ok(wait("1")),
         }
-        self.1.send(req)
     }
 }
 
@@ -132,45 +146,57 @@ fn library(name: &str, namespaces: &str) -> (relay_support::Relay, PathBuf, Stri
 
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
-fn the_tier_set_last_stands_even_when_an_earlier_one_was_not_published() {
+fn a_change_that_is_not_confirmed_says_so_and_the_next_one_is_signed_after_it() {
     let (relay, owner, _) = library("tier-pending", "notes");
     let p = relay.port;
-    let cut = |uploads: usize, words: &[&str]| {
-        let mut cut = env(&owner, p);
+    let with = |uploads: Uploads, words: &[&str]| {
+        let mut e = env(&owner, p);
         let home = colophon_cli::transport::local_home(ORIGIN, p.try_into().unwrap());
-        cut.transport = Box::new(Uploads(uploads, home));
-        colophon_cli::commands::run(&mut cut, &args::parse(&strs(words)).unwrap()).unwrap().value
+        e.transport = Box::new(Failing(uploads, home));
+        colophon_cli::commands::run(&mut e, &args::parse(&strs(words)).unwrap())
     };
     // The library's own key keeps its own copy, so it reads what the home has.
     let at_home = || run(&owner, p, &["--as", "owner", "tier", "notes"]).unwrap()["tier"].clone();
     run(&owner, p, &["tier", "notes", "tailnet", "--yes"]).unwrap();
     run(&owner, p, &["tier", "notes", "local"]).unwrap();
-    assert_eq!(cut(0, &["tier", "notes", "public", "--yes"])["published"], false);
-    assert!(run(&owner, p, &["tier", "--dry-run"]).is_err());
-    assert!(run(&owner, p, &["tier", "notes", "--dry-run"]).is_err());
+    for (uploads, held) in [(Uploads::Lost, "local"), (Uploads::Unanswered, "public"), (Uploads::Wait, "local")] {
+        let reply = with(uploads, &["tier", "notes", "public", "--yes"]).unwrap();
+        assert_eq!((reply.exit, &reply.value["published"], at_home()), (4, &json!(false), json!(held)), "{}", reply.value);
+        assert!(reply.value["sync"].is_object(), "{}", reply.value);
+        assert_eq!(reply.value["sync"]["reason"] == "rateLimited", matches!(uploads, Uploads::Wait), "{}", reply.value);
 
-    // Reaching further than what this device kept is asked too.
-    run(&owner, p, &["tier", "notes", "public", "--yes"]).unwrap();
-    assert_eq!(cut(0, &["tier", "notes", "local"])["published"], false);
-    assert!(run(&owner, p, &["tier", "notes", "tailnet"]).unwrap_err().to_string().contains("--yes"));
-    run(&owner, p, &["tier", "notes", "local"]).unwrap();
-    assert_eq!(cut(0, &["tier", "notes", "public", "--yes"])["published"], false);
-
-    // Looking first publishes nothing.
-    let look = run(&owner, p, &["tier", "notes", "local", "--dry-run"]).unwrap();
-    assert_eq!((&look["from"], &look["published"]), (&json!("local"), &json!(false)), "{look}");
-    assert_eq!(at_home(), "local");
-
-    // A reset sends the two tiers together, and stands wherever that was cut off.
-    for (uploads, published) in [(0, false), (1, false), (2, true)] {
-        assert_eq!(cut(uploads, &["tier", "notes", "local"])["published"], published, "{uploads}");
-        if published {
+        // While the earlier one can't go out, nothing is signed after it.
+        if matches!(uploads, Uploads::Lost) {
+            assert!(with(uploads, &["tier", "notes", "local"]).is_err());
             assert_eq!(at_home(), "local");
         }
+        let reset = run(&owner, p, &["tier", "notes", "local"]).unwrap();
+        assert_eq!((&reset["from"], &reset["published"], at_home()), (&json!("public"), &json!(true), json!("local")), "{reset}");
         run(&owner, p, &["--as", "device", "sync"]).unwrap();
-        assert_eq!((at_home(), &run(&owner, p, &["tier", "notes"]).unwrap()["tier"]), (json!("local"), &json!("local")));
-        assert_eq!(cut(0, &["tier", "notes", "public", "--yes"])["published"], false);
+        assert_eq!(at_home(), "local");
     }
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_named_key_sets_the_tiers_of_its_own_library_only() {
+    let (relay, owner, _) = library("tier-named", "notes");
+    let p = relay.port;
+    let visitor = owner.with_file_name("visitor");
+    let made = run(&visitor, p, &["create", "--home", ORIGIN, "--namespaces", "notes"]).unwrap();
+    let other = made["account"].as_str().unwrap();
+    // One folder with this library's keys and one key, `work`, of the other library.
+    std::fs::rename(visitor.join(other), owner.join(other)).unwrap();
+    std::fs::remove_dir_all(owner.join(other).join("owner")).unwrap();
+    std::fs::rename(owner.join(other).join("device"), owner.join(other).join("work")).unwrap();
+    let file = owner.join(other).join("work/member.json");
+    let member = std::fs::read_to_string(&file).unwrap().replace("\"device\"", "\"work\"");
+    std::fs::write(&file, member).unwrap();
+    assert_eq!(run(&owner, p, &["--as", "work", "tier", "notes"]).unwrap()["tier"], "local");
+    let refused = run(&owner, p, &["--as", "work", "tier", "notes", "tailnet", "--yes"]).unwrap_err();
+    assert!(refused.to_string().contains("does not hold a library's key"), "{refused}");
+    assert_eq!(run(&owner, p, &["--as", "device", "tier", "notes"]).unwrap()["tier"], "local");
+    run(&owner, p, &["--as", "device", "tier", "notes", "tailnet", "--yes"]).unwrap();
 }
 
 fn device_of(owner: &Path, account: &str) -> String {
@@ -217,6 +243,15 @@ fn a_device_already_marked_as_the_owners_or_kept_to_reading_is_known_before_anyt
     assert_eq!(changes(), before);
 }
 
+/// A connection that is lost after this many requests.
+struct Dropped(usize, Box<dyn Transport>);
+impl Transport for Dropped {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        self.0 = self.0.checked_sub(1).ok_or("the connection was lost")?;
+        self.1.send(req)
+    }
+}
+
 /// Runs `then` once, just before request number `at`.
 struct Before {
     at: usize,
@@ -251,7 +286,7 @@ fn a_tier_set_on_another_device_is_seen_before_this_one_changes_it() {
     let id = member["members"][0]["memberId"].as_str().unwrap();
     let proof = run(&owner, p, &["members", "link", id, "--project", &account]).unwrap();
     run(&owner, p, &["members", "link", id, "--proof", proof["proof"].as_str().unwrap()]).unwrap();
-    let elsewhere = move |tier: &str| {
+    let elsewhere = |tier: &str| {
         let payload = json!({"id": "notes", "tier": tier}).to_string();
         run(&other, p, &["write", "library.tiers", "tier", &payload]).unwrap();
     };
@@ -260,6 +295,22 @@ fn a_tier_set_on_another_device_is_seen_before_this_one_changes_it() {
     elsewhere("public");
     let set = run(&owner, p, &["tier", "notes", "local", "--yes"]).unwrap();
     assert_eq!((&set["from"], &set["tier"], &set["linksDevice"]), (&json!("public"), &json!("local"), &json!(true)), "{set}");
+
+    // This device knows only `local` again, and can't hear of the later ones: it signs nothing
+    // that they would outlast.
+    elsewhere("tunnel");
+    elsewhere("public");
+    let after = |lost: usize| {
+        let mut e = env(&owner, p);
+        let home = colophon_cli::transport::local_home(ORIGIN, p.try_into().unwrap());
+        e.transport = Box::new(Dropped(lost, home));
+        colophon_cli::commands::run(&mut e, &args::parse(&strs(&["tier", "notes", "tailnet"])).unwrap())
+    };
+    // The first change it does sign stands once this device has synced, confirmed or not.
+    let reached = (0..200).find(|lost| after(*lost).is_ok()).unwrap();
+    assert!(reached > 2);
+    run(&owner, p, &["--as", "device", "sync"]).unwrap();
+    assert_eq!(run(&owner, p, &["tier", "notes"]).unwrap()["tier"], "tailnet");
 
     // Bringing it nearer needs no yes, so a tier that moved nearer still in the meantime stands.
     run(&owner, p, &["tier", "notes", "public", "--yes"]).unwrap();
@@ -271,12 +322,18 @@ fn a_tier_set_on_another_device_is_seen_before_this_one_changes_it() {
         let answer = colophon_cli::commands::run(&mut e, &args::parse(&strs(words)).unwrap());
         (answer.map(|reply| reply.value), seen.get())
     };
-    let look = &["tier", "notes", "tailnet", "--dry-run"];
-    // A look asks the home only as the library's key. The second one has nothing left to fetch,
-    // so the real change asks as often before it turns to the device.
+    // Setting the tier a part already has catches up and stops, so the real change asks as often
+    // before it looks once more and signs. The first look leaves nothing for the second to fetch.
+    let look = &["tier", "notes", "public"];
     with(usize::MAX, look, Box::new(|| {})).0.unwrap();
     let (_, asked) = with(usize::MAX, look, Box::new(|| {}));
-    let (answer, _) = with(asked, &["tier", "notes", "tailnet"], Box::new(move || elsewhere("local")));
+    let late = {
+        let other = other.clone();
+        move || {
+            run(&other, p, &["write", "library.tiers", "tier", r#"{"id":"notes","tier":"local"}"#]).unwrap();
+        }
+    };
+    let (answer, _) = with(asked, &["tier", "notes", "tailnet"], Box::new(late));
     let refused = answer.expect_err("the change was not refused");
     assert!(refused.to_string().contains("someone else set this tier to local"), "{refused}");
     assert_eq!(run(&owner, p, &["tier", "notes"]).unwrap()["tier"], "local");

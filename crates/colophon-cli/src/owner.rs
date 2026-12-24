@@ -56,7 +56,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         "approve" | "revoke" | "access" | "keys" | "kinds" | "accept" | "decline" | "namespace"
         | "write" | "fill" | "rename" | "say" | "import" => !rest.iter().any(|a| a == "--dry-run"),
         "members" => first == Some("link"),
-        "tier" => rest.iter().filter(|a| !a.starts_with('-')).count() > 1 && !rest.iter().any(|a| a == "--dry-run"),
+        "tier" => rest.iter().filter(|a| !a.starts_with('-')).count() > 1,
         "changes" => first == Some("refuse"),
         "cosign" => !rest.is_empty() && !rest.iter().any(|a| a == "--dry-run"),
         "home" => first != Some("list"),
@@ -204,8 +204,8 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             crate::requests::run(env, &mut s, rest)
         }
         "tier" => {
-            let o = Opts::parse(rest, &[], &["--yes", "-y", "--dry-run"])?;
-            crate::tiers::cli(env, wanted, &o.positionals, o.yes(), o.has("--dry-run"))
+            let o = Opts::parse(rest, &[], &["--yes", "-y"])?;
+            crate::tiers::cli(env, wanted, &o.positionals, o.yes())
         }
         "read" => read_namespace(env, wanted, rest),
         "law" if changes_library(name, rest) => {

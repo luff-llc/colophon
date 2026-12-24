@@ -1,7 +1,7 @@
 //! `colophon tier`: from where each part of the library can be opened (`colophon_core::tier`).
 //! The declaration is a record a controller-linked member signs. It says how far a page of that
 //! part may be served and gives no one access.
-use crate::commands::{ok, Reply};
+use crate::commands::{ok, publish_write, Reply};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
 use crate::owner::{agree, dirs, effective_scope, held, link_importer, namespace_add};
@@ -13,7 +13,7 @@ use colophon_core::v05::terms::valid_namespace;
 use colophon_core::model::Outcome;
 use serde_json::{json, Value};
 
-const USE: &str = "tier [<part> [local|tailnet|tunnel|public]] [--yes] [--dry-run]";
+const USE: &str = "tier [<part> [local|tailnet|tunnel|public]] [--yes]";
 
 /// Run `tier` with its own options.
 pub(crate) fn cli(
@@ -21,17 +21,13 @@ pub(crate) fn cli(
     wanted: Option<&str>,
     words: &[String],
     yes: bool,
-    dry_run: bool,
 ) -> CliResult<Reply> {
-    if dry_run && words.len() < 2 {
-        return Err(usage("--dry-run shows a change: name the part and its new tier"));
-    }
     match words {
         [] => list(env, wanted),
         [ns] => show(env, wanted, ns),
         [ns, to] => {
             let to = Tier::parse(to).ok_or_else(|| usage(USE))?;
-            set(env, wanted, ns, to, yes, dry_run)
+            set(env, wanted, ns, to, yes)
         }
         _ => Err(usage(USE)),
     }
@@ -110,6 +106,15 @@ fn changed(now: Tier) -> CliError {
     )
 }
 
+/// Everything the library's home has, and everything this key holds. A change is signed over this
+/// only, so no tier set before it can stand after it.
+fn catch_up(s: &mut Session, env: &mut Env) -> CliResult<()> {
+    match s.sync_active(env)?.faults.first() {
+        None => Ok(()),
+        Some(fault) => Err(CliError::refused("unavailable", fault)),
+    }
+}
+
 fn write(s: &mut Session, ns: &str, to: Tier) -> CliResult<()> {
     match s
         .engine
@@ -126,19 +131,22 @@ fn set(
     ns: &str,
     to: Tier,
     yes: bool,
-    dry_run: bool,
 ) -> CliResult<Reply> {
     if !valid_namespace(ns) {
         return Err(usage(format!("`{ns}` is not a namespace")));
     }
+    // The library that `colophon tier` shows with the same words.
+    let chosen = crate::dir::select_member(&env.root, wanted)?;
+    let wanted = format!("{}/{}", chosen.account, chosen.name);
+    let wanted = Some(wanted.as_str());
     let (owner_dir, device_dir) = dirs(env, wanted)?;
     let mut owner = Session::open(env, owner_dir.clone())?;
-    owner.sync(env)?;
+    catch_up(&mut owner, env)?;
     if !keeps(&owner, ns) {
         return Err(unknown(ns));
     }
     let declared = keeps(&owner, tier::NAMESPACE);
-    let from = read(&owner, ns)?;
+    let mut from = read(&owner, ns)?;
     let device = crate::state::MemberFile::load(&device_dir)?;
     let account = owner.engine.account();
     let linked = account.is_controller_member(&device.member);
@@ -166,16 +174,12 @@ fn set(
             ),
         ));
     }
-    // The device signs the tiers, so it may hold one the home does not have, from a publication
-    // that failed. Read without a sync, which would publish it. A device that does not know it
-    // may write tiers never signed one.
-    let mut kept = from;
+    // The device may hold a tier the home does not have yet, from a change that could not be
+    // published. That one goes out first, so this one is signed after it.
     if has_part {
-        let s = Session::open(env, device_dir.clone())?;
-        let account = s.engine.account();
-        if account.can_import_display_names() && account.write_denial(tier::NAMESPACE).is_none() {
-            kept = read(&s, ns)?;
-        }
+        let mut s = Session::open(env, device_dir.clone())?;
+        catch_up(&mut s, env)?;
+        from = read(&s, ns)?;
     }
     if !linked && elsewhere {
         return Err(CliError::refused(
@@ -183,30 +187,22 @@ fn set(
             "this computer's device is linked to a person's own library, so it can't set tiers here",
         ));
     }
-    let was = json!({"from": from.code()});
-    let reply = |published: bool, text: String| {
+    let answer = || {
         let mut value = json_of(ns, to);
         value["ok"] = json!(true);
-        value["from"] = was["from"].clone();
-        value["published"] = json!(published);
-        value["linksDevice"] = json!(!linked);
-        ok(value, text)
+        value["from"] = json!(from.code());
+        value["linksDevice"] = json!(!linked && from != to);
+        value
     };
-    if from == to && kept == to {
-        let mut r = reply(true, format!("{ns} is already {}. {}.", to.name(), to.about()));
-        r.value["linksDevice"] = json!(false);
-        return Ok(r);
+    if from == to {
+        let mut value = answer();
+        value["published"] = json!(true);
+        return Ok(ok(value, format!("{ns} is already {}. {}.", to.name(), to.about())));
     }
     env.say(&format!(
         "{}: {} -> {}\n{}.\nThe tier gives no one access: who may read or change it stays as it is.",
         part(ns), from.name(), to.name(), to.about(),
     ));
-    if kept != from {
-        env.say(&format!(
-            "This device still has {}, which the home does not. This replaces it.",
-            kept.name(),
-        ));
-    }
     if !linked {
         env.say(
             "This computer's device is not marked as yours yet, and only an owner's device may set \
@@ -214,13 +210,8 @@ fn set(
              also rename the library's keys.",
         );
     }
-    if dry_run {
-        let mut r = reply(false, "Nothing changed (dry run).".into());
-        r.value["dryRun"] = json!(true);
-        return Ok(r);
-    }
     // Bringing a part nearer is always safe. Reaching further, and marking the device, is asked.
-    match (to > from.min(kept), linked) {
+    match (to > from, linked) {
         (true, _) => agree(env, yes, "Let it be opened from further away?", "nothing changed")?,
         (false, false) => agree(env, yes, "Mark this device as yours and set it?", "nothing changed")?,
         (false, true) => {}
@@ -251,38 +242,19 @@ fn set(
     }
 
     let mut s = Session::open(env, device_dir)?;
-    if kept != from {
-        // Signed over what the device kept before anything is sent, so the two go out together
-        // and this one stands. When that fails, the sync below says so.
-        write(&mut s, ns, to)?;
-        let _ = s.sync_active(env);
-    } else {
-        s.sync(env)?;
-    }
+    catch_up(&mut s, env)?;
     match read(&s, ns)? {
         now if now == to => {}
         // Still what the person was shown and agreed to change.
         now if now == from => write(&mut s, ns, to)?,
         now => return Err(changed(now)),
     }
-    let published = match s.sync_active(env) {
-        Ok(_) => true,
-        Err(e) => {
-            env.say(&format!("changed on this device, but not published: {}. It goes out with this device's next sync; to undo it, set the tier back.", e.detail()));
-            false
-        }
-    };
+    let mut reply = publish_write(env, &mut s, answer());
     let now = read(&s, ns)?;
     if now != to {
         return Err(changed(now));
     }
-    Ok(reply(
-        published,
-        format!(
-            "{ns} is now {}{}. {}.",
-            to.name(),
-            if published { "" } else { " on this device" },
-            to.about()
-        ),
-    ))
+    let here = if reply.exit == 0 { "" } else { " on this computer" };
+    reply.text = Some(format!("{ns} is now {}{here}. {}.", to.name(), to.about()));
+    Ok(reply)
 }

@@ -347,16 +347,18 @@ Devices with read access can look up the name with
 `local` (the computer that serves them), `tailnet` (your Tailscale network), `tunnel` (over the
 internet, after signing in) or `public` (anyone with the address). Every part starts at `local`.
 
-`colophon tier <part> tailnet` changes one. Reaching further asks first, or needs `--yes`;
-`--dry-run` shows the change. The first change adds the `library.tiers` part to the library and
+`colophon tier <part> tailnet` changes one. It says what changes, and reaching
+further asks first, or needs `--yes`. The first change adds the `library.tiers` part to the library and
 records that this computer's device belongs to the holder of the library's key, because only such
 a device may write a tier. It says so and asks first: an owner's device that may write
 `library.names` can then also rename keys. A key that may not read `library.tiers` is told that,
 while a server treats a tier it can't read as `local`. A server that shows pages needs read access to `library.tiers`.
 
 A tier is a signed record like any other: it holds from when the library's home has it, and a server
-applies it once it has synced. When the home can't be reached, the command says that the tier is kept
-on this device and goes out with its next sync. The tier set last is the one that stands.
+applies it once it has synced. The command catches up with the home before it changes anything, and
+changes nothing when it can't, so the tier set last is the one that stands. When the home does not
+confirm the new tier, the command says so and exits as [any failed publication](#exit-codes) does.
+The tier is then kept on this device and goes out with its next sync, if the home doesn't have it.
 
 A tier gives no one access. Who may read or change a part is still its grants alone. Servers
 enforce it with [the page guard](server-calls.md#show-and-enforce-access-tiers).
