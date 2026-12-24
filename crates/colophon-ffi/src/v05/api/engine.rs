@@ -13,7 +13,9 @@ use super::types::*;
 use super::{guard, Cell, HostFault, HostSource, Source, Versions};
 use colophon_core::blobs::{BlobRead, BlobWriter};
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::Account;
+use colophon_core::v05::account::{
+    admitted_request, Account, Admission, HomeRequestFetched, LawStatement,
+};
 use colophon_core::v05::engine::blobs::BlobAvailability as CoreAvail;
 use colophon_core::v05::engine::exchange::{Fault, Method, Report as CoreReport, Response, Step};
 use colophon_core::v05::engine::live::PendingLive;
@@ -267,20 +269,19 @@ fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
         _ => Err(AccountError::bad("the law change names an operation")),
     }
 }
-/// The statement to sign for a law entry. Besides `law_change`'s shapes, `change_json` may be
-/// one named act with its arguments, `{"operation": "do", "act": name, "args": {…}}`, several
-/// that stand or fall together, `{"operation": "do", "acts": [{"act", "args"}, …]}`, or acts the
-/// recovery keys do, `{"operation": "recover", "acts": […]}`: the core builds the change they
-/// make to the law in force.
-fn law_evidence(
-    engine: &Engine<Source>,
-    change_json: &str,
-    keys: Vec<Value>,
-    signers: &[String],
-    seed: Option<[u8; 32]>,
-) -> R<colophon_core::v05::account::LawEvidence> {
-    let v = auth_json(change_json, "the law change")?;
-    let account = engine.account();
+/// What `change_json` asks for. Besides `law_change`'s shapes, it may be one named act with its
+/// arguments, `{"operation": "do", "act": name, "args": {…}}`, several that stand or fall
+/// together, `{"operation": "do", "acts": [{"act", "args"}, …]}`, or acts the recovery keys do,
+/// `{"operation": "recover", "acts": […]}`: the core builds the change they make to the law in
+/// force.
+enum AskedChange {
+    /// Letting someone in, or giving them more: also open to a key that may do only that.
+    Admit(String, Value),
+    Acts(Vec<(String, Value)>),
+    Recover(Vec<(String, Value)>),
+    Law(Box<colophon_core::v05::account::LawChange>),
+}
+fn asked_change(change_json: &str, v: &Value, keys: &[Value]) -> R<AskedChange> {
     let act = |v: &Value| -> R<(String, Value)> {
         let name = v["act"]
             .as_str()
@@ -289,26 +290,27 @@ fn law_evidence(
     };
     let acts = || -> R<Vec<(String, Value)>> {
         match &v["acts"] {
-            Value::Null => Ok(vec![act(&v)?]),
+            Value::Null => Ok(vec![act(v)?]),
             Value::Array(list) if list.len() <= MAX_NAMES => list.iter().map(act).collect(),
             _ => Err(AccountError::bad("the acts are a list")),
         }
     };
-    let evidence = match v["operation"].as_str() {
+    Ok(match v["operation"].as_str() {
         Some("do") => match acts()?.as_slice() {
-            // Letting someone in is also open to a key that may do only that.
             [(name, args)]
                 if keys.is_empty() && matches!(name.as_str(), "member.add" | "member.access") =>
             {
-                account.begin_admit(name, args, signers, seed)?
+                AskedChange::Admit(name.clone(), args.clone())
             }
-            acts => account.begin_acts(acts, keys, signers, seed)?,
+            acts => AskedChange::Acts(acts.to_vec()),
         },
-        Some("recover") => account.begin_recovery_acts(&acts()?, keys, signers, seed)?,
-        _ => account.begin_law_evidence(law_change(change_json)?, keys, signers)?,
-    };
-    // The statement and the entry both pass through here. Never ask a key to
-    // sign a loss that the host did not confirm before the final exchange.
+        Some("recover") => AskedChange::Recover(acts()?),
+        _ => AskedChange::Law(Box::new(law_change(change_json)?)),
+    })
+}
+/// The permissions the host confirmed before the final exchange. The statement and the entry both
+/// pass through here: never ask a key to sign a loss that was not confirmed.
+fn approved_scopes<'a>(engine: &Engine<Source>, v: &'a Value) -> R<&'a [Value]> {
     let approved = match v.get("approvedFinalSync") {
         None => &[][..],
         Some(Value::Array(scopes)) => scopes.as_slice(),
@@ -321,7 +323,86 @@ fn law_evidence(
     if !approved.is_empty() {
         engine.check_final_sync_reads()?;
     }
-    Ok(evidence.approve_final_sync(approved)?)
+    Ok(approved)
+}
+/// What was checked of each home `acts` let in: `addresses` says where each one's request was
+/// fetched, in the order of the acts that carry one.
+fn fetched_homes(
+    account: &Account,
+    acts: &[(String, Value)],
+    addresses: &[String],
+) -> R<Vec<Admission>> {
+    let mut requests = Vec::new();
+    for (act, args) in acts {
+        requests.extend(admitted_request(act, args)?);
+    }
+    if requests.len() != addresses.len() {
+        return Err(AccountError::bad("name the address each home's request was fetched from"));
+    }
+    requests
+        .iter()
+        .zip(addresses)
+        .map(|(request, address)| {
+            let home = HomeRequestFetched::from_home(account.id(), address, request)?;
+            Ok(Admission::Home(home))
+        })
+        .collect()
+}
+/// The statement to sign for a change, with no way to write it: whom it lets in may still be
+/// unchecked.
+fn law_statement(
+    engine: &Engine<Source>,
+    change_json: &str,
+    keys: Vec<Value>,
+    signers: &[String],
+) -> R<LawStatement> {
+    let v = auth_json(change_json, "the law change")?;
+    let account = engine.account();
+    let statement = match asked_change(change_json, &v, &keys)? {
+        AskedChange::Admit(act, args) => account.admit_statement(&act, &args, signers)?,
+        AskedChange::Acts(acts) => account.acts_statement(&acts, keys, signers)?,
+        AskedChange::Recover(acts) => account.recovery_acts_statement(&acts, keys, signers)?,
+        AskedChange::Law(change) => account.begin_law_evidence(*change, keys, signers)?.into(),
+    };
+    Ok(statement.approve_final_sync(approved_scopes(engine, &v)?)?)
+}
+/// The change itself. It lets in the homes at `homes` ([`fetched_homes`]) and nobody else.
+fn law_evidence(
+    engine: &Engine<Source>,
+    change_json: &str,
+    homes: &[String],
+    keys: Vec<Value>,
+    signers: &[String],
+    seed: Option<[u8; 32]>,
+) -> R<colophon_core::v05::account::LawEvidence> {
+    let v = auth_json(change_json, "the law change")?;
+    let account = engine.account();
+    let evidence = match asked_change(change_json, &v, &keys)? {
+        AskedChange::Admit(act, args) if homes.is_empty() => {
+            account.begin_admit(&act, &args, signers, seed)?
+        }
+        AskedChange::Acts(acts) if homes.is_empty() => {
+            account.begin_acts(&acts, keys, signers, seed)?
+        }
+        AskedChange::Acts(acts) => {
+            let admissions = fetched_homes(account, &acts, homes)?;
+            account.begin_acts_admitting(&acts, admissions, keys, signers, seed)?
+        }
+        AskedChange::Recover(acts) if homes.is_empty() => {
+            account.begin_recovery_acts(&acts, keys, signers, seed)?
+        }
+        AskedChange::Recover(acts) => {
+            let admissions = fetched_homes(account, &acts, homes)?;
+            account.begin_recovery_acts_admitting(&acts, admissions, keys, signers, seed)?
+        }
+        AskedChange::Law(change) if homes.is_empty() => {
+            account.begin_law_evidence(*change, keys, signers)?
+        }
+        AskedChange::Admit(..) | AskedChange::Law(_) => {
+            return Err(AccountError::bad("that change lets no home in"))
+        }
+    };
+    Ok(evidence.approve_final_sync(approved_scopes(engine, &v)?)?)
 }
 /// A draft law to check or preview: a law file, or `{"act": name, "args": {…}}` for the law a
 /// named act would leave in force.
@@ -977,14 +1058,33 @@ begin_methods! {
     /// signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
     /// passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
     /// for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-    /// acts that let a member or a home in or give one more.
+    /// acts that give a member more. It lets nobody in: `begin_approve` lets in a key whose
+    /// pairing is confirmed, `begin_law_with_homes` a home; an act with a `request` here is
+    /// `refused:outOfScope`.
     fn begin_law(change_json: String, keys_json: Vec<String>, signers: Vec<String>, evidence: Vec<Signature>) Law |e, s| {
-        // 32 bytes of entropy seal the epoch shares of a member the change admits (`member.add`).
+        // 32 bytes of entropy seal the epoch shares of a member given more (`member.access`).
         let seed = if s.is_empty() { None } else { Some(seeds32(s, 1)?[0]) };
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
         let evidence = cv::signatures(evidence)?;
-        let made = law_evidence(e, &change_json, keys, &signers, seed)?;
+        let made = law_evidence(e, &change_json, &[], keys, &signers, seed)?;
+        done(e.account().begin_law(made, evidence))
+    }
+    /// `begin_law` for acts that let homes in (`home.add` with the home's `request` and `terms`),
+    /// beside any others. `home_addresses` says where each of those requests was fetched, in the
+    /// order of the acts: pass only an address the owner gave, whose home itself answered with that
+    /// request over TLS. The request must be a home's, ask only to serve as one and name that
+    /// address or a place under it. It lets in no device, app or agent. 32 bytes of entropy.
+    fn begin_law_with_homes(change_json: String, home_addresses: Vec<String>, keys_json: Vec<String>, signers: Vec<String>, evidence: Vec<Signature>) Law |e, s| {
+        let seed = seeds32(s, 1)?[0];
+        let homes = names(home_addresses, "home addresses")?;
+        if homes.is_empty() {
+            return Err(AccountError::bad("name the address each home's request was fetched from"));
+        }
+        let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
+        let signers = names(signers, "signers")?;
+        let evidence = cv::signatures(evidence)?;
+        let made = law_evidence(e, &change_json, &homes, keys, &signers, Some(seed))?;
         done(e.account().begin_law(made, evidence))
     }
     /// Enact a held law change whose delay has passed (the home records it). No entropy.
@@ -1626,7 +1726,7 @@ impl AccountEngine {
     pub fn namespaces_json(&self) -> Result<String, AccountError> {
         self.run(|e| write_json!(e.account().declared_namespaces()))
     }
-    /// The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+    /// The bytes each signer of a law entry signs first (see `begin_law` and `begin_law_with_homes`). `change_json` is a
     /// law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
     pub fn law_statement(
         &self,
@@ -1636,7 +1736,7 @@ impl AccountEngine {
     ) -> Result<Vec<u8>, AccountError> {
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
-        self.run(|e| Ok(law_evidence(e, &change_json, keys, &signers, None)?.statement_bytes()))
+        self.run(|e| Ok(law_statement(e, &change_json, keys, &signers)?.statement_bytes()))
     }
     /// The last live position of everyone `change_json` takes writing from, as the record it is
     /// kept as. Store these and send them to every home before the change is signed: a device
@@ -1649,8 +1749,8 @@ impl AccountEngine {
     ) -> Result<Vec<Store>, AccountError> {
         let signers = names(signers, "signers")?;
         self.run(|e| {
-            let evidence = law_evidence(e, &change_json, vec![], &signers, None)?;
-            let copies = evidence.copies().iter();
+            let statement = law_statement(e, &change_json, vec![], &signers)?;
+            let copies = statement.copies().iter();
             Ok(copies.map(|r| Store { path: r.path.clone(), bytes: r.bytes.clone() }).collect())
         })
     }

@@ -146,6 +146,9 @@ impl Account {
 
     /// Read such a change against this copy of the library. The statement is made again here,
     /// from this copy, so what `cosigner` signs is what the change says.
+    ///
+    /// Whoever it lets in was checked by the key that made it, which spent the pairing: the entry
+    /// needs that key's own signatures, over the statement and over the same body.
     pub fn law_change_from(&self, value: &Value, cosigner: &str) -> Result<LawEvidence> {
         self.require_writable()?;
         let bad = || malformed("that is not a change of this library's rules");

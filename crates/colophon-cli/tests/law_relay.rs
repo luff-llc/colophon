@@ -104,6 +104,12 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
     // A named act: listed, tried (nothing changes), done, and undone, each recorded at the home.
     let acts = run(&owner, p, &["law", "acts"]);
     assert!(acts["acts"].as_array().unwrap().contains(&json!("agent.add")), "{acts}");
+    // Nobody is let in this way: their request says nothing of whether it was compared.
+    for act in ["member.add", "home.add"] {
+        let asked = r#"{"request": "e30=", "terms": {"serves": ["home"]}}"#;
+        let refused = invoke(&owner, p, &["law", "do", act, asked, "--yes"]).unwrap_err();
+        assert!(refused.detail().contains("their own request"), "{refused:?}");
+    }
     let agent = r#"{"name": "reader", "holder": {"key": "k-agent"}, "scope": {"notes": "read"},
                     "expires": 4102444800, "sessions": false}"#;
     let tried = run(&owner, p, &["law", "try", "agent.add", agent]);

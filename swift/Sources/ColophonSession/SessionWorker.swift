@@ -1819,18 +1819,24 @@ actor SessionWorker {
         try await persist(written, on: owner)
     }
     /// One change of law (`lawStatement`'s JSON) by the owner key: it signs the statement, then the entry. Not persisted.
-    private func byLaw(_ change: String, owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws -> Written {
+    /// `homes`: the address each home it lets in was asked at, in the order of its acts.
+    private func byLaw(_ change: String, homes: [String] = [], owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws -> Written {
         let statement = try await owner.run { try $0.lawStatement(changeJson: change, keysJson: [], signers: [ownerID]) }
         let vote = try await Self.vote(statement, by: ownerID, custody: custody)
         return try await owner.execute(custody: custody) { engine in
-            try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [vote], entropy: $0) }
+            if homes.isEmpty {
+                return try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [vote], entropy: $0) }
+            }
+            return try withEntropy(32) {
+                try engine.beginLawWithHomes(changeJson: change, homeAddresses: homes, keysJson: [], signers: [ownerID], evidence: [vote], entropy: $0)
+            }
         }
     }
     /// Named acts (their `{act, args}`) that stand or fall together, persisted with what they leave owed.
-    private func doActs(_ acts: [[String: Any]], owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws {
+    private func doActs(_ acts: [[String: Any]], homes: [String] = [], owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws {
         guard let change = Self.canonicalJSON(["operation": "do", "acts": acts]) else { throw SessionError.invalidCommand }
         try await persist(try await settled(owner, custody: custody, ownerID: ownerID) {
-            try await byLaw(change, owner: owner, custody: custody, ownerID: ownerID)
+            try await byLaw(change, homes: homes, owner: owner, custody: custody, ownerID: ownerID)
         }, on: owner)
     }
     /// Makes one `change` on the unlocked owner engine and returns its stores with what it leaves owed, to be written
@@ -2664,7 +2670,7 @@ actor SessionWorker {
                 var inFlight: [String] = []
                 // 1. Each home neither current nor waiting: its request for this account, checked, and the terms it asks.
                 let current = try await owner.run { try $0.homes() }
-                var acts: [[String: Any]] = []
+                var acts: [[String: Any]] = [], asked: [String] = []
                 for home in homes where !isCurrent(home, in: current) {
                     if let waiting = mine.first(where: { covers($0.homeEndpoints, home) }) { inFlight.append(waiting.id); continue }
                     guard let makeRequest = home.request else { throw SessionError.invalidCommand }
@@ -2672,6 +2678,7 @@ actor SessionWorker {
                     let body = Self.requestBody(raw)
                     guard body.account == account, covers(body.endpoints, home) else { throw SessionError.invalidCommand }
                     acts.append(try Self.homeAct(raw))
+                    asked.append(home.endpoint.absoluteString)
                 }
                 // The key: in the library or waiting, or else added here.
                 var add: ControllerSpec?
@@ -2695,7 +2702,7 @@ actor SessionWorker {
                 if let add { acts.append(try await keyAct(add, custody: custody)) }
                 if !acts.isEmpty {
                     let before = Set(try await owner.run { try Self.waitingChanges($0) }.map(\.id))
-                    try await doActs(acts, owner: owner, custody: custody, ownerID: ownerID)
+                    try await doActs(acts, homes: asked, owner: owner, custody: custody, ownerID: ownerID)
                     inFlight += try await owner.run { try Self.waitingChanges($0) }.map(\.id).filter { !before.contains($0) }
                     try reached(.signed)
                 }
@@ -2829,7 +2836,7 @@ actor SessionWorker {
     private func setUpFirstDevice(_ owner: ColophonEngine, account: String, ownerID: String, custody: KeyCustody,
                                   expires: LibraryExpirySpec? = nil) async throws {
         do {
-            var appoint: [[String: Any]] = []
+            var appoint: [[String: Any]] = [], asked: [String] = []
             for home in configuration.homes {
                 guard let makeRequest = home.request else { continue }
                 let raw = try await makeRequest(account)
@@ -2837,8 +2844,9 @@ actor SessionWorker {
                     throw LibraryExpiryFailure.home
                 }
                 appoint.append(try Self.homeAct(raw))
+                asked.append(home.endpoint.absoluteString)
             }
-            if !appoint.isEmpty { try await doActs(appoint, owner: owner, custody: custody, ownerID: ownerID) }
+            if !appoint.isEmpty { try await doActs(appoint, homes: asked, owner: owner, custody: custody, ownerID: ownerID) }
             let memberRaw = try await ownRequestBytesFor(account: account)
             // This device made the request itself, with its own member key: there is no second device to pair with,
             // so it reads its own canonical request as the scan path does (§9.1). A fresh ledger: nothing failed.

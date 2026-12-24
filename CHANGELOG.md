@@ -29,6 +29,7 @@
 - **A change that waited takes nothing back unsaid.** Access given after it was signed, to read as well as to write, is kept: the change stays waiting and names whom it concerns until it is made again or put in force as it was signed.
 - **Removing a key never leaves rules nobody can change.** `key.remove` and `device.remove` are refused then, and name `owner.remove`.
 - **CLI:** after a question the library is read again, so what is signed is what was shown, dated when it was answered. A change that two owners sign is completed within five minutes or made again.
+- **Every change that lets someone in takes what was checked of their request**: a confirmed pairing for exactly that request, spent once, whichever call signs the change. A home, which shows no code, comes in by `begin_law_with_homes` with the address its request was fetched from. `begin_law` and `colophon law do` let nobody in.
 - **A new key proves the device holds it** before the library takes it, and the proof is kept in the entry.
 - **A member who loses one section keeps the others open.** A session is denied only when nothing its grant names is left to read. What it holds of the lost section is cleared.
 - **A device's name can't restyle what is shown beside it.** A new device or key whose name holds line breaks, terminal controls or direction marks is refused, and the CLI shows any as spaces.

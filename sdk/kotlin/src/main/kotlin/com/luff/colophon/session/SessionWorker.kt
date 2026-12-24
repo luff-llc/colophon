@@ -728,15 +728,23 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
         owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginApprove(raw, terms, listOf(ownerId), listOf(vote), pairing, it) } }
     }
-    /** One change of law (`lawStatement`'s JSON) by the owner key: it signs the statement, then the entry. */
-    private suspend fun byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: String, then: (suspend (Written) -> Unit)?): Written {
+    /**
+     * One change of law (`lawStatement`'s JSON) by the owner key: it signs the statement, then the entry. [homes]: the
+     * address each home it lets in was asked at, in the order of its acts.
+     */
+    private suspend fun byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: String, then: (suspend (Written) -> Unit)?,
+                              homes: List<String> = listOf()): Written {
         val statement = owner.run { it.lawStatement(change, listOf(), listOf(ownerId)) }
         val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
-        return owner.execute(custody, then) { e -> withEntropy(32) { e.beginLaw(change, listOf(), listOf(ownerId), listOf(vote), it) } }
+        return owner.execute(custody, then) { e -> withEntropy(32) {
+            if (homes.isEmpty()) e.beginLaw(change, listOf(), listOf(ownerId), listOf(vote), it)
+            else e.beginLawWithHomes(change, homes, listOf(), listOf(ownerId), listOf(vote), it)
+        } }
     }
     /** Named acts (their `{act, args}`) that stand or fall together, persisted with what they leave owed. */
-    private suspend fun doActs(owner: ColophonEngine, custody: KeyCustody, ownerId: String, acts: List<Map<String, Any?>>) =
-        store(settled(owner, custody, ownerId) { byLaw(owner, custody, ownerId, Json.write(mapOf("operation" to "do", "acts" to acts)), null) }, owner)
+    private suspend fun doActs(owner: ColophonEngine, custody: KeyCustody, ownerId: String, acts: List<Map<String, Any?>>,
+                               homes: List<String> = listOf()) =
+        store(settled(owner, custody, ownerId) { byLaw(owner, custody, ownerId, Json.write(mapOf("operation" to "do", "acts" to acts)), null, homes) }, owner)
     /**
      * Makes one [change] on the unlocked owner engine and returns its stores with what it leaves owed, to be written
      * together: a new vault for every surviving slot where it removed a key, new epochs, and the keys of whoever may now
@@ -1109,6 +1117,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             // 1. Each home neither current nor pending: its request for this account, checked, and the terms it asks.
             val current = owner.run { it.homes() }
             val acts = ArrayList<Map<String, Any?>>()
+            val asked = ArrayList<String>()
             for (home in homes) {
                 if (isCurrent(home, current)) continue
                 val waiting = mine.firstOrNull { covers(it.homeEndpoints, home) }
@@ -1119,6 +1128,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 if (named != account || !covers(endpoints, home)) throw SessionError.InvalidCommand()
                 val info = accountRequestInfo(raw)
                 acts.add(homeAct(raw, info.termsJson))
+                asked.add(home.endpoint)
             }
             // The key: in the library or waiting, or else added here.
             var add: ControllerSpec? = null
@@ -1139,7 +1149,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 add?.let { acts.add(keyAct(appointmentCustody, it)) }
                 if (acts.isNotEmpty()) {
                     val before = owner.run(::waitingChanges).map { it.id }.toSet()
-                    doActs(owner, appointmentCustody, ownerId, acts)
+                    doActs(owner, appointmentCustody, ownerId, acts, asked)
                     owner.run(::waitingChanges).map { it.id }.filterTo(inFlight) { it !in before }
                     reached(AppointStep.SIGNED)
                 }
@@ -1225,6 +1235,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                          expires: LibraryExpirySpec?) {
         try {
             val appoint = ArrayList<Map<String, Any?>>()
+            val asked = ArrayList<String>()
             var expiryHome: HomeConfiguration? = null
             for (home in configuration.homes) {
                 val makeRequest = home.request ?: continue
@@ -1239,9 +1250,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 }
                 val info = accountRequestInfo(raw)
                 appoint.add(homeAct(raw, info.termsJson))
+                asked.add(home.endpoint)
             }
             if (appoint.isNotEmpty()) {
-                doActs(owner, custody, ownerId, appoint)
+                doActs(owner, custody, ownerId, appoint, asked)
                 expiryHome?.let(appointedHomes::add)
             }
             memberId = KeyCustody.keyId(memberKeys)
