@@ -529,14 +529,17 @@ pub fn prepare_signed(
     )?;
     match &kind {
         Kind::AddNamespaces { .. } | Kind::AddNamespacesV2 { .. } => {
-            state.check_namespace_add(
+            let added = state.check_namespace_add(
                 fields()?,
                 matches!(kind, Kind::AddNamespacesV2 { .. }),
                 issued_ms,
             )?;
+            let kinds = added.iter().filter_map(|a| a.kinds.as_deref());
+            check_older_apps_read(&state, kinds.flat_map(|k| k.iter()))?;
         }
         Kind::UpdateKind { .. } => {
-            state.check_kind_update(fields()?)?;
+            let (_, kind, _) = state.check_kind_update(fields()?)?;
+            check_older_apps_read(&state, [&kind])?;
         }
         Kind::LinkMember { .. } => {
             state.check_member_link(&fields()?.value("proof")?, issued_ms)?;
@@ -2438,6 +2441,22 @@ pub fn verify_evidence(bytes: &[u8], account: &str, ctx: &EvidenceContext<'_>) -
         let fin = embedded(&o.string("final")?)?;
         o.finish_closed()?;
         judge_veto(account, &activation, &veto, &receipt, &fin, ctx)
+    }
+}
+
+/// Versions from before 1.0 refuse the whole entry that brings such a kind, and stop there: nothing
+/// in the library syncs or can be written for them any more. A 1.0 library they can't open anyway.
+fn check_older_apps_read<'a>(state: &State, kinds: impl IntoIterator<Item = &'a crate::v05::kinds::Kind>) -> Result<()> {
+    if state.is_v1() {
+        return Ok(());
+    }
+    match kinds.into_iter().find(|k| k.since_v1()) {
+        Some(kind) => Err(malformed(format!(
+            "the kind {} has rules that apps from before 1.0 can't read, and they would stop syncing this whole library: \
+             move the library to 1.0 first (colophon upgrade)",
+            kind.name
+        ))),
+        None => Ok(()),
     }
 }
 

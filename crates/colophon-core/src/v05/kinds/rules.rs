@@ -175,6 +175,14 @@ impl Rules {
         })
     }
 
+    /// Whether it says something that only versions since 1.0 can read.
+    pub(super) fn since_v1(&self) -> bool {
+        self.basis.is_some()
+            || !self.basis_free.is_empty()
+            || !self.once.is_empty()
+            || self.writers.values().any(|w| w.contains("maker"))
+    }
+
     pub(super) fn has_writers(&self) -> bool {
         !self.writers.is_empty()
     }

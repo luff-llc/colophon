@@ -100,6 +100,9 @@ tested against the owner's own library.
      stands. `once` lists fields that keep the first value they get: a write that changes or clears
      one is rejected, whoever makes it. Like every rule it needs a kind document of `version` 2 or
      more, so a kind that wants one starts there.
+     `basis`, `basisFree`, `once`, `maker`, a kind's `language` and a `null` that takes a field away
+     came with 1.0. An app from before it refuses the whole entry that declares such a kind, and
+     syncs nothing in the library after it, so they are written only in 1.0 libraries.
    - Every reader with the namespace key checks the rules at the operation's position in fold order. An SDK
      refuses an invalid write before signing. An invalid signed payload increments `invalid`
      and leaves the record alone. Homes verify the signed kind authority without opening records.

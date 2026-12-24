@@ -459,7 +459,7 @@ mod kinds_by_namespace {
 /// One namespace a `namespace.add` declares: its name and, when it has them, its kinds.
 pub(crate) struct AddedNamespace {
     name: String,
-    kinds: Option<Arc<Kinds>>,
+    pub(crate) kinds: Option<Arc<Kinds>>,
     grants: BTreeMap<String, Access>,
 }
 

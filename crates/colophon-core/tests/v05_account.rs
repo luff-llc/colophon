@@ -4835,9 +4835,57 @@ fn kinds_v2_rules_refuse_and_fold_in_order() {
     assert_eq!(kinds_v2_read(&reader), expected);
 }
 
+/// An app from before 1.0 refuses the whole entry and stops there, so the writer never makes it.
+#[test]
+fn kinds_older_apps_cannot_read_are_only_for_1_0_libraries() {
+    for old in [false, true] {
+        if old {
+            before_v1();
+        }
+        let mut f = create(&["notes"]);
+        let kind = |version: u64, extra: Value| {
+            let mut kind = json!({"name": "request", "version": version, "merge": "fields", "required": [],
+                "maxBytes": 400, "fields": {"text": {"type": "string"}, "basis": {"type": "id"}}});
+            kind.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            kind
+        };
+        let declare = |kind: Value| NamespaceDeclaration { namespace: "work".into(), kinds: vec![kind], members: vec![] };
+        let rules = [
+            json!({"basis": "basis"}),
+            json!({"basis": "basis", "basisFree": ["text"]}),
+            json!({"once": ["text"]}),
+            json!({"writers": {"text": ["maker"]}}),
+        ];
+        for rules in &rules {
+            let made = f.account.begin_add_namespaces(
+                &[declare(kind(2, json!({"rules": rules})))], &[f.d.clone()], f.host.fresh());
+            match made {
+                Err(e) => assert!(old && e.to_string().contains("before 1.0"), "{rules}: {e}"),
+                Ok(_) => assert!(!old, "{rules}"),
+            }
+        }
+        let plain = kind(2, json!({"rules": {"transitions": {"text": {"": ["a"]}}}}));
+        let action = f.account.begin_add_namespaces(&[declare(plain)], &[f.d.clone()], f.host.fresh()).unwrap();
+        run(&mut f.account, &f.host, action);
+        let mut wider = kind(3, json!({"rules": {"transitions": {"text": {"": ["a"]}}, "once": ["first"]}}));
+        wider["fields"]["first"] = json!({"type": "string"});
+        let update = f.account.begin_update_kind("work", wider, &[f.d.clone()]);
+        assert_eq!(update.as_ref().is_err_and(|e| e.to_string().contains("before 1.0")), old);
+        assert_eq!(update.is_ok(), !old);
+        let ann = f.host.identity(40);
+        admit(&mut f, &ann, "Ann", "device", ns_terms("work", "write"), ns_terms("work", "write"));
+        let session = member_session(&f, &ann);
+        let clear = session.begin_write(
+            "work", "request", json!({"id": "r", "basis": null}), Level::Write, f.host.fresh());
+        match clear {
+            Err(e) => assert!(old && e.to_string().contains("only in a 1.0 library"), "{e}"),
+            Ok(made) => assert!(!old && made.is_ok(), "{:?}", made.err()),
+        }
+    }
+}
+
 #[test]
 fn one_of_two_agents_gets_a_request_in_any_arrival_order() {
-    before_v1();
     let mut f = create(&["notes"]);
     let request = json!({"name": "request", "version": 2, "merge": "fields", "required": ["text"], "maxBytes": 400,
         "fields": {"text": {"type": "string"}, "state": {"type": "string"}, "basis": {"type": "id"}},

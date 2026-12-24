@@ -232,6 +232,11 @@ impl Kind {
         self.language <= LANGUAGE
     }
 
+    /// Whether versions from before 1.0 refuse the document, and with it the entry that brings it.
+    pub(crate) fn since_v1(&self) -> bool {
+        self.language > 1 || self.rules.since_v1()
+    }
+
     /// Whether a write that changes these fields has to name the operation it was based on.
     pub fn needs_basis<'a>(&self, fields: impl IntoIterator<Item = &'a str>) -> bool {
         self.rules.needs_basis(fields.into_iter())

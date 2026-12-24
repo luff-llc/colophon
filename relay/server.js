@@ -105,9 +105,11 @@ function loadConfig(argv, env) {
     // The test clock: a reading taken while a test rewrites the file can be empty; read again
     // rather than take 0 (which would put every entry in the future).
     clock: clockFile ? () => {
-      for (let i = 0; i < 1000; i += 1) {
+      for (let i = 0; i < 2000; i += 1) {
         const v = Number(readFileSync(clockFile, 'utf8').trim());
         if (Number.isFinite(v) && v > 0) return v;
+        // On a busy machine the test that emptied the file may not run again for a while.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
       }
       throw new Error('the test clock file holds no time');
     } : undefined,
