@@ -8,7 +8,7 @@
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
   LEVELS, Refused, accountsOf, byCodePoint, canonical, closed, install, keysOf, levelOf, need, own, permits, readLaw,
-  rulesIn, rulesOf, settle, voiceOf, isPlain,
+  rulesIn, rulesOf, settle, voiceOf, isPlain, isShallow,
   readStatement, same, seenHolds, speaks, spokenFor, visible, RULES,
 } from "./law.mjs";
 import { isNamespace, readEpoch } from "./epochs.mjs";
@@ -35,6 +35,8 @@ const KEY_ID = /^[0-9a-f]{32}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const WINDOW = 300_000;
 const LEAD = 60_000;
+/** Objects and lists inside one another in anything that is signed, the outermost counted. */
+const NESTING = 64;
 export const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const keyId = (point) => sha(point).slice(0, 32);
 
@@ -62,6 +64,7 @@ function readBody(raw, bound) {
   } catch {
     need(false, "not JSON");
   }
+  need(isShallow(value, NESTING), "nested too deep");
   need(Buffer.from(canonical(value)).equals(raw), "not canonical");
   return value;
 }

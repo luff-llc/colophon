@@ -26,7 +26,7 @@ use colophon_law::model::{
     Warning, What, World,
 };
 use colophon_law::modules::installed::{installed, mark, with_module, without_module, Module};
-use colophon_law::rules::{ruled_speaks, settle, Answer, Says};
+use colophon_law::rules::{ruled_speaks, rules_moved, settle, Answer, RuleUse, Says};
 use colophon_law::show::{mermaid, rule_text, validator_text, Names};
 use colophon_law::store::{now, short, Store};
 
@@ -211,6 +211,12 @@ fn warning_lines(s: &Store, w: &World, target: &str) -> Vec<String> {
         .collect()
 }
 
+/// Which code these rules now are, when their names and settings read as before.
+fn other_code(rules: Vec<RuleUse>) -> String {
+    let digests: Vec<String> = rules.iter().map(|r| short(r.digest())).collect();
+    format!(", which is other code now ({})", digests.join(", "))
+}
+
 fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     let n = N(s);
     let before = &s.world;
@@ -226,12 +232,10 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
     for lvl in Level::ALL {
         let (a, b) = (old.validator(lvl), new_law.validator(lvl));
         if a != b {
-            lines.push(format!(
-                "  {} level: {} becomes {}",
-                lvl.name(),
-                validator_text(a, &n),
-                validator_text(b, &n)
-            ));
+            let (was, is) = (validator_text(a, &n), validator_text(b, &n));
+            // The same words over other code: only the digest tells them apart.
+            let code = if was == is { other_code(b.rules()) } else { String::new() };
+            lines.push(format!("  {} level: {was} becomes {is}{code}", lvl.name()));
         }
     }
     if old.default_level != new_law.default_level {
@@ -349,11 +353,15 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
         if was.is_some_and(|o| o.holder == g.holder) {
             continue;
         }
-        let named = |g: &Grant| -> Vec<String> {
-            g.holder.rules().iter().map(|r| rule_text(r, &n)).collect()
+        let named = |rules: &[RuleUse]| -> Vec<String> {
+            rules.iter().map(|r| rule_text(r, &n)).collect()
         };
-        let (is, was) = (named(g), was.map(named).unwrap_or_default());
-        if is != was {
+        let (rules, before) = (g.holder.rules(), was.map(|o| o.holder.rules()).unwrap_or_default());
+        let (is, was) = (named(&rules), named(&before));
+        if is == was && rules != before {
+            let code = other_code(rules);
+            lines.push(format!("  grant {} is held to {}{code}", g.id, is.join(" and ")));
+        } else if is != was {
             let held = |rules: &[String]| match rules {
                 [] => "no rule".to_owned(),
                 rules => rules.join(" and "),
@@ -365,6 +373,10 @@ fn preview(s: &Store, target: &str, new_law: &Law) -> Vec<String> {
             };
             lines.push(format!("  grant {} is held to {}{before}", g.id, held(&is)));
         }
+    }
+    let moved = rules_moved(&old, new_law);
+    if !moved.is_empty() {
+        lines.push(format!("  decided by other rules, or other settings: {}", moved.join(", ")));
     }
     if lines.is_empty() {
         lines.push("  nothing changes for any key".into());
@@ -503,6 +515,7 @@ fn amend_with(
                 validator_text(&old.amend, &N(s))
             );
             s.world = next;
+            forget_changed_modules(s, target, &old);
             if let (Some((name, digest)), Some(info)) = (module, s.accounts.get_mut(target)) {
                 match digest {
                     Some(digest) => info.modules.insert(name.to_owned(), digest),
@@ -527,6 +540,22 @@ fn amend_with(
             Err(FileError(format!("refused: {why}")))
         }
     }
+}
+
+/// Which document a module's grants came from is known only while they are what it asked for. When
+/// the law changed them any other way, by hand or after a wait, the note goes; and a module whose
+/// last grant went is out.
+fn forget_changed_modules(s: &mut Store, target: &str, old: &Law) {
+    let Some(new) = s.world.law(target).cloned() else { return };
+    let Some(info) = s.accounts.get_mut(target) else { return };
+    info.modules.retain(|name, _| {
+        let mark = mark(name);
+        let of = |law: &Law| -> Vec<Grant> {
+            let mine = law.grants.iter().filter(|g| g.id.starts_with(&mark));
+            mine.map(|g| Grant { since: 0, ..g.clone() }).collect()
+        };
+        of(old) == of(&new)
+    });
 }
 
 fn show(s: &Store, id: &str) {
@@ -637,6 +666,22 @@ fn settings(
     Ok(out)
 }
 
+/// What a grant gives beyond its acts, in words.
+fn powers(reach: Level, pass_on: bool) -> String {
+    let mut out = vec![];
+    if reach == Level::Sensitive {
+        out.push("sensitive acts too");
+    }
+    if pass_on {
+        out.push("may pass it on");
+    }
+    if out.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", out.join(", "))
+    }
+}
+
 /// What a module brings, and what it asks for.
 fn module_text(m: &Module) -> String {
     let mut out = format!("{} ({}): {}\n", m.name, short(&m.digest), m.about);
@@ -656,7 +701,8 @@ fn module_text(m: &Module) -> String {
             let names: Vec<&str> = ask.rules.keys().map(String::as_str).collect();
             format!(", held to {}", names.join(" and "))
         };
-        out += &format!("  asks to do {}{held}\n", ask.acts.join(", "));
+        let more = powers(ask.reach, ask.pass_on);
+        out += &format!("  asks to do {}{more}{held}\n", ask.acts.join(", "));
     }
     out
 }
@@ -900,7 +946,8 @@ fn run(a: &Args) -> Result<(), FileError> {
                 println!("{name} ({})", digest.map_or("unknown document".into(), |d| short(&d)));
                 let mark = mark(&name);
                 for g in law.grants.iter().filter(|g| g.id.starts_with(&mark)) {
-                    println!("  {} may {}", validator_text(&g.holder, &N(&s)), g.acts.join(", "));
+                    let more = powers(g.reach, g.pass_on);
+                    println!("  {} may {}{more}", validator_text(&g.holder, &N(&s)), g.acts.join(", "));
                 }
             }
         }
@@ -932,6 +979,21 @@ fn run(a: &Args) -> Result<(), FileError> {
                 return Err(FileError(format!("{target} has no module {name}")));
             }
             let next = without_module(&law, &mark(name)).map_err(|e| FileError(e.0))?;
+            if next == law && law.amend_delay > 0 {
+                let says = s.ask(&t, AMEND, now());
+                if ruled_speaks(&s.world, &says, &s.speakers(a.who()?)?, &law.amend) != Answer::Yes {
+                    let asks = validator_text(&law.amend, &N(&s));
+                    return Err(FileError(format!("refused: removing it asks for {asks}")));
+                }
+                // It has nothing in the law, so there is no change to wait for: only this
+                // device's note that it is here.
+                if let Some(info) = s.accounts.get_mut(&t) {
+                    info.modules.remove(*name);
+                }
+                s.save()?;
+                println!("Removed {name}. It had no grants, so the law stays as it is.");
+                return Ok(());
+            }
             amend_with(&mut s, &t, next, a.who()?, "remove", Some((name, None)))?;
         }
         ["draft", target, rest @ ..] => {
@@ -1084,7 +1146,9 @@ fn run(a: &Args) -> Result<(), FileError> {
             let done = take(&willing(&says));
             match done {
                 Some(next) => {
+                    let old = law_of(&s, &t)?;
                     s.world = next;
+                    forget_changed_modules(&mut s, &t, &old);
                     s.proposals.retain(|q| q.target != t);
                     s.proposed_in.remove(&t);
                     s.recovering.remove(&t);
@@ -1108,19 +1172,24 @@ fn run(a: &Args) -> Result<(), FileError> {
                 }
                 None => {
                     let law = law_of(&s, &t)?;
-                    let why = if law.revision != p.revision {
-                        "the law moved since it was proposed (cancelled or changed)".to_owned()
+                    let (door, delay) = if rec {
+                        (&law.recovery, law.recovery_delay)
                     } else {
+                        (&law.amend, law.amend_delay)
+                    };
+                    let due = p.made_at.saturating_add(delay);
+                    let why = if law.revision != p.revision {
+                        "refused: the law moved since it was proposed (cancelled or changed)".to_owned()
+                    } else if at < due {
+                        format!("not yet: its delay ends at {due}")
+                    } else {
+                        // Its wait is over, so waiting longer is no answer.
                         format!(
-                            "its delay ends at {}",
-                            p.made_at.saturating_add(if rec {
-                                law.recovery_delay
-                            } else {
-                                law.amend_delay
-                            })
+                            "refused: this change asks for {}, and that is not so now",
+                            validator_text(door, &N(&s))
                         )
                     };
-                    return Err(FileError(format!("not yet: {why}")));
+                    return Err(FileError(why));
                 }
             }
         }

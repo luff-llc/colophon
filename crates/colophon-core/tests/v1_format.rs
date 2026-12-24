@@ -239,6 +239,7 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("foundingNonce", colophon_core::v05::history::law::MAX_NONCE_BYTES as u64),
         ("retainedHeads", colophon_core::v05::history::law::MAX_RETAINED_HEADS as u64),
         ("largestInteger", bounds::MAX_INTEGER),
+        ("nesting", colophon_core::v05::encoding::MAX_NESTING as u64),
     ] {
         assert_eq!(b[name], value, "{name}");
     }

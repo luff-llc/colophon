@@ -84,8 +84,14 @@ export const RULES = ["use", "sensitive", "amend", "veto", "recovery"];
  * A law file with its defaults written in: the normal form. Throws `newerFormat` for a later
  * version of the language and `malformed` for anything else that is not a law.
  */
+/** At most `left` objects and lists inside one another, the outermost counted. */
+export const isShallow = (v, left) => v === null || typeof v !== "object" ||
+  (left > 0 && Object.values(v).every((x) => isShallow(x, left - 1)));
+
 export function readLaw(file) {
   need(isObject(file), "a law is an object");
+  // In any version, so that no reader runs out of room before it knows which one this is.
+  need(isShallow(file, 64), "nested too deep");
   if ("version" in file) {
     need(isNat(file.version) && file.version > 0, "version");
     need(file.version === 1, `law version ${file.version}`, "newerFormat");

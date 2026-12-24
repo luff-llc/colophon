@@ -50,7 +50,7 @@ const settled = (v, w, holds) => {
 };
 const ruledAnswers = {
   ruled: (v, w) => settled(v, w, (keys) => law.permits(w, keys, v.target, v.act, v.now)),
-  ruledAmend: (v, w) => settled(v, w, (keys) => law.speaks(w, keys, w[v.target].amend)),
+  ruledAmend: (v, w) => settled(v, w, (keys) => !!w[v.target] && law.speaks(w, keys, w[v.target].amend)),
 };
 let asked = 0;
 for (const line of readFileSync(at(`${model}rules.jsonl`), "utf8").split("\n")) {

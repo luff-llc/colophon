@@ -271,3 +271,140 @@ fn a_change_of_law_waits_for_its_rule_and_an_unknown_engine_is_said_aloud() {
     // Everything that does not turn on it goes on.
     w.ok(&["do", "ada", "notes.write", "--as", "ada"]);
 }
+
+/// Give `ada` a law whose changes wait a second.
+fn make_changes_wait(w: &World) {
+    let mut law = w.law();
+    law["amendDelay"] = 1.into();
+    let file = w.0.join("waits.json");
+    std::fs::write(&file, law.to_string()).expect("written");
+    w.ok(&adopt(&file));
+}
+
+/// Propose this law for `ada`, wait, and put it into effect.
+fn change_after_the_wait(w: &World, law: &serde_json::Value) {
+    let file = w.0.join("next.json");
+    std::fs::write(&file, law.to_string()).expect("written");
+    let file = file.to_str().expect("path");
+    w.ok(&["propose", "ada", file, "--as", "ada"]);
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    w.ok(&["enact", "ada"]);
+}
+
+#[test]
+fn a_module_leaves_by_a_waiting_change_too_and_no_edited_grant_is_put_down_to_it() {
+    let w = World::new("waits");
+    w.ok(&install(SCRIBE, &[]));
+    make_changes_wait(&w);
+    // An edited grant is still the module's by its mark, but not what its document asked for.
+    let mut law = w.law();
+    for g in law["grants"].as_array_mut().expect("grants") {
+        if g["id"] == "module:scribe/read" {
+            g["acts"] = serde_json::json!(["notes.search"]);
+        }
+    }
+    change_after_the_wait(&w, &law);
+    let listed = w.ok(&["module", "list", "ada"]);
+    assert!(listed.contains("scribe (unknown document)"), "{listed}");
+    let out = w.no(&["module", "remove", "ada", "scribe", "--as", "ada"]);
+    assert!(out.contains("law propose"), "{out}");
+    law["grants"] = serde_json::json!([]);
+    change_after_the_wait(&w, &law);
+    assert_eq!(w.ok(&["module", "list", "ada"]), "");
+}
+
+#[test]
+fn a_module_without_grants_leaves_a_law_whose_changes_wait() {
+    let w = World::new("waits-kinds");
+    let file = changed(&w, |m| {
+        let m = m.as_object_mut().expect("a module");
+        m.remove("asks");
+        m.remove("rules");
+    });
+    w.ok(&install(&file, &[]));
+    make_changes_wait(&w);
+    w.no(&["module", "remove", "ada", "scribe", "--as", "helper"]);
+    w.ok(&["module", "remove", "ada", "scribe", "--as", "ada"]);
+    assert_eq!(w.ok(&["module", "list", "ada"]), "");
+}
+
+#[test]
+fn a_preview_tells_other_code_and_moved_rules_and_says_all_a_grant_gives() {
+    let w = World::new("preview");
+    w.ok(&install(SCRIBE, &[]));
+    let file = changed(&w, |m| {
+        m["rules"]["hours"]["source"] = "forbid(principal, action, resource);".into();
+    });
+    let shown = w.ok(&install(&file, &[]));
+    assert!(
+        shown.contains("other code now") && !shown.contains("nothing changes"),
+        "{shown}"
+    );
+
+    // Two rules trade places: no key gains or loses anything, and still something changed.
+    let file = changed(&w, |m| {
+        m["rules"]["never"] = serde_json::json!({ "format": "colophon/rule/1", "engine": "cedar/4",
+            "source": "forbid(principal, action, resource);" });
+        m["asks"][0]["rules"] = serde_json::json!({ "never": {} });
+    });
+    w.ok(&install(&file, &[]));
+    let mut law = w.law();
+    let grants = law["grants"].as_array_mut().expect("grants");
+    let first = grants[0]["acts"].take();
+    grants[0]["acts"] = grants[1]["acts"].take();
+    grants[1]["acts"] = first;
+    let traded = w.0.join("traded.json");
+    std::fs::write(&traded, law.to_string()).expect("written");
+    let shown = w.ok(&["preview", "ada", traded.to_str().expect("path")]);
+    assert!(
+        shown.contains("decided by other rules, or other settings: "),
+        "{shown}"
+    );
+
+    let file = changed(&w, |m| {
+        m["asks"][0]["passOn"] = true.into();
+        m["asks"][0]["reach"] = "sensitive".into();
+    });
+    let powers = "(sensitive acts too, may pass it on)";
+    assert!(w.ok(&["module", "read", &file]).contains(powers));
+    assert!(w.ok(&install(&file, &[])).contains(powers));
+    assert!(w.ok(&["module", "list", "ada"]).contains(powers));
+}
+
+#[test]
+fn a_name_that_reads_as_a_flag_is_no_name_for_a_module() {
+    let w = World::new("flag");
+    let file = changed(&w, |m| m["name"] = "--scribe".into());
+    w.no(&install(&file, &[]));
+}
+
+#[test]
+fn a_change_whose_rule_stopped_saying_yes_is_refused_and_not_told_to_wait() {
+    let w = World::new("late");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock")
+        .as_secs();
+    let source = format!(
+        "permit(principal, action, resource) when {{ context.now < datetime(\"1970-01-01\").offset(duration(\"{}s\")) }};",
+        now + 3
+    );
+    let document =
+        serde_json::json!({ "format": "colophon/rule/1", "engine": "cedar/4", "source": source });
+    let file = ruled_law(&w, &document);
+    let mut law: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).expect("the law")).expect("JSON");
+    law["amendDelay"] = 1.into();
+    std::fs::write(&file, law.to_string()).expect("written");
+    w.ok(&adopt(&file));
+    w.ok(&[
+        "propose",
+        "ada",
+        file.to_str().expect("path"),
+        "--as",
+        "ada",
+    ]);
+    std::thread::sleep(std::time::Duration::from_millis(4100));
+    let out = w.no(&["enact", "ada"]);
+    assert!(out.contains("refused") && !out.contains("not yet"), "{out}");
+}

@@ -132,7 +132,7 @@ pub fn without(v: &Validator, gone: &Validator) -> Validator {
                 .map(|x| without(x, gone))
                 .filter(|x| *x != Validator::Nobody)
                 .collect();
-            match (*k, left.len()) {
+            match (*k, left.len() as u64) {
                 (0, _) => Validator::Anyone,
                 (k, n) if k > n => Validator::Nobody,
                 (1, 1) => left[0].clone(),

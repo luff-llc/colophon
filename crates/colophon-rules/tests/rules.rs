@@ -185,3 +185,111 @@ fn a_hostile_rule_costs_little_and_breaks_nothing() {
     }
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
+
+/// Rules broken at random: every one gets an answer, the same one twice, and a rule that can say
+/// yes never does so past a `forbid` that covers everything.
+#[test]
+fn a_broken_rule_gets_an_answer_and_none_gets_past_a_forbid() {
+    let whole = [
+        r#"permit(principal, action, resource) when { context.act like "notes.*" };"#,
+        r#"permit(principal, action == Action::"read", resource) unless { context.settings.off };"#,
+        r#"permit(principal, action, resource) when { context.now.toTime() < duration("9h") && context.settings has n };"#,
+    ];
+    let scraps = [
+        "\"",
+        "\\",
+        "\\u{0}",
+        "\\u{110000}",
+        "(",
+        ")",
+        "{",
+        "}",
+        "[",
+        "]",
+        ";",
+        "//",
+        "/*",
+        "@a",
+        "?principal",
+        "if",
+        "then",
+        "else",
+        "!",
+        "-",
+        "9223372036854775808",
+        "ip(\"::1\")",
+        "datetime(\"x\")",
+        "decimal(\"1.\")",
+        "context",
+        ".",
+        "has",
+        "like",
+        "is",
+        "in",
+        "\u{0}",
+        "\u{202e}",
+        "é",
+        "😀",
+        "forbid(principal, action, resource);",
+        "true",
+        "||",
+        "&&",
+        // and some that leave it a rule
+        " ",
+        "\n",
+        "// so\n",
+        " when { true }",
+        " unless { false }",
+        " when { context.settings.n == 1 }",
+        " when { 1 }",
+    ];
+    let mut state = 7_u64;
+    let mut below = |n: usize| {
+        // xorshift: the same rules every run
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state >> 11).expect("64 bits") % n
+    };
+    let q = Question {
+        act: "notes.read",
+        account: "ada",
+        at: 1_798_099_200,
+    };
+    let settings = json!({ "off": false, "n": 1 });
+    let mut said = [0; 3];
+    for _ in 0..6_000 {
+        let mut source: Vec<char> = whole[below(whole.len())].chars().collect();
+        for _ in 0..below(3) {
+            // in the middle of something, or between its last brace and the end
+            let i = if below(2) == 0 {
+                below(source.len() + 1)
+            } else {
+                source.len() - 1
+            };
+            let cut = if below(2) == 0 {
+                i
+            } else {
+                (i + below(8)).min(source.len())
+            };
+            source.splice(i..cut, scraps[below(scraps.len())].chars());
+        }
+        let source: String = source.into_iter().collect();
+        let says = allows(&source, &settings, &q);
+        assert_eq!(says, allows(&source, &settings, &q), "{source}");
+        assert_ne!(
+            allows(
+                &format!("forbid(principal, action, resource);{source}"),
+                &settings,
+                &q
+            ),
+            Some(true),
+            "{source}"
+        );
+        said[says.map_or(2, usize::from)] += 1;
+    }
+    assert!(
+        said.iter().all(|n| *n > 100),
+        "no, yes, cannot tell: {said:?}"
+    );
+}

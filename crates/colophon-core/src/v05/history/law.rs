@@ -416,14 +416,14 @@ pub fn derived_law(keyring: &Keyring, v1: bool) -> Law {
         }
     }
     let choices: Vec<_> = units.into_values().map(either).collect();
-    let amend = Validator::AtLeast(keyring.threshold as usize, choices);
+    let amend = Validator::AtLeast(keyring.threshold, choices);
     let single = keyring.policy.member_rule() == MemberRule::Single;
     let mut law = Law::single(amend);
     law.default_level = Level::Amend;
     // The recovery keys change the law too, but only after the library's recovery delay.
     if !recover.is_empty() {
         let units = recover.into_values().map(either).collect();
-        law.recovery = Validator::AtLeast(keyring.recover_threshold as usize, units);
+        law.recovery = Validator::AtLeast(keyring.recover_threshold, units);
         law.recovery_delay = keyring.policy.recovery_delay();
     }
     // Every legacy controller may read. Approval and rekey are distinct rules, so the

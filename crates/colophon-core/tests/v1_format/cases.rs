@@ -751,9 +751,17 @@ fn laws(out: &mut Out) {
     ] {
         bad.push(with(&good, change));
     }
+    // A body is 64 objects and lists deep and no deeper, itself counted, whatever version of the
+    // language its law is in. Each count of a list is two of them, and so are the body and the law.
+    let deep = |inner: Value| {
+        let rule = (0..31).fold(inner, |inner, _| at_least(1, &[inner, json!("nobody")]));
+        with(&good, json!({"use": rule}))
+    };
+    bad.extend([deep(key(&a)), with(&good, json!({"version": 2, "later": deep(json!("nobody"))["use"], "more": deep(key(&a))["use"]}))]);
     for l in bad {
         c.refuse(c.sign(&c.change("amend", &l, sg![a], 60)), "malformed");
     }
+    c.amend(&deep(json!("nobody")), sg![a], 90);
     c.amend(&good, sg![a], 120);
     c.write(out, "law-file");
 

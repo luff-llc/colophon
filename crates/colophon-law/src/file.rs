@@ -92,8 +92,48 @@ impl<'de> Visitor<'de> for StrictVisitor {
 
 /// One reading of the text (model `LawFile.lean`, 6 Dec 2026): a key may not be written with a
 /// backslash escape, and a number is plain digits (no sign, fraction or exponent) no larger than
-/// 2^53 - 1, so every JSON reader in every language reads it the same.
+/// 2^53 - 1, so every JSON reader in every language reads it the same. Text more than 64 objects
+/// and lists deep is refused before anything walks into it.
 fn scan(text: &str) -> Result<(), FileError> {
+    scan_shape(text)?;
+    scan_sizes(text)
+}
+
+/// The largest whole number a file can hold: 2^53 - 1.
+pub(crate) const LARGEST: u64 = 9_007_199_254_740_991;
+const DEEPEST: usize = 64;
+
+/// Is some number too large? Asked after the version of a law, because a later version may allow it.
+fn scan_sizes(text: &str) -> Result<(), FileError> {
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            c if c.is_ascii_digit() => {
+                let start = i;
+                while i < b.len() && b[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let digits = &text[start..i];
+                if digits.parse::<u64>().map_or(true, |n| n > LARGEST) {
+                    return err(format!("{digits} is larger than 2^53 - 1"));
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+fn scan_shape(text: &str) -> Result<(), FileError> {
+    let mut nested = 0usize;
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -132,12 +172,17 @@ fn scan(text: &str) -> Result<(), FileError> {
                 if !tok.bytes().all(|c| c.is_ascii_digit()) {
                     return err(format!("{tok} is not a plain whole number"));
                 }
-                if tok
-                    .parse::<u64>()
-                    .map_or(true, |n| n > 9_007_199_254_740_991)
-                {
-                    return err(format!("{tok} is larger than 2^53 - 1"));
+            }
+            b'{' | b'[' => {
+                nested += 1;
+                if nested > DEEPEST {
+                    return err("nested more than 64 objects and lists deep");
                 }
+                i += 1;
+            }
+            b'}' | b']' => {
+                nested = nested.saturating_sub(1);
+                i += 1;
             }
             _ => i += 1,
         }
@@ -148,6 +193,10 @@ fn scan(text: &str) -> Result<(), FileError> {
 /// Parse JSON text, refusing duplicate keys, escaped keys and numbers that are not plain.
 pub fn parse_json(text: &str) -> Result<Value, FileError> {
     scan(text)?;
+    parse_strict(text)
+}
+
+fn parse_strict(text: &str) -> Result<Value, FileError> {
     serde_json::from_str::<Strict>(text)
         .map(|s| s.0)
         .map_err(|e| FileError(format!("not readable JSON: {e}")))
@@ -182,7 +231,8 @@ pub(crate) fn name(j: &Value, what: &str) -> Result<String, FileError> {
 
 pub(crate) fn nat(j: &Value, what: &str) -> Result<u64, FileError> {
     j.as_u64()
-        .ok_or_else(|| FileError(format!("{what} must be a whole number, got {j}")))
+        .filter(|n| *n <= LARGEST)
+        .ok_or_else(|| FileError(format!("{what} must be a whole number up to 2^53 - 1, got {j}")))
 }
 
 pub fn parse_level(j: &Value) -> Result<Level, FileError> {
@@ -232,8 +282,7 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                 Ok(Validator::either(v, w))
             } else if let Some(k) = m.get("atLeast") {
                 only_fields(m, &["atLeast", "of"], "\"atLeast\"")?;
-                let k = usize::try_from(nat(k, "\"atLeast\"")?)
-                    .map_err(|_| FileError("\"atLeast\" is too large".into()))?;
+                let k = nat(k, "\"atLeast\"")?;
                 let of = m
                     .get("of")
                     .and_then(Value::as_array)
@@ -446,11 +495,14 @@ pub enum Reading {
 
 /// Lean `LawFile.lean`: `open_`: strict scan, JSON, then the version before anything else.
 pub fn open_law(text: &str) -> Reading {
-    let j = match parse_json(text) {
+    let j = match scan_shape(text).and_then(|()| parse_strict(text)) {
         Ok(j) => j,
         Err(e) => return Reading::Malformed(e.0),
     };
-    read_law_value(&j)
+    match (read_law_value(&j), scan_sizes(text)) {
+        (Reading::Law(_), Err(e)) => Reading::Malformed(e.0),
+        (reading, _) => reading,
+    }
 }
 
 /// Read the law represented by a JSON value, with the same rules as opening its serialized text.
@@ -469,7 +521,7 @@ fn plainly_serializable(value: &Value, depth: u32) -> bool {
         return false;
     }
     match value {
-        Value::Number(n) => n.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991),
+        Value::Number(n) => n.as_u64().is_some_and(|n| n <= LARGEST),
         Value::Array(values) => values.iter().all(|v| plainly_serializable(v, depth - 1)),
         Value::Object(fields) => fields.iter().all(|(key, value)| {
             key.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\')
