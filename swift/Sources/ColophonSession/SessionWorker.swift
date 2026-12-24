@@ -1440,6 +1440,32 @@ actor SessionWorker {
         try Self.checkCombineExchange(try await settledExchange { try await exchange(signingAs: owner) })
     }
 
+    /// Everything the closing library's homes and folder have, read by `owner`: the last read before its freeze.
+    /// Returns the records it read.
+    func settleClose(as owner: CombineSigningSession) async throws -> Set<MediumEntry> {
+        try await publishCombine(as: owner)
+        return try await gated {
+            let entries = try storage().listing()
+            try await refresh(owner.engine, listing: listed(entries))
+            return Set(entries.filter { $0.path.hasPrefix("ops/") })
+        }
+    }
+
+    /// Sends the freeze the core signed to the home it names. Nothing is stored before the home's answer.
+    /// Refused when a record was saved here since `settleClose` read them.
+    func sendClose(_ request: HttpRequest, as owner: CombineSigningSession, closingRecords: Set<MediumEntry>) async throws -> HttpAnswer {
+        let configured = try await gated {
+            guard !locked, owner.engine.account == accountID, try combineRecordListing() == closingRecords
+            else { throw SessionError.destinationChanged }
+            guard let home = try await owner.engine.run({ try $0.exchangeHomes() }).first(where: { $0.id == request.home }),
+                  let configured = transport(for: home), configured.isAllowed, !waiting(for: home.id),
+                  request.url.hasPrefix(Self.base(configured.endpoint.absoluteString) + "/")
+            else { throw CombineFailure.homeRequired }
+            return configured
+        }
+        return try await configured.transport.send(request)
+    }
+
     /// Exchanges until a pass ends without stopping short: a large library takes more than one pass, and one cut off
     /// at its step limit or with the home holding more changes (`.more`) moved forward. Any other outcome is returned
     /// as it is. Never more than `HomeLimits.combinePasses` passes.

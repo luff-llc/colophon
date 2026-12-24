@@ -292,6 +292,13 @@ typedef void (*UniffiCallbackInterfaceCloseAsideSessionHostMethod3)(uint64_t, vo
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_CLOSE_ASIDE_SESSION_HOST_METHOD4
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_CLOSE_ASIDE_SESSION_HOST_METHOD4
+typedef void (*UniffiCallbackInterfaceCloseAsideSessionHostMethod4)(uint64_t, RustBuffer, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD0
 #define UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD0
 typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod0)(uint64_t, int8_t, RustBuffer, RustBuffer* _Nonnull, 
@@ -334,6 +341,13 @@ typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod5)(uint64_t, int8_
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD6
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_COMBINE_SESSION_HOST_METHOD6
+typedef void (*UniffiCallbackInterfaceCombineSessionHostMethod6)(uint64_t, RustBuffer, RustBuffer* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_HOST_SOURCE
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_HOST_SOURCE
 typedef struct UniffiVTableCallbackInterfaceHostSource {
@@ -354,6 +368,7 @@ typedef struct UniffiVTableCallbackInterfaceCloseAsideSessionHost {
     UniffiCallbackInterfaceCloseAsideSessionHostMethod1 _Nonnull signLaw;
     UniffiCallbackInterfaceCloseAsideSessionHostMethod2 _Nonnull store;
     UniffiCallbackInterfaceCloseAsideSessionHostMethod3 _Nonnull publish;
+    UniffiCallbackInterfaceCloseAsideSessionHostMethod4 _Nonnull sendClose;
 } UniffiVTableCallbackInterfaceCloseAsideSessionHost;
 
 #endif
@@ -368,6 +383,7 @@ typedef struct UniffiVTableCallbackInterfaceCombineSessionHost {
     UniffiCallbackInterfaceCombineSessionHostMethod3 _Nonnull importBatches;
     UniffiCallbackInterfaceCombineSessionHostMethod4 _Nonnull store;
     UniffiCallbackInterfaceCombineSessionHostMethod5 _Nonnull publish;
+    UniffiCallbackInterfaceCombineSessionHostMethod6 _Nonnull sendClose;
 } UniffiVTableCallbackInterfaceCombineSessionHost;
 
 #endif
@@ -4669,6 +4685,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_closeasidesessionhost_publish(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_CLOSEASIDESESSIONHOST_SEND_CLOSE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_CLOSEASIDESESSIONHOST_SEND_CLOSE
+uint16_t uniffi_colophon_ffi_checksum_method_closeasidesessionhost_send_close(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_COMBINESESSIONHOST_SIGN
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_COMBINESESSIONHOST_SIGN
 uint16_t uniffi_colophon_ffi_checksum_method_combinesessionhost_sign(void
@@ -4702,6 +4724,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_combinesessionhost_store(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_COMBINESESSIONHOST_PUBLISH
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_COMBINESESSIONHOST_PUBLISH
 uint16_t uniffi_colophon_ffi_checksum_method_combinesessionhost_publish(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_COMBINESESSIONHOST_SEND_CLOSE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_COMBINESESSIONHOST_SEND_CLOSE
+uint16_t uniffi_colophon_ffi_checksum_method_combinesessionhost_send_close(void
     
 );
 #endif

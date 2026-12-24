@@ -671,6 +671,9 @@ internal interface UniffiCallbackInterfaceCloseAsideSessionHostMethod2 : com.sun
 internal interface UniffiCallbackInterfaceCloseAsideSessionHostMethod3 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
+internal interface UniffiCallbackInterfaceCloseAsideSessionHostMethod4 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`request`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
+}
 internal interface UniffiCallbackInterfaceCombineSessionHostMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`kept`: Byte,`steps`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
@@ -688,6 +691,9 @@ internal interface UniffiCallbackInterfaceCombineSessionHostMethod4 : com.sun.jn
 }
 internal interface UniffiCallbackInterfaceCombineSessionHostMethod5 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`kept`: Byte,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceCombineSessionHostMethod6 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`request`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 @Structure.FieldOrder("uniffiFree", "uniffiClone", "read", "readMany", "readBlob")
 internal open class UniffiVTableCallbackInterfaceHostSource(
@@ -714,7 +720,7 @@ internal open class UniffiVTableCallbackInterfaceHostSource(
     }
 
 }
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "sign", "signLaw", "store", "publish")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "sign", "signLaw", "store", "publish", "sendClose")
 internal open class UniffiVTableCallbackInterfaceCloseAsideSessionHost(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
@@ -722,6 +728,7 @@ internal open class UniffiVTableCallbackInterfaceCloseAsideSessionHost(
     @JvmField internal var `signLaw`: UniffiCallbackInterfaceCloseAsideSessionHostMethod1? = null,
     @JvmField internal var `store`: UniffiCallbackInterfaceCloseAsideSessionHostMethod2? = null,
     @JvmField internal var `publish`: UniffiCallbackInterfaceCloseAsideSessionHostMethod3? = null,
+    @JvmField internal var `sendClose`: UniffiCallbackInterfaceCloseAsideSessionHostMethod4? = null,
 ) : Structure() {
     class UniffiByValue(
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -730,7 +737,8 @@ internal open class UniffiVTableCallbackInterfaceCloseAsideSessionHost(
         `signLaw`: UniffiCallbackInterfaceCloseAsideSessionHostMethod1? = null,
         `store`: UniffiCallbackInterfaceCloseAsideSessionHostMethod2? = null,
         `publish`: UniffiCallbackInterfaceCloseAsideSessionHostMethod3? = null,
-    ): UniffiVTableCallbackInterfaceCloseAsideSessionHost(`uniffiFree`,`uniffiClone`,`sign`,`signLaw`,`store`,`publish`,), Structure.ByValue
+        `sendClose`: UniffiCallbackInterfaceCloseAsideSessionHostMethod4? = null,
+    ): UniffiVTableCallbackInterfaceCloseAsideSessionHost(`uniffiFree`,`uniffiClone`,`sign`,`signLaw`,`store`,`publish`,`sendClose`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceCloseAsideSessionHost) {
         `uniffiFree` = other.`uniffiFree`
@@ -739,10 +747,11 @@ internal open class UniffiVTableCallbackInterfaceCloseAsideSessionHost(
         `signLaw` = other.`signLaw`
         `store` = other.`store`
         `publish` = other.`publish`
+        `sendClose` = other.`sendClose`
     }
 
 }
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "sign", "signLaw", "proveKey", "importBatches", "store", "publish")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "sign", "signLaw", "proveKey", "importBatches", "store", "publish", "sendClose")
 internal open class UniffiVTableCallbackInterfaceCombineSessionHost(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
@@ -752,6 +761,7 @@ internal open class UniffiVTableCallbackInterfaceCombineSessionHost(
     @JvmField internal var `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod3? = null,
     @JvmField internal var `store`: UniffiCallbackInterfaceCombineSessionHostMethod4? = null,
     @JvmField internal var `publish`: UniffiCallbackInterfaceCombineSessionHostMethod5? = null,
+    @JvmField internal var `sendClose`: UniffiCallbackInterfaceCombineSessionHostMethod6? = null,
 ) : Structure() {
     class UniffiByValue(
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -762,7 +772,8 @@ internal open class UniffiVTableCallbackInterfaceCombineSessionHost(
         `importBatches`: UniffiCallbackInterfaceCombineSessionHostMethod3? = null,
         `store`: UniffiCallbackInterfaceCombineSessionHostMethod4? = null,
         `publish`: UniffiCallbackInterfaceCombineSessionHostMethod5? = null,
-    ): UniffiVTableCallbackInterfaceCombineSessionHost(`uniffiFree`,`uniffiClone`,`sign`,`signLaw`,`proveKey`,`importBatches`,`store`,`publish`,), Structure.ByValue
+        `sendClose`: UniffiCallbackInterfaceCombineSessionHostMethod6? = null,
+    ): UniffiVTableCallbackInterfaceCombineSessionHost(`uniffiFree`,`uniffiClone`,`sign`,`signLaw`,`proveKey`,`importBatches`,`store`,`publish`,`sendClose`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceCombineSessionHost) {
         `uniffiFree` = other.`uniffiFree`
@@ -773,6 +784,7 @@ internal open class UniffiVTableCallbackInterfaceCombineSessionHost(
         `importBatches` = other.`importBatches`
         `store` = other.`store`
         `publish` = other.`publish`
+        `sendClose` = other.`sendClose`
     }
 
 }
@@ -1507,6 +1519,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_closeasidesessionhost_publish(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_closeasidesessionhost_send_close(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_sign(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_sign_law(
@@ -1518,6 +1532,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_store(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_publish(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_combinesessionhost_send_close(
     ): Int
     external fun ffi_colophon_ffi_uniffi_contract_version(
     ): Int
@@ -3483,7 +3499,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_closeasidesessionhost_store() and 0xFFFF) != 24528) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_closeasidesessionhost_publish() and 0xFFFF) != 47569) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_closeasidesessionhost_publish() and 0xFFFF) != 17201) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_closeasidesessionhost_send_close() and 0xFFFF) != 26962) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_sign() and 0xFFFF) != 36131) {
@@ -3501,7 +3520,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_store() and 0xFFFF) != 49686) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() and 0xFFFF) != 35896) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() and 0xFFFF) != 49430) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_combinesessionhost_send_close() and 0xFFFF) != 8924) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -23472,7 +23494,16 @@ public interface CloseAsideSessionHost {
     
     fun `store`(`stores`: List<Store>)
     
+    /**
+     * Sync the closing library with all its homes, and bring its engine up to date with the storage.
+     */
     fun `publish`()
+    
+    /**
+     * Send this upload to the library's home as it is and return the answer. Nothing is stored
+     * before each home has accepted it.
+     */
+    fun `sendClose`(`request`: HttpRequest): HttpAnswer
     
     companion object
 }
@@ -23549,6 +23580,23 @@ internal object uniffiCallbackInterfaceCloseAsideSessionHost {
             )
         }
     }
+    internal object `sendClose`: UniffiCallbackInterfaceCloseAsideSessionHostMethod4 {
+        override fun callback(`uniffiHandle`: Long,`request`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCloseAsideSessionHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`sendClose`(
+                    FfiConverterTypeHttpRequest.lift(`request`),
+                )
+            }
+            val writeReturn = { value: HttpAnswer -> uniffiOutReturn.setValue(FfiConverterTypeHttpAnswer.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: AccountException -> FfiConverterTypeAccountError.lower(e) }
+            )
+        }
+    }
 
     internal object uniffiFree: UniffiCallbackInterfaceFree {
         override fun callback(handle: Long) {
@@ -23569,6 +23617,7 @@ internal object uniffiCallbackInterfaceCloseAsideSessionHost {
         `signLaw`,
         `store`,
         `publish`,
+        `sendClose`,
     )
 
     // Registers the foreign callback with the Rust side.
@@ -23609,7 +23658,17 @@ public interface CombineSessionHost {
     
     fun `store`(`kept`: kotlin.Boolean, `stores`: List<Store>)
     
+    /**
+     * Sync one library with all its homes. For the closing library, bring its signer and every
+     * reader up to date with the storage afterwards.
+     */
     fun `publish`(`kept`: kotlin.Boolean)
+    
+    /**
+     * Send this upload to the closing library's home as it is and return the answer. Nothing is
+     * stored before each home has accepted it.
+     */
+    fun `sendClose`(`request`: HttpRequest): HttpAnswer
     
     companion object
 }
@@ -23725,6 +23784,23 @@ internal object uniffiCallbackInterfaceCombineSessionHost {
             )
         }
     }
+    internal object `sendClose`: UniffiCallbackInterfaceCombineSessionHostMethod6 {
+        override fun callback(`uniffiHandle`: Long,`request`: RustBuffer.ByValue,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeCombineSessionHost.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`sendClose`(
+                    FfiConverterTypeHttpRequest.lift(`request`),
+                )
+            }
+            val writeReturn = { value: HttpAnswer -> uniffiOutReturn.setValue(FfiConverterTypeHttpAnswer.lower(value)) }
+            uniffiTraitInterfaceCallWithError(
+                uniffiCallStatus,
+                makeCall,
+                writeReturn,
+                { e: AccountException -> FfiConverterTypeAccountError.lower(e) }
+            )
+        }
+    }
 
     internal object uniffiFree: UniffiCallbackInterfaceFree {
         override fun callback(handle: Long) {
@@ -23747,6 +23823,7 @@ internal object uniffiCallbackInterfaceCombineSessionHost {
         `importBatches`,
         `store`,
         `publish`,
+        `sendClose`,
     )
 
     // Registers the foreign callback with the Rust side.

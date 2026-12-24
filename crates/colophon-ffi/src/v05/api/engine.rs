@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "native05")]
 mod combine;
+#[cfg(feature = "native05")]
+pub use combine::{CloseAsideSessionHost, CombineSessionHost};
 
 type R<T> = Result<T, AccountError>;
 #[cfg(feature = "native05")]
@@ -93,6 +95,16 @@ fn method(m: Method) -> HttpMethod {
         Method::Get => HttpMethod::Get,
         Method::Post => HttpMethod::Post,
         Method::Put => HttpMethod::Put,
+    }
+}
+fn http_request(r: colophon_core::v05::engine::exchange::Request) -> HttpRequest {
+    HttpRequest {
+        ticket: r.ticket,
+        home: r.home,
+        method: method(r.method),
+        url: r.url,
+        headers: headers(&r.headers),
+        body: r.body,
     }
 }
 pub(crate) fn fault_of(f: &Fault) -> ExchangeFault {
@@ -1920,14 +1932,7 @@ impl AccountEngine {
             Ok(match e.exchange_next(&home)? {
                 Step::Request(r) => ExchangeStep {
                     kind: ExchangeStepKind::Request,
-                    request: Some(HttpRequest {
-                        ticket: r.ticket,
-                        home: r.home,
-                        method: method(r.method),
-                        url: r.url,
-                        headers: headers(&r.headers),
-                        body: r.body,
-                    }),
+                    request: Some(http_request(r)),
                     need: None,
                 },
                 Step::Waiting => ExchangeStep {

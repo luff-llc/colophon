@@ -53,6 +53,8 @@ pub use device::{
     device_decisions, device_home_refusal, device_pair_write, device_reason_info, device_step,
 };
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
+#[cfg(feature = "native05")]
+pub use engine::{CloseAsideSessionHost, CombineSessionHost};
 pub use fault::{AccountError, REFUSAL_REASONS};
 pub use gateway::*;
 pub use join::*;
