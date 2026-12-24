@@ -293,8 +293,30 @@ fn two_owners_decide_together() {
         both(&change, first, second);
         run(&agent, p, &["read", "notes"]);
     }
-    // An answer is used once, and either owner ends an agent's access alone.
-    run(&two, p, &["revoke", "Agent one"]);
+    // An answer is used once, and either owner ends an agent's access alone. What its key holds
+    // together with another is named, with the change that takes it out.
+    let members = run(&one, p, &["members"]);
+    let id = |label: &str| {
+        let row = members["members"].as_array().unwrap().iter().find(|m| m["member"]["label"] == label);
+        row.unwrap_or_else(|| panic!("{members}"))["member"]["id"].as_str().unwrap().to_string()
+    };
+    let mut law = run(&one, p, &["law", "show"])["law"].clone();
+    let mut hands = law["grants"].as_array().unwrap().iter().find(|g| g["id"] == id("Agent one").as_str()).unwrap().clone();
+    hands["id"] = "hands".into();
+    hands["acts"] = serde_json::json!(["publish"]);
+    hands["holder"] = serde_json::json!({"atLeast": 1, "of": [{"key": id("Agent one")}, {"key": id("Agent two")}]});
+    law["grants"].as_array_mut().unwrap().push(hands);
+    let draft = tmp.join("law.json");
+    std::fs::write(&draft, law.to_string()).unwrap();
+    let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
+    both(&line(&half, "cosign"), &one, &two);
+    let gone = run(&two, p, &["revoke", "Agent one"]);
+    assert_eq!(gone["sharedGrants"], serde_json::json!(["hands"]), "{gone}");
+    let out = serde_json::json!({"key": id("Agent one")}).to_string();
+    let half = run(&two, p, &["law", "do", "device.remove", &out, "--yes"]);
+    both(&line(&half, "cosign"), &two, &one);
+    let law = run(&one, p, &["law", "show"])["law"].to_string();
+    assert!(law.contains("hands") && !law.contains(&id("Agent one")), "{law}");
     assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
     run(&one, p, &["say", "after Agent one"]);
     assert!(run(&tmp.join("Agent two"), p, &["read", "notes"]).to_string().contains("after Agent one"));
