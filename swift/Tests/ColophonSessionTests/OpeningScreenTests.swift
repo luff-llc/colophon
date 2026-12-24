@@ -100,15 +100,17 @@ import ColophonKitStorage
         let fixture = try DeviceLibraryFlowTests.Fixture()
         let (app, _, session, library) = try await kept(fixture)
         let folder = app.privateContainer.appendingPathComponent("Checkpoints/\(library)")
-        let aside = app.privateContainer.appendingPathComponent("aside")
-        try FileManager.default.copyItem(at: folder, to: aside)
+        let before = try FileManager.default.subpathsOfDirectory(atPath: folder.path).compactMap { name -> (name: String, bytes: Data)? in
+            let file = folder.appendingPathComponent(name)
+            return try file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true ? nil : (name, try Data(contentsOf: file))
+        }
         let shown = session.namespaceRevisions["reading.saved"]
         try await add("Second", to: session)
         #expect(session.namespaceRevisions["reading.saved"] != shown)
         session.stopSync()
         // The save a second after the write has run; put back what a kill before it leaves.
         try await Task.sleep(for: .seconds(2))
-        _ = try FileManager.default.replaceItemAt(folder, withItemAt: aside)
+        for file in before { try file.bytes.write(to: folder.appendingPathComponent(file.name)) }
 
         #expect(await DeviceLibraryFlow.keptScreen(of: library, in: app) == rows)
         let next = DeviceLibraryFlow(app: app, settings: settings { current($0) })

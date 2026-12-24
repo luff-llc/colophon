@@ -121,7 +121,13 @@ final class DirectoryHandle: @unchecked Sendable {
         if unlinkat(fd, name, AT_REMOVEDIR) != 0, errno != ENOENT { throw FolderFiles.failure(errno, name) }
     }
 
-    struct Entry { let name: String; let isDirectory: Bool; let isSymlink: Bool; let isRegular: Bool; let info: stat }
+    struct Entry {
+        let name: String, info: stat
+        private var kind: mode_t { info.st_mode & S_IFMT }
+        var isDirectory: Bool { kind == S_IFDIR }
+        var isSymlink: Bool { kind == S_IFLNK }
+        var isRegular: Bool { kind == S_IFREG }
+    }
 
     func info(_ name: String) throws -> stat? {
         var info = stat()
@@ -138,8 +144,69 @@ final class DirectoryHandle: @unchecked Sendable {
         return String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF8.self)
     }
 
-    /// The entries of this directory (not `.` or `..`), with `lstat` information taken relative to the handle.
+    /// The entries of this directory (not `.` or `..`), with their own (`lstat`) type, inode, size, change time and flags.
+    /// The kernel answers for hundreds of entries at a time: a library of 40,000 episodes is about 120,000 files, and one
+    /// call for each was most of the time its opening took.
     func entries() throws -> [Entry] {
+        let own = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard own >= 0 else { throw FolderFiles.failure(errno, "directory") }
+        defer { close(own) }
+        var wanted = attrlist()
+        wanted.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        let common = UInt32(ATTR_CMN_NAME) | UInt32(ATTR_CMN_OBJTYPE) | UInt32(ATTR_CMN_MODTIME) | UInt32(ATTR_CMN_FLAGS) | UInt32(ATTR_CMN_FILEID)
+        wanted.commonattr = ATTR_CMN_RETURNED_ATTRS | attrgroup_t(ATTR_CMN_ERROR) | common
+        wanted.fileattr = attrgroup_t(ATTR_FILE_DATALENGTH)
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 256 << 10, alignment: 8)
+        defer { buffer.deallocate() }
+        guard let base = buffer.baseAddress else { return [] }
+        var out: [Entry] = []
+        while true {
+            let count = getattrlistbulk(own, &wanted, base, buffer.count, 0)
+            if count < 0 {
+                if errno == EINTR { continue }
+                // A file system that can't answer for many at once.
+                if errno == ENOTSUP || errno == EINVAL { return try entriesOneByOne() }
+                throw FolderFiles.failure(errno, "directory")
+            }
+            if count == 0 { return out }
+            var record = base
+            for _ in 0..<count {
+                let length = Int(record.loadUnaligned(as: UInt32.self))
+                defer { record += length }
+                var at = record + 4
+                func next<T>(_ type: T.Type) -> T { defer { at += MemoryLayout<T>.size }; return at.loadUnaligned(as: type) }
+                let got = next(attribute_set_t.self)
+                if got.commonattr & attrgroup_t(ATTR_CMN_ERROR) != 0 { _ = next(UInt32.self) }
+                guard got.commonattr & attrgroup_t(ATTR_CMN_NAME) != 0 else { throw StorageError.unavailable("directory") }
+                let nameAt = at, reference = next(attrreference_t.self)
+                let name = String(cString: (nameAt + Int(reference.attr_dataoffset)).assumingMemoryBound(to: CChar.self))
+                guard got.commonattr & common == common else {
+                    // This entry alone could not be read whole.
+                    if let info = try info(name) { out.append(Entry(name: name, info: info)) }
+                    continue
+                }
+                let type = next(UInt32.self)
+                var info = stat()
+                info.st_mtimespec = next(timespec.self)
+                info.st_flags = next(UInt32.self)
+                info.st_ino = next(UInt64.self)
+                switch type {
+                case UInt32(VREG.rawValue):
+                    guard got.fileattr & attrgroup_t(ATTR_FILE_DATALENGTH) != 0 else {
+                        if let info = try self.info(name) { out.append(Entry(name: name, info: info)) }
+                        continue
+                    }
+                    info.st_mode = S_IFREG; info.st_size = next(off_t.self)
+                case UInt32(VDIR.rawValue): info.st_mode = S_IFDIR
+                case UInt32(VLNK.rawValue): info.st_mode = S_IFLNK
+                default: break
+                }
+                out.append(Entry(name: name, info: info))
+            }
+        }
+    }
+
+    func entriesOneByOne() throws -> [Entry] {
         let copy = dup(fd)
         guard copy >= 0 else { throw FolderFiles.failure(errno, "directory") }
         guard let stream = fdopendir(copy) else { close(copy); throw FolderFiles.failure(errno, "directory") }
@@ -157,8 +224,7 @@ final class DirectoryHandle: @unchecked Sendable {
             }
             if name == "." || name == ".." { continue }
             guard let info = try info(name) else { continue }
-            let kind = info.st_mode & S_IFMT
-            out.append(Entry(name: name, isDirectory: kind == S_IFDIR, isSymlink: kind == S_IFLNK, isRegular: kind == S_IFREG, info: info))
+            out.append(Entry(name: name, info: info))
         }
         return out
     }
