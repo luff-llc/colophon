@@ -271,6 +271,9 @@ fn add(library: &Old, into: &mut Session, env: &Env) -> CliResult<Value> {
     Ok(result)
 }
 
+/// Reads a file of a part from this computer, by its digest. None when its bytes are not here.
+type ReadFile<'a> = &'a dyn Fn(&str, &str) -> CliResult<Option<Vec<u8>>>;
+
 /// Try to bring what `into` lacks of another library into it, but the files that are not on this computer,
 /// and say what that would do to the records of both. What would have no effect is left out by name, and
 /// the rest is tried again. Answers the trial, too. No check when nothing could be brought in.
@@ -281,7 +284,7 @@ pub(crate) fn try_merge(
     copies: &[&Account],
     into: &Session,
     env: &Env,
-    file: &dyn Fn(&str, &str) -> CliResult<Option<Vec<u8>>>,
+    file: ReadFile,
 ) -> CliResult<(Value, Option<Merged>, Session)> {
     let spaces = into.member.namespaces.clone();
     let behind = json!(from.left_behind(copies)?);
