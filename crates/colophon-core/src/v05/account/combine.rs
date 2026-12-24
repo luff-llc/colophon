@@ -37,13 +37,18 @@ impl Account {
     }
 
     pub(crate) fn library_display_label(&self) -> Option<String> {
+        crate::v05::names::verified_label(&self.display_names()?, self.id().as_str())
+    }
+
+    /// The record of the names a person gave here, when there is one.
+    pub(crate) fn display_names(&self) -> Option<serde_json::Value> {
         use crate::v05::names;
         match self
             .query(names::NAMESPACE, "get", names::record_args())
             .ok()?
         {
             crate::model::Outcome::Success { value, .. } => {
-                names::verified_label(&value, self.id().as_str())
+                Some(value).filter(|value| value["value"]["labels"].is_object())
             }
             _ => None,
         }

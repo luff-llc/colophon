@@ -587,6 +587,7 @@ fn close_aside(
         .filter(|m| m.member.revoked_at.is_none() && !m.home && !m.writable.is_empty() && !held.contains(&m.member.id))
         .map(|m| m.member.label)
         .collect();
+    let own = if keys.already_closed { Default::default() } else { account.left_to(into.engine.account())? };
     let mut said = String::new();
     if !keys.already_closed {
         said = format!("Closing can't be undone. The records stay in {}.",
@@ -595,6 +596,12 @@ fn close_aside(
             said.push_str(&format!("\nThese can still write to the library that closes: {}. What they have not sent \
                 when it closes stays on them, so sync each of them first.", others.join(", ")));
             result["otherWriters"] = json!(others);
+        }
+        for (ns, count) in &own {
+            said.push_str(&format!("\n{ns}: {count} changes stay behind, as the kept library has its own names and says itself who may open it."));
+        }
+        if !own.is_empty() {
+            result["leftBehind"] = json!(own);
         }
         if too_late != 0 {
             said.push_str(&format!("\n{too_late} records a removed key sent too late are in neither library."));

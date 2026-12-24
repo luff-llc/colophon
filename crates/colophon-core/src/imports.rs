@@ -839,6 +839,11 @@ pub(crate) fn is_display_name(namespace: &str, kind: &str) -> bool {
     namespace == crate::v05::names::NAMESPACE && kind == crate::v05::names::RECORD
 }
 
+/// Whether a part holds what a library says about itself: who may open it, and the names in it.
+fn own_say(namespace: &str) -> bool {
+    [crate::tier::NAMESPACE, crate::v05::names::NAMESPACE].contains(&namespace)
+}
+
 pub(crate) fn blob_kind(kind: &str) -> bool {
     matches!(kind, "colophon.blobPublish" | "colophon.blobReference")
 }
@@ -2577,10 +2582,11 @@ impl Account {
                 )?;
                 continue;
             }
-            require(
-                into.import_operation(&op, &revisions)?.is_none(),
-                "the kept library is missing a source operation",
-            )?;
+            let arrived = into.import_operation(&op, &revisions)?.is_none();
+            if !arrived && own_say(&op.namespace) {
+                continue;
+            }
+            require(arrived, &format!("the kept library is missing a source operation: {} in {}", op.kind, op.namespace))?;
             require(
                 idle.get(&op.namespace).is_none_or(|(from, kept)| from.contains(&op.operation_id)
                     || !revisions.new_id(&op.namespace, &op.operation_id).is_some_and(|here| kept.contains(here))),
@@ -2588,6 +2594,20 @@ impl Account {
             )?;
         }
         Ok(())
+    }
+
+    /// What this library said about itself and `into` says in its own way, by part: it stays behind, also
+    /// when this one closes.
+    pub fn left_to(&self, into: &Account) -> TransferResult<BTreeMap<String, usize>> {
+        let (_, operations) = self.combine_operations(&[self])?;
+        let revisions = into.revisions(&operations, false)?;
+        let mut out = BTreeMap::new();
+        for op in operations.iter().filter(|op| op.omission.is_none() && own_say(&op.namespace)) {
+            if into.import_operation(op, &revisions)?.is_some() {
+                *out.entry(op.namespace.clone()).or_default() += 1;
+            }
+        }
+        Ok(out)
     }
 
     /// Preview only the records this source reader can open. Closing and sharing keys
@@ -2732,8 +2752,11 @@ impl Account {
                 .or_default() += issue.count;
             false
         });
+        // The names a person gave are one record, so the other library's would take the place of all.
+        let named = into.display_names().is_some();
         let admits = |op: &VerifiedOperation| {
             may_write(&op.namespace, &op.kind)
+                && (!named || !is_display_name(&op.namespace, &op.kind) || matches!(into.import_operation(op, &revisions), Ok(None)))
                 // Judged as its first writer's, as the fold does: an agent's answer stays one.
                 && into.modules().role_allows(&op.namespace, &op.kind, op.written.kind)
                 && !from.links_past(op, &revisions)
@@ -2845,7 +2868,7 @@ impl Account {
             }
         }
         let can_close_source = prepared.writes.is_empty()
-            && cant_bring_here.is_empty()
+            && cant_bring_here.keys().all(|ns| own_say(ns))
             && no_effect_here.is_empty()
             && from.check_aside_copies(into).is_ok();
         let review = digest(&crate::v05::encoding::canonical(&json!([

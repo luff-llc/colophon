@@ -745,6 +745,24 @@ fn in_text_order(rows: &[Value]) -> bool {
     rows.windows(2).all(|w| order(&w[0], &w[1]).is_le())
 }
 
+/// The clock of an entry in a list with the newest first. Such a list has what was written at one clock
+/// in the order of the writers, and not newest first, so under other clocks those change places.
+fn counted_down(entry: &Value) -> Option<u64> {
+    let key = entry.as_array()?.first()?.as_str()?;
+    let (before, clock, _) = clocked(key).filter(|_| !key.contains('\0'))?;
+    let written = u64::from_str_radix(key.get(before.len()..before.len() + 16)?, 16).ok()?;
+    (written != clock).then_some(clock)
+}
+
+/// Whether entries, each with its place in the old and the new list, changed their order.
+fn out_of_order(mut places: Vec<(usize, usize, Option<u64>)>) -> bool {
+    places.sort_unstable();
+    for tied in places.chunk_by_mut(|a, b| a.2.is_some() && a.2 == b.2) {
+        tied.sort_unstable_by_key(|place| place.1);
+    }
+    places.windows(2).any(|w| w[0].1 > w[1].1)
+}
+
 /// Whether a list's entry says when it was written: a shelf entry, `[sort key, item]`, or a row with
 /// a clock in it. A list of those is in an order that counts.
 fn has_a_clock(entry: &Value) -> bool {
@@ -891,10 +909,10 @@ impl Same {
                 .and_then(|all| all.iter().position(|at| self.equal(x, &new[*at])).map(|n| all.remove(n)))
             else { return Some(i) };
             if has_a_clock(x) {
-                found.push(at);
+                found.push((i, at, counted_down(x)));
             }
         }
-        found.windows(2).any(|w| w[0] > w[1]).then_some(0)
+        out_of_order(found).then_some(0)
     }
 
     fn equal(&self, old: &Value, new: &Value) -> bool {
@@ -974,13 +992,12 @@ impl Same {
                     self.compare_in(&x.2, &y.2, true, path, out);
                     path.pop();
                     if has_a_clock(&x.2) {
-                        places.push((x.1, y.1));
+                        places.push((x.1, y.1, counted_down(&x.2)));
                     }
                 }
                 // New clocks are fine, another order of what was added is not, not even of what
-                // was added at one clock.
-                places.sort_unstable();
-                if places.windows(2).any(|w| w[0].1 > w[1].1) {
+                // was added at one clock, but where the newest is first.
+                if out_of_order(places) {
                     out.differs(path, "in another order");
                 }
             }
@@ -1037,6 +1054,14 @@ mod tests {
             assert!(same.equal(&keys(7, &id), &keys(20, &new)));
             assert!(!same.equal(&keys(7, &id), &keys(21, &new)));
         }
+        // Two written at one clock are listed by writer also where the newest is first, so they change
+        // places; two written at different clocks do not.
+        let row = |clock: u64, id: &str| down(clock, id)[0].clone();
+        let (more, moved) = ("e".repeat(32), "f".repeat(32));
+        same.ids.insert(moved.clone(), more.clone());
+        same.clocks.extend([(17, 31), (17, 30), (18, 30)]);
+        assert!(same.equal(&json!([row(17, &id), row(17, &more)]), &json!([row(31, &moved), row(30, &new)])));
+        assert!(!same.equal(&json!([row(18, &more), row(17, &id)]), &json!([row(31, &new), row(30, &moved)])));
         // A podcast note is listed by its second first, then as the others.
         let at = |second: u64, clock: u64, id: &str| json!([[format!("{second:016x}:{clock:016x}:{author}:{id}"), "x"]]);
         assert!(same.equal(&at(61, 7, &id), &at(61, 20, &new)));

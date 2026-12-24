@@ -498,7 +498,9 @@ Reviews of different threads do not, nor do cells that each library added to one
 as each library's own cells keep their order.
 `sharedSettings` names settings that only one of the two had made and that hold for both now. A
 record that links to an item left behind is left behind too: the item has another ID in the new
-library. Access tiers (`library.tiers`) are never brought in: set them in the kept library.
+library. Access tiers (`library.tiers`) are never brought in: set them in the kept library. The names
+a person gave (`library.names`) are one record, and come in only where the kept library has none. A
+close does not wait for either: its preview counts them under `leftBehind`.
 
 `combine --bring-in` shows the same in its preview, with `late`: changes older than one that an
 earlier bring-in brought. They keep their place in the library they come from and count as newer

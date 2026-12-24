@@ -1001,6 +1001,8 @@ struct Seen {
     lists: BTreeMap<String, Vec<Value>>,
     files: BTreeMap<String, (Vec<u8>, Value)>,
     pending: usize,
+    /// What each change is called here, by its ID, with those of the libraries it came from.
+    names: HashMap<String, String>,
 }
 
 /// One change as its writer made it, whether it was written here or brought in.
@@ -1042,7 +1044,7 @@ fn written(s: &Session, ns: &str, view: &NamespaceView) -> Vec<Wrote> {
 
 /// Fields with the number of a change in its library, which is another one after a move. What they
 /// are for is the order of lists, and that is compared.
-const PLACES: [&str; 5] = ["clock", "creationOrder", "touched", "history_order", "arrival"];
+const PLACES: [&str; 6] = ["clock", "creationOrder", "touched", "history_order", "arrival", "orderRevision"];
 /// Digests of a payload with such IDs in it, so another one for the same words.
 const DIGESTS: [&str; 1] = ["bodyDigest"];
 
@@ -1050,6 +1052,9 @@ struct Plain<'a> {
     ops: HashMap<&'a str, &'a Wrote>,
     done: RefCell<HashMap<String, String>>,
     library: &'a str,
+    /// The names of changes in the libraries this one was made from. A citation keeps the revision it
+    /// was cited at (docs/domains/listening.podcasts.md), and nothing else may still have an old ID.
+    before: &'a HashMap<String, String>,
 }
 
 impl Plain<'_> {
@@ -1071,6 +1076,13 @@ impl Plain<'_> {
             now.map_or_else(|| part.to_owned(), |now| now + &part[id.len()..])
         }).collect()
     }
+    fn cited(&self, v: &Value) -> Value {
+        let mut now = self.value(v);
+        if let Some(name) = v["revision"].as_str().filter(|id| !self.ops.contains_key(id)).and_then(|id| self.before.get(id)) {
+            now["revision"] = json!(name);
+        }
+        now
+    }
     fn value(&self, v: &Value) -> Value {
         match v {
             Value::String(s) => json!(self.text(s)),
@@ -1083,7 +1095,7 @@ impl Plain<'_> {
                 json!(all)
             }
             Value::Object(map) => Value::Object(map.iter().filter(|(k, _)| !PLACES.contains(&k.as_str()) && !DIGESTS.contains(&k.as_str()))
-                .map(|(k, v)| (self.text(k), self.value(v))).collect()),
+                .map(|(k, v)| (self.text(k), if k == "reference" { self.cited(v) } else { self.value(v) })).collect()),
             _ => v.clone(),
         }
     }
@@ -1107,19 +1119,21 @@ fn pages(s: &Session, ns: &str, query: &str, args: Value) -> Vec<Value> {
     }
 }
 
-fn look(rig: &Rig, library: &str) -> Seen {
+fn look(rig: &Rig, library: &str, from: &[&Seen]) -> Seen {
     let mut s = open(rig, &rig.owner_root, library, "device");
     let spaces: Vec<String> = [&MODULES[..], &["work", PROJECTS, "connections", "library", "library.purchases", "library.names"]].concat()
         .into_iter().map(str::to_owned).collect();
     let views: Vec<_> = spaces.iter().map(|ns| (ns.clone(), view(&s, ns))).collect();
     let wrote: Vec<_> = views.iter().map(|(ns, v)| written(&s, ns, v)).collect();
+    let before: HashMap<String, String> = from.iter().flat_map(|seen| seen.names.clone()).collect();
     let plain = Plain { ops: wrote.iter().flatten().map(|op| (op.id.as_str(), op)).collect(),
-        done: RefCell::default(), library };
-    let mut seen = Seen { ops: BTreeMap::new(), words: HashMap::new(), records: BTreeMap::new(), lists: BTreeMap::new(), files: BTreeMap::new(), pending: 0 };
+        done: RefCell::default(), library, before: &before };
+    let mut seen = Seen { ops: BTreeMap::new(), words: HashMap::new(), records: BTreeMap::new(), lists: BTreeMap::new(), files: BTreeMap::new(), pending: 0, names: before.clone() };
     for ((ns, view), wrote) in views.iter().zip(&wrote) {
         // The private names are set again by the owner, so only what they say is compared.
         for op in wrote.iter().filter(|_| ns != "library.names") {
             let name = plain.op(&op.id).unwrap();
+            seen.names.insert(op.id.clone(), name.clone());
             seen.words.insert(name.clone(), (op.created.clone(), plain.value(&op.payload)));
             *seen.ops.entry((ns.clone(), op.kind.clone(), name)).or_default() += 1;
         }
@@ -1167,8 +1181,14 @@ fn look(rig: &Rig, library: &str) -> Seen {
             lists.push((NOTES, "entries", json!({"notebook": notebook["id"]})));
         }
     }
+    let clocks: HashMap<(&str, &str), Value> = views.iter().filter(|(ns, _)| ns == PODCASTS)
+        .flat_map(|(ns, v)| v.state["notes"].as_array().unwrap().iter().map(move |n| ((ns.as_str(), n["id"].as_str().unwrap()), n["creation"]["clock"].clone()))).collect();
     for (ns, query, args) in lists {
-        let order = pages(&s, ns, query, args.clone()).iter().map(|row| plain.value(&id_of(row))).collect();
+        let mut order: Vec<(Value, Value)> = pages(&s, ns, query, args.clone()).iter()
+            .map(|row| (clocks.get(&(ns, row["id"].as_str().unwrap_or(""))).cloned().unwrap_or_default(), plain.value(&id_of(row)))).collect();
+        // Rows of one clock are in the order of their changes' IDs, which are new in a new library.
+        order.chunk_by_mut(|a, b| !a.0.is_null() && a.0 == b.0).for_each(|tied| tied.sort_by_key(|row| row.1.to_string()));
+        let order = order.into_iter().map(|row| row.1).collect();
         seen.lists.insert(format!("{ns} {query} {args}"), order);
     }
     drop(plain);
@@ -1340,6 +1360,19 @@ fn lost(found: &mut Found, what: &str, was: &Seen, now: &Seen, said: &Value) {
     }
 }
 
+/// What the tool says did not come in, by part and kind, for either reason.
+fn left_out(tool: &Value) -> Value {
+    let mut all = json!({});
+    for why in ["cantBringHere", "noEffectHere"] {
+        for (ns, kinds) in tool[why].as_object().into_iter().flatten() {
+            for (kind, n) in kinds.as_object().unwrap() {
+                all[ns][kind] = json!(all[ns][kind].as_u64().unwrap_or(0) + n.as_u64().unwrap());
+            }
+        }
+    }
+    all
+}
+
 fn count(v: &Value) -> u64 {
     match v {
         Value::Number(n) => n.as_u64().unwrap(),
@@ -1366,6 +1399,10 @@ fn named(found: &mut Found, what: &str, [mine, other, after]: [&Seen; 3], said: 
         if tool["sharedSettings"][&ns].as_array().into_iter().flatten().any(|field| field.as_str().unwrap().contains(id)) {
             continue;
         }
+        // A queue that nobody set says nothing.
+        if part == "queue" && was["revision"].is_null() {
+            continue;
+        }
         let (place, both) = first_difference("", &was, &now).unwrap();
         let sort = format!("{what}: {ns} {part}{place}");
         // A list of conflicts that has more in it is counted as new conflicts.
@@ -1376,7 +1413,9 @@ fn named(found: &mut Found, what: &str, [mine, other, after]: [&Seen; 3], said: 
         let shared = parents.iter().map(String::as_str).chain([id]).any(|id| theirs.contains(&(ns.as_str(), id)))
             // The last name in a composite ID is the record's own.
             || conflicts.contains(id.trim_matches(['"', ']']).rsplit('"').next().unwrap());
-        if at.contains('/') && !["conflicts", "invalid"].contains(&part) && !shared {
+        if at.contains('/') && !["conflicts", "invalid"].contains(&part) && !shared
+            // A record whose changes were all left out, which the tool counts.
+            && !(now.is_null() && count(&left_out(tool)[&ns]) > 0) {
             found.add(format!("{sort} changed, though the other library has no such record"), || format!("    {id}\n{both}"));
         }
         if all.len() < 20 && !text.contains(id) {
@@ -1441,7 +1480,7 @@ fn journey(seed: u64, samples: &[Sample; 3]) {
             &json!({"reference": format!("again {tag}"), "required": false, "retain": true, "digest": digest(b"kept by both")}).to_string()]);
         rig.owner_ok(&["--as", &library_part(id, "owner"), "sync"]);
     }
-    let (was, mut other) = (look(&rig, &first), look(&rig, &second));
+    let (was, mut other) = (look(&rig, &first, &[]), look(&rig, &second, &[]));
     for (tag, seen) in [("first", &was), ("second", &other)] {
         let total: usize = seen.ops.values().sum();
         say(&format!("the {tag} library has {total} changes, {} records, {} open suggestions", seen.records.len(), seen.pending));
@@ -1469,10 +1508,11 @@ fn journey(seed: u64, samples: &[Sample; 3]) {
         }
     }
     let new = moved["into"].as_str().unwrap().to_owned();
-    assert_eq!(rig.world.borrow().provisioned.len(), 3, "seed {seed}: one new library, however often it was cut off");
+    // When the answer to the very first request is lost, its empty place stays reserved at the home.
+    assert_eq!(rig.world.borrow().sims.len(), 3, "seed {seed}: one new library, however often it was cut off");
     let device = library_part(&new, "device");
     rig.owner_ok(&["--as", &device, "sync"]);
-    let now = look(&rig, &new);
+    let now = look(&rig, &new, &[&was]);
     same(&mut found, "the first library after its move", &was, &now);
     assert!(was.pending == 0 && rig.home_ops() > sent);
     say("the first has moved");
@@ -1488,11 +1528,11 @@ fn journey(seed: u64, samples: &[Sample; 3]) {
     let (preview, done) = insist(&rig, &mut r, &bring, losses);
     assert_eq!(done["ok"], true, "seed {seed}: {done:#}");
     rig.owner_ok(&["--as", &device, "sync"]);
-    let after = look(&rig, &new);
+    let after = look(&rig, &new, &[&now, &other]);
 
     // All that either wrote is there, but for what the rehearsal says can't come.
     lost(&mut found, "the first library after the bring-in", &now, &after, &Value::Null);
-    lost(&mut found, "the second library after the bring-in", &other, &after, &rehearsed["cantBringHere"]);
+    lost(&mut found, "the second library after the bring-in", &other, &after, &left_out(&rehearsed));
     assert_eq!(rehearsed["unansweredSuggestions"].as_u64().unwrap_or(0) as usize, other.pending, "seed {seed}: {rehearsed:#}");
     for tool in [&rehearsed, &preview] {
         named(&mut found, "the first library after the bring-in", [&now, &other, &after], &tool["changedRecords"], tool);
@@ -1518,12 +1558,21 @@ fn journey(seed: u64, samples: &[Sample; 3]) {
         assert_eq!(preview["alreadyImported"], count(&preview["operations"]), "seed {seed}: a second bring-in {preview:#}");
         rig.owner_ok(&[&again[..], &["--yes", "--review", preview["review"].as_str().unwrap()]].concat());
         assert_eq!(rig.home_ops(), sent, "seed {seed}: a second bring-in brings nothing");
+        // The names a library gave itself never come in, and it still closes. Anything else keeps it open.
+        let stays = left_out(&preview);
+        if stays.as_object().unwrap().iter().any(|(ns, kinds)| !ns.starts_with("library.") && count(kinds) > 0) {
+            let refused = rig.owner(&["combine", "--from", old, "--into", &importer, "--close"]).map(|r| r.value);
+            say(&format!("an old library stays open for {stays}"));
+            let text = format!("{:?}", refused.expect_err("a library with changes left out does not close"));
+            assert!(stays.as_object().unwrap().keys().any(|ns| text.contains(ns.as_str())), "seed {seed}: {text} does not say what is left of {stays}");
+            continue;
+        }
         let (_, closed) = insist(&rig, &mut r, &["combine", "--from", old, "--into", &importer, "--close"], 1);
         assert_eq!(closed["combinedInto"]["into"], new.as_str(), "seed {seed}: {closed:#}");
         assert_eq!(rig.home_ops(), sent, "seed {seed}: closing writes no record");
     }
     rig.owner_ok(&["--as", &device, "sync"]);
-    same(&mut found, "the new library after both were closed", &after, &look(&rig, &new));
+    same(&mut found, "the new library after both were closed", &after, &look(&rig, &new, &[&after]));
     say("done");
     assert!(found.all.is_empty(), "seed {seed}: {} kinds of differences", found.all.len());
 }
