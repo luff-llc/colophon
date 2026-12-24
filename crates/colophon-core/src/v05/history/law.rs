@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod handing;
 mod writing;
+pub(crate) use writing::Retained;
+pub use writing::MAX_RETAINED_HEADS;
 
 pub use handing::Via;
 
@@ -188,7 +190,8 @@ pub struct Carried {
     pub links: Vec<Value>,
     /// For each member the change ends, what is kept of what it wrote.
     pub removed: Vec<Value>,
-    /// For each writing permission lost by a continuing member, its approved digests.
+    /// For each writing permission lost by a continuing member, the approved records:
+    /// `digests`, and in a 1.0 library `heads`, whose chains they are found by.
     pub retained: Vec<Value>,
     /// By key id, the proof of each key in `keys` that does not itself sign the entry
     /// ([`key_statement`]).

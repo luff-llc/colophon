@@ -40,6 +40,7 @@
 //! it, see the E4 report).
 use super::encoding::{bounds, canonical, is_lower_hex, Obj};
 use super::history::envelope::AuthEnvelope;
+use super::history::law::Retained;
 use super::history::{verify_history, MemberRecord, Objects, Persisted, State, Stop};
 use super::ids::{is_key_id, AccountId};
 use super::signature::RawEnvelope;
@@ -1408,6 +1409,9 @@ pub(crate) struct KeptSet {
     /// changes the kept set.
     pub missing: BTreeSet<String>,
 }
+/// The kept set of a member's revocation (`None`), or of its writing change at an index that
+/// names chain heads (`retained`).
+type KeptSets = BTreeMap<(String, Option<usize>), KeptSet>;
 /// Compute the §9.5 kept set from `kept` and `heads` over the held headers by digest.
 pub(crate) fn kept_set(
     kept: &BTreeSet<String>,
@@ -1670,8 +1674,9 @@ struct JudgeEnv<'a> {
     auth: &'a RecordAuthority,
     keys: &'a EpochKeys,
     account: AccountId,
-    /// The §9.5 kept set of each revoked member whose revocation is on the verified branch.
-    kept: &'a BTreeMap<String, KeptSet>,
+    /// The §9.5 kept set of each revoked member whose revocation is on the verified branch, and
+    /// of each writing permission that ended.
+    kept: &'a KeptSets,
 }
 /// What the walk in fold order carries from one candidate to the next: the highest admitted
 /// clock per namespace, the budget slots reserved per author, and the `(author, id)` pairs
@@ -1783,11 +1788,21 @@ fn judge_candidate(
         hd.authority,
         hd.created.1,
         &c.digest,
+        |index| env.kept.get(&(hd.author.clone(), Some(index))),
     );
+    // Only the chain of durable records is walked: a live copy is kept by its own digest.
+    let interval = match interval {
+        Some(Retained::Unavailable) if hd.live.is_some() => Some(Retained::Lost),
+        other => other,
+    };
+    if interval == Some(Retained::Unavailable) {
+        j.outcome = Outcome::Held("unavailable");
+        return j;
+    }
     // A revoked author still has to pass the separate signed revocation below.
     // For a continuing member the law checked at the cited interval applies.
     // Its current membership was checked above in both open and closed intervals.
-    if interval == Some(false)
+    if interval == Some(Retained::Lost)
         || (member.revoked_seq.is_none()
             && interval.is_none()
             && !auth
@@ -1800,7 +1815,7 @@ fn judge_candidate(
     let entry = member.record_entry_at(&hd.namespace, hd.authority);
     let kept = match member.revoked_seq {
         None => Kept::NotKept,
-        Some(_) => match env.kept.get(&hd.author) {
+        Some(_) => match env.kept.get(&(hd.author.clone(), None)) {
             Some(set) if set.digests.contains(&c.digest) => Kept::Kept,
             Some(set) if set.incomplete => Kept::Incomplete,
             _ => Kept::NotKept,
@@ -1938,9 +1953,9 @@ fn judge_candidate(
     j
 }
 
-/// The §9.5 kept set of every member whose revocation is on the verified branch, over the
-/// candidates held.
-fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> BTreeMap<String, KeptSet> {
+/// The §9.5 kept set of every member whose revocation is on the verified branch, and of every
+/// writing permission closed with chain heads, over the candidates held.
+fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
     let owners: Vec<String> = auth
         .state()
         .members()
@@ -1949,7 +1964,8 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> BTreeMap<String, K
         .map(|m| m.request.member_id())
         .filter(|id| auth.revokes.contains_key(id))
         .collect();
-    if owners.is_empty() {
+    let retained = auth.state().retained_heads();
+    if owners.is_empty() && retained.is_empty() {
         return BTreeMap::new();
     }
     let walkable: BTreeMap<String, Walk> = cands
@@ -1971,8 +1987,12 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> BTreeMap<String, K
         .filter_map(|id| {
             let info = auth.revokes.get(&id)?;
             let set = kept_set(&info.kept, &info.heads, &id, &walkable);
-            Some((id, set))
+            Some(((id, None), set))
         })
+        .chain(retained.into_iter().map(|(id, index, heads)| {
+            let set = kept_set(&BTreeSet::new(), &heads, &id, &walkable);
+            ((id, Some(index)), set)
+        }))
         .collect()
 }
 
@@ -2003,7 +2023,7 @@ pub struct JudgeStats {
 struct Last {
     print: [u8; 32],
     keys: Vec<(String, u64)>,
-    kept: BTreeMap<String, KeptSet>,
+    kept: KeptSets,
     by_digest: BTreeMap<String, Arc<Judged>>,
     state: WalkState,
     last_key: Option<FoldKey>,
@@ -2775,7 +2795,7 @@ pub(crate) fn judge_extend(
     }
     // From here nothing refuses: the walk resumes.
     let mut last = cache.last.take()?;
-    let kept: BTreeMap<String, KeptSet> = last.kept.clone();
+    let kept: KeptSets = last.kept.clone();
     let env = JudgeEnv {
         auth,
         keys,

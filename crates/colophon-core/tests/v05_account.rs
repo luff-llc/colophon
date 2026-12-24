@@ -3750,7 +3750,9 @@ fn malformed_next_header_allows_revoke() {
 // Namespaces after creation, declared with kind documents (0.6 design, items 3 and 4).
 
 use colophon_core::v05::history::verify_history;
-use colophon_core::v05::records::{EpochKeys, RecordAuthority};
+use colophon_core::v05::records::{
+    judge_records, EpochKeys, OperationHeader, Outcome, RecordAuthority,
+};
 use colophon_core::v05::write::records::{prepare_operation, NamespaceDeclaration, OperationSpec};
 
 fn kinds_file(name: &str) -> Vec<Value> {
@@ -5715,4 +5717,66 @@ fn an_approver_lets_an_agent_in_without_changing_the_law_itself() {
     // It hands out no records, only the calls its own grant lists.
     let more = json!({"member": agent, "records": [{"namespace": "notes", "access": "read"}]});
     assert!(admit(&f, "member.access", &more).is_err());
+}
+
+/// The member keeps reading and may no longer write; the row the entry keeps its writing by.
+fn stop_writing(f: &mut Fixture, member: &str) -> Value {
+    let args = json!({"member": member, "scope": {"notes": "read"}});
+    let ends = f.account.act_preview("member.limit", &args).unwrap().value["endsWriting"].clone();
+    let evidence = f
+        .account
+        .begin_act("member.limit", &args, vec![], std::slice::from_ref(&f.d), None)
+        .unwrap()
+        .approve_final_sync(ends.as_array().unwrap())
+        .unwrap();
+    sign_law(f, evidence);
+    let bodies = f.account.objects().entries.iter().map(|entry| {
+        let entry: Value = serde_json::from_slice(entry).unwrap();
+        let body = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+        serde_json::from_slice::<Value>(&body).unwrap()
+    });
+    let kept: Vec<Value> = bodies.filter_map(|body| body.get("retained").cloned()).collect();
+    assert_eq!(kept.len(), 1);
+    kept[0][0].clone()
+}
+
+#[test]
+fn a_member_that_stops_writing_keeps_a_long_history_by_its_newest_record() {
+    let (mut f, writer) = with_writer();
+    for n in 2..30 {
+        member_writes(&mut f, &writer, &format!("b{n}"), &format!("Page {n}"));
+    }
+    // Written before the change, and never seen by the owner.
+    let mut late = member_session(&f, &writer);
+    let late = write_note(&mut late, &mut f.host, "late", "Too late");
+
+    let row = stop_writing(&mut f, &writer);
+    assert_eq!(row["heads"].as_array().unwrap().len(), 1);
+    assert_eq!(row["digests"], json!([]));
+    let kept = |f: &Fixture| {
+        let shown = notebooks(f);
+        shown.contains("Plans") && (2..30).all(|n| shown.contains(&format!("Page {n}")))
+    };
+    assert!(kept(&f));
+
+    let now = f.account.now_ms();
+    f.account.merge(Incoming { objects: Objects::default(), records: late.records }, now).unwrap();
+    assert!(kept(&f) && !notebooks(&f).contains("Too late"));
+
+    // A device that holds the chain in part cannot tell what is not on it yet: it refuses
+    // nothing until it holds the rest.
+    let auth = RecordAuthority::from_objects(f.account.objects(), now).unwrap();
+    let refused = |records: &[HeldRecord]| {
+        judge_records(&auth, &EpochKeys::new(), records)
+            .records
+            .iter()
+            .filter(|r| r.outcome == Outcome::Refused("notGranted"))
+            .count()
+    };
+    let clock = |r: &HeldRecord| OperationHeader::parse(&r.bytes).unwrap().0.clock;
+    let mut held = f.account.records().to_vec();
+    held.sort_by_key(clock);
+    assert_eq!((held.len(), refused(&held)), (30, 1));
+    held.remove(9);
+    assert_eq!(refused(&held), 0);
 }

@@ -161,6 +161,7 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("receiptBody", bounds::RECEIPT_BODY as u64),
         ("receiptEnvelope", bounds::RECEIPT_ENVELOPE as u64),
         ("foundingNonce", colophon_core::v05::history::law::MAX_NONCE_BYTES as u64),
+        ("retainedHeads", colophon_core::v05::history::law::MAX_RETAINED_HEADS as u64),
         ("largestInteger", bounds::MAX_INTEGER),
     ] {
         assert_eq!(b[name], value, "{name}");
