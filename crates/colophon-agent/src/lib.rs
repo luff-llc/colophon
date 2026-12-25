@@ -19,6 +19,20 @@
 //! agent what was welcome. A change an app's own program adds with `quiet` true is made with the rest
 //! and neither shown nor undone. Never take `quiet` from a model.
 //!
+//! Of two agents that take one request, one gets it: each write to a `request` names in `basis` the operation that last
+//! wrote it (`updated.operation`), and one that names another is refused as `outdated`. Only the first write of a
+//! request, and one that sets nothing but `removed`, name none, so calling a request off always counts. An app that
+//! writes to a request again names it too. Right before its first change an agent writes to the request once more, syncs,
+//! and goes on only if that write counts; one that stopped in between and starts again does the same first. That guards
+//! the request and not the records it is about: a call-off that arrives later, while the changes are being written,
+//! doesn't stop them, and the person undoes them. What the person asked (`text`, `about`, `at`, `heard`) keeps its first value.
+//!
+//! An agent makes its own `agent` record: nobody else's can be changed by it, and one that comes back with another
+//! key makes another. An owner's device puts the old one away.
+//!
+//! These rules came with `request` 4 and `agent` 2. A library that has an older version of the two kinds can't take
+//! them: an app that has records there makes new kinds, or a new section, and moves what it wants to keep.
+//!
 //! A request may begin as `done`: an agent that speaks first writes its offers once, and so does one that has made its
 //! changes already. One with changes still to make begins as `working`: when it stops halfway, a request that is `done`
 //! is never taken up again, and they would stay unmade. Whether a change was made is read from the records, as always.
@@ -503,7 +517,9 @@ fn one(
     let kind = text("kind").ok_or("malformed")?;
     // One label speaks for an item: its parts need none.
     let label = text("label").or(part.then_some("")).ok_or("malformed")?;
-    let mut set = change.get("set").and_then(Value::as_object).cloned().ok_or("malformed")?;
+    // `null` takes a field away, which only an undo does.
+    let set = change.get("set").and_then(Value::as_object).filter(|m| !m.values().any(Value::is_null));
+    let mut set = set.cloned().ok_or("malformed")?;
     let fields = brief.touch.get(kind).ok_or("kind")?;
     if set.keys().any(|f| !fields.contains(f)) {
         return Err("field");
@@ -750,9 +766,9 @@ pub fn apply(change: &Value, now: Option<&Value>, remove: &str) -> Option<Value>
                 return None;
             }
             let open: Vec<_> = set.iter().filter(|(f, v)| now.get(*f) != Some(v)).collect();
-            // An undo leaves its type's empty value in a field that was not there: that is as good as not there, even if
-            // a person put it there since: nothing tells the two apart until a field can be cleared.
-            if open.iter().any(|(f, v)| now.get(*f) != was.get(*f) && (was.get(*f).is_some() || now.get(*f).cloned() != empty(v))) {
+            // An app that brings a record back by hand may write `false` where nothing was: that is as good.
+            let back = |f: &str| f == remove && now[f] == false && was.get(f).is_none();
+            if open.iter().any(|(f, _)| now.get(*f) != was.get(*f) && !back(f)) {
                 return None;
             }
             open.into_iter().map(|(f, v)| (f.clone(), v.clone())).collect()
@@ -769,8 +785,8 @@ pub fn stands(change: &Value, now: Option<&Value>, remove: &str) -> bool {
 }
 
 /// The fields to write to undo a change: none when there is nothing to undo. A field someone changed
-/// since stays theirs. A field that was not there gets its type's empty value; an ID, a date or a
-/// reference has none, so it stays. `remove` is the brief's first field that puts a record away.
+/// since stays theirs. A field that was not there is `null`, which takes it away again (a
+/// tool call names such fields in `clear-fields` instead). `remove` is the brief's first field that puts a record away.
 pub fn undo(change: &Value, now: &Value, remove: &str) -> Option<Value> {
     let set = change.get("set")?.as_object()?;
     if change.get("was").is_none() {
@@ -781,23 +797,9 @@ pub fn undo(change: &Value, now: &Value, remove: &str) -> Option<Value> {
     let out = set
         .iter()
         .filter(|(f, v)| now.get(*f) == Some(v))
-        .filter_map(|(f, v)| {
-            let was = change["was"].get(f).cloned().or_else(|| empty(v))?;
-            Some((f.clone(), was))
-        })
+        .map(|(f, _)| (f.clone(), change["was"].get(f).cloned().unwrap_or(Value::Null)))
         .collect();
     named(change, out)
-}
-
-/// The empty value of a value's type, for a field that can't be cleared.
-fn empty(v: &Value) -> Option<Value> {
-    match v {
-        Value::Bool(_) => Some(json!(false)),
-        Value::Number(_) => Some(json!(0)),
-        Value::String(_) => Some(json!("")),
-        Value::Array(_) => Some(json!([])),
-        _ => None,
-    }
 }
 
 fn named(change: &Value, mut fields: Map<String, Value>) -> Option<Value> {
