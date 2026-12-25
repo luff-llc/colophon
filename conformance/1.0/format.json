@@ -230,7 +230,7 @@
     },
     "carries": {
       "field": "recorded",
-      "rule": "Any entry after the first, of any kind. Where the entry before it is judged when it was recorded, it carries the recording it was built on: the home's receipt in base64, as its canonical envelope with the low form of the signature. Nowhere else has an entry this field. The entry before it must be allowed at the time of that receipt. A receipt that an entry carries for the one before it counts like one held beside the history. Any receipt of the ordering home from within its 300 seconds may be carried, and until an entry follows, any one held by which the entry is allowed will do. A receipt from ahead of the reader's clock, within those 300 seconds, holds the entry."
+      "rule": "Any entry after the first, of any kind. Where the entry before it is judged when it was recorded, it carries the recording it was built on: the home's receipt in base64, as its canonical envelope with the low form of the signature. Nowhere else has an entry this field. The entry before it is judged at the time of that receipt and at no other: it must be allowed then, and it does what it does then. A receipt that an entry carries for the one before it counts like one held beside the history. Any receipt of the ordering home from within its 300 seconds may be carried, and until an entry follows, the earliest one held by which the entry is allowed counts. A receipt from ahead of the reader's clock that allows the entry before it holds the entry."
     }
   },
   "law": {
@@ -372,6 +372,22 @@
     "badSignature",
     "newerFormat",
     "refused:notGranted"
+  ],
+  "recordResults": [
+    "admitted",
+    "malformed",
+    "badSignature",
+    "newerFormat",
+    "refused:notGranted",
+    "refused:expired",
+    "refused:revoked",
+    "refused:wrongEpoch",
+    "refused:clockJump",
+    "refused:invalidPayload",
+    "refused:duplicateID",
+    "held:unavailable",
+    "held:authorityBehind",
+    "held:revokedBackdated"
   ],
   "bounds": {
     "authorityBody": 1048576,
@@ -615,9 +631,9 @@
         "a text and its escapes": "\"\\x41\\u{42}\\t\\n\\r\\0\\\\\\\"\\'\" != \"AB\"",
         "a comment, to the end of its line": "// so"
       },
-      "formsRule": "All there is in a rule, each with an example, beside the functions. Every example is in a rule of `cases` that says yes.",
+      "formsRule": "The grammar of a rule is that of Cedar 4.16.0 without what `notHere` lists, and a later Cedar that reads more changes nothing here. These are its forms, each with an example, beside the functions. Every example is in a rule of `cases` that says yes.",
       "characters": "Outside a text in quotes a rule holds the printable characters of ASCII, and as white space a blank, a tab, a line feed and a carriage return. A comment holds the same, and ends at a line feed or a carriage return. A text holds any character. A rule with another character has no answer.",
-      "tokenRule": "A run of ASCII letters, digits and _ is one token, a text in quotes is one, and so is any other character that is not white space. Comments are not counted.",
+      "tokenRule": "A run of ASCII letters, digits and _ is one token, and one that starts with a digit holds digits only: `1is` has no answer. A text in quotes is one, and so is any other character that is not white space. Comments are not counted.",
       "functions": [
         "contains",
         "containsAll",
@@ -699,6 +715,7 @@
       "roles of a key that a law brings in"
     ]
   },
+  "ownSessionsRule": "A member that is no owner ends its own sessions twice in a day at most. A third time it has to wait, also in an emergency, and whoever holds a stolen key can use up the two. Whoever may end the sessions of others still ends them, and may put the member out.",
   "boundsRule": "Sizes of single fields, such as a label or a passkey's client data, are in the signed cases, each at its edge where one is refused. What has no bound here or there ends with the size of its entry or record, and every whole number at `largestInteger`.",
   "oneReader": {
     "rule": "What a second reader does not judge yet. The freeze covers what the cases here show of it, and no more: where the two could differ, nobody has looked.",

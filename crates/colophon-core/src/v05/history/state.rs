@@ -266,8 +266,17 @@ pub(super) struct CtrlMeta {
     /// The activation that added it, while not final.
     pub(super) provisional: Option<u64>,
 }
-/// See [`State::recordings`].
-pub(super) type Recordings = Option<Vec<String>>;
+/// The home's recordings held here of an entry that needs one, each as
+/// [`super::law::written_receipt`] writes it, the earliest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub(super) struct Recordings {
+    /// Those that allow it.
+    pub(super) by: Vec<String>,
+    /// Those that will, once this clock has passed them. A clock moves, so they are not kept.
+    #[serde(skip)]
+    pub(super) ahead: Vec<String>,
+}
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct RateItem {
@@ -347,10 +356,12 @@ pub struct State {
     pub(super) combined_test_copy: Option<ClosedTestCopy>,
     pub(crate) digests: Vec<String>,
     pub(crate) issued: Vec<i64>,
-    /// The home's recordings held here by which the last entry is allowed, each as
-    /// [`super::law::written_receipt`] writes it, the earliest first. None where it is allowed without one ([`judged`]).
+    /// The recordings by which the last entry is allowed. None where it is allowed without one ([`judged`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) recordings: Recordings,
+    pub(super) recordings: Option<Recordings>,
+    /// Where several allow the last entry: the state it stands in, and the entry ([`State::built_on`]).
+    #[serde(skip)]
+    stood: Option<Arc<(State, Entry)>>,
     pub(crate) keyring: Keyring,
     #[serde(with = "keyring_history")]
     keyring_at: Vec<Arc<BTreeSet<String>>>,
@@ -485,11 +496,43 @@ pub(crate) const LAYOUT_5: u64 = 2;
 impl State {
     /// The recording that the next entry carries: the earliest by which the last one is allowed.
     pub fn recording(&self) -> Option<&str> {
-        self.recordings.as_ref()?.first().map(String::as_str)
+        self.recordings.as_ref()?.by.first().map(String::as_str)
     }
-    /// Whether the last entry is allowed by this recording, as an entry carries it.
-    pub(super) fn recorded_by(&self, receipt: &str) -> bool {
-        self.recordings.iter().flatten().any(|r| r == receipt)
+    /// Whether the last entry is allowed by this recording, as an entry carries it, and this state
+    /// is the one after it by an earlier one.
+    pub(super) fn also_recorded_by(&self, receipt: &str) -> bool {
+        self.recording() != Some(receipt) && self.recordings.iter().flat_map(|r| &r.by).any(|r| r == receipt)
+    }
+    /// This state as `e` finds it. Until an entry follows, the last entry is judged by the earliest
+    /// recording held here. From then on it is judged by the one that `e` carries and no other, for
+    /// when it was recorded can decide what it did, and not every reader holds the same ones.
+    pub(super) fn built_on(&self, e: &Entry, heads: &HeadSet, now_ms: i64) -> Step<Cow<'_, State>> {
+        match e.recorded.as_ref().filter(|named| self.also_recorded_by(named)) {
+            Some(named) => self.by_recording(named, heads, now_ms).map(Cow::Owned),
+            None => Ok(Cow::Borrowed(self)),
+        }
+    }
+    /// The state after the last entry by this one of the recordings that allow it.
+    pub(super) fn by_recording(&self, named: &str, heads: &HeadSet, now_ms: i64) -> Step<State> {
+        let stood = self.stood.as_ref().ok_or_else(|| malformed("the state before the last entry is not held"))?;
+        let (before, last) = &**stood;
+        let receipt = crate::v05::encoding::decode_base64(named, bounds::RECEIPT_ENVELOPE)?;
+        let next = apply(before, last, &Pending::parse(&[receipt]), heads, now_ms)?;
+        let recordings = Some(Recordings { by: vec![named.to_owned()], ahead: Vec::new() });
+        Ok(State { recordings, stood: self.stood.clone(), ..next })
+    }
+    /// Whether this may be a recording of the last entry that is not held here: one that a home of
+    /// this library signed, now or before. It costs one signature.
+    pub(super) fn may_be_recorded_by(&self, receipt: &[u8]) -> bool {
+        let last = self.digests.last().filter(|_| self.recordings.is_some());
+        last.is_some_and(|last| {
+            let home = |by: &str| {
+                let mut homes = self.members.iter().filter(|m| m.home != HomeStatus::NotHome);
+                let home = homes.find(|m| m.request.member_id() == by);
+                home.map(|m| m.request.signing.clone()).ok_or_else(|| malformed("not from a home"))
+            };
+            check_receipt_with(self, receipt, last, self.last_issued(), home).is_ok()
+        })
     }
     pub(crate) fn combined_frozen(&self) -> bool {
         self.combined_into.is_some() && self.frozen_law()
@@ -1529,6 +1572,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         digests: vec![e.env.digest.clone()],
         issued: vec![e.issued],
         recordings: None,
+        stood: None,
         keyring,
         keyring_at: vec![Arc::new(ids)],
         delay_at: vec![delay],
@@ -3049,15 +3093,15 @@ fn check_issued<T>(s: &State, e: &Entry, result: Step<T>, now_ms: i64) -> Step<T
 /// may do by no grant that has an end, and without a rule, does not depend on when they do it.
 /// Anything else is judged at the time the ordering home recorded the entry: `issued` is the
 /// signer's own word, and could be from before the grant ended or the rule said no. A home that
-/// signed several recordings allows it by any of them, and the next entry says by which: so what
-/// is built on an entry stands by one recording for every reader.
+/// signed several recordings allows it by any of them, and the next entry says by which
+/// ([`State::built_on`]).
 pub(super) fn judged<T>(
     s: &State,
     e: &Entry,
     pending: &Pending,
     now_ms: i64,
     judge: impl Fn(Asked) -> Step<T>,
-) -> Step<(T, Recordings)> {
+) -> Step<(T, Option<Recordings>)> {
     // An enactment's time is no signer's choice.
     if !s.is_v1() || e.is_enactment() {
         return Ok((judge(Asked::At(e.issued))?, None));
@@ -3075,22 +3119,22 @@ pub(super) fn judged<T>(
         Err(refused) => return Err(refused),
     }
     if let Some((_, at)) = pending.recording.as_ref().filter(|(digest, _)| *digest == e.env.digest) {
-        return Ok((judge(Asked::At(*at))?, Some(Vec::new())));
+        return Ok((judge(Asked::At(*at))?, Some(Recordings::default())));
     }
     let recorded = s.recorded_at(e, s.law_recording_home().as_ref(), pending);
     if recorded.is_empty() {
         return Err(Outcome::Held("awaiting the home's signed recording".into()));
     }
-    let (mut allowed, mut refused, mut by) = (None, None, Vec::new());
+    let (mut allowed, mut refused, mut recordings) = (None, None, Recordings::default());
     for (at, receipt) in recorded {
-        let judged = match at <= now_ms {
-            true => judge(Asked::At(at)),
-            false => Err(Outcome::Held("the entry's recording is in the future".into())),
-        };
-        match judged {
-            Ok(judged) => {
+        match judge(Asked::At(at)) {
+            Ok(judged) if at <= now_ms => {
                 allowed.get_or_insert(judged);
-                by.push(receipt);
+                recordings.by.push(receipt);
+            }
+            Ok(_) => {
+                refused.get_or_insert(Outcome::Held("the entry's recording is in the future".into()));
+                recordings.ahead.push(receipt);
             }
             Err(outcome) => {
                 refused.get_or_insert(outcome);
@@ -3098,28 +3142,22 @@ pub(super) fn judged<T>(
         }
     }
     match (allowed, refused) {
-        (Some(allowed), _) => Ok((allowed, Some(by))),
+        (Some(allowed), _) => Ok((allowed, Some(recordings))),
         (None, Some(refused)) => Err(refused),
         (None, None) => Err(Outcome::Held("awaiting the home's signed recording".into())),
     }
 }
 
-/// That the recording an entry carries allows the entry before it. One from ahead of this clock
-/// waits, as the entry it is of would.
-fn check_recorded(s: &State, e: &Entry, now_ms: i64) -> Step<()> {
-    let (Some(named), Some(_)) = (&e.recorded, &s.recordings) else {
+/// That the state is the one after the entry before it by the recording that `e` carries. One from
+/// ahead of this clock waits, as the entry it is of would.
+fn check_recorded(s: &State, e: &Entry) -> Step<()> {
+    let (Some(named), Some(held)) = (&e.recorded, &s.recordings) else {
         return Ok(());
     };
-    if s.recorded_by(named) {
+    if s.recording() == Some(named) {
         return Ok(());
     }
-    let ahead = || {
-        let bytes = e.carried()?;
-        let raw = RawEnvelope::parse_bounded(&bytes, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true).ok()?;
-        let at = crate::v05::encoding::parse_date(raw.value["received"].as_str()?)?;
-        Some(at > now_ms && at <= s.last_issued().saturating_add(super::home::WINDOW))
-    };
-    if ahead() == Some(true) {
+    if held.ahead.contains(named) {
         return Err(Outcome::Held("the recording it carries is in the future".into()));
     }
     Err(malformed("the recording it carries does not allow the entry before it").into())
@@ -3167,12 +3205,17 @@ pub(crate) fn apply(
     heads: &HeadSet,
     now_ms: i64,
 ) -> Step<State> {
+    let s = &*s.built_on(e, heads, now_ms)?;
     check_entry_header(s, e)?;
     let result = judged(s, e, pending, now_ms, |asked| {
         apply_asked(s, e, pending, heads, now_ms, asked)
     });
     let (mut n, recordings) = check_issued(s, e, result, now_ms)?;
-    check_recorded(s, e, now_ms)?;
+    check_recorded(s, e)?;
+    n.stood = None;
+    if recordings.as_ref().is_some_and(|r| r.by.len() > 1) {
+        n.stood = Some(Arc::new((State { stood: None, ..s.clone() }, e.clone())));
+    }
     n.recordings = recordings;
     finish_entry(s, &mut n, e)?;
     Ok(n)
@@ -3231,7 +3274,10 @@ pub(super) fn apply_in_place(
     // Keep the copy path when the post-entry checks need a view of the candidate's
     // state, including possible revocations when an activation becomes final.
     // A library with a successor can freeze when its law changes, requiring a snapshot.
+    // With several recordings of one entry, the state before it is needed again.
     if !linear_immediate(&e.kind)
+        || s.stood.is_some()
+        || pending.receipts.get(&e.env.digest).is_some_and(|held| held.len() > 1)
         || s.combined_into.is_some()
         || !s.suspensions.is_empty()
         || s.activations.iter().any(|a| !a.final_)
@@ -3242,7 +3288,7 @@ pub(super) fn apply_in_place(
     check_entry_header(s, e)?;
     let plan = judged(s, e, pending, now_ms, |asked| prepare_immediate(s, e, asked));
     let (plan, recordings) = check_issued(s, e, plan, now_ms)?;
-    check_recorded(s, e, now_ms)?;
+    check_recorded(s, e)?;
     let Immediate::Update(change, rate) = plan else {
         unreachable!("linear immediate entry has a prepared update");
     };
@@ -4944,6 +4990,8 @@ pub(crate) fn descendants(all: &[&Entry], from: &str) -> BTreeSet<String> {
 }
 /// What a conflict needs besides the candidates: the held objects and the clock.
 pub(crate) struct Ctx<'a> {
+    /// The state before each candidate, as that one finds it ([`State::built_on`]).
+    pub from: &'a [Cow<'a, State>],
     pub heads: &'a HeadSet,
     pub all: &'a [&'a Entry],
     pub pending: &'a Pending,
@@ -5082,11 +5130,12 @@ fn home_current_at(
         .any(|m| m.request.member_id() == home)
 }
 
-/// Whether heads of `headQuorum` homes cover the entry.
-pub(super) fn covered(s: &State, e: &Entry, heads: &HeadSet, all: &[&Entry], pending: &Pending) -> bool {
+/// How many homes' heads cover the entry, and whether they are the law's `headQuorum`.
+pub(super) fn covering(s: &State, e: &Entry, heads: &HeadSet, all: &[&Entry], pending: &Pending) -> (usize, bool) {
     let homes = s.current_homes();
-    let covering = homes.iter().filter(|m| covered_by_home_head(s, heads, all, e, &m.request.member_id(), pending));
-    !homes.is_empty() && covering.count() >= s.keyring.policy.head_quorum() as usize
+    let covered = |m: &&&MemberRecord| covered_by_home_head(s, heads, all, e, &m.request.member_id(), pending);
+    let count = homes.iter().filter(covered).count();
+    (count, !homes.is_empty() && count >= s.keyring.policy.head_quorum() as usize)
 }
 
 /// Whether an entry is one its signer makes for itself alone, whatever the law lets it do: a member
@@ -5180,22 +5229,11 @@ pub(super) fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx
             Some(of_two(valid, i, j, ctx))
         }
         (false, false) => {
-            let homes: Vec<String> = s
-                .current_homes()
-                .iter()
-                .map(|m| m.request.member_id())
-                .collect();
-            let quorum = s.keyring.policy.head_quorum() as usize;
-            let cov = |e: &Entry| {
-                homes
-                    .iter()
-                    .filter(|h| covered_by_home_head(s, heads, all, e, h, ctx.pending))
-                    .count()
-            };
-            let (cx, cy) = (cov(x), cov(y));
-            if !homes.is_empty() && cx >= quorum && cy == 0 {
+            let (cx, x_stands) = covering(&ctx.from[i], x, heads, all, ctx.pending);
+            let (cy, y_stands) = covering(&ctx.from[j], y, heads, all, ctx.pending);
+            if x_stands && cy == 0 {
                 Some(i)
-            } else if !homes.is_empty() && cy >= quorum && cx == 0 {
+            } else if y_stands && cx == 0 {
                 Some(j)
             } else if s.is_v1() {
                 // Nobody signs an enactment, so of two the one that stood when the law's keys signed

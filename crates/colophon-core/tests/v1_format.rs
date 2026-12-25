@@ -642,15 +642,22 @@ fn a_home_takes_an_entry_built_on_a_receipt_it_does_not_hold() {
     if writes("vectors") {
         return;
     }
-    let case = law_case("recorded-named-and-not-held");
-    let n = case["entries"].as_array().unwrap().len();
-    let state = HomeState::new(derived("v1/home").id, &first(&case, n - 1), vec![], at(620)).unwrap();
-    let next = &case["entries"][n - 1];
-    let taken = admit(&state, &env_bytes(next), &ts(620));
-    assert!(taken.result.is_ok(), "{:?}", taken.result);
-    let kept = taken.state.persisted().unwrap().objects().unwrap().clone();
-    let read = verify_history(&kept, &Persisted::default(), at(620));
-    assert_eq!(json!(read.branch), case["expect"]["branch"]);
+    for (name, now) in [
+        ("recorded-named-and-not-held", 620),
+        ("recorded-named-second-changes-what-it-did-earlier-held", 595),
+        ("recorded-named-first-changes-what-it-did-later-held", 595),
+    ] {
+        let case = law_case(name);
+        let n = case["entries"].as_array().unwrap().len();
+        let state = HomeState::new(derived("v1/home").id, &first(&case, n - 1), vec![], at(now)).unwrap();
+        let next = &case["entries"][n - 1];
+        let taken = admit(&state, &env_bytes(next), &ts(now));
+        assert!(taken.result.is_ok(), "{name}: {:?}", taken.result);
+        let kept = taken.state.persisted().unwrap().objects().unwrap().clone();
+        let read = verify_history(&kept, &Persisted::default(), at(now));
+        assert_eq!(json!(read.branch), case["expect"]["branch"], "{name}");
+        assert_eq!(file::law_json(read.state.unwrap().law_in_force()), case["expect"]["law"], "{name}");
+    }
 }
 
 /// Each epoch the branch makes, by what its entry calls its key.

@@ -26,7 +26,7 @@ pub struct AuthorityHeader {
     /// SHA-256 hex of the preceding body; `None` only at seq 1.
     pub previous: Option<String>,
     /// The recording by which the preceding entry is allowed, in a 1.0 library where that entry
-    /// needs one: SHA-256 hex of the body of the home's receipt.
+    /// needs one: the home's receipt in base64.
     pub recorded: Option<String>,
     /// `issued` in ms, and its spelling.
     pub issued: (String, i64),

@@ -184,6 +184,20 @@ pub fn cases(out: &mut Out) {
     many_at_once(out);
     versions(out);
     a_second_epoch(out);
+    nobody(out);
+}
+
+fn nobody(out: &mut Out) {
+    const NOBODY: &str = "A record by a key that was never in the library is refused, whoever signed it and whatever it holds. It is said before the signature is looked at, for there is no key to look with.";
+    let mut r = Records::new("A record by nobody of the library", NOBODY, json!([card()]));
+    let titled = |id: &str| text(&json!({"id": id, "title": id}));
+    r.add(&draft(&derived("v1/records/stranger"), 1, "card", titled("a")), "refused:notGranted");
+    let id = r.write(&PHONE, 2, "card", json!({"id": "b", "title": "b"}));
+    // Someone else's signature on the record of one who is in.
+    let (env, _) = draft(&ANN, 3, "card", titled("c")).seal(&r.c);
+    r.c.records.push(with(&env, json!({"signature": b64(&[1; 64])})));
+    r.verdicts.push("badSignature");
+    r.done(out, "record-by-nobody", json!({"card": [row("b", &id, json!({"title": "b"}))]}), 0);
 }
 
 pub(super) fn card() -> Value {

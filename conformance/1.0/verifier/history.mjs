@@ -1556,24 +1556,34 @@ function judged(s, e, evidence, now, judge) {
   }
   // Any one recording that allows it does, and the next entry carries the one it was built on.
   let refused;
-  const allowed = [];
+  const [allowed, ahead] = [[], []];
   for (const [receipt, at] of recordingsOf(s, e, evidence))
     try {
+      const made = { receipt, judged: judge({ ...e, asked: at }) };
+      (at > now ? ahead : allowed).push(made);
       if (at > now) throw new Held("recorded later than this clock");
-      allowed.push({ receipt, judged: judge({ ...e, asked: at }) });
     } catch (error) {
       if (!(error instanceof Refused || error instanceof Held || error instanceof Stopped)) throw error;
       refused ??= error;
     }
   if (allowed.length === 0) throw refused ?? new Held("nobody recorded it");
-  return { judged: allowed[0].judged, by: allowed.map((a) => a.receipt) };
+  return { judged: allowed[0].judged, by: allowed.map((a) => a.receipt), ahead: ahead.map((a) => a.receipt) };
 }
 
-/** The recording an entry carries allows the entry before it. One from ahead of this clock waits. */
-function checkRecorded(s, e, now) {
-  if (!s.recordings || s.recordings.includes(e.recorded)) return;
-  const at = tried(() => date(readSigned(embedded(e.recorded)).body.received));
-  if (at > now && at <= s.issued + WINDOW) throw new Held("the recording it carries is later than this clock");
+/** The state after the last entry by one of the recordings that allow it, and by no other. */
+const byRecording = (s, receipt, evidence, now) =>
+  ({ ...apply(s.prior, s.entry, { ...evidence, receipts: [embedded(receipt)] }, now), recordings: [receipt], ahead: [] });
+
+/**
+ * The state as `e` finds it. Until an entry follows, the last entry is judged by the earliest recording held. From then
+ * on it is judged by the one that `e` carries, for when it was recorded can decide what it did. */
+const foundBy = (s, e, evidence, now) =>
+  s.recordings?.slice(1).includes(e.recorded) ? byRecording(s, e.recorded, evidence, now) : s;
+
+/** The state is the one by the recording that the entry carries. One from ahead of this clock waits. */
+function checkRecorded(s, e) {
+  if (!s.recordings || s.recordings[0] === e.recorded) return;
+  if (s.ahead.includes(e.recorded)) throw new Held("the recording it carries is later than this clock");
   need(false, "the recording it carries does not allow the entry before it");
 }
 
@@ -1601,27 +1611,28 @@ function judge(s, e, evidence, now) {
   throw new Stopped(`entry kind ${e.body.kind}`);
 }
 
-function apply(s, e, evidence, now) {
+function apply(after, e, evidence, now) {
+  const s = foundBy(after, e, evidence, now);
   need(e.body.protocol === MARKER, "marker");
   need((e.recorded === undefined) === (s.recordings === undefined), "carries a recording where the entry before it needs one, and only there");
   need(e.issued >= s.issued, "issued before the entry it follows");
   need(!isClosed(s), "nothing follows the end of a library that named another one", "refused:notGranted");
   need(s.branch.length > 1 || Object.keys(s.epochs).length === 0 || e.body.kind === "rekey", "the first epochs come first");
-  const { judged: { next, day }, by } = judged(s, e, evidence, now, (e) => ({
+  const { judged: { next, day }, by, ahead } = judged(s, e, evidence, now, (e) => ({
     next: judge(s, e, evidence, now),
     // An enactment has one time, so it can't wait for a day with room. Its proposal was counted.
     day: isEnactment(e) ? s.day : charged(s, e, evidence.libraries),
   }));
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
-  checkRecorded(s, e, now);
+  checkRecorded(s, e);
   const owners = [...next.links.keys()].map((member) => ({ member, seq: e.body.seq, is: isOwners(next, member, evidence.libraries) }))
     .filter((o) => o.is !== ownersAt(s, o.member, e.body.seq));
   // Who is out since this entry, with what it keeps of theirs.
   const { removed = [] } = isEnactment(e) ? s.proposals.get(e.body.proposal).entry.body : e.body;
   const left = [...s.members.values()].filter((m) => !next.members.has(m.id))
     .map((m) => [m.id, { ...m, out: e.body.seq, kept: [], heads: [], ...removed.find((i) => i.member === m.id) }]);
-  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued, recordings: by, left: new Map([...s.left, ...left]),
-    owners: [...s.owners, ...owners], prior: s };
+  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued, recordings: by, ahead, left: new Map([...s.left, ...left]),
+    owners: [...s.owners, ...owners], prior: s, entry: e };
 }
 
 /** Do these keys meet the law's `amend` in this state? */
@@ -1633,16 +1644,20 @@ const mayAmend = (s, libraries, e) => {
 /** The entry applied. A `settle` is judged by the law before the entry it keeps, too. */
 function step(s, e, evidence, now) {
   const next = apply(s, e, evidence, now);
-  if (isSettlement(e)) {
-    let before = s;
-    while (before.branch.length >= e.body.kept.seq) before = before.prior;
-    const { by } = judged(s, e, evidence, now, (e) =>
-      decided(mayAmend(before, evidence.libraries, e), "no power over the law before the fork"));
-    const both = next.recordings && by ? by.filter((receipt) => next.recordings.includes(receipt)) : next.recordings ?? by;
-    need(both?.length !== 0, "no one recording allows it under both laws");
-    return { ...next, recordings: both };
-  }
-  return next;
+  if (!isSettlement(e)) return next;
+  const found = next.prior;
+  let before = found;
+  while (before.branch.length >= e.body.kept.seq) before = before.prior;
+  const there = judged(found, e, evidence, now, (e) =>
+    decided(mayAmend(before, evidence.libraries, e), "no power over the law before the fork"));
+  if (!next.recordings || !there.by) return next.recordings ? next : { ...next, recordings: there.by, ahead: there.ahead };
+  // One recording allows it under both, and it does what it did at that one's time.
+  const both = (here, there) => here.filter((receipt) => there.includes(receipt));
+  const recordings = both(next.recordings, there.by);
+  const ahead = both([...next.recordings, ...next.ahead], [...there.by, ...there.ahead]).filter((r) => !recordings.includes(r));
+  if (recordings.length === 0 && ahead.length > 0) throw new Held("recorded later than this clock");
+  need(recordings.length > 0, "no one recording allows it under both laws");
+  return { ...(next.recordings[0] === recordings[0] ? next : byRecording(next, recordings[0], evidence, now)), recordings, ahead };
 }
 
 /** Who first wrote an imported record: `evidence.written` of an import batch. */
@@ -1741,7 +1756,6 @@ function homesOf(s, libraries) {
 function chosen(s, valid, at, evidence, now, stopped) {
   if (valid.length === 1 && !stopped) return valid[0][1];
   const { libraries } = evidence;
-  const homes = homesOf(s, libraries);
   /** The envelopes from `e` to the entry with this digest, in order; undefined if it is not after `e`. */
   const lineTo = (e, seq, digest) => {
     const line = [];
@@ -1754,7 +1768,7 @@ function chosen(s, valid, at, evidence, now, stopped) {
     return line[0]?.[0].digest === e.digest ? line : undefined;
   };
   /** Does a head of this home cover `e`: signed over it or what follows it, with the home still in there? */
-  const covers = (home, e) => evidence.heads.some((env) => tried(() => {
+  const covers = (from, home, e) => evidence.heads.some((env) => tried(() => {
     const { raw, body: b, signature } = readSigned(env);
     closed(b, ["protocol", "account", "authority", "issued", "by"]);
     closed(b.authority, ["seq", "digest"]);
@@ -1764,18 +1778,23 @@ function chosen(s, valid, at, evidence, now, stopped) {
     if (!signed(home.point, raw, signature, "ieee-p1363")) return false;
     const line = Number.isSafeInteger(b.authority.seq) && lineTo(e, b.authority.seq, b.authority.digest);
     if (!line) return false;
-    let after = s;
+    let after = from;
     for (const envelopes of line) {
-      const from = after;
-      after = envelopes.map((x) => tried(() => apply(from, x, evidence, Infinity))).find(Boolean);
+      const before = after;
+      after = envelopes.map((x) => tried(() => apply(before, x, evidence, Infinity))).find(Boolean);
       if (!after) return false;
     }
     return homesOf(after, libraries).some((m) => m.id === home.id);
   }));
+  /** How many homes' heads cover an entry, and whether they are the law's `headQuorum`, in the state it finds. */
+  const covering = ([e, { prior }]) => {
+    const heads = homesOf(prior, libraries).filter((home) => covers(prior, home, e)).length;
+    return { heads, quorum: heads >= prior.headQuorum };
+  };
   // Past what a later version may do here, the law would not be the one known here. Another entry takes that away only
   // where the homes went on from it.
   if (stopped) {
-    const covered = valid.filter(([e]) => homes.filter((home) => covers(home, e)).length >= s.headQuorum);
+    const covered = valid.filter((x) => covering(x).quorum);
     return covered.length > 0 ? chosen(s, covered, at, evidence, now) : null;
   }
   /** Every entry held that is valid right after this state, with the state after it. */
@@ -1790,15 +1809,15 @@ function chosen(s, valid, at, evidence, now, stopped) {
     while (open.length > 0) {
       const state = open.pop();
       for (const [e, next] of following(state)) {
-        if (!isEnactment(e) && !isForItself(state, e)) return true;
+        if (!isEnactment(e) && !isForItself(next.prior, e)) return true;
         open.push(next);
       }
     }
     return false;
   };
   const candidates = valid.map(([e, after]) => ({
-    e, after, heads: homes.filter((home) => covers(home, e)).length,
-    loose: (isForItself(s, e) || isEnactment(e)) && !followed(after),
+    e, after, ...covering([e, after]),
+    loose: (isForItself(after.prior, e) || isEnactment(e)) && !followed(after),
   }));
   /** The one of two that stands before the other, if either does. */
   const before = (x, y) => {
@@ -1807,7 +1826,7 @@ function chosen(s, valid, at, evidence, now, stopped) {
     const ofTwo = () => x.loose === y.loose ? earlier : x.loose ? y : x;
     // Heads decide nothing between two enactments of one change.
     if (a && b && x.e.body.proposal === y.e.body.proposal) return ofTwo();
-    const quorum = (a, b) => a.heads >= s.headQuorum && b.heads === 0;
+    const quorum = (a, b) => a.quorum && b.heads === 0;
     if (quorum(x, y) || quorum(y, x)) return quorum(x, y) ? x : y;
     if (a && b) return ofTwo();
     const [mine, theirs] = [x.loose && !a, y.loose && !b];

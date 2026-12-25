@@ -127,12 +127,14 @@ pub fn cases(out: &mut Out) {
     c.stops = Some((later(&c, 120), held));
     c.write(out, "recorded-later-kind-by-nobody");
     named(out);
+    what_it_did(out);
+    every_kind_carries(out);
     unnamed_acts(out);
 }
 
 /// The entry after one that was recorded carries the recording it was built on.
 fn named(out: &mut Out) {
-    const NAMES: &str = "The entry after one that is judged when it was recorded carries the receipt it was built on, in base64: the canonical envelope with the low form of its signature. That receipt must allow the entry before it. So every reader judges that entry by the same one, whichever receipts it holds, and a history needs no receipt beside it but its last entry's. Where the entry before it needs no receipt, an entry carries none.";
+    const NAMES: &str = "The entry after one that is judged when it was recorded carries the receipt it was built on, in base64: the canonical envelope with the low form of its signature. That receipt must allow the entry before it, which is judged at its time and at no other. So every reader judges that entry the same, whichever receipts it holds, and a history needs no receipt beside it but its last entry's. Where the entry before it needs no receipt, an entry carries none.";
     // The agent was let in under the grant that ends, and the home signed two receipts for it.
     let setup = |title, times: &[i64]| {
         let (mut c, home) = setup(title, true);
@@ -208,6 +210,157 @@ fn named(out: &mut Out) {
     c.now = 595;
     c.stops = Some((naming(&c, by(&c.receipt(&home, &last, 599))).0, "held"));
     c.write(out, "recorded-named-ahead");
+
+    let (mut c, home, _) = setup("What is no recording holds nothing, whatever time it says", &[590]);
+    c.now = 595;
+    let last = c.chain.envs.last().unwrap().clone();
+    let ahead = c.receipt(&home, &last, 599);
+    let said = |more: Value| envelope(&with(&body_json(&ahead), more), &home);
+    for made_up in [
+        with(&ahead, json!({"signature": b64(&[1; 64])})),
+        envelope(&body_json(&ahead), &derived("v1/another-home")),
+        c.receipt(&home, &c.chain.envs[1], 599),
+        said(json!({"account": "0".repeat(64)})),
+        said(json!({"note": "more"})),
+        said(json!({"note": "x".repeat(1_500)})),
+        // It would not allow the entry before it when its time comes.
+        c.receipt(&home, &last, 601),
+    ] {
+        c.refuse(naming(&c, by(&made_up)).0, "malformed");
+    }
+    c.refuse(naming(&c, json!(b64(&canonical(&json!({"received": ts(599)}))))).0, "malformed");
+    c.write(out, "recorded-named-ahead-made-up");
+}
+
+/// When an entry was recorded can decide what it did.
+fn what_it_did(out: &mut Out) {
+    const DID: &str = "An entry that another follows is judged at the time of the receipt which that one carries, and at no other: whether it is allowed, and what it does. Here one of two grants lets a member in, by how long the member's time still was, and the member goes when that grant goes. So every reader ends at the same law, whichever receipts it holds.";
+    let late = derived("v1/late");
+    // At 520 more than a minute is left of what the member asks, which the first grant doesn't give.
+    let setup = |title| {
+        let mut c = Case::new(title, DID, &A);
+        let mut l = c.next(json!({"defaultLevel": "sensitive"}));
+        let may = with(&grant("until", key(&*K1), &["member.add", &format!("{AUD}#task.read")]),
+            json!({"reach": "sensitive", "passOn": true, "expires": T0_SECONDS + ENDS}));
+        l["grants"].as_array_mut().unwrap().extend([with(&may, json!({"cap": 60})), with(&may, json!({"id": "until2"}))]);
+        c.timed = vec![K1.id.clone()];
+        let (home, l, item) = c.homed(&l, json!({"serves": ["home"]}));
+        let mut e = c.change("amend", &l, sg![A], 60);
+        e.keys = vec![descriptor(&*K1, "Until")];
+        e.fields["members"] = json!([item]);
+        let env = c.sign(&e);
+        c.installed(env, &l);
+        c.members.push(home.id.clone());
+        let terms = json!({"services": [{"audience": AUD, "purposes": ["task.read"]}], "expires": ts(600)});
+        let mut e = c.act("admit", "member.add", sg![K1], 510);
+        e.fields["members"] = json!([asks(&c.id(), &late, &derived("v1/late/agreement"), terms)]);
+        let env = c.sign(&e);
+        let receipts = [520, 550].map(|at| c.receipt(&home, &env, at));
+        c.receipts = receipts.to_vec();
+        c.admitted(env, &late);
+        (c, receipts)
+    };
+    // The next entry takes the second grant out.
+    let takes_out = |c: &Case, receipt: &Value, goes: bool, named: bool| {
+        let c = &Case { receipts: vec![receipt.clone()], ..c.clone() };
+        let mut next = c.next(json!({}));
+        let out = |id: &str| id == "until2" || goes && id == late.id;
+        next["grants"].as_array_mut().unwrap().retain(|g| !out(g["id"].as_str().unwrap()));
+        let mut e = c.change("amend", &next, sg![A], 595);
+        if named {
+            e.fields["removed"] = json!([nothing_kept(&late)]);
+        }
+        let mut body = body_json(&c.sign(&e));
+        body["recorded"] = json!(carried(receipt));
+        (c.seal(&body, sg![A], PLAIN), next)
+    };
+    for (which, title, name) in [
+        (0, "A member let in by the grant that the next entry takes out", "recorded-named-first-changes-what-it-did"),
+        (1, "A member let in by the other grant, as the next entry says", "recorded-named-second-changes-what-it-did"),
+    ] {
+        for (held, more) in [(0..0, ""), (0..1, "-earlier-held"), (1..2, "-later-held"), (0..2, "-both-held")] {
+            let (mut c, receipts) = setup(title);
+            c.receipts = receipts[held].to_vec();
+            if more == "-both-held" {
+                c.refuse(takes_out(&c, &receipts[which], false, which == 1).0, "malformed");
+            }
+            let (env, next) = takes_out(&c, &receipts[which], which == 0, which == 0);
+            c.installed(env, &next);
+            if which == 0 {
+                c.members.retain(|id| *id != late.id);
+            }
+            c.write(out, &format!("{name}{more}"));
+        }
+    }
+}
+
+/// An entry of any kind carries the recording of the one before it.
+fn every_kind_carries(out: &mut Out) {
+    const EVERY: &str = "An entry of any kind carries the receipt of an entry before it that needs one. Without it, or with null in its place, the entry is malformed.";
+    let mut c = super::epochs::library("Every kind of entry carries a recording", EVERY);
+    let home = c.home_by(sg![A, B], 70);
+    c.recorder = Some(home);
+    // An act, which always needs its recording, and then the entry.
+    let after_an_act = |c: &mut Case, signers: &[&dyn Signer], at: i64, make: &dyn Fn(&Case) -> Value| {
+        let act = c.sign(&c.act("act", "note", sg![A, B], at));
+        c.accept(act);
+        let env = make(c);
+        let mut body = body_json(&env);
+        assert!(body["recorded"].is_string());
+        body["recorded"] = Value::Null;
+        c.refuse(c.seal(&body, signers, PLAIN), "malformed");
+        body.as_object_mut().unwrap().remove("recorded");
+        c.refuse(c.seal(&body, signers, PLAIN), "malformed");
+        env
+    };
+    let card = |version: u64| json!({"name": "card", "version": version, "merge": "fields", "required": [], "maxBytes": 4096,
+        "fields": {"title": {"type": "string"}}});
+    let env = after_an_act(&mut c, sg![A], 80, &|c| {
+        let made = epoch(c, 1);
+        plain(c, "namespace.add", json!({"namespaces": [{"namespace": made["namespace"], "kinds": [card(1)]}], "epochs": [made]}), sg![A], 81)
+    });
+    c.accept(env);
+    let first = super::epochs::check(&c, 1);
+    c.epochs.insert(super::epochs::NS.into(), vec![first]);
+    let env = after_an_act(&mut c, sg![A], 90, &|c| super::epochs::lets_in(c, json!([]), 91));
+    let since = c.revision();
+    c.admitted(env, &AGENT_K);
+    let env = after_an_act(&mut c, sg![A, B], 100, &|c| super::epochs::sends(c, 1, 101));
+    c.accept(env);
+    super::epochs::reads(&mut c, 1, true);
+    let env = after_an_act(&mut c, sg![A, B], 110, &|c| {
+        plain(c, "kind.update", json!({"namespace": super::epochs::NS, "document": card(2)}), sg![A, B], 111)
+    });
+    c.accept(env);
+    let sessions = json!({"member": AGENT_K.id});
+    let env = after_an_act(&mut c, sg![A, B], 120, &|c| plain(c, "endSessions", sessions.clone(), sg![A, B], 121));
+    c.accept(env);
+    let env = after_an_act(&mut c, sg![AGENT_K], 130, &|c| plain(c, "endSessions", sessions.clone(), sg![AGENT_K], 131));
+    c.accept(env);
+    let env = after_an_act(&mut c, sg![A, B], 140, &|c| c.sign(&c.settling(3, sg![A, B], 141)));
+    let same = c.law.clone();
+    c.installed(env, &same);
+    let me = c.id();
+    let env = after_an_act(&mut c, sg![AGENT_K], 150, &|c| {
+        let mut e = c.leave(&me, &AGENT_K.id, since, &[(&me, c.revision())], sg![AGENT_K], 151);
+        e.fields = json!({"removed": [nothing_kept(&AGENT_K)]});
+        c.sign(&e)
+    });
+    c.left(env, &me, &AGENT_K.id, since);
+    let env = after_an_act(&mut c, sg![A], 160, &|c| plain(c, "rekey", json!({"epochs": [epoch(c, 2)]}), sg![A], 161));
+    c.accept(env);
+    let second = super::epochs::check(&c, 2);
+    c.epochs.get_mut(super::epochs::NS).unwrap().push(second);
+    let names = json!({"into": "a".repeat(64), "address": "https://home.example/v1/libraries/kept", "at": ts(171)});
+    let env = after_an_act(&mut c, sg![A, B], 170, &|c| plain(c, "library.combined", names.clone(), sg![A, B], 171));
+    c.accept(env);
+    c.write(out, "recorded-in-every-kind");
+    let mut c = super::epochs::library("An entry of a kind this version does not have carries a recording", EVERY);
+    let home = c.home_by(sg![A, B], 70);
+    c.recorder = Some(home);
+    let env = after_an_act(&mut c, sg![A, B], 80, &|c| plain(c, "later.kind", json!({}), sg![A, B], 81));
+    c.stops = Some((env, "newerFormat"));
+    c.write(out, "recorded-in-a-later-kind");
 }
 
 /// A law whose default is `use` still keeps what changes the library for the sensitive level.

@@ -3,7 +3,7 @@
 //   node conformance/1.0/verifier/run.mjs FILE    # cases another program made, one on each line
 import { EPOCH, openEpoch } from "./epochs.mjs";
 import { KIND, SUGGESTION, fold, foldGroups, kindAnswer, suggestionAnswer, unreadKinds } from "./kinds.mjs";
-import { RECORD, readRecords } from "./records.mjs";
+import { RECORD, RESULTS, readRecords } from "./records.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
 import { answer, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, verify, POLICY, RATE, EIGHTHS, OWN_SESSIONS, NAMED, BOUNDS, NOT_READ, founds } from "./history.mjs";
@@ -194,6 +194,7 @@ expectSame("the bounds listed", BOUNDS, format.bounds);
 expectSame("the engines listed", Object.keys(RULE.engines), Object.keys(format.ruleEngines));
 const results = new Set(cases.flatMap((file) => (({ result, setAside }) => [result, ...Object.values(setAside)])(json(`../law/${file}`).expect)));
 expectSame("results that are not listed", [...results].filter((r) => !format.results.includes(r)), []);
+expectSame("what a record can be", RESULTS, format.recordResults);
 // What this reader leaves to the other one is said, so that nobody takes it for judged twice.
 const text = readdirSync(at("./")).filter((f) => f !== "run.mjs").map((f) => readFileSync(at(f), "utf8")).join("\n");
 const { parts, answers: left, markers } = format.oneReader;

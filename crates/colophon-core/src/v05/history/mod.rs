@@ -174,7 +174,8 @@ pub struct Persisted {
 /// way to an entry judged by the law.
 /// 28: what an owner's device wrote is closed when it stops being one, and writing that ran out by the
 /// next change of law.
-const CHECKPOINT_VERSION: u32 = 28;
+/// 29: an entry names the recording of the entry before it, and a device's own ends of sessions count.
+const CHECKPOINT_VERSION: u32 = 29;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()
@@ -550,7 +551,8 @@ impl Persisted {
         }
         work::verification();
         let mut verdict = resume_unchanged(&Objects::default(), self, now_ms)?;
-        let st = verdict.state.take()?;
+        // Built on another recording than this state is, it finds another state.
+        let st = verdict.state.take().filter(|st| entry.recorded.as_deref() == st.recording())?;
         let prepared = st.prepared.clone();
         let by_seq = BTreeMap::from([(entry.seq, vec![Ok(entry.clone())])]);
         let folder = Folder {
@@ -1100,6 +1102,20 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         // Recreate a proposal's ordering home from its place in the fold on reopen.
         // Newly supplied receipts can also change the earliest authenticated recording.
         let law_evidence = retained_law || saved.adopted() || saved.recording().is_some();
+        // An entry that names another recording than the state was built on finds another state, and
+        // the recordings that arriving entries carry count for what is already folded.
+        let next = |e: &Entry| e.previous.as_ref() == saved.history().last();
+        let mut arriving: Vec<Entry> = Vec::new();
+        for bytes in incoming.entries.iter().filter(|b| !retained.contains(b)) {
+            arriving.extend(parse_entry(bytes).ok());
+        }
+        let digests: std::collections::BTreeSet<&str> = arriving.iter().map(|e| e.env.digest.as_str()).collect();
+        let goes_on = |e: &Entry| match (&e.recorded, &e.previous) {
+            (Some(named), _) if next(e) => saved.recording() == Some(named),
+            (Some(_), Some(previous)) => digests.contains(previous.as_str()),
+            _ => true,
+        };
+        let held = by_seq.get(&(saved.history().len() as u64 + 1)).into_iter().flatten().flatten();
         let safe = retained_folded
             && persisted.libraries.covers(&incoming.libraries.0)
             && (!law_evidence || (persisted.folded_here && incoming.pending.is_empty()))
@@ -1108,14 +1124,9 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
             && cp.held_until.is_none_or(|t| now_ms < t)
             && now_ms >= cp.now_ms
             && incoming.heads.iter().all(|h| cp.objects.heads.contains(h))
-            && incoming.entries.iter().all(|b| {
-                retained.contains(b)
-                    || parse_entry(b).is_ok_and(|e| {
-                        e.seq > saved.history().len() as u64
-                            && (e.previous.as_ref() != saved.history().last()
-                                || e.recorded.is_none_or(|receipt| saved.recorded_by(&receipt)))
-                    })
-            });
+            && incoming.entries.iter().all(|b| retained.contains(b) || parse_entry(b).is_ok())
+            && arriving.iter().all(|e| e.seq > saved.history().len() as u64 && goes_on(e))
+            && !held.filter(|e| next(e)).any(|e| e.recorded.as_ref().is_some_and(|r| saved.also_recorded_by(r)));
         if safe {
             verdict.branch = saved.history().to_vec();
             verdict.required_version = persisted.required_version();
@@ -1181,7 +1192,7 @@ struct Folder<'a> {
     pending: &'a state::Pending,
     heads: &'a state::HeadSet,
     now_ms: i64,
-    /// States a `settle` was judged in, by the digest of the last entry of each.
+    /// States a `settle` was judged in, by the digest of the entry each stands before.
     before: RefCell<BTreeMap<String, State>>,
 }
 
@@ -1190,30 +1201,52 @@ impl Folder<'_> {
     /// is where it stands, which [`state::apply`] judges, and as it was before the entry it keeps.
     fn step(&self, s: &State, e: &Entry) -> Result<State, state::Outcome> {
         let mut next = state::apply(s, e, self.pending, self.heads, self.now_ms)?;
-        if let Some((seq, _)) = e.settles() {
-            let before = self.before(s, seq).ok_or_else(|| {
-                state::Outcome::Held("the history before the fork is not held".into())
-            })?;
-            let (_, recordings) = state::judged(s, e, self.pending, self.now_ms, |asked| {
-                let answer = before.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, asked);
-                Ok(law::permitted(answer, "the signers could not change the law before the fork")?)
-            })?;
-            next.recordings = match (next.recordings, recordings) {
-                (Some(here), Some(before)) => Some(here.into_iter().filter(|by| before.contains(by)).collect()),
-                (here, before) => here.or(before),
+        let Some((seq, _)) = e.settles() else { return Ok(next) };
+        let s = &*self.found_by(s, e)?;
+        let before = self
+            .before(s, seq)
+            .ok_or_else(|| state::Outcome::Held("the history before the fork is not held".into()))?;
+        let (_, there) = state::judged(s, e, self.pending, self.now_ms, |asked| {
+            let answer = before.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, asked);
+            Ok(law::permitted(answer, "the signers could not change the law before the fork")?)
+        })?;
+        let (Some(here), Some(there)) = (&next.recordings, &there) else {
+            next.recordings = next.recordings.take().or(there);
+            return Ok(next);
+        };
+        // One recording allows it under both, and it does what it did at that one's time.
+        let both = |here: &[String], there: &[String]| -> Vec<String> {
+            here.iter().filter(|r| there.contains(r)).cloned().collect()
+        };
+        let mut recordings = state::Recordings { by: both(&here.by, &there.by), ahead: Vec::new() };
+        let any = |r: &state::Recordings| [r.by.clone(), r.ahead.clone()].concat();
+        recordings.ahead = both(&any(here), &any(there)).into_iter().filter(|r| !recordings.by.contains(r)).collect();
+        let Some(first) = recordings.by.first() else {
+            return match (self.pending.recording.is_some(), recordings.ahead.is_empty()) {
+                (true, _) => Ok(next),
+                (false, true) => Err(crate::v05::malformed("no one recording allows it under both laws").into()),
+                (false, false) => Err(state::Outcome::Held("the entry's recording is in the future".into())),
             };
-            if next.recordings.as_ref().is_some_and(Vec::is_empty) && self.pending.recording.is_none() {
-                return Err(crate::v05::malformed("no one recording allows it under both laws").into());
-            }
-        }
+        };
+        let mut next = if next.recording() == Some(first) {
+            next
+        } else {
+            next.by_recording(first, self.heads, self.now_ms)?
+        };
+        next.recordings = Some(recordings);
         Ok(next)
     }
 
-    /// The state of `s`'s own history before its entry at `seq`.
+    /// The state that `e` finds after `s`.
+    fn found_by<'s>(&self, s: &'s State, e: &Entry) -> Result<Cow<'s, State>, state::Outcome> {
+        s.built_on(e, self.heads, self.now_ms)
+    }
+
+    /// The state that the entry at `seq` of `s`'s own history found.
     fn before(&self, s: &State, seq: u64) -> Option<State> {
-        let line = s.history().get(..usize::try_from(seq.checked_sub(1)?).ok()?)?;
-        let last = line.last()?;
-        if let Some(st) = self.before.borrow().get(last) {
+        let line = s.history().get(..usize::try_from(seq).ok()?)?;
+        let (stands, line) = line.split_last()?;
+        if let Some(st) = self.before.borrow().get(stands) {
             return Some(st.clone());
         }
         // All of these were judged already, a `settle` among them too.
@@ -1225,8 +1258,10 @@ impl Folder<'_> {
                 Some(s) => envelopes.find_map(|e| self.step(s, e).ok())?,
             });
         }
-        self.before.borrow_mut().insert(last.clone(), st.clone()?);
-        st
+        let st = st?;
+        let st = self.found_by(&st, self.held(seq, stands).next()?).ok()?.into_owned();
+        self.before.borrow_mut().insert(stands.clone(), st.clone());
+        Some(st)
     }
 
     fn first(&self, e: &Entry) -> Result<State, state::Outcome> {
@@ -1259,13 +1294,17 @@ impl Folder<'_> {
         let mut open = vec![s.clone()];
         while let Some(s) = open.pop() {
             for (e, next) in self.following(&s) {
-                if !e.is_enactment() && !state::for_itself(&s, e) {
+                if !e.is_enactment() && !self.for_itself(&s, e) {
                     return true;
                 }
                 open.push(next);
             }
         }
         false
+    }
+
+    fn for_itself(&self, s: &State, e: &Entry) -> bool {
+        self.found_by(s, e).is_ok_and(|s| state::for_itself(&s, e))
     }
 
     /// The last state of every line that goes on from `s`.
@@ -1291,7 +1330,8 @@ impl Folder<'_> {
         let (mut before, mut st) = (None, s.clone());
         for e in line.into_iter().rev() {
             let next = self.held(e.seq, &e.env.digest).find_map(|e| self.step(&st, e).ok())?;
-            before = Some(std::mem::replace(&mut st, next));
+            before = Some(self.found_by(&st, e).ok()?.into_owned());
+            st = next;
         }
         before
     }
@@ -1312,7 +1352,9 @@ impl Folder<'_> {
         if settles.is_empty() || valid.len() > MAX_FORK_SIDES {
             return None;
         }
-        self.before.borrow_mut().insert(s.history().last()?.clone(), s.clone());
+        for ((e, _), from) in valid.iter().zip(ctx.from) {
+            self.before.borrow_mut().insert(e.env.digest.clone(), State::clone(from));
+        }
         let ends: Vec<OnceCell<Vec<State>>> = valid.iter().map(|_| OnceCell::new()).collect();
         let kept = |i: usize| {
             let (entry, after) = &valid[i];
@@ -1418,6 +1460,10 @@ impl Folder<'_> {
                         }
                         r => r,
                     };
+                    let from = match (&r, &st) {
+                        (Err(_), Some(s)) => Some(self.found_by(s, e).unwrap_or(Cow::Borrowed(s))),
+                        _ => None,
+                    };
                     match r {
                         Ok(next) => {
                             // Another envelope over the same genesis is set aside as one over any
@@ -1435,12 +1481,12 @@ impl Folder<'_> {
                                 // signs an enactment: what it turns on was read with its proposal.
                                 || (e.is_law() && (e.is_enactment() || !matches!(f, Failure::NewerFormat(_))))
                                 || e.kind == CombinedLibrary::KIND
-                                || st.as_ref().is_some_and(|s| {
+                                || from.as_ref().is_some_and(|s| {
                                     s.is_v1()
                                         && !e.is_law()
                                         && !(matches!(f, Failure::NewerFormat(_)) && state::needs_a_newer_reader(s, e))
                                 })
-                                || st.as_ref().is_some_and(|s| {
+                                || from.as_ref().is_some_and(|s| {
                                     s.protocol() != e.protocol() || state::retired_in_v1(s, e)
                                 }) =>
                         {
@@ -1500,7 +1546,10 @@ impl Folder<'_> {
             if let (Some(s), Some((Stop::Failed { failure: Failure::NewerFormat(_), .. }, _))) = (&st, &first_failure) {
                 if s.is_v1() {
                     let all = self.fork_entries.get_or_init(|| by_seq_all(self.by_seq));
-                    valid.retain(|(e, _)| state::covered(s, e, self.heads, all, self.pending));
+                    valid.retain(|(e, _)| {
+                        let from = self.found_by(s, e);
+                        from.is_ok_and(|s| state::covering(&s, e, self.heads, all, self.pending).1)
+                    });
                 }
             }
             let chosen = match valid.len() {
@@ -1522,11 +1571,15 @@ impl Folder<'_> {
                             .iter()
                             .map(|(e, next)| {
                                 s.is_v1()
-                                    && (state::for_itself(s, e) || e.is_enactment())
+                                    && (self.for_itself(s, e) || e.is_enactment())
                                     && !self.followed(next)
                             })
                             .collect();
+                        // Each was found valid from the state it finds.
+                        let from: Vec<Cow<State>> =
+                            valid.iter().map(|(e, _)| self.found_by(s, e).unwrap_or(Cow::Borrowed(s))).collect();
                         let ctx = state::Ctx {
+                            from: &from,
                             heads: self.heads,
                             all: self.fork_entries.get_or_init(|| by_seq_all(self.by_seq)),
                             pending: self.pending,

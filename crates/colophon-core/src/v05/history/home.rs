@@ -21,6 +21,7 @@ const AUTHORITY_FACT: &str = "authority:";
 const MAX_AUTHORITY_FACTS: usize = 64;
 /// The persisted format of [`HomeState`]: 2 stores bytes as base64 and keeps the checkpoint's
 /// pending objects and heads replaced, not merged.
+/// What is folded from them has a version of its own, and is folded again when that one is another.
 const STATE_VERSION: u32 = 2;
 const WEEK: i64 = 7 * 86_400_000;
 
@@ -427,10 +428,10 @@ impl HomeState {
                 let Some(entry) = law_receipt_entry(&persisted, &target) else {
                     continue;
                 };
-                let Some(parent) = entry.previous.as_deref() else {
+                if entry.previous.is_none() {
                     continue;
-                };
-                let before = branch_state(&persisted, parent, now_ms)?;
+                }
+                let before = state_found_by(&persisted, &entry, now_ms)?;
                 if before
                     .law_recording_home()
                     .is_some_and(|home| before.law_receipt_time(&entry, &home, receipt).is_ok())
@@ -1490,11 +1491,7 @@ fn admit_full(
                     .then(|| law_receipt_entry(&persisted, &target))
                     .flatten()
                 {
-                    let parent = entry
-                        .previous
-                        .as_deref()
-                        .ok_or_else(|| malformed("law entry has no parent"))?;
-                    let before = branch_state(&persisted, parent, now_ms)?;
+                    let before = state_found_by(&persisted, &entry, now_ms)?;
                     let recorder = before
                         .law_recording_home()
                         .ok_or_else(|| malformed("law entry has no ordering home"))?;
@@ -1885,13 +1882,16 @@ fn admit_entry(
     batch: &[Vec<u8>],
 ) -> AdmitResult<Vec<Notice>> {
     let entry = super::entry_from_envelope(env.clone(), incoming)?;
-    // It may be built on another recording of the last entry than the one held here.
-    let other = entry.carried().filter(|_| {
-        entry.previous.as_ref() == st.history().last() && entry.recorded.as_ref().is_some_and(|r| !st.recorded_by(r))
+    // It may be built on another recording of the last entry than the state here is.
+    let other = entry.carried().filter(|receipt| {
+        entry.previous.as_ref() == st.history().last()
+            && entry.recorded.as_deref() != st.recording()
+            && st.may_be_recorded_by(receipt)
     });
     let told = other.and_then(|receipt| {
         let objects = Objects { pending: vec![receipt], ..Default::default() };
-        verify_history(&objects, persisted, now_ms).state.filter(|with| with.history() == st.history())
+        let with = verify_history(&objects, persisted, now_ms).state.filter(|with| with.history() == st.history())?;
+        Some(with.built_on(&entry, &HeadSet::default(), now_ms).ok()?.into_owned())
     });
     let st = told.as_ref().unwrap_or(st);
     // A reader passes over a kind it can't read; a home records only what it can judge whole.
@@ -1936,8 +1936,8 @@ fn admit_entry(
         .as_ref()
         .filter(|p| !extends && held_entries.iter().any(|e| &e.env.digest == *p))
     {
-        Some(p) => {
-            parent_state = branch_state(persisted, p, now_ms)?;
+        Some(_) => {
+            parent_state = state_found_by(persisted, &entry, now_ms)?;
             &parent_state
         }
         None => st,
@@ -2416,7 +2416,7 @@ fn admit_candidate(
     // An `activate` passes the same checks as on the branch (§13.1), judged on its own branch:
     // its transition valid and due there, no valid veto held, and the permanent late-activation
     // rule, which a candidate against another entry at that seq must not bypass.
-    let before = branch_state(persisted, parent, now_ms)?;
+    let before = state_found_by(persisted, entry, now_ms)?;
     let mut full = false;
     if entry.kind == "activate" {
         full = check_activation(next, &before, &entry.env, now_ms)?;
@@ -2679,6 +2679,19 @@ fn branch_state(persisted: &Persisted, anchor: &str, now_ms: i64) -> Result<Stat
     let empty = Objects::default();
     let o = persisted.objects().unwrap_or(&empty);
     verify_branch(o, persisted, anchor, now_ms)
+}
+
+/// The state that an entry finds, on its own branch: after its parent, by the recording it carries.
+fn state_found_by(persisted: &Persisted, entry: &super::Entry, now_ms: i64) -> Result<State> {
+    let parent = entry.previous.as_deref().ok_or_else(|| malformed("the entry has no parent"))?;
+    let mut o = persisted.objects().cloned().unwrap_or_default();
+    o.pending.extend(entry.carried());
+    let after = verify_branch(&o, persisted, parent, now_ms)?;
+    match after.built_on(entry, &HeadSet::default(), now_ms) {
+        Ok(state) => Ok(state.into_owned()),
+        Err(state::Outcome::Fail(failure)) => Err(failure),
+        Err(state::Outcome::Held(why)) => Err(malformed(why)),
+    }
 }
 
 pub(crate) fn verify_branch(

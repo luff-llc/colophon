@@ -196,9 +196,14 @@ const inOrder = (a, b) => {
 const isFile = (op) => op.plain.payload.children[0].kind.startsWith("colophon.blob");
 const place = ({ h, digest }) => [h.clock, h.author, h.id, digest];
 
+/** What a record can be, as the format lists it. */
+export const RESULTS = ["admitted", "malformed", "badSignature", "newerFormat", ...["notGranted", "expired", "revoked", "wrongEpoch", "clockJump",
+  "invalidPayload", "duplicateID"].map((why) => `refused:${why}`), ...["unavailable", "authorityBehind", "revokedBackdated"].map((why) => `held:${why}`)];
+
 export function readRecords(s, { records, reader }) {
   const verdicts = records.map(() => undefined);
   const say = (at, verdict) => {
+    if (!RESULTS.includes(verdict)) throw new Error(`${verdict} is no result of a record`);
     verdicts[at] = verdict;
   };
   const read = [];
@@ -207,12 +212,12 @@ export function readRecords(s, { records, reader }) {
       const op = { ...readHeader(env), at };
       need(op.h.account === s.library, "another library's");
       const member = s.members.get(op.h.author) ?? s.left.get(op.h.author);
-      need(member !== undefined, "nobody of this library", "unknownAuthor");
+      need(member !== undefined, "nobody of this library", "notGranted");
       need(signed(member.point, op.raw, op.signature, "ieee-p1363"), "signature", "badSignature");
       read.push({ ...op, member });
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
-      say(at, error.code);
+      say(at, error.code === "notGranted" ? "refused:notGranted" : error.code);
     }
   });
   read.sort((a, b) => inOrder(place(a), place(b)));

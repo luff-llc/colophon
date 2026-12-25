@@ -226,6 +226,6 @@
       "signature": "iiAKOu/70S4O6vg/FkV6rbJ08OyIWixEB6AmpxmxFihF4RicAZp16XbRUlr0IFEKZhJJ30PPygw1YwLceHXLyw=="
     }
   ],
-  "rule": "The entry after one that is judged when it was recorded carries the receipt it was built on, in base64: the canonical envelope with the low form of its signature. That receipt must allow the entry before it. So every reader judges that entry by the same one, whichever receipts it holds, and a history needs no receipt beside it but its last entry's. Where the entry before it needs no receipt, an entry carries none.",
+  "rule": "The entry after one that is judged when it was recorded carries the receipt it was built on, in base64: the canonical envelope with the low form of its signature. That receipt must allow the entry before it, which is judged at its time and at no other. So every reader judges that entry the same, whichever receipts it holds, and a history needs no receipt beside it but its last entry's. Where the entry before it needs no receipt, an entry carries none.",
   "title": "An entry built on the first recording of the one before it"
 }
