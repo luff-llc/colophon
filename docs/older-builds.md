@@ -15,7 +15,11 @@ A debug build stops with an assertion when it folds an entry whose `needs` is ab
 was not added here fails the first test that writes one. A new field of an old entry is not caught: that one is yours.
 
 A record isn't an entry, so `needs` never sees it. A new kind of record that older builds would show wrongly takes a level too,
-and its writer asks for it (`PendingAction::needs`, and `library_needs` for a library that holds one).
+and whoever makes older builds show the library wrongly asks for it, in `Engine::left_behind`. For suggestions of several records
+(`GROUPS`) that is the person who accepts the first one in a section: a waiting one shows nowhere as fact, and an agent that suggests
+has nobody to ask. Only those who can open that section are named. A home reads no records, so none is asked of it. Until the 1.0
+format is frozen, `library_needs` asks newcomers for the newest level anyway; after that it must also ask for this one in a library
+that holds an accepted suggestion.
 
 For a new storage format, give it a number as `PACKS` has, and write it only when `devices_read` answers true for that number.
 

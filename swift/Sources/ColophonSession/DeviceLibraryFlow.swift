@@ -4020,17 +4020,22 @@ import os
 
     /// Runs a change a person started. One that would leave devices behind is kept until they answer (`leavingBehind`).
     func manage(_ action: @escaping @MainActor (ColophonSession) async throws -> Void) async {
+        do { try await alone { session in try await action(session) } }
+        catch {
+            guard !asks(error, toRun: { [weak self] in await self?.manage(action) }) else { return }
+            notice = failed(error)
+        }
+    }
+
+    /// Runs `action` as the one thing the person does now, or not at all while something else runs.
+    func alone(_ action: (ColophonSession) async throws -> Void) async throws {
         guard allowsDeviceLibraryActions, !isWorking, let session else { return }
         isWorking = true
         notice = nil
         // A question left open was about an earlier change.
         keepEveryone()
         defer { isWorking = false }
-        do { try await action(session) }
-        catch {
-            guard !asks(error, toRun: { [weak self] in await self?.manage(action) }) else { return }
-            notice = failed(error)
-        }
+        try await action(session)
     }
 
     /// The kind of each failure, in every build. Its detail goes to the developer's console in debug builds only.

@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.accountReadsHeader
 import com.luff.colophon.AccountAction
 import com.luff.colophon.AccountDenial
 import com.luff.colophon.AccountEngine
@@ -153,7 +154,7 @@ class LeavingBehindTest {
             assertEquals(SessionPhase.NoLibrary, device.session.phase)
             assertEquals("Study", device.session.refusedHome?.home)
             assertEquals(0 to 0, asked to device.medium.listing().size)
-            says = "4"
+            says = accountReadsHeader("", "")
             device.session.retry()
             assertNull(device.session.refusedHome)
             assertEquals(1, asked, "an updated home is asked for its request")
@@ -254,7 +255,7 @@ class LeavingBehindTest {
             assertEquals(LibraryFlowNotice.HomeNeedsUpdate("Test home"), flow.notice.value)
             assertEquals(0 to 0, asked to registered)
             assertEquals(1, session.libraryKeys.size)
-            homeSays = "4"
+            homeSays = accountReadsHeader("", "")
 
             // The change waits for the person; "Not now" drops it; asked again and allowed, the same change runs.
             flow.addPasskey()
@@ -275,7 +276,7 @@ class LeavingBehindTest {
             rows = "[{\"signer\":\"member:$own\",\"app\":\"Tawny\",\"version\":\"1.0\",\"reads\":1,\"seq\":1,\"at\":${now()},\"behindSince\":${now() - 2 * hour}}]"
             ahead += hour
             repeat(40) { if (session.state.value.readers.isEmpty()) { session.syncNow(); delay(100) } }
-            assertEquals(setOf("4; Taupe/1.4"), sent.toSet())
+            assertEquals(setOf(accountReadsHeader("Taupe", "1.4")), sent.toSet())
             val device = flow.facts(session.state.value).devices.single()
             assertIs<LibraryFollowing.Stopped>(device.following)
             assertEquals("Tawny", device.followingApp)

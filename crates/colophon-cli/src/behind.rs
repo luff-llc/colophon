@@ -109,7 +109,7 @@ pub(crate) fn shown() -> Vec<LeftBehind> {
 /// The list as a person reads it.
 pub(crate) fn text(left: &[LeftBehind]) -> String {
     let mut out = String::from(
-        "This change needs a newer version than these have. They stop following the library until they are updated:",
+        "This change needs a newer version than these have. Until they are updated, they don't show the library as it is after it:",
     );
     for l in left {
         out.push_str(&format!("\n  \"{}\" ({})", l.label, seen(&l.app, &l.version, l.last_ms)));

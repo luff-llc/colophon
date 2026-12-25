@@ -435,9 +435,14 @@ A browser sends the header only to a home that sent it first: an older home does
 In JavaScript the session does the asking: a change throws `LeavesBehindError` with `who`, and the same call with
 `{ leaveBehind: error.who }` goes ahead; `HomeNeedsUpdateError` names the `home`.
 
-In Swift, `perform` and `resolve` can throw `SessionError.leavesBehind` too: the first write or answer about which apps open a
-library marks this device as its owner's, and with no home that is an entry older versions can't read. Show who, and call again
-with them as `leaveBehind`. `DeviceLibraryFlow` asks this by itself.
+In Swift, `perform` and `resolve` can throw `SessionError.leavesBehind` too, before anything changes:
+
+* The first write or answer about which apps open a library marks this device as its owner's, and with no home that is an entry
+  older versions can't read.
+* The first yes to a suggestion of several records (`colophon.suggest`) in a section. Older versions go on following the library,
+  but they show it as if nobody had said yes. Only those that can open that section are named.
+
+Show who, and call again with them as `leaveBehind`. `DeviceLibraryFlow` asks this by itself for the suggestions it lists.
 
 These are a home's word, used to tell people and to ask them. They never decide who has access, and
 "needs an update" is a hint: no app stops, locks, forgets or replaces a library because of one. How to add something older

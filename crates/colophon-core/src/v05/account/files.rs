@@ -75,7 +75,8 @@ impl Account {
                 && record.folded
                 && !refused.contains(id)
                 && module.is_none_or(|m| {
-                    kind.starts_with("colophon.") || m.operation_spec(kind).is_some()
+                    // What a module makes of each child of a suggestion is not known here.
+                    (kind.starts_with("colophon.") && kind != crate::v05::suggest::KIND) || m.operation_spec(kind).is_some()
                 })
                 && (record.level != Some(Level::Propose) || !pending.contains(id));
             if !applied {

@@ -2327,7 +2327,7 @@ actor SessionWorker {
     }
     // MARK: Changes some devices couldn't follow
 
-    /// Every change of the library's rules, keys and collections finishes here. When devices that read the library now
+    /// Every change of the library's rules, keys and collections finishes here, and so does an answer to suggestions. When devices that read the library now
     /// couldn't read it afterwards, it stops before the change is made and says who (`SessionError.leavesBehind`), unless
     /// the person already agreed to leave exactly those (`LeavingBehindWord`).
     private func change(on target: ColophonEngine, custody: KeyCustody,
@@ -3543,7 +3543,7 @@ actor SessionWorker {
         try await gated {
             let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [command.namespace])
             guard configuration.proposeNamespaces.contains(command.namespace) || configuration.namespaces.contains(command.namespace),
-                  command.payload.count <= 256 * 1024 else { throw SessionError.invalidCommand }
+                  command.payload.count <= (command.kind == "colophon.suggest" ? 1024 : 256) * 1024 else { throw SessionError.invalidCommand }
             if let chat {
                 let proposal = try await proposeTool(command, chat: chat, engine: engine, custody: custody)
                 return (.paired(proposal), await settled())
@@ -3847,6 +3847,11 @@ actor SessionWorker {
             return Suggestion(id: id, namespace: namespace, kind: kind, proposer: proposer, payload: payload)
         }
     }
+    func review(_ suggestion: Suggestion) async throws -> Data {
+        guard let engine else { throw SessionError.notReady }
+        let (namespace, id) = (suggestion.namespace, suggestion.id)
+        return Data(try await engine.run { try $0.reviewSuggestionJson(namespace: namespace, id: id) }.utf8)
+    }
     /// Accepts or declines proposals in one namespace with one `colophon.accept` or `colophon.decline` write (§11.6). An
     /// accepted proposal is then folded as the proposer's write.
     func resolve(namespace: String, proposals: [String], accept: Bool, observed: UInt64, namespaces: [String: UInt64]? = nil) async throws -> Result<SessionSnapshot, any Error> {
@@ -3857,7 +3862,8 @@ actor SessionWorker {
             if namespace == "library" { try await markOwnersDevice(engine) }
             let written: Written
             do {
-                written = try await engine.execute(custody: custody) { engine in
+                // A yes to several records at once is refused before it is signed while someone's version wouldn't show them.
+                written = try await change(on: engine, custody: custody) { engine in
                     try withEntropy(32) { entropy in
                         try engine.beginResolution(namespace: namespace, accept: accept, proposals: proposals, entropy: entropy)
                     }

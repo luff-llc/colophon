@@ -747,12 +747,30 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var bookReviewed = false
     /// Whether the full change could be shown and its target is available.
     public var canAccept: Bool {
+        // Several records at once are shown by the app whose they are, not in one line here.
+        if kind == "colophon.suggest" { return false }
         if namespace == "reading.books" { return bookReviewed }
         return destination != nil || !(namespace == "library" && ["app", "default"].contains(kind))
     }
     public init(id: String, namespace: String, from: String, kind: String, line: String?) {
         self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line
     }
+}
+
+/// What became of a person's answer to one suggestion.
+public enum SuggestionAnswer: Sendable, Equatable {
+    /// The library holds it.
+    case settled
+    /// Another device had answered the other way, and that stands.
+    case differs(accepted: Bool)
+    /// An app's details and its place as the default were answered in opposite ways.
+    case split(detailsAccepted: Bool)
+    /// Saved on this device. The library’s decision couldn’t be confirmed yet.
+    case unconfirmed
+    /// Nothing was signed. With no notice, it can’t be accepted here, is gone, or is no longer
+    /// what the person was shown: read the suggestions again. While `LibraryFlow.leavingBehind`
+    /// asks, a yes there answers it.
+    case notAnswered(LibraryNotice?)
 }
 
 /// The flow an app holds for the life of its process. Implemented in `ColophonSession`
@@ -981,6 +999,9 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Accept: the change is made, as the suggester's own. Decline: it is not. Either way it stops waiting.
     func accept(_ suggestion: LibrarySuggestion) async
     func decline(_ suggestion: LibrarySuggestion) async
+    /// Accepts or declines several, one after another, and syncs once. It gives an answer for each row and shows no
+    /// notice for one that went another way. A row that is missing was not answered.
+    func answer(_ suggestions: [LibrarySuggestion], accept: Bool) async -> [LibrarySuggestion.ID: SuggestionAnswer]
 
     /// Adds a home the person runs or rents, by its address (`https://host`) and the setup code it printed, if its door
     /// asks for one. Needs a second key (a passkey) first. Signed with every key this device can use, so it takes effect
@@ -1103,4 +1124,5 @@ public extension LibraryFlow {
     func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?, reviewed: LibraryRenewal?) async {}
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}
+    func answer(_ suggestions: [LibrarySuggestion], accept: Bool) async -> [LibrarySuggestion.ID: SuggestionAnswer] { [:] }
 }

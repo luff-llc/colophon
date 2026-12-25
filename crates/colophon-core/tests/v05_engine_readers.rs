@@ -253,6 +253,55 @@ fn readers_are_asked_every_ten_minutes_of_a_home_that_keeps_them() {
     assert_eq!(readers_asked(&w.pass(listed, NOW + 10 * MINUTE + SEC)), 1);
 }
 
+/// Nobody stops following a library at an accepted suggestion of several records, but an older version shows nothing of
+/// what it wrote: whoever says the first yes in a section is told who may have one there.
+#[test]
+fn the_first_yes_to_several_records_names_who_may_not_show_them() {
+    const BOOKS: &str = "reading.books";
+    let mut f = create(&[NOTES, BOOKS]);
+    let mut let_in = |label: &str, seed: u8, kind: &str, space: &str, access: &str| {
+        let id = f.host.identity(seed);
+        let terms = || terms_for(&[(space, access)]);
+        admit(&mut f, &id, label, kind, terms(), terms());
+        id
+    };
+    let phone = let_in("Phone", 31, "device", BOOKS, "write");
+    let_in("Laptop", 32, "device", BOOKS, "write");
+    let_in("Notebook", 33, "device", NOTES, "write");
+    let agent = let_in("Agent", 34, "agent", BOOKS, "propose");
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    let open = |f: &Fixture, id: &str| member_engine(f, &f.host, &src, id, NOW);
+    for (book, left) in [("emma", vec!["Laptop"]), ("ulysses", vec![])] {
+        let mut asks = open(&f, &agent);
+        let group = json!({"children": [
+            {"kind": "addBook", "payload": {"id": book, "title": book, "creator": "Somebody"}},
+            {"kind": "addNote", "payload": {"id": format!("why-{book}"), "book": book, "text": "Why"}},
+        ]});
+        let action = asks.account().begin_suggest(BOOKS, group, f.host.fresh()).unwrap().unwrap();
+        assert!(asks.left_behind(&action).is_empty(), "an agent that suggests has nobody to ask");
+        let signatures = f.host.sign(action.steps());
+        src.publish_stores(&asks.finish_write(action, signatures).unwrap().stores);
+        let mut e = open(&f, &phone);
+        let waiting = e.account().proposals(BOOKS).into_iter().find(|p| p.state == "pending").unwrap().id;
+        let mut answer = |accept| {
+            e.account().begin_resolution(BOOKS, accept, std::slice::from_ref(&waiting), f.host.fresh()).unwrap()
+        };
+        let (no, yes, mut agreed) = (answer(false), answer(true), answer(true));
+        assert!(e.left_behind(&no).is_empty());
+        let named: Vec<String> = e.left_behind(&yes).into_iter().map(|l| l.label).collect();
+        assert_eq!(named, left);
+        if !left.is_empty() {
+            let signatures = f.host.sign(yes.steps());
+            let refused = e.finish_write(yes, signatures).unwrap_err();
+            assert!(matches!(&refused, Failure::Unavailable(m) if m.starts_with("leavesBehind: 1 ")));
+            agreed.leave_behind();
+        }
+        let signatures = f.host.sign(agreed.steps());
+        src.publish_stores(&e.finish_write(agreed, signatures).unwrap().stores);
+    }
+}
+
 /// The laptop's own engine, opened from `saved` when there is one.
 fn laptop(w: &World, src: &MemSource, saved: Option<&Saved>, now: i64) -> Engine<MemSource> {
     let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY)

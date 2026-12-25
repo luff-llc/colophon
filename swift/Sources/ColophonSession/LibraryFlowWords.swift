@@ -700,6 +700,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             case "capture": "A saved item"
             case "default": "Which app opens this kind of item"
             case "app": "An app to open items with"
+            case "colophon.suggest": "Several changes at once"
             default: "A change"
             }
         }

@@ -1271,7 +1271,7 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// Whom `action` would leave behind: who reads the library now and couldn't read what this
-    /// writes ([`readers::left_behind`]). Empty for almost every action. A host asks this before it
+    /// writes ([`readers::left_behind`]), or wouldn't show it ([`readers::GROUPS`]). Empty for almost every action. A host asks this before it
     /// finishes what a person started, shows them, and calls `PendingAction::leave_behind` when the
     /// person goes ahead. Without that [`Engine::finish_write`] refuses for whoever was here lately
     /// ([`readers::any_in_use`]), so it is no substitute for asking. What a host writes by itself,
@@ -1281,12 +1281,18 @@ impl<S: RecordSource> Engine<S> {
         action: &crate::v05::account::PendingAction,
     ) -> Vec<readers::LeftBehind> {
         let need = action.needs();
+        let section = action.first_group_in.as_deref();
         // Once a library names the one it went into, all that is left to write is its close.
-        if need == 0 || self.account.combined_into().is_some() {
+        if need == 0 && section.is_none() || self.account.combined_into().is_some() {
             return Vec::new();
         }
         let listed = self.listed_readers().unwrap_or_default();
-        readers::left_behind(&self.account, &listed.readers, &self.exchange.app.0, need)
+        let who = |need| readers::left_behind(&self.account, &listed.readers, &self.exchange.app.0, need);
+        let Some(section) = section else { return who(need) };
+        // An answer to suggestions is a record and never an entry of the history too.
+        let mut left = who(readers::GROUPS);
+        left.retain(|l| self.account.may_miss_groups(section, &l.id, l.last_ms.is_some()));
+        left
     }
 
     /// The current home that can't read what `action` writes, by its last answer: it has to be

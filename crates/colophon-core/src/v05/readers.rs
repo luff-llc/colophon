@@ -25,9 +25,13 @@ use std::collections::{BTreeMap, BTreeSet};
 /// say nothing either but show by the entries they followed that they read the fields law entries
 /// gained since. 2 reads the 1.0 marker, and 3 its endings and its changes several accounts make. 4 reads kinds
 /// with the rules `basis`, `basisFree`, `once` and `maker` or in a later language, laws that ask a
-/// rule, and links that name no home. 5 is kept for suggestions of several records
-/// (`colophon.suggest`): they are records, so it is their writer that has to ask for it.
-pub const READS: u32 = 4;
+/// rule, and links that name no home. 5 shows suggestions of several records ([`GROUPS`]).
+pub const READS: u32 = 5;
+/// What a reader has to say to show what an accepted suggestion of several records
+/// (`colophon.suggest`) wrote. An earlier build follows the library past it and shows its records
+/// as if nobody had accepted anything, so no entry asks for this: the answer that accepts the
+/// first one in a section does (`Engine::left_behind`), of whoever reads that section.
+pub const GROUPS: u32 = 5;
 /// What a reader of the packed storage format says at least: every build that says anything reads it.
 pub const PACKS: u32 = 2;
 /// The request header a build says this in: `<reads>; <app>/<version>`, or `<reads>` alone. A home
