@@ -124,6 +124,8 @@ pub enum Failure {
     Unavailable(String),
     /// Well-formed and authentic, but not permitted.
     Refused(Reason),
+    /// The payload has the kind's shape, but the write breaks one of the kind's rules. Says which.
+    Rule(String),
 }
 impl Failure {
     /// The exact protocol result code, for example `malformed` or `refused:audience`.
@@ -134,6 +136,7 @@ impl Failure {
             Self::NewerFormat(_) => "newerFormat".into(),
             Self::Unavailable(_) => "unavailable".into(),
             Self::Refused(reason) => format!("refused:{}", reason.as_str()),
+            Self::Rule(_) => "refused:rule".into(),
         }
     }
     /// The diagnostic, when there is one.
@@ -142,7 +145,8 @@ impl Failure {
             Self::Malformed(s)
             | Self::BadSignature(s)
             | Self::NewerFormat(s)
-            | Self::Unavailable(s) => s,
+            | Self::Unavailable(s)
+            | Self::Rule(s) => s,
             Self::Refused(reason) => reason.as_str(),
         }
     }

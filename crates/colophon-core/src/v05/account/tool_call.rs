@@ -518,6 +518,9 @@ impl Account {
                 };
                 return Ok(deny(r.as_str(), why));
             }
+            Err(Failure::Rule(why)) => {
+                return Ok(deny("rule", &format!("The change breaks a rule of this kind of record ({why})")));
+            }
             Err(e) => return Err(e),
         };
         let path = match action.steps() {
