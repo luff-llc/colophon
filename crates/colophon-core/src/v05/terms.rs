@@ -40,6 +40,19 @@ pub fn valid_audience(s: &str) -> bool {
     s.strip_prefix("urn:").is_some_and(|r| !r.is_empty())
 }
 
+/// The address of a home: 1–512 printable ASCII bytes that begin with `https://` and name
+/// something before the first slash, without user information, query or fragment. People are shown
+/// it, so it holds nothing they can't see or could take for another letter; a host in other
+/// letters is written in its ASCII form.
+pub(crate) fn valid_address(s: &str) -> bool {
+    byte_len_in(s, 1, 512)
+        && super::descriptor::is_printable(s)
+        && !s.contains(['?', '#', '\\'])
+        && s.strip_prefix("https://")
+            .and_then(|rest| rest.split('/').next())
+            .is_some_and(|host| !host.is_empty() && !host.contains('@'))
+}
+
 /// Record access (`write` ⊃ `propose` ⊃ `read`).
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,

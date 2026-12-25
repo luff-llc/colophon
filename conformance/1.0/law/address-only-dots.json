@@ -9,14 +9,24 @@
       "signature": "Jc2fJ3MNhcsW3Nr6OUVUDUwJbn77VnaeUfVKCdoLexEruKNFwSJFHTsMpVll7S8qVnmrH/JVEemMtXA2MI/qUQ=="
     },
     {
-      "body": "eyJhZGRyZXNzIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUvL2tlcHQiLCJhdCI6IjIwMjYtMTEtMTFUMDg6MDI6MDBaIiwiYnkiOiJiNjA5ZTBmZDI1YWMyYWVmYzE5MzE1NjU4MWUxMTJjYiIsImludG8iOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMjowMFoiLCJraW5kIjoibGlicmFyeS5jb21iaW5lZCIsInByZXZpb3VzIjoiNmEzOWZiZGM1MzlkYjEyZWMyNWRlYmVhNjVlYWUyMDAxYWMwOWFkZmE1YTRiOTdmNWMxYTk2OTA0NzdkNTllZCIsInByb3RvY29sIjoiY29sb3Bob24vYXV0aG9yaXR5LzYiLCJzZXEiOjN9",
+      "body": "eyJieSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIiwiZXZpZGVuY2UiOnsiMWVhNzQ2MzY2ODQwMjFjMmQ3OGNmYmQ5OWQyZjAxMWIiOiJNbCtyZXRuTm8yUmRBQkFTMjI0SjlNQWlTZXJnRGNCK2RDcE9JVUFpUVdFQlpZcjBQUHlmc2FmcDZ1dExHNmwzUlliNHUzbGZ3L0IvdzF2V0kxdnFMUT09IiwiYjYwOWUwZmQyNWFjMmFlZmMxOTMxNTY1ODFlMTEyY2IiOiJkMTUzNVZGUlpEMUIwZVg3cStidUpDSVdpRU8rd3lDOXZaZnE4bWdLOFFFWG1HRGRneXlWWGVvOEZsMm4zUXR4UktNMS9EQ3hzVGgzcnYwMldjUGFVQT09In0sImlzc3VlZCI6IjIwMjYtMTEtMTFUMDg6MDE6MTBaIiwia2V5cyI6W10sImtpbmQiOiJsYXciLCJsYXciOnsiYW1lbmQiOnsiYXRMZWFzdCI6Miwib2YiOlt7ImtleSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIn0seyJrZXkiOiIxZWE3NDYzNjY4NDAyMWMyZDc4Y2ZiZDk5ZDJmMDExYiJ9XX0sImFtZW5kRGVsYXkiOjAsImRlZmF1bHRMZXZlbCI6ImFtZW5kIiwiZ3JhbnRzIjpbeyJhY3RzIjpbInJla2V5Il0sImhvbGRlciI6eyJrZXkiOiJiNjA5ZTBmZDI1YWMyYWVmYzE5MzE1NjU4MWUxMTJjYiJ9LCJpZCI6ImNvbG9waG9uLnJla2V5IiwicGFzc09uIjpmYWxzZSwicmVhY2giOiJzZW5zaXRpdmUiLCJzaW5jZSI6MH0seyJhY3RzIjpbImhvbWUuY2FycnkiLCJob21lLm9yZGVyIl0sImhvbGRlciI6eyJrZXkiOiIwYWEzOTA5OWZiMTJhNTNiZDE0ZTI0MjFlOTljNDc2MSJ9LCJpZCI6ImhvbWU6MGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJwYXNzT24iOmZhbHNlLCJyZWFjaCI6InVzZSIsInNpbmNlIjowfSx7ImFjdHMiOlsibWVtYmVyIl0sImhvbGRlciI6eyJrZXkiOiIwYWEzOTA5OWZiMTJhNTNiZDE0ZTI0MjFlOTljNDc2MSJ9LCJpZCI6IjBhYTM5MDk5ZmIxMmE1M2JkMTRlMjQyMWU5OWM0NzYxIiwicGFzc09uIjpmYWxzZSwicmVhY2giOiJzZW5zaXRpdmUiLCJzaW5jZSI6MH1dLCJsZXZlbHMiOnsiZW5kU2Vzc2lvbnMiOiJzZW5zaXRpdmUiLCJtZW1iZXIiOiJ1c2UiLCJtZW1iZXIuYWNjZXNzIjoic2Vuc2l0aXZlIiwibWVtYmVyLmFkZCI6InNlbnNpdGl2ZSIsInJlYWQiOiJ1c2UiLCJyZWtleSI6InNlbnNpdGl2ZSIsInJlbmV3Ijoic2Vuc2l0aXZlIn0sInJlY292ZXJ5Ijp7ImtleSI6IjFlYTc0NjM2Njg0MDIxYzJkNzhjZmJkOTlkMmYwMTFiIn0sInJlY292ZXJ5RGVsYXkiOjEwMCwicmV2aXNpb24iOjEsInNlbnNpdGl2ZSI6eyJhdExlYXN0IjoxLCJvZiI6W3sia2V5IjoiYjYwOWUwZmQyNWFjMmFlZmMxOTMxNTY1ODFlMTEyY2IifSx7ImtleSI6IjFlYTc0NjM2Njg0MDIxYzJkNzhjZmJkOTlkMmYwMTFiIn1dfSwidXNlIjp7ImF0TGVhc3QiOjEsIm9mIjpbeyJrZXkiOiJiNjA5ZTBmZDI1YWMyYWVmYzE5MzE1NjU4MWUxMTJjYiJ9LHsia2V5IjoiMWVhNzQ2MzY2ODQwMjFjMmQ3OGNmYmQ5OWQyZjAxMWIifV19LCJ2ZXJzaW9uIjoxLCJ2ZXRvIjoibm9ib2R5In0sIm1lbWJlcnMiOlt7InJlcXVlc3QiOiJleUppYjJSNUlqb2laWGxLYUZreVRuWmtWelV3U1dwdmFVMXRVVEJPYW1jd1RucEplRTFxUlhsWmFrazFXVzFGZDFwdFZUQlBWR2hyV1RKTk1VOVhXVEZOVjBab1QxZEpOVTFYVlhsTlIwVXpUbnBPYTA5RWJHeFBSRVY2V1cxR2FFOVhXVFJQUkVFeVRXMU9iRnBUU1hOSmJVNTVXbGRHTUZwWFVXbFBhVWw1VFVSSk1reFVSWGhNVkVWNFZrUkJORTlxUVhkUGFrRjNWMmxKYzBsdGRIQmliVkZwVDJsS2VscFlTakphV0VscFRFTktjMWxYU214aVEwazJTV3RvZG1KWFZXbE1RMHAwV2xjeGFWcFlTV2xQYm5OcFdWZGtlVnBYVm5SYVZ6VXdTV3B2YVZGcmVFWmtiR1ExVVRKU1NXSnVaREJPZWs1eVV6TldiR0pwT0RCT2VsWlJZVEZuTkdWR2NEUlhWM2g1VFZadmVsSlhhSE5UTWpGelVWaEpkMkpVVmpGamJHeFdWRmRSTWxsVmVFMVNRemxwVkZac1JFMVZlSHBPVldOMlZVVXhTVnBXUWtaVFJURjVZVVZ6Y2s5VmJGQmlTRVpTVUZOSmMwbHVUbkJhTWpWd1ltMWphVTlwU2tOUmJYaHNWRlZGTVZFemJFOWtNVnB6V2pOc1MyUnJaRWhSV0d4NlZUSjNNV0ZJV205UmEzUllVMVYwYWs1RlVUQlRWa0p3V1RGS05XSllRa3hqTUd4eFlsWktTazVHVVROaVdIQjBVMnhPVkdSNlRURlViR1JYWVVSYWVGRnJSalJrYTJneFRWVnNUMVZVYkhoT1J6bFdWRlJST1VsdU1ITkpia0o1WWpOU2Rsa3lPWE5KYW05cFdUSTVjMkl6UW05aU1qUjJZMjFXZUdSWFZucGtRemd4U1dsM2FXTXlWbmxrYld4cVdsTkpObVY1U214aWJWSjNZakpzZFdSSVRXbFBiSE5wWVVoU01HTklUVFpNZVRoMVRHazVjbHBZUWpCSmJERTVURU5LTUZwWVNuUmplVWsyWlhsS2VscFlTakphV0UxcFQyeHphV0ZIT1hSYVUwcGtabGd3UFNJc0luTnBaMjVoZEhWeVpTSTZJa1IyWjFGYVQzWTViVlJNYkZSUlRHcEdTaXN6YVVONU56bHBZbmh5UmxaM2JrbHdTbGRNZVZKbmQxUTJRMWRJTmtOVlIxVlFkbWh0VVRWQ1JVdGtXV000WTBOMmNWUnVRemx4VWprNGMxbE1SMEZTVW05QlBUMGlmUT09Iiwic2hhcmVzIjpbXSwidGVybXMiOnsic2VydmVzIjpbImhvbWUiXX19XSwib3BlcmF0aW9uIjoiYW1lbmQiLCJwcmV2aW91cyI6IjZhMzlmYmRjNTM5ZGIxMmVjMjVkZWJlYTY1ZWFlMjAwMWFjMDlhZGZhNWE0Yjk3ZjVjMWE5NjkwNDc3ZDU5ZWQiLCJwcm90b2NvbCI6ImNvbG9waG9uL2F1dGhvcml0eS82IiwicmV2aXNpb24iOjEsInNlcSI6Mywic3RhdGVtZW50Ijp7ImFtZW5kIjoiMDFmZGViMzUwZDM1Y2I3Y2IxM2NmMGE0YTM5MTdhNzI3MDhlNjA2YTU1MDZhZDI2OTQ2ODA3NmQ3ZWFlYmNhZiIsImRvbWFpbiI6ImNvbG9waG9uLWxhdy92MSIsInNlZW4iOlt7ImFjY291bnQiOiIyZDQ2ODQ3MjEyMTJiMjliYTBmZTQ5OGRjYzU5ZjUxYWE5YjkxZTIwYTc3M2Q4OWU4MTNiYWE5Zjg4MDYyY2VlIiwicmV2aXNpb24iOjF9XSwidGFyZ2V0IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSJ9fQ==",
       "cosignatures": [
         {
-          "signature": "0x4vEmiy8Is9LdW3mCBVNfHLH14JI2HXUwB1nk2g08msFzCYPRGC9/C8C/QZolfiu2U289GvupKgwpp5P7eWiw==",
+          "signature": "qf9BqLzOyZ89q1QOW44OrSRdFCt83Wtk/BY7DV891qljA1ZERvjA/eYA8ctK0q/4rIbkyB4SgCWuKUAMf9OkXw==",
           "signer": "1ea74636684021c2d78cfbd99d2f011b"
         }
       ],
-      "signature": "VjeLL4E4Nhswu3t5/KT62B4A9qZ3vN9WQEPJOf3X8qB0WnWQ0mGoVQg29LYljHxp0xC76MaQ/znTmOdQEsLDHg=="
+      "signature": "RQfVga/vfp2eVuv7cySrhat7Erf+DgC3q5uFURPEwCT8eilsXL3wwQQ0/hA3hrHgh+z3HzUTodRThvH53JQofA=="
+    },
+    {
+      "body": "eyJhZGRyZXNzIjoiaHR0cHM6Ly8uLi9rZXB0IiwiYXQiOiIyMDI2LTExLTExVDA4OjAyOjAwWiIsImJ5IjoiYjYwOWUwZmQyNWFjMmFlZmMxOTMxNTY1ODFlMTEyY2IiLCJpbnRvIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsImlzc3VlZCI6IjIwMjYtMTEtMTFUMDg6MDI6MDBaIiwia2luZCI6ImxpYnJhcnkuY29tYmluZWQiLCJwcmV2aW91cyI6IjAwOWNhZTkxMDA4MjZjMGRjOWIzYzg5OWI4MmYyZjliMTdmOGMxN2U1ZTY5YWRlMmUzYWFjNzBjM2FkOTRlNGYiLCJwcm90b2NvbCI6ImNvbG9waG9uL2F1dGhvcml0eS82Iiwic2VxIjo0fQ==",
+      "cosignatures": [
+        {
+          "signature": "htJ3OHkvJs4vayUQqChumjsP48/R2Qx+h95a9zrtdxun8B5IIc5CuTfFis6nimwVej45ZYPbuM3UGY8nMoYThA==",
+          "signer": "1ea74636684021c2d78cfbd99d2f011b"
+        }
+      ],
+      "signature": "ie5IaTGDZhJshBt7+wDmf9OmyQwmoqrgWAgOKU9of+NhpzY7LThS9VJ5cpBmLjxwOv1LfhpLQg4g9zn4mEWjbg=="
     }
   ],
   "expect": {
@@ -24,7 +34,8 @@
     "branch": [
       "2d4684721212b29ba0fe498dcc59f51aa9b91e20a773d89e813baa9f88062cee",
       "6a39fbdc539db12ec25debea65eae2001ac09adfa5a4b97f5c1a9690477d59ed",
-      "d1d9bb957d2a351ba72f6bb699c22fa040da8ff8321e8c44c389c7e5622be8e8"
+      "009cae9100826c0dc9b3c899b82f2f9b17f8c17e5e69ade2e3aac70c3ad94e4f",
+      "fe26f06907022a1ee7ab5f5f2cb46849c3a273d9e9d2393d6bde04f882b8c91d"
     ],
     "law": {
       "amend": {
@@ -52,6 +63,31 @@
           "passOn": false,
           "reach": "sensitive",
           "since": 0
+        },
+        {
+          "acts": [
+            "home.carry",
+            "home.order"
+          ],
+          "holder": {
+            "key": "0aa39099fb12a53bd14e2421e99c4761"
+          },
+          "id": "home:0aa39099fb12a53bd14e2421e99c4761",
+          "passOn": false,
+          "reach": "use",
+          "since": 2
+        },
+        {
+          "acts": [
+            "member"
+          ],
+          "holder": {
+            "key": "0aa39099fb12a53bd14e2421e99c4761"
+          },
+          "id": "0aa39099fb12a53bd14e2421e99c4761",
+          "passOn": false,
+          "reach": "sensitive",
+          "since": 2
         }
       ],
       "levels": {
@@ -67,7 +103,7 @@
         "key": "1ea74636684021c2d78cfbd99d2f011b"
       },
       "recoveryDelay": 100,
-      "revision": 1,
+      "revision": 2,
       "sensitive": {
         "atLeast": 1,
         "of": [
@@ -93,15 +129,17 @@
       "version": 1,
       "veto": "nobody"
     },
-    "lawDigest": "d16422adcefd3ea1b834addc6c17c7aa1f18635ac2fe20f811e449b168614cfa",
+    "lawDigest": "c2e40f9c2e0f64d4f66cf940c5536ce15de56584878bea5b14b2159effeb68bc",
     "library": "2d4684721212b29ba0fe498dcc59f51aa9b91e20a773d89e813baa9f88062cee",
-    "members": [],
+    "members": [
+      "0aa39099fb12a53bd14e2421e99c4761"
+    ],
     "owned": {},
     "result": "ok",
     "setAside": {},
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",
-  "rule": "The address is read as text: after https:// come one or more characters up to the first slash, none of them @, and nowhere a question mark, a number sign, a backslash, a space or a control character. Whether a home answers there is for the device that opens it.",
-  "title": "An address is read as text"
+  "rule": "The address of a home is 1 to 512 printable ASCII bytes: https://, one or more characters up to the first slash, none of them @, and nowhere a question mark, a number sign or a backslash. People are shown it as the place that keeps their records, so it holds nothing they cannot see or could take for another letter; a host in other letters is written in its ASCII form. Beyond that it is read as text: whether a home answers there is for the device that opens it.",
+  "title": "The address of a home"
 }

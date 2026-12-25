@@ -436,6 +436,11 @@ impl Case {
     }
     /// The library's home, `law` with its two grants, and its item with these terms.
     fn homed(&self, law: &Value, terms: Value) -> (Key, Value, Value) {
+        let address = format!("https://home.example/v1/accounts/{}", self.id());
+        self.homed_at(law, terms, json!([address]))
+    }
+    /// The same, for a home at these addresses.
+    fn homed_at(&self, law: &Value, terms: Value, endpoints: Value) -> (Key, Value, Value) {
         let (home, agree) = (derived("v1/home"), derived("v1/home/agreement"));
         let request = request(
             &self.id(),
@@ -444,7 +449,7 @@ impl Case {
             "server",
             terms.clone(),
             "Home",
-            Some(json!({"endpoints": [format!("https://home.example/v1/accounts/{}", self.id())]})),
+            Some(json!({"endpoints": endpoints})),
         );
         let mut law = law.clone();
         let grants = law["grants"].as_array_mut().unwrap();

@@ -1199,7 +1199,7 @@ with the result shown, and an entry that fails changes nothing. Every recording 
 | `terms` | Terms asked for (§10). MUST NOT contain `import`. |
 | `custody` | Optional: `hardware`, `platform`, `software` or `custodial`. Display. |
 | `operator` | Optional, 1–200 bytes: who runs the key. Required when `custody` is `custodial`. |
-| `service` | Present iff `terms.serves` is present: 1–8 distinct sorted `https://` endpoints of at most 512 bytes. Discovery data only. |
+| `service` | Present iff `terms.serves` is present: 1–8 distinct sorted `https://` endpoints, each 1–512 printable ASCII bytes with a host, no user information, no query and no fragment. Discovery data only. |
 
 Signed `raw` by `member.signing`, stored at `requests/<memberID>.json`, immutable. Before
 approval, the requesting device and the approving device MUST pair under §7.3 with `E` =

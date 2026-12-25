@@ -12,7 +12,7 @@ import {
   readStatement, same, seenHolds, speaks, spokenFor, visible, RULES,
 } from "./law.mjs";
 import { isNamed, isNamespace, readEpoch } from "./epochs.mjs";
-import { ACCESS, HOST, RP, covered, date, isAudience, readTerms, rising } from "./terms.mjs";
+import { ACCESS, HOST, RP, covered, date, isAddress, isAudience, readTerms, rising } from "./terms.mjs";
 import { readDeclaration } from "./kinds.mjs";
 
 const ROLES = ["approve", "control", "recover", "sign"];
@@ -667,8 +667,6 @@ function takesNoWriting(s, next, libraries, at) {
   return next;
 }
 
-const ADDRESS = /^https:\/\/[^/@?#\\\p{Cc}\p{White_Space}]+(\/[^?#\\\p{Cc}\p{White_Space}]*)?$/u;
-
 /** `library.combined`: the library that keeps this one's records from here on. */
 function combine(s, e, world) {
   const { body: b } = e;
@@ -678,7 +676,7 @@ function combine(s, e, world) {
   need(s.law.amendDelay === 0, "a library whose changes wait names none");
   closed(b, [...HEADER, "into", "address", "at", ...(Object.hasOwn(b, "label") ? ["label"] : [])]);
   need(DIGEST.test(b.into) && b.into !== s.library, "another library");
-  need(typeof b.address === "string" && Buffer.byteLength(b.address) <= 512 && ADDRESS.test(b.address), "address");
+  need(isAddress(b.address), "address");
   need(date(b.at) === e.issued, "at is the entry's own time");
   need(!Object.hasOwn(b, "label") || sized(b.label, 200), "label");
   return { ...s, combined: b.into };
@@ -730,7 +728,7 @@ function readAsked(b) {
   if (b.service !== undefined) {
     need(isObject(b.service), "service");
     const ends = b.service.endpoints;
-    need(rising(ends, 8) && ends.every((x) => x.startsWith("https://") && Buffer.byteLength(x) <= 512), "endpoints rise");
+    need(rising(ends, 8) && ends.every(isAddress), "endpoints rise");
   }
   const known = terms.unknown.length === 0 &&
     Object.keys(b.service ?? {}).every((f) => f === "endpoints") && Object.keys(b.member).length === 2 &&

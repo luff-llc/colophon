@@ -7,7 +7,7 @@ const NAMES: &str = "Whoever may change the law may name one other library that 
 const ENDS: &str = "A library that named another one ends with the law under which nobody may do anything. Nothing follows that entry.";
 const CLOSES: &str = "Once a library has named the one that keeps its records, no change of its law may make later changes wait, whoever makes the change and whenever it was signed: nobody could hold off the end that others already rely on. A recovery may still have to wait, because the amend level can end the library meanwhile.";
 const OPEN: &str = "Until its law ends, a library that named another one goes on as before: its members get keys and shares, and its law can change.";
-const TEXT: &str = "The address is read as text: after https:// come one or more characters up to the first slash, none of them @, and nowhere a question mark, a number sign, a backslash, a space or a control character. Whether a home answers there is for the device that opens it.";
+const TEXT: &str = "The address of a home is 1 to 512 printable ASCII bytes: https://, one or more characters up to the first slash, none of them @, and nowhere a question mark, a number sign or a backslash. People are shown it as the place that keeps their records, so it holds nothing they cannot see or could take for another letter; a host in other letters is written in its ASCII form. Beyond that it is read as text: whether a home answers there is for the device that opens it.";
 
 /// Two owners, of whom two together change the law.
 fn library(title: &'static str, rule: &'static str) -> Case {
@@ -62,13 +62,7 @@ pub fn cases(out: &mut Out) {
         without("address"),
         without("at"),
     ];
-    let addresses = [
-        "http://home.example/kept", "https://", "https:///kept", "https://user@home.example/kept",
-        "https://home.example/kept?x=1", "https://home.example/kept#x", "https://home.example\\kept",
-        "https://home.example/a b", "https://home.example/a\u{a0}b", "https://home.example/a\u{7f}b", &long,
-    ];
-    let addressed = addresses.iter().map(|a| with(&names(120), json!({"address": a})));
-    for fields in wrong.into_iter().chain(addressed) {
+    for fields in wrong {
         let env = plain(&c, KIND, fields, sg![A, B], 120);
         c.refuse(env, "malformed");
     }
@@ -77,28 +71,7 @@ pub fn cases(out: &mut Out) {
     c.accept(env);
     c.write(out, "combined-fields");
 
-    let texts = [
-        ("a-port", "https://home.example:8443/kept"), ("an-empty-port", "https://home.example:/kept"),
-        ("an-at-sign-in-the-path", "https://home.example/@kept"), ("capitals", "https://HOME.example/kept"),
-        ("other-letters", "https://bücher.example/kept"), ("a-percent-sign", "https://home%2e.example/%zz"),
-        ("only-dots", "https://../kept"), ("no-path", "https://home.example"), ("two-slashes", "https://home.example//kept"),
-    ];
-    for (name, address) in texts {
-        let mut c = library("An address is read as text", TEXT);
-        let env = plain(&c, KIND, with(&names(120), json!({"address": address})), sg![A, B], 120);
-        c.accept(env);
-        c.write(out, &format!("combined-address-{name}"));
-    }
-    let mut c = library("An address that is no plain https address", TEXT);
-    for address in ["HTTPS://home.example/kept", "https:/home.example/kept", " https://home.example/kept",
-                    "https://home.example/kept\n", "https://home.example/a\u{2028}b", "https://home.example\u{85}/kept"] {
-        let env = plain(&c, KIND, with(&names(120), json!({"address": address})), sg![A, B], 120);
-        c.refuse(env, "malformed");
-    }
-    // Neither a control character nor a space, though nobody sees it.
-    let env = plain(&c, KIND, with(&names(120), json!({"address": "https://home.example/a\u{feff}\u{200b}b"})), sg![A, B], 120);
-    c.accept(env);
-    c.write(out, "combined-address-refused");
+    addresses_of_homes(out);
 
     let mut c = Case::new("A library names the one that keeps its records before its first change of law", NAMES, &A);
     let env = plain(&c, KIND, names(60), sg![A], 60);
@@ -162,4 +135,54 @@ pub fn cases(out: &mut Out) {
     c.refuse(env, "refused:notGranted");
     c.answer(sg![A, B], "publish", 150, false);
     c.write(out, "combined-closed");
+}
+
+/// One rule for the address a home gives when it asks to come in and for the one a library names.
+fn addresses_of_homes(out: &mut Out) {
+    let good = [
+        ("a-port", "https://home.example:8443/kept"), ("an-empty-port", "https://home.example:/kept"),
+        ("an-at-sign-in-the-path", "https://home.example/@kept"), ("capitals", "https://HOME.example/kept"),
+        ("other-letters-in-ascii", "https://xn--bcher-kva.example/kept"), ("a-percent-sign", "https://home%2e.example/%zz"),
+        ("only-dots", "https://../kept"), ("no-path", "https://home.example"), ("two-slashes", "https://home.example//kept"),
+    ];
+    for (name, address) in good {
+        let mut c = library("The address of a home", TEXT);
+        let (home, law, item) = c.homed_at(&c.law, json!({"serves": ["home"]}), json!([address]));
+        let mut e = c.change("amend", &law, sg![A, B], 70);
+        e.fields["members"] = json!([item]);
+        let env = c.sign(&e);
+        c.installed(env, &law);
+        c.members.push(home.id.clone());
+        let env = plain(&c, KIND, with(&names(120), json!({"address": address})), sg![A, B], 120);
+        c.accept(env);
+        c.write(out, &format!("address-{name}"));
+    }
+
+    let mut c = library("What is no address of a home", TEXT);
+    let long = format!("https://home.example/{}", "x".repeat(492));
+    let bad = [
+        "", "http://home.example/kept", "HTTPS://home.example/kept", "https:/home.example/kept", "https://", "https:///kept",
+        "https://user@home.example/kept", "https://home.example/kept?x=1", "https://home.example/kept#x",
+        "https://home.example\\kept", " https://home.example/kept", "https://home.example/a b", "https://home.example/kept\n",
+        "https://home.example/a\u{7f}b", "https://home.example\u{85}/kept", "https://home.example/a\u{a0}b",
+        "https://home.example/a\u{200b}b", "https://home.example/a\u{202e}b", "https://home.example/a\u{2028}b",
+        "https://home.example/a\u{feff}b", "https://bücher.example/kept", "https://home.example/bücher", &long,
+    ];
+    for address in bad {
+        let (_, law, item) = c.homed_at(&c.law, json!({"serves": ["home"]}), json!([address]));
+        let mut e = c.change("amend", &law, sg![A, B], 120);
+        e.fields["members"] = json!([item]);
+        let env = c.sign(&e);
+        c.refuse(env, "malformed");
+        let env = plain(&c, KIND, with(&names(120), json!({"address": address})), sg![A, B], 120);
+        c.refuse(env, "malformed");
+    }
+    let most = json!([&long[..512]]);
+    let (home, law, item) = c.homed_at(&c.law, json!({"serves": ["home"]}), most);
+    let mut e = c.change("amend", &law, sg![A, B], 120);
+    e.fields["members"] = json!([item]);
+    let env = c.sign(&e);
+    c.installed(env, &law);
+    c.members.push(home.id.clone());
+    c.write(out, "address-refused");
 }
