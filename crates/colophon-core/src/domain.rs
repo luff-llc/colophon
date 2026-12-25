@@ -1,6 +1,7 @@
 //! Deterministic domain reducers and generated operation/query specifications.
 use crate::model::OperationView;
 use crate::v05::kinds::{KindState, Kinds};
+use crate::v05::suggest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
@@ -770,6 +771,19 @@ impl State {
         kind: crate::v05::kinds::FoldContext<'_>,
     ) {
         let Some(context) = context else { return };
+        if op.kind == suggest::KIND && kind.group.is_some() {
+            if let ProjectionState::Kinds { state, invalid_operations } = &mut self.projection {
+                let rows = state.apply_group(op, kind, false);
+                let refused = rows.iter().position(|row| !row["refused"].is_null());
+                invalid_operations.extend(refused.map(|at| suggest::refusal(op, at, &rows[at])));
+            } else {
+                for (at, child) in suggest::children(&op.payload).enumerate() {
+                    let view = suggest::view(op, &child, at);
+                    self.apply_with_context(&view, Some(context), Default::default());
+                }
+            }
+            return;
+        }
         // Blobs are the core's own operations in every namespace: their manifests are indexed
         // by the sidecar, which answers `blob` and `blobs`, also where kinds are declared.
         if matches!(

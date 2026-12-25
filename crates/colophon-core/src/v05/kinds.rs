@@ -23,6 +23,7 @@
 //!
 //! Readers fold operations in authenticated order, replaying the suffix when a late operation arrives.
 use super::encoding::{bounds, byte_len_in, canonical, decode_base64, parse_date, uint, Obj};
+use super::suggest;
 use super::terms::{valid_kind, valid_namespace};
 use super::{malformed, require, Failure, Result};
 mod rules;
@@ -197,7 +198,7 @@ pub fn valid_id(s: &str) -> bool {
 
 /// A field name: 1 to 64 bytes of `A–Z a–z 0–9 _`. `id` is the record's identity and cannot be
 /// declared.
-fn valid_field_name(s: &str) -> bool {
+pub(crate) fn valid_field_name(s: &str) -> bool {
     byte_len_in(s, 1, 64) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && s != "id"
 }
 
@@ -638,7 +639,7 @@ impl Stamp {
 }
 
 /// The version and authenticated position a reader uses for one operation.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct FoldContext<'a> {
     pub kind: Option<&'a Kind>,
     /// Whether the author, or whoever accepted the author's proposal, is one of the owner's.
@@ -646,12 +647,26 @@ pub(crate) struct FoldContext<'a> {
     /// Who accepted it, for a proposal.
     pub accepter: Option<&'a str>,
     pub position: Option<&'a (u64, String, String, String)>,
+    /// Where to look up the kinds of a suggestion's children: set for an accepted one, and for nothing else.
+    pub group: Option<Group<'a>>,
+    /// Whether this is such a child. It always folds where the suggestion was accepted.
+    pub child: bool,
+    /// See [`Writer::unsettled`].
+    pub unsettled: bool,
+}
+
+/// The kinds in force where a suggestion of several records was made.
+#[derive(Clone, Copy)]
+pub(crate) struct Group<'a> {
+    pub state: &'a crate::v05::history::State,
+    pub namespace: &'a str,
+    pub authority: u64,
 }
 
 impl FoldContext<'_> {
     /// Where the operation folds.
     pub(crate) fn source(&self, kind: &Kind, op: &OperationView) -> Source {
-        Source::of(op, (kind.version >= 2).then_some(self.position).flatten())
+        Source::of(op, (kind.version >= 2 || self.child).then_some(self.position).flatten())
     }
 
     pub(crate) fn writer<'w>(&'w self, author: &'w str) -> Writer<'w> {
@@ -659,7 +674,7 @@ impl FoldContext<'_> {
             author,
             accepter: self.accepter,
             controller: self.controller,
-            unsettled: false,
+            unsettled: self.unsettled,
         }
     }
 }
@@ -772,6 +787,9 @@ pub struct KindState {
     items: BTreeMap<String, Vec<Item>>,
     /// Admitted operations that fit no kind document. They change nothing else.
     invalid: u64,
+    /// Children of accepted suggestions that were to be made only where nothing was there, and something was.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    skipped: BTreeSet<String>,
 }
 impl KindState {
     /// An empty state for a namespace with these kinds.
@@ -781,7 +799,13 @@ impl KindState {
             records: BTreeMap::new(),
             items: BTreeMap::new(),
             invalid: 0,
+            skipped: BTreeSet::new(),
         }
+    }
+
+    /// See `skipped`.
+    pub(crate) fn skipped(&self) -> &BTreeSet<String> {
+        &self.skipped
     }
 
     /// The namespace's kind documents.
@@ -818,9 +842,7 @@ impl KindState {
             op,
             FoldContext {
                 kind: kinds.get(&op.kind),
-                controller: false,
-                accepter: None,
-                position: None,
+                ..FoldContext::default()
             },
         );
     }
@@ -894,6 +916,84 @@ impl KindState {
                     .fields
                     .insert(name.clone(), (value.clone(), source.clone()));
             }
+        }
+    }
+
+    /// Whether an accepted write has made this record.
+    fn there(&self, kind: &str, id: &Value) -> bool {
+        id.as_str().is_some_and(|id| self.records.get(kind).is_some_and(|all| all.contains_key(id)))
+    }
+
+    /// The first field in which the record is not what a child says it was.
+    fn differs(&self, kind: &str, id: &Value, was: &Value) -> Option<String> {
+        let record = id.as_str().and_then(|id| self.records.get(kind)?.get(id));
+        let Some(fields) = was.as_object() else {
+            return record.map(|_| "id".to_owned());
+        };
+        let same = |name: &str, value: &Value| match record.and_then(|r| r.get(name)) {
+            None => value.is_null(),
+            Some(now) => rules::same(now, value),
+        };
+        fields.iter().find(|(name, value)| !same(name, value)).map(|(name, _)| name.clone())
+    }
+
+    /// Apply the children of an accepted suggestion in their order, all of them or none. Answers with a row for each,
+    /// up to the first that can't be; that one says why. `yes`: this is the device that is saying yes, so what
+    /// the children say the records were is compared too.
+    pub(crate) fn apply_group(&mut self, op: &OperationView, context: FoldContext<'_>, yes: bool) -> Vec<Value> {
+        let Some(group) = context.group else { return Vec::new() };
+        let mut rows = Vec::new();
+        let mut before: BTreeMap<(String, String), Option<Record>> = BTreeMap::new();
+        for (at, child) in suggest::children(&op.payload).enumerate() {
+            let view = suggest::view(op, &child, at);
+            let kind = group.state.kind_at(group.namespace, child.kind, group.authority);
+            let id = &child.payload["id"];
+            let now = kind
+                .filter(|kind| kind.merge.keyed())
+                .and_then(|kind| Self::record_json(kind, id.as_str()?, self.records.get(child.kind)?.get(id.as_str()?)?));
+            let skipped = child.skip && self.there(child.kind, id);
+            let mut row = json!({"id": view.id, "kind": child.kind, "payload": child.payload, "before": now, "skipped": skipped});
+            let changed = child.was.filter(|_| yes).and_then(|was| self.differs(child.kind, id, was));
+            let refused = if skipped {
+                self.skipped.insert(view.id.clone());
+                None
+            } else if let Some(field) = changed {
+                Some(json!({"code": "outdated", "detail": format!("was: {field}")}))
+            } else {
+                if let (Some(id), true) = (id.as_str(), kind.is_some_and(|kind| kind.merge.keyed())) {
+                    before.entry((child.kind.to_owned(), id.to_owned()))
+                        .or_insert_with(|| self.records.get(child.kind).and_then(|all| all.get(id)).cloned());
+                }
+                // Children of one suggestion stand at one place: theirs in it decides between them.
+                let place = context.position.map(|(clock, author, id, digest)| {
+                    (*clock, author.clone(), id.clone(), format!("{digest}/{at:02x}"))
+                });
+                let context = FoldContext { kind, position: place.as_ref(), group: None, child: true, ..context };
+                self.apply_with_rejection(&view, context).map(|row| row["reason"].clone())
+            };
+            if let Some(why) = refused {
+                row["refused"] = why;
+                rows.push(row);
+                self.put_back(op, before, rows.len());
+                return rows;
+            }
+            rows.push(row);
+        }
+        rows
+    }
+
+    fn put_back(&mut self, op: &OperationView, before: BTreeMap<(String, String), Option<Record>>, children: usize) {
+        for ((kind, id), record) in before {
+            let all = self.records.entry(kind).or_default();
+            match record {
+                Some(record) => all.insert(id, record),
+                None => all.remove(&id),
+            };
+        }
+        let made: Vec<String> = (0..children).map(|at| suggest::child_id(&op.id, at)).collect();
+        self.skipped.retain(|id| !made.contains(id));
+        for items in self.items.values_mut() {
+            items.retain(|item| !made.contains(&item.source.stamp.id));
         }
     }
 

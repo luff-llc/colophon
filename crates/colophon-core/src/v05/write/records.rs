@@ -1631,7 +1631,7 @@ pub fn prepare_resolution(
                     && e.access >= Access::Write
                     && e.kinds
                         .as_ref()
-                        .is_none_or(|k| k.iter().any(|x| x == &p.kind))
+                        .is_none_or(|k| p.records().iter().all(|(kind, _)| k.iter().any(|x| x == kind)))
             })
         });
         require_ok(may, Failure::Refused(Reason::NotGranted))?;
