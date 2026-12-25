@@ -140,10 +140,10 @@ function write(kind, op, records) {
   }
   return undefined;
 }
-/** The records that hold all their kind requires, as anyone reads them. */
+/** The records that hold all their kind requires, as anyone reads them: by ID, and appended ones as they fold. */
 const shown = (kind, records) => [...records.values()]
   .filter((r) => kind.required.every((name) => Object.hasOwn(r.value, name)))
-  .map(({ id, operation, value }) => ({ id, operation, value })).sort((a, b) => (a.id < b.id ? -1 : 1));
+  .map(({ id, operation, value }) => ({ id, operation, value })).sort((a, b) => (kind.merge === "append" ? 0 : a.id < b.id ? -1 : 1));
 
 /** The records that operations of one kind leave, given in the order they fold, and why others were refused. */
 export function fold(kind, operations) {
