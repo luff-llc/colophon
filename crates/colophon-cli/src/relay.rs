@@ -271,7 +271,7 @@ fn app_answers(app: Option<&App>) -> String {
 
 /// The person's yes to the program and the tools just shown.
 fn agree(env: &mut Env, yes: bool) -> CliResult<()> {
-    crate::owner::agree(env, yes, "Let this chat app use that program? [y/N] ", "nothing was allowed, and the request still waits")
+    crate::owner::ask(env, yes, "Let this chat app use that program? [y/N] ", "nothing was allowed, and the request still waits")
 }
 
 /// The program whose tools the running relay server serves, from its status.
@@ -523,7 +523,7 @@ pub fn command(
                         env.say(app_answers(Some(app)).trim_start());
                         agree(env, yes)?;
                     }
-                    pairings.decide(c, approve, &allowed, ends, now)?
+                    pairings.decide(c, approve, &allowed, ends, env.now())?
                 }
                 _ => {
                     return Err(usage(format!(
