@@ -115,7 +115,8 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
             if m.joined {
                 return Ok(ok(
                     json!({"ok": true, "account": account, "key": m.member, "joined": true}),
-                    "This computer already has a key of that library.".into(),
+                    "This computer already has a key of that library. For another one here, give it a folder of its \
+                     own: `colophon --dir <new folder> keys request …`.".into(),
                 ));
             }
             let asked: Value = serde_json::from_slice(&m.request_bytes()?).unwrap_or_default();
@@ -190,6 +191,30 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
         json!({"ok": true, "account": file.account, "home": file.home, "key": file.member,
                "label": file.label, "roles": roles, "request": line, "check": check, "joined": false}),
         line,
+    ))
+}
+
+/// `keys request <address> --label <name> --security-key`: only a browser or an app can reach a
+/// security key, so this says what to do there. Nothing is made or sent.
+pub fn security_key_steps(address: &str, label: &str) -> CliResult<Reply> {
+    let account = parse_invite(address)?.account.ok_or_else(|| {
+        usage("a key is asked for with the library's address, `<library id> <home>`: `colophon address` prints it")
+    })?;
+    let steps = [
+        "On an iPhone, iPad or Mac with an app that has this library open: Library > Keys > Make This Device a Key, \
+         and Copy Request (skip this if the device is a key already)."
+            .to_owned(),
+        "On the computer that keeps the library's key: `colophon keys add <request>`.".to_owned(),
+        format!("On that device again: Library > Keys > Add a Key > Security Key, with the name \"{label}\". Touch the key each time the app asks."),
+        "Here: `colophon keys` lists it.".to_owned(),
+    ];
+    let text = steps.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect::<Vec<_>>().join("\n");
+    Ok(ok(
+        json!({"ok": true, "account": account, "label": label, "registered": false, "steps": steps}),
+        format!(
+            "Nothing is registered yet: this program can't reach a security key, an app can.\n{text}\n\
+             An app or page that prints a key request for the security key instead: `colophon keys add <request>`."
+        ),
     ))
 }
 

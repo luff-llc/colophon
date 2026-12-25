@@ -209,6 +209,8 @@ struct Asked {
     yes: bool,
     dry: bool,
     drop_late: bool,
+    /// Say no, or call off a change made here.
+    refuse: bool,
     /// What the line says; none lists what waits.
     line: Option<Value>,
 }
@@ -227,14 +229,16 @@ fn read_line(given: &str) -> CliResult<Value> {
     serde_json::from_slice(&raw).map_err(|_| not_a_line())
 }
 
-/// `[<line> | -] [--yes | --dry-run] [--drop-late-writes]`.
+/// `[<line> | -] [--yes | --dry-run | --refuse] [--drop-late-writes]`.
 fn asked(rest: &[String]) -> CliResult<Asked> {
     let (flags, lines): (Vec<&str>, Vec<&str>) =
         rest.iter().map(String::as_str).partition(|a| a.starts_with('-') && *a != "-");
     let has = |flag: &str| flags.contains(&flag);
-    let (yes, dry, drop_late) = (has("--yes") || has("-y"), has("--dry-run"), has(LATE));
-    if flags.iter().any(|a| !["--yes", "-y", "--dry-run", LATE].contains(a)) || (yes && dry) {
-        return Err(usage("cosign [<line> | -] [--yes | --dry-run] [--drop-late-writes]"));
+    let (yes, dry, drop_late, refuse) = (has("--yes") || has("-y"), has("--dry-run"), has(LATE), has("--refuse"));
+    if flags.iter().any(|a| !["--yes", "-y", "--dry-run", "--refuse", LATE].contains(a))
+        || [yes, dry, refuse].iter().filter(|on| **on).count() > 1
+    {
+        return Err(usage("cosign [<line> | -] [--yes | --dry-run | --refuse] [--drop-late-writes]"));
     }
     let line = match lines.as_slice() {
         [] => None,
@@ -244,12 +248,15 @@ fn asked(rest: &[String]) -> CliResult<Asked> {
     if drop_late && line.as_ref().is_none_or(|v| v["cosigned"] != json!(1)) {
         return Err(usage(format!("{LATE} goes with the other owner's answer, which completes a change")));
     }
-    Ok(Asked { yes, dry, drop_late, line })
+    if refuse && line.as_ref().is_none_or(|v| v["cosign"] != json!(1)) {
+        return Err(usage("--refuse goes with the line of a change that asks for a signature"));
+    }
+    Ok(Asked { yes, dry, drop_late, refuse, line })
 }
 
-/// `cosign [<line> | -] [--yes | --dry-run] [--drop-late-writes]`.
+/// `cosign [<line> | -] [--yes | --dry-run | --refuse] [--drop-late-writes]`.
 pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
-    let Asked { yes, dry, drop_late, line } = asked(rest)?;
+    let Asked { yes, dry, drop_late, refuse, line } = asked(rest)?;
     let (owner, device) = crate::owner::dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync_required(env)?;
@@ -270,13 +277,49 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         }
         Some(v) => v,
     };
-    if v["cosign"] == json!(1) {
+    if refuse {
+        say_no(env, &s, &v)
+    } else if v["refused"] == json!(1) && !dry {
+        if !forget(&s, &v["id"])? {
+            return Err(usage("no change made here waits for that answer"));
+        }
+        Ok(ok(
+            json!({"ok": true, "refused": v["id"]}),
+            "The other owner said no. Nothing changed, and it no longer waits here.".into(),
+        ))
+    } else if v["cosign"] == json!(1) {
         answer(env, &mut s, &v, yes, dry)
     } else if v["cosigned"] == json!(1) && !dry {
         complete(env, &mut s, device, &v, drop_late)
     } else {
         Err(not_a_line())
     }
+}
+
+/// Drop a change kept here; whether there was one.
+fn forget(s: &Session, id: &Value) -> CliResult<bool> {
+    let mut rows = kept(s)?;
+    let before = rows.len();
+    rows.retain(|r| &r["id"] != id);
+    let found = rows.len() < before;
+    keep(s, rows)?;
+    Ok(found)
+}
+
+/// `cosign <line> --refuse`: signs nothing. On the computer that made the change it stops
+/// waiting; on another owner's this shows it and prints an answer that says no.
+fn say_no(env: &mut Env, s: &Session, v: &Value) -> CliResult<Reply> {
+    let id = digest(&v["change"]);
+    if forget(s, &json!(id))? {
+        return Ok(ok(json!({"ok": true, "refused": id}), "Called off: it no longer waits here. Nothing changed.".into()));
+    }
+    let evidence = s.engine.account().law_change_from(&v["change"], s.id())?.as_made();
+    let (shows, text) = words(s, &evidence)?;
+    let by = labels(s.engine.account(), &evidence.signers()[..1]).remove(0);
+    env.say(&format!("You say no to this change:\n{text}"));
+    let reply = line(&json!({"refused": 1, "id": id}));
+    let text = format!("Nothing signed, and nothing changed. To tell \"{by}\", give them this:\n\n  colophon cosign {reply}");
+    Ok(ok(json!({"ok": true, "refused": id, "answer": reply, "by": by, "shows": shows}), text))
 }
 
 fn signature(v: &Value) -> CliResult<Vec<u8>> {
@@ -443,7 +486,8 @@ mod tests {
         }
         assert!(ask(&[]).unwrap().line.is_none());
         assert_eq!(ask(&[&change, "--yes"]).unwrap().line.unwrap()["cosign"], 1);
-        for rest in [vec!["--what"], vec!["--yes", "--dry-run"], vec!["no line"], vec![change.as_str(), answer.as_str()]] {
+        assert!(ask(&[&change, "--refuse"]).unwrap().refuse);
+        for rest in [vec!["--refuse"], vec![answer.as_str(), "--refuse"], vec![change.as_str(), "--refuse", "--yes"], vec!["--what"], vec!["--yes", "--dry-run"], vec!["no line"], vec![change.as_str(), answer.as_str()]] {
             assert_eq!(ask(&rest).err().unwrap().reason(), "usage");
         }
     }
