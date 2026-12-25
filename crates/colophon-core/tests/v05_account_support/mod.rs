@@ -229,7 +229,34 @@ impl Signed for LawEvidence {
 pub(super) fn run(a: &mut Account, host: &Host, action: impl Signed) -> Finished {
     let action = action.action(a, host);
     let sigs = host.sign(action.steps());
-    a.finish(action, sigs).unwrap()
+    let done = a.finish(action, sigs).unwrap();
+    if done.unrecorded {
+        recorded(a, host, &done.entries);
+    }
+    done
+}
+
+/// The library's home records these entries at once, and the account takes them in with its receipts.
+fn recorded(a: &mut Account, host: &Host, entries: &[(u64, Vec<u8>)]) {
+    let (home, now) = (a.homes()[0].id.clone(), a.now_ms());
+    let receipt = |entry: &[u8]| {
+        let entry: Value = serde_json::from_slice(entry).unwrap();
+        let object = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+        let body = canonical(&json!({
+            "protocol": "colophon/receipt/5", "account": a.id().as_str(), "by": home,
+            "object": format!("{:x}", Sha256::digest(&object)),
+            "received": colophon_core::v05::write::format_date(now),
+        })).unwrap();
+        canonical(&json!({"body": b64(&body), "signature": b64(&host.ids[&home].sign(&body))})).unwrap()
+    };
+    let objects = colophon_core::v05::history::Objects {
+        pending: entries.iter().map(|(_, entry)| receipt(entry)).collect(),
+        entries: entries.iter().map(|(_, entry)| entry.clone()).collect(),
+        ..Default::default()
+    };
+    let before = a.head().0;
+    a.merge(Incoming { objects, records: vec![] }, now).unwrap();
+    assert_eq!(a.head().0, before + entries.len() as u64, "{:?}", a.status());
 }
 
 /// The acts that let homes in, and what was checked of each: the home at `address` answered with

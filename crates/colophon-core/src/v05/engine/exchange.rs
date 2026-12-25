@@ -548,6 +548,10 @@ pub struct SavedHome {
 }
 
 impl State {
+    /// Keep entries to send to the home that records them.
+    pub(super) fn wait_for_recording(&mut self, entries: Vec<(u64, Vec<u8>)>) {
+        self.unrecorded = entries.into();
+    }
     pub(crate) fn export(&self) -> BTreeMap<String, SavedHome> {
         self.homes
             .iter()
@@ -613,8 +617,16 @@ pub struct State {
     next_ticket: u64,
     intake_skipped: bool,
     recordings: Recordings,
+    /// Entries signed here that count once the home has recorded them, the next one first, by
+    /// their seq. Local memory only: nothing holds them if the program ends before that.
+    unrecorded: VecDeque<(u64, Vec<u8>)>,
     /// Homes that have receipted an object: object digest to home IDs. Local memory only.
     receipted: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Whether a home may still record this entry: at most 300 s after it was issued.
+fn recordable(entry: &[u8], now_ms: i64) -> bool {
+    parse_entry(entry).is_ok_and(|e| now_ms <= e.issued.saturating_add(300_000))
 }
 
 /// The history entry a home's head says it covers, not verified here.
@@ -1143,7 +1155,7 @@ impl<S: RecordSource> Engine<S> {
             }
         }
         if acked >= verified {
-            return Ok(());
+            return self.plan_recording(home);
         }
         let mut by_digest: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         for e in &self.account.objects().entries {
@@ -1184,6 +1196,34 @@ impl<S: RecordSource> Engine<S> {
             );
         }
         Ok(())
+    }
+
+    /// Send the home that records them the next of the entries that wait for that, once it has the
+    /// history they follow.
+    fn plan_recording(&mut self, home: &str) -> Result<()> {
+        let now = self.account.now_ms();
+        let next = self.account.head().0 + 1;
+        // Another entry took its place, or no home may record it any more.
+        if self.exchange.unrecorded.front().is_some_and(|(seq, bytes)| *seq != next || !recordable(bytes, now)) {
+            self.exchange.unrecorded.clear();
+            let fault = Fault::Refused { home: home.into(), what: format!("authority entry {next}"), code: "unavailable".into() };
+            self.home_mut(home).notes.push(fault);
+        }
+        if self.account.recording_home().as_deref() != Some(home) {
+            return Ok(());
+        }
+        let Some((seq, bytes)) = self.exchange.unrecorded.front() else { return Ok(()) };
+        let (last, body) = (*seq, self.authority_body(*seq, &[bytes])?);
+        self.enqueue(home, Tag::PushAuthority { last }, Method::Post, "/authority".into(), body, json_post());
+        Ok(())
+    }
+
+    /// The change made here, by its entry's digest, that still waits for the library's home to
+    /// record it. Until then it has not happened, and it never will once the home has refused it
+    /// or 300 s have passed.
+    pub fn awaits_recording(&self) -> Option<String> {
+        let (_, last) = self.exchange.unrecorded.back()?;
+        recordable(last, self.account.now_ms()).then(|| parse_entry(last).ok())?.map(|e| e.env.digest)
     }
 
     fn authority_body(&self, from: u64, envelopes: &[&Vec<u8>]) -> Result<Vec<u8>> {
@@ -2738,6 +2778,11 @@ impl<S: RecordSource> Engine<S> {
         r: &Response,
         report: &mut Report,
     ) -> Result<()> {
+        if matches!(r.status, 403 | 409 | 422)
+            && self.exchange.unrecorded.front().is_some_and(|(seq, _)| *seq == last)
+        {
+            self.exchange.unrecorded.clear();
+        }
         if r.status != 200 {
             let h = self.home_mut(home);
             // Every later authority batch needs this batch. Record uploads are checked separately
@@ -2752,6 +2797,11 @@ impl<S: RecordSource> Engine<S> {
                     let mut o = Objects::default();
                     if let Ok(rs) = receipt_envelopes(&v["receipts"]) {
                         o.pending = rs;
+                    }
+                    // It has recorded this one, so it is taken in like any the home had.
+                    let recorded = self.exchange.unrecorded.front().is_some_and(|(seq, _)| *seq == last);
+                    if recorded {
+                        o.entries.extend(self.exchange.unrecorded.pop_front().map(|(_, bytes)| bytes));
                     }
                     // A closed source has no current home keys. An upload of its
                     // verified freeze still receives the normal authority acknowledgement.
@@ -2771,6 +2821,10 @@ impl<S: RecordSource> Engine<S> {
                     .is_some_and(|d| h.acked >= d.seq)
                 {
                     h.deferred_authority = None;
+                }
+                let last_batch = !h.queue.iter().any(|(tag, ..)| matches!(tag, Tag::PushAuthority { .. }));
+                if last_batch && !self.exchange.unrecorded.is_empty() {
+                    self.plan_push_authority(home)?;
                 }
             }
             409 => {

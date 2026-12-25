@@ -485,6 +485,13 @@ pub struct Account {
     bad_shares: BTreeSet<(String, u64, Vec<u8>)>,
 }
 
+impl Account {
+    /// The home that records an entry made now, which some entries need to count.
+    pub(crate) fn recording_home(&self) -> Option<String> {
+        self.d.auth.state().recording_home(self.now_ms)
+    }
+}
+
 impl std::fmt::Debug for Account {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(

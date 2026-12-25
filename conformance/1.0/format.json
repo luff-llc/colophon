@@ -223,7 +223,7 @@
         "proposeRecovery"
       ],
       "by": "colophon/receipt/5",
-      "scope": "The ordering home's receipt says when it recorded the entry, and nothing else does: no head. An act is judged at that time, so its receipt belongs to the history. Whoever keeps or passes on the entries keeps and passes on the receipts of the acts and of the proposals that wait. An enactment carries its proposal's receipt."
+      "scope": "The home always records entries of these operations. It also records an entry of any other operation or kind that the law does not allow its signers by a rule of keys alone or a grant without an end: one that turns on a grant that has an end, or on an installed rule. The ordering home's receipt says when it recorded the entry, and nothing else does: no head. An act, and an entry that turns on such a grant or rule, is judged at that time and held until there is a receipt, so the receipt belongs to the history. Whoever keeps or passes on the entries keeps and passes on their receipts. An enactment carries its proposal's receipt."
     }
   },
   "law": {
@@ -382,6 +382,7 @@
         "bytes": [4194304, 268435456]
       }
     },
+    "rateBytes": "body bytes: the length of the entry's canonical body, without its signatures",
     "rateHours": 24,
     "rateEighths": {
       "act": 4,

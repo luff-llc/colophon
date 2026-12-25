@@ -6954,6 +6954,7 @@ fn several_acts_are_one_change_and_the_kit_can_make_them_after_the_recovery_dela
 #[test]
 fn an_approver_lets_an_agent_in_without_changing_the_law_itself() {
     let mut f = create(&["notes"]);
+    appoint_home(&mut f);
     let approver = f.host.identity(54);
     let ends = f.account.now_ms() / 1000 + 86_400;
     let key = f.host.raw_controller(&approver, "CI", &["approve"]);

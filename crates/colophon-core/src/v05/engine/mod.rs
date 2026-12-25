@@ -1831,14 +1831,29 @@ impl<S: RecordSource> Engine<S> {
     /// Finish a prepared action. The account verifies the exact bytes it returns before it
     /// changes; the engine then records them as held (they are not read again) and returns them
     /// with their paths for the host to store.
+    ///
+    /// An entry that counts only once the library's home has recorded it changes nothing yet: the
+    /// next exchange with that home sends it, and reports it like any other the home had
+    /// ([`Engine::awaits_recording`]).
     pub fn finish_write(
         &mut self,
         mut action: crate::v05::account::PendingAction,
         signatures: Vec<SignatureResult>,
     ) -> Result<Written> {
         self.check_ready()?;
-        let retained = std::mem::take(&mut action.retained);
-        let f = self.account.finish(action, signatures)?;
+        // Another entry would stand at the same place.
+        if action.makes_an_entry() && self.awaits_recording().is_some() {
+            return Err(Failure::Unavailable(
+                "an earlier change still waits for the library's home to record it: sync first".into(),
+            ));
+        }
+        let mut retained = std::mem::take(&mut action.retained);
+        let mut f = self.account.finish(action, signatures)?;
+        if f.unrecorded {
+            // The live heads it keeps are held already, and become durable whatever the home says.
+            retained.extend(f.records.drain(..).map(|r| (r.path, r.bytes)));
+            self.exchange.wait_for_recording(std::mem::take(&mut f.entries));
+        }
         self.written_with_retained(f, retained)
     }
 

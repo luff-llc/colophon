@@ -5,6 +5,7 @@
 //! a grant is compared with what is handed out. The member remembers the grant it came
 //! through, and is a member only while the law still carries that grant as it was.
 
+use super::ruling::Asked;
 use super::{model_time, State};
 use crate::v05::encoding::Obj;
 use crate::v05::history::MemberRecord;
@@ -73,8 +74,8 @@ impl State {
     }
 
     /// Whether the signers do `act` by their own standing in the law, not by a grant.
-    fn stands_for(&self, signers: &[String], act: &str, at_ms: i64, seen: Seen) -> bool {
-        let world = self.world_seen(seen).at(model_time(at_ms));
+    fn stands_for(&self, signers: &[String], act: &str, asked: Asked, seen: Seen) -> bool {
+        let world = self.world_seen(seen).at(asked.grants());
         let law = self.standing_law();
         Speakers::compute(&world, signers).speaks(signers, law.validator(law.level_of(act)))
     }
@@ -86,24 +87,24 @@ impl State {
         &self,
         act: &str,
         signers: &[String],
-        issued_ms: i64,
+        asked: Asked,
         records: &[RecordsEntry],
         services: &[ServicesEntry],
         ends_ms: Option<i64>,
         only: Option<&Via>,
         seen: Seen,
     ) -> Result<Option<Via>> {
-        if self.stands_for(signers, act, issued_ms, seen) {
+        if self.stands_for(signers, act, asked, seen) {
             return Ok(None);
         }
-        let now = model_time(issued_ms);
+        let now = asked.grants();
         let world = self.world_seen(seen).at(now);
         let speakers = Speakers::compute(&world, signers);
         let law = self.standing_law();
         let what = Handing {
             acts: acts(records, services),
             ends: ends_ms.map(whole_seconds),
-            lasts: ends_ms.map_or(u64::MAX, |end| whole_seconds(end.saturating_sub(issued_ms))),
+            lasts: ends_ms.map_or(u64::MAX, |end| whole_seconds(end.saturating_sub(asked.ms()))),
         };
         let mut why = None;
         for g in law.grants.iter().filter(|g| {
@@ -135,15 +136,16 @@ impl State {
         &self,
         act: &str,
         signers: &[String],
-        issued_ms: i64,
+        asked: impl Into<Asked>,
         terms: &Terms,
         seen: Seen,
     ) -> Result<Option<Via>> {
-        self.with_rules(signers, act, issued_ms, |signers| {
+        let asked = asked.into();
+        self.with_rules(signers, act, asked, |signers| {
             self.handed_under(
                 act,
                 signers,
-                issued_ms,
+                asked,
                 terms.records().unwrap_or_default(),
                 terms.services().unwrap_or_default(),
                 terms.expires_ms(),
@@ -204,7 +206,7 @@ impl State {
         &self,
         act: &str,
         signers: &[String],
-        issued_ms: i64,
+        asked: impl Into<Asked>,
         member: &MemberRecord,
         ends_ms: Option<i64>,
         more: &[RecordsEntry],
@@ -213,8 +215,9 @@ impl State {
         if act == "rekey" {
             return Ok(member.via.clone());
         }
-        self.with_rules(signers, act, issued_ms, |signers| {
-            self.extended_under(act, signers, issued_ms, member, ends_ms, more, seen)
+        let asked = asked.into();
+        self.with_rules(signers, act, asked, |signers| {
+            self.extended_under(act, signers, asked, member, ends_ms, more, seen)
         })
     }
 
@@ -223,13 +226,13 @@ impl State {
         &self,
         act: &str,
         signers: &[String],
-        issued_ms: i64,
+        asked: Asked,
         member: &MemberRecord,
         ends_ms: Option<i64>,
         more: &[RecordsEntry],
         seen: Seen,
     ) -> Result<Option<Via>> {
-        if self.stands_for(signers, act, issued_ms, seen) {
+        if self.stands_for(signers, act, asked, seen) {
             return Ok(member.via.clone().filter(|_| ends_ms.is_none()));
         }
         let Some(had) = &member.via else {
@@ -248,7 +251,7 @@ impl State {
         self.handed_under(
             act,
             signers,
-            issued_ms,
+            asked,
             &records,
             member.terms.services().unwrap_or_default(),
             ends_ms.or(member.expires_ms),

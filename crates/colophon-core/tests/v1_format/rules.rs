@@ -7,7 +7,7 @@ use super::epochs::{epoch, fstr_of, library, made, plain, NS};
 use super::*;
 
 const CARRIED: &str = "A law names a rule by the SHA-256 of its document and the settings it is used under. The entry that first brings a law naming it, for the library or an account it owns, carries the document in rules, by that digest. rules holds nothing its laws do not name, and is left out when it would be empty. The history keeps every document it carried. A document is any JSON object that says its format and its engine as text, with whole numbers, in at most 65536 bytes. A law asks at most 64 rules, the same document under other settings being another.";
-const ASKED: &str = "A rule says yes or no to an act on an account at a time: the entry's, or for a recorded act the time its home recorded it. It speaks beside the signers, never in their place unless the law says so. What it says of law.amend, law.recover and law.veto counts for a change of law, when it is proposed and again when it is enacted. Where it says no to an enactment at its time, the change may still take effect after a later entry, at the time of that one. A rule that fails says no.";
+const ASKED: &str = "A rule says yes or no to an act on an account at a time: when the library's home recorded the entry that turns on it, or for an enactment its own. It speaks beside the signers, never in their place unless the law says so. What it says of law.amend, law.recover and law.veto counts for a change of law, when it is proposed and again when it is enacted. Where it says no to an enactment at its time, the change may still take effect after a later entry, at the time of that one. A rule that fails says no.";
 const UNKNOWN: &str = "A reader that cannot run a rule, for its engine or its format is another, never guesses. Where the answer cannot matter it reads on. An entry that turns on it is newerFormat, and the history stops there.";
 const READS: &str = "A rule never makes a reader: whoever makes an epoch or seals one alone must be able to read with every rule saying no.";
 
@@ -42,19 +42,22 @@ fn documents(of: &[Value]) -> Value {
     Value::Object(of.iter().map(|d| (digest(d), d.clone())).collect())
 }
 
-/// The owner alone decides. K1 is a helper with no grant yet, and the agent is in.
+/// The owner alone decides. K1 is a helper with no grant yet, and the agent is in. What turns on a
+/// rule is judged when the home records it, which it does at once.
 fn plain_library(title: &'static str, rule: &'static str) -> Case {
     let mut c = Case::new(title, rule, &A);
     let mut l = c.next(json!({"defaultLevel": "amend"}));
     l["levels"]["member.remove"] = json!("sensitive");
     l["levels"]["notes.write"] = json!("use");
     l["grants"].as_array_mut().unwrap().extend([member_grant(&AGENT_K), grant("helper", key(&*K1), &["help"])]);
+    let (home, l, item) = c.homed(&l, json!({"serves": ["home"]}));
     let mut e = c.change("amend", &l, sg![A], 60);
     e.keys = vec![descriptor(&*K1, "Helper")];
-    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K), item]);
     let env = c.sign(&e);
     c.installed(env, &l);
-    c.members.push(AGENT_K.id.clone());
+    c.members.extend([AGENT_K.id.clone(), home.id.clone()]);
+    c.recorder = Some(home);
     c
 }
 /// This many lists, one inside another.
@@ -90,6 +93,7 @@ fn remover(holder: Value) -> Value {
 pub fn cases(out: &mut Out) {
     carried(out);
     asked(out);
+    by_the_clock_of_the_home(out);
     doors(out);
     not_runnable(out);
     endings(out);
@@ -139,7 +143,8 @@ fn carried(out: &mut Out) {
     other["with"]["to"] = json!("12h");
     let l = granting(&c, [grant("mornings", both(key(&*K1), other), &["notes.write"])]);
     c.amend(&l, sg![A], 130);
-    let without = with(&c.law, json!({"grants": [member_grant(&AGENT_K)]}));
+    let mut without = c.law.clone();
+    without["grants"].as_array_mut().unwrap().retain(|g| !["helper", "desk", "mornings"].contains(&g["id"].as_str().unwrap()));
     c.amend(&without, sg![A], 140);
     let l = granting(&c, [grant("desk", both(key(&*K1), office()), &["notes.write"])]);
     c.amend(&l, sg![A], 150);
@@ -242,6 +247,32 @@ fn asked(out: &mut Out) {
     c.write(out, "rule-fails");
 }
 
+/// The home's clock says whether a rule opened, never the signer's.
+fn by_the_clock_of_the_home(out: &mut Out) {
+    let mut c = plain_library("A rule is asked about when the home recorded the entry", ASKED);
+    let l = granting(&c, [remover(both(key(&*K1), office()))]);
+    let l = with(&l, json!({"amend": both(key(&*A), office())}));
+    let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
+    c.installed(env, &l);
+    let home = c.recorder.clone().unwrap();
+    for at in [3_590, 3_620, 32_390, 32_410] {
+        for act in ["member.remove", "law.amend"] {
+            says(&mut c, act, at);
+        }
+    }
+    // Dated in office hours and recorded after them.
+    let wanted = with(&c.law, json!({"use": key(&*K1)}));
+    for env in [ends(&c, &AGENT_K, sg![K1], 32_390), c.sign(&c.change("amend", &wanted, sg![A], 32_390))] {
+        c.receipts.push(c.receipt(&home, &env, 32_410));
+        c.refuse(env, "badSignature");
+    }
+    // And the other way round.
+    let env = c.sign(&c.change("amend", &wanted, sg![A], 3_590));
+    c.receipts.push(c.receipt(&home, &env, 3_620));
+    c.installed(env, &wanted);
+    c.write(out, "rule-by-the-home-clock");
+}
+
 fn doors(out: &mut Out) {
     let mut c = plain_library("The law changes in office hours only", ASKED);
     let l = with(&c.law, json!({"amend": both(key(&*A), office())}));
@@ -264,6 +295,7 @@ fn doors(out: &mut Out) {
     e.fields["rules"] = documents(&[hours()]);
     let env = c.sign(&e);
     c.installed(env, &l);
+    c.recorder = Some(home.clone());
     const LAST: i64 = 32_390;
     for at in [EARLY, OPEN, OPEN + 10, OPEN + 20, LAST, LAST + 100, LAST + 130] {
         for act in ["law.amend", "law.recover", "law.veto"] {
@@ -346,7 +378,7 @@ fn not_runnable(out: &mut Out) {
 }
 
 fn endings(out: &mut Out) {
-    const RULE: &str = "Ending members and leaving ask no rule anything, so every reader agrees: a rule is taken to say yes. A grant that only a member and a rule hold together ends with the member; one the rule alone would open stays. Whoever would hold a grant if every rule said yes may leave it, and rules alone leave nothing.";
+    const RULE: &str = "Ending members and leaving ask no rule anything, so every reader agrees: a rule is taken to say yes. A grant that only a member and a rule hold together ends with the member; one the rule alone would open stays. Whoever would hold a grant if every rule said yes may leave it, if nobody else may ever hold it. One that rules alone would open is nobody's to leave.";
     let agent = || key(&*AGENT_K);
     let mut c = plain_library("What a member held with a rule ends with it", RULE);
     let l = granting(&c, [
@@ -381,13 +413,11 @@ fn endings(out: &mut Out) {
     c.owned.insert(app, ruled);
     let me = c.id();
     let seen = [(me.as_str(), c.revision())];
-    for (id, signer) in [("held", sg![A]), ("either", sg![A]), ("ruled", sg![K1]), ("through", sg![K1])] {
+    for (id, signer) in [("held", sg![A]), ("either", sg![A]), ("ruled", sg![K1]), ("either", sg![K1]), ("through", sg![K1])] {
         c.refuse(c.sign(&c.leave(&me, id, 2, &seen, signer, 130)), "badSignature");
     }
-    for (id, at) in [("held", 130), ("either", 140)] {
-        let env = c.sign(&c.leave(&me, id, 2, &seen, sg![K1], at));
-        c.left(env, &me, id, 2);
-    }
+    let env = c.sign(&c.leave(&me, "held", 2, &seen, sg![K1], 130));
+    c.left(env, &me, "held", 2);
     c.write(out, "rule-leave");
 }
 
@@ -410,6 +440,7 @@ fn readers(out: &mut Out) {
 
     // The rule may hold the act itself: an owner makes keys in office hours.
     let mut c = library("Keys made in office hours", READS);
+    c.recorder = Some(c.home_by(sg![A, B], 110));
     made(&mut c, "namespace.add", sg![A], 120);
     let mut l = granting(&c, [with(&grant("hours", both(key(&*A), office()), &["rekey"]), json!({"reach": "sensitive"}))]);
     l["levels"]["rekey"] = json!("sensitive");

@@ -189,7 +189,8 @@ console.log(`signed: ${cases.length} cases, ${entries} entries`);
 const founding = json("../founding/genesis.json");
 for (const c of founding.cases) expectSame(`founding: ${c.why}`, founds(c.entry, founding.now), c.expect);
 if (founding.cases.length === 0) wrong.push("no first entry was found");
-expectSame("the policy and the daily limits listed", { policy: POLICY, rate: RATE, rateHours: 24, rateEighths: EIGHTHS }, json("../format.json").founding);
+expectSame("the policy and the daily limits listed", { policy: POLICY, rate: RATE, rateHours: 24, rateEighths: EIGHTHS },
+  (({ rateBytes: _, ...listed }) => listed)(json("../format.json").founding));
 console.log(`founding: ${founding.cases.length} first entries`);
 
 // ---- the check of a request that someone carried -----------------------------------------------

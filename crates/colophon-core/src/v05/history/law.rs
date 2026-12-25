@@ -28,8 +28,8 @@ mod leaving;
 mod ruling;
 mod writing;
 
-pub use ruling::RULES;
-pub(crate) use ruling::{may_give_up, willing, LAW_AMEND, LAW_RECOVER, LAW_VETO};
+pub use ruling::{Asked, RULES};
+pub(crate) use ruling::{willing, LAW_AMEND, LAW_RECOVER, LAW_VETO};
 pub(super) use ruling::permitted;
 use ruling::{decided, Rules};
 pub(crate) use writing::Retained;
@@ -86,12 +86,17 @@ pub(crate) fn check_key_proof(
     }
 }
 
-/// The body and issued time an authority receipt can name.
+/// The body and issued time of an entry whose receipt belongs to the history: whether an entry of
+/// a 1.0 library is judged when it was recorded depends on the law it stands under, so whatever
+/// receipt there is of one is kept and passed on with it.
 pub fn recording_target(bytes: &[u8]) -> Option<(String, i64)> {
     let entry = super::parse_entry(bytes).ok()?;
-    entry
-        .needs_law_recording()
-        .then_some((entry.env.digest, entry.issued))
+    (entry.is_v1() && entry.seq > 1).then_some((entry.env.digest, entry.issued))
+}
+
+/// Whether the ordering home records this entry whatever the law says of its signers.
+pub fn always_recorded(bytes: &[u8]) -> bool {
+    super::parse_entry(bytes).is_ok_and(|entry| entry.needs_law_recording())
 }
 
 /// Bind the exact replacement law and the verified revisions visible to the author.
@@ -862,10 +867,10 @@ impl State {
     /// Whether a key of the library opens what the library holds: the law lets it read, or it
     /// can change the rules alone (it could let itself read), as a passkey that restores the
     /// library on a device with nothing yet.
-    pub(crate) fn controller_may_read(&self, id: &str, at_ms: i64) -> bool {
+    pub(crate) fn controller_may_read(&self, id: &str, asked: impl Into<Asked>) -> bool {
         let keys = [id.to_owned()];
         self.signer_directory().contains_key(id)
-            && (self.permits_by_keys(&keys, "read", at_ms)
+            && (self.permits_by_keys(&keys, "read", asked)
                 || (self.adopted()
                     && model::speaks(&self.world(), &keys, &self.law_in_force().amend)))
     }
@@ -1442,7 +1447,7 @@ impl State {
         &self,
         act: &str,
         keys: &[String],
-        at_ms: i64,
+        asked: impl Into<Asked>,
     ) -> Result<()> {
         if !self.adopted() {
             let eligible = match self.immediate_signature_rule(act) {
@@ -1457,7 +1462,7 @@ impl State {
                 return Err(bad_signature("ineligible signers for the entry's rule"));
             }
         }
-        if !self.decides_at(keys, act, at_ms)? {
+        if !self.decides_at(keys, act, asked)? {
             // More than one voice decides here: say so, for an owner who is one of them.
             if self.adopted() && keys.iter().any(|id| self.controller_in_law(id)) {
                 return Err(bad_signature("the entry's rule is not met: other owners must sign this too"));
@@ -1469,11 +1474,12 @@ impl State {
 
     /// The act a `renew` is judged as. One that gives no more time only seals what the law
     /// already lets the member read, so whoever may start a new key there may do it.
-    pub(crate) fn renew_act(&self, gives_time: bool, keys: &[String], at_ms: i64) -> Result<&'static str> {
+    pub(crate) fn renew_act(&self, gives_time: bool, keys: &[String], asked: impl Into<Asked>) -> Result<&'static str> {
+        let asked = asked.into();
         if !gives_time
             && self.adopted()
-            && !self.decides_at(keys, "renew", at_ms)?
-            && self.decides_at(keys, "rekey", at_ms)?
+            && !self.decides_at(keys, "renew", asked)?
+            && self.decides_at(keys, "rekey", asked)?
         {
             Ok("rekey")
         } else {
@@ -1702,6 +1708,12 @@ impl State {
         })
     }
 
+    /// The member that records an entry made now.
+    pub(crate) fn recording_home(&self, now_ms: i64) -> Option<String> {
+        let home = self.law_recording_home()?;
+        home.expires_ms.is_none_or(|end| now_ms <= end).then_some(home.id)
+    }
+
     pub(super) fn law_receipt_time(
         &self,
         entry: &Entry,
@@ -1805,8 +1817,9 @@ impl State {
         receipt.into_iter().chain(first_head).min().ok_or_else(held)
     }
 
-    /// When the ordering home recorded an act.
-    fn act_time(
+    /// When the ordering home recorded an act, or another entry that is judged at that time
+    /// ([`state::judged`]).
+    pub(super) fn act_time(
         &self,
         entry: &Entry,
         pending: &Pending,
@@ -1818,7 +1831,7 @@ impl State {
             _ => self.recording_time(entry, self.law_recording_home().as_ref(), pending, heads)?,
         };
         if received > now_ms {
-            return Err(Outcome::Held("the act's recording is in the future".into()));
+            return Err(Outcome::Held("the entry's recording is in the future".into()));
         }
         Ok(received)
     }
@@ -1864,6 +1877,7 @@ impl State {
         pending: &Pending,
         heads: &HeadSet,
         now_ms: i64,
+        asked: Asked,
     ) -> std::result::Result<Self, Outcome> {
         let (operation, mut fields) = self.law_fields(entry)?;
         let enact = operation == "enact";
@@ -1976,11 +1990,16 @@ impl State {
             .iter()
             .map(|key| model::Signed { key: key.clone(), statement: statement.clone() })
             .collect();
-        let (founded, _) = self.owned_laws(
+        let owned = self.owned_laws(
             fields.opt_value("accounts")?,
             fields.opt_value("founded")?,
             law.is_some(),
-        )?;
+        );
+        // What is from a newer format is that only if the signers may do this at all.
+        let (founded, newer_law) = match owned {
+            Err(newer @ Failure::NewerFormat(_)) => (BTreeMap::new(), Some(newer)),
+            read => (read?.0, None),
+        };
         let kept = if operation == "settle" { Some(fields.value("kept")?) } else { None };
         let admits = operation == "admit";
         let ends = operation == "end";
@@ -1989,10 +2008,9 @@ impl State {
         let shares = shares_in(&members) || shares_in(&given);
         // Against the keys the change itself brings too: it may wait, and could never take effect.
         let points = next.as_ref().map_or(&self.points, |next| &next.points);
-        // A member from a newer format is that only if the signers may let members in at all.
         let (admitted, unread) = match self.admitted_members(members, entry, points, law.is_some(), admits) {
             Err(newer @ Failure::NewerFormat(_)) => (Vec::new(), Some(newer)),
-            read => (read?, None),
+            read => (read?, newer_law),
         };
         let removed = removed_members(fields.opt_value("removed")?, law.is_some() || ends)?;
         let retained = fields.opt_value("retained")?;
@@ -2020,18 +2038,18 @@ impl State {
                 matches!(&statement.what, model::What::Act(act) if ["member.add", "member.access"].contains(&act.as_str())),
                 "expected the act that lets members in",
             )?;
-            permitted(self.answer_statement(&signed, &statement, entry.issued), "the signers may not let members in")?;
+            permitted(self.answer_statement(&signed, &statement, asked), "the signers may not let members in")?;
             if let Some(newer) = unread {
                 return Err(newer.into());
             }
-            return Ok(self.admit(entry, &statement, &keys, admitted, access)?);
+            return Ok(self.admit(entry, &statement, asked, &keys, admitted, access)?);
         }
         if ends {
             require(
                 directory.len() == self.signer_directory().len(),
                 "ending a member adds no keys",
             )?;
-            permitted(self.answer_statement(&signed, &statement, entry.issued), "the signers may not end members")?;
+            permitted(self.answer_statement(&signed, &statement, asked), "the signers may not end members")?;
             return Ok(self.end_members(entry, &statement, &removed)?);
         }
         if let Some(kept) = kept {
@@ -2045,7 +2063,7 @@ impl State {
                 "expected the statement that settles a fork",
             )?;
             permitted(
-                self.speaks_in(&world.restrict(&statement.seen), &keys, LAW_AMEND, entry.issued),
+                self.speaks_in(&world.restrict(&statement.seen), &keys, LAW_AMEND, asked),
                 "settling a fork requires the amend validator",
             )?;
             // What the signers had not seen when the fork came waits no longer.
@@ -2107,7 +2125,7 @@ impl State {
                     file::Reading::Malformed(detail) => return Err(malformed(detail).into()),
                 };
                 let door = if recovery { ruling::LAW_RECOVER } else { ruling::LAW_AMEND };
-                if !decided(self.speaks_in(&visible, &keys, door, entry.issued))? {
+                if !decided(self.speaks_in(&visible, &keys, door, asked))? {
                     let detail = if recovery {
                         "the signers cannot speak for recovery".to_owned()
                     } else {
@@ -2206,7 +2224,7 @@ impl State {
                     "expected a cancellation statement",
                 )?;
                 permitted(
-                    self.cancels_in(&world.restrict(&statement.seen), &keys, entry.issued),
+                    self.cancels_in(&world.restrict(&statement.seen), &keys, asked),
                     "cancellation requires the amend or veto validator",
                 )?;
                 // Cancellation changes only the revision. Descriptors used to verify
@@ -2537,6 +2555,7 @@ impl State {
         &self,
         entry: &Entry,
         statement: &model::Statement,
+        asked: Asked,
         signers: &[String],
         admitted: Vec<MemberRecord>,
         access: Vec<AccessChange>,
@@ -2555,7 +2574,7 @@ impl State {
                 for mut member in admitted {
                     waiting.check_brought(&member.request)?;
                     member.via =
-                        self.check_admission(act, signers, entry.issued, &member.terms, Some(&statement.seen))?;
+                        self.check_admission(act, signers, asked, &member.terms, Some(&statement.seen))?;
                     // The member's grant joins the law when the entry is finished.
                     next.let_in(member)?;
                 }
@@ -2567,7 +2586,7 @@ impl State {
                 )?;
                 for change in access {
                     waiting.check_given(&change)?;
-                    next.give_more(entry, change, Some((signers, &statement.seen)))?;
+                    next.give_more(entry, change, Some((signers, &statement.seen, asked)))?;
                 }
             }
             _ => return Err(malformed("only member.add and member.access admit")),
@@ -2642,7 +2661,7 @@ impl State {
         &mut self,
         entry: &Entry,
         change: AccessChange,
-        admitting: Option<(&[String], &handing::Revisions)>,
+        admitting: Option<(&[String], &handing::Revisions, Asked)>,
     ) -> Result<()> {
         let AccessChange {
             member,
@@ -2661,10 +2680,10 @@ impl State {
             .ok_or_else(|| malformed("access for an unknown member"))?;
         let m = &self.members[index];
         let via = match admitting {
-            Some((signers, seen)) => self.check_extension(
+            Some((signers, seen, asked)) => self.check_extension(
                 "member.access",
                 signers,
-                entry.issued,
+                asked,
                 m,
                 expires_ms,
                 &records,
@@ -2781,7 +2800,8 @@ impl State {
 
     /// The laws an entry founds or replaces for accounts this library owns. Each must leave
     /// its amend rule with this library, so nobody else can change it, and none may take the
-    /// id of this library or of another library already known here.
+    /// id of this library or of another library already known here. A law in a later version is
+    /// from a newer format, once everything this version can read is sound.
     /// The laws of owned accounts an entry carries, and the nonces of those it founds. In a 1.0
     /// library an account the library does not own yet is founded: its id must be the one its
     /// founding law and nonce give, so nobody can choose it.
@@ -2822,9 +2842,21 @@ impl State {
         require(!laws.is_empty(), "an empty accounts member is left out")?;
         let target = self.account().as_str();
         let mut out = BTreeMap::new();
+        require(
+            founded.keys().all(|id| laws.contains_key(id)),
+            "a nonce is for an account the entry carries",
+        )?;
+        let mut newer = None;
         for (id, value) in laws {
-            let file::Reading::Law(law) = file::open_law_value(&value) else {
-                return Err(malformed("unreadable owned law"));
+            let law = match file::open_law_value(&value) {
+                file::Reading::Law(law) => law,
+                file::Reading::UpdateRequired(version) if self.is_v1() => {
+                    newer = Some(Failure::NewerFormat(format!(
+                        "an owned account's law in language version {version} requires an update"
+                    )));
+                    continue;
+                }
+                _ => return Err(malformed("unreadable owned law")),
             };
             require(
                 file::law_json_normal(&law) == value,
@@ -2858,11 +2890,7 @@ impl State {
             }
             out.insert(id, *law);
         }
-        require(
-            founded.keys().all(|id| out.contains_key(id)),
-            "a nonce is for an account the entry carries",
-        )?;
-        Ok((out, founded))
+        newer.map_or(Ok((out, founded)), Err)
     }
 
     /// Whether a key a change of law brings in must prove it is held: in a 1.0 library, unless

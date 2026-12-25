@@ -9,6 +9,7 @@ mod forks;
 mod founding;
 mod going;
 mod kinds;
+mod recording;
 pub mod records;
 mod rules;
 pub mod limits;
@@ -193,6 +194,9 @@ struct Case {
     stops: Option<(Value, &'static str)>,
     receipts: Vec<Value>,
     heads: Vec<Value>,
+    /// The home that records every entry of the case at the entry's own time, unless the case has
+    /// a receipt for it already.
+    recorder: Option<Key>,
     libraries: BTreeMap<String, Vec<Value>>,
     now: i64,
     law: Value,
@@ -233,6 +237,7 @@ impl Case {
             stops: None,
             receipts: vec![],
             heads: vec![],
+            recorder: None,
             libraries: BTreeMap::new(),
             now: 86_400,
             law: derived_law(owner),
@@ -479,9 +484,12 @@ impl Case {
         (home, law, json!({"request": request, "terms": terms, "shares": []}))
     }
     fn receipt(&self, home: &Key, entry: &Value, at: i64) -> Value {
+        self.received(home, entry, &ts(at))
+    }
+    fn received(&self, home: &Key, entry: &Value, at: &str) -> Value {
         envelope(
             &json!({"protocol": "colophon/receipt/5", "account": self.id(),
-                    "object": sha(&body_of(entry)), "received": ts(at), "by": home.id}),
+                    "object": sha(&body_of(entry)), "received": at, "by": home.id}),
             home,
         )
     }
@@ -503,6 +511,15 @@ impl Case {
         let mut entries = self.chain.envs.clone();
         entries.extend(self.aside.iter().map(|(e, _)| e.clone()));
         entries.extend(self.unjudged.iter().cloned().chain(self.stops.iter().map(|(e, _)| e.clone())));
+        if let Some(home) = self.recorder.clone() {
+            let mut known: BTreeSet<String> = self.receipts.iter().map(|r| fstr(r, "object")).collect();
+            for env in entries.iter().skip(1).filter(|e| e.get("signature").is_some()) {
+                if known.insert(sha(&body_of(env))) {
+                    let received = fstr(env, "issued");
+                    self.receipts.push(self.received(&home, env, &received));
+                }
+            }
+        }
         let aside: Map<String, Value> = self
             .aside
             .iter()
@@ -611,6 +628,7 @@ pub fn build(format: &Value) -> Out {
     founding::cases(&mut out);
     going::cases(&mut out);
     kinds::cases(&mut out);
+    recording::cases(&mut out);
     records::cases(&mut out);
     rules::cases(&mut out);
     limits::cases(&mut out);
@@ -1781,7 +1799,6 @@ fn owned_accounts(out: &mut Out) {
         with(&founding, json!({"amend": key(&app_key)})),
         with(&founding, json!({"recovery": key(&app_key)})),
         with(&founding, json!({"amend": account(&me, "use")})),
-        with(&founding, json!({"version": 2})),
     ] {
         let id = account_of(&wrong, "notes");
         c.refuse(
@@ -1889,6 +1906,25 @@ fn owned_accounts(out: &mut Out) {
     c.refuse(carry(&c, &same, json!({id.clone(): replaced}), json!(null), 120), "malformed");
     c.answer(sg![app_key], "notes.write", 120, true);
     c.write(out, "owned-account-last-revision");
+
+    let mut c = Case::new(
+        "An app whose law is in a later version of the language",
+        "A later version of an owned account's law is newerFormat as one of the library's own is: only when the signers could have made the change, and the history stops there. What is wrong whatever the version is still malformed.",
+        &a,
+    );
+    let later = with(&founding, json!({"version": 2, "somethingNew": true}));
+    let id = account_of(&later, "notes");
+    let named = with(&l, json!({"grants": [grant("app:notes", account(&id, "use"), &["notes.write"])]}));
+    let founds = |c: &Case, founded: Value| carry(c, &named, json!({id.clone(): later}), founded, 60);
+    c.refuse(founds(&c, json!({me.clone(): "notes"})), "malformed");
+    c.refuse(founds(&c, json!({id.clone(): ""})), "malformed");
+    let mut e = c.change("amend", &named, sg![B], 60);
+    e.keys = vec![descriptor(&*B, "Other")];
+    e.fields["accounts"] = json!({id.clone(): later});
+    e.fields["founded"] = json!({id.clone(): "notes"});
+    c.refuse(c.sign(&e), "badSignature");
+    c.stops = Some((founds(&c, json!({id.clone(): "notes"})), "newerFormat"));
+    c.write(out, "owned-account-later-version");
 }
 
 /// A library with a home, an app it owns, and a helper in the app's own law. The app may write
@@ -2125,6 +2161,39 @@ fn departures(out: &mut Out) {
         c.refuse(c.sign(&e), "badSignature");
     }
     c.write(out, "leave-open-account");
+
+    let mut c = Case::new(
+        "A grant that several hold is left by all of them",
+        "A grant is left only by keys that together are all who may ever hold it, themselves or through an account the library owns. One of several cannot end it for the others, though it uses the grant alone: that takes an end or a change of law.",
+        &a,
+    );
+    let me = c.id();
+    let founding = with(&law(at_least(1, &[key(&b), key(&*K2)])), json!({"amend": account(&me, "amend")}));
+    let app = account_of(&founding, "desk");
+    let (one, two) = (key(&b), key(&*K1));
+    let mut l = c.next(json!({"defaultLevel": "use"}));
+    l["grants"].as_array_mut().unwrap().extend([
+        grant("either", at_least(1, &[one.clone(), two.clone()]), &["notes.write"]),
+        grant("both", at_least(2, &[one, two]), &["notes.write"]),
+        grant("desk", account(&app, "use"), &["notes.write"]),
+    ]);
+    let mut e = c.change("amend", &l, sg![a], 60);
+    e.keys = vec![descriptor(&b, "Two"), descriptor(&*K1, "Desk"), descriptor(&*K2, "Tablet")];
+    e.fields["accounts"] = json!({app.clone(): founding});
+    e.fields["founded"] = json!({app.clone(): "desk"});
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.owned.insert(app.clone(), founding);
+    let seen = [(me.as_str(), 1), (app.as_str(), 0)];
+    for (id, some, all) in [("either", sg![b], sg![b, K1]), ("both", sg![K1], sg![K1, b]), ("desk", sg![K2], sg![K2, b])] {
+        for signers in [some, sg![a]] {
+            c.refuse(c.sign(&c.leave(&me, id, 1, &seen, signers, 120)), "badSignature");
+        }
+        let env = c.sign(&c.leave(&me, id, 1, &seen, all, 120));
+        c.left(env, &me, id, 1);
+    }
+    c.answer(sg![b], "notes.write", 130, false);
+    c.write(out, "leave-shared");
 }
 
 /// A change waits that writes a grant anew, in the library's law and in its app's, and the
@@ -2328,6 +2397,8 @@ fn approvers(out: &mut Out) {
         }));
         l["grants"].as_array_mut().unwrap().push(approver.clone());
         c.amend_with(&l, vec![descriptor(&*B, "Recovery"), descriptor(&*K1, "CI")], sg![A], 60);
+        // The approver's grant has an end, so what it lets in is judged when the home records it.
+        c.recorder = Some(home.clone());
         (c, home)
     };
     let reads = |at: i64| json!({"services": [{"audience": AUD, "purposes": ["task.read"]}], "expires": ts(at)});
@@ -2437,6 +2508,7 @@ fn approvers(out: &mut Out) {
         chain: c.chain.clone(),
         law: c.law.clone(),
         receipts: c.receipts.clone(),
+        recorder: Some(home.clone()),
         ..Case::new("", "", &a)
     };
     c.write(out, "admit-while-waiting");
@@ -2480,6 +2552,7 @@ fn approvers(out: &mut Out) {
         receipts: c.receipts.clone(),
         members: c.members.clone(),
         ended: c.ended.clone(),
+        recorder: Some(home),
         ..Case::new("", "", &a)
     };
     let env = lets_in(&c, &ci, asks(&c.id(), &late, &late_agree, reads(3_000)), 130);

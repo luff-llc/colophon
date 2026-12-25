@@ -112,11 +112,17 @@ impl Session {
         self.adopt_or_wait(evidence)
     }
 
+    /// The change this key just made, by its entry's digest: the library's latest, or one that
+    /// waits for the home to record it.
+    pub(crate) fn latest_change(&self) -> String {
+        self.engine.awaits_recording().unwrap_or_else(|| self.engine.account().head().1)
+    }
+
     /// [`Self::adopt`], with the waiting change's ID when the law holds it.
     pub(crate) fn adopt_or_wait(&mut self, evidence: LawEvidence) -> CliResult<Option<String>> {
         let waits = matches!(evidence.change(), LawChange::Propose(_));
         self.adopt(evidence)?;
-        Ok(waits.then(|| self.engine.account().head().1))
+        Ok(waits.then(|| self.latest_change()))
     }
 
     /// A named act that lets nobody in. Giving a member more is also open to a key that may do
@@ -175,6 +181,11 @@ impl Session {
         let keys: BTreeSet<_> =
             self.engine.account().controllers().into_iter().map(|c| c.id).collect();
         let mut stores = self.stage_action_with(action, others)?;
+        // Nothing follows a change that counts once the home has recorded it: an owner's next
+        // sync makes the keys it leaves owed.
+        if self.engine.awaits_recording().is_some() {
+            return self.commit_actions(&stores);
+        }
         let me = self.id().to_owned();
         let signers = std::slice::from_ref(&me);
         let account = self.engine.account();
@@ -370,7 +381,7 @@ fn signed(
         ..Done::default()
     };
     s.sign_and_install(evidence, approval, (!held).then_some(&mut done))?;
-    done.proposal = held.then(|| s.engine.account().head().1);
+    done.proposal = held.then(|| s.latest_change());
     done.revision = publish_law(env, s)?;
     Ok(done)
 }
@@ -635,7 +646,7 @@ pub fn write(
         _ => None,
     };
     s.sign_and_install(evidence, approval.as_ref(), binding.as_mut())?;
-    let proposal = (done == "propose").then(|| s.engine.account().head().1);
+    let proposal = (done == "propose").then(|| s.latest_change());
     let rev = publish_law(env, &mut s)?;
     if let Some(id) = proposal {
         return Ok(ok(

@@ -20,10 +20,9 @@ pub use state::{
     check_pending_transition, check_pending_veto, Activation, Claim, CombinedLibrary, HomeStatus,
     MemberRecord, NotCurrent, Principal, State, Suspension,
 };
-pub(crate) use state::{check_pending_veto_with, check_transition, descendants, TCheck};
+pub(crate) use state::{awaits_recording, check_pending_veto_with, check_transition, descendants, TCheck};
 
 use crate::v05::{Failure, Unknown};
-use colophon_law::rules::Answer;
 use envelope::AuthEnvelope;
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
@@ -1140,8 +1139,10 @@ impl Folder<'_> {
             let before = self.before(s, seq).ok_or_else(|| {
                 state::Outcome::Held("the history before the fork is not held".into())
             })?;
-            let answer = before.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, e.issued);
-            law::permitted(answer, "the signers could not change the law before the fork")?;
+            state::judged(s, e, self.pending, self.heads, self.now_ms, |asked| {
+                let answer = before.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, asked);
+                Ok(law::permitted(answer, "the signers could not change the law before the fork")?)
+            })?;
         }
         Ok(next)
     }
@@ -1219,23 +1220,21 @@ impl Folder<'_> {
         ends
     }
 
-    /// Whether `e` is valid at the end of the line that leads to it from `s`.
-    fn leads_to(&self, s: &State, e: &Entry) -> bool {
+    /// The state `e` stands in, if it is valid at the end of the line that leads to it from `s`.
+    fn leads_to(&self, s: &State, e: &Entry) -> Option<State> {
         let mut line = vec![e];
         while let Some(previous) = line.last().filter(|e| e.seq > s.seq() + 1).and_then(|e| e.previous.as_ref()) {
             let Some(e) = self.held(line[line.len() - 1].seq - 1, previous).next() else {
-                return false;
+                return None;
             };
             line.push(e);
         }
-        let mut st = s.clone();
+        let (mut before, mut st) = (None, s.clone());
         for e in line.into_iter().rev() {
-            let Some(next) = self.held(e.seq, &e.env.digest).find_map(|e| self.step(&st, e).ok()) else {
-                return false;
-            };
-            st = next;
+            let next = self.held(e.seq, &e.env.digest).find_map(|e| self.step(&st, e).ok())?;
+            before = Some(std::mem::replace(&mut st, next));
         }
-        true
+        before
     }
 
     /// The side of a fork that a `settle` on it keeps, in a 1.0 library. Its signers may change the
@@ -1265,13 +1264,18 @@ impl Folder<'_> {
                 .collect();
             others.iter().all(|(_, stands)| stands.is_none())
                 && settles.iter().any(|e| {
-                    e.settles().is_some_and(|(_, digest)| digest == entry.env.digest)
-                        && self.leads_to(after, e)
-                        && others.iter().all(|&(j, _)| {
+                    let kept = e.settles().is_some_and(|(_, digest)| digest == entry.env.digest);
+                    kept && self.leads_to(after, e).is_some_and(|stands| {
+                        others.iter().all(|&(j, _)| {
                             ends[j].get_or_init(|| self.ends(&valid[j].1)).iter().all(|end| {
-                                end.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, e.issued) == Answer::Yes
+                                state::judged(&stands, e, self.pending, self.heads, self.now_ms, |asked| {
+                                    let answer = end.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, asked);
+                                    Ok(law::permitted(answer, "a side does not let them choose")?)
+                                })
+                                .is_ok()
                             })
                         })
+                    })
                 })
         };
         let mut sides = (0..valid.len()).filter(|&i| kept(i));

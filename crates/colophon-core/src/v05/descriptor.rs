@@ -526,7 +526,7 @@ impl RateLimit {
     pub fn entries(&self) -> u64 {
         self.entries
     }
-    /// Envelope bytes per 24 hours.
+    /// Bytes of entries, each counted by its canonical body, per 24 hours.
     pub fn bytes(&self) -> u64 {
         self.bytes
     }

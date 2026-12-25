@@ -12,7 +12,7 @@ fn reads(at: i64) -> Value {
 /// A grant to let agents in, for `holder`.
 fn approver(id: &str, holder: Value) -> Value {
     json!({"id": id, "holder": holder, "acts": ["member.add", format!("{AUD}#task.read")],
-           "passOn": true, "reach": "sensitive", "since": 0, "expires": T0_SECONDS + 7_200})
+           "passOn": true, "reach": "sensitive", "since": 0})
 }
 /// The agent let in by `by`, who has seen these accounts beside the library.
 fn lets_in(c: &Case, by: &dyn Signer, seen: &[(&str, u64)], at: i64) -> Value {

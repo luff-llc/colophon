@@ -829,7 +829,25 @@ impl Session {
     /// Catch up with every current home of the account and publish what this member holds
     /// that the home does not. Honours a home's `Retry-After`. The key of the library that made its
     /// latest change then does what is due (`Account::begin_upkeep`) and publishes that too.
+    ///
+    /// A change made here that counts only once the home has recorded it is an error when that did
+    /// not happen, for nothing keeps it after this.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
+        let change = self.engine.awaits_recording();
+        let synced = self.sync_all(env);
+        if change.is_none_or(|change| self.engine.account().branch_digests().contains(&change)) {
+            return synced;
+        }
+        let why = match &synced {
+            Ok(synced) => synced.faults.first().map_or("", String::as_str),
+            Err(e) => e.detail(),
+        };
+        Err(CliError::refused("unavailable", &format!(
+            "Nothing changed. This change counts only once the library's home has recorded it, and it has not. {why}"
+        )))
+    }
+
+    fn sync_all(&mut self, env: &mut Env) -> CliResult<Synced> {
         let mut out = self.exchange(env)?;
         // Access given since this member joined: open those parts too, and read them.
         if out.stopped.is_none() && self.open_new_parts(env)? {
