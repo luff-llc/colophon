@@ -58,9 +58,9 @@ test('a change the home refuses is not kept', async () => {
     // The home is asked again when it said, and the wait reads as it does where a sync is told to wait.
     next = 'not now';
     const error = await add('waits').then(() => undefined, (e: unknown) => e);
-    equal((error as ChangeRefused).refusal, 'refused:conflict');
-    equal(await session.syncNow(), false);
-    equal(session.state.syncState.kind, 'offline');
+    equal((error as ChangeRefused).refusal, 'refused:conflict', 'the home’s code');
+    equal(await session.syncNow(), false, 'it waits');
+    equal(session.state.syncState.kind, 'offline', 'as a sync says');
     expect(session.homeIssues).toEqual([{ home: relay.id, problem: { kind: 'remoteCallRefused', code: 'refused:conflict', retryAfterSeconds: 5 } }]);
     now += 5_001;
     await settled();

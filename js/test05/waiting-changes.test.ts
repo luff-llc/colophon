@@ -115,7 +115,7 @@ test('a home that refuses the key the library owes gets it once, not with every 
     equal(owner.session.notices.heldOff, undefined, 'the next sync settles that');
     later(3_700_000);
     await settle(owner);
-    equal(sent, 3);
+    equal(sent, 3, 'not sent again');
     equal(owner.session.notices.heldOff, 'fork', 'but it stays');
     refusing = false;
     const notes = owner.session.worker as unknown as { journal: { refused: unknown[] } };
