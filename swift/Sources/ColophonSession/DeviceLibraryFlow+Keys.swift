@@ -35,9 +35,9 @@ extension DeviceLibraryFlow {
                 // Until a home recorded it, it can't be finished, whatever the clock says.
                 if removal.recorded || removal.dueMs > Int64(settings.now().timeIntervalSince1970 * 1000) { key.removingAt = Self.date(removal.dueMs) }
                 key.isRemovedWithMore = !removal.removesKeyOnly
-            } else if let due = session.notices.dropsKeyDue(controller.id) {
+            } else if session.notices.dropsKey(controller.id) {
                 key.isBeingRemoved = true
-                key.removingAt = Self.date(due)
+                key.removingAt = session.notices.dropsKeyDue(controller.id).map(Self.date)
             }
             return key
         }

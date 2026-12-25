@@ -538,6 +538,10 @@ public struct SessionNotices: Equatable, Sendable {
             ?? pending.first { !ids.isDisjoint(with: $0.adds) }?.dueMs
     }
 
+    /// Whether a waiting change removes this key. Its time may not be known yet (`dropsKeyDue`).
+    func dropsKey(_ id: String) -> Bool {
+        waiting.contains { $0.dropsKeys.contains(id) } || pending.contains { $0.removes.contains(id) }
+    }
     /// The same for a waiting change that removes this key.
     func dropsKeyDue(_ id: String) -> Int64? {
         waiting.first { $0.dropsKeys.contains(id) }?.dueMs ?? pending.first { $0.removes.contains(id) }?.dueMs
