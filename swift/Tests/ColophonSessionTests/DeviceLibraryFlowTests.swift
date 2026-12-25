@@ -2676,6 +2676,7 @@ import ColophonHosts
         try await session.resolve([offered], accept: true, observed: session.observedRevision)
         let brought = try await session.query(namespace: books, name: "book", arguments: JSONEncoder().encode(["id":"two"]))
         #expect(throws: Never.self) { try JSONDecoder().decode(DomainQueryResult<[String: DomainJSON]>.self, from: brought).get() }
+        await helper.refresh()
         for id in ["one", "other"] { try await suggest("addNote", ["id": id, "book": "b", "text": "Note \(id)"]) }
         await session.refresh()
         await helper.lock()
