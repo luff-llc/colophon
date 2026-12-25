@@ -2212,6 +2212,11 @@ function purposesCover(asked: readonly string[], granted: readonly string[]): bo
 export function servicesCover(services: readonly ServiceTerms[], audience: string, purpose: string): boolean {
   return purpose === 'colophon.membership' || services.some(s => s.audience === audience && purposesCover(s.purposes, [purpose]));
 }
+/** Whether date `a` is after `b`. A date has two spellings (§2.2), with and without milliseconds, that don't sort as text; the core refuses any other. */
+function isLater(a: string, b: string): boolean {
+  const full = (date: string): string => date.length === 20 ? `${date.slice(0, 19)}.000Z` : date;
+  return full(a) > full(b);
+}
 /**
  * The terms an approver grants for a request (its terms `requestTermsJson`), narrowed by `grant` (`ServiceGrant`): the
  * services it names and no other; the records it names, or as asked when it names neither records nor a service; `expires`
@@ -2243,7 +2248,7 @@ export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = {}
   // Sessions sign only for services.
   if (services.length === 0 || grant.sessions === false) delete terms.depth;
   if (grant.expires !== undefined) {
-    if (typeof terms.expires === 'string' && grant.expires > terms.expires) throw new SessionError('invalidCommand');
+    if (typeof terms.expires === 'string' && isLater(grant.expires, terms.expires)) throw new SessionError('invalidCommand');
     terms.expires = grant.expires;
   }
   if (grant.conditions !== undefined && grant.conditions.length > 0) {

@@ -2185,6 +2185,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         /** Whether `services` name `purpose` at exactly `audience`. A membership proof (`colophon.membership`) needs none. */
         fun servicesCover(services: List<ServiceTerms>, audience: String, purpose: String): Boolean =
             purpose == "colophon.membership" || services.any { it.audience == audience && purposesCover(it.purposes, listOf(purpose)) }
+        /** Whether date `a` is after `b`. A date has two spellings (§2.2), with and without milliseconds, that don't sort as text; the core refuses any other. */
+        private fun isLater(a: String, b: String): Boolean {
+            fun full(date: String) = if (date.length == 20) date.take(19) + ".000Z" else date
+            return full(a) > full(b)
+        }
         /**
          * The request's terms narrowed by `grant` (`ServiceGrant`): the services it names and no other; the records it
          * names, or as asked when it names neither records nor a service; `expires` no later than a requested one;
@@ -2212,7 +2217,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if (services.isEmpty() || !grant.sessions) terms.remove("depth")
             grant.expires?.let { expires ->
                 val held = terms["expires"] as? String
-                if (held != null && expires > held) throw SessionError.InvalidCommand()
+                if (held != null && isLater(expires, held)) throw SessionError.InvalidCommand()
                 terms["expires"] = expires
             }
             grant.conditionsJson?.let { text ->

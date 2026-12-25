@@ -64,6 +64,17 @@ struct GrantNarrowingTests {
         }
     }
 
+    /// Milliseconds are later than none, and three zeros are the same moment.
+    @Test func anEndIsComparedAsAMomentNotAsText() throws {
+        let asked = #"{"expires":"2026-11-01T00:00:00Z","records":[{"access":"read","namespace":"notes"}]}"#
+        func end(_ date: String) throws -> String { try SessionWorker.narrowed(requestTerms: asked, grant: ServiceGrant(expires: date)) }
+        #expect(throws: SessionError.invalidCommand) { try end("2026-11-01T00:00:00.500Z") }
+        #expect(try object(end("2026-11-01T00:00:00.000Z"))["expires"] as? String == "2026-11-01T00:00:00.000Z")
+        #expect(throws: SessionError.invalidCommand) {
+            try SessionWorker.checkBounds(requestTerms: asked, options: RecordGrantOptions(namespaces: nil, access: nil, expires: "2026-11-01T00:00:00.500Z", writeBudget: nil))
+        }
+    }
+
     @Test func lettingInGrantsRecordsAndTheirLimitsOnly() throws {
         let asked = #"{"depth":2,"expires":"2027-01-01T00:00:00Z","import":true,"records":[{"access":"read","namespace":"notes"}],"serves":["home"],"services":[{"audience":"https://a.test","purposes":["a.b"]}],"writes":5}"#
         #expect(try object(SessionWorker.letInTerms(requestTerms: asked, services: [], grant: nil)).keys.sorted() == ["expires", "records", "writes"])

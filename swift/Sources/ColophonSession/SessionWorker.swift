@@ -251,13 +251,19 @@ actor SessionWorker {
     nonisolated static func servicesCover(_ services: [ServiceTerms], audience: String, purpose: String) -> Bool {
         purpose == "colophon.membership" || services.contains { $0.audience == audience && purposesCover($0.purposes, [purpose]) }
     }
+    /// Whether date `a` is after `b`. A date has two spellings (§2.2), with and without milliseconds, that don't sort as
+    /// text; the core refuses any other.
+    nonisolated private static func isLater(_ a: String, than b: String) -> Bool {
+        func full(_ date: String) -> String { date.utf8.count == 20 ? String(date.dropLast()) + ".000Z" : date }
+        return full(a) > full(b)
+    }
     /// Refuses `options` that would widen the request's own bounds (`invalidCommand`): an expiry later than a requested
     /// one, a write budget larger than a requested one, or a namespace it doesn't ask for. `narrowed(requestTerms:options:)` replaces both as given, and
     /// the core does not compare them with the request (the approver sets them), so this is checked against the request
     /// as signed before anything is composed or signed.
     nonisolated static func checkBounds(requestTerms: String, options: RecordGrantOptions) throws {
         guard let terms = (try? JSONSerialization.jsonObject(with: Data(requestTerms.utf8))) as? [String: Any] else { throw SessionError.invalidCommand }
-        if let expires = options.expires, let asked = terms["expires"] as? String, expires > asked { throw SessionError.invalidCommand }
+        if let expires = options.expires, let asked = terms["expires"] as? String, isLater(expires, than: asked) { throw SessionError.invalidCommand }
         if let budget = options.writeBudget, let asked = (terms["writes"] as? NSNumber)?.uint64Value, budget > asked { throw SessionError.invalidCommand }
         if let named = options.namespaces {
             let asked = Set((terms["records"] as? [[String: Any]] ?? []).compactMap { $0["namespace"] as? String })
@@ -283,7 +289,7 @@ actor SessionWorker {
         // `depth` lets the member start sessions for its services: it goes with them.
         if granted.isEmpty || !grant.sessions { terms["depth"] = nil }
         if let expires = grant.expires {
-            if let held = terms["expires"] as? String, expires > held { throw SessionError.invalidCommand }
+            if let held = terms["expires"] as? String, isLater(expires, than: held) { throw SessionError.invalidCommand }
             terms["expires"] = expires
         }
         if let text = grant.conditionsJSON {

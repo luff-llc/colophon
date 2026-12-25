@@ -112,6 +112,9 @@ class ProvisionGrantTest {
         // Finite requested bounds: an expiry later than requested is refused; the requested write budget is kept as asked.
         val bounded = """{"expires":"2026-11-01T00:00:00Z","records":[{"access":"write","namespace":"notes"}],"writes":5}"""
         assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-12-01T00:00:00Z")) }
+        // Milliseconds are later than none, and three zeros are the same moment.
+        assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-11-01T00:00:00.500Z")) }
+        SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-11-01T00:00:00.000Z"))
         assertEquals("""{"expires":"2026-10-01T00:00:00Z","records":[{"access":"write","namespace":"notes"}],"writes":5}""",
             SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-10-01T00:00:00Z")))
     }

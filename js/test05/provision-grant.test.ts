@@ -95,6 +95,9 @@ test('services in request terms, and a grant that narrows them', () => {
   // Finite requested bounds: an expiry later than requested is refused; the requested write budget is kept as asked.
   const bounded = '{"expires":"2026-11-01T00:00:00Z","records":[{"access":"write","namespace":"notes"}],"writes":5}';
   expect(() => narrowedTerms(bounded, { expires: '2026-12-01T00:00:00Z' })).toThrow();
+  // Milliseconds are later than none, and three zeros are the same moment.
+  expect(() => narrowedTerms(bounded, { expires: '2026-11-01T00:00:00.500Z' })).toThrow();
+  expect(JSON.parse(narrowedTerms(bounded, { expires: '2026-11-01T00:00:00.000Z' }))).toMatchObject({ expires: '2026-11-01T00:00:00.000Z' });
   expect(narrowedTerms(bounded, { expires: '2026-10-01T00:00:00Z' })).toBe('{"expires":"2026-10-01T00:00:00Z","records":[{"access":"write","namespace":"notes"}],"writes":5}');
   expect(narrowedTerms('{"services":[{"audience":"urn:x","purposes":["*"]}]}', { services: [{ audience: 'urn:x', purposes: ['a'] }] })).toBe('{"services":[{"audience":"urn:x","purposes":["a"]}]}');
 });
