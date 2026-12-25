@@ -1284,12 +1284,9 @@ import os
         if case .broughtIn = current { return .broughtIn }
         if bringing {
             // A copy cut off until its permission ended can't go on by itself: the person allows it again, and the copy
-            // goes on once that is in place.
-            let asksAgain = switch plan.importRequest?.state {
-            case .ended, .needsOwner, .pending: choice == .bringIn && !plan.canBringIn && !plan.everythingIn
-            case .finishing, nil: false
-            }
-            if !asksAgain { return .bringing }
+            // goes on once that is in place. Until then every state of the request shows, also one that waits for its
+            // last approval: the approval step is what finishes it.
+            guard choice == .bringIn, plan.importRequest != nil, !plan.canBringIn, !plan.everythingIn else { return .bringing }
         }
         // Everything the earlier library holds is already in the kept one: the bring-in is done, whatever became of
         // the permission it used (it ends after the copy). A record from a build before `broughtIn` lands here too.

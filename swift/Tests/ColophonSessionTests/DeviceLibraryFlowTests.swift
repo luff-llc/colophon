@@ -697,6 +697,10 @@ import ColophonHosts
         try #require(await kept.syncNow())
         let afterWait = try await repair.previewCombineAside(pair)
         #expect(afterWait.importAccessNamespaces == blocked.importAccessNamespaces)
+        // A copy cut off earlier waits for this last approval too, and starts nothing before it.
+        #expect(afterWait.importRequest?.state == .finishing)
+        let unfinished = DeviceLibraryFlow.step(plan: afterWait, choice: .bringIn, bringing: true, facts: .init(), now: clock.date, current: nil)
+        if case .approval(let approval) = unfinished { #expect(approval.finishing) } else { Issue.record("Expected the last approval, got \(unfinished)") }
         if let request {
             #expect(afterWait.importRequest?.code.flatMap(DeviceLibraryFlow.requestEnvelope) == request)
             try await kept.worker.approveImportRequest(request, spaces: blocked.importAccessNamespaces)
