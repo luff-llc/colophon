@@ -1798,6 +1798,13 @@ fn admission_at(st: &State, act: &str, carried: &authority::Carried, by: &Key, a
 }
 
 /// The owner lets `approver` hand out staging deploys for at most an hour, for a day.
+/// The law with its approvers' grants lasting: what one that ends allows takes a home to record it,
+/// and these libraries have none.
+fn lasting(mut law: Law) -> Law {
+    law.grants.iter_mut().filter(|g| g.id.starts_with("approver:")).for_each(|g| g.expires = None);
+    law
+}
+
 fn with_approver() -> (Chain, Host, Key, Key) {
     use colophon_law::modules::named;
     let (owner, approver) = (key(1), key(41));
@@ -1815,7 +1822,7 @@ fn with_approver() -> (Chain, Host, Key, Key) {
     )
     .unwrap();
     let descriptor = raw_controller(&approver, &key(42), "CI approver", &["approve"]);
-    adopt(&mut chain, &change.law, &[descriptor], &[&owner]);
+    adopt(&mut chain, &lasting(change.law), &[descriptor], &[&owner]);
     (chain, host, owner, approver)
 }
 
@@ -1844,7 +1851,6 @@ fn an_approver_hands_out_only_what_its_grant_lists_and_only_for_a_while() {
         (PRODUCTION, Some(within.clone()), "does not cover"),
         (STAGING, None, "needs an end"),
         (STAGING, Some(format_date(at + 3_601 * SEC)), "longer than"),
-        (STAGING, Some(format_date(at + 2 * 86_400 * SEC)), "outlast"),
     ] {
         let asked = agent(&account, 21, deploy_terms(audience, expires.as_deref()));
         let entry = admission(&chain.state(), "member.add", &asked, &approver);
@@ -1997,7 +2003,7 @@ fn owned_together() -> (Chain, Host, [Key; 4], EpochKeys) {
             vec![&one, &two],
         ),
     ] {
-        let law = law_act(&chain.state(), act, &args);
+        let law = lasting(law_act(&chain.state(), act, &args));
         adopt(&mut chain, &law, &[who], &signers);
     }
     let terms = json!({

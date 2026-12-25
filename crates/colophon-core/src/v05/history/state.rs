@@ -1,6 +1,7 @@
 //! The folded state (§17.2) and the rows of §8.7's state table.
 use super::envelope::{embedded_bytes, AuthEnvelope, SigItem};
 use super::keyring::Keyring;
+use super::law::Asked;
 use super::Entry;
 use crate::v05::descriptor::{Controller, Policy, Role};
 use crate::v05::encoding::{bounds, Obj};
@@ -16,6 +17,7 @@ use crate::v05::terms::{valid_namespace, Access, RecordsEntry, Terms};
 use crate::v05::{bad_signature, malformed, Failure, Result};
 use colophon_law::rules::Answer;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -42,7 +44,7 @@ pub(super) struct WriteChange {
     pub(super) seq: u64,
     pub(super) issued_ms: i64,
     pub(super) namespace: String,
-    pub(super) proposal: bool,
+    pub(super) level: super::law::Writing,
     pub(super) digests: Option<Vec<String>>,
     /// The newest approved headers of the member's chains here: each keeps itself and every
     /// header its chain reaches back to, so a long history is named by a few digests.
@@ -495,14 +497,15 @@ impl State {
             .filter(|m| m.expires_ms.is_none_or(|end| now_ms <= end))
     }
 
-    pub(crate) fn check_combined_signers(&self, signers: &[String], issued: i64) -> Result<()> {
+    pub(crate) fn check_combined_signers(&self, signers: &[String], asked: impl Into<Asked>) -> Result<()> {
+        let asked = asked.into();
         if signers.is_empty()
             || signers.iter().any(|id| {
                 !self.signer_directory().contains_key(id)
                     || self.controller_provisional(id).is_some()
-                    || self.suspended(id, issued)
+                    || self.suspended(id, asked.ms())
             })
-            || !self.may_combine(signers, issued)?
+            || !self.may_combine(signers, asked)?
         {
             return Err(bad_signature(
                 "the left library's amend rule must sign the successor",
@@ -858,6 +861,15 @@ impl State {
             self.record_controller_member(link.member, seq, issued);
         }
         Ok(())
+    }
+
+    /// Whether a member linked by this key, or by the one it has, is one of the owner's devices.
+    pub(super) fn links_an_owners(&self, member: &str, link: Option<(&AccountId, &str)>) -> bool {
+        let key = match link {
+            Some((person, key)) => (*person == self.account).then_some(key),
+            None => self.local_link_signers.get(member).map(String::as_str),
+        };
+        key.is_some_and(|key| self.controller_in_law(key))
     }
 
     fn record_controller_member(&mut self, member: String, seq: u64, at: i64) {
@@ -1295,6 +1307,8 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
     if e.seq != 1 || e.kind != "genesis" {
         return Err(malformed("seq 1 must be a genesis").into());
     }
+    // The law counts seconds from 1970, and before that no grant would ever end.
+    crate::v05::require(!e.is_v1() || e.issued >= 0, "a library is not founded before 1970")?;
     let v = &e.env.value;
     // Step 1 reads the keyring's controllers to bind the signer.
     let keyring = v.get("keyring").cloned().unwrap_or(Value::Null);
@@ -2839,11 +2853,15 @@ pub(super) fn needs_a_newer_reader(s: &State, e: &Entry) -> bool {
     let known = KINDS.contains(&e.kind.as_str());
     // More shares for a member are sent by whoever may do either.
     let acts: &[&str] = if e.kind == "renew" { &["renew", "rekey"] } else { &[&e.kind] };
-    let answers = || acts.iter().map(|act| s.answer_at(&e.env.signer_ids(), act, e.issued));
+    // An entry of an unknown kind is that only once its signers were found to be allowed it.
+    let turns = |act: &&str| match known {
+        true => s.answer_at(&e.env.signer_ids(), act, e.issued) == Answer::Unknown,
+        false => s.answer_at(&e.env.signer_ids(), act, Asked::MightFrom(e.issued)) == Answer::Yes,
+    };
     e.kind != CombinedLibrary::KIND
         && e.env.primary.is_some()
         && e.env.primary.iter().chain(&e.env.cosignatures).all(signed)
-        && answers().any(|answer| answer == Answer::Unknown || (!known && answer == Answer::Yes))
+        && acts.iter().any(turns)
 }
 
 /// Whether a rejected body has an authenticated current signer. Used only to
@@ -2966,6 +2984,68 @@ fn check_issued<T>(s: &State, e: &Entry, result: Step<T>, now_ms: i64) -> Step<T
     result
 }
 
+/// What `judge` makes of an entry, whose signers it asks the law about. In a 1.0 library what they
+/// may do by no grant that has an end, and without a rule, does not depend on when they do it.
+/// Anything else is judged at the time the ordering home recorded the entry: `issued` is the
+/// signer's own word, and could be from before the grant ended or the rule said no.
+pub(super) fn judged<T>(
+    s: &State,
+    e: &Entry,
+    pending: &Pending,
+    heads: &HeadSet,
+    now_ms: i64,
+    judge: impl Fn(Asked) -> Step<T>,
+) -> Step<T> {
+    // An act is always judged when it was recorded, and an enactment's time is no signer's choice.
+    if !s.is_v1() || e.is_law_act() || e.is_enactment() {
+        return judge(Asked::At(e.issued));
+    }
+    match judge(Asked::AtAnyTime(e.issued)) {
+        Err(Outcome::Fail(failure)) if !matches!(failure, Failure::NewerFormat(_)) => {}
+        judged => return judged,
+    }
+    // Nothing waits for the recording of what no time and no rule would allow.
+    match judge(Asked::MightFrom(e.issued)) {
+        Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))) => {}
+        refused => return refused,
+    }
+    judge(Asked::At(s.act_time(e, pending, heads, now_ms)?))
+}
+
+/// Whether the entry, right after `s`, is valid or not by the time its ordering home records it:
+/// an act, or one that [`judged`] judges then. It is an error if it is valid at no time.
+pub(super) fn turns_on_recording(s: &State, e: &Entry, now_ms: i64) -> Step<bool> {
+    let (pending, heads) = (Pending::default(), HeadSet::default());
+    if e.is_law_act() {
+        return Ok(true);
+    }
+    if !s.is_v1() || e.is_enactment() {
+        return Ok(false);
+    }
+    check_entry_header(s, e)?;
+    let judge = |asked| apply_asked(s, e, &pending, &heads, now_ms, asked);
+    if matches!(judge(Asked::AtAnyTime(e.issued)), Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_)))) {
+        return Ok(false);
+    }
+    judge(Asked::MightFrom(e.issued)).map(|_| true)
+}
+
+/// Whether one of these entries, which follow `s`, counts only once a home has recorded it. What is
+/// refused, or does not follow, is left to be found where the entries are taken in.
+pub(crate) fn awaits_recording(s: &State, entries: &[(u64, Vec<u8>)], now_ms: i64) -> bool {
+    let mut st = Cow::Borrowed(s);
+    for (_, bytes) in entries {
+        let Ok(e) = super::parse_entry(bytes) else { return false };
+        match turns_on_recording(&st, &e, now_ms) {
+            Ok(false) if entries.len() > 1 => {}
+            answer => return answer.unwrap_or(false),
+        }
+        let Ok(next) = apply(&st, &e, &Pending::default(), &HeadSet::default(), now_ms) else { return false };
+        st = Cow::Owned(next);
+    }
+    false
+}
+
 /// Apply entry `e` to state `s` (§8.7's table).
 pub(crate) fn apply(
     s: &State,
@@ -2975,14 +3055,31 @@ pub(crate) fn apply(
     now_ms: i64,
 ) -> Step<State> {
     check_entry_header(s, e)?;
-    let result: Step<State> = match e.kind.as_str() {
+    let result = judged(s, e, pending, heads, now_ms, |asked| {
+        apply_asked(s, e, pending, heads, now_ms, asked)
+    });
+    let mut n = check_issued(s, e, result, now_ms)?;
+    finish_entry(s, &mut n, e)?;
+    Ok(n)
+}
+
+/// The state after `e`, by what the law says of its signers when `asked`.
+fn apply_asked(
+    s: &State,
+    e: &Entry,
+    pending: &Pending,
+    heads: &HeadSet,
+    now_ms: i64,
+    asked: Asked,
+) -> Step<State> {
+    match e.kind.as_str() {
         "law" if e.is_law() => {
             crate::v05::require(
                 e.seq != 2 || s.namespaces.is_empty(),
                 "seq 2 must introduce epochs",
             )?;
             let eighths = s.day_eighths(e);
-            s.apply_law(e, pending, heads, now_ms).and_then(|mut n| {
+            s.apply_law(e, pending, heads, now_ms, asked).and_then(|mut n| {
                 // An enactment has one time, so it can't wait for a day with room.
                 if !(s.is_v1() && e.is_enactment()) {
                     charge_rate(&mut n, e, Some(eighths))?;
@@ -2994,9 +3091,9 @@ pub(crate) fn apply(
         "vetoed" => vetoed(s, e),
         "final" => final_entry(s, e),
         "suspend" => suspend(s, e),
-        "vault" => vault_entry(s, e),
-        "genesis" => return Err(malformed("a second genesis").into()),
-        _ => prepare_immediate(s, e).map(|plan| match plan {
+        "vault" => vault_entry(s, e, asked),
+        "genesis" => Err(malformed("a second genesis").into()),
+        _ => prepare_immediate(s, e, asked).map(|plan| match plan {
             Immediate::Update(change, rate) => {
                 let mut next = s.clone();
                 change.commit(&mut next, e.seq);
@@ -3005,10 +3102,7 @@ pub(crate) fn apply(
             }
             Immediate::Folded(next) => *next,
         }),
-    };
-    let mut n = check_issued(s, e, result, now_ms)?;
-    finish_entry(s, &mut n, e)?;
-    Ok(n)
+    }
 }
 
 /// Judge a lone candidate against the current state. Rejection leaves the folded state intact.
@@ -3031,7 +3125,8 @@ pub(super) fn apply_in_place(
         return Ok(());
     }
     check_entry_header(s, e)?;
-    let plan = check_issued(s, e, prepare_immediate(s, e), now_ms)?;
+    let plan = judged(s, e, pending, heads, now_ms, |asked| prepare_immediate(s, e, asked));
+    let plan = check_issued(s, e, plan, now_ms)?;
     let Immediate::Update(change, rate) = plan else {
         unreachable!("linear immediate entry has a prepared update");
     };
@@ -3614,7 +3709,7 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
     Ok(n)
 }
 
-fn vault_entry(s: &State, e: &Entry) -> Step<State> {
+fn vault_entry(s: &State, e: &Entry, asked: Asked) -> Step<State> {
     let v = &e.env.value;
     crate::v05::require(!s.is_v1() || e.env.cosignatures.is_empty(), "vault: one signer")?;
     let by = s
@@ -3643,7 +3738,7 @@ fn vault_entry(s: &State, e: &Entry) -> Step<State> {
         },
         suspended_ok: false,
     };
-    let ok = (!s.adopted() || s.decides_at(std::slice::from_ref(&e.by), "vault", e.issued)?)
+    let ok = (!s.adopted() || s.decides_at(std::slice::from_ref(&e.by), "vault", asked)?)
         && s.current_principal(&e.by, claim, e.issued).is_ok()
         // In a 1.0 library the law alone says who may, however late the key came.
         && s.retiring
@@ -3905,11 +4000,11 @@ impl ImmediateChange<'_> {
     }
 }
 
-fn prepare_immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
+fn prepare_immediate<'a>(s: &State, e: &'a Entry, asked: Asked) -> Step<Immediate<'a>> {
     let limited_rule = linear_immediate(&e.kind)
         && (s.immediate_signature_rule(&e.kind) == AuthorityRule::Single
             || (e.kind == "endSessions" && !s.controller_in_law(&e.by)));
-    let result = immediate(s, e);
+    let result = immediate(s, e, asked);
     if limited_rule {
         result.map_err(limited_rule_error)
     } else {
@@ -3918,7 +4013,7 @@ fn prepare_immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
 }
 
 /// Immediate entries (§8.4) and unknown kinds.
-fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
+fn immediate<'a>(s: &State, e: &'a Entry, asked: Asked) -> Step<Immediate<'a>> {
     let v = &e.env.value;
     let mut undecidable = false;
     if matches!(e.kind.as_str(), "rekey" | "revoke" | "namespace.add" | "namespace.add.v2") {
@@ -3997,20 +4092,20 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
         }
     }
     if e.kind == CombinedLibrary::KIND {
-        s.check_combined_signers(&signers, e.issued)?;
+        s.check_combined_signers(&signers, asked)?;
     } else if e.kind != "keyring" || s.adopted() {
         let act = match e.kind.as_str() {
-            "renew" => s.renew_act(v.get("expires").is_some(), &signers, e.issued)?,
+            "renew" => s.renew_act(v.get("expires").is_some(), &signers, asked)?,
             kind => kind,
         };
-        s.check_immediate_votes(act, &signers, e.issued)?;
+        s.check_immediate_votes(act, &signers, asked)?;
     }
     // Whoever makes an epoch knows its key, so one of its signers may read alone. Two who read
     // only together make none: the device that made the key would read without the other. A key
     // that alone changes the law counts, though a change of law may have to wait.
     if s.is_v1()
         && matches!(e.kind.as_str(), "rekey" | "namespace.add")
-        && !signers.iter().any(|id| s.controller_may_read(id, e.issued))
+        && !signers.iter().any(|id| s.controller_may_read(id, asked))
     {
         return Err(bad_signature("a key is made only by who may read with it").into());
     }
@@ -4078,10 +4173,10 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }
-            let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued)?;
+            let act = s.renew_act(r.expires_ms.is_some(), &signers, asked)?;
             // Shares are sealed by who has the key, to who may read with it.
             if act == "rekey" || (s.is_v1() && r.expires_ms.is_none()) {
-                let alone = |id: &String| s.permits_by_keys(std::slice::from_ref(id), "read", e.issued);
+                let alone = |id: &String| s.permits_by_keys(std::slice::from_ref(id), "read", asked);
                 if s.is_v1() && !signers.iter().any(alone) {
                     return Err(bad_signature(
                         "renew: an owner alone seals only what both may read",
@@ -4089,7 +4184,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     .into());
                 }
                 crate::v05::require(
-                    s.permits_by_keys(&signers, "read", e.issued)
+                    s.permits_by_keys(&signers, "read", asked)
                         && r.shares.iter().all(|share| {
                             s.law_allows_records_at(
                                 &r.member,

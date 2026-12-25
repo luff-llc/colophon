@@ -467,8 +467,40 @@
     {
       "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiI3ZjEwMjk0NWU1ODI5NTZkYTZiMTkxZjdkM2RlNDdiMWNkNzM4M2JlOTZkY2IxMmVmODU0NDVhZGUxMzgwM2JjIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMTY6NTk6NTBaIn0=",
       "signature": "6VyNzTiKQy5LJItP2KZYQcNeiy9IyGbn8uf6+GapButNWriBf2mY8Uq482fjhyMHGq72NIInh2TjAxrY83iSyA=="
+    },
+    {
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiJlMjBlYzYwNjY3ZWNlODhhZjJhMjk3YzQ4MTY0NjkwNWYwM2JjYjljZmVkMjJjNGRmMzRjMGUxNDVkNWU4MzY0IiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMDg6MDA6MTBaIn0=",
+      "signature": "eFMccrEfRoHhLOazomEFngV19lCH+jHSuKe1ykcAWMXl5YzWmzDix0H8Nl1I87YV5XhsDiaOrVsRzxG4xTyNYg=="
+    },
+    {
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiI5NDJjNzQ2YzdkNmM2N2NiN2E4MmY1YzkwNzk0MTc5YmY4ZDhjNzkwMzEwOTc5ODg3ZmFiMDg0ZDhlMjJlNWQ3IiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMDg6MDE6MDBaIn0=",
+      "signature": "SLJ7q11eAJ6GWOlamLBYOIcMEegrZmrFr4m/1XqDO5GYsHgexvKVBJ65hrHfBsWPMcriNhVlAincotHVen7aqg=="
+    },
+    {
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiJhN2MyOTUxYzM4NGQ2NzBlOTgzYzU0NDljN2ZiYTU1ODhhNWMxZDQwMTFhZmM4Zjk0YzY1NGQ0YjRlZDBiOGQ3IiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMDk6MDY6NDBaIn0=",
+      "signature": "hmZ5HNi3pmctY0kcVyKIRcixsZQdo/VAwLvlWVz+fZq8g9C4Kd6c0htPaN7RXDctJN8Ul8XQn6Gwyei+L5M4ww=="
+    },
+    {
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiIzMTI4OWQwY2MwOTE4ZDhkMjdlNTQ5MWMyM2I0NDQ4ZmMyNTAwYTc1M2NiNmI3YzRkMTRjNDBmOGFmNWViOGQ3IiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMDk6MDY6NTBaIn0=",
+      "signature": "vctzHRi3BLY8LUUMhWzS06jiyiwPbW8srAuZnO56LpM//1V0h1i63ZxVxUMXginrezKq32AaNmHrAgDLV2njPA=="
+    },
+    {
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiI3ODM3YzJkOTE1ZjdlOTk0NjQxYzM3ZDNhOGYyMmIyYWE2MjJhNTk1N2RiZGVlN2Y5YTk0MDhiODE3Yzg4ZDM0IiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTJUMDk6MDY6NDBaIn0=",
+      "signature": "YsWs1oGim+hCslxG03E0wj4aLqmdsf15TcB+4Rsb2EICU+G4cozvra9ih3hfKxYVKEHBArHxsV75Qd7f1kawVA=="
+    },
+    {
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiJiZmIzYWJmMjcxOWExN2M1N2VlNzI5OGYzZmRjM2EyZGI1NDc0YjJhODEzNTZiNzhlZjhkNjdiMDA0ZWE4YjZiIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMDg6MTA6MDBaIn0=",
+      "signature": "zZL8g9SU5/vlam5/1LeHjPsvttF2ZAWb7mHNmofJnwXODRwq+JPSY1vVBX/mHVoGKbnvzZaNqReYAxx6g9cdsA=="
+    },
+    {
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiIxMzlkMDhlNmU3Njg0NTUzM2YzOGUyN2FiNmY0MjJiNjIxMjI4MWIzOGM0MTc1ZDk5MTNlZWYyOTU1ODJiNTNhIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMDg6MTA6MDBaIn0=",
+      "signature": "IWUoecHpndWe2saOFqobkg7s5IBBo0wx7UXL50EKVIpqb6wuCkcE9FFeH7Pli2OxmNuZQascDouOEq2qUXa2YA=="
+    },
+    {
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiJjNWI3OGIxYjAzNmJiODNmNmQzYzAxZjFkN2RhYmI3NjI4ZjI4ZWEwM2FmNzIzOGZiZGY0ZTk0ZjU2YTI0NDVkIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMTc6MDI6MDBaIn0=",
+      "signature": "dbDqCIl5rnRBSrVaCR70is0nami1SdFX+4zvXZy43vdbhSe17Pu7UZxHH7Q83F5TO0ify3ZVJgzEdAd0/0gH3w=="
     }
   ],
-  "rule": "A rule says yes or no to an act on an account at a time: the entry's, or for a recorded act the time its home recorded it. It speaks beside the signers, never in their place unless the law says so. What it says of law.amend, law.recover and law.veto counts for a change of law, when it is proposed and again when it is enacted. Where it says no to an enactment at its time, the change may still take effect after a later entry, at the time of that one. A rule that fails says no.",
+  "rule": "A rule says yes or no to an act on an account at a time: when the library's home recorded the entry that turns on it, or for an enactment its own. It speaks beside the signers, never in their place unless the law says so. What it says of law.amend, law.recover and law.veto counts for a change of law, when it is proposed and again when it is enacted. Where it says no to an enactment at its time, the change may still take effect after a later entry, at the time of that one. A rule that fails says no.",
   "title": "A change that waits is asked about twice"
 }

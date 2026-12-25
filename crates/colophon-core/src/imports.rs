@@ -157,6 +157,17 @@ pub fn read_batch(namespace: &str, suggested: bool, payload: &Value) -> Result<I
     }
     Ok(batch)
 }
+/// Whether an imported record has the shape of its kind, as the section declares that.
+pub(crate) fn check_declared(namespace: &str, kind: Option<&crate::v05::kinds::Kind>, payload: &Value) -> Result<()> {
+    let kind = kind.ok_or_else(|| Error("Unknown import child kind".into()))?;
+    kind.check(payload).map_err(|why| Error(why.into()))?;
+    if is_display_name(namespace, &kind.name) {
+        let mut named = payload.clone();
+        crate::v05::names::normalize_payload(&mut named).map_err(|e| Error(e.to_string()))?;
+        ensure(named == *payload, "Invalid display-name import")?;
+    }
+    Ok(())
+}
 /// The fields by which a 1.0 library's import names its source.
 const SOURCE_FIELDS: [&str; 6] =
     ["authorID", "kind", "namespace", "operationID", "signedBodyDigest", "sourceLibrary"];
@@ -419,17 +430,7 @@ impl ImportState {
                     preserves_identity,
                     "a declared kind needs a single current import",
                 )?;
-                let kind = declared
-                    .filter(|k| k.name == child.kind)
-                    .ok_or_else(|| Error("Unknown import child kind".into()))?;
-                kind.check(&child.payload)
-                    .map_err(|why| Error(why.into()))?;
-                if crate::imports::is_display_name(&self.namespace, &child.kind) {
-                    let mut payload = child.payload.clone();
-                    crate::v05::names::normalize_payload(&mut payload)
-                        .map_err(|e| Error(e.to_string()))?;
-                    ensure(payload == child.payload, "Invalid display-name import")?;
-                }
+                check_declared(&self.namespace, declared.filter(|k| k.name == child.kind), &child.payload)?;
                 continue;
             }
             let module = module.ok_or_else(|| Error("Unknown import child kind".into()))?;

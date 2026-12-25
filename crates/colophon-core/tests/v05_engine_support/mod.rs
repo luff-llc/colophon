@@ -1023,14 +1023,16 @@ impl Wire for SimHome {
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(64);
                 let all: Vec<&Vec<u8>> = self.entries.range(after + 1..).map(|(_, e)| e).collect();
-                let page: Vec<Value> = all
-                    .iter()
-                    .take(limit.min(64))
-                    .map(|e| serde_json::from_slice(e).unwrap())
-                    .collect();
+                let page: Vec<&Vec<u8>> = all.iter().take(limit.min(64)).copied().collect();
+                let held = self.state.persisted().unwrap().objects().map(|o| o.pending.clone());
+                let held = held.unwrap_or_default();
+                let receipts = colophon_core::v05::history::home::authority_receipts(page.iter().copied(), &held);
+                let json = |list: &[&Vec<u8>]| -> Vec<Value> {
+                    list.iter().map(|bytes| serde_json::from_slice(bytes).unwrap()).collect()
+                };
                 resp(
                     200,
-                    json!({"entries": page, "receipts": [], "more": all.len() > limit.min(64)}),
+                    json!({"entries": json(&page), "receipts": json(&receipts), "more": all.len() > limit.min(64)}),
                 )
             }
             (Method::Post, "/authority") => {

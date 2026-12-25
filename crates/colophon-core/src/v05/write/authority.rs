@@ -12,7 +12,7 @@ use crate::v05::encoding::{
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::keyring::Keyring;
 use crate::v05::history::{
-    check_admissible_transition, check_pending_transition, check_pending_veto, descendants, parse_entry,
+    awaits_recording, check_admissible_transition, check_pending_transition, check_pending_veto, descendants, parse_entry,
     transition_timing, verify_history, HomeStatus, Objects, Persisted, State, Stop,
 };
 use crate::v05::signature::{AuthorityRule, RawEnvelope};
@@ -172,6 +172,12 @@ fn verify_appended(
     let mut all = objects.clone();
     all.entries.push(env.to_vec());
     let verdict = verify_history(&all, &Persisted::default(), now_ms);
+    // One that counts once the home has recorded it is held until then, right after what is here.
+    if let (Some(Stop::Held { seq: at, .. }), Some(state)) = (&verdict.stop, &verdict.state) {
+        if *at == seq && awaits_recording(state, &[(seq, env.to_vec())], now_ms) {
+            return Ok(());
+        }
+    }
     // The entry that makes a layout raise final stops the reader at the raise (§1 "A stop"): a
     // verified state, not a failure of this entry, which must still be the branch head. A 0.5
     // reader records it as any activation until the raise is final (§13.6).

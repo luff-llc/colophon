@@ -176,13 +176,19 @@ function broken(kind, { author, accepter, controller, payload }, record) {
   return undefined;
 }
 
+/** Does the payload have the shape of a record of this kind, whatever its rules say of it? */
+export function hasShape(kind, payload) {
+  const { id, ...value } = payload;
+  return fits(kind, id, kind.merge === "append" ? payload : value);
+}
+
 /** Write one operation of a kind into the records of that kind, or say why it is refused. */
 function write(kind, op, records) {
   const append = kind.merge === "append";
   if (!isObject(op.payload)) return "payload";
   const { id, ...value } = op.payload;
   const record = append ? undefined : records.get(id);
-  const why = fits(kind, id, append ? op.payload : value) ? broken(kind, op, record) : "payload";
+  const why = hasShape(kind, op.payload) ? broken(kind, op, record) : "payload";
   if (why) return why;
   if (append) records.set(op.id, { id: op.id, operation: op.id, value });
   else {

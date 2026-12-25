@@ -82,7 +82,7 @@ impl Account {
                 parts.iter().all(|(id, act)| st.answer_in(id, keys, act, self.now_ms) == Answer::Yes)
             }
             LawChange::Leave { account, grant } => world.law(account).is_some_and(|law| {
-                law.grants.iter().any(|g| &g.id == grant && crate::v05::history::law::may_give_up(&world, keys, &g.holder))
+                law.grants.iter().any(|g| &g.id == grant && st.may_give_up(keys, &g.holder))
             }),
         }
     }
@@ -237,7 +237,7 @@ impl Account {
                 proofs,
                 rules: list("rules")?,
             },
-            approved: true,
+            to_approve: Vec::new(),
             copies: Vec::new(),
             left_out: 0,
             as_made: false,

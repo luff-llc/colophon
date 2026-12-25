@@ -691,7 +691,7 @@ impl HomeState {
             Some(Stop::Held { seq, .. })
                 if self.drafts.keys().any(|id| {
                     law_receipt_entry(&p, id)
-                        .is_some_and(|entry| entry.is_law_act() && entry.seq == seq)
+                        .is_some_and(|entry| entry.seq == seq)
                 }) =>
             {
                 None
@@ -1600,9 +1600,9 @@ fn admit_full(
                 if let Some(draft) = next.drafts.values().find(|draft| {
                     draft.object != env.digest
                         && law_receipt_entry(&persisted, &draft.object)
-                            .is_some_and(|entry| entry.is_law_act() && entry.seq > st.seq())
+                            .is_some_and(|entry| entry.seq > st.seq())
                 }) {
-                    // A crash can leave one already recorded act waiting for its signature.
+                    // A crash can leave one already recorded entry waiting for its signature.
                     // Finish that receipt before admitting a competing entry at the same seq.
                     receipts.push(draft.clone());
                     return Err(Refusal::Early);
@@ -1975,8 +1975,9 @@ fn admit_entry(
         entries: vec![incoming.to_vec()],
         ..Default::default()
     };
-    let recorder = entry
-        .needs_law_recording()
+    // One that is valid at no time is refused below, for its own reason.
+    let turns = state::turns_on_recording(st, &entry, now_ms).unwrap_or(false);
+    let recorder = (turns || entry.needs_law_recording())
         .then(|| st.law_recording_home())
         .flatten();
     // An entry that comes back after another stood in its place keeps the time it was recorded
@@ -2004,9 +2005,9 @@ fn admit_entry(
     if let Some(bytes) = &receipt {
         objects.pending.push(bytes.clone());
     }
-    // Preview an act at the primary's recording time. Only the signed receipt can
-    // move the verified branch through the act, including after a crash or retry.
-    let preview = local_recording && entry.is_law_act();
+    // Preview what is judged when it is recorded, an act above all, at that time. Only the signed
+    // receipt can move the verified branch through it, including after a crash or retry.
+    let preview = local_recording && turns;
     let reuse = fast_append && receipt.is_none();
     let mut folded = None;
     let verdict = if preview {
@@ -2016,7 +2017,7 @@ fn admit_entry(
         };
         state::apply(st, &entry, &pending, &HeadSet::default(), now_ms).map_err(step_failure)?;
         if reuse {
-            // With no signed receipt or head, the actual fold stops at this act.
+            // With no signed receipt or head, the actual fold stops at this entry.
             // Persist the verified prefix, never the result of the preview.
             folded = super::resume_unchanged(&Objects::default(), persisted, now_ms);
             if let Some(prefix) = &mut folded {
@@ -2696,7 +2697,7 @@ pub(crate) fn verify_branch(
 fn law_receipt_entry(persisted: &Persisted, target: &str) -> Option<super::Entry> {
     persisted.objects()?.entries.iter().find_map(|bytes| {
         let entry = parse_entry(bytes).ok()?;
-        (entry.needs_law_recording() && entry.env.digest == target).then_some(entry)
+        (entry.env.digest == target).then_some(entry)
     })
 }
 

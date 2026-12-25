@@ -24,7 +24,7 @@ mod damage;
 use colophon_core::imports::{read_batch, Written};
 use colophon_core::v05::encoding::{bounds, parse_date};
 use colophon_core::v05::history::home::{admit, authority_receipts, HomeState};
-use colophon_core::v05::history::law::{enact_body, recording_target, VerifiedLibraries, OPERATIONS};
+use colophon_core::v05::history::law::{enact_body, always_recorded, VerifiedLibraries, OPERATIONS};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{Account, EpochSecret, Identity};
@@ -551,8 +551,8 @@ fn the_operations_a_home_records_are_the_ones_listed() {
         let last = &case["expect"]["branch"].as_array().unwrap().last().unwrap().clone();
         let entries = case["entries"].as_array().unwrap();
         let env = entries.iter().find(|e| json!(sha(&body_of(e))) == *last).unwrap();
-        let target = recording_target(&env_bytes(env));
-        assert_eq!(target.is_some(), recorded.contains(operation), "{operation}");
+        let always = always_recorded(&env_bytes(env));
+        assert_eq!(always, recorded.contains(operation), "{operation}");
     }
 }
 

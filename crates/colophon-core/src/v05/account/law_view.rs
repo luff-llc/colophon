@@ -1,7 +1,7 @@
 //! The law in force, in words and as data, for the drafting tools: the CLI's `colophon law` and
 //! the apps' Access page show the same thing. Nothing here signs or changes the account.
 use super::Account;
-use crate::v05::history::law::willing;
+use crate::v05::history::law::{willing, Brought, Carried, Scope, Writing};
 use colophon_law::file::law_json;
 use colophon_law::show::{mermaid, validator_text, Names};
 use colophon_law::model::speaks;
@@ -96,26 +96,27 @@ impl Account {
         Ok(check(&after, &me, &n))
     }
 
-    pub(super) fn writing_scopes(
-        &self,
-        law: &Law,
-        founded: &BTreeMap<String, Law>,
-    ) -> Vec<(String, String, bool)> {
+    /// What a change of law has to say of writing it closes, a row for each.
+    pub(super) fn writing_scopes(&self, law: &Law, carried: &Carried) -> Vec<Scope> {
+        let access = carried.later_ends();
+        let brought = Brought { law: true, links: &carried.links, access: &access };
+        self.d.auth.state().writing_lost(law, &carried.accounts, brought, self.issue_ms())
+    }
+
+    pub(super) fn writing_scope(id: &str, ns: &str, level: Writing) -> Value {
+        json!({"member": id, "namespace": ns, "level": level.as_str()})
+    }
+
+    /// The permissions among these that a member has until the change: not one that ran out before,
+    /// and not that its device is one of the owner's.
+    pub(super) fn taken_away(&self, scopes: &[Scope]) -> Vec<Value> {
         let st = self.d.auth.state();
-        st.writing_lost(law, founded, self.now_ms.max(st.last_issued_ms()))
+        let taken = scopes.iter().filter(|scope| st.may_still_write(scope, self.issue_ms()));
+        taken.map(|(id, ns, level)| Self::writing_scope(id, ns, *level)).collect()
     }
 
-    pub(super) fn writing_scope(id: &str, ns: &str, proposal: bool) -> Value {
-        json!({"member": id, "namespace": ns, "level": if proposal { "propose" } else { "write" }})
-    }
-
-    fn ends_writing(&self, law: &Law, founded: &BTreeMap<String, Law>) -> Value {
-        Value::Array(
-            self.writing_scopes(law, founded)
-                .into_iter()
-                .map(|(id, ns, proposal)| Self::writing_scope(&id, &ns, proposal))
-                .collect(),
-        )
+    fn ends_writing(&self, law: &Law, carried: &Carried) -> Value {
+        Value::Array(self.taken_away(&self.writing_scopes(law, carried)))
     }
 
     /// `world` once `draft` is in force with the accounts it founds. A law still writes the grants that ended without a
@@ -133,7 +134,7 @@ impl Account {
         let (me, world, law, n) = self.law_parts()?;
         let after = self.world_after(&world, draft, &BTreeMap::new());
         let mut view = preview(&world, &after, &law, &after.accounts[&me], &me, &n);
-        view.value["endsWriting"] = self.ends_writing(draft, &BTreeMap::new());
+        view.value["endsWriting"] = self.ends_writing(draft, &Carried::default());
         Ok(view)
     }
 
@@ -146,9 +147,9 @@ impl Account {
             return Ok(ok(json!({"cancels": true}), "Calls off every change that is waiting.\n".into()));
         };
         let (me, world, law, n) = self.law_parts()?;
-        let after = self.world_after(&world, draft, evidence.founded());
+        let after = self.world_after(&world, draft, &evidence.carried().accounts);
         let mut view = preview(&world, &after, &law, &after.accounts[&me], &me, &n);
-        view.value["endsWriting"] = self.ends_writing(draft, evidence.founded());
+        view.value["endsWriting"] = self.ends_writing(draft, evidence.carried());
         view.value["endsReading"] = json!(self.law_change_ends_reading(evidence));
         Ok(view)
     }
@@ -167,7 +168,7 @@ impl Account {
         let (me, world, law, n) = self.law_parts()?;
         let built = self.build_acts(acts, None)?;
         let created = &built.carried.accounts;
-        let writing = self.ends_writing(&built.law, created);
+        let writing = self.ends_writing(&built.law, &built.carried);
         let after = self.world_after(&world, &built.law, created);
         let mut view = preview(&world, &after, &law, &after.accounts[&me], &me, &n);
         // The namespaces a reader leaves: the host starts a new key there once the act is in.
