@@ -108,12 +108,14 @@ export class ConfiguredHome {
 export interface ServiceTerms { audience: string; purposes: string[] }
 
 /**
- * What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3): `services` keeps
- * entries for audiences the request names with purposes it asks (absent: as requested); `expires` (a §2.2 date) and
- * `conditions` (§10.4 predicates, such as `{"prefix":["args.slot","ci-"]}`) are added. Everything else in the request
- * (its `records`) is kept as asked. `narrowedTerms` makes the terms; a grant wider than the request is `invalidCommand`.
+ * What an approver grants of a request, narrowing it (spec §10.1, §10.3). `services` names the services given, each an
+ * audience the request names with purposes it asks; absent: none. `records` names the namespaces given, at the level the
+ * request asks; absent: the records as asked, or none once a service is named. `sessions: false` gives the services without
+ * letting the member start sessions of its own there. `expires` (a §2.2 date) and `conditions`
+ * (§10.4 predicates, such as `{"prefix":["args.slot","ci-"]}`) are added. Importing or serving the library is never given.
+ * A grant wider than the request is `invalidCommand`, and nothing is signed.
  */
-export interface ServiceGrant { services?: ServiceTerms[]; expires?: string; conditions?: unknown[] }
+export interface ServiceGrant { services?: ServiceTerms[]; records?: string[]; sessions?: boolean; expires?: string; conditions?: unknown[] }
 
 /** Who may read an account's history at its homes (`policy.history`, spec §13.4). */
 export type HistoryAccess = 'public' | 'members';

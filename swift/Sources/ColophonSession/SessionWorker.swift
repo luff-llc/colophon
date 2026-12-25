@@ -258,33 +258,45 @@ actor SessionWorker {
     nonisolated static func servicesCover(_ services: [ServiceTerms], audience: String, purpose: String) -> Bool {
         purpose == "colophon.membership" || services.contains { $0.audience == audience && purposesCover($0.purposes, [purpose]) }
     }
+    /// Whether date `a` is after `b`. A date has two spellings (§2.2), with and without milliseconds, that don't sort as
+    /// text; the core refuses any other.
+    nonisolated private static func isLater(_ a: String, than b: String) -> Bool {
+        func full(_ date: String) -> String { date.utf8.count == 20 ? String(date.dropLast()) + ".000Z" : date }
+        return full(a) > full(b)
+    }
     /// Refuses `options` that would widen the request's own bounds (`invalidCommand`): an expiry later than a requested
-    /// one, or a write budget larger than a requested one. `narrowed(requestTerms:options:)` replaces both as given, and
+    /// one, a write budget larger than a requested one, or a namespace it doesn't ask for. `narrowed(requestTerms:options:)` replaces both as given, and
     /// the core does not compare them with the request (the approver sets them), so this is checked against the request
     /// as signed before anything is composed or signed.
     nonisolated static func checkBounds(requestTerms: String, options: RecordGrantOptions) throws {
         guard let terms = (try? JSONSerialization.jsonObject(with: Data(requestTerms.utf8))) as? [String: Any] else { throw SessionError.invalidCommand }
-        if let expires = options.expires, let asked = terms["expires"] as? String, expires > asked { throw SessionError.invalidCommand }
+        if let expires = options.expires, let asked = terms["expires"] as? String, isLater(expires, than: asked) { throw SessionError.invalidCommand }
         if let budget = options.writeBudget, let asked = (terms["writes"] as? NSNumber)?.uint64Value, budget > asked { throw SessionError.invalidCommand }
+        if let named = options.namespaces {
+            let asked = Set((terms["records"] as? [[String: Any]] ?? []).compactMap { $0["namespace"] as? String })
+            guard asked.isSuperset(of: named) else { throw SessionError.invalidCommand }
+        }
     }
-    /// The request's terms narrowed by `grant` (`ServiceGrant`): each granted service names an audience the request asks
-    /// for with purposes it asks; `expires` is no later than a requested one; conditions are added to any the request
-    /// carries. Everything else is kept. A grant wider than the request, or one that leaves no `records`, `services` or
-    /// `serves`, is `invalidCommand`.
+    /// The request's terms narrowed by `grant` (`ServiceGrant`): the services it names and no other, each an audience the
+    /// request asks for with purposes it asks; `expires` is no later than a requested one; conditions are added to any the
+    /// request carries. The records are kept (`approvalTerms` leaves them out). A grant wider than the request, or one that
+    /// leaves no `records` or `services`, is `invalidCommand`.
     nonisolated static func narrowed(requestTerms: String, grant: ServiceGrant) throws -> String {
         guard var terms = (try? JSONSerialization.jsonObject(with: Data(requestTerms.utf8))) as? [String: Any] else { throw SessionError.invalidCommand }
-        if let granted = grant.services {
-            let asked = requestedServices(requestTerms)
-            guard Set(granted.map(\.audience)).count == granted.count else { throw SessionError.invalidCommand }
-            for g in granted {
-                guard let a = asked.first(where: { $0.audience == g.audience }), purposesCover(a.purposes, g.purposes),
-                      Set(g.purposes).count == g.purposes.count else { throw SessionError.invalidCommand }
-            }
-            // `depth` lets the member start sessions for its services: it goes with them.
-            if granted.isEmpty { terms["services"] = nil; terms["depth"] = nil } else { terms["services"] = servicesValue(granted) }
+        let granted = grant.services ?? []
+        let asked = requestedServices(requestTerms)
+        guard Set(granted.map(\.audience)).count == granted.count else { throw SessionError.invalidCommand }
+        for g in granted {
+            guard let a = asked.first(where: { $0.audience == g.audience }), purposesCover(a.purposes, g.purposes),
+                  Set(g.purposes).count == g.purposes.count else { throw SessionError.invalidCommand }
         }
+        terms["serves"] = nil; terms["import"] = nil
+        if granted.isEmpty { terms["services"] = nil } else { terms["services"] = servicesValue(granted) }
+        if terms["records"] == nil { terms["writes"] = nil } // the write budget is the records'
+        // `depth` lets the member start sessions for its services: it goes with them.
+        if granted.isEmpty || !grant.sessions { terms["depth"] = nil }
         if let expires = grant.expires {
-            if let held = terms["expires"] as? String, expires > held { throw SessionError.invalidCommand }
+            if let held = terms["expires"] as? String, isLater(expires, than: held) { throw SessionError.invalidCommand }
             terms["expires"] = expires
         }
         if let text = grant.conditionsJSON {
@@ -294,8 +306,22 @@ actor SessionWorker {
             for c in added { if let key = canonicalJSON(c), seen.insert(key).inserted { held.append(c) } }
             if !held.isEmpty { terms["conditions"] = held }
         }
-        guard terms["records"] != nil || terms["services"] != nil || terms["serves"] != nil, let out = canonicalJSON(terms) else { throw SessionError.invalidCommand }
+        guard terms["records"] != nil || terms["services"] != nil, let out = canonicalJSON(terms) else { throw SessionError.invalidCommand }
         return out
+    }
+    /// What an approval gives of a request (`ColophonSession.approve(_:pairing:services:grant:)`). Once `services` names a
+    /// service, the request's records are given only when `grant` names `namespaces`
+    /// or an `access`.
+    nonisolated static func approvalTerms(requestTerms: String, services: ServiceGrant, grant: RecordGrantOptions?) throws -> String {
+        if let grant { try checkBounds(requestTerms: requestTerms, options: grant) }
+        var given = grant.map { narrowed(requestTerms: requestTerms, options: $0) } ?? requestTerms
+        if services.services?.isEmpty == false, grant?.namespaces == nil, grant?.access == nil {
+            guard var terms = (try? JSONSerialization.jsonObject(with: Data(given.utf8))) as? [String: Any] else { throw SessionError.invalidCommand }
+            terms["records"] = nil
+            guard let text = canonicalJSON(terms) else { throw SessionError.invalidCommand }
+            given = text
+        }
+        return try narrowed(requestTerms: given, grant: services)
     }
     /// What Let a Device In can give: what its screen says, and the limits a request puts on itself.
     nonisolated static let letInFields: Set<String> = ["records", "services", "expires", "writes", "conditions"]

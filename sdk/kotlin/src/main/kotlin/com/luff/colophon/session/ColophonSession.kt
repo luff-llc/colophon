@@ -359,8 +359,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      */
     suspend fun approve(request: AccessRequest, pairing: AccountPairing, termsJson: String? = null) = owner { worker.approve(request, pairing, termsJson) }
     /**
-     * Approves a request that asks for services (spec §10.1), narrowed by `grant`: the services granted, an expiry,
-     * conditions. A grant wider than the request is `SessionError.InvalidCommand`, and the pairing is not spent.
+     * Approves a request that asks for services (spec §10.1), narrowed by `grant`: the services and records it names,
+     * an expiry, conditions. A grant wider than the request is `SessionError.InvalidCommand`, and the pairing is not spent.
      */
     suspend fun approve(request: AccessRequest, pairing: AccountPairing, grant: ServiceGrant) {
         val terms = SessionWorker.narrowed(request.termsJson, grant)

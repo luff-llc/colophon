@@ -725,8 +725,10 @@ class DeviceAppsTest {
                 try {
                     rig.session.restore()
                     val request = assertNotNull(owner.read(P256.base64url(rig.session.exportRequest()), RequestSource.CAMERA), "${owner.letInProblem.value}")
+                    val words = LibraryFlowWords("Taupe", "notes").asking(request).lines.joinToString(" ")
+                    assertTrue("sign for https://door.test/v1/provision (home.provision). It won’t get that." in words, words)
                     owner.allow(request.copy(endsMs = endsMs))
-                    assertEquals(null, owner.notice.value)
+                    assertEquals(LibraryFlowNotice.LetInWithLess(request.name, true), owner.notice.value)
                     settle(rig.session)
                     // The access on the screen arrived, with its end.
                     val given = assertNotNull(session.state.value.members.first { it.id == rig.session.memberId }.grant)
