@@ -140,6 +140,6 @@
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",
-  "rule": "The address of a home is 1 to 512 printable ASCII bytes: https://, one or more characters up to the first slash, none of them @, and nowhere a question mark, a number sign or a backslash. People are shown it as the place that keeps their records, so it holds nothing they cannot see or could take for another letter; a host in other letters is written in its ASCII form. Beyond that it is read as text: whether a home answers there is for the device that opens it.",
+  "rule": "The address of a home is an audience that begins with https://, because its signed calls name it: 1 to 512 printable ASCII bytes, a host in lowercase letters, digits, dots and hyphens with no port and no user, and a path without a question mark, a number sign, an at sign or a backslash. People are shown it as the place that keeps their records, and it holds nothing they cannot see or could take for another letter; a host in other letters is written in its ASCII form.",
   "title": "The address of a home"
 }

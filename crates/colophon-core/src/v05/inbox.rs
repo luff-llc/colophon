@@ -529,7 +529,7 @@ impl Meetings {
         }
         if !super::terms::valid_address(home) {
             return Err(InboxRefusal::Malformed(
-                "the home is an https:// address of at most 512 bytes".into(),
+                "the home is the https:// address of a home".into(),
             ));
         }
         let from = from.trim();
