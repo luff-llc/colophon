@@ -2304,30 +2304,43 @@ function purposesCover(asked: readonly string[], granted: readonly string[]): bo
 export function servicesCover(services: readonly ServiceTerms[], audience: string, purpose: string): boolean {
   return purpose === 'colophon.membership' || services.some(s => s.audience === audience && purposesCover(s.purposes, [purpose]));
 }
+/** Whether date `a` is after `b`. A date has two spellings (§2.2), with and without milliseconds, that don't sort as text; the core refuses any other. */
+function isLater(a: string, b: string): boolean {
+  const full = (date: string): string => date.length === 20 ? `${date.slice(0, 19)}.000Z` : date;
+  return full(a) > full(b);
+}
 /**
- * The terms an approver grants for a request (its terms `requestTermsJson`), narrowed by `grant` (`ServiceGrant`): each
- * granted service names an audience the request asks for with purposes it asks; `expires` is no later than a requested
- * one; `conditions` are added to any the request carries. Everything else is kept as asked. A grant wider than the
- * request, or one that would leave no `records`, `services` or `serves`, is `invalidCommand`.
+ * The terms an approver grants for a request (its terms `requestTermsJson`), narrowed by `grant` (`ServiceGrant`): the
+ * services it names and no other; the records it names, or as asked when it names neither records nor a service; `expires`
+ * no later than a requested one; `conditions` added to any the request carries. A grant wider than the request, or one
+ * that would leave no `records` or `services`, is `invalidCommand`.
  */
-export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = { services: [] }): string {
+export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = {}): string {
   let terms: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(requestTermsJson);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not an object');
     terms = { ...(parsed as Record<string, unknown>) };
   } catch { throw new SessionError('invalidCommand'); }
-  if (grant.services !== undefined) {
-    const asked = requestedServices(requestTermsJson);
-    for (const g of grant.services) {
-      const a = asked.find(x => x.audience === g.audience);
-      if (!a || !purposesCover(a.purposes, g.purposes)) throw new SessionError('invalidCommand');
-    }
-    if (grant.services.length > 0) terms.services = sortedServices(grant.services);
-    else { delete terms.services; delete terms.depth; } // without services it may not start sessions either
+  delete terms.serves; delete terms.import;
+  const services = grant.services ?? [];
+  if (grant.records !== undefined || services.length > 0) {
+    const asked = Array.isArray(terms.records) ? terms.records as { namespace?: unknown }[] : [];
+    const named = grant.records ?? [];
+    if (!named.every(n => asked.some(r => r.namespace === n))) throw new SessionError('invalidCommand');
+    terms.records = asked.filter(r => named.includes(String(r.namespace)));
+    if (named.length === 0) { delete terms.records; delete terms.writes; } // the write budget is the records'
   }
+  const askedServices = requestedServices(requestTermsJson);
+  for (const g of services) {
+    const a = askedServices.find(x => x.audience === g.audience);
+    if (!a || !purposesCover(a.purposes, g.purposes)) throw new SessionError('invalidCommand');
+  }
+  if (services.length > 0) terms.services = sortedServices(services); else delete terms.services;
+  // Sessions sign only for services.
+  if (services.length === 0 || grant.sessions === false) delete terms.depth;
   if (grant.expires !== undefined) {
-    if (typeof terms.expires === 'string' && grant.expires > terms.expires) throw new SessionError('invalidCommand');
+    if (typeof terms.expires === 'string' && isLater(grant.expires, terms.expires)) throw new SessionError('invalidCommand');
     terms.expires = grant.expires;
   }
   if (grant.conditions !== undefined && grant.conditions.length > 0) {
@@ -2335,7 +2348,7 @@ export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = { 
     const seen = new Set(held.map(canonicalJson));
     terms.conditions = [...held, ...grant.conditions.filter(c => !seen.has(canonicalJson(c)))];
   }
-  if (terms.records === undefined && terms.services === undefined && terms.serves === undefined) throw new SessionError('invalidCommand');
+  if (terms.records === undefined && terms.services === undefined) throw new SessionError('invalidCommand');
   return canonicalJson(terms);
 }
 /** The digest an object's store path names (`transitions/<digest>.json`). */

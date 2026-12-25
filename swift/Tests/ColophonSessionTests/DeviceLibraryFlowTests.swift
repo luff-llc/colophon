@@ -1972,7 +1972,7 @@ import ColophonHosts
         let line = try await requestLine(fixture, account: try #require(session.libraryID), label: "Frame", kind: .device,
                                          terms: ["services": [["audience": "https://service.test", "purposes": ["photos.read"]]]])
         let scanned = try await session.scanRequest(try #require(DeviceLibraryFlow.requestEnvelope(line)))
-        try await session.approve(scanned.request, pairing: scanned.pairing, services: ServiceGrant())
+        try await session.approve(scanned.request, pairing: scanned.pairing, services: ServiceGrant(services: scanned.request.services))
         try await session.ensureCatalog()
         await session.refresh()
         let member = try #require(session.members.first { $0.id == scanned.request.id })

@@ -44,6 +44,8 @@ sealed class LibraryFlowNotice {
     data class AccessWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** [name] was let in, but the change has not reached the home yet: it gets in once this device syncs. */
     data class LetInNotSent(val name: String) : LibraryFlowNotice()
+    /** [name] was let in without everything it asked for. Not [sent]: the change has not reached the home yet. */
+    data class LetInWithLess(val name: String, val sent: Boolean) : LibraryFlowNotice()
     /** Only a device that can change the library's keys lets another device in. */
     data object CannotLetIn : LibraryFlowNotice()
     /** The checks on the two devices haven't been compared yet ([DeviceLibraryFlow.confirmCheck]). */
@@ -196,6 +198,10 @@ data class DeviceAsking(
     val comparesCheck: Boolean = false,
     /** The digest of the signed request on the screen: an answer counts for this one, not another from the same key. */
     val request: String? = null,
+    /** The services it asks to sign for. Let In never gives them here: the screen says so. */
+    val services: List<ServiceTerms> = listOf(),
+    /** It also asks for something else Let In never gives: starting sessions of its own, importing or serving the library. */
+    val asksForMore: Boolean = false,
 ) {
     enum class Kind { DEVICE, APP, AGENT }
 }

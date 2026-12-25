@@ -149,12 +149,15 @@ enum class HistoryAccess(val wire: String) { EVERYONE("public"), MEMBERS("member
 data class ServiceTerms(val audience: String, val purposes: List<String>)
 
 /**
- * What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3): `services` keeps
- * entries for audiences the request names with purposes it asks (null: as requested); `expires` (a §2.2 date) and
- * `conditionsJson` (a JSON array of §10.4 predicates) are added. Everything else in the request is kept. A grant wider
- * than the request is `SessionError.InvalidCommand`, and nothing is signed.
+ * What an approver grants of a request, narrowing it (spec §10.1, §10.3). `services` names the services given, each an
+ * audience the request names with purposes it asks; null: none. `records` names the namespaces given, at the level the
+ * request asks; null: the records as asked, or none once a service is named. `sessions = false` gives the services without
+ * letting the member start sessions of its own there. `expires` (a §2.2 date) and `conditionsJson`
+ * (a JSON array of §10.4 predicates) are added. Importing or serving the library is never given.
+ * A grant wider than the request is `SessionError.InvalidCommand`, and nothing is signed.
  */
-data class ServiceGrant(val services: List<ServiceTerms>? = null, val expires: String? = null, val conditionsJson: String? = null)
+data class ServiceGrant(val services: List<ServiceTerms>? = null, val expires: String? = null, val conditionsJson: String? = null,
+                        val records: List<String>? = null, val sessions: Boolean = true)
 
 /**
  * A home's door refused a provisioning request (`ColophonSession.provisionRequest`): `status` is the HTTP status and
