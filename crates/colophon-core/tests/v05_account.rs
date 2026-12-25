@@ -9073,8 +9073,19 @@ fn a_list_of_suggestions_is_all_checked_first() {
     assert_eq!((rest.groups[0].proposal.clone(), rest.groups[1].proposal.as_ref()), (None, Some(&id)));
     k.answer(false, &id).unwrap();
     assert_eq!(plan(&k.agent, &two).unwrap().groups[1].proposal.as_ref(), Some(&id), "a no is not asked again");
+    // One more copy of a group is no other list, and neither is another name of the chat app or another title.
+    k.try_suggest(first.groups[1].payload.clone()).unwrap();
+    let renamed = ChatApp { name: Some("Chat 2"), ..from };
+    let mut titled = two.clone();
+    titled["title"] = json!("Supper");
+    let same = k.agent.plan_list(&renamed, &titled, &pairing_tools(&k.agent.tools(), true, None)).unwrap().unwrap();
+    assert_eq!((same.groups[0].proposal.clone(), same.groups[1].proposal.as_ref()), (None, Some(&id)));
+    for title in ["", "a\u{202e}b", "\u{200b}", "two\nlines"] {
+        titled["title"] = json!(title);
+        assert_eq!(plan(&k.agent, &titled).unwrap_err()["reason"], "invalidList", "{title:?}");
+    }
     let clash = plan(&k.agent, &list("a", json!([recipe("Soup")]))).unwrap_err();
-    assert_eq!((&clash["reason"], &clash["groups"]), (&json!("conflict"), &json!([{"proposal": id, "state": "declined"}])));
+    assert_eq!((&clash["reason"], &clash["groups"][0]["state"]), (&json!("conflict"), &json!("declined")));
 
     // A key that may make one more suggestion makes none of two.
     let few = k.f.host.identity(35);

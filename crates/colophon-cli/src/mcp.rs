@@ -201,27 +201,28 @@ impl MemberTools<'_> {
         called
     }
 
-    /// Suggests a list for a chat app ([`Session::suggest_list`]) and publishes it once. `end`: as in
-    /// [`MemberTools::dispatch_until`].
+    /// Suggests a list for a chat app ([`Session::suggest_list`]) and publishes it once. After `end` nothing more is
+    /// signed, and the home gets no longer than that.
     pub(crate) fn suggest(&mut self, end: Option<Instant>, asked: &Value, (call, namespaces): (&GatewayCall, Option<&[String]>)) -> Called {
         if self.agent.is_some() || !call.from.allowed.propose {
             return Called::refused("outOfScope", "this chat app may not suggest changes here");
         }
         self.env.transport.until(end);
-        let called = self.suggest_now(asked, &call.from, namespaces);
+        let called = self.suggest_now(end, asked, &call.from, namespaces);
         self.env.transport.until(None);
         called.unwrap_or_else(|e| Called::Failed(e.to_json()))
     }
 
-    fn suggest_now(&mut self, asked: &Value, from: &Paired, namespaces: Option<&[String]>) -> CliResult<Called> {
+    fn suggest_now(&mut self, end: Option<Instant>, asked: &Value, from: &Paired, namespaces: Option<&[String]>) -> CliResult<Called> {
         self.session.sync(self.env)?;
         self.synced_ms = Some(self.env.now());
         let offered = pairing_tools(&self.session.tools(), true, namespaces);
-        let answer = self.session.suggest_list(&chat_app(from), asked, &offered)?;
-        if answer["ok"] == false {
-            return Ok(Called::Failed(answer));
+        let mut in_time = || end.is_none_or(|end| Instant::now() < end);
+        let (mut answer, there) = self.session.suggest_list(&chat_app(from), asked, &offered, &mut in_time)?;
+        if there {
+            answer = publish_write(self.env, &mut self.session, answer).value;
         }
-        Ok(Called::Reply(publish_write(self.env, &mut self.session, answer).value))
+        Ok(if answer["ok"] == false { Called::Failed(answer) } else { Called::Reply(answer) })
     }
 
     pub(crate) fn dispatch(

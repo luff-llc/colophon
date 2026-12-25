@@ -16,6 +16,7 @@ use colophon_core::v05::account::{
 use colophon_core::v05::engine::exchange::{Fault, Method, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::slots::answer_with_identity;
+use colophon_core::v05::account::ListGroup;
 use colophon_core::v05::suggest::ChatApp;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
@@ -390,26 +391,54 @@ impl Session {
     }
 
     /// Suggests what is missing of a list ([`colophon_core::v05::account::Account::plan_list`]) and gives the answer.
-    /// Each group is stored before the next is signed. Publishing is the caller's.
-    pub fn suggest_list(&mut self, from: &ChatApp<'_>, asked: &Value, offered: &[Spec]) -> CliResult<Value> {
+    /// Each group is kept whole before the next is signed, and `go_on` is asked before each. One that stops halfway
+    /// says so (`ok` false) with the groups that are there: the same request again makes the others. With the answer
+    /// comes whether there is something to publish, which is the caller's.
+    pub fn suggest_list(
+        &mut self,
+        from: &ChatApp<'_>,
+        asked: &Value,
+        offered: &[Spec],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> CliResult<(Value, bool)> {
         let mut list = match self.engine.plan_list(from, asked, offered)? {
             Ok(list) => list,
-            Err(refused) => return Ok(refused),
+            Err(refused) => return Ok((refused, false)),
         };
-        let mut signed = false;
+        let mut stopped = None;
         for group in list.groups.iter_mut().filter(|g| g.proposal.is_none()) {
-            let (id, action) = self.engine.begin_group(group, fresh()?)?.map_err(|d| CliError::refused(&d.reason, &d.detail))?;
-            let signatures = sign_steps(&self.identity, action.steps())?;
-            let written = self.engine.finish_write(action, signatures)?;
-            self.replica.store(&written.stores)?;
-            group.proposal = Some(id);
-            signed = true;
-        }
-        if signed {
-            self.persist()?;
+            if !go_on() {
+                stopped = Some(CliError::refused("unfinished", "the time for this request is over"));
+                break;
+            }
+            match self.suggest_group(group) {
+                Ok(id) => group.proposal = Some(id),
+                Err(e) => {
+                    stopped = Some(e);
+                    break;
+                }
+            }
         }
         let groups: Vec<Value> = list.groups.iter().map(|g| g.said()).collect();
-        Ok(json!({"ok": true, "list": list.id, "groups": groups}))
+        let there = list.groups.iter().any(|g| g.proposal.is_some());
+        let mut answer = json!({"ok": stopped.is_none(), "list": list.id, "groups": groups});
+        if let Some(why) = stopped {
+            if !there {
+                return Err(why);
+            }
+            answer["reason"] = json!(why.reason());
+            answer["detail"] = json!(format!("{}. Ask again with the same `requestId`: only what has no `proposal` is made then", why.detail()));
+        }
+        Ok((answer, there))
+    }
+
+    fn suggest_group(&mut self, group: &ListGroup) -> CliResult<String> {
+        let (id, action) = self.engine.begin_group(group, fresh()?)?.map_err(|d| CliError::refused(&d.reason, &d.detail))?;
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        self.replica.store(&written.stores)?;
+        self.persist()?;
+        Ok(id)
     }
 
     /// [`Session::call`], stopping at `at` as a crash there would: for tests of what a restart

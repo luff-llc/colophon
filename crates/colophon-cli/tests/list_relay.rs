@@ -192,6 +192,37 @@ fn a_chat_app_suggests_a_list_in_one_call() {
     assert!(asked < cost, "{asked} requests when nothing is left to send");
     slow.set(0);
 
+    // Stopped between two groups, and the server ended: what was made stands, and the same request makes the rest.
+    let three = json!({"requestId": "cut", "groups": [{"calls": [new("Leek")]}, {"calls": [new("Kale")]}, {"calls": [new("Beet")]}]});
+    let offered = |s: &colophon_cli::host::Session| colophon_core::gateway::mcp::pairing_tools(&s.tools(), true, Some(&["kitchen".to_owned()]));
+    let app = colophon_core::v05::suggest::ChatApp { pairing: PAIRING, name: Some("Chat") };
+    let mut full_names = three.clone();
+    for group in full_names["groups"].as_array_mut().unwrap() {
+        group["calls"][0]["tool"] = json!("kitchen__item");
+    }
+    let mut turns = 0;
+    let mut once = || {
+        turns += 1;
+        turns < 2
+    };
+    let tools = offered(&member.session);
+    assert_eq!(member.session.suggest_list(&app, &full_names, &tools, &mut || false).unwrap_err().reason(), "unfinished", "nothing was made");
+    let (cut, there) = member.session.suggest_list(&app, &full_names, &tools, &mut once).unwrap();
+    assert_eq!((&cut["ok"], &cut["reason"], there), (&json!(false), &json!("unfinished"), true), "{cut}");
+    assert!(cut["groups"][0]["proposal"].is_string() && cut["groups"][1]["proposal"].is_null(), "{cut}");
+    drop(member);
+    let session = colophon_cli::host::Session::open(&e, colophon_cli::dir::select_member(&agent, None).unwrap()).unwrap();
+    let mut member = MemberTools { env: &mut e, session, synced_ms: None, agent: None, hears: false };
+    let mut ask = |propose: bool, method: &str, params: Value| {
+        let from = Paired { id: PAIRING.into(), name: "Chat".into(), allowed: Allowed { propose, save: Vec::new() } };
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string().into_bytes();
+        colophon_cli::relay::answer_call(&mut member, &GatewayCall { call: 1, from, body }, None).unwrap()["result"].clone()
+    };
+    let mut suggest = |tool: &str, asked: Value| ask(true, "tools/call", json!({"name": tool, "arguments": asked}))["structuredContent"].clone();
+    let rest = suggest("kitchen__suggest", three);
+    assert_eq!((&rest["published"], &rest["groups"][0]["proposal"]), (&json!(true), &cut["groups"][0]["proposal"]), "{rest}");
+    assert_eq!(waiting().iter().filter(|r| r["payload"]["list"]["id"] == rest["list"]).count(), 3);
+
     // Signed, and then the line went down: the next time only what is missing is done, and nothing twice.
     let late = json!({"requestId": "late", "groups": [{"calls": [new("Tea")]}, {"calls": [new("Milk")]}]});
     let before = sent.get();

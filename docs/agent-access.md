@@ -344,15 +344,21 @@ and a chat app without a program with the tool `<section>__suggest`, offered whe
 - The answer is `{"ok": true, "list": "<id>", "groups": [{"proposal", "ids", "alike"?}], "published": true}`. `ids` are the
   records' IDs in the order of the calls. `alike` is another open list of this chat app that holds the same calls.
 - `requestId` is needed. The same request again suggests only the groups that are missing, also after a crash or a lost
-  answer, and one that was answered is not asked again. It costs the home nothing for what is there. The same ID with a
+  answer, and one that was answered is not asked again. Another title, or a chat app that has another name since, makes no
+  other list. It costs the home nothing for what is there. The same ID with a
   group changed or left out is refused as `conflict`, with the state of each group there is: take a new ID for what is left.
 - The home gets one request for each new group, none for its calls, and one catch-up before. With `"published": false` the
   list is kept on this computer: ask again with the same ID to send it.
+- A list that can't be finished in time, or stops for another reason, is `{"ok": false, "reason", "list", "groups"}`
+  (`unfinished` when the time was over): a group whose `proposal` is null was not made, the others stand. Ask again with
+  the same ID.
+- `budgetSpent`, with `left` and `needed`: the key may not make that many more suggestions, and none was made.
 - Before 1.0 a list is refused as `cannotGroup`. Suggest one by one there.
 
 The owner sees who asked on any device, since every suggestion of a chat app in a 1.0 library says it (`from`), one alone
 too. `colophon accept --namespace <section> --list <id>` says yes to all of a list that still fits, group by group, and names
 the rest; its answer gives the records as they were just before. `decline --list` declines what is open.
+A list ID that two keys used is refused there: name the proposals.
 
 ### 5.2 Through a five-verb door
 

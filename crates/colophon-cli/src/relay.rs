@@ -730,13 +730,23 @@ pub fn answer_call(
     call: &GatewayCall,
     namespaces: Option<&[String]>,
 ) -> Option<Value> {
-    Server::initialized(PairingTools { member, call, namespaces, left_out: Vec::new() }).handle(&call.body)
+    answer_until(None, member, call, namespaces)
+}
+
+/// [`answer_call`] for a chat app that waits until `end`.
+fn answer_until(end: Option<Instant>, member: &mut MemberTools<'_>, call: &GatewayCall, namespaces: Option<&[String]>) -> Option<Value> {
+    member.env.transport.until(end);
+    let reply = Server::initialized(PairingTools { member: &mut *member, call, namespaces, end, left_out: Vec::new() }).handle(&call.body);
+    member.env.transport.until(None);
+    reply
 }
 
 struct PairingTools<'m, 'env> {
     member: &'m mut MemberTools<'env>,
     call: &'m GatewayCall,
     namespaces: Option<&'m [String]>,
+    /// When the chat app stops waiting.
+    end: Option<Instant>,
     left_out: Vec<String>,
 }
 
@@ -764,7 +774,7 @@ impl Surface for PairingTools<'_, '_> {
             let only = [section];
             let own = pairing_tools(&offered, true, Some(&only));
             let asked = section_list(&only[0], &own, input, request_id);
-            return self.member.suggest(None, &asked, (self.call, Some(&only)));
+            return self.member.suggest(self.end, &asked, (self.call, Some(&only)));
         }
         let tool = from_chat(&offered, tool).or_else(|| from_chat(&all, tool)).map_or(tool, |t| t.name.as_str());
         self.member.dispatch(tool, input, request_id, Some((self.call, self.namespaces)))
@@ -1435,10 +1445,7 @@ fn tunnel_loop(
                     let served = namespaces.map(<[String]>::to_vec);
                     let number = call.call;
                     let reply = server.ask(library, wire, move |member| {
-                        member.env.transport.until(Some(came + crate::through::ANSWER));
-                        let reply = answer_call(member, &call, served.as_deref());
-                        member.env.transport.until(None);
-                        reply
+                        answer_until(Some(came + crate::through::ANSWER), member, &call, served.as_deref())
                     })?;
                     Some((number, reply))
                 }

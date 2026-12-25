@@ -4,6 +4,7 @@
 use super::encoding::{canonical, digest, Obj};
 use super::ids::is_key_id;
 use super::kinds::valid_field_name;
+use super::names;
 use super::terms::valid_kind;
 use super::{require, Result};
 use crate::model::OperationView;
@@ -30,8 +31,8 @@ pub struct ChatApp<'a> {
 impl ChatApp<'_> {
     /// The suggestion's `from`: the pairing's ID in digits alone, and the name as far as the format takes it.
     pub(crate) fn said(&self) -> Option<Value> {
-        let name: String = self.name?.chars().filter(|c| !c.is_control()).take(MAX_TEXT).collect();
-        let name = Some(name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Chat app".into());
+        let name: String = self.name?.chars().filter(|c| !names::restyles(*c)).take(MAX_TEXT).collect();
+        let name = Some(name).filter(|n| !names::is_blank(n)).unwrap_or_else(|| "Chat app".into());
         let digits = self.pairing.replace('-', "");
         let pairing = if is_key_id(&digits) { digits } else { digest(self.pairing.as_bytes())[..32].to_owned() };
         Some(json!({"pairing": pairing, "name": name}))

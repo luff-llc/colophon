@@ -112,9 +112,9 @@ impl Account {
             return shape("`requestId` is needed, 1 to 128 printable characters: with the same one the list is never suggested twice");
         };
         let title = fields.get("title").filter(|t| !t.is_null());
-        let plain = |t: &Value| t.as_str().is_some_and(|t| (1..=suggest::MAX_TEXT).contains(&t.chars().count()) && !t.chars().any(char::is_control));
-        if title.is_some_and(|t| !plain(t)) {
-            return shape("`title` is 1 to 80 characters on one line");
+        let plain = |t: &str| (1..=suggest::MAX_TEXT).contains(&t.chars().count()) && !t.chars().any(names::restyles) && !names::is_blank(t);
+        if title.is_some_and(|t| !t.as_str().is_some_and(plain)) {
+            return shape("`title` is 1 to 80 characters that can be seen, on one line, with no marks that turn the writing direction");
         }
         let groups = fields.get("groups").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         if !(1..=MAX_GROUPS).contains(&groups.len()) {
@@ -259,10 +259,12 @@ impl Account {
             let list = p.payload["list"]["id"].as_str();
             if list == Some(id) {
                 there.push(json!({"proposal": p.id, "state": state}));
-                let same = |r: &&mut Read| r.group.proposal.is_none() && r.group.namespace == p.namespace && r.group.payload == p.payload;
-                match read.iter_mut().find(same) {
+                // The chat app may have another name by now, and a list another title.
+                let same = |r: &Read| r.group.namespace == p.namespace && r.group.payload["children"] == p.payload["children"];
+                match read.iter_mut().find(|r| r.group.proposal.is_none() && same(r)) {
                     Some(r) => r.group.proposal = Some(p.id.clone()),
-                    None => other = true,
+                    // One more copy of a group that is there is no other list.
+                    None => other |= !read.iter().any(same),
                 }
             } else if let (Some(list), "pending") = (list, state) {
                 for r in read.iter_mut().filter(|r| r.group.alike.is_none() && r.group.namespace == p.namespace) {
@@ -297,7 +299,7 @@ impl Account {
         Ok(Some(match row {
             Some(at) => {
                 let why = &rows[at]["refused"];
-                let reason = if why["code"] == "outdated" { "outdated" } else { "invalidPayload" };
+                let reason = why["code"].as_str().filter(|code| ["outdated", "rule"].contains(code)).unwrap_or("invalidPayload");
                 (Some(at), reason.into(), why["detail"].as_str().unwrap_or("the section has no such kind").into())
             }
             None => (None, "invalidPayload".into(), detail),
