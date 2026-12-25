@@ -186,6 +186,21 @@ import ColophonKitStorage
             return await DeviceLibraryFlow.keptScreen(of: library, in: app) == next
         })
     }
+    /// The state is what matters: rows that don't come in time never hold it back.
+    @Test func rowsThatComeLateDoNotHoldTheStateBack() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let (app, _, session, library) = try await kept(fixture)
+        defer { session.stopSync() }
+        let header = app.privateContainer.appendingPathComponent("Checkpoints/\(library)/checkpoint")
+        let before = try Data(contentsOf: header), revisions = current(session).revisions, started = ContinuousClock.now
+        await session.worker.saveForNextOpen(screen: {
+            try? await Task.sleep(for: .seconds(60))
+            return OpeningScreen(bytes: Data("late".utf8), revisions: revisions)
+        })
+        #expect(ContinuousClock.now - started < .seconds(20))
+        #expect(try Data(contentsOf: header) != before)
+        #expect(await DeviceLibraryFlow.keptScreen(of: library, in: app) != Data("late".utf8))
+    }
     private actor Seen {
         private(set) var last: Data?
         func see(_ rows: Data?) { last = rows }

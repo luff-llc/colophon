@@ -797,7 +797,8 @@ actor SessionWorker {
     ///
     /// The app is asked for its rows before anything is stored: that takes up to half a second on a large library, and an
     /// app ended in between was left with a new state and no rows for it. Ended there now, the state and the rows of the
-    /// save before still belong together.
+    /// save before still belong together. The state never waits long for a picture (`screenWait`): a busy main thread, or an
+    /// app about to be suspended, stores it without the rows.
     private func store(_ state: SavedState, screen source: OpeningScreenSource?, of engine: ColophonEngine, account: String) async throws {
         let start = ContinuousClock.now
         let sealed = await sealedScreen(source, for: state, of: engine, account: account, since: start)
@@ -806,12 +807,21 @@ actor SessionWorker {
         do { try await cache.saveScreen(sealed, libraryID: account); OpenTiming.note("screen.keep", since: start, detail: "kept") }
         catch { OpenTiming.note("screen.keep", since: start, detail: "failed") }
     }
+    static let screenWait: Duration = .seconds(1)
+    private static func screen(from source: @escaping OpeningScreenSource) async -> OpeningScreen? {
+        let (answers, answer) = AsyncStream.makeStream(of: OpeningScreen?.self)
+        Task { answer.yield(await source()); answer.finish() }
+        let timer = Task { try? await Task.sleep(for: screenWait); answer.yield(nil); answer.finish() }
+        defer { timer.cancel() }
+        for await first in answers { return first }
+        return nil
+    }
     private func sealedScreen(_ source: OpeningScreenSource?, for state: SavedState, of engine: ColophonEngine, account: String,
                               since start: ContinuousClock.Instant) async -> Data? {
         guard let source, let member = memberID, !locked else { return nil }
         // Logged either way: an opening without its rows is explained by the line of the save before it.
-        guard let screen = await source(), !screen.revisions.isEmpty else {
-            OpenTiming.note("screen.keep", since: start, detail: "none offered")
+        guard let screen = await Self.screen(from: source), !screen.revisions.isEmpty else {
+            OpenTiming.note("screen.keep", since: start, detail: ContinuousClock.now - start < Self.screenWait ? "none offered" : "late")
             return nil
         }
         guard let held = try? await engine.run({ try $0.revisions() }) else { return nil }
