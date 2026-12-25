@@ -1634,8 +1634,9 @@ pub fn drop_undeclared_device_notes(mut terms: Value, declared: &Value) -> Value
     terms
 }
 
-/// What to let in, from what was asked: never wider. With no namespace option, everything as
-/// asked. With them, each namespace at the highest level named for it that the request
+/// What to let in, from what was asked: never wider. With no option that names access, the
+/// records as asked and no service. Once `--service` or a namespace option names something, only
+/// what is named: a service alone brings no records. Of the namespaces named, each at the highest level named for it that the request
 /// reaches: `--write` keeps write (or the propose asked for), `--propose` keeps propose (a
 /// write asked for becomes propose), and any of them keeps read. An end is the earlier of the
 /// one asked for and `expires_ms`.
@@ -1659,7 +1660,7 @@ pub fn approval_terms(
             &format!("this program lets in record requests only, not `{k}`"),
         ));
     }
-    let narrowing = read.is_some() || propose.is_some() || write.is_some();
+    let narrowing = read.is_some() || propose.is_some() || write.is_some() || services.is_some();
     let named =
         |l: &Option<Vec<String>>, ns: &str| l.as_ref().is_some_and(|l| l.iter().any(|n| n == ns));
     let mut records = Vec::new();
@@ -1707,21 +1708,23 @@ pub fn approval_terms(
             .as_array()
             .into_iter()
             .flatten()
-            .find(|s| s["audience"] == audience);
-        if let Some(asked) = asked {
-            let any = asked["purposes"]
-                .as_array()
-                .is_some_and(|p| p.iter().any(|x| x == "*"));
-            let purposes: Vec<&Value> = allowed["purposes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|p| any || asked["purposes"].as_array().is_some_and(|a| a.contains(p)))
-                .collect();
-            if !purposes.is_empty() {
-                granted_services.push(json!({"audience": audience, "purposes": purposes}));
-            }
+            .find(|s| s["audience"] == audience)
+            .ok_or_else(|| {
+                usage(format!(
+                    "--service {audience}: the request did not ask to sign for it, and letting in never widens it"
+                ))
+            })?;
+        let within = |p: &Value| {
+            asked["purposes"].as_array().is_some_and(|a| a.iter().any(|x| x == "*" || x == p))
+        };
+        let purposes = allowed["purposes"].as_array().cloned().unwrap_or_default();
+        if let Some(p) = purposes.iter().find(|p| !within(p)) {
+            return Err(usage(format!(
+                "--purposes {}: the request did not ask for that at {audience}, and letting in never widens it",
+                p.as_str().unwrap_or_default()
+            )));
         }
+        granted_services.push(json!({"audience": audience, "purposes": purposes}));
     }
     if records.is_empty() && granted_services.is_empty() {
         return Err(CliError::refused(
@@ -1775,24 +1778,46 @@ fn describe(terms: &Value) -> String {
     format!("{}{sessions}, {end}", crate::join::asks_text(terms))
 }
 
-/// What a request asked for that the access given leaves out, in words: services above all,
-/// since a request's services are given only when `--service` names them.
+/// What a request asked for that the access given leaves out, in words: a service or a part not
+/// given, and what is less than was asked in one that is. A request's services are given only when
+/// `--service` names them, and its records beside a service only when they are named too.
 fn left_out(asked: &Value, given: &Value) -> Vec<String> {
+    let rows = |terms: &Value, list: &str| terms[list].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
-    for s in asked["services"].as_array().into_iter().flatten() {
+    let given_services = rows(given, "services");
+    for s in rows(asked, "services") {
         let audience = s["audience"].as_str().unwrap_or_default();
-        if !given["services"].as_array().into_iter().flatten().any(|g| g["audience"] == audience) {
-            let purposes: Vec<&str> = s["purposes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            out.push(format!(
+        let got = given_services.iter().find(|g| g["audience"] == audience).map(|g| rows(g, "purposes"));
+        let purposes = rows(&s, "purposes");
+        let missing: Vec<&str> = purposes
+            .iter()
+            .filter(|p| got.as_ref().is_none_or(|got| !got.contains(p)))
+            .filter_map(Value::as_str)
+            .collect();
+        match got {
+            None => out.push(format!(
                 "signing for {audience} (add --service {audience} --purposes {} to give it)",
-                purposes.join(",")
-            ));
+                missing.join(",")
+            )),
+            Some(_) if missing.contains(&"*") => out.push(format!("every other purpose at {audience}")),
+            Some(_) if !missing.is_empty() => out.push(format!("{} at {audience}", missing.join(", "))),
+            Some(_) => {}
         }
     }
-    for e in asked["records"].as_array().into_iter().flatten() {
+    let sessions = |terms: &Value| terms["depth"].as_u64().is_some_and(|d| d > 0);
+    if sessions(asked) && !given_services.is_empty() && !sessions(given) {
+        out.push("starting its own short sessions there".into());
+    }
+    let given_records = rows(given, "records");
+    for e in rows(asked, "records") {
         let ns = e["namespace"].as_str().unwrap_or_default();
-        if !given["records"].as_array().into_iter().flatten().any(|g| g["namespace"] == ns) {
-            out.push(crate::words::part(ns));
+        let level = e["access"].as_str().unwrap_or("read");
+        let less = match given_records.iter().find(|g| g["namespace"] == ns) {
+            Some(g) => g["access"].as_str().and_then(rank) < rank(level),
+            None => true,
+        };
+        if less {
+            out.push(format!("{level} in {} (add --{level} {ns} to give it)", crate::words::part(ns)));
         }
     }
     out
@@ -1811,6 +1836,7 @@ fn approve_import(
     let review = o.get("--review");
     if o.yes() != review.is_some()
         || (o.yes() && o.has("--dry-run"))
+        || o.has("--no-sessions")
         || o.pairs
             .iter()
             .any(|(k, _)| !matches!(k.as_str(), "--import-for" | "--review"))
@@ -2001,7 +2027,7 @@ fn approve_bring_in(
         argv.extend(extra.iter().map(|s| s.to_string()));
         Opts::parse(&argv, &["--import-for", "--review"], &["--yes", "-y", "--dry-run"])
     };
-    if o.pairs.iter().any(|(k, _)| k != "--review") || (o.yes() && o.has("--dry-run")) {
+    if o.pairs.iter().any(|(k, _)| k != "--review") || o.has("--no-sessions") || (o.yes() && o.has("--dry-run")) {
         return Err(usage("use the phone code on its own, with --dry-run, or with --yes"));
     }
     if o.get("--review").is_some() {
@@ -2194,7 +2220,7 @@ pub fn approve_library(rest: &[String]) -> Option<String> {
             "--review",
             "--check",
         ],
-        &["--yes", "-y", "--dry-run"],
+        &["--yes", "-y", "--dry-run", "--no-sessions"],
     )
     .ok()?;
     let [line] = o.positionals.as_slice() else { return None };
@@ -2245,7 +2271,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             "--review",
             "--check",
         ],
-        &["--yes", "-y", "--dry-run"],
+        &["--yes", "-y", "--dry-run", "--no-sessions"],
     )?;
     let [line] = o.positionals.as_slice() else {
         return Err(usage(
@@ -2303,6 +2329,22 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         ),
         other => other,
     })?;
+    // The signature is over the library the request names, so it says nothing of any other. Said
+    // before anyone is asked, and by a dry run too.
+    let library = colophon_core::v05::members::Request::parse(&raw, false)
+        .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?
+        .account;
+    if library.as_str() != owner.account {
+        return Err(CliError::refused(
+            "outOfScope",
+            &format!(
+                "that request is for another library, {}…, and this key is for {}…. Nobody was let in. \
+                 Approve it with the other library's key, or have the device ask for this library",
+                &library.as_str()[..12],
+                &owner.account[..owner.account.len().min(12)]
+            ),
+        ));
+    }
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
     let now = s.engine.account().now_ms();
@@ -2310,7 +2352,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let limits = crate::second_key::approver_grant(s.engine.account(), s.id());
     let (expires_ms, unending) = approval_end(&info.kind, &info.terms, o.get("--expires"), limits.as_ref(), now)?;
     let allowed = service_terms(o.get("--service"), o.get("--purposes"))?;
-    let terms = approval_terms(
+    let mut terms = approval_terms(
         &info.terms,
         o.list("--read")?,
         o.list("--propose")?,
@@ -2318,6 +2360,11 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         expires_ms,
         allowed.as_ref(),
     )?;
+    if o.has("--no-sessions") {
+        if let Some(terms) = terms.as_object_mut() {
+            terms.remove("depth");
+        }
+    }
     if limits.is_some() && terms["records"].as_array().is_some_and(|r| !r.is_empty()) {
         return Err(CliError::refused(
             "notGranted",
@@ -2402,7 +2449,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         ));
     }
     preview.push_str(&format!("\n  Letting it in to {}.", describe(&terms)));
-    let out = left_out(&info.terms, &terms);
+    // A library without a place for a device's own notes gives them once it has one.
+    let out = left_out(&drop_undeclared_device_notes(info.terms.clone(), &declared), &terms);
     if !out.is_empty() {
         preview.push_str(&format!("\n  Not giving: {}.", out.join("; ")));
     }
@@ -2431,13 +2479,18 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let waiting = approve_request(&mut s, &raw, terms.clone())?;
     s.sync(env)?;
     if let Some(id) = waiting {
-        let value = json!({"ok": true, "label": info.label, "role": info.kind, "granted": terms});
+        let value = json!({"ok": true, "label": info.label, "role": info.kind, "granted": terms,
+                           "asked": info.terms, "notGiven": out});
         return Ok(held(&s, value, &format!("letting \"{}\" in", info.label), &id));
+    }
+    let mut text = format!("Let \"{}\" in, to {}.", info.label, describe(&terms));
+    if !out.is_empty() {
+        text.push_str(&format!("\nIt asked for more and did not get it: {}.", out.join("; ")));
     }
     Ok(ok(
         json!({"ok": true, "approved": info.member, "label": info.label, "role": info.kind,
-               "granted": terms}),
-        format!("Let \"{}\" in, to {}.", info.label, describe(&terms)),
+               "granted": terms, "asked": info.terms, "notGiven": out}),
+        text,
     ))
 }
 
@@ -5291,6 +5344,49 @@ mod tests {
             None
         )
         .is_err());
+    }
+
+    /// A service named alone brings none of the records the request asked for beside it, and the
+    /// person is told what was asked for and not given.
+    #[test]
+    fn approving_a_service_gives_only_what_is_named() {
+        let place = "https://deploy.example/staging";
+        let asked = json!({"records": [
+            {"namespace": "notes", "access": "write"}, {"namespace": "reading.books", "access": "read"},
+        ], "services": [
+            {"audience": place, "purposes": ["deploy", "log"]},
+            {"audience": "https://deploy.example/production", "purposes": ["deploy"]},
+        ]});
+        let service = |audience, purposes| service_terms(Some(audience), Some(purposes)).unwrap();
+        let give = |read, services: Option<Value>| approval_terms(&asked, read, None, None, None, services.as_ref());
+
+        let alone = give(None, service(place, "deploy")).unwrap();
+        assert_eq!(alone, json!({"services": [{"audience": place, "purposes": ["deploy"]}]}));
+        assert_eq!(left_out(&asked, &alone), [
+            "log at https://deploy.example/staging",
+            "signing for https://deploy.example/production (add --service https://deploy.example/production \
+             --purposes deploy to give it)",
+            &format!("write in {} (add --write notes to give it)", crate::words::part("notes")),
+            &format!("read in {} (add --read reading.books to give it)", crate::words::part("reading.books")),
+        ]);
+
+        let both = give(v(&["notes"]), service(place, "deploy,log")).unwrap();
+        assert_eq!(both["records"], json!([{"namespace": "notes", "access": "read"}]));
+        assert!(left_out(&asked, &both).iter().any(|l| l.starts_with("write in")), "less than was asked");
+        // Records alone bring no service, and nothing named is dropped without a word.
+        assert!(give(v(&["notes"]), None).unwrap().get("services").is_none());
+        for (audience, purposes) in [("https://other.example", "deploy"), (place, "deploy,wipe")] {
+            let refused = give(v(&["notes"]), service(audience, purposes)).unwrap_err();
+            assert!(refused.detail().contains("never widens"), "{refused:?}");
+        }
+        let mut starts = json!({"services": asked["services"], "depth": 1});
+        let with = starts.clone();
+        starts.as_object_mut().unwrap().remove("depth");
+        assert_eq!(left_out(&with, &starts), ["starting its own short sessions there"]);
+        let any = json!({"services": [{"audience": place, "purposes": ["*"]}]});
+        let one = approval_terms(&any, None, None, None, None, service(place, "deploy").as_ref()).unwrap();
+        assert_eq!(left_out(&any, &one), ["every other purpose at https://deploy.example/staging"]);
+        assert!(left_out(&asked, &asked).is_empty());
     }
 
     #[test]
