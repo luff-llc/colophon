@@ -209,6 +209,10 @@ colophon cosign "$line"                 # Robin's: shows the change, asks, print
 colophon cosign "$answer"               # yours: completes it
 ```
 
+To say no, don't sign it: a change that isn't completed within five minutes never goes in. On the
+computer that made it, `colophon cosign "$line" --call-off` takes it off the list, and an answer that
+comes later completes nothing.
+
 `colophon cosign` alone lists what still waits. Robin's first change is their own device, so it
 starts with one line for you. The change is read against each computer's own copy of the library; if
 the library changed in between, make it again. It is refused too when someone who loses access by it
@@ -252,7 +256,8 @@ A phone or tablet that was let in can open the library but not change its keys. 
 `colophon keys` lists every key: its name, whether it is a device key or a passkey or security key,
 when it was added, whether it can change the library's keys, and the date a waiting change takes
 effect. `colophon keys remove <name or the start of its ID>` removes a lost one after asking. The
-last key that can change keys, and the computer's own, can't be removed. A key that unlocks the
+last key that can change keys, and the computer's own, can't be removed. The command warns when no
+security key or passkey would stay. A key that unlocks the
 library alongside passkeys is removed on a device (Library > Keys), where the passkeys can agree
 to the new lock. Under a law with a delay, `keys add` and `keys remove` are held like every
 change of access (see "Changes that wait").
@@ -570,6 +575,12 @@ colophon --json upgrade --from "$OLD" --yes --review "$REVIEW"
 
 It exits 0 only when the new library, as its home returns it, holds the same as the old one. Run
 again after that, it says `movedEarlier` and checks nothing: the new library is in use.
+Update every home and app of the library to this version before the move. An older one can't open the
+new library, and the command can't tell which version they run: the preview says so (`updateFirst`).
+The same goes for `keys add`, `keys remove`, `access`, `approve`, `renew` and `revoke` with this
+version on the old library: older apps then save on their device, and nothing arrives until they are
+updated.
+
 After an interruption, preview and apply again: it goes on with the same new library until
 `importUntil`, a week after that library was made. If a change older than some already moved has
 reached the old library meanwhile, it can't go in at its place, and the move asks you to start again
@@ -592,6 +603,78 @@ that may import.
 - Each device asks again for what it decided for itself (`deviceDecisions`, from `library.devices`).
 
 The old library stays open until you close it with `combine --close`.
+
+### New keys, security keys and a co-signer for the new library
+
+The new library starts with one key, which the tool made in this folder. These steps replace it. Do
+them in this order: a security key is added more easily before a co-signer has to agree, and the first
+key goes last. Every `keys` command shows what it does with `--dry-run`, and asks
+before it changes anything. When it prints a check, compare it with the one the other computer shows.
+
+**A new key.** On a second computer, or here in a folder of its own (`FRESH`):
+
+```sh
+address=$(colophon --as "$NEW/owner" address)
+colophon --dir "$FRESH" keys request "$address" --label 'New key'       # prints a line
+colophon --as "$NEW/owner" keys add "$line"                             # shows it and asks
+colophon --dir "$FRESH" status                                          # it takes up the key
+```
+
+**Two security keys.** This program can't reach a security key; an app can. This prints what to do:
+
+```sh
+colophon --dir "$FRESH" keys request "$address" --label 'Blue' --security-key
+```
+
+1. On an iPhone, iPad or Mac with an app that has the new library open, choose Library > Keys > Make This
+   Device a Key, and run the `colophon keys add` it shows here.
+2. On that device, choose Library > Keys > Add a Key > Security Key, name it and touch it when asked. Do it once for
+   each security key. The app needs a system that lets security keys unlock data (iOS or macOS 26.4).
+3. `colophon --dir "$FRESH" keys` lists both.
+
+`keys add` also takes a security key's own key request, for an app or page that makes one: one touch
+registers the key, one signs for this library's ID (`account_new_key_statement`), with its PIN or a fingerprint. A key that was
+only touched is refused, because it could sign no change. No app in this
+repository makes that line yet. A security key added this way can sign changes in an app that asks it (with
+its PIN), and does not open the library by itself, so keep a computer or phone that does.
+
+**The first key goes.** The new key signs the removal, so it is known to work. The command names the keys
+that stay, and warns when none of them is a security key or a passkey:
+
+```sh
+colophon --dir "$FRESH" keys                                            # the first key's ID
+colophon --dir "$FRESH" keys remove "$FIRST"
+```
+
+If an app added the security keys, they also open the library, and each must be touched when a key that opens
+it goes. The command then says so: remove the first key on that device, in Library > Keys. The old folder
+keeps its device, which still reads and writes; owner commands run with `--dir "$FRESH"` from now on.
+
+**A co-signer.** A second key of yours that has to agree, on another computer or in a folder of its
+own (`SECOND`):
+
+```sh
+colophon --dir "$SECOND" keys request "$address" --label 'Co-signer' --owner
+colophon --dir "$FRESH" keys add "$line"
+colophon --dir "$SECOND" cosign                                         # its own device waits: a line
+colophon --dir "$FRESH" cosign "$line"                                  # prints an answer
+colophon --dir "$SECOND" cosign "$answer"
+```
+
+To test it, let something in twice. Sign the first, and call the second off:
+
+```sh
+colophon --dir "$FRESH" approve "$request"                              # waits, and prints a line
+colophon --dir "$SECOND" cosign "$line" --dry-run                       # shows the change
+colophon --dir "$SECOND" cosign "$line"                                 # yes: prints an answer
+colophon --dir "$FRESH" cosign "$answer"                                # completes it
+colophon --dir "$FRESH" cosign "$line" --call-off                       # or drops it
+```
+
+Which changes need both is fixed: letting anyone in, giving more access, and changing keys or rules
+(see "Two owners who decide together"). A security key can't be the co-signer here, and the
+apps can't co-sign yet. If the co-signer's only key is lost, those changes can't be made any more, so give it a second
+key too, with `keys request` without `--owner` and `keys add` from `SECOND`.
 
 ### Ask the owner for temporary access
 
