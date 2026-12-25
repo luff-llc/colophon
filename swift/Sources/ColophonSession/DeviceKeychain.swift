@@ -63,6 +63,11 @@ public struct DeviceKeychain: Sendable {
         try items.read(KeychainItem(service: Self.service + ".combine", account: scope, accessGroup: accessGroup)) != nil
     }
 
+    /// A bring-in permission that ended stays ended for its key. The next request needs a new key, made on first use.
+    func replaceCombineKey(for scope: String) throws {
+        try items.remove(KeychainItem(service: Self.service + ".combine", account: scope, accessGroup: accessGroup))
+    }
+
     private var note: KeychainItem { KeychainItem(service: Self.service, account: "account", accessGroup: accessGroup) }
 
     func hasMemberKey() throws -> Bool {

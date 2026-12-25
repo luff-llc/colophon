@@ -886,9 +886,21 @@ import os
         let (source, kept) = try await openedPair(pair)
         let current = try await withImportReader(pair, source: source, kept: kept) { plan, _, _ in plan }
         try await checkAside(pair)
-        guard current.importAccessNamespaces == plan.importAccessNamespaces, current.importRequest == plan.importRequest,
-              current.importRequest?.state != .ended else { throw SessionError.destinationChanged }
+        guard current.importAccessNamespaces == plan.importAccessNamespaces, current.importRequest == plan.importRequest
+        else { throw SessionError.destinationChanged }
         return kept
+    }
+
+    /// The key to ask with. The library keeps an ended permission's member ended, so allowing it again after a review
+    /// asks as a new member, with a new key.
+    private func requestKey(_ pair: LibraryPair, kept: ColophonSession, for spaces: [String],
+                            after earlier: CombinePlan.ImportRequest?) async throws -> KeychainKeys {
+        let scope = importerScope(pair, namespaces: spaces.sorted())
+        if earlier?.state == .ended {
+            try await checkAside(pair)
+            try originalApp.keychain.replaceCombineKey(for: scope)
+        }
+        return try await importKey(pair, kept: kept, for: spaces)?.key ?? originalApp.keychain.combineKey(for: scope)
     }
 
     public func requestImportAccess(_ pair: LibraryPair) async throws {
@@ -905,8 +917,7 @@ import os
             && (plan.importRequest?.due.map { $0 > settings.now() } ?? true)
         if plan.importRequest?.code == nil && !waiting {
             let spaces = plan.importAccessNamespaces
-            let key = try await importKey(pair, kept: kept, for: spaces)?.key
-                ?? originalApp.keychain.combineKey(for: importerScope(pair, namespaces: spaces.sorted()))
+            let key = try await requestKey(pair, kept: kept, for: spaces, after: plan.importRequest)
             try await checkAside(pair)
             do {
                 try await kept.worker.requestImportAccess(key: key, spaces: spaces, label: importerLabel)
@@ -1106,7 +1117,9 @@ import os
                                   facts: KeptFacts, now: Date) {
         approval.collections = plan.importAccessNamespaces.sorted()
         approval.atOnce = facts.keysHereSignAtOnce
-        approval.accessEnds = request.flatMap { facts.accessEnds[$0.member] }
+        // An ended permission says nothing about the next one: the person would be allowing a new one from now.
+        let standing = request.flatMap { $0.state == .ended ? nil : $0 }
+        approval.accessEnds = standing.flatMap { facts.accessEnds[$0.member] }
             ?? facts.delay.map { now.addingTimeInterval($0 + 7 * 86_400) }
     }
 
@@ -1229,7 +1242,12 @@ import os
     nonisolated static func step(plan: CombinePlan, choice: PairDecisions.Choice?, bringing: Bool, facts: KeptFacts,
                                  now: Date, current: LibraryJourney.Step?) -> LibraryJourney.Step {
         if case .broughtIn = current { return .broughtIn }
-        if bringing { return .bringing }
+        if bringing {
+            // A copy cut off until its permission ended can't go on by itself: the person allows it again, and the copy
+            // goes on once that is in place. Until then every state of the request shows, also one that waits for its
+            // last approval: the approval step is what finishes it.
+            guard choice == .bringIn, plan.importRequest != nil, !plan.canBringIn, !plan.everythingIn else { return .bringing }
+        }
         // Everything the earlier library holds is already in the kept one: the bring-in is done, whatever became of
         // the permission it used (it ends after the copy). A record from a build before `broughtIn` lands here too.
         if choice == .bringIn, plan.alreadyImported > 0, plan.everythingIn { return .broughtIn }
@@ -1955,9 +1973,38 @@ import os
     private var unkeptFile: URL { originalApp.privateContainer.appendingPathComponent("pair-decisions-unkept.json") }
 
     private func unkeptDecisions(_ pair: LibraryPair) -> PairDecisions? {
+        unsentDecisions(pair) ?? earlierJourneyDecisions(pair)
+    }
+
+    private func unsentDecisions(_ pair: LibraryPair) -> PairDecisions? {
         guard let bytes = try? AtomicFile.read(unkeptFile, maximumBytes: 64 * 1024),
               let held = try? JSONDecoder().decode([UnkeptDecisions].self, from: bytes) else { return nil }
         return held.first { $0.pair == Self.pairKey(pair) }?.decisions
+    }
+
+    /// The choice as builds before the libraries kept it wrote it: one record beside the library. An update must not
+    /// ask the person again, so it waits like any choice no library has kept yet, and is deleted once one does.
+    private struct EarlierJourneyRecord: Decodable {
+        let source: String, kept: String
+        let working: LibrarySide
+        let choice: PairDecisions.Choice
+        let bringing: Bool?, broughtIn: Bool?
+    }
+    private var earlierJourneyFile: URL { originalApp.privateContainer.appendingPathComponent("library-journey.json") }
+
+    private func earlierJourneyDecisions(_ pair: LibraryPair) -> PairDecisions? {
+        guard let bytes = try? AtomicFile.read(earlierJourneyFile, maximumBytes: 4096),
+              let record = try? JSONDecoder().decode(EarlierJourneyRecord.self, from: bytes),
+              record.source == pair.source, record.kept == pair.kept else { return nil }
+        var decided = PairDecisions(choice: record.choice, working: record.working)
+        decided.bringing = record.bringing ?? false
+        decided.broughtIn = record.broughtIn ?? false
+        return decided
+    }
+
+    private func forgetEarlierJourney(_ pair: LibraryPair) {
+        guard earlierJourneyDecisions(pair) != nil else { return }
+        try? FileManager.default.removeItem(at: earlierJourneyFile)
     }
 
     private func keepUnkeptDecisions(_ decided: PairDecisions, for pair: LibraryPair) {
@@ -1965,11 +2012,14 @@ import os
             .flatMap { try? JSONDecoder().decode([UnkeptDecisions].self, from: $0) } ?? []
         held.removeAll { $0.pair == Self.pairKey(pair) }
         held.append(UnkeptDecisions(pair: Self.pairKey(pair), decisions: decided))
-        do { try AtomicFile.write(JSONEncoder().encode(held), to: unkeptFile) }
-        catch { Self.trace("pair decisions: the waiting choice was not kept: \(Self.kind(of: error))") }
+        do {
+            try AtomicFile.write(JSONEncoder().encode(held), to: unkeptFile)
+            forgetEarlierJourney(pair)
+        } catch { Self.trace("pair decisions: the waiting choice was not kept: \(Self.kind(of: error))") }
     }
 
     private func forgetUnkeptDecisions(_ pair: LibraryPair) {
+        forgetEarlierJourney(pair)
         guard var held = (try? AtomicFile.read(unkeptFile, maximumBytes: 64 * 1024))
             .flatMap({ try? JSONDecoder().decode([UnkeptDecisions].self, from: $0) }) else { return }
         held.removeAll { $0.pair == Self.pairKey(pair) }
@@ -2303,15 +2353,16 @@ import os
         // What this device decided is in the libraries: first the earlier one's local copy, the device's own records,
         // readable before anything else opens. The kept library's record, the newer side, is read once it opens.
         // After a switch the decisions are only in the kept library: read this device's copy of it, when it has one.
-        let waiting = unkeptDecisions(pair)
+        let unsent = unsentDecisions(pair)
+        let waiting = unsent ?? earlierJourneyDecisions(pair)
         var stopped = false
         // A record that couldn't be read stops the open with Try Again (`cannotOpen`): never the question again, and never
         // a library picked without it.
         if let kept = try await readingChoice(in: .kept, of: pair, { try await self.keptCopyDecisions(pair) }) {
             // The two histories have no shared revision order. If a recorded copy conflicts
             // with a signed stop, ask again without writing either side. A completed switch
-            // still follows the kept library.
-            if kept.choice == .bringIn, !kept.broughtIn, let waiting, Self.opensAtOnce(waiting) {
+            // still follows the kept library. An earlier build's file is older than any record: it is never that stop.
+            if kept.choice == .bringIn, !kept.broughtIn, let unsent, Self.opensAtOnce(unsent) {
                 // The person's stop here never reached that record. A recorded Bring Them In can start copying by
                 // itself, so nothing is chosen until they choose again, and the stop stays on this device until then.
                 stopped = true
@@ -2329,7 +2380,10 @@ import os
         }
         if let waiting, !stopped {
             if decisions(pair) != nil { forgetUnkeptDecisions(pair) }
-            else if Self.opensAtOnce(waiting) {
+            else if waiting.broughtIn {
+                // The copy finished and the app already works on the kept library: open that one, copy nothing.
+                heldDecisions[Self.pairKey(pair)] = waiting
+            } else if Self.opensAtOnce(waiting) {
                 // Neither side copies anything, so the library the person chose opens now; its home is asked after.
                 heldDecisions[Self.pairKey(pair)] = waiting
             } else {
