@@ -3427,6 +3427,7 @@ fn conflicts(projection: &crate::domain::ProjectionState) -> usize {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 

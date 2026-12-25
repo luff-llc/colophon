@@ -1267,9 +1267,7 @@ impl Folder<'_> {
     fn leads_to(&self, s: &State, e: &Entry) -> Option<State> {
         let mut line = vec![e];
         while let Some(previous) = line.last().filter(|e| e.seq > s.seq() + 1).and_then(|e| e.previous.as_ref()) {
-            let Some(e) = self.held(line[line.len() - 1].seq - 1, previous).next() else {
-                return None;
-            };
+            let e = self.held(line[line.len() - 1].seq - 1, previous).next()?;
             line.push(e);
         }
         let (mut before, mut st) = (None, s.clone());
