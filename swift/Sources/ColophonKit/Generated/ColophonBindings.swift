@@ -1439,6 +1439,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginWrite(namespace: String, kind: String, payloadJson: String, entropy: Data) throws  -> AccountAction
     
     /**
+     * Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+     * was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
+     * it until there is none. 32 bytes of entropy.
+     */
+    func beginWriteAgain(entropy: Data) throws  -> AccountAction?
+    
+    /**
      * A record write whose signed `created` is `claimed_ms` (ms since the Unix epoch) instead
      * of the engine's clock: an app importing old data keeps each item's original date. Only
      * `created` changes; a claimed date later than the engine's clock is refused, and so is a
@@ -2703,6 +2710,21 @@ open func beginWrite(namespace: String, kind: String, payloadJson: String, entro
         FfiConverterString.lower(namespace),
         FfiConverterString.lower(kind),
         FfiConverterString.lower(payloadJson),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+     * was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
+     * it until there is none. 32 bytes of entropy.
+     */
+open func beginWriteAgain(entropy: Data)throws  -> AccountAction?  {
+    return try  FfiConverterOptionTypeAccountAction.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_write_again(
+            self.uniffiCloneHandle(),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -9721,6 +9743,11 @@ public struct CameSecond: Equatable, Hashable {
      * other device reads them, and this one doesn't show them.
      */
     public let waiting: UInt64
+    /**
+     * How many of those can be written again now with `begin_write_again`. Not among them are files, what
+     * names one, and a section where someone reads on that a change would have ended.
+     */
+    public let again: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -9738,11 +9765,16 @@ public struct CameSecond: Equatable, Hashable {
         /**
          * How many records this device wrote under a change that came second and that the library can't take. No
          * other device reads them, and this one doesn't show them.
-         */waiting: UInt64) {
+         */waiting: UInt64, 
+        /**
+         * How many of those can be written again now with `begin_write_again`. Not among them are files, what
+         * names one, and a section where someone reads on that a change would have ended.
+         */again: UInt64) {
         self.changes = changes
         self.stillIn = stillIn
         self.held = held
         self.waiting = waiting
+        self.again = again
     }
 
     
@@ -9764,7 +9796,8 @@ public struct FfiConverterTypeCameSecond: FfiConverterRustBuffer {
                 changes: FfiConverterSequenceTypeLostChange.read(from: &buf), 
                 stillIn: FfiConverterSequenceString.read(from: &buf), 
                 held: FfiConverterUInt64.read(from: &buf), 
-                waiting: FfiConverterUInt64.read(from: &buf)
+                waiting: FfiConverterUInt64.read(from: &buf), 
+                again: FfiConverterUInt64.read(from: &buf)
         )
     }
 
@@ -9773,6 +9806,7 @@ public struct FfiConverterTypeCameSecond: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.stillIn, into: &buf)
         FfiConverterUInt64.write(value.held, into: &buf)
         FfiConverterUInt64.write(value.waiting, into: &buf)
+        FfiConverterUInt64.write(value.again, into: &buf)
     }
 }
 
@@ -24525,6 +24559,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write() != 50503) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write_again() != 37023) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write_claimed() != 39144) {

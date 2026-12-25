@@ -489,6 +489,8 @@ pub struct Account {
     lost: lost::LostCache,
     /// The changes that came second the person has answered ([`Account::answer_came_second`]).
     answered: BTreeSet<String>,
+    /// Keys of changes that came second, to open what this member wrote with them (`lost.rs`), each with the share it came in.
+    lost_keys: Vec<(unlock::EpochAgreement, crate::v05::records::EpochKeys)>,
 }
 
 impl std::fmt::Debug for Account {
@@ -955,6 +957,7 @@ impl Account {
             tool_ledger: BTreeMap::new(),
             bad_shares: BTreeSet::new(),
             lost: lost::LostCache::default(),
+            lost_keys: Vec::new(),
             answered: BTreeSet::new(),
         };
         a.note_pending();

@@ -77,6 +77,9 @@ test('a change the home refuses is not kept', async () => {
     const told = session.notices.madeAfterAll;
     equal(told.length, 1, 'the change that was made after all is told');
     await session.answerCameSecond(told);
+    const listed = (device.medium as MemoryMedium).listing().length;
+    await session.writeAgain();
+    equal((device.medium as MemoryMedium).listing().length, listed, 'nothing waits, so nothing is written again');
     expect(session.notices.madeAfterAll).toEqual([]);
   } finally { device.close(); }
 }, 60_000);

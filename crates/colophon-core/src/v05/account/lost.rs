@@ -4,11 +4,18 @@
 //!
 //! Where the one that lost ended someone's reading and they read on, what was written since for that section
 //! stays on the device until the person ends it again, or answers that they may stay.
+//!
+//! What this member wrote that the library can't take is written again when the person asks
+//! ([`Account::begin_write_again`]).
+use super::action::PendingAction;
+use super::unlock::EpochAgreement;
 use super::{Account, Identity};
 use crate::v05::history::home::verify_branch;
 use crate::v05::history::{parse_entry, Entry, Objects, State};
-use crate::v05::records::{OperationHeader, Outcome};
+use crate::v05::records::{EpochKeys, OperationHeader, Outcome, RecordAuthority};
+use crate::v05::Result;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -38,6 +45,10 @@ pub struct CameSecond {
     /// How many records this member wrote under a change that came second and that the library can't take. No
     /// other device reads them, and this one doesn't show them.
     pub waiting: u64,
+    /// How many of those can be written again now ([`Account::begin_write_again`]). Not among them are files,
+    /// what names one, and a section where someone reads on that a change would have ended.
+    #[serde(default)]
+    pub again: u64,
 }
 
 /// A verified history from the entry both hold to one that lost.
@@ -48,6 +59,8 @@ struct Lost {
     changes: Vec<Entry>,
     /// Who read which section before it and not after.
     ended: BTreeSet<(String, String)>,
+    /// The keys it gave.
+    authority: Option<RecordAuthority>,
 }
 /// What no session on these files sends a home, whoever wrote it: a record cites a seq, and only its author knows
 /// which entry was meant.
@@ -152,6 +165,7 @@ impl Account {
                 first: first.seq,
                 changes: chain.iter().rev().map(|e| (*e).clone()).collect(),
                 ended: readers(&before, self.now_ms).into_iter().filter(|r| !after.contains(r)).collect(),
+                authority: RecordAuthority::from_objects(&branch_to(&objects, &tip.env.digest), self.now_ms).ok(),
             }))
         });
         found.clone()
@@ -205,7 +219,9 @@ impl Account {
     /// What the host tells the person of changes that came second. `None` when there is nothing to tell.
     pub(super) fn came_second(&self) -> Option<CameSecond> {
         let histories = self.lost_histories();
-        let first = histories.iter().map(|h| h.first).min()?;
+        if histories.is_empty() {
+            return None;
+        }
         let mut changes: Vec<&Entry> = histories.iter().flat_map(|h| self.unanswered(h)).collect();
         changes.sort_by_key(|e| e.seq);
         changes.dedup_by(|a, b| a.env.digest == b.env.digest);
@@ -218,23 +234,199 @@ impl Account {
                 LostChange { id: e.env.digest.clone(), event: event.into(), text }
             })
             .collect();
-        let Identity::Member(me) = &self.me else { return Some(out).filter(|o| !o.changes.is_empty()) };
+        let waiting = self.waiting_records(&histories, false);
+        let (done, again) = self.to_write_again(&waiting, &histories);
+        out.waiting = (waiting.len() - done) as u64;
+        out.again = again.len() as u64;
+        (!out.changes.is_empty() || out.waiting > 0).then_some(out)
+    }
+
+    /// The records of this member that the library can't take since a change came second, oldest first. `unread`: with
+    /// those it can't say it of yet, before the key that stands is opened.
+    fn waiting_records(&self, histories: &[Arc<Lost>], unread: bool) -> Vec<OperationHeader> {
+        let (Identity::Member(me), Some(first)) = (&self.me, histories.iter().map(|h| h.first).min()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
         for (j, r) in self.d.judgement.records.iter().zip(&self.records) {
             if j.author.as_ref() != Some(me) || j.live {
                 continue;
             }
-            match j.outcome {
-                // A key number the history that stands doesn't know, what another key of that number sealed, a seq
-                // it has not come to, or access only the lost change gave.
-                Outcome::Refused("wrongEpoch" | "invalidPayload" | "notGranted") | Outcome::Held("authorityBehind") => {
-                    let cites = OperationHeader::parse(&r.bytes).is_ok_and(|(h, _)| h.authority >= first);
-                    out.waiting += u64::from(cites);
+            // A key number the history that stands doesn't know, what another key of that number sealed, a seq
+            // it has not come to, or access only the lost change gave.
+            let shut = matches!(
+                j.outcome,
+                Outcome::Refused("wrongEpoch" | "invalidPayload" | "notGranted") | Outcome::Held("authorityBehind")
+            ) || (unread && j.outcome == Outcome::Held("unavailable"));
+            if !shut {
+                continue;
+            }
+            if let Ok((header, _)) = OperationHeader::parse(&r.bytes) {
+                if header.authority >= first {
+                    out.push(header);
                 }
-                _ => {}
             }
         }
-        (!out.changes.is_empty() || out.waiting > 0).then_some(out)
+        out.sort_by_key(|w| w.clock);
+        out
     }
+
+    /// What `w` says, where a key held here opens it.
+    fn open_waiting(&self, w: &OperationHeader) -> Option<Value> {
+        let keys = self.lost_keys.iter().map(|(_, keys)| keys).chain([&self.d.keys]);
+        let mut keys = keys.filter_map(|k| k.get(&w.account, &w.namespace, w.epoch));
+        keys.find_map(|k| k.open(w).ok())
+    }
+
+    /// The keys that lost and may have sealed one of `waiting`, by the history that made them.
+    fn lost_shares<'a>(&self, waiting: &[OperationHeader], histories: &'a [Arc<Lost>]) -> Vec<(&'a RecordAuthority, EpochAgreement)> {
+        let Identity::Member(me) = &self.me else { return Vec::new() };
+        let mut out: Vec<(&RecordAuthority, EpochAgreement)> = Vec::new();
+        let shut: Vec<_> = waiting.iter().filter(|w| self.open_waiting(w).is_none()).collect();
+        for auth in histories.iter().filter_map(|h| h.authority.as_ref()) {
+            for w in &shut {
+                let (ns, epoch) = (&w.namespace, w.epoch);
+                for request in auth.epoch_seal_requests(ns, epoch, me) {
+                    let step = EpochAgreement {
+                        namespace: ns.clone(),
+                        epoch,
+                        recipient: me.clone(),
+                        recipient_point: request.recipient,
+                        peer: request.enc,
+                    };
+                    let tried = self.bad_shares.contains(&(ns.clone(), epoch, step.peer.clone()))
+                        || self.lost_keys.iter().any(|(had, _)| *had == step);
+                    if !tried && !out.iter().any(|(_, had)| *had == step) {
+                        out.push((auth, step));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The shares of keys that lost, for what waits.
+    pub(super) fn lost_agreements(&self) -> Vec<EpochAgreement> {
+        let histories = self.lost_histories();
+        let shares = self.lost_shares(&self.waiting_records(&histories, true), &histories);
+        shares.into_iter().map(|(_, step)| step).collect()
+    }
+
+    /// Open the share `step` names with the host's answer.
+    pub(super) fn open_lost(&mut self, step: &EpochAgreement, shared: &crate::v05::vault::EcdhOutput) -> Result<bool> {
+        let histories = self.lost_histories();
+        let shares = self.lost_shares(&self.waiting_records(&histories, true), &histories);
+        let auth = shares.iter().find(|(_, had)| had == step).map(|(auth, _)| *auth);
+        let key = auth.and_then(|auth| auth.open_epoch(&step.namespace, step.epoch, &step.recipient, shared).ok());
+        let Some(key) = key else { return Ok(false) };
+        let mut keys = EpochKeys::new();
+        keys.insert(key)?;
+        self.lost_keys.push((step.clone(), keys));
+        Ok(true)
+    }
+
+    /// How many of `waiting` were written again, and what of the rest this device can write again, as it goes by now:
+    /// what it names that was written again has another ID.
+    fn to_write_again<'b>(
+        &self,
+        waiting: &'b [OperationHeader],
+        histories: &[Arc<Lost>],
+    ) -> (usize, Vec<(&'b OperationHeader, Value)>) {
+        let sections = held_records(self.read_on(histories));
+        let (mut done, mut out) = (0, Vec::new());
+        let mut taken: BTreeSet<&str> = BTreeSet::new();
+        let mut renamed: BTreeMap<&str, &str> = BTreeMap::new();
+        // Files are sealed with the key that lost too, and what names one goes with it.
+        let mut left: BTreeSet<String> = BTreeSet::new();
+        for w in waiting {
+            let Some(mut operation) = self.open_waiting(w) else { continue };
+            let payload = &mut operation["payload"];
+            each_string(payload, &mut |s| {
+                if let Some(new) = renamed.get(s.as_str()) {
+                    *s = (*new).to_string();
+                }
+            });
+            // What was written again carries the date of the first.
+            let again = self.d.judgement.records.iter().find(|j| {
+                j.outcome == Outcome::Admitted
+                    && j.author.as_ref() == Some(&w.author)
+                    && j.namespace.as_ref() == Some(&w.namespace)
+                    && j.created_ms == w.created.1
+                    && !j.live
+                    && j.level == Some(w.level)
+                    && !taken.contains(j.path.as_str())
+                    && j.plaintext.as_ref().is_some_and(|p| p["kind"] == operation["kind"] && p["payload"] == operation["payload"])
+            });
+            if let Some(j) = again {
+                taken.insert(&j.path);
+                if let Some(new) = &j.id {
+                    renamed.insert(w.id.as_str(), new.as_str());
+                }
+                done += 1;
+                continue;
+            }
+            let file = names_a_file(&operation);
+            let mut stays = file || sections.section(&w.namespace);
+            each_string(&mut operation["payload"], &mut |s| stays |= left.contains(s.as_str()));
+            if !stays {
+                out.push((w, operation));
+                continue;
+            }
+            left.insert(w.id.clone());
+            if file {
+                each_string(&mut operation["payload"], &mut |s| {
+                    // A digest: the file's own, or a part's.
+                    if s.len() >= 32 {
+                        left.insert(s.clone());
+                    }
+                });
+            }
+        }
+        (done, out)
+    }
+
+    /// Write again the oldest thing this member wrote that the library can't take since a change came second, as it was
+    /// and with its date. `None` when there is nothing, or none of it is this member's to write any more. Only when the
+    /// person asks. Call it again after each.
+    pub fn begin_write_again(&self, seed: [u8; 32]) -> Result<Option<PendingAction>> {
+        let histories = self.lost_histories();
+        let waiting = self.waiting_records(&histories, false);
+        for (w, operation) in self.to_write_again(&waiting, &histories).1 {
+            let (Some(kind), created) = (operation["kind"].as_str(), Some(w.created.1)) else { continue };
+            let payload = operation["payload"].clone();
+            if let Ok(Ok(action)) = self.prepare_record(&w.namespace, kind, payload, w.level, created, seed) {
+                return Ok(Some(action));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Whether this publishes or marks a file, alone or in a batch.
+fn names_a_file(operation: &Value) -> bool {
+    let of = |v: &Value| v["kind"].as_str().is_some_and(|k| k.starts_with("colophon.blob"));
+    of(operation) || operation["payload"]["children"].as_array().is_some_and(|all| all.iter().any(of))
+}
+
+fn each_string(value: &mut Value, f: &mut impl FnMut(&mut String)) {
+    match value {
+        Value::String(s) => f(s),
+        Value::Array(items) => items.iter_mut().for_each(|v| each_string(v, f)),
+        Value::Object(fields) => fields.values_mut().for_each(|v| each_string(v, f)),
+        _ => {}
+    }
+}
+
+/// The entries up to `tip`, and no head.
+fn branch_to(objects: &Objects, tip: &str) -> Objects {
+    let held = objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok().map(|e| (e.env.digest.clone(), (e, bytes))));
+    let held: BTreeMap<String, (Entry, &Vec<u8>)> = held.collect();
+    let (mut entries, mut at) = (Vec::new(), Some(tip.to_string()));
+    while let Some((entry, bytes)) = at.and_then(|digest| held.get(&digest)) {
+        entries.push((*bytes).clone());
+        at = entry.previous.clone();
+    }
+    Objects { entries, pending: objects.pending.clone(), heads: Vec::new() }
 }
 
 fn held_records(read_on: Vec<(String, String, u64)>) -> HeldRecords {

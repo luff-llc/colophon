@@ -55,6 +55,7 @@ AccountEngine.begin_update_kind
 AccountEngine.begin_upkeep
 AccountEngine.begin_veto
 AccountEngine.begin_write
+AccountEngine.begin_write_again
 AccountEngine.begin_write_claimed
 AccountEngine.blob_availability
 AccountEngine.blob_chunk
@@ -712,6 +713,7 @@ record:CallTarget.call_origins
 record:CallTarget.controller_purposes
 record:CallTarget.home_endpoints
 record:CameSecond
+record:CameSecond.again
 record:CameSecond.changes
 record:CameSecond.held
 record:CameSecond.still_in

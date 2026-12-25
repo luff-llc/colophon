@@ -528,6 +528,16 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         build()
     }
 
+    /** Writes again what this device wrote after a change that came second, and the library can't take. Whether anything was. */
+    suspend fun writeAgain(): Pair<Boolean, SessionSnapshot> = gated {
+        unlockIfPossible()
+        val engine = engine; val custody = memberCustody
+        if (engine == null || custody == null || locked) throw SessionError.NotReady()
+        var made = false
+        while (true) { engine.executeIfAny(custody, persistOn(null)) { e -> withEntropy(32) { e.beginWriteAgain(it) } } ?: break; made = true }
+        made to build()
+    }
+
     // Host duties (§17.5)
 
     private suspend fun hostDuties(notices: SessionNotices, homes: List<Home>): HostDuties {

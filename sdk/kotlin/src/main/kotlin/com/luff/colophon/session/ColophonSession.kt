@@ -551,6 +551,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun answerCameSecond(changes: List<String>) = facade {
         try { apply(worker.answerCameSecond(changes)); requestSync() } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
     }
+    /**
+     * Writes again, with its date, what this device wrote after a change that came second and the library can't take
+     * (`cameSecond.again`). Only when the person asks. Files stay.
+     */
+    suspend fun writeAgain() = facade {
+        try { val (made, snapshot) = worker.writeAgain(); apply(snapshot); if (made) requestSync() }
+        catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
+    }
     /** How many homes hold a verified receipt for a transition, out of how many the account names. */
     suspend fun receipts(obj: String): Pair<Int, Int> = worker.receipts(obj).let { it.first to it.second }
 

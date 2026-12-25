@@ -967,6 +967,14 @@ impl AccountEngine {
             done(e.account().begin_law(made, evidence))
         })
     }
+    fn write_again_inner(&self, mut entropy: Vec<u8>) -> R<Option<AccountAction>> {
+        let r = self.ensure_live().and_then(|()| {
+            let seed = seeds32(&entropy, 1)?[0];
+            self.run(|e| Ok(e.account().begin_write_again(seed)?))
+        });
+        wipe(&mut entropy);
+        Ok(r?.map(|p| AccountAction::ready(p, self.owner, ActionKind::Write)))
+    }
     fn upkeep_inner(&self, signers: Vec<String>, mut entropy: Vec<u8>) -> R<Option<AccountAction>> {
         let r = self.ensure_live().and_then(|()| {
             let seed = seeds32(&entropy, 1)?[0];
@@ -1009,6 +1017,12 @@ impl AccountEngine {
     ) -> Result<Option<Arc<AccountAction>>, AccountError> {
         Ok(self.upkeep_inner(signers, entropy)?.map(Arc::new))
     }
+    /// Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+    /// was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
+    /// it until there is none. 32 bytes of entropy.
+    pub fn begin_write_again(&self, entropy: Vec<u8>) -> Result<Option<Arc<AccountAction>>, AccountError> {
+        Ok(self.write_again_inner(entropy)?.map(Arc::new))
+    }
 }
 #[cfg(feature = "web05")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -1040,6 +1054,12 @@ impl AccountEngine {
         entropy: Vec<u8>,
     ) -> Result<Option<AccountAction>, AccountError> {
         self.upkeep_inner(signers, entropy)
+    }
+    /// Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+    /// was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
+    /// it until there is none. 32 bytes of entropy.
+    pub fn begin_write_again(&self, entropy: Vec<u8>) -> Result<Option<AccountAction>, AccountError> {
+        self.write_again_inner(entropy)
     }
 }
 

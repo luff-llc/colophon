@@ -446,8 +446,8 @@ fn a_device_that_loses_a_race_takes_the_entry_that_stands() {
 }
 
 /// A device changed the library, wrote on under its change, and another device's change came first. The person is told
-/// which change did not happen, who is in still, and how much of what was written waits. Nothing is written again
-/// unasked, a write begun before is refused, and the device goes on.
+/// which change did not happen, who is in still, and how much of what was written waits. It is written again when they
+/// ask, each once, with its date, but for a file. A write begun before is refused, and the device goes on.
 #[test]
 fn a_change_that_came_second_is_told_with_what_waits() {
     for (ours, theirs, more) in [
@@ -571,8 +571,23 @@ fn came_second(ours: &str, theirs: &str, more: usize) {
     // The person lets them stay, or there is nobody to answer for.
     let ids: Vec<String> = first.changes.iter().map(|c| c.id.clone()).collect();
     member.answer_came_second(ids.clone());
-    let left = CameSecond { waiting, ..Default::default() };
+    let left = CameSecond { waiting, again: waiting.saturating_sub(1), ..Default::default() };
     assert_eq!(told(&member), (waiting > 0).then_some(left), "{case}");
+    let mut dates = Vec::new();
+    for reopened in [false, true, true] {
+        if reopened {
+            member = member_engine(&w.s.f, &w.host, &two_src, &laptop, NOW + 7_900);
+            member.answer_came_second(ids.clone());
+            unlock(&mut member, &w.host);
+        }
+        let seed = w.host.fresh();
+        let Some(action) = member.account().begin_write_again(seed).unwrap() else { break };
+        engine_finish(&mut member, &w.host, &two_src, action);
+        dates.push(NOW + 5_000);
+    }
+    assert_eq!(dates.len(), if waiting > 0 { 2 } else { 0 }, "{case}: each is written again once");
+    let left = CameSecond { waiting: 1, ..Default::default() };
+    assert_eq!(told(&member), (waiting > 0).then_some(left), "{case}: the file");
 
     // The device goes on, and the others read it.
     member.advance(NOW + 8_000).unwrap();
@@ -594,6 +609,9 @@ fn came_second(ours: &str, theirs: &str, more: usize) {
     for e in [&member, &again, &other] {
         let view = serde_json::to_value(e.view(LISTEN).unwrap()).unwrap()["value"].clone();
         assert_eq!(view["state"]["queue"]["episodes"], json!(["e9"]), "{case}");
+        let queues = view["admitted"].as_array().unwrap().iter().filter(|o| o["authorLabel"] == "Laptop" && o["payload"]["episodes"].is_array());
+        let queues: Vec<_> = queues.map(|o| o["payload"]["episodes"].clone()).collect();
+        assert_eq!(queues, [json!(["e1"]), json!(["e2", "e1"]), json!(["e9"])], "{case}: in their order");
     }
     // The change is made again as any is.
     if !still_in.is_empty() {

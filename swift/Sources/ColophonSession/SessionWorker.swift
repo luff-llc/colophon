@@ -1180,6 +1180,22 @@ actor SessionWorker {
         }
     }
 
+    /// Writes again what this device wrote after a change that came second, and the library can't take. Whether anything was.
+    func writeAgain() async throws -> (made: Bool, snapshot: SessionSnapshot) {
+        try await gated {
+            try await unlockIfPossible()
+            guard let engine, let custody = memberCustody, !locked, !combining else { throw SessionError.notReady }
+            var made = false
+            while let written = try await engine.executeIfAny(custody: custody, { account in
+                try withEntropy(32) { try account.beginWriteAgain(entropy: $0) }
+            }) {
+                try await persist(written, on: engine)
+                made = true
+            }
+            return (made, try await build())
+        }
+    }
+
     // MARK: Host duties (§17.5)
 
     private func hostDuties(notices: SessionNotices, homes: [Home]) async throws -> HostDuties {

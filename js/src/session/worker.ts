@@ -513,6 +513,18 @@ export class SessionWorker {
     });
   }
 
+  /** Writes again what this device wrote after a change that came second, and the library can't take. Whether anything was. */
+  writeAgain(signal?: AbortSignal): Promise<{ made: boolean; snapshot: SessionSnapshot }> {
+    return this.gated(async () => {
+      await this.unlockIfPossible(signal);
+      const engine = this.engine, custody = this.memberCustody;
+      if (!engine || !custody || this.lockedFlag) throw new SessionError('notReady');
+      let made = false;
+      while (await engine.execute(custody, e => withEntropy(32, entropy => e.begin_write_again(entropy)), this.persistOn(), this.waiting(signal))) made = true;
+      return { made, snapshot: await this.build() };
+    });
+  }
+
   // Host duties (§17.5)
 
   private async hostDuties(notices: SessionNotices, homes: Home[]): Promise<HostDuties> {

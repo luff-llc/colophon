@@ -2652,7 +2652,9 @@ it. What 0.5 requires is that people learn of pending changes from syncing:
   whoever signed it. Only a history that verifies up to it counts: an envelope alone proves no
   signer. Once the device holds the entry that stands, the host MUST say which change did not
   happen, name the members and keys whose reading it ended and who read on, and say how many records
-  of this member the history that stands does not take. It MUST NOT write those again unasked.
+  of this member the history that stands does not take. It MUST NOT write those again unasked. Asked, it
+  writes each once, sealed anew, with the date it had and with the new IDs of what it names. A file is
+  sealed under the key that lost too, so it and what names it are left out unless its chunks are sealed anew.
 - **What is written after a removal that came second.** A record cites a seq, not an entry, so where
   the lost entry made no new epoch the history that stands admits what was written under it, and the
   one it removed holds the key. For each namespace someone reads on in, a session MUST NOT send a home

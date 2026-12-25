@@ -458,6 +458,14 @@ export class ColophonSession {
   async answerCameSecond(changes: string[]): Promise<void> {
     try { this.apply(await this.worker.answerCameSecond(changes)); this.requestSync(); } catch (error) { this.set({ lastError: describe(error) }); }
   }
+  /**
+   * Writes again, with its date, what this device wrote after a change that came second and the library can't take
+   * (`notices.cameSecond.again`). Only when the person asks. Files stay.
+   */
+  async writeAgain(): Promise<void> {
+    try { const { made, snapshot } = await this.worker.writeAgain(this.life.signal); this.apply(snapshot); if (made) this.requestSync(); }
+    catch (error) { this.handleCommandError(error); throw error; }
+  }
   /** How many homes hold a verified receipt for a transition, out of how many the account names. */
   receipts(object: string): { receipted: number; homes: number } { return this.worker.receipts(object); }
 

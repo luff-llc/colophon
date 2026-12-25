@@ -5,6 +5,7 @@ public enum GateAction: Hashable, Sendable {
     case veto(String)
     case acknowledgeActivation(UInt64)
     case answerCameSecond([String])
+    case writeAgain
     case cancelChanges
     case removeFollowUp(UInt64)
     case keepFollowUp(UInt64)
@@ -104,9 +105,10 @@ public enum GateModel {
             }
             if changed { lines.append(NoticeWords.cameSecondWhy) }
             if second.waiting > 0 { lines.append(NoticeWords.waits(second.waiting)) }
+            let again = GateControl(.writeAgain, "Write It Again", "library.notice.cameSecond.writeAgain")
             let answer = GateControl(.answerCameSecond(second.changes.map(\.id)), stays ? "Let Them Stay" : "I’ve Seen This", "library.notice.cameSecond.answer")
             cards.append(NoticeCard(id: "library.notice.cameSecond", title: changed ? NoticeWords.cameSecond : NoticeWords.writingWaits, lines: lines,
-                                    controls: changed ? [answer] : []))
+                                    controls: (changed ? [answer] : []) + (second.again > 0 ? [again] : [])))
         }
         if !notices.madeAfterAll.isEmpty {
             cards.append(NoticeCard(id: "library.notice.madeAfterAll", title: NoticeWords.madeAfterAll, lines: [NoticeWords.madeAfterAllWhy],
@@ -166,6 +168,7 @@ public enum GateModel {
         case .veto(let digest): await model.run { try await session.veto(digest) }
         case .acknowledgeActivation(let seq): await model.run { await session.acknowledgeActivation(seq: seq) }
         case .answerCameSecond(let changes): await model.run { await session.answerCameSecond(changes) }
+        case .writeAgain: await model.run { try await session.writeAgain() }
         case .cancelChanges: await model.run { try await session.cancelChanges() }
         case .removeFollowUp(let seq): await model.run { try await session.removeFollowUp(seq: seq) }
         case .keepFollowUp(let seq): await model.run { try await session.keepFollowUp(seq: seq) }

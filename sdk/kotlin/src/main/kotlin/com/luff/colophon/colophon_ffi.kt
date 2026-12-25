@@ -1009,6 +1009,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_write(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_write_again(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_write_claimed(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_blob_availability(
@@ -1710,6 +1712,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_write(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_write_again(`ptr`: Long,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_write_claimed(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`claimedMs`: Long,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_blob_availability(`ptr`: Long,`namespace`: RustBuffer.ByValue,`digest`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2811,6 +2815,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_write() and 0xFFFF) != 50503) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_write_again() and 0xFFFF) != 37023) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_write_claimed() and 0xFFFF) != 39144) {
@@ -5419,6 +5426,13 @@ public interface AccountEngineInterface {
     fun `beginWrite`(`namespace`: kotlin.String, `kind`: kotlin.String, `payloadJson`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+     * was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
+     * it until there is none. 32 bytes of entropy.
+     */
+    fun `beginWriteAgain`(`entropy`: kotlin.ByteArray): AccountAction?
+    
+    /**
      * A record write whose signed `created` is `claimed_ms` (ms since the Unix epoch) instead
      * of the engine's clock: an app importing old data keeps each item's original date. Only
      * `created` changes; a claimed date later than the engine's clock is refused, and so is a
@@ -6871,6 +6885,26 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`namespace`),
         FfiConverterString.lower(`kind`),
         FfiConverterString.lower(`payloadJson`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+     * was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
+     * it until there is none. 32 bytes of entropy.
+     */
+    @Throws(AccountException::class)override fun `beginWriteAgain`(`entropy`: kotlin.ByteArray): AccountAction? {
+            return FfiConverterOptionalTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_write_again(
+        it,
+        
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -16867,6 +16901,12 @@ data class CameSecond (
      * other device reads them, and this one doesn't show them.
      */
     val `waiting`: kotlin.ULong
+    , 
+    /**
+     * How many of those can be written again now with `begin_write_again`. Not among them are files, what
+     * names one, and a section where someone reads on that a change would have ended.
+     */
+    val `again`: kotlin.ULong
     
 ){
     
@@ -16887,6 +16927,7 @@ public object FfiConverterTypeCameSecond: FfiConverterRustBuffer<CameSecond> {
             FfiConverterSequenceString.read(buf),
             FfiConverterULong.read(buf),
             FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
         )
     }
 
@@ -16894,7 +16935,8 @@ public object FfiConverterTypeCameSecond: FfiConverterRustBuffer<CameSecond> {
             FfiConverterSequenceTypeLostChange.allocationSize(value.`changes`) +
             FfiConverterSequenceString.allocationSize(value.`stillIn`) +
             FfiConverterULong.allocationSize(value.`held`) +
-            FfiConverterULong.allocationSize(value.`waiting`)
+            FfiConverterULong.allocationSize(value.`waiting`) +
+            FfiConverterULong.allocationSize(value.`again`)
     )
 
     override fun write(value: CameSecond, buf: ByteBuffer) {
@@ -16902,6 +16944,7 @@ public object FfiConverterTypeCameSecond: FfiConverterRustBuffer<CameSecond> {
             FfiConverterSequenceString.write(value.`stillIn`, buf)
             FfiConverterULong.write(value.`held`, buf)
             FfiConverterULong.write(value.`waiting`, buf)
+            FfiConverterULong.write(value.`again`, buf)
     }
 }
 
