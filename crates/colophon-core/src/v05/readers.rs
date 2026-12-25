@@ -67,7 +67,14 @@ pub fn needs(body: &Value) -> u32 {
                     let votes = body["evidence"].as_object();
                     votes.is_some_and(|v| v.values().any(Value::is_object))
                 };
-                if carries(&SINCE_1_0) || body["law"].get("proveNewKeys").is_some() {
+                // More for a member already in was wider record access and nothing else before 1.0.
+                let later_end = || {
+                    let given = body["access"].as_array();
+                    given.is_some_and(|items| {
+                        items.iter().any(|i| i.get("expires").is_some() || i.get("records").is_none())
+                    })
+                };
+                if carries(&SINCE_1_0) || body["law"].get("proveNewKeys").is_some() || later_end() {
                     2
                 } else {
                     u32::from(carries(&SINCE_0_7) || passkey_vote())
@@ -637,6 +644,13 @@ mod tests {
         }
         assert_eq!(law(json!({"law": {"use": "x", "proveNewKeys": false}})), 2);
         assert_eq!(law(json!({"evidence": {"key": {"signature": "c2ln"}}})), 1);
+        // Wider access is as old as `access`; a later end, alone or beside it, is not.
+        let wider = json!({"member": "a", "records": [], "shares": []});
+        let longer = json!({"member": "a", "expires": "2027-01-01T00:00:00.000Z", "shares": []});
+        let both = json!({"member": "a", "expires": "2027-01-01T00:00:00.000Z", "records": [], "shares": []});
+        assert_eq!(law(json!({"access": [wider]})), 1);
+        assert_eq!(law(json!({"access": [wider, longer]})), 2);
+        assert_eq!(law(json!({"access": [both]})), 2);
     }
 
     #[test]

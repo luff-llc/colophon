@@ -31,9 +31,10 @@ export class Readers {
 
   row(signer, app) { return this.rows.find((r) => r.signer === signer && r.app === app); }
 
-  /** Note an accepted call (`access`'s answer). Never fails the call and never waits for the disk. */
+  /** Note an accepted call (`access`'s answer; without `head` there is nothing to note). Never fails
+   * the call and never waits for the disk. */
   note({ reader, head }) {
-    if (!reader) return;
+    if (!reader || head === undefined) return;
     try {
       const before = this.row(reader.signer, reader.app);
       this.rows = this.home.wasm.call({ op: 'note_reader', readers: this.rows, reader, head }).readers;

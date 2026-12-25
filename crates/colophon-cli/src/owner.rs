@@ -4013,6 +4013,10 @@ fn access(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
             "It stops reading {}: what is written there once an owner's key has made the new key stays closed to it.",
             crate::words::parts(&lost_reading)
         ));
+        let rows = s.engine.listed_readers().unwrap_or_default().readers;
+        if let Some(words) = crate::behind::narrowed_words(&rows, &id) {
+            env.say(words);
+        }
     }
     // More access, or access for longer, carries the new terms. With a limit beside it, both are
     // one change: apart, the second would be judged without the first while changes wait.

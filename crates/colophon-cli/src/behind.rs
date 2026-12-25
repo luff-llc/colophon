@@ -8,7 +8,7 @@
 //! server never goes ahead: nobody is there to choose.
 use crate::error::{CliError, CliResult};
 use crate::host::Confirm;
-use colophon_core::v05::readers::LeftBehind;
+use colophon_core::v05::readers::{LeftBehind, Row};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -167,6 +167,18 @@ pub(crate) fn newcomer_words(need: u32, reads: Option<u32>) -> Option<&'static s
     }
 }
 
+/// What to say before the member `id` stops reading a part of the library. Apps from before
+/// versions were said (reading level 3 came with the first that did) close the whole library then.
+pub(crate) fn narrowed_words(rows: &[Row], id: &str) -> Option<&'static str> {
+    let signer = format!("member:{id}");
+    let mut mine = rows.iter().filter(|r| r.signer == signer).peekable();
+    let old = mine.peek().is_none() || mine.any(|r| r.reads < 3);
+    old.then_some(
+        "An older app there may close the whole library, not only that. Updating it, or giving the access back, \
+         opens the library again.",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,5 +190,21 @@ mod tests {
         assert_eq!(newcomer_words(3, Some(3)), None);
         assert!(newcomer_words(3, Some(2)).is_some_and(|w| w.contains("too old")));
         assert!(newcomer_words(3, None).is_some_and(|w| w.contains("up to date")));
+    }
+
+    #[test]
+    fn narrowing_warns_only_about_an_app_that_may_be_old() {
+        let row = |reads| Row {
+            signer: "member:a".into(),
+            app: String::new(),
+            version: String::new(),
+            reads,
+            seq: 1,
+            at: 0,
+            behind_since: None,
+        };
+        assert!(narrowed_words(&[], "a").is_some());
+        assert!(narrowed_words(&[row(3), row(0)], "a").is_some());
+        assert_eq!(narrowed_words(&[row(3)], "a"), None);
     }
 }

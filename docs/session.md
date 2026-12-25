@@ -384,6 +384,7 @@ answer is treated as any home that can't be reached. The JavaScript session asks
 An app that asks to be let in through a home sends `accountReadsHeader(app, version)` as `Colophon-Reads` with its request, and the
 home gives the number back beside it (`reads`). Where `libraryNeeds()` is above 0 and the app reads less, tell the owner before they
 approve that it won't open this library until it is updated. Where nothing is known, ask them to make sure that it is up to date.
+A signed read of the history before the session opens carries it too, or the home would list the app as one that never said.
 A browser sends the header only to a home that sent it first: an older home doesn't allow it, and the browser would refuse the request.
 
 In JavaScript the session does the asking: a change throws `LeavesBehindError` with `who`, and the same call with

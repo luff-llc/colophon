@@ -757,9 +757,13 @@ fn access(req: &Value) -> R<Value> {
     });
     // How far the signer has read, for `note_reader`. A call through a link says how far its
     // sender has read, not the signer of the first link, so only a signer's own call is noted.
+    // A call that follows nothing (the inbox, a stream's ticket, a release) is noted only when it says
+    // what its app reads: beside the app's own row, a nameless one would look like an older app.
+    // It comes back without `head` then; an open stream still counts for a row that is there.
+    let says = req.get("reads").and_then(Value::as_str);
+    let follows = !matches!(class, Class::InboxAnswer | Class::StreamTicket | Class::ReleaseCopy);
     if !vc.call.has_links() {
-        let (reads, app, version) =
-            readers::parse_header(req.get("reads").and_then(Value::as_str).unwrap_or_default());
+        let (reads, app, version) = readers::parse_header(says.unwrap_or_default());
         answer["reader"] = json!(readers::Row {
             signer: signer.clone(),
             app,
@@ -769,7 +773,9 @@ fn access(req: &Value) -> R<Value> {
             at: now_ms,
             behind_since: None,
         });
-        answer["head"] = json!(v.state.history().len());
+        if follows || says.is_some() {
+            answer["head"] = json!(v.state.history().len());
+        }
     }
     if let Some((_, paths)) = batch {
         // The verified home read also meets the call requirement for members-only history.

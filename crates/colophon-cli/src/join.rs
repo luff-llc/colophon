@@ -583,10 +583,11 @@ pub(crate) fn read_history(
         let r = env.send(&HttpRequest {
             method: Method::Get,
             url: prepared.url().to_string(),
-            headers: vec![(
-                "Authorization".into(),
-                format!("Colophon {}", encode_base64url(&call)),
-            )],
+            headers: vec![
+                ("Authorization".into(), format!("Colophon {}", encode_base64url(&call))),
+                // Said from the first call on, or the home would take it for an older app's.
+                (HEADER.into(), header_value(crate::host::APP, env!("CARGO_PKG_VERSION"))),
+            ],
             body: vec![],
         })?;
         match r.status {

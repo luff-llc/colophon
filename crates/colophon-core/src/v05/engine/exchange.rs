@@ -593,6 +593,11 @@ impl State {
     pub(super) fn has_skipped_intake(&self) -> bool {
         self.intake_skipped
     }
+    /// What this app says of itself to `home` ([`readers::HEADER`]), once that home said it listens.
+    pub(super) fn says_to(&self, home: &str) -> Option<String> {
+        let listens = self.homes.get(home)?.reads.is_some_and(|reads| reads > 0);
+        listens.then(|| readers::header_value(&self.app.0, &self.app.1))
+    }
     /// The highest seq `home` is known to hold of the verified history (0 when unknown).
     pub(crate) fn acked(&self, home: &str) -> u64 {
         self.homes.get(home).map_or(0, |h| h.acked)

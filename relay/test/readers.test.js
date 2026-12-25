@@ -58,6 +58,17 @@ testHome(v2, 'accepted calls are noted by key and app; an agent may not list the
   ]);
 });
 
+testHome(v2, 'a call that follows nothing is noted only when it says what its app reads', async ({ signed, call, request, slot }) => {
+  const { home } = await slot();
+  const ticket = async (headers) => request('/stream/ticket', 'POST', undefined, await call('POST', '/stream/ticket', '', { signer: 'a' }), headers);
+  assert.equal((await ticket({})).status, 200);
+  assert.deepEqual(home.readers.list().readers, []);
+  assert.equal((await ticket(APP)).status, 200);
+  assert.deepEqual(home.readers.list().readers.map((r) => r.app), ['Notes']);
+  assert.equal((await signed('/changes', 'GET', undefined, { signer: 'a' })).status, 200);
+  assert.deepEqual(home.readers.list().readers.map((r) => r.app), ['Notes', '']);
+});
+
 testHome(v2, 'a refused, unsigned or repeated call notes nothing', async ({ request, call, slot }) => {
   const { home } = await slot();
   assert.equal((await request('/changes', 'GET', undefined, undefined, APP)).status, 401);
@@ -108,10 +119,12 @@ testHome(v2, 'the list survives a restart; a damaged one begins again and says s
   assert.deepEqual((await slot()).home.readers.list(), { since: now(), readers: [] });
 });
 
-testHome(v2, 'an open connection keeps an up to date reader seen', async ({ open, slot, now, advance }) => {
-  const client = await open('a');
+testHome(v2, 'an open connection keeps an up to date reader seen', async ({ open, signed, slot, now, advance }) => {
   const { home } = await slot();
   const row = () => home.readers.row(`member:${v2.a.id}`, '');
+  // The connection says nothing of its app here, so it only keeps a row that is there.
+  assert.equal((await signed('/changes', 'GET', undefined, { signer: 'a' })).status, 200);
+  const client = await open('a');
   assert.equal(row().at, now());
   await signedHead(home);
   advance(120_000);
