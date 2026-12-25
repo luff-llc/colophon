@@ -1501,11 +1501,16 @@ mod tests {
         let _ = fs::remove_dir_all(d);
     }
 
+    #[cfg(unix)]
     #[test]
     fn each_proposal_keeps_its_place_and_only_its_own_chat_app() {
+        use std::os::unix::fs::DirBuilderExt;
         let root = std::env::temp_dir().join(format!("colophon-relay-{}", hex(&fresh().unwrap()[..6])));
         let account = "a".repeat(64);
-        let member = root.join(&account).join("owner");
+        let kept = crate::dir::MemberDir::new(&root, &account, "owner").unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        kept.open(true).unwrap();
+        let member = kept.path;
         fs::create_dir_all(member.join("mcp-pairings")).unwrap();
         fs::write(member.join("member.json"), "{}").unwrap();
         fs::write(member.join("mcp-pairings").join(SUGGESTED), "{\"proposal\":\"p2\",\"pairing\":\"x\",\"name\":\"Chat\"}\n").unwrap();
