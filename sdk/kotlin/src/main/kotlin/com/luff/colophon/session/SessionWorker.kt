@@ -1263,7 +1263,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         configuration.recoveryDelay?.let { policy["recoveryDelay"] = it }
         configuration.history?.let { policy["history"] = it.wire }
         configuration.headQuorum?.let { policy["headQuorum"] = it }
-        val params = CreateParams(configuration.memberLabel, configuration.libraryNamespaces.sorted(), controllers, slots, null, null, null, false,
+        val params = CreateParams(configuration.memberLabel, configuration.libraryNamespaces.sorted(), controllers, slots, null, null,
             Json.write(policy), listOf(ownerId), listOf(ownerId), expires)
         val (creation, created) = AccountCreator.create(params, AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), custody, nowMs)
         creation.use {

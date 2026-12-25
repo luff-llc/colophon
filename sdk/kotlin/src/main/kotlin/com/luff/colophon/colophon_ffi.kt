@@ -16763,10 +16763,6 @@ data class CreateParams (
     , 
     val `recoverThreshold`: kotlin.ULong?
     , 
-    val `addThreshold`: kotlin.ULong?
-    , 
-    val `countByHolders`: kotlin.Boolean
-    , 
     val `policyJson`: kotlin.String
     , 
     val `signers`: List<kotlin.String>
@@ -16796,8 +16792,6 @@ public object FfiConverterTypeCreateParams: FfiConverterRustBuffer<CreateParams>
             FfiConverterSequenceTypeSlotPlan.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterOptionalULong.read(buf),
-            FfiConverterOptionalULong.read(buf),
-            FfiConverterBoolean.read(buf),
             FfiConverterString.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceString.read(buf),
@@ -16812,8 +16806,6 @@ public object FfiConverterTypeCreateParams: FfiConverterRustBuffer<CreateParams>
             FfiConverterSequenceTypeSlotPlan.allocationSize(value.`slots`) +
             FfiConverterOptionalULong.allocationSize(value.`threshold`) +
             FfiConverterOptionalULong.allocationSize(value.`recoverThreshold`) +
-            FfiConverterOptionalULong.allocationSize(value.`addThreshold`) +
-            FfiConverterBoolean.allocationSize(value.`countByHolders`) +
             FfiConverterString.allocationSize(value.`policyJson`) +
             FfiConverterSequenceString.allocationSize(value.`signers`) +
             FfiConverterSequenceString.allocationSize(value.`rekeySigners`) +
@@ -16827,8 +16819,6 @@ public object FfiConverterTypeCreateParams: FfiConverterRustBuffer<CreateParams>
             FfiConverterSequenceTypeSlotPlan.write(value.`slots`, buf)
             FfiConverterOptionalULong.write(value.`threshold`, buf)
             FfiConverterOptionalULong.write(value.`recoverThreshold`, buf)
-            FfiConverterOptionalULong.write(value.`addThreshold`, buf)
-            FfiConverterBoolean.write(value.`countByHolders`, buf)
             FfiConverterString.write(value.`policyJson`, buf)
             FfiConverterSequenceString.write(value.`signers`, buf)
             FfiConverterSequenceString.write(value.`rekeySigners`, buf)

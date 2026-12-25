@@ -1297,7 +1297,8 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
     }
     let v = &e.env.value;
     // Step 1 reads the keyring's controllers to bind the signer.
-    let keyring = Keyring::parse(v.get("keyring").cloned().unwrap_or(Value::Null), 1)?;
+    let keyring = v.get("keyring").cloned().unwrap_or(Value::Null);
+    let keyring = if e.is_v1() { Keyring::parse_founding(keyring)? } else { Keyring::parse(keyring, 1)? };
     let by = keyring
         .controllers
         .get(&e.by)
@@ -1355,7 +1356,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
     if (control.len() as u64) < keyring.threshold
         || signers.iter().any(|s| {
             !keyring.controllers[s].has(&Role::Control)
-                && !keyring.controllers[s].has(&Role::Recover)
+                && (e.is_v1() || !keyring.controllers[s].has(&Role::Recover))
         })
     {
         return Err(bad_signature("genesis: control rule not met").into());
@@ -1391,7 +1392,10 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
             .as_str()
             .ok_or_else(|| malformed("namespace"))?
             .to_string();
-        crate::v05::require(crate::v05::terms::valid_namespace(&n), "invalid namespace")?;
+        crate::v05::require(
+            crate::v05::terms::valid_namespace(&n) && !(e.is_v1() && n.starts_with("colophon.")),
+            "invalid or reserved namespace",
+        )?;
         crate::v05::require(
             namespaces.last().is_none_or(|l: &String| l < &n),
             "namespaces sorted and distinct",
@@ -2905,6 +2909,11 @@ fn check_entry_header(s: &State, e: &Entry) -> Step<()> {
         "the entry's version is not its library's",
     )?;
     if s.is_v1() {
+        // Its first sections have no key yet, so nothing else comes before their first epochs.
+        crate::v05::require(
+            e.seq != 2 || s.namespaces.is_empty() || e.kind == "rekey",
+            "seq 2 must introduce epochs",
+        )?;
         crate::v05::require(e.env.additions.is_empty(), "the entry proves no addition")?;
         check_kept_in_v1(s, e)?;
     }
@@ -4200,9 +4209,16 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             if s.is_v1() {
                 let (_, mut fields) = AuthorityHeader::split(v.clone())?;
                 let mut unknown = crate::v05::Unknown::default();
-                parse_epochs(fields.array("epochs")?, "epochs", &mut unknown)?;
+                let made = parse_epochs(fields.array("epochs")?, "epochs", &mut unknown)?;
                 crate::v05::require(unknown.is_empty(), "rekey: unexpected field in epochs")?;
                 fields.finish_closed()?;
+                // As for a section that is added later: nobody else is in yet.
+                let vault = crate::v05::vault::VaultPublic::from_pair(&s.keyring.vault).id();
+                crate::v05::require(
+                    e.seq != 2
+                        || made.iter().all(|e| e.recipients.len() == 1 && e.recipients.contains(&vault)),
+                    "rekey: the first epochs are sealed to the vault alone",
+                )?;
             }
             let epochs = v
                 .get("epochs")

@@ -7,7 +7,7 @@
 use super::imports::{output_id, require_in_order, CopyPlan, ImportBatch, Revisions, VerifiedOperation};
 use super::Account;
 use crate::v05::account::imports::{ImportMode, ImportReport};
-use crate::v05::descriptor::{HistoryAccess, MemberRule};
+use crate::v05::descriptor::HistoryAccess;
 use crate::v05::{malformed, require, Failure, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -154,10 +154,8 @@ impl Account {
                 HistoryAccess::Public => "public",
             },
             "linkMaxAge": p.link_max_age(),
-            "memberRule": match p.member_rule() {
-                MemberRule::Single => "single",
-                MemberRule::Control => "control",
-            },
+            // A 1.0 library knows no other. How many must agree is the law's to say, and is set again.
+            "memberRule": "single",
             "rate": {
                 "account": {"bytes": p.rate_account().bytes(), "entries": p.rate_account().entries()},
                 "signer": {"bytes": p.rate_signer().bytes(), "entries": p.rate_signer().entries()},

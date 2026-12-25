@@ -208,7 +208,7 @@ fn a_day_while_changes_wait(out: &mut Out) {
 /// First entries, and whether a library may start with each.
 pub fn founding(format: &Value) -> Vec<u8> {
     let now = 86_400;
-    let rule = "A library starts with one entry its first key signs. What it says of the library's policy stays for good, each number within its range. A field or a word this version does not have asks for a newer reader, and so does the marker of a later format, whatever else the entry holds. One dated more than 60 seconds ahead of the reader's clock is held.";
+    let rule = "A library starts with one entry that names one to 64 keys and what each may do. As many keys with control as threshold says sign it, no other signs it, and every key but the first signer proves in its additions that it is held. Keys count one for one, one key with approve lets members in, and no other way of counting is in this version. addThreshold is 1. What it says of the library's policy stays for good, each number within its range. A field or a word this version does not have asks for a newer reader, and so does the marker of a later format, whatever else the entry holds. One dated more than 60 seconds ahead of the reader's clock is held.";
     let mut chain = Chain::new();
     let mut ring = keyring(vec![ctrl(&*A, &["approve", "control"], Some("Owner"), json!({}))], Kr::default());
     ring["slots"][0]["controllers"] = json!([A.id]);
@@ -260,11 +260,22 @@ pub fn founding(format: &Value) -> Vec<u8> {
         ("/keyring/policy/history", json!("nobody"), "newerFormat"),
         ("/keyring/policy/history", json!("public"), "ok"),
         ("/keyring/policy/memberRule", json!("two"), "newerFormat"),
+        ("/keyring/policy/memberRule", json!("control"), "newerFormat"),
         ("/keyring/policy/primaryHome", json!(B.id), "malformed"),
         ("/keyring/countBy", json!("hands"), "newerFormat"),
+        ("/keyring/countBy", json!("holders"), "newerFormat"),
         ("/keyring/threshold", json!(0), "malformed"),
         ("/keyring/threshold", json!(2), "malformed"),
         ("/keyring/addThreshold", json!(0), "malformed"),
+        ("/keyring/addThreshold", json!(2), "malformed"),
+        ("/namespaces", json!(["notes", "reading"]), "ok"),
+        ("/namespaces", json!(["reading", "notes"]), "malformed"),
+        ("/namespaces", json!(["notes", "notes"]), "malformed"),
+        ("/namespaces", json!(["Notes"]), "malformed"),
+        ("/namespaces", json!(["colophon.notes"]), "malformed"),
+        ("/namespaces", json!([1]), "malformed"),
+        ("/namespaces", (10..74).map(|n| format!("n{n}")).collect(), "ok"),
+        ("/namespaces", (10..75).map(|n| format!("n{n}")).collect(), "malformed"),
         ("/keyring/recoverThreshold", json!(1), "malformed"),
         ("/keyring/vault/note", json!("more"), "malformed"),
         ("/keyring/vault/agreement", good["keyring"]["vault"]["signing"].clone(), "malformed"),
@@ -308,10 +319,115 @@ pub fn founding(format: &Value) -> Vec<u8> {
     body["keyring"]["controllers"][0]["key"]["rp"] = json!("a.example");
     add("a raw key has a passkey's field", &body, &*A, "malformed");
     let body = with(&good, json!({"label": "", "note": "more"}));
-    add("no label, and a field more", &body, &*A, "newerFormat");
+    add("an empty label, and a field more", &body, &*A, "newerFormat");
+    for lacks in ["label", "namespaces"] {
+        let mut body = with(&good, json!({"note": "more"}));
+        body.as_object_mut().unwrap().remove(lacks);
+        add(&format!("no {lacks}, and a field more"), &body, &*A, "newerFormat");
+    }
     let later = json!({"protocol": "colophon/authority/7", "seq": 1, "starts": "otherwise"});
     add("a later format that starts otherwise", &later, &*A, "newerFormat");
+    let mut body = good.clone();
+    body["keyring"]["controllers"][0]["roles"] = json!(["approve"]);
+    add("no key has control", &body, &*A, "malformed");
+    with_several(&mut cases);
     pretty(&json!({"rule": rule, "now": ts(now), "cases": cases}))
+}
+
+/// First entries over more than one key.
+fn with_several(cases: &mut Vec<Value>) {
+    use super::founding::{first_body, ring_of};
+    const BOTH: &[&str] = &["approve", "control"];
+    let (kit, phone) = (passkey_kit(), passkey());
+    // Every signature over the body: who signs first, who signs with it, and the proofs.
+    let entry = |body: &Value, signers: &[&dyn Signer], proofs: &[&dyn Signer]| {
+        seal(body, signers[0], Opt { cos: &signers[1..], adds: proofs, origin: None })
+    };
+    let mut add = |why: &str, entry: Value, expect: &str| cases.push(json!({"why": why, "entry": entry, "expect": expect}));
+    let raw = |ring: Kr| ring_of(&[(&*A, "Owner", BOTH), (&*B, "Second owner", BOTH), (&*K1, "Recovery kit", &["recover"])], ring);
+    let ring = raw(Kr { rt: 1, ..Kr::default() });
+    let body = first_body(&ring, &[], &*A);
+    let edit = |at: &str, v: Value| {
+        let mut body = body.clone();
+        *body.pointer_mut(at).unwrap() = v;
+        body
+    };
+    let good = entry(&body, sg![A], sg![B, K1]);
+    add("two owners and a recovery kit", good.clone(), "ok");
+    add("no key but the first proves that it is held", entry(&body, sg![A], &[]), "badSignature");
+    add("one key does not prove that it is held", entry(&body, sg![A], sg![B]), "badSignature");
+    let mut other = good.clone();
+    let at = other["additions"].as_array().unwrap().iter().position(|i| i["signer"] == json!(K1.id)).unwrap();
+    other["additions"][at]["signature"] = K2.sig_item(&canonical(&body), None, PLAIN)["signature"].clone();
+    add("another key made the proof", other, "badSignature");
+    let mut turned = good.clone();
+    turned["additions"].as_array_mut().unwrap().reverse();
+    add("the proofs are not in rising order", turned, "malformed");
+    let proven = good["additions"].as_array().unwrap();
+    let twice = with(&good, json!({"additions": [proven[0], proven[0], proven[1]]}));
+    add("one key proves twice", twice, "malformed");
+    add("a proof of a key the library does not have", entry(&body, sg![A], sg![B, K1, K2]), "badSignature");
+    add("who signs first proves it too", entry(&body, sg![A], sg![A, B, K1]), "malformed");
+    add("both owners sign", entry(&body, sg![A, B], sg![B, K1]), "ok");
+    add("an owner who signs too has no proof", entry(&body, sg![A, B], sg![K1]), "badSignature");
+    add("the recovery kit signs too", entry(&body, sg![A, K1], sg![B, K1]), "badSignature");
+    add("the recovery kit signs first", entry(&first_body(&ring, &[], &*K1), sg![K1, A], sg![A, B]), "badSignature");
+    add("a key from elsewhere signs too", entry(&body, sg![A, K2], sg![B, K1]), "badSignature");
+
+    let keys = ring["controllers"].as_array().unwrap();
+    let every = |keys: Value| entry(&edit("/keyring/controllers", keys), sg![A], sg![B, K1]);
+    add("a key is there twice", every(json!([keys[0], keys[0], keys[1], keys[2]])), "malformed");
+    add("the keys are not in rising order", every(json!([keys[1], keys[0], keys[2]])), "malformed");
+    let of_a = keys.iter().position(|k| cid(k) == A.id).unwrap();
+    let mut shared = body.clone();
+    let of_b = keys.iter().position(|k| cid(k) == B.id).unwrap();
+    shared["keyring"]["controllers"][of_b]["key"]["agreement"] = keys[of_a]["key"]["agreement"].clone();
+    add("two keys share a point", entry(&shared, sg![A], sg![B, K1]), "malformed");
+    let mut later = body.clone();
+    later["keyring"]["controllers"][of_b]["key"] = json!({"form": "lattice", "signing": b64(&B.point), "more": 1});
+    let slots = later["keyring"]["slots"].as_array_mut().unwrap();
+    slots.retain(|s| s["controllers"] != json!([B.id]));
+    add("a key of a form nobody knows", entry(&later, sg![A], sg![B, K1]), "newerFormat");
+    let mut signs = body.clone();
+    signs["keyring"]["controllers"][of_b]["roles"] = json!(["sign"]);
+    signs["keyring"]["controllers"][of_b]["audiences"] = json!(["https://a.example"]);
+    signs["keyring"]["slots"].as_array_mut().unwrap().retain(|s| s["controllers"] != json!([B.id]));
+    add("a key that signs calls alone", entry(&signs, sg![A], sg![B, K1]), "malformed");
+    let mut held = body.clone();
+    held["keyring"]["controllers"][of_b]["holder"] = json!("me");
+    add("a key says who holds it, which counts for nothing", entry(&held, sg![A], sg![B, K1]), "ok");
+    let counted = first_body(&with(&held["keyring"], json!({"countBy": "holders"})), &[], &*A);
+    add("people count, not keys", entry(&counted, sg![A], sg![B, K1]), "newerFormat");
+
+    for (why, field, n, expect) in [
+        ("both owners must agree, and one signs", "threshold", 2, "badSignature"),
+        ("three must agree, and two have control", "threshold", 3, "malformed"),
+        ("nobody recovers it, though a key may", "recoverThreshold", 0, "malformed"),
+        ("two must recover it, and one may", "recoverThreshold", 2, "malformed"),
+    ] {
+        add(why, entry(&edit(&format!("/keyring/{field}"), json!(n)), sg![A], sg![B, K1]), expect);
+    }
+    let two = edit("/keyring/threshold", json!(2));
+    add("both owners must agree, and both sign", entry(&two, sg![A, B], sg![B, K1]), "ok");
+    add("both must agree, and one signs with the kit", entry(&two, sg![A, K1], sg![B, K1]), "badSignature");
+    let adds = with(&two["keyring"], json!({"addThreshold": 2}));
+    add("both must agree to add a key", entry(&first_body(&adds, &[], &*A), sg![A, B], sg![B, K1]), "malformed");
+
+    // Passkeys: who signs has its user verified, and a proof takes their presence unless the key asks for more.
+    let quick = |asked: bool, by: u8, proof: u8| {
+        let mut ring = ring_of(&[(&phone, "Owner", BOTH), (&kit, "Recovery kit", &["recover"])], Kr { rt: 1, ..Kr::default() });
+        if !asked {
+            ring["controllers"].as_array_mut().unwrap().iter_mut().for_each(|k| drop(k.as_object_mut().unwrap().remove("verification")));
+        }
+        let raw = canonical(&first_body(&ring, &[], &phone));
+        let first = phone.sig_item(&raw, None, by);
+        let proof = kit.sig_item(&raw, Some("https://keys.id.example"), proof);
+        json!({"body": b64(&raw), "signature": first["signature"], "assertion": first["assertion"], "additions": [proof]})
+    };
+    add("passkeys, their users verified", quick(true, PLAIN, PLAIN), "ok");
+    add("a passkey that asks for its user proves with presence alone", quick(true, PLAIN, PRESENT), "badSignature");
+    add("a passkey proves with its user present", quick(false, PLAIN, PRESENT), "ok");
+    add("a passkey signs with its user present alone", quick(false, PRESENT, PLAIN), "badSignature");
 }
 
 /// The time of another home, of its terms or its member grant, is over before the change is due.

@@ -736,16 +736,23 @@ fn a_library_starts_with_the_entries_the_cases_say() {
     let file: Value = serde_json::from_slice(&built).unwrap();
     let now = parse_date(file["now"].as_str().unwrap()).unwrap();
     for case in file["cases"].as_array().unwrap() {
-        let objects = Objects { entries: vec![env_bytes(&case["entry"])], ..Objects::default() };
-        let verdict = verify_history(&objects, &Persisted::default(), now);
-        let got = match verdict.stop {
-            None if verdict.state.is_none() => "nothing read".to_owned(),
-            None => "ok".to_owned(),
-            Some(Stop::Held { .. }) => "held".to_owned(),
-            Some(Stop::Failed { failure, .. }) => failure.code(),
-            Some(Stop::Fork { .. }) => "fork".to_owned(),
-        };
+        let got = founds(&case["entry"], now);
+        // The core drops what is no entry at all; the cases say why it is none.
+        let got = if got == "nothing read" { "malformed" } else { &got };
         assert_eq!(got, case["expect"], "{}", case["why"]);
+    }
+}
+
+/// Whether a library may start with this entry: "ok", or what stops it.
+fn founds(entry: &Value, now: i64) -> String {
+    let objects = Objects { entries: vec![env_bytes(entry)], ..Objects::default() };
+    let verdict = verify_history(&objects, &Persisted::default(), now);
+    match verdict.stop {
+        None if verdict.state.is_none() => "nothing read".to_owned(),
+        None => "ok".to_owned(),
+        Some(Stop::Held { .. }) => "held".to_owned(),
+        Some(Stop::Failed { failure, .. }) => failure.code(),
+        Some(Stop::Fork { .. }) => "fork".to_owned(),
     }
 }
 

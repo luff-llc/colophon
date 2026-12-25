@@ -532,7 +532,8 @@ pub(super) struct Constitution {
     // Recreated from the proposal's place in the fold when a checkpoint is reopened.
     #[serde(skip)]
     proposal_homes: BTreeMap<String, RecordingHome>,
-    // None until adoption. These are descriptors for checking signatures, not votes.
+    // None in a library from before 1.0 until its first law entry. These are descriptors for
+    // checking signatures, not votes.
     directory: Option<BTreeMap<String, Controller>>,
     // The laws of the accounts this library owns (its apps and machines), by account id.
     // Each is amended only by this library, so it lives and changes here.
@@ -630,7 +631,8 @@ impl Constitution {
             law: LawFile(derived_law(k, v1)),
             proposals: BTreeMap::new(),
             proposal_homes: BTreeMap::new(),
-            directory: None,
+            // A 1.0 library has its law from the first entry on, and nothing else says who may do what.
+            directory: v1.then(|| k.controllers.clone()),
             owned: BTreeMap::new(),
             left: Vec::new(),
             put_out: BTreeMap::new(),

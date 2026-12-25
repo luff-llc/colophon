@@ -1,15 +1,273 @@
 //! How a library starts, and entries a reader is given in an unusual way.
 
-use super::epochs::{adds, epoch_in, plain};
+use super::epochs::{adds, epoch_in, epoch_key, plain, sealed};
 use super::*;
 
 pub fn cases(out: &mut Out) {
     recovers(out);
+    with_a_kit(out);
+    with_a_second_owner(out);
+    by_two_together(out);
+    with_an_approver(out);
+    with_passkeys(out);
+    with_sections(out);
+    before_any_change(out);
     given_twice(out);
     named_like_code(out);
     waits_need_a_home(out);
     not_unicode(out);
     nested(out);
+}
+
+/// Who a library is founded with: a key, what it is called, and its roles.
+type Founder<'a> = (&'a dyn Signer, &'a str, &'a [&'a str]);
+
+/// The keys a library is founded with, each with its own way into the vault, as the apps make them.
+pub(super) fn ring_of(founders: &[Founder], ring: Kr) -> Value {
+    let controllers = founders.iter().map(|(k, label, roles)| {
+        let asked = if k.is_authenticator() { json!({"verification": true}) } else { json!({}) };
+        ctrl(*k, roles, Some(label), asked)
+    });
+    let mut ring = keyring(controllers.collect(), ring);
+    let sealed = ring["slots"][0].clone();
+    let slots = founders.iter().map(|(k, label, _)| {
+        let named = json!({"controllers": [k.id()], "label": label});
+        if k.is_authenticator() {
+            with(&named, json!({"kind": "prf", "salt": b64(&[7; 32]), "box": b64(&[9; 60])}))
+        } else {
+            with(&sealed, named)
+        }
+    });
+    ring["slots"] = slots.collect();
+    ring
+}
+/// The first entry over these keys and sections, before it is signed.
+pub(super) fn first_body(ring: &Value, sections: &[&str], by: &dyn Signer) -> Value {
+    json!({"protocol": "colophon/authority/6", "kind": "genesis", "seq": 1, "previous": null, "issued": ts(0),
+           "by": by.id(), "label": "Library", "namespaces": sections, "keyring": ring})
+}
+/// A library founded by `signers`, where every key but the first of them proves that it is held.
+fn founded(title: &'static str, rule: &'static str, founders: &[Founder], ring: Kr, sections: &[&str], signers: &[&dyn Signer]) -> Case {
+    let ring = ring_of(founders, ring);
+    let body = first_body(&ring, sections, signers[0]);
+    let others: Vec<&dyn Signer> = founders.iter().map(|(k, ..)| *k).filter(|k| k.id() != signers[0].id()).collect();
+    let mut chain = Chain::new();
+    chain.envs.push(seal(&body, signers[0], Opt { cos: &signers[1..], adds: &others, origin: None }));
+    Case::starting(title, rule, chain, &ring)
+}
+const OWNER: &[&str] = &["approve", "control", "recover"];
+const TOGETHER: &[&str] = &["approve", "control"];
+
+fn agent_comes(c: &Case, by: &dyn Signer, at: i64) -> Value {
+    let mut e = c.act("admit", "member.add", &[by], at);
+    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+    c.sign(&e)
+}
+
+fn with_a_kit(out: &mut Out) {
+    let policy = policy_with(&[("recoveryDelay", json!(3_600))]);
+    let mut c = founded(
+        "Founded with a recovery kit",
+        "A key with the role recover alone gives the library a new law after the wait the policy names, as many of those keys as recoverThreshold says. The owner here has that role too, and either is enough. From the first entry on the kit may also read, and make new keys for the sections, so that nothing is lost with the owner. It lets nobody in, and nothing it signs changes the law at once.",
+        &[(&*A, "Owner", OWNER), (&*K1, "Recovery kit", &["recover"])],
+        Kr { rt: 1, policy: Some(policy), ..Kr::default() },
+        &[],
+        sg![A],
+    );
+    c.refuse(agent_comes(&c, &*K1, 5), "badSignature");
+    c.refuse(c.sign(&c.change("amend", &c.law.clone(), sg![K1], 5)), "badSignature");
+    c.refuse(c.sign(&c.change("propose", &c.law.clone(), sg![K1], 5)), "badSignature");
+    let home = c.home(&A, 10);
+    let replaced = |k: &Key| json!({"use": key(k), "sensitive": key(k), "amend": key(k), "recovery": key(&*K1)});
+    let mut next = c.next(replaced(&B));
+    next["grants"].as_array_mut().unwrap().retain(|g| g["id"] != "colophon.rekey");
+    let mut asks = c.change("proposeRecovery", &next, sg![K1], 60);
+    asks.keys = vec![descriptor(&*B, "New owner")];
+    let env = c.sign(&asks);
+    c.receipts.push(c.receipt(&home, &env, 60));
+    c.accept(env.clone());
+    c.refuse(c.enact(&env, 3_659), "malformed");
+    let due = c.enact(&env, 3_660);
+    c.installed(due, &next);
+    c.refuse(c.sign(&c.change("amend", &next, sg![A], 4_000)), "badSignature");
+    c.amend(&c.next(json!({"defaultLevel": "sensitive"})), sg![B], 4_000);
+    c.write(out, "founded-with-a-recovery-kit");
+}
+
+fn with_a_second_owner(out: &mut Out) {
+    let mut c = founded(
+        "Founded with a second owner key",
+        "Each key with the role control changes the law alone while threshold is 1, and each with approve lets members in. The first key signs the first entry, and the other proves in its additions that it is held.",
+        &[(&*A, "Owner", OWNER), (&*B, "Second owner", TOGETHER)],
+        Kr { rt: 1, ..Kr::default() },
+        &[],
+        sg![A],
+    );
+    c.refuse(c.sign(&c.change("proposeRecovery", &c.law.clone(), sg![B], 5)), "badSignature");
+    c.refuse(c.sign(&c.change("amend", &c.law.clone(), sg![K1], 5)), "badSignature");
+    let env = agent_comes(&c, &*B, 10);
+    c.admitted(env, &AGENT_K);
+    let next = c.next(json!({"defaultLevel": "sensitive"}));
+    c.amend(&next, sg![B], 60);
+    c.answer(sg![A], "anything", 60, true);
+    c.answer(sg![B], "anything", 60, true);
+    c.write(out, "founded-with-a-second-owner-key");
+}
+
+fn by_two_together(out: &mut Out) {
+    let mut c = founded(
+        "Founded by two who change the law together",
+        "As many keys with control as threshold says sign the first entry, and as many change the law from then on. Every one of them but the first also proves that it is held. Each alone still does what is sensitive, as letting a member in.",
+        &[(&*A, "Owner", TOGETHER), (&*B, "Second owner", TOGETHER), (&*K2, "Third owner", TOGETHER)],
+        Kr { threshold: 2, ..Kr::default() },
+        &[],
+        sg![B, A],
+    );
+    let next = c.next(json!({"defaultLevel": "sensitive"}));
+    c.refuse(c.sign(&c.change("amend", &next, sg![A], 5)), "badSignature");
+    c.refuse(c.sign(&c.change("amend", &next, sg![A, K1], 5)), "badSignature");
+    let env = agent_comes(&c, &*K2, 10);
+    c.admitted(env, &AGENT_K);
+    let next = c.next(json!({"defaultLevel": "sensitive"}));
+    c.amend(&next, sg![K2, A], 60);
+    c.write(out, "founded-by-two-together");
+}
+
+fn with_an_approver(out: &mut Out) {
+    let mut c = founded(
+        "Founded with a key that only lets others in",
+        "A key with the role approve alone lets members in and makes no change of law. An owner without that role changes the law and lets nobody in.",
+        &[(&*A, "Owner", &["control"]), (&*K1, "Approver", &["approve"])],
+        Kr::default(),
+        &[],
+        sg![A],
+    );
+    c.refuse(agent_comes(&c, &*A, 5), "badSignature");
+    c.refuse(c.sign(&c.change("amend", &c.law.clone(), sg![K1], 5)), "badSignature");
+    let env = agent_comes(&c, &*K1, 10);
+    c.admitted(env, &AGENT_K);
+    c.amend(&c.next(json!({"sensitive": key(&*A)})), sg![A], 60);
+    c.answer(sg![K1], "member.add", 60, false);
+    c.answer(sg![A], "member.add", 60, true);
+    c.write(out, "founded-with-an-approver");
+}
+
+fn with_passkeys(out: &mut Out) {
+    let (owner, kit) = (passkey(), passkey_kit());
+    let at = |origin| Opt { origin, ..Opt::default() };
+    let ring = ring_of(&[(&owner, "Owner", OWNER), (&kit, "Recovery kit", &["recover"]), (&*B, "Laptop", TOGETHER)], Kr { rt: 1, ..Kr::default() });
+    let body = first_body(&ring, &[], &owner);
+    let mut env = seal(&body, &owner, at(None));
+    let from = |origin| {
+        let mut items = [kit.sig_item(&canonical(&body), Some(origin), PLAIN), B.sig_item(&canonical(&body), None, PLAIN)];
+        items.sort_by_key(|i| i["signer"].as_str().unwrap().to_owned());
+        json!(items)
+    };
+    env["additions"] = from("https://keys.id.example");
+    let mut chain = Chain::new();
+    chain.envs.push(env.clone());
+    let mut c = Case::starting(
+        "Founded with a passkey",
+        "A passkey signs the first entry, and proves that it is held, in an assertion whose challenge is the digest of the entry. It is made at the passkey's own address, or, where the key lists authorityOrigins, at one of those and nowhere else.",
+        chain,
+        &ring,
+    );
+    // The same entry with a proof made elsewhere. It comes first where its text does.
+    let elsewhere = with(&env, json!({"additions": from("https://id.example")}));
+    if env_bytes(&elsewhere) < env_bytes(&env) {
+        c.refuse(elsewhere, "badSignature");
+    } else {
+        c.unjudged.push(elsewhere);
+    }
+    let home = c.home_by(sg![owner], 10);
+    c.amend(&c.next(json!({"defaultLevel": "sensitive"})), sg![B], 60);
+    c.refuse(c.sign(&c.change("proposeRecovery", &c.law.clone(), sg![B], 70)), "badSignature");
+    let env = c.sign(&c.change("proposeRecovery", &c.law.clone(), sg![owner], 70));
+    c.receipts.push(c.receipt(&home, &env, 70));
+    c.waiting.push(sha(&body_of(&env)));
+    c.accept(env);
+    c.write(out, "founded-with-a-passkey");
+}
+
+/// The first epochs of these sections, in one entry.
+fn first_epochs(c: &Case, sections: &[&str], signers: &[&dyn Signer], at: i64) -> Value {
+    plain(c, "rekey", json!({"epochs": sections.iter().map(|ns| epoch_in(c, ns, 1)).collect::<Vec<_>>()}), signers, at)
+}
+fn keyed(c: &mut Case, env: Value) {
+    for made in body_json(&env)["epochs"].as_array().unwrap() {
+        let check = made["check"].as_str().unwrap().to_owned();
+        c.epochs.entry(made["namespace"].as_str().unwrap().into()).or_default().push(check);
+    }
+    c.accept(env);
+}
+
+fn with_sections(out: &mut Out) {
+    let mut c = founded(
+        "Founded with sections",
+        "The sections named in the first entry have no kinds, and no key yet: the second entry is a rekey that makes the first epoch of each of them, all at once, sealed to the vault alone. Nothing else may stand there. From then on they are as sections that were added.",
+        &[(&*A, "Owner", OWNER), (&*K1, "Recovery kit", &["recover"])],
+        Kr { rt: 1, ..Kr::default() },
+        &["notes", "reading"],
+        sg![A],
+    );
+    c.refuse(c.sign(&c.change("amend", &c.law.clone(), sg![A], 5)), "malformed");
+    c.refuse(agent_comes(&c, &*A, 5), "malformed");
+    c.refuse(plain(&c, "namespace.add", adds(epoch_in(&c, "later", 1)), sg![A], 5), "malformed");
+    c.refuse(plain(&c, "of.a.later.version", json!({}), sg![A], 5), "malformed");
+    c.refuse(first_epochs(&c, &["notes"], sg![A], 5), "malformed");
+    c.refuse(first_epochs(&c, &["notes", "later"], sg![A], 5), "malformed");
+    c.refuse(first_epochs(&c, &["notes", "reading"], sg![B], 5), "badSignature");
+    let mut also = [epoch_in(&c, "notes", 1), epoch_in(&c, "reading", 1)];
+    also[1]["seals"][&AGENT_K.id] = sealed(&c, "reading", 1, &AGENT_K.id, &AGENT_A.point, epoch_key(1, false));
+    c.refuse(plain(&c, "rekey", json!({"epochs": also}), sg![A], 5), "malformed");
+    let made = first_epochs(&c, &["notes", "reading"], sg![A], 5);
+    keyed(&mut c, made);
+    // The kit may make keys, as the grant colophon.rekey says.
+    let again = plain(&c, "rekey", json!({"epochs": [epoch_in(&c, "notes", 2)]}), sg![K1], 10);
+    keyed(&mut c, again);
+    c.refuse(plain(&c, "namespace.add", adds(epoch_in(&c, "notes", 1)), sg![A], 20), "malformed");
+    let shares = [1, 2].map(|n| {
+        let seal = sealed(&c, "notes", n, &AGENT_K.id, &AGENT_A.point, epoch_key(n, false));
+        json!({"namespace": "notes", "epoch": n, "seals": {AGENT_K.id.clone(): seal}})
+    });
+    let env = super::epochs::lets_in(&c, json!(shares), 30);
+    c.admitted(env, &AGENT_K);
+    for epoch in [1, 2] {
+        super::epochs::reads(&mut c, epoch, true);
+    }
+    c.amend(&c.next(json!({"defaultLevel": "sensitive"})), sg![A], 60);
+    c.write(out, "founded-with-sections");
+}
+
+fn before_any_change(out: &mut Out) {
+    let mut c = founded(
+        "Used before any change of law",
+        "A library has its law from the first entry on, so every kind of entry is judged by it at once: a section is added by whoever may change the law, and a member's sessions are ended by whoever may let one in.",
+        &[(&*A, "Owner", TOGETHER), (&*B, "Second owner", TOGETHER), (&*K1, "Approver", &["approve"])],
+        Kr::default(),
+        &[],
+        sg![A],
+    );
+    c.refuse(plain(&c, "namespace.add", adds(epoch_in(&c, "notes", 1)), sg![K1], 5), "badSignature");
+    c.refuse(plain(&c, "of.a.later.version", json!({}), sg![K1], 5), "badSignature");
+    let env = plain(&c, "namespace.add", adds(epoch_in(&c, "notes", 1)), sg![A], 5);
+    keyed(&mut c, env);
+    // One key is enough for it, and a second that signs too does no harm.
+    let env = plain(&c, "rekey", json!({"epochs": [epoch_in(&c, "notes", 2)]}), sg![K1, B], 10);
+    keyed(&mut c, env);
+    let share = |c: &Case, n| json!([{"namespace": "notes", "epoch": n,
+        "seals": {AGENT_K.id.clone(): sealed(c, "notes", n, &AGENT_K.id, &AGENT_A.point, epoch_key(n, false))}}]);
+    let env = super::epochs::lets_in(&c, share(&c, 2), 20);
+    c.admitted(env, &AGENT_K);
+    let more = json!({"member": AGENT_K.id, "shares": share(&c, 1)});
+    c.accept(plain(&c, "renew", more, sg![K1], 30));
+    let ends = json!({"member": AGENT_K.id});
+    c.refuse(plain(&c, "endSessions", ends.clone(), sg![K2], 40), "badSignature");
+    c.accept(plain(&c, "endSessions", ends, sg![K1], 40));
+    for epoch in [1, 2] {
+        super::epochs::reads(&mut c, epoch, true);
+    }
+    c.write(out, "used-before-any-change");
 }
 
 fn nested(out: &mut Out) {
@@ -52,8 +310,6 @@ fn recovers(out: &mut Out) {
         &["approve", "control", "recover"],
         Kr { rt: 1, policy: Some(policy), ..Kr::default() },
     );
-    c.law["recovery"] = at_least(1, &[key(&*A)]);
-    c.law["recoveryDelay"] = json!(200);
     let home = c.home(&A, 10);
     let wanted = c.next(json!({"use": key(&*B)}));
     c.refuse(c.sign(&c.change("proposeRecovery", &wanted, sg![B], 60)), "badSignature");

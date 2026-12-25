@@ -437,6 +437,7 @@ impl Account {
         let st = self.d.auth.state();
         if st.adopted() {
             let act = match need {
+                SignerChoice::Member if st.is_v1() => "member.add",
                 SignerChoice::Member => "grant",
                 SignerChoice::Rekey => "rekey",
                 SignerChoice::Control | SignerChoice::Recovery => "transition",

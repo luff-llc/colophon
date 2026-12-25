@@ -75,9 +75,19 @@ fn install(old: &Value, next: &Value) -> Value {
     out
 }
 
-/// The law a library has before its first law entry: one device key that approves and controls.
-fn derived_law(owner: &Key) -> Value {
-    let k = key(owner);
+/// The law a library has from its first entry on, read off the keys it is founded with.
+fn first_law(ring: &Value) -> Value {
+    let having = |roles: &[&str]| -> Vec<Value> {
+        let of = ring["controllers"].as_array().unwrap().iter();
+        of.filter(|c| c["roles"].as_array().unwrap().iter().any(|r| roles.contains(&r.as_str().unwrap())))
+            .map(|c| json!({"key": cid(c)}))
+            .collect()
+    };
+    let any = |of: Vec<Value>| match of.as_slice() {
+        [] => json!("nobody"),
+        [one] => one.clone(),
+        _ => at_least(1, &of),
+    };
     let mut levels = Map::new();
     for act in [
         "rekey",
@@ -90,12 +100,19 @@ fn derived_law(owner: &Key) -> Value {
     }
     levels.insert("read".into(), json!("use"));
     levels.insert("member".into(), json!("use"));
-    json!({"use": k, "sensitive": k, "amend": at_least(1, std::slice::from_ref(&k)),
+    let mut law = json!({"use": any(having(&["approve", "control", "recover"])), "sensitive": any(having(&["approve"])),
+           "amend": at_least(ring["threshold"].as_u64().unwrap(), &having(&["control"])),
            "defaultLevel": "amend", "levels": levels,
-           "grants": [{"id": "colophon.rekey", "holder": k, "acts": ["rekey"], "passOn": false,
+           "grants": [{"id": "colophon.rekey", "holder": any(having(&["control", "recover"])), "acts": ["rekey"], "passOn": false,
                        "reach": "sensitive", "since": 0}],
            "revision": 0, "amendDelay": 0, "veto": "nobody", "recovery": "nobody",
-           "recoveryDelay": 0, "version": 1})
+           "recoveryDelay": 0, "version": 1});
+    let recover = having(&["recover"]);
+    if !recover.is_empty() {
+        law["recovery"] = at_least(ring["recoverThreshold"].as_u64().unwrap(), &recover);
+        law["recoveryDelay"] = ring["policy"]["recoveryDelay"].clone();
+    }
+    law
 }
 
 pub fn law_digest(law: &Value) -> String {
@@ -137,11 +154,17 @@ pub fn everyone() -> Vec<Box<dyn Signer>> {
     let names = ["home", "other-home", "late", "stranger", "app/next", "hands/first", "hands/second"];
     let mut all = cast();
     all.push(Box::new(AGENT_K.clone()));
+    all.push(Box::new(passkey_kit()));
     all.extend(names.map(|name| Box::new(derived(&format!("v1/{name}"))) as Box<dyn Signer>));
     all
 }
 fn passkey() -> Authenticator {
     Authenticator::new("v1/passkey", "id.example", json!({}))
+}
+
+/// A passkey that signs for its library at an address of its own.
+fn passkey_kit() -> Authenticator {
+    Authenticator::new("v1/kit", "id.example", json!({"authorityOrigins": ["https://keys.id.example"]}))
 }
 
 /// What a new key signs to prove it is held.
@@ -224,6 +247,10 @@ impl Case {
         let mut ring = keyring(vec![ctrl(owner, roles, Some("Owner"), json!({}))], ring);
         ring["slots"][0]["controllers"] = json!([owner.id]);
         found(&mut chain, &ring, owner);
+        Self::starting(title, rule, chain, &ring)
+    }
+    /// The library whose one entry `chain` holds, founded with the keys of `ring`.
+    fn starting(title: &'static str, rule: &'static str, chain: Chain, ring: &Value) -> Case {
         Case {
             title,
             rule,
@@ -235,7 +262,7 @@ impl Case {
             heads: vec![],
             libraries: BTreeMap::new(),
             now: 86_400,
-            law: derived_law(owner),
+            law: first_law(ring),
             owned: Map::new(),
             waiting: vec![],
             members: vec![],

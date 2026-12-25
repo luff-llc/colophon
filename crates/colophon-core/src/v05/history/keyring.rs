@@ -1,5 +1,5 @@
 //! The keyring (§6.2) as a validated value, with the raw JSON kept for deltas (§8.7).
-use crate::v05::descriptor::{Controller, Policy, Role};
+use crate::v05::descriptor::{Controller, MemberRule, Policy, Role};
 use crate::v05::encoding::{canonical, decode_base64, uint, Obj};
 use crate::v05::{malformed, require, Result, Unknown};
 use serde_json::{Map, Value};
@@ -55,15 +55,30 @@ impl Keyring {
     /// Parse and check a keyring under §6.2. `min_slots` is 1 at genesis, 0 after an
     /// activation drops slots.
     pub fn parse(value: Value, min_slots: usize) -> Result<Self> {
-        Self::parse_of(value, min_slots, false)
+        Self::parse_of(value, min_slots, false, true)
+    }
+    /// The keyring a 1.0 library is founded with. Its law starts as so many of the keys with each
+    /// role, one for one. Another way to count them, or to let members in, is something this
+    /// version does not have.
+    pub(crate) fn parse_founding(value: Value) -> Result<Self> {
+        let mut k = Self::parse_of(value, 1, false, false)?;
+        require(
+            k.controllers.values().all(|c| !c.has(&Role::Sign)),
+            "a key that signs calls alone is no part of a law",
+        )?;
+        require(k.add_threshold == 1, "addThreshold is 1: the law says who adds a key")?;
+        if k.policy.member_rule() == MemberRule::Control {
+            k.unknown.push("keyring.policy.memberRule=control".to_owned());
+        }
+        Ok(k)
     }
     /// The keyring a library keeps beside its law. It names the keys the law does, so how many
     /// it names is no reason to refuse it. The law decides who stands with whom, so a holder is
     /// needed only of the controllers that the keyring's own thresholds count.
     pub fn parse_kept(value: Value, min_slots: usize, v1: bool) -> Result<Self> {
-        Self::parse_of(value, min_slots, v1)
+        Self::parse_of(value, min_slots, v1, true)
     }
-    fn parse_of(value: Value, min_slots: usize, by_law: bool) -> Result<Self> {
+    fn parse_of(value: Value, min_slots: usize, by_law: bool, counts_holders: bool) -> Result<Self> {
         let raw = value.clone();
         let mut unknown = Unknown::default();
         let mut o = Obj::new(value, "keyring")?;
@@ -90,7 +105,7 @@ impl Keyring {
         let add_threshold = o.uint("addThreshold")?;
         let holders = match o.string("countBy")?.as_str() {
             "keys" => false,
-            "holders" => true,
+            "holders" if counts_holders => true,
             other => {
                 unknown.push(format!("keyring.countBy={other}"));
                 false

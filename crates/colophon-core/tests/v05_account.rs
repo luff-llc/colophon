@@ -3570,32 +3570,19 @@ fn a_control_controller_added_by_a_transition_with_a_home_then_its_slot() {
 /// An account whose only controller is a device key (`approve`, `control`, `recover`) and which
 /// has no home: the shape a host creates for a folder-only library (`createWithoutHome`).
 fn create_one_controller_no_home() -> Fixture {
-    create_one_controller(false)
-}
-
-/// Its first key counts for a person where the library counts people and not keys.
-fn create_one_controller(count_by_holders: bool) -> Fixture {
     let mut host = Host::new();
     let d = host.identity(40);
     let p = host.passkey();
     let params = CreateParams {
         label: "Folder library".into(),
         namespaces: vec!["notes".into()],
-        controllers: vec![{
-            let mut c = host.raw_controller(&d, "Device", &["approve", "control", "recover"]);
-            if count_by_holders {
-                c["holder"] = json!("me");
-            }
-            c
-        }],
+        controllers: vec![host.raw_controller(&d, "Device", &["approve", "control", "recover"])],
         slots: vec![SlotPlan {
             controllers: vec![d.clone()],
             label: "Device".into(),
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders,
         policy: Some({
             let mut p = default_policy();
             p["recoveryDelay"] = json!(3600);
@@ -7979,16 +7966,6 @@ fn a_key_that_acts_only_with_another_does_not_stand_in_the_vaults_way() {
     let (seed, entropy) = (f.host.fresh(), f.host.fresh());
     let rotate = f.account.begin_rotate_vault(&owner, seed, Some(vec![own]), entropy).unwrap();
     run(&mut f.account, &f.host, rotate);
-}
-
-#[test]
-fn a_recovery_key_becomes_an_owner_where_the_library_counts_people() {
-    let mut f = create_one_controller(true);
-    let (owner, key) = (f.d.clone(), f.host.identity(60));
-    let mut law = law_in_force(&f);
-    law.recovery = colophon_law::Validator::Key(key.clone());
-    changes(&mut f, LawChange::Amend(law), &[&key], &owner);
-    second_owner(&mut f, &key);
 }
 
 #[test]

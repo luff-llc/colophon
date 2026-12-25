@@ -471,8 +471,6 @@ fn create_account(
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy,
         signers: vec![me.clone()],
         rekey_signers: vec![me.clone()],

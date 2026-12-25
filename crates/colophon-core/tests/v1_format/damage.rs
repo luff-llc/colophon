@@ -2,7 +2,7 @@
 //! core's answer. `scripts/fuzz-format.sh` asks the second reader the same.
 use super::cases::{everyone, low, records::drawn};
 use super::kit::*;
-use super::{answer, envelopes, files, home};
+use super::{answer, envelopes, files, founds, home};
 use colophon_core::v05::encoding::parse_date;
 use colophon_core::v05::history::{verify_history, Objects, Persisted};
 use serde_json::{json, Value};
@@ -129,9 +129,12 @@ impl Signers {
                 out[field] = x.clone();
             }
         }
-        for item in out.get_mut("cosignatures").and_then(Value::as_array_mut).into_iter().flatten() {
-            if let Some(k) = item["signer"].as_str().and_then(|id| self.0.get(id)) {
-                *item = k.sig_item(&raw, None, 0x05);
+        for list in ["cosignatures", "additions"] {
+            for item in out.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(k) = item["signer"].as_str().and_then(|id| self.0.get(id)) {
+                    let origin = k.descriptor()["authorityOrigins"][0].as_str().map(str::to_owned);
+                    *item = k.sig_item(&raw, origin.as_deref(), 0x05);
+                }
             }
         }
         out
@@ -270,6 +273,28 @@ fn damaged(case: &Value, signers: &Signers, dice: &mut Dice) -> Option<Value> {
     Some(case)
 }
 
+/// The first entry of a case with something in it changed, and signed again by whoever signed it, or
+/// with something in what is around its body changed. Nothing if no reader takes it for a first entry.
+fn damaged_start(case: &Value, signers: &Signers, dice: &mut Dice) -> Option<Value> {
+    let first = &case["entries"][0];
+    let mut body = body_json(first);
+    let mut others = Vec::new();
+    places(&body, "", &mut others);
+    let others: Vec<Value> = others.iter().map(|at| body.pointer(at).unwrap().clone()).collect();
+    let mut entry = first.clone();
+    if dice.one_in(6) {
+        change(&mut entry, &others, dice);
+    } else {
+        change(&mut body, &others, dice);
+        if dice.one_in(4) {
+            change(&mut body["keyring"], &others, dice);
+        }
+        entry = signers.seal(first, &body);
+    }
+    let got = founds(&entry, parse_date(case["now"].as_str().unwrap()).unwrap());
+    (got != "nothing read").then(|| json!({"start": entry, "now": case["now"], "expect": got}))
+}
+
 /// The core's own words for what it refuses, for whoever looks into a difference.
 /// Nothing for a history that has no single beginning.
 fn why(case: &Value) -> Option<Value> {
@@ -294,6 +319,10 @@ fn damaged_histories_and_the_answers_of_the_core() {
     let mut out = std::io::BufWriter::new(std::fs::File::create(set("COLOPHON_FUZZ_OUT")).unwrap());
     for _ in 0..rounds {
         for (case, path) in cases.iter().zip(&paths) {
+            if let Some(mut start) = damaged_start(case, &signers, &mut dice) {
+                start["name"] = json!(path.file_stem().unwrap().to_str());
+                writeln!(out, "{}", serde_json::to_string(&start).unwrap()).unwrap();
+            }
             let Some(mut case) = damaged(case, &signers, &mut dice) else { continue };
             let Some(why) = why(&case) else { continue };
             let mut got = answer(&case);

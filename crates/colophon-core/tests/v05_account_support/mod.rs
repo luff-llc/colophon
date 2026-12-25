@@ -302,8 +302,6 @@ pub(super) fn params(
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy: Some({
             let mut p = default_policy();
             p["recoveryDelay"] = json!(3600);

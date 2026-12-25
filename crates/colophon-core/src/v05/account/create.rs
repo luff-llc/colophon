@@ -126,10 +126,6 @@ pub struct CreateParams {
     pub threshold: Option<u64>,
     /// `recoverThreshold` (default 1 when any controller has `recover`, else 0).
     pub recover_threshold: Option<u64>,
-    /// `addThreshold` (default 1).
-    pub add_threshold: Option<u64>,
-    /// `countBy: holders` (default false: `keys`).
-    pub count_by_holders: bool,
     /// The policy (§6.3) as protocol JSON; `None` is the §18 person default.
     pub policy: Option<Value>,
     /// The signers of the genesis: the first is `by`; together they meet the control rule.
@@ -446,8 +442,8 @@ impl Creation {
             "controllers": keyed.into_iter().map(|(_, c)| c).collect::<Vec<_>>(),
             "threshold": params.threshold.unwrap_or(1),
             "recoverThreshold": params.recover_threshold.unwrap_or(u64::from(any_recover)),
-            "addThreshold": params.add_threshold.unwrap_or(1),
-            "countBy": if params.count_by_holders { "holders" } else { "keys" },
+            "addThreshold": 1,
+            "countBy": "keys",
             "policy": params.policy.clone().unwrap_or_else(default_policy),
             "vault": seed_ref.public()?.to_value(),
             "slots": slots,
@@ -671,8 +667,6 @@ mod tests {
             }],
             threshold: None,
             recover_threshold: None,
-            add_threshold: None,
-            count_by_holders: false,
             policy: None,
             signers: Vec::new(),
             rekey_signers: Vec::new(),

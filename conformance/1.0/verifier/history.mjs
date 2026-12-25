@@ -114,6 +114,8 @@ export const signed = (point, message, signature, dsaEncoding) =>
 function checkSignature(controller, message, signature, assertion, present = false) {
   const bad = (ok, why) => need(ok, why, "badSignature");
   const { key } = controller;
+  // Only a first entry gets here with one, and it is not read any further than its signatures.
+  if (!FORMS.includes(key.form)) return;
   const point = bytes(key.signing);
   bad((key.form === "webauthn") === (assertion !== undefined), "an assertion exactly from a passkey");
   if (!assertion) {
@@ -130,9 +132,9 @@ function checkSignature(controller, message, signature, assertion, present = fal
   const data = assertion.authenticatorData;
   bad(client.type === "webauthn.get" && (!Object.hasOwn(client, "crossOrigin") || client.crossOrigin === false), "clientData");
   bad(client.challenge === createHash("sha256").update(message).digest("base64url"), "challenge");
-  if (key.authorityOrigins) throw new NotRead("a key that signs from other origins");
   const listed = isPlatformOrigin(client.origin) && (key.origins ?? []).includes(client.origin);
-  bad(client.origin === `https://${key.rp}` || listed, "origin");
+  bad(key.authorityOrigins ? key.authorityOrigins.includes(client.origin)
+    : client.origin === `https://${key.rp}` || listed, "origin");
   bad(data.length >= 37 && data.subarray(0, 32).equals(createHash("sha256").update(key.rp).digest()), "rp");
   const flags = present && controller.verification !== true ? 0x01 : 0x05;
   bad((data[32] & flags) === flags, "user present and verified");
@@ -156,6 +158,8 @@ function enveloped(a) {
 const sized = (t, most) => typeof t === "string" && Buffer.byteLength(t) >= 1 && Buffer.byteLength(t) <= most;
 const isPlatformOrigin = (o) => sized(o, 512) && /^(?!https?:)[!-~]*$/.test(o);
 
+const FORMS = ["raw", "webauthn"];
+
 function readController(c, later) {
   // In a first entry a field nobody knows may be a newer version's; anywhere else it is wrong.
   const closed = (v, required, optional = []) => {
@@ -163,16 +167,17 @@ function readController(c, later) {
     return closedTo(v, required, later && isObject(v) ? Object.keys(v) : optional);
   };
   closed(c, ["key", "label", "roles"], ["holder", "verification", "audiences"]);
-  const raw = c.key?.form === "raw";
-  need(raw || c.key?.form === "webauthn", "key form");
-  need(!(raw ? ["rp", "credential", "origins", "authorityOrigins"] : ["agreement"]).some((f) => Object.hasOwn(c.key, f)),
+  const [raw, webauthn] = FORMS.map((form) => c.key?.form === form);
+  need(raw || webauthn || (later && typeof c.key?.form === "string"), "key form");
+  if (!raw && !webauthn) later.push(c.key.form);
+  need(!(raw ? ["rp", "credential", "origins", "authorityOrigins"] : webauthn ? ["agreement"] : []).some((f) => Object.hasOwn(c.key, f)),
     "a field of the other form");
-  closed(c.key, raw ? ["form", "signing"] : ["form", "signing", "rp", "credential"],
-    raw ? ["agreement"] : ["origins", "authorityOrigins"]);
-  const points = [bytes(c.key.signing), ...(c.key.agreement !== undefined ? [bytes(c.key.agreement)] : [])];
+  closed(c.key, webauthn ? ["form", "signing", "rp", "credential"] : ["form", "signing"],
+    raw ? ["agreement"] : webauthn ? ["origins", "authorityOrigins"] : []);
+  const points = [bytes(c.key.signing), ...(raw && c.key.agreement !== undefined ? [bytes(c.key.agreement)] : [])];
   points.forEach(publicKey);
   need(points.length < 2 || !points[0].equals(points[1]), "two different points");
-  if (!raw) {
+  if (webauthn) {
     const { rp, credential, origins, authorityOrigins } = c.key;
     need(sized(rp, 253) && RP.test(rp), "rp");
     const length = bytes(credential).length;
@@ -242,7 +247,10 @@ const embedded = (text) => readBody(bytes(text), 1_048_576);
 
 // ---- the state a history folds into -----------------------------------------------------------
 
-/** The law of a library before its first law entry, read off its genesis keyring. */
+/**
+ * The law a library has from its first entry on, until a change of law. Every key it is founded with is in `use`, the
+ * ones that may approve are each enough for what is `sensitive`, `threshold` of those with control change the law, and
+ * `recoverThreshold` of those that may recover do so after the wait. */
 function foundingLaw(ring, controllers) {
   const any = (rules) => (rules.length === 0 ? "nobody" : rules.length === 1 ? rules[0] : { atLeast: 1, of: rules });
   const having = (...roles) =>
@@ -285,20 +293,19 @@ const eighthsOf = (s, { kind, operation }) => kind === "renew" ? EIGHTHS.renew :
   : EIGHTHS[operation === "cancel" && s.proposals.size === 0 ? "cancelNothing" : operation];
 
 /** A genesis that holds what this version does not know asks for a newer reader: nothing goes on without it. */
-function open(v, required, later) {
+function open(v, required, later, optional = []) {
   need(isObject(v), "expected an object");
   for (const f of required) need(Object.hasOwn(v, f), `${f} is missing`);
-  later.push(...Object.keys(v).filter((f) => !required.includes(f)));
+  later.push(...Object.keys(v).filter((f) => ![...required, ...optional].includes(f)));
 }
 const inRange = (v, ranges) => Object.entries(ranges).forEach(([f, [least, most]]) =>
   need(Number.isSafeInteger(v[f]) && v[f] >= least && v[f] <= most, `${f} out of range`));
 function readPolicy(policy, later) {
-  need(policy?.primaryHome === undefined, "no home is there yet");
-  open(policy, [...Object.keys(POLICY), "history", "memberRule", "rate"], later);
+  open(policy, [...Object.keys(POLICY), "history", "memberRule", "rate"], later, ["primaryHome"]);
   inRange(policy, POLICY);
   need(typeof policy.history === "string" && typeof policy.memberRule === "string", "text");
   if (!["members", "public"].includes(policy.history)) later.push("history");
-  if (!["single", "control"].includes(policy.memberRule)) later.push("memberRule");
+  if (policy.memberRule !== "single") later.push("memberRule");
   open(policy.rate, Object.keys(RATE), later);
   for (const [who, ranges] of Object.entries(RATE)) {
     open(policy.rate[who], Object.keys(ranges), later);
@@ -354,39 +361,53 @@ function genesis(e, now) {
   if (e.body.protocol !== MARKER) throw new NotRead("a library founded before 1.0");
   need(e.body.kind === "genesis", "a history starts with a genesis");
   const later = [];
-  open(e.body, [...HEADER, "label", "namespaces", "keyring"], later);
+  open(e.body, [...HEADER, "keyring"], later, ["label", "namespaces"]);
   const ring = e.body.keyring;
   open(ring, ["controllers", "threshold", "recoverThreshold", "addThreshold", "countBy", "policy", "vault", "slots"], later);
-  need([ring.controllers, ring.slots, e.body.namespaces].every(Array.isArray), "lists");
-  if (ring.controllers.length !== 1 || e.body.namespaces.length > 0 || ring.countBy === "holders" || ring.policy?.memberRule === "control")
-    throw new NotRead("a genesis with several keys, holders or namespaces");
+  need([ring.controllers, ring.slots].every(Array.isArray), "lists");
   need(typeof ring.countBy === "string", "countBy");
   if (ring.countBy !== "keys") later.push("countBy");
   readPolicy(ring.policy, later);
   closed(ring.vault, ["signing", "agreement"]);
+  const vault = [bytes(ring.vault.signing), bytes(ring.vault.agreement)];
+  vault.forEach(publicKey);
+  need(!vault[0].equals(vault[1]), "two different points");
+  need(ring.controllers.length >= 1 && ring.controllers.length <= 64, "one to 64 keys");
   const controllers = ring.controllers.map((c) => readController(c, later));
-  // One key: whatever counts keys counts one.
-  const { roles } = controllers[0].value;
+  need(controllers.every((c, i) => i === 0 || controllers[i - 1].id < c.id), "each key once, in rising order");
+  const having = (role) => controllers.filter((c) => c.value.roles.includes(role));
+  need(having("sign").length === 0, "a key that signs calls alone is no part of a law");
   readSlots(ring.slots, controllers);
-  need(roles.includes("control") && ring.threshold === 1 && ring.addThreshold === 1, "thresholds");
-  need(ring.recoverThreshold === (roles.includes("recover") ? 1 : 0), "recoverThreshold");
-  need(e.votes.length > 0 && e.body.by === controllers[0].id, "by", "badSignature");
-  checkSignature(controllers[0].value, e.raw, e.votes[0].signature, e.votes[0].assertion);
-  need([...e.votes, ...e.additions].every((v) => v.signer === e.body.by), "a signer from elsewhere", "badSignature");
-  need(e.additions.length === 0, "who signs proves no addition");
+  const [control, recover] = [having("control"), having("recover")];
+  inRange(ring, { threshold: [1, control.length], recoverThreshold: [Math.min(1, recover.length), recover.length], addThreshold: [1, 1] });
+  // Those with control sign it, enough of them to change the law, and every other key proves that it is held.
+  need(e.votes.length > 0, "a signed entry", "badSignature");
+  const keys = new Map(controllers.map((c) => [c.id, c.value]));
+  const checks = ({ signer, signature, assertion }, present) => {
+    need(keys.has(signer), "a signer from elsewhere", "badSignature");
+    need(!present || signer !== e.body.by, "who signs first proves no addition");
+    checkSignature(keys.get(signer), e.raw, signature, assertion, present);
+  };
+  e.votes.forEach((v) => checks(v, false));
+  e.additions.forEach((v) => checks(v, true));
+  need(e.votes.every((v) => control.some((c) => c.id === v.signer)) && e.votes.length >= ring.threshold,
+    "as many with control as change the law, and nobody else", "badSignature");
+  need(controllers.every((c) => c.id === e.body.by || e.additions.some((v) => v.signer === c.id)), "an unproven key", "badSignature");
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
   need(later.length === 0, `something this version does not have: ${later}`, "newerFormat");
   need(sized(e.body.label, 200), "label");
+  const sections = e.body.namespaces;
+  need(Array.isArray(sections) && sections.length <= 64 && sections.every((n) => isNamespace(n) && !n.startsWith("colophon.")), "namespaces");
+  need(sections.every((n, i) => i === 0 || sections[i - 1] < n), "namespaces rise");
+  need(ring.policy.primaryHome === undefined, "no home is there yet");
   const points = new Set();
-  const vault = [bytes(ring.vault.signing), bytes(ring.vault.agreement)];
-  vault.forEach(publicKey);
-  for (const p of [...controllers[0].points, ...vault]) take(points, p);
+  for (const p of [...controllers.flatMap((c) => c.points), ...vault]) take(points, p);
   return {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
-    keys: new Map(controllers.map((c) => [c.id, c.value])), added: new Map(controllers.map((c) => [c.id, 1])),
+    keys, added: new Map(controllers.map((c) => [c.id, 1])),
     links: new Map(), points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
     vault: keyId(bytes(ring.vault.signing)), opens: ring.slots.flatMap((slot) => slot?.controllers ?? []), retiring: false,
-    putOut: new Map(), kinds: {}, epochs: {}, sent: [], adopted: false,
+    putOut: new Map(), kinds: {}, epochs: Object.fromEntries(sections.map((n) => [n, []])), sent: [],
     rate: ring.policy.rate, day: [], headQuorum: ring.policy.headQuorum,
   };
 }
@@ -610,7 +631,6 @@ const readsAlone = (s, world, id, at) => permits(world, [id], s.library, "read",
 
 /** `namespace.add` and `rekey`: epochs, each named by its key's check. */
 function makeEpochs(s, e, world) {
-  if (!s.adopted) throw new NotRead(`${e.body.kind} before the first law entry`);
   const { body: b } = e;
   // The name comes first: it is what tells an epoch of this version.
   if (Array.isArray(b.epochs)) need(b.epochs.every(isNamed), "a new epoch names its key");
@@ -626,6 +646,9 @@ function makeEpochs(s, e, world) {
   need(Array.isArray(b.epochs) && b.epochs.length > 0, "epochs");
   const names = b.epochs.map((x) => x.namespace);
   need(new Set(names).size === names.length, "one epoch of a namespace");
+  // The sections a library is founded with get their first epochs all at once.
+  const first = adds || s.branch.length === 1;
+  need(adds || !first || names.length === Object.keys(s.epochs).length, "an epoch of every section");
   const kinds = { ...s.kinds };
   if (adds) {
     need(Array.isArray(b.namespaces), "namespaces");
@@ -641,7 +664,7 @@ function makeEpochs(s, e, world) {
   const sent = [...s.sent];
   for (const made of b.epochs) {
     const seals = readEpoch(made, true, readSeal);
-    need(!adds || (seals.length === 1 && seals[0].to === s.vault), "a first epoch is sealed to the vault");
+    need(!first || (seals.length === 1 && seals[0].to === s.vault), "a first epoch is sealed to the vault");
     need(adds || Object.hasOwn(epochs, made.namespace), "a namespace that was not added");
     const before = own(epochs, made.namespace) ?? [];
     need(made.epoch === before.length + 1, "epochs follow each other");
@@ -654,7 +677,6 @@ function makeEpochs(s, e, world) {
 /** `kind.update`: a kind in a later version, or one more. A section made without kinds never gets
  *  any: whether a suggestion in it may compare records is settled when it is added. */
 function changeKind(s, e, world) {
-  if (!s.adopted) throw new NotRead(`${e.body.kind} before the first law entry`);
   const { body: b } = e;
   decided(permitted(s, world, signersOf(s, e), s.library, b.kind, e.issued), "not permitted");
   closed(b, [...HEADER, "namespace", "document"]);
@@ -707,7 +729,6 @@ const isClosed = (s) => Boolean(s.combined) && same({ ...s.law, revision: 0 }, E
 
 /** `renew` without an end: more shares for a member. */
 function renew(s, e, world) {
-  if (!s.adopted) throw new NotRead(`${e.body.kind} before the first law entry`);
   const { body: b } = e;
   const signers = signersOf(s, e);
   const may = (act) => permitted(s, world, signers, s.library, act, e.issued);
@@ -729,7 +750,6 @@ function renew(s, e, world) {
 
 /** The keys the law's upper levels name, also through an account: they sign as the law lets them. */
 function controllers(s, world) {
-  if (!s.adopted) return new Set(keysOf(s.law.use));
   const [ids, visited] = [new Set(), new Set()];
   const pending = ["sensitive", "amend"].map((level) => ({ account: s.library, level }));
   while (pending.length > 0) {
@@ -748,7 +768,6 @@ function endSessions(s, e, world) {
   const { body: b } = e;
   need(e.additions.length === 0, "additional authentication");
   if (controllers(s, world).has(b.by)) {
-    if (!s.adopted) throw new NotRead(`${b.kind} before the first law entry`);
     decided(permitted(s, world, signersOf(s, e), s.library, b.kind, e.issued), "not permitted");
     closed(b, [...HEADER, "member"]);
     need(s.members.has(b.member), "a member that is not in");
@@ -1299,7 +1318,7 @@ const withMembers = (s, brought) => ({ ...s, members: new Map([...s.members, ...
 
 /** Put a law in force, with the accounts and members it brings and ends. */
 function change(s, law, { keys, brought, points, owned, admitted, removed, links, signed, entry }) {
-  const next = { ...s, adopted: true, law: install(s.law, law), keys, points, proposals: new Map(), owned: { ...s.owned } };
+  const next = { ...s, law: install(s.law, law), keys, points, proposals: new Map(), owned: { ...s.owned } };
   for (const [id, l] of Object.entries(owned)) next.owned[id] = own(s.owned, id) ? install(own(s.owned, id), l) : l;
   const rules = [...RULES.map((r) => next.law[r]), ...next.law.grants.map((g) => g.holder)];
   const named = new Set(rules.flatMap(accountsOf));
@@ -1373,6 +1392,7 @@ function apply(s, e, evidence, now) {
   need(e.body.protocol === MARKER, "marker");
   need(e.issued >= s.issued, "issued before the entry it follows");
   need(!isClosed(s), "nothing follows the end of a library that named another one", "refused:notGranted");
+  need(s.branch.length > 1 || Object.keys(s.epochs).length === 0 || e.body.kind === "rekey", "the first epochs come first");
   let next;
   if (e.body.kind === "law") next = applyLaw(s, e, evidence, now);
   else if (["namespace.add", "rekey"].includes(e.body.kind)) next = makeEpochs(s, e, worldOf(s, evidence.libraries));

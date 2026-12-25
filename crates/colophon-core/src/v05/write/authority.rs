@@ -394,14 +394,19 @@ pub struct GenesisParams {
 pub fn prepare_genesis(p: &GenesisParams, now_ms: i64) -> Result<PendingBatch> {
     // The verifier caps genesis at 64 namespaces; the builder refuses what it would.
     crate::v05::history::check_namespace_count(p.namespaces.len())?;
-    let k = Keyring::parse(p.keyring.clone(), 1)?;
+    let v1 = p.protocol == super::AUTHORITY_PROTOCOL;
+    let k = if v1 { Keyring::parse_founding(p.keyring.clone())? } else { Keyring::parse(p.keyring.clone(), 1)? };
+    if v1 {
+        k.unknown.check()?;
+    }
     validate_slots(&k.controllers, &k.slots, 1)?;
     require(!p.signers.is_empty(), "genesis needs a signer")?;
     require(
         p.signers.iter().all(|s| k.controllers.contains_key(s)),
         "a genesis signer is not a controller of its keyring",
     )?;
-    if !control_rule(&k, &p.signers, k.threshold) {
+    let all_control = p.signers.iter().all(|s| k.controllers[s].has(&Role::Control));
+    if !control_rule(&k, &p.signers, k.threshold) || (v1 && !all_control) {
         return Err(bad_signature(
             "genesis: control rule not met by these signers",
         ));

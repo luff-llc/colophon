@@ -117,7 +117,7 @@ function judge(file, c, unread) {
       owned: s.owned,
       newerKinds: newerKinds(s),
       records: c.records && readRecords(s, c),
-      epochs: Object.keys(s.epochs).length > 0 ? s.epochs : undefined,
+      epochs: Object.values(s.epochs).some((made) => made.length > 0) ? s.epochs : undefined,
       readers: c.expect.readers?.map((q) => ({ ...q, opens: openEpoch(s, q) !== undefined })),
       members: [...s.members.keys()].filter((id) => memberGranted(s, v.world, id, s.issued)).sort(),
       answers: c.expect.answers.map((q) => ({
@@ -152,7 +152,9 @@ if (process.argv[2]) {
   const lines = readFileSync(process.argv[2], "utf8").split("\n").filter(Boolean);
   lines.forEach((line, i) => {
     const c = JSON.parse(line);
-    judge(`line ${i + 1}, from ${c.name}`, c, (why) => unread.set(why, (unread.get(why) ?? 0) + 1));
+    // A first entry on its own, or a whole history.
+    if (c.start) expectSame(`line ${i + 1}, the first entry of ${c.name}`, founds(c.start, c.now), c.expect);
+    else judge(`line ${i + 1}, from ${c.name}`, c, (why) => unread.set(why, (unread.get(why) ?? 0) + 1));
   });
   const left = [...unread].sort((a, b) => b[1] - a[1]);
   if (left.reduce((n, [, k]) => n + k, 0) >= lines.length) wrong.push("no history was judged by both readers");

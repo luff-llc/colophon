@@ -3228,7 +3228,7 @@ actor SessionWorker {
             // The shared catalog is never declared bare at genesis: `ensureCatalog` declares it with its kind documents.
             let catalog = Set(LibraryCatalog.namespaces.map(\.namespace))
             let params = CreateParams(label: configuration.memberLabel, namespaces: configuration.libraryNamespaces.filter { !catalog.contains($0) }.sorted(), controllers: controllers,
-                slots: slots, threshold: nil, recoverThreshold: nil, addThreshold: nil, countByHolders: false, policyJson: policyJSON,
+                slots: slots, threshold: nil, recoverThreshold: nil, policyJson: policyJSON,
                 signers: [ownerID], rekeySigners: [ownerID], expires: expires)
             let (creation, created) = try await AccountCreator.create(params: params, identity: AccountIdentity(kind: .controller, id: ownerID),
                                                                        custody: custody, nowMs: nowMs)

@@ -57,8 +57,6 @@ fn world(host: &mut Host) -> (MemSource, String, String, String) {
             }],
             threshold: None,
             recover_threshold: None,
-            add_threshold: None,
-            count_by_holders: false,
             policy_json: String::new(),
             signers: vec![d.clone()],
             rekey_signers: vec![d.clone()],
