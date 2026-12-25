@@ -1548,7 +1548,7 @@ impl Account {
                 continue;
             }
             if p["kind"] == suggest::KIND && self.d.auth.state().is_v1() {
-                for (at, child) in suggest::children(&p["payload"]).enumerate() {
+                for (at, child) in suggest::children(&p["payload"]).into_iter().enumerate() {
                     let mut own = json!({"kind": child.kind, "payload": child.payload});
                     for field in ["v", "authority", "created"] {
                         own[field] = p[field].clone();

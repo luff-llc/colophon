@@ -131,17 +131,24 @@ tested against the owner's own library.
      alone, and none that begins with `colophon.`. Accepted, the children take effect at the place of
      the accept, in their order, each under an ID of its own: 30 hex digits of
      SHA-256(`colophon/suggest-child/1`, a line break, the suggestion's ID), then its place in two.
-     If one breaks a rule of its kind there, or is of a kind the namespace does not declare, none
-     takes effect, on any reader; `invalidOperations` names the first such `child`.
+     Where the namespace has kind documents: if one breaks a rule of its kind there, or is of a kind
+     the namespace does not declare, none takes effect, on any reader; `invalidOperations` names the
+     first such `child`.
      `"ifThere": "skip"` leaves a record alone that is there by then, which every reader works out
      from the same order; a record is there once any write to it counted, even while it lacks a
-     required field. `was` names fields and their values (`null` for a field that is not there), or is
+     required field. Neither `ifThere` nor `was` goes with a child of an `append` kind, where every
+     item is a record of its own: readers count that as a payload that does not fit. `was` names fields and their values (`null` for a field that is not there), or is
      `null` for no record. Only the device that accepts compares it, with what it holds at that
      moment, and refuses to sign (`outdated`): judged by readers, a change that arrives late would
      undo what people have acted on. Where a clash has to be settled by everyone, the kind needs
      `basis`. Then each record can be in a suggestion once, since a second child can't name the first.
-     A module's namespace takes neither `was` nor `ifThere`: a module compares versions itself
-     (`expect` in books), and a suggestion that would make a conflict is refused before it is signed.
+     A module's namespace (books, notes, saved links, podcasts) has no kind documents, and there a
+     suggestion is not all or nothing for readers: each child folds by itself, as if it had been
+     suggested alone, and one that conflicts or can't be leaves the others standing. The device that
+     accepts tries them all first and refuses to sign if one would conflict or have no effect. So a
+     part can be left out only by a change this device had not seen, or by a member whose build does
+     not check. Neither `was` nor `ifThere` goes there: a module compares versions itself (`expect`
+     in books).
    - The four built-in domains are still compiled into the core and are chosen by namespace
      name when a namespace has no kind documents. Converting them is not done.
    - Examples in use: `docs/domains/board.kinds.json`, `docs/domains/typeset.kinds.json`.

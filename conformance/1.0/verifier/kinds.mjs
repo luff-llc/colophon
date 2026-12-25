@@ -199,8 +199,11 @@ export function foldGroups(kinds, operations) {
     const writes = group ? op.payload.children.map((child, at) => ({ ...op, ...child, id: childId(op.id, at) })) : [op];
     const next = new Map([...records].map(([name, all]) => [name, new Map(all)]));
     const at = writes.findIndex((one) => {
-      if (one.ifThere === "skip" && next.get(one.kind)?.has(one.payload.id)) return false;
-      const why = Object.hasOwn(of, one.kind) ? write(of[one.kind], one, next.get(one.kind)) : "unknownKind";
+      const kind = Object.hasOwn(of, one.kind) ? of[one.kind] : undefined;
+      // An appended item is a record of its own: none was there before it.
+      const lone = kind?.merge === "append" && (Object.hasOwn(one, "was") || Object.hasOwn(one, "ifThere"));
+      if (kind && !lone && one.ifThere === "skip" && next.get(kind.name).has(one.payload.id)) return false;
+      const why = !kind ? "unknownKind" : lone ? "payload" : write(kind, one, next.get(kind.name));
       if (why) refused[op.id] = group ? { child: writes.indexOf(one), why } : why;
       return why !== undefined;
     });

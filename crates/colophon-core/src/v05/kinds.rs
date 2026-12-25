@@ -955,17 +955,22 @@ impl KindState {
         let Some(group) = context.group else { return Vec::new() };
         let mut rows = Vec::new();
         let mut before: BTreeMap<(String, String), Option<Record>> = BTreeMap::new();
-        for (at, child) in suggest::children(&op.payload).enumerate() {
+        for (at, child) in suggest::children(&op.payload).into_iter().enumerate() {
             let view = suggest::view(op, &child, at);
             let kind = group.state.kind_at(group.namespace, child.kind, group.authority);
             let id = &child.payload["id"];
             let now = kind
                 .filter(|kind| kind.merge.keyed())
                 .and_then(|kind| Self::record_json(kind, id.as_str()?, self.records.get(child.kind)?.get(id.as_str()?)?));
-            let skipped = child.skip && self.there(child.kind, id);
+            // Only a kind with one record for each ID has a record that can be there, or have been something.
+            let keyed = kind.is_none_or(|kind| kind.merge.keyed());
+            let skipped = child.skip && keyed && kind.is_some() && self.there(child.kind, id);
             let mut row = json!({"id": view.id, "kind": child.kind, "payload": child.payload, "before": now, "skipped": skipped});
             let changed = child.was.filter(|_| yes).and_then(|was| self.differs(child.kind, id, was));
-            let refused = if skipped {
+            let refused = if !keyed && (child.skip || child.was.is_some()) {
+                self.invalid += 1;
+                Some(json!({"code": "payload", "detail": "an appended item has no record to compare or skip"}))
+            } else if skipped {
                 self.skipped.insert(view.id.clone());
                 None
             } else if let Some(field) = changed {
@@ -1551,6 +1556,7 @@ mod tests {
             for (kind, records) in c["records"].as_object().unwrap() {
                 assert_eq!(case_records(&state, kind), *records, "{}: {kind}", c["why"]);
             }
+            assert_eq!(state.query("read", &json!({})).unwrap()["invalid"], refused.len(), "{}", c["why"]);
             assert_eq!(Value::Object(refused), c["refused"], "{}", c["why"]);
         }
     }

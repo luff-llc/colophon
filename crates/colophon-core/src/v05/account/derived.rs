@@ -1186,7 +1186,7 @@ impl Derived {
         }
         let author = self.ctx_of(&op.author);
         let mut rows = Vec::new();
-        for (at, child) in suggest::children(&op.payload).enumerate() {
+        for (at, child) in suggest::children(&op.payload).into_iter().enumerate() {
             let view = suggest::view(op, &child, at);
             let mut row = serde_json::json!({"id": view.id, "kind": child.kind, "payload": child.payload, "skipped": false});
             let checked = match &state.projection {

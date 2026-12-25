@@ -9090,3 +9090,45 @@ fn a_book_comes_with_its_plan_and_its_note() {
     let was = json!({"children": [{"kind": "setPlan", "payload": {"id": "emma", "status": "abandoned"}, "was": null}]});
     assert!(k.try_suggest(was).unwrap_err().to_string().contains("compares versions itself"));
 }
+
+/// In a module's section a change that arrives late can leave part of an accepted suggestion out, the same part on
+/// every device.
+#[test]
+fn a_late_change_to_a_book_leaves_the_rest_of_a_suggestion_standing() {
+    let books = "reading.books";
+    let mut k = Kitchen::new();
+    k.space = books;
+    let made = write_as(&mut k.f, &mut k.phone, books, "addBook", json!({"id": "emma", "title": "Emma", "creator": "Jane Austen"}));
+    Kitchen::tell(&mut k.agent, &made);
+    let shelf = |device: &Account| serde_json::to_value(device.query(books, "read", json!({})).unwrap()).unwrap()["value"].clone();
+    let plan = shelf(&k.phone)["books"]["emma"]["heads"]["plan"].clone();
+    let tablet = k.f.host.identity(33);
+    let terms = ns_terms(books, "write");
+    admit(&mut k.f, &tablet, "Tablet", "device", terms.clone(), terms);
+    let mut tablet = member_session(&k.f, &tablet);
+    Kitchen::tell(&mut tablet, &made);
+    k.records.extend(made);
+    let id = k.suggest(json!([
+        {"kind": "setPlan", "payload": {"id": "emma", "status": "reading", "expect": plan}},
+        {"kind": "addNote", "payload": {"id": "why", "book": "emma", "text": "For June"}},
+    ]));
+    k.answer(true, &id).unwrap();
+    let late = write_as(&mut k.f, &mut tablet, books, "setPlan", json!({"id": "emma", "status": "finished", "expect": plan}));
+    k.records.extend(late);
+    let shelves = [false, true].map(|backwards| {
+        let mut device = member_session(&k.f, k.phone.identity().id());
+        let mut records = k.records.clone();
+        if backwards {
+            records.reverse();
+        }
+        for record in records {
+            Kitchen::tell(&mut device, &[record]);
+        }
+        shelf(&device)
+    });
+    assert_eq!(shelves[0], shelves[1]);
+    let shelf = &shelves[0];
+    assert_eq!(shelf["books"]["emma"]["readings"][0]["status"], "finished", "{shelf}");
+    assert_eq!(shelf["notes"]["why"]["note"]["text"], "For June", "{shelf}");
+    assert_eq!(shelf["conflicts"]["emma"].as_array().unwrap().len(), 1, "{shelf}");
+}

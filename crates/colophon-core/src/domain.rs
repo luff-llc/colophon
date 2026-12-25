@@ -777,7 +777,7 @@ impl State {
                 let refused = rows.iter().position(|row| !row["refused"].is_null());
                 invalid_operations.extend(refused.map(|at| suggest::refusal(op, at, &rows[at])));
             } else {
-                for (at, child) in suggest::children(&op.payload).enumerate() {
+                for (at, child) in suggest::children(&op.payload).into_iter().enumerate() {
                     let view = suggest::view(op, &child, at);
                     self.apply_with_context(&view, Some(context), Default::default());
                 }

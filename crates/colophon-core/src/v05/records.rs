@@ -1600,7 +1600,7 @@ impl ProposalStatus {
     /// Each record it would write, by kind and payload: those of a suggestion of several, or its own.
     pub fn records(&self) -> Vec<(&str, &Value)> {
         if self.kind == suggest::KIND {
-            return suggest::children(&self.payload).map(|child| (child.kind, child.payload)).collect();
+            return suggest::children(&self.payload).into_iter().map(|child| (child.kind, child.payload)).collect();
         }
         vec![(&self.kind, &self.payload)]
     }

@@ -29,11 +29,12 @@ pub struct Child<'a> {
     /// looks: judged later, a change that arrives late would undo what people have acted on.
     pub was: Option<&'a Value>,
     /// Do nothing where the record is there already. Every reader decides it, where the group takes effect.
+    /// As `was`, only for a kind with one record for each ID.
     pub skip: bool,
 }
 
 /// The children of a suggestion's payload, if it keeps to the format. `declared`: its namespace is one with
-/// declared kinds. A module compares versions itself.
+/// declared kinds, which the entry that adds a namespace settles for good. A module compares versions itself.
 pub fn read(payload: &Value, declared: bool) -> Result<Vec<Child<'_>>> {
     let text = |s: &str| (1..=MAX_TEXT).contains(&s.chars().count()) && !s.chars().any(char::is_control);
     let mut o = Obj::new(payload.clone(), "suggestion")?;
@@ -78,9 +79,10 @@ fn read_child(child: &Value, declared: bool) -> Result<Child<'_>> {
     Ok(Child { kind, payload: &child["payload"], was, skip: skip.is_some() })
 }
 
-/// The children, as far as they can be told, of a payload [`read`] has passed.
-pub(crate) fn children(payload: &Value) -> impl Iterator<Item = Child<'_>> {
-    payload["children"].as_array().into_iter().flatten().filter_map(|child| read_child(child, true).ok())
+/// The children of a payload [`read`] has passed. Never some of them: all or none.
+pub(crate) fn children(payload: &Value) -> Vec<Child<'_>> {
+    let all = payload["children"].as_array().map(Vec::as_slice).unwrap_or_default();
+    all.iter().map(|child| read_child(child, true)).collect::<Result<_>>().unwrap_or_default()
 }
 
 /// The child at `at` as an operation of its own, by who made the suggestion and when.
