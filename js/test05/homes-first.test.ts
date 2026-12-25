@@ -37,7 +37,7 @@ test('a change the home refuses is not kept', async () => {
     throw new Error(`did not settle: ${device.describe()}`);
   };
   const history = (): string[] => (device.medium as MemoryMedium).listing().map(e => e.path).filter(p => p.startsWith('authority/')).sort();
-  const add = (name: string) => session.performAct('agent.add', { name, holder: { key: Buffer.from(name).toString('hex').padEnd(32, '0') }, scope: { notes: 'read' }, expires: 4102444800, sessions: false });
+  const add = (name: string) => session.performAct('agent.add', { name, holder: { key: [...new TextEncoder().encode(name)].map(b => b.toString(16)).join('').padEnd(32, '0') }, scope: { notes: 'read' }, expires: 4102444800, sessions: false });
   const refused = async (name: string): Promise<void> => {
     const error = await add(name).then(() => undefined, (e: unknown) => e);
     expect(error).toBeInstanceOf(ChangeRefused);
