@@ -168,6 +168,29 @@ import ColophonKitStorage
         _ = flow
     }
 
+    /// The app can end while it is asked for its rows (half a second on a large library): nothing is stored yet then, so
+    /// the state and the rows of the save before still belong together.
+    @Test func anAppEndedWhileAskedForItsRowsKeepsTheOnesBefore() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let (app, _, session, library) = try await kept(fixture)
+        defer { session.stopSync() }
+        let next = Data("the next rows".utf8), seen = Seen()
+        #expect(try await until {
+            await session.saveForNextOpen()
+            let revisions = current(session).revisions
+            await session.worker.saveForNextOpen(screen: {
+                await seen.see(await DeviceLibraryFlow.keptScreen(of: library, in: app))
+                return OpeningScreen(bytes: next, revisions: revisions)
+            })
+            guard await seen.last == rows else { return false }
+            return await DeviceLibraryFlow.keptScreen(of: library, in: app) == next
+        })
+    }
+    private actor Seen {
+        private(set) var last: Data?
+        func see(_ rows: Data?) { last = rows }
+    }
+
     /// Every way a library leaves this device locks its session first (moving, leaving, a removal).
     @Test func aLockedLibraryKeepsNoRows() async throws {
         let fixture = try DeviceLibraryFlowTests.Fixture()
