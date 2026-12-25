@@ -5,15 +5,16 @@
 //! A later law that repeats the grant as it was keeps the `since`, so it stays ended.
 
 use super::{
-    carries_member, evidence, model_time, removed_members, Entry, Level, MemberRecord, Obj,
+    carries_member, evidence, removed_members, Entry, Level, MemberRecord, Obj,
     State,
 };
 use crate::v05::descriptor::Controller;
 use crate::v05::history::state::{HeadSet, HomeStatus, Outcome, Pending};
 use crate::v05::{bad_signature, malformed, require, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use colophon_law::leaving::{may_leave, permits_joint, Departure, JointStatement, LeaveStatement};
-use colophon_law::model::speaks;
+use super::ruling::{permitted, ruled_open};
+use colophon_law::leaving::{Departure, JointStatement, LeaveStatement};
+use colophon_law::rules::ruled_leave;
 use colophon_law::modules::grant;
 use colophon_law::signed::Signable;
 use colophon_law::{Grant, Law, Validator, World};
@@ -256,7 +257,8 @@ impl State {
         let (mut keys, mut visited) = (BTreeSet::new(), BTreeSet::new());
         let mut pending = vec![rule.clone()];
         while let Some(rule) = pending.pop() {
-            if rule.open() {
+            // A rule is taken to say yes: it keeps nobody else out at every hour.
+            if ruled_open(&rule) {
                 return None;
             }
             keys.extend(rule.keys());
@@ -493,13 +495,8 @@ impl State {
         match told {
             Signable::Leave(s) => {
                 held_here(s.seen.iter().map(|(a, _)| a).chain([&s.target]).collect())?;
-                // The grants that ended are already out of `world`. The law lets whoever speaks for the holder
-                // leave; a history is stricter: a grant that anyone holds is nobody's to end. That is read from
-                // every law here, since the statement chooses what `seen` lists.
-                let open = world.law(&s.target).is_some_and(|law| {
-                    law.grants.iter().any(|g| g.id == s.grant && speaks(&world, &[], &g.holder))
-                });
-                if open || !may_leave(&world, &[], evidence::DOMAIN, &keys, s) {
+                // The grants that ended are already out of `world`.
+                if !ruled_leave(&world, &[], evidence::DOMAIN, &keys, s) {
                     return Err(bad_signature("only its holder ends a grant this way").into());
                 }
                 let grant = (s.target.clone(), s.grant.clone(), s.since);
@@ -524,11 +521,11 @@ impl State {
                     "law revision does not match",
                 )?;
                 let received = self.act_time(entry, pending, heads, now_ms)?;
-                if keys.iter().any(|id| self.suspended(id, received))
-                    || !permits_joint(&world, model_time(received), evidence::DOMAIN, &keys, s)
-                {
-                    return Err(bad_signature("a part of the joint act is not permitted").into());
+                let refusal = "a part of the joint act is not permitted";
+                if keys.iter().any(|id| self.suspended(id, received)) {
+                    return Err(bad_signature(refusal).into());
                 }
+                permitted(self.answer_joint(&keys, s, received), refusal)?;
                 Ok(self.clone())
             }
             _ => Err(malformed("expected a joint act or a departure").into()),

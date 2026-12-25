@@ -525,6 +525,11 @@ fn english_access(entries: &[crate::v05::terms::RecordsEntry]) -> String {
 }
 
 impl Account {
+    /// Whether the library was founded in 1.0. One from before may have apps of that time.
+    pub fn founded_in_1_0(&self) -> bool {
+        self.d.auth.state().is_v1()
+    }
+
     // -----------------------------------------------------------------------------------------
     // Standing.
 
@@ -940,6 +945,20 @@ impl Account {
             scope.replace_records(allowed);
         }
         Some(scope)
+    }
+
+    /// The records a current member asked for when it was let in, whatever it was granted.
+    pub fn asked_records(&self, id: &str) -> Vec<RecordsEntry> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id && m.revoked_seq.is_none())
+            .and_then(|m| m.request.terms.records())
+            .unwrap_or_default()
+            .to_vec()
     }
 
     /// The members: 0.4's counts of admitted writes are derived from admission, not counters.

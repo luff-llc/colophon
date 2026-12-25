@@ -30,4 +30,19 @@ struct GrantNarrowingTests {
         #expect(records[0]["kinds"] as? [String] == ["note.put"])
         #expect(terms["expires"] as? String == "2027-01-01T00:00:00Z")
     }
+
+    /// Starting sessions goes with the services it is for.
+    @Test func leavingTheServicesOutLeavesDepthOut() throws {
+        let asked = #"{"depth":2,"records":[{"access":"read","namespace":"notes"}],"services":[{"audience":"https://a.test","purposes":["a.b"]}]}"#
+        #expect(try object(SessionWorker.narrowed(requestTerms: asked, grant: ServiceGrant(services: []))).keys.sorted() == ["records"])
+        #expect(try object(SessionWorker.narrowed(requestTerms: asked, grant: ServiceGrant())).keys.sorted() == ["depth", "records", "services"])
+    }
+
+    @Test func lettingInGrantsRecordsAndTheirLimitsOnly() throws {
+        let asked = #"{"depth":2,"expires":"2027-01-01T00:00:00Z","import":true,"records":[{"access":"read","namespace":"notes"}],"serves":["home"],"services":[{"audience":"https://a.test","purposes":["a.b"]}],"writes":5}"#
+        #expect(try object(SessionWorker.letInTerms(requestTerms: asked, services: [], grant: nil)).keys.sorted() == ["expires", "records", "writes"])
+        #expect(throws: SessionError.invalidCommand) {
+            try SessionWorker.letInTerms(requestTerms: #"{"depth":1,"services":[{"audience":"https://a.test","purposes":["a.b"]}]}"#, services: [], grant: nil)
+        }
+    }
 }

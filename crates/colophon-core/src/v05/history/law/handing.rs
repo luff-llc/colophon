@@ -139,16 +139,18 @@ impl State {
         terms: &Terms,
         seen: Seen,
     ) -> Result<Option<Via>> {
-        self.handed_under(
-            act,
-            signers,
-            issued_ms,
-            terms.records().unwrap_or_default(),
-            terms.services().unwrap_or_default(),
-            terms.expires_ms(),
-            None,
-            seen,
-        )
+        self.with_rules(signers, act, issued_ms, |signers| {
+            self.handed_under(
+                act,
+                signers,
+                issued_ms,
+                terms.records().unwrap_or_default(),
+                terms.services().unwrap_or_default(),
+                terms.expires_ms(),
+                None,
+                seen,
+            )
+        })
     }
 
     /// What `admit` lets the signers do, checked before anyone signs.
@@ -159,7 +161,7 @@ impl State {
         signers: &[String],
         issued_ms: i64,
     ) -> Result<()> {
-        if !self.permits_at(signers, act, issued_ms) {
+        if !self.decides_at(signers, act, issued_ms)? {
             return Err(bad_signature("the signers may not let members in"));
         }
         let waiting = self.waiting_members()?;
@@ -211,6 +213,22 @@ impl State {
         if act == "rekey" {
             return Ok(member.via.clone());
         }
+        self.with_rules(signers, act, issued_ms, |signers| {
+            self.extended_under(act, signers, issued_ms, member, ends_ms, more, seen)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extended_under(
+        &self,
+        act: &str,
+        signers: &[String],
+        issued_ms: i64,
+        member: &MemberRecord,
+        ends_ms: Option<i64>,
+        more: &[RecordsEntry],
+        seen: Seen,
+    ) -> Result<Option<Via>> {
         if self.stands_for(signers, act, issued_ms, seen) {
             return Ok(member.via.clone().filter(|_| ends_ms.is_none()));
         }

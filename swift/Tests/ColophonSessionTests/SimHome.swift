@@ -26,6 +26,11 @@ final class SimHome: HomeTransport, @unchecked Sendable {
     var answer: (@Sendable (HttpRequest) -> HttpAnswer?)?
     /// Whether reading records and the change feed needs a call.
     var requireCalls = false
+    /// The apps this home can push to; nil for a home without an Apple push key, whose base names none.
+    var pushApps: [String]?
+    /// Notice routes by ID, each with the member that registered it. They always need a call.
+    private var routes: [String: (route: [String: String], by: String)] = [:]
+    var routeAddresses: [String] { lock.withLock { routes.values.compactMap { $0.route["address"] }.sorted() } }
     /// Every call that was refused, with its reason, and every call accepted.
     private(set) var refusedCalls: [String] = []
     private(set) var acceptedCalls = 0
@@ -120,7 +125,23 @@ final class SimHome: HomeTransport, @unchecked Sendable {
             if requireCalls, needsCall, account != nil {
                 if let refusal = admitCall(header("Authorization"), method: method, path: rest, body: request.body) { return refusal }
             }
+            if path == "/routes", let refusal = admitCall(header("Authorization"), method: method, path: rest, body: request.body) { return refusal }
             switch (method, path) {
+            case ("GET", ""):
+                guard let pushApps else { return response(200) }
+                return response(200, ["push": ["apns": pushApps]])
+            case ("GET", "/routes"):
+                return response(200, ["routes": routes.map { id, held in
+                    ["id": id, "kind": held.route["kind"] ?? "", "reaches": held.route["reaches"] ?? "", "by": held.by]
+                }])
+            case ("POST", "/routes"):
+                guard header("Content-Type") == "application/json", let by = Self.caller(header("Authorization")),
+                      let route = try? JSONSerialization.jsonObject(with: request.body) as? [String: String],
+                      Set(route.keys) == ["kind", "address", "reaches"], let kind = route["kind"], let address = route["address"]
+                else { return response(400) }
+                let id = Self.hex(Data([by, kind, address].joined(separator: "\0").utf8))
+                let created = routes.updateValue((route, by), forKey: id) == nil
+                return response(created ? 201 : 200, ["id": id])
             case ("GET", "/head"):
                 guard let head = headEnvelope() else { return response(404) }
                 return HttpAnswer(status: 200, headers: [], body: head)
@@ -208,6 +229,29 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                 }
             }
         }
+    }
+    func delete(url: String, headers: [Header]) async throws -> HttpAnswer {
+        try lock.withLock {
+            guard online else { throw HomeTransportError.offline("the home is offline") }
+            guard url.hasPrefix(base + "/routes/") else { return response(405) }
+            let path = String(url.dropFirst(base.count)), id = String(path.dropFirst("/routes/".count))
+            requestLog.append("DELETE \(path)")
+            let authorization = headers.first { $0.name.lowercased() == "authorization" }?.value
+            if let refusal = admitCall(authorization, method: "DELETE", path: path, body: Data()) { return refusal }
+            guard let held = routes[id] else { return response(404) }
+            guard held.by == Self.caller(authorization) else { return response(403, ["result": "refused:notGranted"]) }
+            routes[id] = nil
+            return HttpAnswer(status: 204, headers: [], body: Data())
+        }
+    }
+    /// The member an admitted call names, as a home lists it.
+    private static func caller(_ authorization: String?) -> String? {
+        guard let text = authorization?.dropFirst("Colophon ".count), let raw = base64url(String(text)),
+              let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              let body = (envelope["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
+              let call = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let member = (call["signer"] as? [String: Any])?["member"] as? String else { return nil }
+        return "member:" + member
     }
     /// The §12.3 checks a home makes of a call for this request (nil: admitted).
     private func admitCall(_ authorization: String?, method: String, path: String, body: Data) -> HttpAnswer? {

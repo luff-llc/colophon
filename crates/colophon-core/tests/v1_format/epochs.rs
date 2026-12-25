@@ -4,7 +4,7 @@ use super::*;
 use colophon_core::crypto::Entropy;
 use colophon_core::hpke::SealedKey;
 
-const NS: &str = "notes";
+pub(super) const NS: &str = "notes";
 const MAKES: &str = "An epoch is made by signers the law permits the entry's act, one of whom may read alone or change the law alone, even where such a change must wait: whoever makes a key knows it, so two who read only together make none. It names its key by check: SHA-256 in lowercase hex over colophon/epoch-check/1, the library ID, the namespace and the epoch's number, a newline after each, and then the 32 bytes of the key. A share made later has no check.";
 const SHARES: &str = "A renew without expires seals more epochs to a member, at most one share of each. Its signers need the act renew or rekey, one of them may read alone, and the law lets the member read what is sealed to it. A member keeps every share it was sent, and uses the first that opens to the key the epoch's check names.";
 
@@ -15,7 +15,7 @@ fn seed(label: &str) -> [u8; 32] {
 fn epoch_key(epoch: u64, other: bool) -> [u8; 32] {
     seed(&format!("v1/epoch/{epoch}/{other}"))
 }
-fn check(c: &Case, epoch: u64) -> String {
+pub(super) fn check(c: &Case, epoch: u64) -> String {
     check_in(c, NS, epoch)
 }
 fn check_in(c: &Case, ns: &str, epoch: u64) -> String {
@@ -35,7 +35,7 @@ fn share(c: &Case, epoch: u64, other: bool) -> Value {
     json!({"namespace": NS, "epoch": epoch, "seals": {AGENT_K.id.clone(): seal}})
 }
 /// The epoch as the entry that makes it has it: sealed to the vault, and to nobody else.
-fn epoch(c: &Case, number: u64) -> Value {
+pub(super) fn epoch(c: &Case, number: u64) -> Value {
     epoch_in(c, NS, number)
 }
 pub(super) fn epoch_in(c: &Case, ns: &str, number: u64) -> Value {
@@ -61,7 +61,7 @@ fn reads(c: &mut Case, epoch: u64, opens: bool) {
 
 /// Two owners change the law together; each alone reads, makes keys and lets members in. K1 may
 /// make keys and may not read.
-fn library(title: &'static str, rule: &'static str) -> Case {
+pub(super) fn library(title: &'static str, rule: &'static str) -> Case {
     let mut c = Case::new(title, rule, &A);
     let (a, b) = (key(&*A), key(&*B));
     let either = at_least(1, &[a.clone(), b.clone()]);
@@ -77,7 +77,7 @@ fn library(title: &'static str, rule: &'static str) -> Case {
     c.amend_with(&l, vec![descriptor(&*B, "Owner"), descriptor(&*K1, "Maker")], sg![A], 60);
     c
 }
-fn made(c: &mut Case, kind: &str, signers: &[&dyn Signer], at: i64) {
+pub(super) fn made(c: &mut Case, kind: &str, signers: &[&dyn Signer], at: i64) {
     let number = c.epochs.get(NS).map_or(1, |e| e.len() as u64 + 1);
     let made = epoch(c, number);
     let fields = if number == 1 { adds(made) } else { json!({"epochs": [made]}) };
@@ -333,15 +333,13 @@ fn shares_the_law_forbids(out: &mut Out, mut c: Case) {
     };
     let env = renews(&c, sg![A], 160);
     c.refuse(env, "malformed");
-    // Any act that ends as one on records does holds a member to those listed.
+    // The name of an act needs no escape.
     for g in l["grants"].as_array_mut().unwrap() {
         if g["id"] == AGENT_K.id {
             g["acts"] = json!(["member", "\n.read"]);
         }
     }
-    c.amend(&l, sg![A, B], 163);
-    let env = renews(&c, sg![A], 166);
-    c.refuse(env, "malformed");
+    c.refuse(c.sign(&c.change("amend", &l, sg![A, B], 163)), "malformed");
     for g in l["grants"].as_array_mut().unwrap() {
         if g["id"] == AGENT_K.id {
             g["acts"] = json!(["member"]);
@@ -356,6 +354,6 @@ fn shares_the_law_forbids(out: &mut Out, mut c: Case) {
     c.write(out, "share-the-law-forbids");
 }
 
-fn fstr_of(v: &Value, field: &str) -> String {
+pub(super) fn fstr_of(v: &Value, field: &str) -> String {
     v[field].as_str().unwrap().to_owned()
 }

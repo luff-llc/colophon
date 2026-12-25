@@ -207,17 +207,28 @@ public actor LibraryOutbox {
         inFlight.formUnion(ids)
         defer { inFlight.subtract(ids); save() }
 
+        // An earlier attempt can have stored a change and stopped before it left the outbox.
+        do {
+            let stored = try await session.storedChanges(ids)
+            for entry in run { if let operation = stored[entry.id] { _ = settle(entry, .saved(operationID: operation)) } }
+            run.removeAll { stored[$0.id] != nil }
+        } catch {
+            Self.log.notice("outbox kept \(run.count, privacy: .public) changes: \(Self.kind(of: error), privacy: .public)")
+            return .blocked
+        }
+        guard !run.isEmpty else { return .progressed }
+
         if run.count == 1, let entry = run.first, let fence = entry.fence {
             guard fence.context == observed.context else { finish(entry.id, .refused(.changedSinceSeen)); return .progressed }
             do {
-                let receipt = try await session.perform(entry.command, observed: fence.observed)
+                let receipt = try await session.perform(entry.command, observed: fence.observed, queued: entry.id)
                 return settle(entry, receipt)
             } catch {
                 return refuseOrKeep(entry, error, fenced: true)
             }
         }
         do {
-            let receipts = try await session.perform(run.map(\.command), observed: observed)
+            let receipts = try await session.perform(run.map(\.command), observed: observed, queued: run.map(\.id))
             var result = RunResult.progressed
             for (entry, receipt) in zip(run, receipts) {
                 if settle(entry, receipt) == .blocked { result = .blocked }

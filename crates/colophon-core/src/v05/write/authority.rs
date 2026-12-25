@@ -291,7 +291,7 @@ fn immediate_rule(
         | Kind::LinkMember { .. } => {
             let act = match kind {
                 Kind::Renew { expires, .. } => {
-                    state.renew_act(expires.is_some(), signers, issued_ms)
+                    state.renew_act(expires.is_some(), signers, issued_ms)?
                 }
                 kind => kind.name(),
             };
@@ -523,16 +523,23 @@ pub fn prepare_signed(
         crate::v05::members::AuthorityHeader::split(crate::v05::encoding::strict_parse(&body)?)
             .map(|(_, fields)| fields)
     };
+    require(
+        !crate::v05::kinds::declares_newer(&crate::v05::encoding::strict_parse(&body)?),
+        "the kind is written in a later language than this version writes",
+    )?;
     match &kind {
         Kind::AddNamespaces { .. } | Kind::AddNamespacesV2 { .. } => {
-            state.check_namespace_add(
+            let added = state.check_namespace_add(
                 fields()?,
                 matches!(kind, Kind::AddNamespacesV2 { .. }),
                 issued_ms,
             )?;
+            let kinds = added.iter().filter_map(|a| a.kinds.as_deref());
+            check_older_apps_read(&state, kinds.flat_map(|k| k.iter()))?;
         }
         Kind::UpdateKind { .. } => {
-            state.check_kind_update(fields()?)?;
+            let (_, kind, _) = state.check_kind_update(fields()?)?;
+            check_older_apps_read(&state, [&kind])?;
         }
         Kind::LinkMember { .. } => {
             state.check_member_link(&fields()?.value("proof")?, issued_ms)?;
@@ -1272,7 +1279,7 @@ pub fn prepare_veto(objects: &Objects, now_ms: i64, p: &VetoParams) -> Result<Pe
     super::check_issued(p.issued_ms)?;
     let state = head_state(objects, now_ms)?;
     check_signers_current(&state, &p.signers, i64::MAX)?;
-    if state.adopted() && !state.permits_at(&p.signers, "veto", p.issued_ms) {
+    if state.adopted() && !state.decides_at(&p.signers, "veto", p.issued_ms)? {
         return Err(bad_signature("law does not authorize the veto"));
     }
     for id in &p.signers {
@@ -2437,6 +2444,22 @@ pub fn verify_evidence(bytes: &[u8], account: &str, ctx: &EvidenceContext<'_>) -
     }
 }
 
+/// Versions from before 1.0 refuse the whole entry that brings such a kind, and stop there: nothing
+/// in the library syncs or can be written for them any more. A 1.0 library they can't open anyway.
+fn check_older_apps_read<'a>(state: &State, kinds: impl IntoIterator<Item = &'a crate::v05::kinds::Kind>) -> Result<()> {
+    if state.is_v1() {
+        return Ok(());
+    }
+    match kinds.into_iter().find(|k| k.since_v1()) {
+        Some(kind) => Err(malformed(format!(
+            "the kind {} has rules that apps from before 1.0 can't read, and they would stop syncing this whole library: \
+             move the library to 1.0 first (colophon upgrade)",
+            kind.name
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The fold's limits on what the signers can give a member, before anyone signs.
 fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64) -> Result<()> {
     use crate::v05::terms::{Terms, TermsKind};
@@ -2464,7 +2487,7 @@ fn check_handing(state: &State, kind: &Kind, signers: &[String], issued_ms: i64)
             let known = member(id)?;
             // As in the fold: shares alone need nobody to have let the member in.
             if !state.is_v1() || ends.is_some() {
-                let act = state.renew_act(ends.is_some(), signers, issued_ms);
+                let act = state.renew_act(ends.is_some(), signers, issued_ms)?;
                 state.check_extension(act, signers, issued_ms, known, ends, &[], None)?;
             }
         }

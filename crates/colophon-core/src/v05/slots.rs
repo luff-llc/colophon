@@ -156,7 +156,7 @@ impl Slot {
     /// [`Slot::validate_shape`]. Every failure is `malformed`.
     pub fn from_value(value: &Value) -> VResult<Self> {
         let slot: Self =
-            serde_json::from_value(value.clone()).map_err(|e| malformed(format!("slot: {e}")))?;
+            super::encoding::from_signed(value).map_err(|e| malformed(format!("slot: {e}")))?;
         slot.validate_shape()?;
         Ok(slot)
     }
