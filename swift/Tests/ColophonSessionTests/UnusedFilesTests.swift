@@ -113,6 +113,8 @@ import Testing
         await app.session.refresh()
         try #require(app.session.phase == .ready, "\(app.session.phase) \(app.session.lastError ?? "")")
         let file = try await unusedFile(device)
+        // The other app knows the file is published. Without this it depended on its folder watcher being quick enough.
+        await app.session.refresh()
         let other = app.session, content = file.content, namespace = namespace
         await transport.once {
             _ = try await other.putBlob(content, namespace: namespace, mediaType: "text/plain", reference: "again")
