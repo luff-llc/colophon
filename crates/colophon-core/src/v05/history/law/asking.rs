@@ -12,7 +12,7 @@ use colophon_law::{Validator, World};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most rules run for one question. Each takes at most a few milliseconds.
-pub(super) const MOST_ASKED: usize = 64;
+pub const MOST_ASKED: usize = 64;
 
 /// The rules that stand in `v` or in anything it leans on, by the name each speaks under.
 fn leaned_on(world: &World, v: &Validator) -> BTreeMap<KeyId, RuleUse> {

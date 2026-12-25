@@ -544,6 +544,7 @@
     },
     "documentBytes": 65536,
     "mostInOneLaw": 64,
+    "mostAsked": 64,
     "asked": {
       "amend": "law.amend",
       "recovery": "law.recover",
@@ -554,6 +555,50 @@
       "no",
       "cannot tell"
     ]
+  },
+  "ruleEngines": {
+    "cedar/4": {
+      "cedar": "4.16.0",
+      "asked": {
+        "principal": "Account",
+        "action": "Action",
+        "resource": "Account",
+        "context": [
+          "act",
+          "now",
+          "settings"
+        ]
+      },
+      "functions": [
+        "contains",
+        "containsAll",
+        "containsAny",
+        "datetime",
+        "duration",
+        "durationSince",
+        "offset",
+        "toDate",
+        "toDays",
+        "toHours",
+        "toMilliseconds",
+        "toMinutes",
+        "toSeconds",
+        "toTime"
+      ],
+      "notHere": [
+        "is",
+        "like",
+        "?",
+        "@"
+      ],
+      "sourceBytes": 4096,
+      "tokens": 512,
+      "depth": 16,
+      "settingsBytes": 4096,
+      "nameBytes": 1024,
+      "cannotTell": "A source that does not read, calls anything else, holds what is not here, or is past a limit; settings with null, a number that is not whole or past a limit; a longer name; a time past the year 9999; and more rules than mostAsked that could turn one answer.",
+      "cases": "crates/colophon-rules/conformance/cedar-4.json"
+    }
   },
   "requestCheck": {
     "label": "colophon/request-check/1",
@@ -585,6 +630,21 @@
         "signing": "BPA51hVtCtJuyDJNb4HIqyuZw+c+FmxfbFrpZNqHRrR3QmdtJ67CXwFQle1aGPJdCMIjY7X8AwiRr85UDaS5i0c=",
         "check": "UVYN HXZY E3BX"
       }
+    ]
+  },
+  "later": {
+    "ways": [
+      "A law in a later version of its language, which may name keys, accounts, grants and acts in forms this one refuses and bring keys of another form.",
+      "An entry of a kind this version does not have.",
+      "A rule for another engine, or in a later format."
+    ],
+    "rule": "A library that is there moves to a later format in one of these ways, and a 1.0 reader stops at the entry with newerFormat if its signers may do it. Anything else a reader does not know in an entry after the first is malformed and set aside. A new library may start in a later format or with anything new in its first entry.",
+    "forGood": "What the first entry says of the policy and of the daily limits. No later entry of this version changes them.",
+    "meansNothing": [
+      "addThreshold, which is 1",
+      "holder",
+      "roles of a key that a law brings in",
+      "linkMaxAge"
     ]
   }
 }

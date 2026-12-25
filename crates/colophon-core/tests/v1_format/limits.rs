@@ -276,6 +276,20 @@ pub fn founding(format: &Value) -> Vec<u8> {
         ("/namespaces", json!(["Notes"]), "malformed"),
         ("/namespaces", json!(["colophon.notes"]), "malformed"),
         ("/namespaces", json!([1]), "malformed"),
+        ("/namespaces", json!([".."]), "malformed"),
+        ("/namespaces", json!(["notes."]), "malformed"),
+        ("/namespaces", json!([".notes"]), "malformed"),
+        ("/namespaces", json!(["a..b"]), "malformed"),
+        ("/namespaces", json!(["_notes"]), "malformed"),
+        ("/namespaces", json!(["0", "a_.b0", "n".repeat(128)]), "ok"),
+        ("/namespaces", json!(["n".repeat(129)]), "malformed"),
+        ("/label", json!(NOT_SHOWN[0]), "malformed"),
+        ("/label", json!(NOT_SHOWN[1]), "malformed"),
+        ("/label", json!(NOT_SHOWN[2]), "malformed"),
+        ("/label", json!(NOT_SHOWN[3]), "malformed"),
+        ("/label", json!(NOT_SHOWN[4]), "malformed"),
+        ("/label", json!(NOT_SHOWN[5]), "malformed"),
+        ("/label", json!("Ada\u{2019}s \u{1f4d6}\u{fe0f}"), "ok"),
         ("/namespaces", (10..74).map(|n| format!("n{n}")).collect(), "ok"),
         ("/namespaces", (10..75).map(|n| format!("n{n}")).collect(), "malformed"),
         ("/keyring/recoverThreshold", json!(1), "malformed"),
@@ -309,6 +323,7 @@ pub fn founding(format: &Value) -> Vec<u8> {
         ("a slot of a kind nobody knows", json!([with(&slot, json!({"kind": "written"}))])),
         ("a slot of another key", json!([with(&slot, json!({"controllers": [B.id]}))])),
         ("a slot without a label", json!([with(&slot, json!({"label": ""}))])),
+        ("a slot whose label shows nothing", json!([with(&slot, json!({"label": NOT_SHOWN[5]}))])),
         ("a slot with a field more", json!([with(&slot, json!({"note": "more"}))])),
         ("too many slots", Value::Array(vec![slot.clone(); 257])),
     ] {
@@ -390,6 +405,21 @@ fn with_several(cases: &mut Vec<Value>) {
     let slots = later["keyring"]["slots"].as_array_mut().unwrap();
     slots.retain(|s| s["controllers"] != json!([B.id]));
     add("a key of a form nobody knows", entry(&later, sg![A], sg![B, K1]), "newerFormat");
+    // Another algorithm has other points and other signatures, so nothing else is looked at first.
+    for (why, key) in [
+        ("with points of another length", json!({"form": "lattice", "signing": "AA=="})),
+        ("with no signing point", json!({"form": "lattice", "public": {"seed": [1]}})),
+    ] {
+        later["keyring"]["controllers"][of_b]["key"] = key;
+        add(&format!("a key of a form nobody knows, {why}"), entry(&later, sg![A], sg![K1]), "newerFormat");
+    }
+    later["keyring"]["controllers"][of_b]["key"] = json!({"form": 7, "signing": b64(&B.point)});
+    add("a key whose form is no text", entry(&later, sg![A], sg![B, K1]), "malformed");
+    for field in ["label", "holder"] {
+        let mut shown = body.clone();
+        shown["keyring"]["controllers"][of_b][field] = json!(NOT_SHOWN[2]);
+        add(&format!("the {field} of a key turns the writing"), entry(&shown, sg![A], sg![B, K1]), "malformed");
+    }
     let mut signs = body.clone();
     signs["keyring"]["controllers"][of_b]["roles"] = json!(["sign"]);
     signs["keyring"]["controllers"][of_b]["audiences"] = json!(["https://a.example"]);

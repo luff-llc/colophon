@@ -50,6 +50,8 @@ fn member_grant(k: &Key) -> Value {
         json!({"reach": "sensitive"}),
     )
 }
+/// Names nobody is shown: more than a line, one that turns the writing, and two that show nothing.
+pub(super) const NOT_SHOWN: [&str; 6] = ["a\nb", "a\u{1b}[2Jb", "\u{202e}a", "\u{2028}", " \u{a0}", "\u{200b}\u{2060}"];
 fn with(v: &Value, fields: Value) -> Value {
     let mut v = v.clone();
     for (k, x) in fields.as_object().unwrap() {
@@ -1056,7 +1058,19 @@ fn keys(out: &mut Out) {
         e.keys = keys;
         c.refuse(c.sign(&e), "malformed");
     }
-    c.amend_with(&wanted, vec![good], sg![a], 60);
+    for name in NOT_SHOWN {
+        for field in ["label", "holder"] {
+            let mut e = c.change("amend", &wanted, sg![a], 60);
+            e.keys = vec![with(&good, json!({field: name}))];
+            c.refuse(c.sign(&e), "malformed");
+        }
+    }
+    // Here a key of another form is malformed: such a key comes with a law of a later version.
+    let mut e = c.change("amend", &wanted, sg![a], 60);
+    e.keys = vec![with(&good, json!({"key": {"form": "lattice", "signing": "AA=="}}))];
+    c.refuse(c.sign(&e), "malformed");
+    let shown = json!({"label": "Ada\u{2019}s \u{1f511}\u{fe0f}", "holder": "Ada \u{5d0}"});
+    c.amend_with(&wanted, vec![with(&good, shown)], sg![a], 60);
     c.amend(&law(key(&b)), sg![b], 120);
     c.answer(sg![a], "publish", 120, false);
     c.answer(sg![b], "publish", 120, true);

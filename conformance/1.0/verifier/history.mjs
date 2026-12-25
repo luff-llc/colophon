@@ -1071,7 +1071,7 @@ function handedUnder(s, world, signers, act, terms, asked) {
 /** A rule's document, by what every place can check: its size, and that it says what it is. */
 export const RULE = {
   required: ["format", "engine"], format: "colophon/rule/1",
-  engines: { "cedar/4": ["format", "engine", "source"] }, documentBytes: 65_536, mostInOneLaw: 64,
+  engines: { "cedar/4": ["format", "engine", "source"] }, documentBytes: 65_536, mostInOneLaw: 64, mostAsked: 64,
   /** What a rule in the law's own rules is asked about a change of law. */
   asked: { amend: "law.amend", recovery: "law.recover", veto: "law.veto" }, answers: ["yes", "no", "cannot tell"],
 };

@@ -145,7 +145,7 @@
    "act": "notes.write",
    "account": "a1",
    "at": 1798083600,
-   "says": "yes"
+   "says": "unknown"
   },
   {
    "name": "an act by another beginning",
@@ -154,7 +154,7 @@
    "act": "notes.write",
    "account": "a1",
    "at": 1798083600,
-   "says": "no"
+   "says": "unknown"
   },
   {
    "name": "a day",
@@ -208,7 +208,7 @@
    "act": "notes.write",
    "account": "a1",
    "at": 253402300800,
-   "says": "no"
+   "says": "unknown"
   },
   {
    "name": "a forbid that holds off",
@@ -275,7 +275,7 @@
    "act": "notes.write",
    "account": "a1",
    "at": 1798083600,
-   "says": "no"
+   "says": "unknown"
   },
   {
    "name": "a slot beside a policy that allows",
@@ -284,7 +284,7 @@
    "act": "notes.write",
    "account": "a1",
    "at": 1798083600,
-   "says": "no"
+   "says": "unknown"
   },
   {
    "name": "does not read",
@@ -331,7 +331,7 @@
    "act": "notes.write",
    "account": "a1",
    "at": 1798083600,
-   "says": "no"
+   "says": "unknown"
   },
   {
    "name": "settings are values, never names or calls",
@@ -376,7 +376,7 @@
    "act": "notes.write",
    "account": "a1",
    "at": 1798083600,
-   "says": "no"
+   "says": "unknown"
   },
   {
    "name": "too many words",
@@ -385,7 +385,7 @@
    "act": "notes.write",
    "account": "a1",
    "at": 1798083600,
-   "says": "no"
+   "says": "unknown"
   },
   {
    "name": "too many words, and does not read",
@@ -394,7 +394,7 @@
    "act": "notes.write",
    "account": "a1",
    "at": 1798083600,
-   "says": "no"
+   "says": "unknown"
   },
   {
    "name": "signs in a text or a comment are not counted",
@@ -421,7 +421,160 @@
    "act": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
    "account": "a1",
    "at": 1798083600,
-   "says": "no"
+   "says": "unknown"
+  },
+  {
+   "name": "the methods of a time",
+   "source": "permit(principal, action, resource) when { context.now.toDate() == datetime(\"2026-12-24\") && context.now.durationSince(context.now.toDate()) == context.now.toTime() };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "yes"
+  },
+  {
+   "name": "the length of a time",
+   "source": "permit(principal, action, resource) when { duration(\"1d2h3m4s5ms\").toMilliseconds() == 93784005 && duration(\"90m\").toHours() == 1 && duration(\"90s\").toMinutes() == 1 && duration(\"2500ms\").toSeconds() == 2 && duration(\"49h\").toDays() == 2 };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "yes"
+  },
+  {
+   "name": "sets",
+   "source": "permit(principal, action, resource) when { [1, 2, 3].containsAll([1, 3]) && [1, 2].containsAny([2, 9]) && !([1].contains(2)) };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "yes"
+  },
+  {
+   "name": "a choice and a bracket after each of its words",
+   "source": "permit(principal, action, resource) when { if (1 < 2) then (true) else (false) };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "yes"
+  },
+  {
+   "name": "an account among some",
+   "source": "permit(principal, action, resource) when { principal in (if true then [Account::\"a1\", Account::\"a2\"] else []) };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "yes"
+  },
+  {
+   "name": "a function after a space and a comment",
+   "source": "permit(principal, action, resource) when { context.now == datetime // so\n (\"2026-12-24T03:40:00Z\") };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "yes"
+  },
+  {
+   "name": "words of a text are only text",
+   "source": "permit(principal, action, resource) when { context.act != \"like is ip(1) ?principal @id\" };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "yes"
+  },
+  {
+   "name": "a field may be called as a function is",
+   "source": "permit(principal, action, resource) when { {ip: 1, decimal: 2}.ip == 1 };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "yes"
+  },
+  {
+   "name": "like",
+   "source": "permit(principal, action, resource) when { context.act like \"*\" };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "is",
+   "source": "permit(principal, action, resource) when { principal is Account };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "an address",
+   "source": "permit(principal, action, resource) when { ip(\"1.1.1.1\").isIpv4() };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "a decimal number",
+   "source": "permit(principal, action, resource) when { decimal(\"1.0\").lessThan(decimal(\"2.0\")) };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "an empty set",
+   "source": "permit(principal, action, resource) when { [].isEmpty() };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "a tag",
+   "source": "permit(principal, action, resource) when { principal.hasTag(\"a\") };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "a policy with a name",
+   "source": "@id(\"a\")\npermit(principal, action, resource);",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "a source of 4,096 bytes",
+   "source": "permit(principal, action, resource) when { true };                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              ",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "yes"
+  },
+  {
+   "name": "a source of 4,097 bytes",
+   "source": "permit(principal, action, resource) when { true };                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               ",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
   }
  ]
 }

@@ -320,6 +320,13 @@ fn shares(out: &mut Out) {
         c.refuse(env, code);
         c.write(out, name);
     }
+
+    let mut c = setup("A later end is given by a change of law");
+    for shares in [json!([]), json!([share(&c, 1, false)])] {
+        let env = plain(&c, "renew", with(&renew(shares), json!({"expires": ts(9_000)})), sg![A], 150);
+        c.refuse(env, "malformed");
+    }
+    c.write(out, "renew-with-an-end");
 }
 
 /// Two owners read only together now, and the agent's own grant holds it to another namespace.
@@ -344,6 +351,15 @@ fn shares_the_law_forbids(out: &mut Out, mut c: Case) {
         }
     }
     c.refuse(c.sign(&c.change("amend", &l, sg![A, B], 163)), "malformed");
+    // Only the name of a namespace before .read says what of the library a member may read.
+    for g in l["grants"].as_array_mut().unwrap() {
+        if g["id"] == AGENT_K.id {
+            g["acts"] = json!(["member", "https://a.example#task.read", "a..b.write"]);
+        }
+    }
+    c.amend(&l, sg![A, B], 164);
+    let env = renews(&c, sg![A], 165);
+    c.accept(env);
     for g in l["grants"].as_array_mut().unwrap() {
         if g["id"] == AGENT_K.id {
             g["acts"] = json!(["member"]);

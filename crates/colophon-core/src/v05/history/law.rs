@@ -33,6 +33,7 @@ mod writing;
 pub(crate) use ruling::{cannot_tell, decided, willing, LAW_AMEND, LAW_RECOVER, LAW_VETO};
 pub(super) use ruling::permitted;
 use ruling::Rules;
+pub use asking::MOST_ASKED;
 pub use ruling::{Asked, RULES, RULE_NOT_RUN};
 pub(crate) use writing::{Brought, Retained};
 pub use writing::{Scope, Writing, MAX_RETAINED_HEADS};

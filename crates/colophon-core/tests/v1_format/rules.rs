@@ -356,13 +356,25 @@ fn not_runnable(out: &mut Out) {
 
     let later = with(&hours(), json!({"format": "colophon/rule/2"}));
     let more = with(&hours(), json!({"note": "a field this format does not have"}));
+    let source = |text: String| with(&hours(), json!({"source": text}));
+    let yes = "permit(principal, action, resource);";
+    let words = |n: usize| format!("permit(principal, action, resource) when {{ 1{} > 0 }};", "+1".repeat((n - 15) / 2));
     for (name, title, document) in [
         ("rule-unknown-engine", "An entry that turns on another engine", foreign()),
         ("rule-later-format", "An entry that turns on a rule in a later format", later),
         ("rule-unknown-field", "An entry that turns on a rule with a field more", more),
+        ("rule-too-long", "A rule one byte longer than this version runs", source(format!("{yes}{}", " ".repeat(4_097 - yes.len())))),
+        ("rule-too-many-words", "A rule of more words and signs than this version runs", source(words(513))),
+        ("rule-too-deep", "A rule with brackets deeper than this version runs", source(format!("permit(principal, action, resource) when {{ {}true{} }};", "(".repeat(16), ")".repeat(16)))),
+        ("rule-with-a-slot", "A rule with a slot", source("permit(principal == ?principal, action, resource);".into())),
+        ("rule-with-another-word", "A rule that uses what is not in this version's part of its language", source("permit(principal, action, resource) when { context.act like \"member.*\" };".into())),
     ] {
         let used = json!({"rule": digest(&document), "with": {}});
-        let mut c = setup(title, vec![remover(both(key(&*K1), used))], &[document]);
+        let ours = document["format"] == hours()["format"] && document.as_object().unwrap().keys().eq(hours().as_object().unwrap().keys());
+        let mut c = setup(title, vec![remover(both(key(&*K1), used.clone()))], &[document]);
+        if ours {
+            c.engine.push(with(&used, json!({"account": c.id(), "act": "member.remove", "at": T0_SECONDS + OPEN, "says": "unknown"})));
+        }
         c.stops = Some((ends(&c, &AGENT_K, sg![K1], OPEN), "newerFormat"));
         c.write(out, name);
     }
