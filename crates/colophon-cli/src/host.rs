@@ -419,17 +419,12 @@ impl Session {
                 }
             }
         }
-        let groups: Vec<Value> = list.groups.iter().map(|g| g.said()).collect();
-        let there = list.groups.iter().any(|g| g.proposal.is_some());
-        let mut answer = json!({"ok": stopped.is_none(), "list": list.id, "groups": groups});
-        if let Some(why) = stopped {
-            if !there {
-                return Err(why);
-            }
-            answer["reason"] = json!(why.reason());
-            answer["detail"] = json!(format!("{}. Ask again with the same `requestId`: only what has no `proposal` is made then", why.detail()));
+        let why = stopped.as_ref().map(|why| (why.reason(), why.detail()));
+        match (list.said(why), stopped) {
+            (Some(answer), _) => Ok((answer, list.groups.iter().any(|g| g.proposal.is_some()))),
+            (None, Some(why)) => Err(why),
+            (None, None) => Err(CliError::local("a finished list has no answer")),
         }
-        Ok((answer, there))
     }
 
     fn suggest_group(&mut self, group: &ListGroup) -> CliResult<String> {

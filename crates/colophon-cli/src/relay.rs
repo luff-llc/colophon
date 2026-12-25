@@ -378,18 +378,17 @@ pub(crate) fn with_chat_apps(env: &Env, account: &str, all: &[colophon_core::v05
         .map(|p| {
             let mut v = serde_json::to_value(p).map_err(|e| CliError::local(e.to_string()))?;
             // One of several records says itself which chat app it was made for.
-            let from = &p.payload["from"];
-            let said = (p.kind == suggest::KIND && from.is_object()).then(|| json!({"id": from["pairing"], "callsItself": from["name"]}));
-            if let Some(mut app) = said.or_else(|| known.get(&p.id).cloned()) {
+            let several = (p.kind == suggest::KIND).then_some(&p.payload);
+            let noted = || {
+                let mut app = known.get(&p.id).cloned()?;
                 app["callsItself"] = json!(names::shown_name(app["callsItself"].as_str().unwrap_or_default()));
+                Some(app)
+            };
+            if let Some(app) = several.and_then(suggest::shown_chat_app).or_else(noted) {
                 v["chatApp"] = app;
             }
-            let list = &p.payload["list"];
-            if p.kind == suggest::KIND && list.is_object() {
-                v["list"] = json!({"id": list["id"]});
-                if let Some(title) = list["title"].as_str() {
-                    v["list"]["title"] = json!(names::shown(title));
-                }
+            if let Some(list) = several.and_then(suggest::shown_list) {
+                v["list"] = list;
             }
             Ok(v)
         })

@@ -361,6 +361,10 @@ suggester signed them, and an app that shows those cleans them first, as it does
 the rest; its answer gives the records as they were just before. `decline --list` declines what is open.
 A list ID that two keys used is refused there: name the proposals.
 
+An iPhone or Mac app that answers chat apps itself (Swift `LibraryTools.answer`) offers the same tool and makes the same list.
+There `ColophonSession.suggestions` gives the name and the title fit to be shown (`chatApp`, `list`). A chat app's single
+change has the kind `colophon.suggest` too, with one child: an app that reads suggestions by their kind looks inside.
+
 ### 5.2 Through a five-verb door
 
 Some agent connections offer a small fixed set of verbs for every source (`sources`, `find`,

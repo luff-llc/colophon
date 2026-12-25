@@ -59,6 +59,23 @@ pub struct SuggestList {
     pub groups: Vec<ListGroup>,
 }
 
+impl SuggestList {
+    /// The answer to the request, once every group that is there has its `proposal`. `stopped` says why the others were
+    /// not made (reason and detail). None where that left nothing: the answer is the reason alone.
+    pub fn said(&self, stopped: Option<(&str, &str)>) -> Option<Value> {
+        let groups: Vec<Value> = self.groups.iter().map(ListGroup::said).collect();
+        let mut answer = json!({"ok": stopped.is_none(), "list": self.id, "groups": groups});
+        if let Some((reason, detail)) = stopped {
+            if self.groups.iter().all(|g| g.proposal.is_none()) {
+                return None;
+            }
+            answer["reason"] = json!(reason);
+            answer["detail"] = json!(format!("{detail}. Ask again with the same `requestId`: only what has no `proposal` is made then"));
+        }
+        Some(answer)
+    }
+}
+
 /// The ID of the list that `request` names, for this member and chat app.
 pub fn list_id(proposer: &str, pairing: &str, request: &str) -> Result<String> {
     let named = json!({"purpose": "colophon/suggest-list/1", "proposer": proposer, "pairing": pairing, "requestId": request});

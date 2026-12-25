@@ -5,7 +5,7 @@ use super::engine::{seeds32, AccountEngine};
 use super::fault::AccountError;
 use super::guard;
 use super::pairing::{AccountPairing, PairingTransferKey};
-use super::tools::ToolProposal;
+use super::tools::{ToolList, ToolProposal};
 use super::types::*;
 use colophon_core::v05::account::{CallTarget as CoreTarget, ToolCall};
 use colophon_core::v05::vault::SealedBox;
@@ -153,6 +153,43 @@ object_methods! {
                 let (written, result) = e.finish_tool_call(pending, signatures)?;
                 *call = Some(ToolCall::Done(result));
                 Ok(self.written(written))
+            })
+        })
+    }
+    /// Prepare the next missing group of a list. Sign its steps and pass them to `finish_list_group`. No steps: nothing
+    /// is missing, or the list is refused, and `ToolList.answer` is ready.
+    fn begin_list_group(self; objs [list: ToolList]; args [entropy: Vec<u8>]) -> Vec<AccountSigningStep> {
+        let mut entropy = entropy;
+        let steps = guard(|| {
+            if list.owner != self.owner {
+                return Err(AccountError::wrong_object("a list belongs to its original session"));
+            }
+            let seed = fixed::<32>(&entropy, "entropy")?;
+            self.run(|e| {
+                if e.is_locked() { return Err(AccountError::locked()); }
+                list.state.lock()?.next(e, seed)
+            })
+        });
+        wipe(&mut entropy);
+        steps
+    }
+    /// Finish the group begun last. Store what it returns, then say so with `ToolList.kept`, before the next.
+    fn finish_list_group(self; objs [list: ToolList]; args [signatures: Vec<Signature>]) -> Written {
+        guard(|| {
+            if list.owner != self.owner {
+                return Err(AccountError::wrong_object("a list belongs to its original session"));
+            }
+            let signatures = cv::signatures(signatures)?;
+            self.run(|e| {
+                let mut state = list.state.lock()?;
+                let action = state.signed()?;
+                match e.finish_write(action, signatures) {
+                    Ok(written) => Ok(self.written(written)),
+                    Err(error) => {
+                        state.failed();
+                        Err(error.into())
+                    }
+                }
             })
         })
     }
