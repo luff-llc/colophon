@@ -1279,8 +1279,8 @@ impl Wire<'_> {
     }
 }
 
-const OLDER_RELAY: &str = "This relay doesn't say that it knows this Colophon's sign-in, so it may be older. Chat apps that \
-    have access go on. If a new one stops at signing in, the relay has to be updated first.";
+const OLDER_RELAY: &str = "Connected. Chat apps that have access keep working. This relay hasn't announced the newer sign-in yet, \
+    so a new chat app may have to wait for the relay's update before it can finish signing in. Nothing needs fixing here.";
 
 /// The relay's word on paid access, as a person reads it.
 fn access_words(a: &ChatAccess) -> String {

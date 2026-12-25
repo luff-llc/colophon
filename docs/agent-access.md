@@ -275,6 +275,9 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   of its own. It answers each chat app's `initialize` and `ping` itself, and gives the program's `instructions`
   (the first 8,000 characters) as the app's own words, to those that may use one of its tools. Answers pass unchanged, `_meta` included, except for the
   tools left out below.
+- Put what a chat app has to know in the descriptions of the tools: those always pass. The relay may put its own
+  `instructions` in place of the program's. Ligature does so at `/mcp` and at an app's own address, and passes them on
+  only at a library's own address (`/t/<library>/mcp`).
 - A chat app reaches it at the relay's plain `/mcp`, not at an app's own address (`/<app>/mcp`): the server names no app.
 - Each message says who asks in `params._meta["colophon/caller"]`:
   `{"pairing": "…", "name": "Chat", "allowed": {"propose": true}}`. Keep state (an undo list, say) under
@@ -313,7 +316,7 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   has to stay in the foreground, and needs `/bin/sh`, so this doesn't work on Windows.
 
 The sign-in needs a relay that says `"signIn": 1` in its `entitlement` frame. With one that doesn't, the server says in
-the terminal that the relay may be older and that new chat apps may stop at signing in.
+the terminal that chat apps with access keep working and that a new one may have to wait for the relay's update.
 
 The program runs as the same user as Colophon. It is given no key and no `COLOPHON_…` variable, but nothing here
 keeps it from other files, and Colophon can't check what it does outside the library. Its standard error goes to the
