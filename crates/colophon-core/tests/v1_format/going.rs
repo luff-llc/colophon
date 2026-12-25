@@ -479,6 +479,9 @@ fn requests(out: &mut Out) {
         if code == "ok" {
             c.installed(env, &l);
             c.members.push(AGENT_K.id.clone());
+        } else if code == "newerFormat" {
+            // It would stop a history that has nothing else at this place.
+            c.unjudged.push(env);
         } else {
             c.refuse(env, code);
         }
@@ -488,13 +491,17 @@ fn requests(out: &mut Out) {
     // Whether an entry is set aside does not wait for its date.
     let mut c = Case::new(
         "An entry that is set aside is so at once",
-        "An entry dated more than 60 seconds ahead of the reader's clock is held if it would join the history or stop the reader. One that would be set aside is, whatever its date.",
+        "An entry dated more than 60 seconds ahead of the reader's clock is held if it would join the history or stop the reader, as one in a newer format does. One that would be set aside is, whatever its date.",
         &A,
     );
-    let mut e = c.change("amend", &l, sg![A], 60);
-    let asked = emb(&envelope(&with(&body, asks_for(json!({"note": "more"}))), &AGENT_K));
-    e.fields["members"] = json!([{"request": asked, "terms": reads(300), "shares": []}]);
-    e.issued = 90_000;
-    c.refuse(c.sign(&e), "newerFormat");
+    let ahead = |c: &Case, fields: Value| {
+        let mut e = c.change("amend", &l, sg![A], 60);
+        let asked = emb(&envelope(&with(&body, fields), &AGENT_K));
+        e.fields["members"] = json!([{"request": asked, "terms": reads(300), "shares": []}]);
+        e.issued = 90_000;
+        c.sign(&e)
+    };
+    c.refuse(ahead(&c, json!({"label": ""})), "malformed");
+    c.stops = Some((ahead(&c, asks_for(json!({"note": "more"}))), "held"));
     c.write(out, "aside-before-its-date");
 }

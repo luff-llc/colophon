@@ -38,7 +38,7 @@ use crate::v05::history::Objects;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::records::{
-    admit, admit_opened, chain_heads, epoch_info, judge_core, operation_id, revocation_reach,
+    admit, admit_opened, chain_heads, epoch_info, judge_core, may_settle, operation_id, revocation_reach,
     verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeaderInfo, HeldRecord, Judgement, Kept,
     Level, NamespaceView, OperationHeader, RecordAuthority,
 };
@@ -833,7 +833,7 @@ fn longest_chains(headers: &[HeaderInfo], tips: Vec<String>, most: usize) -> Vec
     }
     let mut chains: Vec<_> =
         tips.iter().map(|tip| (lengths.get(tip.as_str()).copied().unwrap_or(0), tip.clone())).collect();
-    chains.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
+    chains.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     chains.truncate(most);
     chains
 }
@@ -878,7 +878,7 @@ pub fn removed_member(
         let longest = longest_chains(&headers, chain_heads(&headers, member, ns), 16);
         chains.extend(longest.into_iter().map(|(length, digest)| (length, ns.to_string(), digest)));
     }
-    chains.sort_by_key(|(length, ..)| std::cmp::Reverse(*length));
+    chains.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| (&a.1, &a.2).cmp(&(&b.1, &b.2))));
     let named = |namespace: &str, digest: &str| json!({"namespace": namespace, "digest": digest});
     let empty = json!({"member": member, "kept": [], "heads": []}).to_string().len();
     let mut room = room.saturating_sub(empty);
@@ -1487,7 +1487,7 @@ pub(crate) fn prepare_operation_fast_claimed(
         Admission::Refused(r) => return Err(Failure::Refused(r)),
         Admission::Held(w) => return Err(Failure::Unavailable(format!("held: {w}"))),
         Admission::NewerFormat => {
-            return Err(Failure::NewerFormat("unknown condition operator".into()))
+            return Err(Failure::NewerFormat("a condition or a kind this version does not know".into()))
         }
     }
     match entry.map(|e| admit_opened(&plain, e, &member.terms)) {
@@ -1635,6 +1635,11 @@ pub fn prepare_resolution(
             })
         });
         require_ok(may, Failure::Refused(Reason::NotGranted))?;
+        require(
+            (!accept && p.proposer == author)
+                || may_settle(&auth, p, author, accept, auth.authority_seq()),
+            "writers: this member may not answer a proposal for what others write",
+        )?;
         highest_named = highest_named.max(p.clock);
     }
     if let Some(c) = clock {

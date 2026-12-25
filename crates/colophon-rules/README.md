@@ -1,0 +1,29 @@
+# colophon-rules
+
+The engine for the rules an account installs, called `cedar/4` in a rule's document. A rule is a
+small program in the [Cedar](https://www.cedarpolicy.com) policy language that answers one question:
+may this act be done, on this account, now?
+
+A rule's document, which a law names by the SHA-256 of its canonical text:
+
+```json
+{ "engine": "cedar/4", "format": "colophon/rule/1",
+  "source": "permit(principal, action, resource) when { context.act like \"notes.*\" };" }
+```
+
+| What Cedar is asked | |
+|---|---|
+| `principal`, `resource` | `Account::"<the account the act is done on>"` |
+| `action` | `Action::"<the act>"` |
+| `context.act` | the act as text, for `like` |
+| `context.now` | the time of the act, a `datetime` |
+| `context.settings` | the settings the law writes beside the rule |
+
+It is never told who asks: the law around the rule says that.
+
+The answer is **no** if no policy allows it, if a policy fails while it runs, or past a limit: 4,096
+bytes of source, 512 words and signs, brackets 16 deep, 4,096 bytes of settings, 1,024 bytes of an
+act's or an account's name. A policy with a slot (`?principal`) is a no too. The answer is
+**cannot tell** if the source does not read, because a later Cedar 4 may read it. Cedar is pinned to
+one release. `conformance/cedar-4.json` holds the answers that must not change when that moves; it is
+data any other engine can be tested on.

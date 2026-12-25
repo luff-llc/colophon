@@ -137,7 +137,7 @@ pub fn member_add(law: &Law, id: &str, pass_on: bool) -> Result<Law, Refused> {
     let mut next = law.clone();
     next.grants.push(Grant {
         id: id.to_owned(),
-        holder: Validator::Key(id.to_owned()),
+        holder: super::validators::key(id)?,
         acts: vec![MEMBER.into()],
         pass_on,
         expires: None,

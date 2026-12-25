@@ -525,6 +525,11 @@ fn english_access(entries: &[crate::v05::terms::RecordsEntry]) -> String {
 }
 
 impl Account {
+    /// Whether the library was founded in 1.0. One from before may have apps of that time.
+    pub fn founded_in_1_0(&self) -> bool {
+        self.d.auth.state().is_v1()
+    }
+
     // -----------------------------------------------------------------------------------------
     // Standing.
 

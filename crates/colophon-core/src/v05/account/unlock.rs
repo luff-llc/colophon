@@ -131,7 +131,7 @@ pub(super) fn vault_chain(
                 publics.push(p);
             }
         }
-        if let Some(b) = prev.and_then(|v| serde_json::from_value::<SealedBox>(v.clone()).ok()) {
+        if let Some(b) = prev.and_then(|v| crate::v05::encoding::from_signed::<SealedBox>(v).ok()) {
             if !boxes.contains(&b) {
                 boxes.push(b);
             }

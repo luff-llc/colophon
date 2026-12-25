@@ -6,7 +6,7 @@ use super::grants::{Access, Scope};
 use super::validators::Standing;
 use super::approvers::{self, Services};
 use super::{actors, grants, guards, places, recovery, refuse, validators, Change, Refused};
-use crate::file::{parse_level, parse_validator};
+use crate::file::{check_law, parse_level, parse_validator};
 use crate::model::{Law, Level, Validator};
 use serde_json::{Map, Value};
 
@@ -287,5 +287,8 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
         _ => return refuse(format!("no act named {act}")),
     };
     a.done()?;
+    for law in change.created.values().chain([&change.law]) {
+        check_law(law).map_err(|e| Refused(format!("{act}: {e}")))?;
+    }
     Ok(change)
 }

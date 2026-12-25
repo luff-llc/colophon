@@ -11,6 +11,7 @@ pub mod file;
 pub mod leaving;
 pub mod model;
 pub mod modules;
+pub mod rules;
 pub mod sealing;
 pub mod show;
 pub mod signed;

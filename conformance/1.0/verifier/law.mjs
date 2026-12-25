@@ -41,16 +41,40 @@ export const isShallow = (v, left) => v === null || typeof v !== "object" ||
   (left > 0 && Object.values(v).every((x) => isShallow(x, left - 1)));
 export const same = (a, b) => canonical(a) === canonical(b);
 
+/** Objects and lists inside one another, the outermost counted: in a rule's settings or its document, and in a law. */
+const [NESTING, DEEPEST] = [16, 64];
+/** Text that is Unicode: half a surrogate pair is not, and other languages cannot hold it. */
+const isText = (s) => s.isWellFormed();
+/** A name written without an escape: all that can stand before a colon in a law. */
+const isAsIs = (name) => JSON.stringify(name).length === name.length + 2;
+/** Plain JSON that every reader reads alike: whole numbers, none negative, no name that needs an escape, not too deep. */
+export const isPlain = (v, left = NESTING, isNumber = isNat) =>
+  typeof v === "number" ? isNumber(v) : typeof v === "string" ? isText(v) : v === null || typeof v !== "object" ||
+  (left > 0 && Object.entries(v).every(([name, x]) =>
+    isAsIs(name) && isPlain(x, left - 1, isNumber)));
+/** A rule speaks beside the keys, under a name made of its digest and its settings. */
+const VOICE = "rule:";
+/** Nobody's key is named like a rule, whoever hands it over. */
+export const isKey = (name) => !name.startsWith(VOICE);
+export const voiceOf = ({ rule, with: settings }) => VOICE + canonical({ rule, with: settings });
+
 function checkRule(v) {
   if (v === "anyone" || v === "nobody") return;
   need(isObject(v), "unknown rule");
-  if ("key" in v) need(typeof closed(v, ["key"]).key === "string", "key is text");
+  if ("key" in v) {
+    need(typeof closed(v, ["key"]).key === "string", "key is text");
+    need(isKey(v.key), "a key named like a rule");
+  } else if ("rule" in v) {
+    closed(v, ["rule"], ["with"]);
+    need(typeof v.rule === "string" && /^[0-9a-f]{64}$/.test(v.rule), "a rule by its digest");
+    need(v.with === undefined || (isObject(v.with) && isPlain(v.with)), "settings");
+  }
   else if ("account" in v) {
     closed(v, ["account", "level"]);
     need(typeof v.account === "string" && LEVELS.includes(v.level), "an account at a level");
   } else if ("atLeast" in v) {
     closed(v, ["atLeast", "of"]);
-    need(isNat(v.atLeast) && v.atLeast <= 0xffff_ffff && Array.isArray(v.of), "a count of a list");
+    need(isNat(v.atLeast) && Array.isArray(v.of), "a count of a list");
     v.of.forEach(checkRule);
   } else {
     const op = "both" in v ? "both" : "either";
@@ -60,11 +84,16 @@ function checkRule(v) {
   }
 }
 
-export const RULES = ["use", "sensitive", "amend", "veto", "recovery"];
+/** With the settings written out: `{}` where there were none. */
+const settled = (v) => {
+  if (!isObject(v)) return v;
+  if (v.rule !== undefined) return { rule: v.rule, with: v.with ?? {} };
+  if (v.of) return { ...v, of: v.of.map(settled) };
+  if (v.both) return { both: v.both.map(settled) };
+  return v.either ? { either: v.either.map(settled) } : v;
+};
 
-/** In a law of any version numbers are whole and none is negative, and no field's name needs an escape. */
-const isPlain = (v) => typeof v === "number" ? isNat(v) : v === null || typeof v !== "object" ||
-  Object.entries(v).every(([name, x]) => JSON.stringify(name).length === name.length + 2 && isPlain(x));
+export const RULES = ["use", "sensitive", "amend", "veto", "recovery"];
 
 /**
  * A law file with its defaults written in: the normal form. Throws `newerFormat` for a later
@@ -72,16 +101,19 @@ const isPlain = (v) => typeof v === "number" ? isNat(v) : v === null || typeof v
  */
 export function readLaw(file) {
   need(isObject(file), "a law is an object");
-  need(isPlain(file), "a number that is not whole, or a name that needs an escape");
+  // In any version, so that no reader runs out of room before it knows which one this is.
+  need(isPlain(file, DEEPEST, () => true), "text that is not Unicode, a name that needs an escape, or nested too deep");
   if ("version" in file) {
     need(isNat(file.version) && file.version > 0, "version");
     need(file.version === 1, `law version ${file.version}`, "newerFormat");
   }
+  need(isPlain(file, DEEPEST), "a number that is not whole");
   closed(file, ["use", "sensitive", "amend", "defaultLevel"],
     ["levels", "grants", "revision", "amendDelay", "veto", "recovery", "recoveryDelay", "proveNewKeys", "version"]);
   const law = { levels: {}, grants: [], revision: 0, amendDelay: 0, veto: "nobody", recovery: "nobody",
     recoveryDelay: 0, version: 1, ...file };
   RULES.forEach((r) => checkRule(law[r]));
+  RULES.forEach((r) => { law[r] = settled(law[r]); });
   need(LEVELS.includes(law.defaultLevel), "defaultLevel");
   need(isObject(law.levels) && Object.values(law.levels).every((l) => LEVELS.includes(l)), "levels");
   for (const f of ["revision", "amendDelay", "recoveryDelay"]) need(isNat(law[f]), f);
@@ -92,18 +124,36 @@ export function readLaw(file) {
     closed(given, ["id", "holder", "acts"], ["passOn", "reach", "since", "expires", "cap", "budget"]);
     const g = { passOn: false, reach: "use", since: 0, ...given };
     checkRule(g.holder);
+    g.holder = settled(g.holder);
     need(typeof g.id === "string" && typeof g.passOn === "boolean" && LEVELS.includes(g.reach), "a grant");
-    need(Array.isArray(g.acts) && g.acts.every((a) => typeof a === "string"), "acts");
+    need(Array.isArray(g.acts) && g.acts.every((a) => typeof a === "string" && isAsIs(a)), "acts");
     for (const f of ["since", "expires", "cap", "budget"]) need(!(f in g) || isNat(g[f]), f);
     need(g.since <= law.revision, "a grant stamped later than its law");
     return g;
   });
   need(new Set(law.grants.map((g) => g.id)).size === law.grants.length, "two grants with one id");
+  need(isShallow(law, DEEPEST), "nested too deep with everything written out");
   return law;
 }
 
 const parts = (rule) => rule.of ?? rule.both ?? rule.either ?? [];
 export const keysOf = (rule) => (rule.key !== undefined ? [rule.key] : parts(rule).flatMap(keysOf));
+export const rulesOf = (rule) => (rule.rule !== undefined ? [rule] : parts(rule).flatMap(rulesOf));
+/** Every rule a law asks, in its own rules and in who holds its grants. */
+export const rulesIn = (law) => [...RULES.map((r) => law[r]), ...law.grants.map((g) => g.holder)].flatMap(rulesOf);
+
+/**
+ * "yes", "no" or "unknown" to a question that depends on which rules say yes: `holds` is given
+ * their voices. `says` answers for one rule; a rule is asked only if its answer can matter. */
+export function settle(rules, says, holds) {
+  const voices = (list) => list.map(voiceOf);
+  const none = holds([]);
+  if (none || rules.length === 0 || !holds(voices(rules))) return none ? "yes" : "no";
+  const said = rules.map((r) => [r, says(r)]);
+  const saying = (...answers) => voices(said.filter(([, a]) => answers.includes(a)).map(([r]) => r));
+  if (holds(saying("yes"))) return "yes";
+  return holds(saying("yes", "unknown")) ? "unknown" : "no";
+}
 /** The accounts a rule names, each at the level it asks for. */
 export const spokenFor = (rule) => (rule.account !== undefined ? [rule] : parts(rule).flatMap(spokenFor));
 export const accountsOf = (rule) => spokenFor(rule).map((r) => r.account);
@@ -118,6 +168,7 @@ export function speaks(world, keys, rule) {
     if (r === "anyone") return true;
     if (r === "nobody") return false;
     if (r.key !== undefined) return keys.includes(r.key);
+    if (r.rule !== undefined) return keys.includes(voiceOf(r));
     if (r.account !== undefined) return met.has(`${r.level} ${r.account}`);
     if (r.both) return r.both.every(holds);
     if (r.either) return r.either.some(holds);
@@ -135,10 +186,10 @@ export function speaks(world, keys, rule) {
 export const levelOf = (law, act) => own(law.levels, act) ?? law.defaultLevel;
 const live = (now) => (x) => now === undefined || x.expires === undefined || now <= x.expires;
 
-/** May `keys` do `act` in `target` at `now` (seconds)? */
+/** May `keys` do `act` in `target` at `now` (seconds)? Nobody may do an act no law can name. */
 export function permits(world, keys, target, act, now) {
   const law = own(world, target);
-  if (!law) return false;
+  if (!law || !isAsIs(act)) return false;
   const level = levelOf(law, act);
   if (speaks(world, keys, law[level])) return true;
   if (level === "amend") return false;
@@ -146,9 +197,12 @@ export function permits(world, keys, target, act, now) {
     LEVELS.indexOf(level) <= LEVELS.indexOf(g.reach) && speaks(world, keys, g.holder));
 }
 
+/** Whether a revision is left that a file can hold. */
+export const canChange = (law) => isNat(law.revision + 1);
 /** The law in force once `next` replaces `old`. */
 export function install(old, next) {
   const revision = old.revision + 1;
+  need(canChange(old), "a law at its last revision");
   const grants = next.grants.map((g) => {
     const before = old.grants.find((o) => o.id === g.id);
     return before && same({ ...g, since: before.since }, before) ? before : { ...g, since: revision };
@@ -174,12 +228,16 @@ export function readStatement(s, operation) {
   text(s.domain);
   if (shape === "joint") {
     need(Array.isArray(s.parts), "parts");
-    for (const p of s.parts) text(...Object.values(closed(p, STATEMENTS.joint.part)));
+    for (const p of s.parts) {
+      text(...Object.values(closed(p, STATEMENTS.joint.part)));
+      need(isAsIs(p.act), "an act no law can name");
+    }
   } else text(s.target);
   if (shape === "leave") {
     text(closed(s.leave, STATEMENTS.leave.leave).grant);
     need(isNat(s.leave.since), "since");
   } else if (shape !== "joint") text(s[shape]);
+  if (shape === "act") need(isAsIs(s.act), "an act no law can name");
   need(Array.isArray(s.seen), "seen");
   for (const p of s.seen) {
     closed(p, ["account", "revision"]);
