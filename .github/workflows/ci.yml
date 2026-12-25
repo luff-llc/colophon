@@ -115,8 +115,29 @@ jobs:
           bun-version: 1.4.4
       - name: Home integration, crash recovery kill loop, and relay Bun tests
         run: bash scripts/test-home.sh
-      # Run after test-home so CI has the home module and never silently skips
-      # the FFI and WASM crates' relay-backed integration tests.
+
+  # A job of its own: after the home tests it ran past their job's time limit.
+  workspace-with-home:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      COLOPHON_REQUIRE_RELAY: '1'
+      # For the same reason as in home-and-relay.
+      RUST_TEST_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: workspace-with-home
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      # First, so the FFI and WASM crates' relay-backed integration tests have a home to run against.
+      - name: Home module
+        run: cargo build --locked --target wasm32-unknown-unknown --release -p colophon-home-wasm
       - name: Full native workspace suite
         run: cargo test --workspace --locked
 
