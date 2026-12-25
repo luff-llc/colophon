@@ -2611,6 +2611,7 @@ fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
     let old = made["account"].as_str().unwrap();
     rig.owner_ok(&["--as", &format!("{old}/device"), "write", "notes", "createNotebook", r#"{"id":"one","title":"One"}"#]);
     let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    assert!(preview["updateFirst"].as_str().unwrap().contains("every home and app"));
     let moved = rig.owner_ok(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]);
     let new = moved["into"].as_str().unwrap();
     let (first, device) = (format!("{new}/owner"), format!("{new}/device"));

@@ -575,6 +575,12 @@ colophon --json upgrade --from "$OLD" --yes --review "$REVIEW"
 
 It exits 0 only when the new library, as its home returns it, holds the same as the old one. Run
 again after that, it says `movedEarlier` and checks nothing: the new library is in use.
+Update every home and app of the library to this version before the move. An older one can't open the
+new library, and the command can't tell which version they run: the preview says so (`updateFirst`).
+The same goes for `keys add`, `keys remove`, `access`, `approve`, `renew` and `revoke` with this
+version on the old library: older apps then save on their device, and nothing arrives until they are
+updated.
+
 After an interruption, preview and apply again: it goes on with the same new library until
 `importUntil`, a week after that library was made. If a change older than some already moved has
 reached the old library meanwhile, it can't go in at its place, and the move asks you to start again
