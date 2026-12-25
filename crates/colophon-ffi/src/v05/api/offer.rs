@@ -75,10 +75,10 @@ impl AccountEngine {
             Ok(e.homes_hold().into_iter().map(|h| HomeHolds { home: h.home, seq: h.seq }).collect())
         })
     }
-    /// Whether a change that the homes refused (`OfferResult.dropped`) stands in the library after all.
-    pub fn refused_stands(&self, change: RefusedChange) -> Result<bool, AccountError> {
+    /// The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
+    pub fn refused_stands(&self, change: RefusedChange) -> Result<Option<LostChange>, AccountError> {
         let change = CoreRefused { seq: change.seq, digest: change.digest };
-        self.run(|e| Ok(e.refused_stands(&change)))
+        self.run(|e| Ok(e.refused_stands(&change).as_ref().map(cv::lost_change)))
     }
 }
 

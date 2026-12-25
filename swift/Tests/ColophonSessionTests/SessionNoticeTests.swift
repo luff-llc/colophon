@@ -14,6 +14,7 @@ import Testing
     var locked = 0
     var refreshed = 0
     var cancelled = 0
+    var retried = 0
     var removedFollowUps: [UInt64] = []
     var keptFollowUps: [UInt64] = []
     init(_ phase: SessionPhase) { self.phase = phase }
@@ -21,6 +22,7 @@ import Testing
     func acknowledgeActivation(seq: UInt64) async { acknowledged += 1; notices = .empty }
     func answerCameSecond(_ changes: [String]) async { acknowledged += changes.count; notices = .empty }
     func writeAgain() async throws { acknowledged += 1 }
+    func retryHeldOff() async { retried += 1; notices = .empty }
     func cancelChanges() async throws { cancelled += 1 }
     func removeFollowUp(seq: UInt64) async throws { removedFollowUps.append(seq); duties.removals.removeAll { $0.seq == seq } }
     func keepFollowUp(seq: UInt64) async throws { keptFollowUps.append(seq); duties.removals.removeAll { $0.seq == seq } }
@@ -98,8 +100,9 @@ private func activation() -> SeenActivation {
 
     /// A change the homes refused that the library has after all: that it happened, and that it was seen.
     @Test func aRefusedChangeThatWasMadeIsTold() async throws {
-        let card = try #require(GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, madeAfterAll: ["ab"])).first)
-        #expect(card.title == NoticeWords.madeAfterAll && card.lines == [NoticeWords.madeAfterAllWhy] && card.controls.map(\.title) == ["I’ve Seen This"])
+        let made = LostChange(id: "ab", event: "granted", text: "“Phone” let “Notes agent” in.")
+        let card = try #require(GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, madeAfterAll: [made])).first)
+        #expect(card.title == NoticeWords.madeAfterAll && card.lines == [made.text, NoticeWords.madeAfterAllWhy] && card.controls.map(\.title) == ["I’ve Seen This"])
         let session = FakeSession(.ready)
         await GateModel.perform(try #require(card.controls.first).action, session: session, model: LibraryActionModel())
         #expect(session.acknowledged == 1)
@@ -108,7 +111,7 @@ private func activation() -> SeenActivation {
     /// What this device does by itself and the home refuses is said, with nothing to do about it.
     @Test func whatTheHomeKeepsRefusingIsTold() throws {
         let card = try #require(GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, heldOff: "malformed")).first)
-        #expect(card.title == NoticeWords.heldOff && card.lines == [NoticeWords.heldOffWhy] && card.controls.isEmpty)
+        #expect(card.title == NoticeWords.heldOff && card.lines == [NoticeWords.heldOffWhy] && card.controls.map(\.title) == ["Try Again Now"])
     }
 
     /// The notices a person must see, as values: words, identifiers, controls.

@@ -661,7 +661,8 @@ fn a_change_one_home_refuses_and_another_may_have_is_kept() {
     let add = ["namespace", "add", "reading.saved"];
     let refused = act(&owner, takes(), &add).0.unwrap_err();
     assert!(refused.detail().contains("This computer didn't keep it either"), "{refused:?}");
-    assert!(act(&owner, [None, None], &["sync"]).1.contains("was made after all"));
+    let told = act(&owner, [None, None], &["sync"]).1;
+    assert!(told.contains("was made after all") && told.contains("reading.saved"), "{told}");
     assert!(!act(&owner, [None, None], &["sync"]).1.contains("was made after all"));
 
     // Two homes. Where both answer that they didn't take it, it is not kept.

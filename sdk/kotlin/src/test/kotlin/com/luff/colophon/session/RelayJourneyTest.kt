@@ -376,8 +376,8 @@ class RelayJourneyTest {
             assertEquals(then, history())
             assertTrue(settle(first), first.describe())
             val told = session.state.value.notices.madeAfterAll
-            assertEquals(1, told.size, first.describe())
-            session.answerCameSecond(told)
+            assertTrue("changed the library's rules" in told.single().text, first.describe())
+            session.answerCameSecond(told.map { it.id })
             assertEquals(listOf(), session.state.value.notices.madeAfterAll)
         } finally {
             devices.forEach { it.close() }

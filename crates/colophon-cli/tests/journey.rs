@@ -674,7 +674,9 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
         let wrote = rig.ok(&["--as", "helper", "call", "addBook", "--input", &input]);
         assert_eq!(wrote["published"], true);
     }
-    let synced = rig.ok(&["--as", "helper", "sync"]);
+    let reply = rig.cli(&["--as", "helper", "sync"]).unwrap();
+    assert!(reply.text.as_deref().is_some_and(|t| t.starts_with("Synced, but not everything went through")), "{:?}", reply.text);
+    let synced = reply.value;
     assert_eq!(synced["faults"], json!([]));
     assert_eq!(synced["warnings"], json!([
         "Home https://home.example needs Colophon 0.8.0 or later to read the refused entry. This device will retry the upload."
