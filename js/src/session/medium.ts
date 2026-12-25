@@ -22,7 +22,8 @@ export interface RecordMedium {
   readBlob(path: string): Uint8Array;
   /**
    * Stores every write, in order, or none. Exact duplicates are idempotent; different bytes at an existing path are
-   * `StorageError('conflict')` except at a replaceable path (`state/`, `heads/`).
+   * `StorageError('conflict')` except at a replaceable path (`state/`, `heads/`). A live slot (`state/`) keeps the value
+   * with the higher clock: an older one is dropped, and the rest of the batch is stored.
    */
   write(writes: readonly MediumWrite[]): Promise<void>;
   /** Wake-up hints when something changes (this medium's own writes included). A hint carries nothing: list again. */
@@ -48,7 +49,27 @@ export const RecordPaths = {
   /** Live slots and head marks are replaced by newer bytes; everything else is immutable. */
   isReplaceable(path: string): boolean { return path.startsWith('state/') || path.startsWith('heads/'); },
   isBlob(path: string): boolean { return path.startsWith('blobs/'); },
+  /**
+   * Whether `held` at `path` is a live value newer than `next`: a slot never goes back to a lower clock. Another tab or
+   * process on the same store may have saved a newer position since this one read it.
+   */
+  isNewer(path: string, held: Uint8Array, next: Uint8Array): boolean {
+    if (!path.startsWith('state/')) return false;
+    const a = liveClock(held); const b = liveClock(next);
+    return a !== undefined && b !== undefined && a > b;
+  },
 };
+
+function liveClock(bytes: Uint8Array): number | undefined {
+  const parse = (text: string): Record<string, unknown> => Object(JSON.parse(text)) as Record<string, unknown>;
+  try {
+    const { body } = parse(new TextDecoder().decode(bytes));
+    if (typeof body !== 'string') return undefined;
+    // Only the clock is read from the body, and it is ASCII.
+    const { clock } = parse(atob(body));
+    return typeof clock === 'number' ? clock : undefined;
+  } catch { return undefined; }
+}
 
 export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
@@ -69,6 +90,7 @@ export function planBatch(writes: readonly MediumWrite[], held: (path: string) =
     const old = staged.get(write.path) ?? held(write.path);
     if (old && sameBytes(old, write.bytes)) continue;
     if (old && !RecordPaths.isReplaceable(write.path)) throw StorageError.conflict(write.path);
+    if (old && RecordPaths.isNewer(write.path, old, write.bytes)) continue;
     staged.set(write.path, write.bytes.slice());
   }
   return [...staged].map(([path, bytes]) => ({ path, bytes }));

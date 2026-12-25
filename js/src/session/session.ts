@@ -8,7 +8,7 @@ import {
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
-import { canonicalJson, narrowedTerms, SessionWorker, syncFirst } from './worker.js';
+import { canonicalJson, narrowedTerms, SessionWorker } from './worker.js';
 
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise(resolve => {
@@ -285,8 +285,10 @@ export class ColophonSession {
   async confirmPairing(pairing: glue.AccountPairing): Promise<void> { return this.worker.confirmPairing(pairing); }
   /** What one named act of the library's law would change, before anyone signs. `args` is the act's one object. */
   async previewAct(act: string, args: unknown): Promise<string> { await this.restore(); return this.worker.previewAct(act, args); }
-  /** Does one named act of the library's law, signed by the owner key on this device. */
-  performAct(act: string, args: unknown): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.performAct(act, args, signal))); }
+  /** Does one named act of the library's law, signed by the owner key on this device. `keeping`: as for `enactChange`. */
+  performAct(act: string, args: unknown, keeping: readonly AsyncKeyProvider[] = []): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.performAct(act, args, signal, false, keeping)));
+  }
   revoke(memberId: string): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.revoke(memberId, signal))); }
   /** Declares namespaces with kind documents. Open one to an existing member afterwards with `performAct('member.access', …)`. */
   addNamespaces(declarations: { namespace: string; kinds: unknown[] }[]): Promise<void> {
@@ -409,14 +411,13 @@ export class ColophonSession {
     return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal)));
   }
   /**
-   * Puts a waiting change of law in force once it is due (`notices.waiting`). It is refused when someone who loses access
-   * by it wrote since it was signed, so it syncs first, and is refused (`notReady`) where it can't. `withoutLateWrites` goes ahead without that, so that they can't hold it off by writing.
+   * Puts a waiting change of law in force once it is due (`notices.waiting`). Where it removes a key, the lock that key
+   * opened is replaced, so every passkey that stays has to be asked: `keeping` names those the configuration doesn't.
+   * It syncs with every home first, and is refused if it would take back what someone wrote while it waited.
+   * Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
    */
-  enactChange(id: string, options: { withoutLateWrites?: boolean } = {}): Promise<void> {
-    return this.owner(signal => this.queueSync(async () => {
-      if (!options.withoutLateWrites && this.homesConfigured && !(await this.runSync(signal)).ok && !signal.aborted) throw syncFirst();
-      return this.worker.enactChange(id, options.withoutLateWrites, signal);
-    }));
+  enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], asSigned = false): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, keeping, signal, asSigned)));
   }
   /** Calls off every waiting change of law. */
   cancelChanges(): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal))); }
@@ -560,6 +561,7 @@ export class ColophonSession {
           : result.homeUnavailable ? { kind: 'offline', reason: HomeWords.unavailable } : { kind: 'idle' } });
       if (result.changed || this.phase.kind !== 'ready') await this.refreshKeeping(true);
       else { try { this.apply(await this.worker.currentSnapshot()); } catch { /* the next refresh shows it */ } }
+      if (ok && !more && result.faults.length === 0 && result.issues.length === 0) await this.keepUp(signal);
       return { ok, more };
     } catch (error) {
       if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return { ok: false, more }; }
@@ -568,6 +570,13 @@ export class ColophonSession {
       if (isAccountFault(error) && (error.kind === 'NewerFormat' || error.kind === 'Locked')) this.fail(error);
       return { ok: false, more };
     }
+  }
+
+  /** The library's own keys a day's limit or an end of access left owed. They are not what this sync was for, so a failure doesn't fail it. */
+  private async keepUp(signal: AbortSignal): Promise<void> {
+    if (this.phase.kind !== 'ready') return;
+    try { if (await this.worker.keepUp(signal)) { await this.refreshKeeping(true); this.requestSync(); } }
+    catch (error) { if (!signal.aborted) this.handleCommandError(error); }
   }
 
   /** Wakes the background exchange loop (a local change, the network came back). */
@@ -600,12 +609,12 @@ export class ColophonSession {
   /** `record_due` on a schedule: transitions that came due are recorded without waiting for a pass. */
   private startDueLoop(): void {
     if (this.dueTimer !== undefined || this.life.signal.aborted) return;
+    let running = false;
     this.dueTimer = setInterval(() => {
-      if (this.phase.kind !== 'ready') return;
-      this.worker.recordDue().then(s => this.apply(s), error => {
-        if (error instanceof SessionRefusal) this.showRefusal(error);
-        else if (error instanceof StorageError) this.handleCommandError(error);
-      });
+      if (running || this.phase.kind !== 'ready') return;
+      running = true;
+      this.queueSync(() => this.worker.recordDue()).then(s => this.apply(s), error => { if (!this.life.signal.aborted) this.handleCommandError(error); })
+        .finally(() => { running = false; });
     }, 60_000);
     // A timer must not keep a Node or Bun process alive.
     (this.dueTimer as { unref?: () => void }).unref?.();

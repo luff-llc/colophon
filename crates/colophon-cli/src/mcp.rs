@@ -192,9 +192,10 @@ struct LocalTools<'a>(MemberTools<'a>);
 
 // These tools can select local keys for a second library. Offer them on the local
 // device surface only. Relay and scoped chat connections cannot select other keys.
+// Closing a library is for good, and a review code comes back to whoever asks for the preview:
+// a person closes one with `colophon combine --close`.
 const COMBINE_STEPS: &[(&str, crate::combine::Step, &str)] = &[
     ("combine_bring_in", crate::combine::Step::BringIn, "Bring records from another local library into this library. The source stays open."),
-    ("combine_close", crate::combine::Step::Close, "Permanently close the source library by full ID with its own keys. Confirm this separately with its owner."),
     ("combine_take_back", crate::combine::Step::TakeBack, "Remove records that were brought into this library from the given source library ID."),
 ];
 

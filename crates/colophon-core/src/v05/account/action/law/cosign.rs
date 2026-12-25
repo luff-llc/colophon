@@ -32,6 +32,7 @@ impl LawEvidence {
                 let raw = m["request"].as_str().ok_or_else(|| malformed("a member without a request"))?;
                 let raw = decode_base64(raw, bounds::REQUEST_BODY * 2 + 4_096)?;
                 let request = crate::v05::members::Request::parse(&raw, true)?;
+                crate::v05::names::check_label(&request.label)?;
                 Ok(json!({"member": request.member_id(), "label": request.label, "terms": m["terms"]}))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -41,6 +42,18 @@ impl LawEvidence {
     /// Descriptors of the keys the change brings in.
     pub fn keys(&self) -> &[Value] {
         &self.keys
+    }
+
+    /// The id and the label of each key the change brings in.
+    pub fn new_keys(&self) -> Result<Vec<(String, String)>> {
+        self.keys
+            .iter()
+            .map(|k| {
+                let c = crate::v05::descriptor::Controller::parse(k.clone(), "keys[]")?;
+                crate::v05::names::check_label(c.label())?;
+                Ok((c.id(), c.label().to_owned()))
+            })
+            .collect()
     }
 }
 
@@ -71,6 +84,14 @@ impl Account {
     /// when that turns on a rule this version cannot run.
     pub fn keys_may(&self, act: &str, keys: &[String]) -> Result<bool> {
         self.d.auth.state().decides_at(keys, act, self.now_ms)
+    }
+
+    /// Whether each owner, as they are once the act `change` is in force, may do `act` alone.
+    pub fn owners_alone_after(&self, change: &str, args: &Value, act: &str) -> Result<Vec<bool>> {
+        let built = self.build_acts(&[(change.to_owned(), args.clone())], None)?;
+        let after = self.d.auth.state().preview_law(&built.law, &built.carried.accounts);
+        let owners = built.law.amend.keys().into_iter();
+        Ok(owners.map(|key| after.permits_at(&[key], act, self.now_ms)).collect())
     }
 
     /// The device keys any one of which completes this change, beside the keys that signed it.
@@ -125,6 +146,9 @@ impl Account {
 
     /// Read such a change against this copy of the library. The statement is made again here,
     /// from this copy, so what `cosigner` signs is what the change says.
+    ///
+    /// Whoever it lets in was checked by the key that made it, which spent the pairing: the entry
+    /// needs that key's own signatures, over the statement and over the same body.
     pub fn law_change_from(&self, value: &Value, cosigner: &str) -> Result<LawEvidence> {
         self.require_writable()?;
         let bad = || malformed("that is not a change of this library's rules");

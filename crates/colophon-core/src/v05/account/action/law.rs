@@ -11,7 +11,7 @@ use crate::v05::descriptor::Controller;
 use crate::v05::history::law as authority;
 use crate::v05::live::LiveHead;
 use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
-use crate::v05::write::authority::prepare_law;
+use crate::v05::write::authority::{prepare_law, PendingBatch};
 use crate::v05::write::records::CARRIED_BYTES;
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
@@ -22,7 +22,10 @@ use colophon_law::Law;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod admission;
 mod cosign;
+pub(super) use admission::Admitted;
+pub use admission::{admitted_request, Admission, LawStatement};
 
 /// What a law entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -305,13 +308,6 @@ fn law_bytes(law: Option<&Law>, accounts: &BTreeMap<String, Law>) -> usize {
         .sum()
 }
 
-/// Whether nothing is listed as kept, for a member that ends or a permission that closes.
-fn keeps_nothing(row: &Value) -> bool {
-    ["kept", "digests", "heads"]
-        .iter()
-        .all(|list| row[*list].as_array().is_none_or(Vec::is_empty))
-}
-
 fn signature_proof(signature: &SignatureResult) -> Value {
     authority::proof_json(
         &signature.signature,
@@ -429,6 +425,10 @@ impl Account {
             &change
         {
             st.check_wait(law, &carried.members)?;
+            if !matches!(change, LawChange::Amend(_)) {
+                let recovery = matches!(change, LawChange::ProposeRecovery(_));
+                st.check_can_come_due(law, &carried, recovery, issued_ms)?;
+            }
             let scopes = self.writing_scopes(law, &carried.accounts);
             if !scopes.is_empty() {
                 let kept = self.final_writes(scopes)?;
@@ -477,41 +477,42 @@ impl Account {
     }
 
     /// For each member, what is kept of its writing when it ends: all this device holds of it.
-    /// Its last positions are kept as operations, and come back as the records to store. The
-    /// entry's laws take `laws` bytes ([`law_bytes`]) and these lists no more than what is left, so
-    /// the same change always comes to the same lists.
+    /// With it, the copies under `ops/` of its last live positions, which are named too. What it leaves out
+    /// is lost, so every part a member could write must be here. The entry's laws take `laws` bytes
+    /// ([`law_bytes`]) and these lists no more than what is left, so the same change always comes to the same lists.
     fn kept_of(&self, members: &[String], laws: usize) -> Result<Kept> {
+        if let Some(scope) = &self.scope {
+            let st = self.d.auth.state();
+            let wrote = st.members().iter().filter(|m| members.contains(&m.request.member_id()));
+            require(
+                wrote
+                    .flat_map(|m| m.terms.records().unwrap_or_default())
+                    .all(|e| e.access < crate::v05::terms::Access::Propose || !st.namespaces().contains(&e.namespace) || scope.contains(&e.namespace)),
+                "open every part of the library the member could write first: what it wrote elsewhere would be lost",
+            )?;
+        }
         let objects = self.writable_objects();
         let mut kept = Kept::default();
         let mut room = CARRIED_BYTES.saturating_sub(laws);
         for member in members {
             let theirs = format!("ops/{member}/");
-            let positions: Vec<HeldRecord> = self
-                .live_heads()
-                .iter()
-                .filter(|head| &head.author == member)
-                .map(stored_position)
-                .collect();
-            let held: Vec<HeldRecord> = self
-                .records
-                .iter()
-                .filter(|r| r.path.starts_with(&theirs))
-                .chain(&positions)
-                .cloned()
-                .collect();
-            let (row, left_out) = crate::v05::write::records::removed_member(
-                &objects,
-                &held,
-                self.now_ms,
-                member,
-                room,
-            )?;
+            let positions = self.live_heads().iter().filter(|h| &h.author == member && !self.holds_copy(&h.digest));
+            let positions: Vec<HeldRecord> = positions.map(stored_position).collect();
+            let of_theirs = self.records.iter().filter(|r| r.path.starts_with(&theirs));
+            let held: Vec<HeldRecord> = of_theirs.chain(&positions).cloned().collect();
+            let (row, left_out) =
+                crate::v05::write::records::removed_member(&objects, &held, self.now_ms, member, room)?;
             room = room.saturating_sub(row.to_string().len() + 1);
             kept.rows.push(row);
             kept.left_out += left_out;
             kept.copies.extend(positions);
         }
         Ok(kept)
+    }
+
+    /// Whether the immutable copy of a live record is held already.
+    fn holds_copy(&self, digest: &str) -> bool {
+        self.d.judgement.records.iter().any(|r| r.digest.as_deref() == Some(digest))
     }
 
     /// Take only records admitted by the verified local fold after the final
@@ -638,9 +639,9 @@ impl Account {
     /// installed at once, or held for the law's delay when the law has one. `keys` are
     /// descriptors for keys the act brings in.
     ///
-    /// `member.add` admits a key: its arguments are the key's signed `request` (base64) and
-    /// the `terms` it is given. The entry carries both, with every existing epoch of the
-    /// granted namespaces sealed to the key when `seed` is given.
+    /// It lets nobody in: an act with a `request` (`member.add`, a new home's `home.add`) is
+    /// `refused:outOfScope`. [`Self::begin_approve`] and [`Self::begin_acts_admitting`] take
+    /// what was checked of it.
     pub fn begin_act(
         &self,
         act: &str,
@@ -661,7 +662,7 @@ impl Account {
         signers: &[String],
         seed: Option<[u8; 32]>,
     ) -> Result<LawEvidence> {
-        self.acts_evidence(acts, keys, signers, seed, true)
+        self.acts_evidence(acts, keys, signers, seed, true, Admitted::nobody())
     }
 
     /// Several named acts as one change of law, in order: each is built against the law the
@@ -673,7 +674,7 @@ impl Account {
         signers: &[String],
         seed: Option<[u8; 32]>,
     ) -> Result<LawEvidence> {
-        self.acts_evidence(acts, keys, signers, seed, false)
+        self.acts_evidence(acts, keys, signers, seed, false, Admitted::nobody())
     }
 
     fn acts_evidence(
@@ -683,9 +684,15 @@ impl Account {
         signers: &[String],
         seed: Option<[u8; 32]>,
         recovery: bool,
+        admitted: Admitted,
     ) -> Result<LawEvidence> {
         let st = self.d.auth.state();
+        let let_in = self.spend_admissions(acts, admitted)?;
         let mut built = self.build_acts(acts, seed)?;
+        require(
+            let_in.is_none_or(|count| count == built.carried.members.len()),
+            "a change lets in only whom was checked",
+        )?;
         if acts.iter().any(|(act, _)| {
             matches!(act.as_str(), "device.remove" | "key.remove" | "owner.remove")
         }) {
@@ -702,15 +709,27 @@ impl Account {
         self.law_evidence(change, built.keys, signers, built.carried)
     }
 
-    /// Let a member in (`member.add`) or give one more (`member.access`), whichever way the
-    /// signers may: keys that may change the law do it as a change of law, and others that the
-    /// law lets do this one act record it without one.
+    /// Give a member more (`member.access`), whichever way the signers may: keys that may change
+    /// the law do it as a change of law, and others that the law lets do this one act record it
+    /// without one. [`Self::begin_approve`] lets a member in the same way, by a confirmed pairing;
+    /// `member.add` here is `refused:outOfScope`.
     pub fn begin_admit(
         &self,
         act: &str,
         args: &Value,
         signers: &[String],
         seed: Option<[u8; 32]>,
+    ) -> Result<LawEvidence> {
+        self.admit_evidence(act, args, signers, seed, Admitted::nobody())
+    }
+
+    pub(super) fn admit_evidence(
+        &self,
+        act: &str,
+        args: &Value,
+        signers: &[String],
+        seed: Option<[u8; 32]>,
+        admitted: Admitted,
     ) -> Result<LawEvidence> {
         require(
             matches!(act, "member.add" | "member.access"),
@@ -722,9 +741,15 @@ impl Account {
         let shares = !st.permits_at(signers, act, self.now_ms)
             && amend.keys().iter().any(|key| signers.contains(key));
         if shares || st.speaks_at(signers, authority::LAW_AMEND, self.now_ms) == Answer::Yes {
-            return self.begin_act(act, args, Vec::new(), signers, seed);
+            let acts = [(act.to_owned(), args.clone())];
+            return self.acts_evidence(&acts, Vec::new(), signers, seed, false, admitted);
         }
-        let (_, carried) = self.act_members(act, args, seed, &mut Vec::new())?;
+        self.spend_admissions(&[(act.to_owned(), args.clone())], admitted)?;
+        let (_, carried) = self.act_members(act, args, seed, &mut self.unchanged())?;
+        require(
+            !carried.members.is_empty() || !carried.access.is_empty(),
+            "member.access: its terms already give that. Only a key that may change the law lifts the law's limit",
+        )?;
         st.check_admit(act, &carried, signers, self.issue_ms())?;
         self.law_evidence(
             LawChange::Admit(act.to_owned()),
@@ -749,6 +774,29 @@ impl Account {
         Ok(evidence)
     }
 
+    /// The law in force, before any act.
+    fn unchanged(&self) -> Built {
+        Built {
+            law: self.d.auth.state().law_in_force().clone(),
+            carried: authority::Carried::default(),
+            keys: Vec::new(),
+        }
+    }
+
+    /// When the member's access ends once the acts `built` holds are in: its terms' end, ms, and the law's second.
+    fn access_ends(&self, member: &str, built: &Built) -> Result<(i64, Option<i64>)> {
+        let none = crate::v05::account::read::NO_END_MS;
+        let st = self.d.auth.state();
+        let mut terms = st.members().iter().rev().find(|m| m.request.member_id() == member).and_then(|m| m.expires_ms).unwrap_or(none);
+        for given in built.carried.access.iter().filter(|a| a["member"] == member) {
+            if let Some(later) = given["expires"].as_str() {
+                terms = terms.max(crate::v05::encoding::date(later, "expires")?);
+            }
+        }
+        let law = built.law.grants.iter().find(|g| g.id == member).and_then(|g| g.expires);
+        Ok((terms, law.map(|end| i64::try_from(end).unwrap_or(none / 1000).min(none / 1000))))
+    }
+
     /// What named acts come to against the law in force: the one place an act is built, for
     /// signing, for a draft and for a preview.
     pub(crate) fn build_acts(
@@ -758,15 +806,11 @@ impl Account {
     ) -> Result<Built> {
         require(!acts.is_empty(), "name an act")?;
         let st = self.d.auth.state();
-        let mut built = Built {
-            law: st.law_in_force().clone(),
-            carried: authority::Carried::default(),
-            keys: Vec::new(),
-        };
+        let mut built = self.unchanged();
         for (index, (act, args)) in acts.iter().enumerate() {
             let refused = |r: colophon_law::modules::Refused| malformed(r.0);
             let (args, mut carried) =
-                self.act_members(act, args, act_seed(seed, index), &mut built.keys)?;
+                self.act_members(act, args, act_seed(seed, index), &mut built)?;
             // A law that names no places is served by the homes the library has. Naming one
             // would leave the others out, so the first change of a home names them all.
             if act.starts_with("home.") && places::homes(&built.law).is_empty() {
@@ -784,6 +828,10 @@ impl Account {
             }
             let change =
                 named::build(&built.law, st.account().as_str(), act, &args).map_err(refused)?;
+            require(
+                act != "member.access" || !carried.access.is_empty() || change.law != built.law,
+                "member.access: no change",
+            )?;
             built.law = change.law;
             built.carried.accounts.extend(change.created);
             built.carried.founded.extend(change.nonces);
@@ -791,6 +839,7 @@ impl Account {
             built.carried.access.append(&mut carried.access);
             built.carried.links.append(&mut carried.links);
         }
+        st.check_still_changeable(acts, &built.law, &built.carried.accounts)?;
         Ok(built)
     }
 
@@ -799,13 +848,13 @@ impl Account {
     /// carries, and the module is told the key and whether it may start sessions. So does
     /// `home.add` with a home's `request` and `terms`. `member.access` gives a member more: its
     /// `records` travel with the shares, and `expires` is a later end. `member.link` carries
-    /// the `proof` a person's key signed.
+    /// the `proof` a person's key signed. `built` holds the acts before this one.
     fn act_members(
         &self,
         act: &str,
         args: &Value,
         seed: Option<[u8; 32]>,
-        carried_keys: &mut Vec<Value>,
+        built: &mut Built,
     ) -> Result<(Value, authority::Carried)> {
         let mut carried = authority::Carried::default();
         match act {
@@ -842,17 +891,24 @@ impl Account {
                             .ok_or_else(|| malformed("member.access: \"expires\" is a date"))?,
                     ),
                 };
-                carried
-                    .access
-                    .push(crate::v05::write::records::member_access(
-                        &self.writable_objects(),
-                        self.now_ms,
-                        member,
-                        records,
-                        expires,
-                        &self.d.keys,
-                        seed,
-                    )?);
+                let (terms, law) = self.access_ends(member, built)?;
+                let ends = expires.map(|at| crate::v05::encoding::date(at, "expires")).transpose()?;
+                // This only gives: an end before the one it has would be passed over in silence.
+                require(
+                    ends.is_none_or(|ends| ends >= terms.min(law.map_or(terms, |end| end * 1000))),
+                    "member.access: that is before its access ends now. member.limit ends it sooner",
+                )?;
+                // What its terms already give is the law's alone to let up: the entry carries the rest.
+                let give = crate::v05::write::records::member_access(
+                    &self.writable_objects(),
+                    self.now_ms,
+                    member,
+                    records,
+                    expires.map(|at| (at, terms)),
+                    &self.d.keys,
+                    seed,
+                )?;
+                carried.access.extend(give);
                 // A member the law holds to less, or lets in for less long, is let up to what
                 // it is given here.
                 let mut module = json!({ "member": member, "scope": {} });
@@ -862,9 +918,20 @@ impl Account {
                         module["scope"][ns] = json!(level);
                     }
                 }
-                if let Some(expires) = expires {
-                    let ends = crate::v05::encoding::date(expires, "expires")?;
-                    module["expires"] = json!(u64::try_from(ends).unwrap_or(0).div_ceil(1000));
+                if let Some(ends) = ends {
+                    // The law counts whole seconds and holds through the last. Terms that end where asked say the
+                    // rest; where they run longer, part of a second is left out, never added.
+                    let whole = ends.rem_euclid(1000) == 0;
+                    let second = match (terms <= ends, whole) {
+                        (true, false) => ends.div_euclid(1000) + 1,
+                        (false, false) => (ends + 1).div_euclid(1000) - 1,
+                        _ => ends.div_euclid(1000),
+                    };
+                    require(
+                        terms <= ends || whole || law.is_none_or(|end| end.max(second) * 1000 + 999 <= ends),
+                        "member.access: the library's rules end access on a whole second. Ask for one",
+                    )?;
+                    module["expires"] = json!(second.max(0));
                 }
                 Ok((module, carried))
             }
@@ -899,9 +966,10 @@ impl Account {
                 let (descriptor, _) =
                     read_offered_key(self.d.auth.state().account().as_str(), &args["key"])?;
                 let c = Controller::parse(descriptor, "key")?;
+                crate::v05::names::check_label(c.label())?;
                 let mut module = args.clone();
                 module["key"] = json!(c.id());
-                carried_keys.push(args["key"].clone());
+                built.keys.push(args["key"].clone());
                 Ok((module, carried))
             }
             _ => Ok((args.clone(), carried)),
@@ -921,10 +989,9 @@ impl Account {
             args.as_object().is_some_and(|o| o.len() == 2) && args.get("terms").is_some(),
             &format!("{act} takes \"request\" and \"terms\""),
         )?;
-        let request = args["request"]
-            .as_str()
-            .and_then(|text| crate::v05::encoding::decode_base64(text, 1 << 20).ok())
-            .ok_or_else(|| malformed(format!("{act}: \"request\" is the key's signed request")))?;
+        let request = admitted_request(act, args)?
+            .ok_or_else(|| malformed(format!("{act} lets nobody in")))?;
+        crate::v05::names::check_label(&crate::v05::members::Request::parse(&request, true)?.label)?;
         let (id, parsed, member) = crate::v05::write::records::admitted_member(
             &self.writable_objects(),
             self.now_ms,
@@ -964,6 +1031,82 @@ impl Account {
         self.ended_readers(draft, &BTreeMap::new())
     }
 
+    /// The law a waiting change would put in force.
+    pub fn waiting_law(&self, id: &str) -> Result<Law> {
+        Ok(*self.d.auth.state().proposed_law(id)?.0)
+    }
+
+    /// Whether the waiting change `id` is what `would` makes now and nothing beside it: the same law, the same keys, the
+    /// same members ended and held to less, and nobody let in, widened, linked or founded. `end_of`: the grant whose end
+    /// the caller compares, for one counted from another day.
+    pub fn waiting_is(&self, id: &str, would: &LawEvidence, end_of: Option<&str>) -> bool {
+        let (LawChange::Amend(new) | LawChange::Propose(new)) = &would.change else {
+            return false;
+        };
+        let waiting = self.d.auth.state().waiting_proposals().into_iter().find(|(held, ..)| held == id);
+        let (Some((_, by, _, entry)), Ok(law)) = (waiting, self.waiting_law(id)) else {
+            return false;
+        };
+        let bare = |law: &Law| {
+            let mut law = law.clone();
+            law.revision = 0;
+            for g in &mut law.grants {
+                g.since = 0;
+                if end_of == Some(g.id.as_str()) {
+                    g.expires = None;
+                }
+            }
+            law
+        };
+        let rows = |name: &str| entry[name].as_array().cloned().unwrap_or_default();
+        // What is kept of their writing grows with what they write: whom it is about is what counts.
+        let whom = |rows: &[Value]| -> std::collections::BTreeSet<String> {
+            rows.iter().map(|r| json!([r["member"], r["namespace"], r["level"]]).to_string()).collect()
+        };
+        let keys = |rows: &[Value]| -> std::collections::BTreeSet<String> {
+            rows.iter()
+                .map(|k| {
+                    let mut k = k.clone();
+                    if let Some(fields) = k.as_object_mut() {
+                        fields.remove("proof");
+                    }
+                    k.to_string()
+                })
+                .collect()
+        };
+        let c = &would.carried;
+        let none = |name: &str| match &entry[name] {
+            Value::Null => true,
+            Value::Array(rows) => rows.is_empty(),
+            Value::Object(fields) => fields.is_empty(),
+            _ => false,
+        };
+        would.signers.first() == Some(&by)
+            && entry["operation"] == "propose"
+            && ["members", "access", "links", "accounts", "founded"].iter().all(|name| none(name))
+            && c.members.is_empty() && c.access.is_empty() && c.links.is_empty() && c.accounts.is_empty() && c.founded.is_empty()
+            && keys(&rows("keys")) == keys(&would.keys)
+            && whom(&rows("removed")) == whom(&c.removed)
+            && whom(&rows("retained")) == whom(&c.retained)
+            && bare(&law) == bare(new)
+    }
+
+    /// The members let in while the change `id` waited, whom it would put out: [`Account::begin_law_enact`] refuses it.
+    pub fn newcomers_ended(&self, id: &str) -> Result<Vec<String>> {
+        self.d.auth.state().newcomers_ended(id, self.now_ms)
+    }
+
+    /// The members let in, or given more, while the change `id` waited, from whom it would take any of that, those of
+    /// [`Account::newcomers_ended`] among them: [`Account::begin_law_enact`] refuses it.
+    pub fn newer_access_cut(&self, id: &str) -> Result<Vec<String>> {
+        self.d.auth.state().newer_access_cut(id, self.now_ms)
+    }
+
+    /// Every member the waiting change `id` would end now, those let in since it was signed too.
+    pub fn members_it_ends(&self, id: &str) -> Result<Vec<String>> {
+        self.d.auth.state().ended_by_waiting(id, self.now_ms)
+    }
+
     /// Namespaces to rekey on enactment and whether to check for new writing first.
     pub fn proposal_effects(&self, id: &str) -> Result<(Vec<String>, bool)> {
         let st = self.d.auth.state();
@@ -975,7 +1118,8 @@ impl Account {
                 || !effects.removed.is_empty()
                 || !unsaid.closed.is_empty()
                 || !unsaid.ran_out.is_empty()
-                || !self.ended_unsaid(&law, &effects).is_empty(),
+                || !self.ended_unsaid(&law, &effects).is_empty()
+                || !self.writing_scopes(&law, &effects.accounts).is_empty(),
         ))
     }
 
@@ -985,25 +1129,6 @@ impl Account {
         let mut ended = self.d.auth.state().members_ended(law, &effects.accounts);
         ended.retain(|id| effects.removed.iter().all(|row| row["member"] != id.as_str()));
         ended
-    }
-
-    /// Whether this device holds writing dated after the last moment of its permission. What an
-    /// earlier close decided stays as it is.
-    fn wrote_after(&self, ends: &[((String, String, bool), i64)]) -> bool {
-        let st = self.d.auth.state();
-        ends.iter().any(|((id, ns, proposal), until)| {
-            self.d.judgement.records.iter().any(|r| {
-                r.outcome == Outcome::Admitted
-                    && r.created_ms > *until
-                    && (r.level == Some(Level::Propose)) == *proposal
-                    && r.author.as_deref() == Some(id.as_str())
-                    && r.namespace.as_deref() == Some(ns.as_str())
-                    && r.digest.as_deref().is_some_and(|digest| {
-                        st.retained_write(id, ns, *proposal, r.authority, r.created_ms, digest, |_| None)
-                            .is_none()
-                    })
-            })
-        })
     }
 
     pub(crate) fn ended_readers(&self, law: &Law, owned: &BTreeMap<String, Law>) -> Vec<String> {
@@ -1117,8 +1242,9 @@ impl Account {
     }
 
     /// Enact a held change whose delay has passed: a body the home records, with no signature.
-    /// It is refused when someone who loses access wrote during the delay, because the change
-    /// says what is kept and leaves that out: cancel it and propose again, or lose it with
+    /// It is refused when it would take back something written while it waited, or access given
+    /// since to a member it doesn't end or did not know of, because whoever signed it could not
+    /// know of that: cancel it and propose again, or lose it with
     /// [`Account::begin_law_enact_as_signed`].
     pub fn begin_law_enact(&self, proposal: &str) -> Result<PendingAction> {
         self.keeps_all(proposal)?;
@@ -1128,35 +1254,32 @@ impl Account {
         Ok(action)
     }
 
-    /// Whether the held change keeps everything this device holds of whoever it takes access from.
+    /// Whether the held change takes back nothing this device knows of: what was written, and access given since.
     pub(super) fn keeps_all(&self, proposal: &str) -> Result<()> {
-        let st = self.d.auth.state();
-        let (law, effects) = st.proposed_law(proposal)?;
-        let unsaid = st.unsaid(proposal, &law, &effects, self.issue_ms())?;
         require(
-            self.kept_of(&self.ended_unsaid(&law, &effects), 0)?.rows.iter().all(keeps_nothing),
-            "someone let in during the delay wrote: cancel and propose again to keep that",
+            !self.takes_back(self.enactment(proposal)?)?,
+            "someone this takes access from wrote during the delay: cancel and propose again to keep that",
         )?;
-        require(
-            unsaid.closed.is_empty()
-                || self.final_writes(unsaid.closed)?.rows.iter().all(keeps_nothing),
-            "someone wrote with access given during the delay: cancel and propose again to keep that",
-        )?;
-        require(
-            !self.wrote_after(&unsaid.ran_out),
-            "someone wrote after the end this change gives their access: cancel and propose again to keep that",
-        )?;
-        // Someone ended since stays as they were ended.
-        let out = st.members_ended_since(0);
-        let stays = |row: &Value| row["member"].as_str().is_none_or(|id| !out.contains(id));
-        let removed: Vec<Value> = effects.removed.into_iter().filter(stays).collect();
-        // What closed since was settled by the entry that closed it.
-        let retained = st.still_to_close(proposal, effects.retained)?;
-        // An enactment brings no records along, so a last position must be held as one already.
-        require(
-            self.keeps(&removed, &retained, law_bytes(Some(&law), &effects.accounts))?.is_empty(),
-            "a place in playback changed during the delay: cancel and propose again",
-        )
+        let cut = self.newer_access_cut(proposal)?;
+        if !cut.is_empty() {
+            let out = self.newcomers_ended(proposal)?;
+            let names = self.key_names();
+            let named = |ids: &mut dyn Iterator<Item = &String>| -> String {
+                let named: Vec<String> = ids.map(|id| format!("\"{}\"", names.get(id).unwrap_or(id))).collect();
+                named.join(", ")
+            };
+            let (gone, less) =
+                (named(&mut cut.iter().filter(|id| out.contains(id))), named(&mut cut.iter().filter(|id| !out.contains(id))));
+            let mut why = Vec::new();
+            if !gone.is_empty() {
+                why.push(format!("put out {gone}, let in while it waited"));
+            }
+            if !less.is_empty() {
+                why.push(format!("take back some of what was given to {less} while it waited"));
+            }
+            return Err(malformed(format!("this would {}: cancel and propose again to keep that", why.join(", and "))));
+        }
+        Ok(())
     }
 
     /// Whether a change still keeps everything this device holds of whoever it takes access from:
@@ -1208,14 +1331,49 @@ impl Account {
     }
 
     /// [`Account::begin_law_enact`], losing what was written since the change was signed by
-    /// whoever it takes access from. Otherwise someone being removed could put it off for ever
-    /// by writing.
+    /// whoever it takes access from, and what was given since. Otherwise someone being
+    /// removed could put it off for ever by writing, or an approver by letting people in.
     pub fn begin_law_enact_as_signed(&self, proposal: &str) -> Result<PendingAction> {
         self.require_writable()?;
-        let st = self.d.auth.state();
-        let body = authority::enact_body(st, proposal, self.issue_ms())?;
-        let batch = prepare_law(&self.writable_objects(), self.now_ms, body, &[])?;
-        Ok(self.batch_action("law.enact", batch))
+        Ok(self.batch_action("law.enact", self.enactment(proposal)?))
+    }
+
+    fn enactment(&self, proposal: &str) -> Result<PendingBatch> {
+        let body = authority::enact_body(self.d.auth.state(), proposal, self.issue_ms())?;
+        prepare_law(&self.writable_objects(), self.now_ms, body, &[])
+    }
+
+    /// Whether something this device holds that stands now, or still may, would not after the
+    /// unsigned entry in `batch`.
+    fn takes_back(&self, batch: PendingBatch) -> Result<bool> {
+        let mut objects = self.writable_objects().into_owned();
+        objects.entries.extend(batch.finish(Vec::new())?.entries.into_iter().map(|(_, entry)| entry));
+        let (records, live) = self.d.judged_under(&objects, &self.records, &self.live, self.now_ms)?;
+        let mut stands = BTreeSet::new();
+        let mut refused = BTreeSet::new();
+        for r in &records.records {
+            let digest = r.digest.as_deref().unwrap_or_default();
+            match r.outcome {
+                Outcome::Admitted => stands.insert(digest),
+                Outcome::Refused(_) | Outcome::Invalid(_) => refused.insert(digest),
+                Outcome::Held(_) | Outcome::NewerFormat => false,
+            };
+        }
+        let ahead = self.issue_ms().saturating_add(CLOCKS_APART_MS);
+        let taken = self.d.judgement.records.iter().any(|r| {
+            // No change keeps what no reader could take ([`LawEvidence::left_out`]), so it holds none off.
+            if r.outcome == Outcome::Held("authorityBehind") || r.created_ms > ahead {
+                return false;
+            }
+            let digest = r.digest.as_deref().unwrap_or_default();
+            match r.outcome {
+                Outcome::Admitted => !stands.contains(digest),
+                Outcome::Refused(_) | Outcome::Invalid(_) => false,
+                Outcome::Held(_) | Outcome::NewerFormat => !stands.contains(digest) && refused.contains(digest),
+            }
+        });
+        stands.extend(live.heads.iter().map(|head| head.digest.as_str()));
+        Ok(taken || self.live_heads().iter().any(|head| !stands.contains(head.digest.as_str())))
     }
 }
 

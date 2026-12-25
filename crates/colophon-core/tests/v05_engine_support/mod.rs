@@ -266,6 +266,33 @@ pub fn act(f: &mut Fixture, name: &str, args: Value) -> Finished {
     run(&mut f.account, &f.host, evidence)
 }
 
+/// The acts that let homes in, and what was checked of each: the home at `address` answered with
+/// `request`.
+pub fn home_acts(
+    account: &Account,
+    homes: &[(&str, &[u8])],
+) -> (Vec<(String, Value)>, Vec<Admission>) {
+    homes
+        .iter()
+        .map(|(address, request)| {
+            let args = json!({"request": b64(request), "terms": {"serves": ["home"]}});
+            let home = HomeRequestFetched::from_home(account.id(), address, request).unwrap();
+            (("home.add".to_owned(), args), Admission::Home(home))
+        })
+        .unzip()
+}
+
+/// Let homes in by one change of law, signed by the device key.
+pub fn let_homes_in(f: &mut Fixture, homes: &[(&str, &[u8])]) -> Finished {
+    let (acts, admissions) = home_acts(&f.account, homes);
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_acts_admitting(&acts, admissions, vec![], std::slice::from_ref(&f.d), Some(seed))
+        .unwrap();
+    run(&mut f.account, &f.host, evidence)
+}
+
 pub struct Fixture {
     pub host: Host,
     pub d: String,
@@ -1242,11 +1269,7 @@ pub fn appoint_home(f: &mut Fixture) -> String {
         assert_eq!(f.account.record_due().unwrap().len(), 1);
         return h;
     }
-    act(
-        f,
-        "home.add",
-        json!({"request": b64(&req.raw), "terms": {"serves": ["home"]}}),
-    );
+    let_homes_in(f, &[("https://home.example/", &req.raw)]);
     assert_eq!(f.account.homes().len(), 1);
     h
 }

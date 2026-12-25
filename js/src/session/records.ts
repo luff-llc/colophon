@@ -37,7 +37,7 @@ export interface Controller {
 export interface AccountGrant { namespaces: string[]; declaredWritable: string[]; readable: string[]; writable: string[]; proposalOnly: string[]; expires?: string; writeBudget?: bigint; import: boolean }
 export interface AccountMember {
   id: string; label: string; kind: glue.AccountMemberKind; kindRaw?: string; grant?: AccountGrant; since: bigint; revokedAt?: bigint;
-  writes: bigint; expiresMs?: bigint; provisional: boolean; home: boolean; session: bigint; grantedBy: string[];
+  writes: bigint; expiresMs?: bigint; provisional: boolean; home: boolean; session: bigint; grantedBy: string[]; lastMs?: bigint;
 }
 export interface Standing { kind: glue.StandingKind; controller?: Controller; member?: AccountMember; unknownId?: string }
 export interface Home { id: string; label: string; status: glue.HomeStatus; statusRaw?: string; endpoints: string[]; primary: boolean }
@@ -52,7 +52,7 @@ export interface Pending {
 }
 export interface Receipted { home: string; receivedMs: bigint }
 export interface SeenActivation { seq: bigint; transition: string; signers: string[]; components: string[]; receipted: Receipted[] }
-export interface Owed { member: string; namespace: string; epoch: bigint; provisional: boolean }
+export interface Owed { member: string; namespace: string; epoch: bigint; provisional: boolean; /** This device holds the epoch's key, and so can pass it on. */ held: boolean }
 export interface Notices {
   pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean;
 }

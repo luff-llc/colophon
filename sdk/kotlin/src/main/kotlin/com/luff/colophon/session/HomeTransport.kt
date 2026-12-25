@@ -45,6 +45,8 @@ object HomeLimits {
     /** Steps (requests and calls) in one pass with one home, and passes in one exchange. */
     const val STEPS_PER_PASS = 20_000
     const val PASSES = 4
+    /** Rounds with every home before a change that ends someone's writing: it needs one in which nothing moved. */
+    const val FINAL_PASSES = 16
     /** The longest one exchange with one home may take. */
     const val EXCHANGE_TIME_MS = 180_000L
 

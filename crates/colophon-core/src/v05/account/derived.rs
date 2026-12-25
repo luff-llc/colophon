@@ -539,6 +539,27 @@ impl Derived {
         Ok(derived)
     }
 
+    /// How `records` and `live` are judged under `objects`, this history grown by a candidate
+    /// entry. Nothing is folded or kept but the signature checks.
+    pub(super) fn judged_under(
+        &self,
+        objects: &Objects,
+        records: &[HeldRecord],
+        live: &[HeldRecord],
+        now_ms: i64,
+    ) -> Result<(Judgement, crate::v05::live::LiveJudgement)> {
+        let verdict = verify_history(objects, &Persisted::default(), now_ms);
+        let auth = RecordAuthority::from_verdict(objects, verdict.clone())?
+            .with_modules(self.auth.modules().clone());
+        auth.require_clean()?;
+        let print = auth_print(&verdict, &auth);
+        let mut cache = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let judgement = judge_cached(&auth, &self.keys, records, &mut cache, print);
+        let live =
+            crate::v05::live::judge_live_with(&auth, &self.keys, &judgement, live, None, Some(&mut cache));
+        Ok((judgement, live))
+    }
+
     /// The fold item of one judged record: its position, its view, its author's kind and its
     /// header digest; `None` for a record that does not fold (not admitted, not authenticated,
     /// an unknown payload version, a resolution, or a proposal not accepted). The same code

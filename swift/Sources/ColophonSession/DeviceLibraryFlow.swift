@@ -3271,7 +3271,9 @@ import os
     }
 
     private func protection(for controllers: [Controller]) -> LibraryProtection {
-        let recovery = controllers.filter { $0.form == .webauthn && $0.hasSlot && $0.roles.contains(.recover)
+        // A lock it shares with another key doesn't bring the library back.
+        let alone = session?.libraryOwnerSlots ?? []
+        let recovery = controllers.filter { $0.form == .webauthn && alone.contains([$0.id]) && $0.roles.contains(.recover)
             && !$0.provisional && !$0.suspended }
         if recovery.contains(where: { $0.key.rp == settings.relyingParty }) { return .passkey }
         let raw = controllers.filter { $0.form != .webauthn && $0.roles.contains(.control) && !$0.suspended && !$0.provisional }
