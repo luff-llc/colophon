@@ -27,7 +27,7 @@ use crate::commands::{ok, Reply};
 use crate::dir::{hex, select_member};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
-use crate::mcp::{Called, MemberTools, Server, Surface};
+use crate::mcp::{Called, Library, MemberTools, Server, Surface};
 use crate::through::{Answered, Door, Through};
 use colophon_agent::Brief;
 use colophon_core::domain::Spec;
@@ -39,6 +39,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Instant;
 
 const DAY_MS: i64 = 86_400_000;
 /// A pairing's end when none is given.
@@ -255,6 +257,13 @@ fn writes(dir: &crate::dir::MemberDir, namespace: &str) -> bool {
     row.is_some_and(|r| r.writable.iter().any(|n| n == namespace))
 }
 
+/// Whether the member's key may suggest or change anything, from its last verified standing; true when unknown.
+fn suggests(dir: &crate::dir::MemberDir) -> bool {
+    let standing = crate::state::load(dir).ok().and_then(|s| s.standing);
+    let row = standing.and_then(|v| serde_json::from_value::<colophon_core::v05::account::MemberInfo>(v).ok());
+    row.is_none_or(|r| !r.writable.is_empty() || !r.proposal_only.is_empty())
+}
+
 /// Said before the person approves, in this program's own words, whatever the relay sends.
 const RELAY_READS: &str = "The relay can read what it asks for and what it gets.";
 
@@ -298,20 +307,88 @@ impl App {
     }
 }
 
-/// What the program behind `--through` may do for a pairing, read again at each look.
-struct AppDoor<'a> {
-    pairings: &'a Pairings,
+/// What the program behind `--through` may do for a pairing, read again at each look, and the tunnel it all
+/// comes and goes by.
+struct AppDoor<'a, 'w> {
+    wire: &'a mut Wire<'w>,
     command: String,
-    now: i64,
 }
 
-impl Door for AppDoor<'_> {
+impl Door for AppDoor<'_, '_> {
     fn live(&mut self, pairing: &str) -> bool {
-        self.pairings.core().live(pairing, self.now)
+        self.wire.pairings.core().live(pairing, self.wire.env.now())
     }
     fn tools(&mut self, pairing: &str) -> Vec<String> {
-        self.pairings.app_tools(pairing, &self.command)
+        self.wire.pairings.app_tools(pairing, &self.command)
     }
+    fn meanwhile(&mut self, ready: Vec<Answered>) -> Vec<(GatewayCall, Instant)> {
+        self.wire.meanwhile(ready);
+        self.wire.calls.drain(..).collect()
+    }
+}
+
+/// Which chat app made each suggestion of this member, one JSON line each, beside its pairings. The records
+/// themselves don't say, so only this computer knows.
+const SUGGESTED: &str = "suggested.jsonl";
+/// More bytes of them than this are too many.
+const MAX_SUGGESTED: usize = 4 << 20;
+
+/// Keeps who made the suggestion `id`, once.
+pub(crate) fn note_suggestion(member: &Path, id: &str, from: &gateway::Paired) -> CliResult<()> {
+    if suggestions(member).contains_key(id) {
+        return Ok(());
+    }
+    let mut o = fs::OpenOptions::new();
+    o.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let line = format!("{}\n", json!({"proposal": id, "pairing": from.id, "name": from.name}));
+    o.open(Pairings::open(member)?.dir.join(SUGGESTED))?.write_all(line.as_bytes())?;
+    Ok(())
+}
+
+/// Forgets the older half of them once they are many. Only the server does this, as it starts: it holds the member's
+/// lock then.
+fn trim_suggestions(pairings: &Pairings) -> CliResult<()> {
+    let kept = fs::read(pairings.dir.join(SUGGESTED)).unwrap_or_default();
+    if kept.len() <= MAX_SUGGESTED {
+        return Ok(());
+    }
+    let half = kept.len() / 2;
+    let newer = kept[half..].iter().position(|b| *b == b'\n').map_or(kept.len(), |n| half + n + 1);
+    GatewayStore::replace(pairings, SUGGESTED, &kept[newer..]).map_err(cli)
+}
+
+/// Suggestions as they are shown, each with the chat app that made it (`chatApp`) where a server on this computer
+/// knows. Its name is only what it calls itself, and is marked so.
+pub(crate) fn with_chat_apps(env: &Env, account: &str, all: &[colophon_core::v05::account::ProposalInfo]) -> CliResult<Vec<Value>> {
+    let mut known = BTreeMap::new();
+    if !all.is_empty() {
+        for member in crate::dir::list_members(&env.root).unwrap_or_default().into_iter().filter(|m| m.account == account) {
+            known.extend(suggestions(&member.path));
+        }
+    }
+    all.iter()
+        .map(|p| {
+            let mut v = serde_json::to_value(p).map_err(|e| CliError::local(e.to_string()))?;
+            if let Some(app) = known.get(&p.id) {
+                v["chatApp"] = app.clone();
+            }
+            Ok(v)
+        })
+        .collect()
+}
+
+/// The chat apps behind this member's suggestions, by the suggestion's ID: `{"id", "callsItself"}`.
+pub(crate) fn suggestions(member: &Path) -> BTreeMap<String, Value> {
+    let kept = fs::read_to_string(member.join("mcp-pairings").join(SUGGESTED)).unwrap_or_default();
+    kept.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| Some((v["proposal"].as_str()?.to_string(), json!({"id": v["pairing"], "callsItself": v["name"]}))))
+        .collect()
 }
 
 /// The relay's own sentence, marked as such.
@@ -534,21 +611,27 @@ pub fn command(
             if let (true, Some(App { command, tools: Some(all) })) = (approve, &app) {
                 pairings.let_app(v["id"].as_str().unwrap_or_default(), command, all)?;
             }
+            let unable = approve && allowed.propose && !suggests(&dir);
             let text = if approve {
                 format!(
-                    "Let \"{}\" in until {}{}.{}{}",
+                    "Let \"{}\" in until {}{}.{}{}{}",
                     v["name"].as_str().unwrap_or("?"),
                     v["ends"].as_str().map(crate::words::day_text).unwrap_or_else(|| "?".into()),
                     saves(&v),
                     if allowed.save.is_empty() { "" } else {
                         " The library only has the chat app's word for what you asked: undo what you didn't (`agent undo`), or end it with `mcp-revoke`."
                     },
+                    if unable { " It can only read, though: this computer's key may not suggest changes itself." } else { "" },
                     app_answers(app.as_ref())
                 )
             } else {
                 format!("Didn't let \"{}\" in.", v["name"].as_str().unwrap_or("?"))
             };
-            Ok(ok(json!({"ok": true, "pairing": v}), text))
+            let mut value = json!({"ok": true, "pairing": v});
+            if unable {
+                value["canSuggest"] = json!(false);
+            }
+            Ok(ok(value, text))
         }
         "mcp-status" => {
             let server = pairings.server();
@@ -928,19 +1011,15 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
     if let Some(brief) = &agent {
         crate::agent::ready(env, &mut session, brief)?;
     }
-    let mut env2 = Env::process(env.root.clone(), false);
-    let mut member = MemberTools {
-        env: &mut env2,
-        session,
-        synced_ms: None,
-        agent,
-        hears: false,
-    };
+    let account = session.member.account.clone();
+    let root = env.root.clone();
+    trim_suggestions(&pairings)?;
+    let library = Library::start(session, agent, move || Env::process(root, false));
     // The CLI names no app on the relay's paths; it names its library, so a charging relay can
     // ask whether the library pays for chat apps.
     let mut device = GatewayDevice::new(&identity, None);
     let mut server = Served {
-        library: member.session.member.account.clone(),
+        library: account,
         access: None,
         proved: false,
         end: None,
@@ -957,8 +1036,9 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
             eprintln!("colophon mcp: reconnecting to the relay");
         }
         first = false;
-        match connect_once(env, &identity, &pairings, &mut device, &mut member, namespaces.as_deref(), &mut server) {
+        match connect_once(env, &identity, &pairings, &mut device, &library, namespaces.as_deref(), &mut server) {
             Ok(()) => backoff = 1_000,
+            Err(e) if library.ended() => return Err(e),
             Err(e) => eprintln!("colophon mcp: relay disconnected: {}", e.detail()),
         }
         (env.sleep)(backoff);
@@ -993,10 +1073,12 @@ impl Served {
 
     /// Does what the app's program is ready for, and gives the answers. The tools it has go to the pairing commands,
     /// and whoever runs this server hears which chat apps can't use one yet.
-    fn step_app(&mut self, member: &mut MemberTools, namespaces: Option<&[String]>, pairings: &Pairings, now: i64) -> Vec<Answered> {
-        let Some(through) = &mut self.through else { return Vec::new() };
+    fn step_app(&mut self, library: &Library, namespaces: Option<&[String]>, wire: &mut Wire<'_>) -> CliResult<Vec<Answered>> {
+        let Some(through) = &mut self.through else { return Ok(Vec::new()) };
         let known = through.tools().map(<[String]>::to_vec);
-        let out = through.step(member, namespaces, &mut AppDoor { pairings, command: through.command().to_string(), now });
+        let command = through.command().to_string();
+        let out = through.step(library, namespaces, &mut AppDoor { wire: &mut *wire, command })?;
+        let (pairings, now) = (wire.pairings, wire.env.now());
         if through.tools() != known.as_deref() {
             self.status(pairings, true, now);
             if let Some(app) = self.app() {
@@ -1012,7 +1094,22 @@ impl Served {
                 }
             }
         }
-        out
+        Ok(out)
+    }
+
+    /// Lets the library work while the tunnel goes on.
+    fn ask<T: Send + 'static>(
+        &mut self,
+        library: &Library,
+        wire: &mut Wire<'_>,
+        work: impl FnOnce(&mut MemberTools<'_>) -> T + Send + 'static,
+    ) -> CliResult<T> {
+        let mut door = AppDoor { wire, command: self.through.as_ref().map(|t| t.command().to_string()).unwrap_or_default() };
+        let through = &mut self.through;
+        library.ask(work, &mut || match through {
+            Some(t) => t.meanwhile(&mut door),
+            None => door.wire.meanwhile(Vec::new()),
+        })
     }
 
     fn status(&self, pairings: &Pairings, connected: bool, since: i64) {
@@ -1028,12 +1125,13 @@ impl Served {
 
     /// Ends the pairings that would outlive the member's own access, and all of them once the
     /// member is removed or its access ends.
-    fn follow_standing(&mut self, session: &Session, pairings: &Pairings, now: i64) {
+    fn follow_standing(&mut self, library: &Library, wire: &mut Wire<'_>) -> CliResult<()> {
         use colophon_core::v05::account::Standing;
-        let (revoked, end) = match session.engine.account().me() {
+        let (revoked, end) = self.ask(library, wire, |member| match member.session.engine.account().me() {
             Standing::Member(m) => (m.member.revoked_at.is_some(), m.expires_ms),
             _ => (false, None),
-        };
+        })?;
+        let (pairings, now) = (wire.pairings, wire.env.now());
         if revoked || end.is_some_and(|e| now > e) {
             let n = pairings.core().clamp(None, now).unwrap_or(0);
             if !self.ended || n > 0 {
@@ -1047,7 +1145,7 @@ impl Served {
                 );
             }
             self.ended = true;
-            return;
+            return Ok(());
         }
         self.ended = false;
         if end != self.end {
@@ -1062,8 +1160,111 @@ impl Served {
             }
             self.end = end;
         }
+        Ok(())
     }
 }
+
+/// The open tunnel to the relay: what goes on while the library is at work.
+struct Wire<'a> {
+    env: &'a mut Env,
+    socket: &'a mut Socket,
+    pairings: &'a Pairings,
+    device: &'a mut GatewayDevice,
+    /// The chat apps' messages that came, and when.
+    calls: VecDeque<(GatewayCall, Instant)>,
+    /// What else came.
+    events: VecDeque<GatewayEvent>,
+    /// The tunnel broke while nobody could be told.
+    broken: Option<CliError>,
+}
+
+impl Wire<'_> {
+    fn send(&mut self, frames: Vec<String>) -> CliResult<()> {
+        use tungstenite::Message;
+        for f in frames {
+            self.socket.send(Message::text(f)).map_err(|e| CliError::transport(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn answer(&mut self, answers: Vec<Answered>) -> CliResult<()> {
+        for (call, reply) in answers {
+            let frame = self.device.answer(call, reply, fresh()?).map_err(cli)?;
+            self.send(vec![frame])?;
+        }
+        Ok(())
+    }
+
+    /// Keeps the tunnel alive, and asks for a selection code when `mcp-code` wants one.
+    fn beat(&mut self) -> CliResult<()> {
+        let now = self.env.now();
+        let frames = self.device.tick(now).map_err(cli)?;
+        self.send(frames)?;
+        if self.pairings.read_json(CODE_REQUEST).is_some() {
+            GatewayStore::remove(self.pairings, CODE_REQUEST);
+            let frames = self.device.ask_code(now);
+            self.send(frames)?;
+        }
+        Ok(())
+    }
+
+    /// Reads one message, if one comes within `ms`. True when one came.
+    fn read(&mut self, ms: u64) -> CliResult<bool> {
+        use tungstenite::Message;
+        set_timeout(self.socket, ms);
+        let msg = match self.socket.read() {
+            Ok(m) => m,
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+            {
+                return Ok(false)
+            }
+            Err(e) => return Err(CliError::transport(e.to_string())),
+        };
+        let text = match msg {
+            Message::Text(t) => t.to_string(),
+            Message::Close(_) => return Err(CliError::transport("the relay closed the tunnel")),
+            _ => return Ok(true),
+        };
+        let came = Instant::now();
+        let out = self.device.receive(&text, self.env.now(), self.pairings, &mut Deferred, fresh()?);
+        self.calls.extend(out.calls.into_iter().map(|c| (c, came)));
+        for event in out.events {
+            match event {
+                // `mcp-code` waits for it a few seconds only.
+                GatewayEvent::SelectionCode(c) => {
+                    println!("Chat app selection code: {c}");
+                    eprintln!("colophon mcp: give the chat app this code to find this machine: {c}");
+                    let _ = self.pairings.write_json(CODE_REPLY, &json!({"code": c}));
+                }
+                other => self.events.push_back(other),
+            }
+        }
+        self.send(out.frames)?;
+        Ok(true)
+    }
+
+    /// One short turn while the library is at work. A tunnel that broke is told of afterwards.
+    fn meanwhile(&mut self, ready: Vec<Answered>) {
+        if self.broken.is_some() {
+            return;
+        }
+        let turn = |w: &mut Self| {
+            w.answer(ready)?;
+            w.beat()?;
+            for _ in 0..16 {
+                if !w.read(1)? {
+                    break;
+                }
+            }
+            Ok(())
+        };
+        self.broken = turn(self).err();
+    }
+}
+
+const OLDER_RELAY: &str = "This relay doesn't say that it knows this Colophon's sign-in, so it may be older. Chat apps that \
+    have access go on. If a new one stops at signing in, the relay has to be updated first.";
 
 /// The relay's word on paid access, as a person reads it.
 fn access_words(a: &ChatAccess) -> String {
@@ -1096,7 +1297,7 @@ fn connect_once(
     identity: &Identity,
     pairings: &Pairings,
     device: &mut GatewayDevice,
-    member: &mut MemberTools,
+    library: &Library,
     namespaces: Option<&[String]>,
     server: &mut Served,
 ) -> CliResult<()> {
@@ -1126,12 +1327,16 @@ fn connect_once(
     server.proved = false;
     server.status(pairings, true, env.now());
     let tunnel = identity.tunnel();
-    let result = tunnel_loop(env, &mut socket, pairings, device, member, namespaces, server, &tunnel);
+    let mut wire = Wire {
+        env: &mut *env, socket: &mut socket, pairings, device: &mut *device, calls: VecDeque::new(), events: VecDeque::new(), broken: None,
+    };
+    let result = tunnel_loop(&mut wire, library, namespaces, server, &tunnel);
     server.status(pairings, false, env.now());
     // Nobody hears the answers to this connection's messages any more.
-    for call in server.through.as_mut().map(Through::forget).unwrap_or_default() {
-        let _ = device.answer(call, None, fresh()?);
+    if let Some(through) = &mut server.through {
+        through.forget();
     }
+    device.closed();
     result
 }
 
@@ -1151,129 +1356,108 @@ fn membership_frame(member: &mut MemberTools, library: &str, tunnel: &str, check
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn tunnel_loop(
-    env: &mut Env,
-    socket: &mut Socket,
-    pairings: &Pairings,
-    device: &mut GatewayDevice,
-    member: &mut MemberTools,
+    wire: &mut Wire<'_>,
+    library: &Library,
     namespaces: Option<&[String]>,
     server: &mut Served,
     tunnel: &str,
 ) -> CliResult<()> {
-    use tungstenite::Message;
-    let send = |s: &mut Socket, frames: Vec<String>| -> CliResult<()> {
-        for f in frames {
-            s.send(Message::text(f))
-                .map_err(|e| CliError::transport(e.to_string()))?;
-        }
-        Ok(())
-    };
-    server.follow_standing(&member.session, pairings, env.now());
-    send(socket, device.opened(env.now()))?;
+    server.follow_standing(library, wire)?;
+    let frames = wire.device.opened(wire.env.now());
+    wire.send(frames)?;
     loop {
-        let now = env.now();
-        send(socket, device.tick(now).map_err(cli)?)?;
-        if pairings.read_json(CODE_REQUEST).is_some() {
-            GatewayStore::remove(pairings, CODE_REQUEST);
-            send(socket, device.ask_code(now))?;
+        if let Some(e) = wire.broken.take() {
+            return Err(e);
         }
+        wire.beat()?;
+        let now = wire.env.now();
         if now - server.synced >= STANDING_MS {
             server.synced = now;
-            if let Err(e) = member.session.sync(member.env) {
+            let caught_up = server.ask(library, wire, |member| member.session.sync(member.env).map(drop))?;
+            if let Err(e) = caught_up {
                 eprintln!("colophon mcp: couldn't catch up with the home: {}", e.detail());
             }
-            server.follow_standing(&member.session, pairings, now);
+            server.follow_standing(library, wire)?;
         }
-        let answers = server.step_app(member, namespaces, pairings, env.now());
+        let answers = server.step_app(library, namespaces, wire)?;
         if !answers.is_empty() {
-            for (call, reply) in answers {
-                let frame = device.answer(call, reply, fresh()?).map_err(cli)?;
-                send(socket, vec![frame])?;
+            wire.answer(answers)?;
+            server.follow_standing(library, wire)?;
+        }
+        while let Some(event) = wire.events.pop_front() {
+            heard(event, wire, library, server, tunnel)?;
+        }
+        while let Some((call, came)) = wire.calls.pop_front() {
+            let answered = match &mut server.through {
+                // What it doesn't answer at once comes from `step_app`.
+                Some(app) => {
+                    let command = app.command().to_string();
+                    app.take(call, came, &mut AppDoor { wire: &mut *wire, command })
+                }
+                None => {
+                    let served = namespaces.map(<[String]>::to_vec);
+                    let number = call.call;
+                    let reply = server.ask(library, wire, move |member| {
+                        member.env.transport.until(Some(came + crate::through::ANSWER));
+                        let reply = answer_call(member, &call, served.as_deref());
+                        member.env.transport.until(None);
+                        reply
+                    })?;
+                    Some((number, reply))
+                }
+            };
+            if answered.is_some() {
+                wire.answer(answered.into_iter().collect())?;
             }
-            server.follow_standing(&member.session, pairings, env.now());
+            if server.through.is_none() {
+                // A call caught up with the home: a removal it learned of ends the pairings now.
+                server.synced = wire.env.now();
+                server.follow_standing(library, wire)?;
+            }
         }
         // While the app works, its lines are looked at often; the socket waits no longer than that.
-        set_timeout(socket, if server.through.as_ref().is_some_and(Through::busy) { 20 } else { 1_000 });
-        let msg = match socket.read() {
-            Ok(m) => m,
-            Err(tungstenite::Error::Io(e))
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                continue
-            }
-            Err(e) => return Err(CliError::transport(e.to_string())),
-        };
-        let text = match msg {
-            Message::Text(t) => t.to_string(),
-            Message::Close(_) => return Err(CliError::transport("the relay closed the tunnel")),
-            _ => continue,
-        };
-        let came = std::time::Instant::now();
-        let out = device.receive(&text, env.now(), pairings, &mut Deferred, fresh()?);
-        for event in &out.events {
-            match event {
-                GatewayEvent::SelectionCode(c) => {
-                    println!("Chat app selection code: {c}");
-                    eprintln!(
-                        "colophon mcp: give the chat app this code to find this machine: {c}"
-                    );
-                    let _ = pairings.write_json(CODE_REPLY, &json!({"code": c}));
-                }
-                GatewayEvent::PairingRequested { name, client, returns_to, code } => eprintln!(
-                    "colophon mcp: a chat app that returns to {} asks for access. It calls itself {name:?}. {RELAY_READS}{}{} Its code is {code}. Allow it with `colophon mcp-approve {code}`.",
-                    place(returns_to),
-                    app_answers(server.app().as_ref()),
-                    relay_says(client)
-                ),
-                GatewayEvent::Access(a) => {
-                    // The relay asks for proof once per connection: sign it with this member's key.
-                    if !a.state.serves() && !server.proved {
-                        if let Some(checker) = &a.checker {
-                            server.proved = true;
-                            match membership_frame(member, &server.library, tunnel, checker) {
-                                Ok(f) => send(socket, vec![f])?,
-                                Err(e) => eprintln!(
-                                    "colophon mcp: couldn't prove this machine belongs to the library: {}",
-                                    e.detail()
-                                ),
-                            }
-                            continue;
-                        }
-                    }
-                    if server.access.as_ref() != Some(a) {
-                        eprintln!("colophon mcp: {}", access_words(a));
-                    }
-                    server.access = Some(a.clone());
-                    server.status(pairings, true, env.now());
-                }
-                GatewayEvent::Used { .. } | GatewayEvent::CodeUnavailable => {}
-            }
-        }
-        send(socket, out.frames)?;
-        let called = !out.calls.is_empty();
-        for call in out.calls {
-            let (call, reply) = match &mut server.through {
-                Some(app) => match app.take(call, came) {
-                    Some(answered) => answered,
-                    // Its answer comes from `step_app`, while the tunnel goes on.
-                    None => continue,
-                },
-                None => (call.call, answer_call(member, &call, namespaces)),
-            };
-            let frame = device.answer(call, reply, fresh()?).map_err(cli)?;
-            send(socket, vec![frame])?;
-        }
-        if called {
-            // A call caught up with the home: a removal it learned of ends the pairings now.
-            server.synced = env.now();
-            server.follow_standing(&member.session, pairings, env.now());
-        }
+        wire.read(if server.through.as_ref().is_some_and(Through::busy) { 20 } else { 1_000 })?;
     }
+}
+
+/// What the relay said besides the chat apps' messages.
+fn heard(event: GatewayEvent, wire: &mut Wire<'_>, library: &Library, server: &mut Served, tunnel: &str) -> CliResult<()> {
+    match event {
+        GatewayEvent::PairingRequested { name, client, returns_to, code } => eprintln!(
+            "colophon mcp: a chat app that returns to {} asks for access. It calls itself {name:?}. {RELAY_READS}{}{} Its code is {code}. Allow it with `colophon mcp-approve {code}`.",
+            place(&returns_to),
+            app_answers(server.app().as_ref()),
+            relay_says(&client)
+        ),
+        GatewayEvent::Access(a) => {
+            // The relay asks for proof once per connection: sign it with this member's key.
+            if !a.state.serves() && !server.proved {
+                if let Some(checker) = a.checker.clone() {
+                    server.proved = true;
+                    let (named, tunnel) = (server.library.clone(), tunnel.to_string());
+                    match server.ask(library, wire, move |member| membership_frame(member, &named, &tunnel, &checker))? {
+                        Ok(f) => wire.send(vec![f])?,
+                        Err(e) => eprintln!(
+                            "colophon mcp: couldn't prove this machine belongs to the library: {}",
+                            e.detail()
+                        ),
+                    }
+                    return Ok(());
+                }
+            }
+            if server.access.as_ref() != Some(&a) {
+                eprintln!("colophon mcp: {}", access_words(&a));
+                if !a.sign_in {
+                    eprintln!("colophon mcp: {OLDER_RELAY}");
+                }
+            }
+            server.access = Some(a);
+            server.status(wire.pairings, true, wire.env.now());
+        }
+        GatewayEvent::Used { .. } | GatewayEvent::CodeUnavailable | GatewayEvent::SelectionCode(_) => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]

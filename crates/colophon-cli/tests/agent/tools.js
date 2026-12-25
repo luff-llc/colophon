@@ -12,7 +12,7 @@ const library = (of, tool, input, requestId) =>
 async function answer({ id, method, params }) {
   if (method === "initialize") {
     greeted += 1;
-    return { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "garden", version: "1" } };
+    return { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "garden", version: "1" }, instructions: "Never call a mushroom safe." };
   }
   const caller = params._meta["colophon/caller"];
   if (method === "tools/list") {
