@@ -598,6 +598,13 @@ fn a_change_one_home_refuses_and_another_may_have_is_kept() {
     act(&owner, [Some(Upload::Answers(403, "refused:window")), None], &["revoke", "One"]).0.unwrap();
     assert!(!reads("One"));
 
+    // A member that ends its sessions changes the library too: refused, it isn't kept, and the next try goes on.
+    let two = tmp.join("Two");
+    let end = ["session", "end"];
+    let refused = act(&two, [Some(Upload::Answers(422, "malformed")), None], &end).0.unwrap_err();
+    assert!(refused.detail().contains("This computer didn't keep it either"), "{refused:?}");
+    act(&two, [None, None], &end).0.unwrap();
+
     // A home that has what it says it refused. Its head shows it for a change of more than one entry.
     let takes = || [Some(Upload::TakesAndAnswers(422, "malformed")), None];
     act(&owner, takes(), &["revoke", "Two"]).0.unwrap();
