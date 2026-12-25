@@ -2644,3 +2644,168 @@ fn a_waiting_change_names_whom_it_takes_newer_access_from() {
     rig.owner_ok(&["law", "enact", proposal, "--drop-late-writes", "--yes"]);
     assert!(rig.diag.borrow().iter().any(|l| l.contains("\"Helper\" was given access after this change was signed")));
 }
+
+/// A security key's request for `library`: registered, then touched once, with its PIN, over that library's ID.
+fn security_key_request(library: &str, signs_for: &str, scalar: u8, label: &str) -> String {
+    security_key_asks(library, signs_for, scalar, 0x05, &json!({"label": label}))
+}
+
+/// The same with the authenticator's `flags`, and `more` in the descriptor.
+fn security_key_asks(library: &str, signs_for: &str, scalar: u8, flags: u8, more: &Value) -> String {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+    use colophon_core::v05::account::{new_key_statement, proven_key};
+    let secret = p256::ecdsa::SigningKey::from_slice(&[scalar; 32]).unwrap();
+    let point = secret.verifying_key().to_encoded_point(false);
+    let mut controller = json!({"key": {"form": "webauthn", "signing": STANDARD.encode(point.as_bytes()), "rp": support::RP,
+        "credential": STANDARD.encode([scalar])}, "roles": ["approve", "control", "recover"]});
+    for (name, v) in more.as_object().unwrap() {
+        match name.as_str() {
+            "authorityOrigins" => controller["key"][name] = v.clone(),
+            _ => controller[name] = v.clone(),
+        }
+    }
+    let statement = new_key_statement(signs_for, &controller).unwrap();
+    let touch = colophon_core::keys::testing::SyntheticAuthenticator::from_scalar(&[scalar; 32]).unwrap()
+        .assertion(&statement, support::RP, support::ORIGIN, flags, false).unwrap();
+    let proven = proven_key(signs_for, &controller, &SignatureResult {
+        signature: touch.signature,
+        assertion: Some((touch.assertion.authenticator_data, touch.assertion.client_data)),
+    }).unwrap();
+    let line = json!({"keyRequest": 1, "account": library, "controller": controller, "proof": proven["proof"]});
+    URL_SAFE_NO_PAD.encode(line.to_string())
+}
+
+/// After a move: new keys in place of the one the tool made, two security keys, and a second key
+/// that has to agree. The first key goes last, and every step is previewed.
+#[test]
+fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
+    let rig = Rig::new();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let old = made["account"].as_str().unwrap();
+    rig.owner_ok(&["--as", &format!("{old}/device"), "write", "notes", "createNotebook", r#"{"id":"one","title":"One"}"#]);
+    let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    assert!(preview["updateFirst"].as_str().unwrap().contains("every home and app"));
+    let moved = rig.owner_ok(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]);
+    let new = moved["into"].as_str().unwrap();
+    let (first, device) = (format!("{new}/owner"), format!("{new}/device"));
+    let first_ok = |argv: &[&str]| rig.owner_ok(&[&["--as", &first][..], argv].concat());
+    let text = |v: &Value, name: &str| v[name].as_str().unwrap_or_else(|| panic!("{v:#}")).to_owned();
+    let refused = |root: &Path, argv: &[&str]| match rig.run(root, argv) {
+        Err(e) => e.detail().to_owned(),
+        Ok(r) => panic!("{argv:?}: {}", r.value),
+    };
+    let place = first_ok(&["address"]);
+    let (address, home) = (text(&place, "address"), text(&place, "home"));
+
+    // a. A key made in another folder joins, and opens the library on its own.
+    let asked = rig.agent_ok(&["keys", "request", &address, "--label", "New key"]);
+    let request = text(&asked, "request");
+    first_ok(&["keys", "add", &request, "--dry-run"]);
+    assert_eq!(first_ok(&["keys"])["keys"].as_array().unwrap().len(), 1, "a preview adds nothing");
+    first_ok(&["keys", "add", &request, "--check", &text(&asked, "check"), "--yes"]);
+    assert!(rig.agent_ok(&["read", "notes"]).to_string().contains("One"));
+    let founder = text(&first_ok(&["keys"])["keys"].as_array().unwrap().iter().find(|k| k["thisComputer"] == true).unwrap().clone(), "key");
+    // With no security key or passkey left to fall back on, removing a key says so.
+    let warned = |argv: &[&str]| {
+        rig.diag.borrow_mut().clear();
+        rig.agent_ok(argv);
+        let said = rig.diag.borrow().join("\n");
+        assert!(said.contains("\"New key\" (device key, opens the library)"), "{said}");
+        assert!(said.contains("only \"New key\" opens it by itself then"), "{said}");
+        said.contains("None of them is a security key")
+    };
+    assert!(warned(&["keys", "remove", &founder, "--dry-run"]));
+
+    // b. Two security keys. An app registers them; what it hands over is checked and shown here.
+    let how = rig.agent_ok(&["keys", "request", &address, "--label", "Blue", "--security-key"]);
+    assert_eq!((&how["registered"], how["steps"].as_array().unwrap().len()), (&json!(false), 4));
+    let (blue, green) = (security_key_request(new, new, 21, "Blue"), security_key_request(new, new, 22, "Green"));
+    // A touch meant for the old library is not one for this one.
+    let elsewhere = security_key_request(new, old, 21, "Blue");
+    assert!(refused(&rig.agent_root, &["keys", "add", &elsewhere, "--yes"]).contains("isn't signed by the key"));
+    rig.agent_ok(&["keys", "add", &blue, "--dry-run"]);
+    assert_eq!(rig.agent_ok(&["keys"])["keys"].as_array().unwrap().len(), 2, "a preview adds nothing");
+    // One that was only touched could sign no change, and what the preview wouldn't show is not taken.
+    let no_pin = security_key_asks(new, new, 21, 0x01, &json!({"label": "Blue"}));
+    assert!(refused(&rig.agent_root, &["keys", "add", &no_pin, "--yes"]).contains("without its PIN"));
+    // Nor does one get in without its signature.
+    let unsigned = {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let mut line: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&blue).unwrap()).unwrap();
+        line.as_object_mut().unwrap().remove("proof");
+        URL_SAFE_NO_PAD.encode(line.to_string())
+    };
+    assert!(refused(&rig.agent_root, &["keys", "add", &unsigned, "--yes"]).contains("no proof that the device holds the key"));
+    for more in [json!({"label": "Blue", "roles": ["control", "other"]}), json!({"label": "Blue", "holder": "me"})] {
+        let line = security_key_asks(new, new, 21, 0x05, &more);
+        assert!(refused(&rig.agent_root, &["keys", "add", &line, "--yes"]).contains("nothing else can be asked"));
+    }
+    assert!(refused(&rig.agent_root, &["keys", "add", &blue, "--unlimited", "--yes"]).contains("nothing else can be asked"));
+    let elsewhere = security_key_asks(new, new, 21, 0x05, &json!({"label": "Blue", "authorityOrigins": [support::ORIGIN, format!("https://keys.{}", support::RP)]}));
+    rig.diag.borrow_mut().clear();
+    rig.agent_ok(&["keys", "add", &elsewhere, "--dry-run"]);
+    assert!(rig.diag.borrow().join("\n").contains("https://keys."), "{:?}", rig.diag.borrow());
+    for line in [&blue, &green] {
+        rig.agent_ok(&["keys", "add", line, "--yes"]);
+    }
+
+    // Now the first key goes, signed by the new one. The old folder's device goes on.
+    assert!(!warned(&["keys", "remove", &founder, "--yes"]));
+    let keys = rig.agent_ok(&["keys"]);
+    let mut labels: Vec<_> = keys["keys"].as_array().unwrap().iter()
+        .map(|k| (text(k, "label"), text(k, "form"), k["hasSlot"] == true, k["changesKeys"] == true)).collect();
+    labels.sort();
+    assert_eq!(labels, [("Blue".into(), "webauthn".into(), false, true), ("Green".into(), "webauthn".into(), false, true),
+        ("New key".into(), "raw".into(), true, true)]);
+    assert!(rig.owner(&["--as", &first, "keys", "remove", "Blue", "--yes"]).is_err(), "the first key signs nothing now");
+    rig.owner_ok(&["--as", &device, "write", "notes", "createNotebook", r#"{"id":"two","title":"Two"}"#]);
+    assert!(rig.agent_ok(&["read", "notes"]).to_string().contains("Two"));
+
+    // c. A second key that has to agree, in a folder of its own.
+    let cosigner = rig.agent_root.with_extension("cosigner");
+    let asked = rig.ok(&cosigner, &["keys", "request", &address, "--label", "Cosigner", "--owner"]);
+    let request = text(&asked, "request");
+    rig.agent_ok(&["keys", "add", &request, "--check", &text(&asked, "check"), "--yes"]);
+    assert_eq!(rig.ok(&cosigner, &["keys"])["together"], true);
+    let its_device = text(&rig.ok(&cosigner, &["cosign"])["waiting"][0], "cosign");
+    let answer = rig.agent_ok(&["cosign", &its_device, "--yes"]);
+    rig.ok(&cosigner, &["cosign", &text(&answer, "answer")]);
+
+    let helpers = rig.agent_root.with_extension("helpers");
+    let ask = |label: &str| {
+        let asked = rig.ok(&helpers.join(label), &["request", "--account", new, "--home", &home,
+            "--label", label, "--read", "notes"]);
+        text(&rig.agent_ok(&["approve", &text(&asked, "request"), "--yes"]), "cosign")
+    };
+    let waiting = |root: &Path| rig.ok(root, &["cosign"])["waiting"].as_array().unwrap().len();
+    // One waits, is shown, and is approved.
+    let change = ask("Yes");
+    assert_eq!(waiting(&rig.agent_root), 1);
+    assert!(rig.run(&helpers.join("Yes"), &["read", "notes"]).is_err(), "it waits for the other key");
+    let shown = rig.ok(&cosigner, &["cosign", &change, "--dry-run"]);
+    assert_eq!(shown["shows"]["carries"]["members"][0]["label"], "Yes");
+    let answer = rig.ok(&cosigner, &["cosign", &change, "--yes"]);
+    assert_eq!(rig.agent_ok(&["cosign", &text(&answer, "answer")])["done"], true);
+    assert!(rig.ok(&helpers.join("Yes"), &["read", "notes"]).to_string().contains("Two"));
+    // One is called off where it was made, and nowhere else. An answer that comes later completes nothing.
+    let change = ask("No");
+    let answer = rig.ok(&cosigner, &["cosign", &change, "--yes"]);
+    assert!(refused(&cosigner, &["cosign", &change, "--call-off"]).contains("only the one that made it"));
+    assert_eq!(waiting(&rig.agent_root), 1);
+    rig.agent_ok(&["cosign", &change, "--call-off"]);
+    assert_eq!(waiting(&rig.agent_root), 0);
+    assert!(refused(&rig.agent_root, &["cosign", &text(&answer, "answer")]).contains("no change made here waits"));
+    assert!(rig.run(&helpers.join("No"), &["read", "notes"]).is_err());
+    let members = rig.agent_ok(&["members"]).to_string();
+    assert!(members.contains("\"Yes\"") && !members.contains("\"No\""), "{members}");
+    // A third security key still joins, as this owner's, once both agree.
+    let red = security_key_request(new, new, 23, "Red");
+    let half = rig.agent_ok(&["keys", "add", &red, "--yes"]);
+    let answer = rig.ok(&cosigner, &["cosign", &text(&half, "cosign"), "--yes"]);
+    rig.agent_ok(&["cosign", &text(&answer, "answer")]);
+    assert_eq!(rig.agent_ok(&["keys"])["keys"].as_array().unwrap().len(), 5);
+    for folder in [cosigner, helpers] {
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}

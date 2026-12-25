@@ -358,7 +358,10 @@ fn two_owners_install_a_module_together() {
     // The kinds need both owners, then the grants do.
     let half = run(&one, p, &install(&["--yes"]));
     assert_eq!(half["waiting"], true, "{half}");
-    let kinds = line(&half, "cosign");
+    // The one who asked may think again: then nothing waits, and the same command asks anew.
+    assert_eq!(run(&one, p, &["cosign", &line(&half, "cosign"), "--call-off"])["ok"], true);
+    assert_eq!(run(&one, p, &["cosign"])["waiting"], json!([]));
+    let kinds = line(&run(&one, p, &install(&["--yes"])), "cosign");
     let shown = run(&two, p, &["cosign", &kinds, "--dry-run"]).to_string();
     assert!(shown.contains("notes.tidy") && shown.contains("tidied"), "{shown}");
     assert_eq!(both(&kinds, &one, &two)["done"], true);

@@ -299,15 +299,17 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
         // A chat app reached through a relay reads this app and no more, unless the person lets it.
         let mut chat = |allowed: &Allowed, tool: &str, input: Value| {
             let from = Paired { id: "a".into(), name: "Chat".into(), allowed: allowed.clone() };
-            let body = if tool == "list" { list.clone() } else { message(tool, input) };
+            let tool = if tool.starts_with("agent_") { format!("garden__{tool}") } else { tool.to_string() };
+            let body = if tool == "list" { list.clone() } else { message(tool.trim_start_matches("plain:"), input) };
             let call = GatewayCall { call: 1, from, body: body.into_bytes() };
             let r = colophon_cli::relay::answer_call(&mut tools, &call, None).unwrap()["result"].clone();
             if tool == "list" { json!(r["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect::<Vec<_>>()) } else { r["structuredContent"].clone() }
         };
-        let agents = |list: Value| list.as_array().unwrap().iter().filter(|n| n.as_str().unwrap().starts_with("agent_")).cloned().collect::<Vec<_>>();
+        let agents = |list: Value| list.as_array().unwrap().iter().filter(|n| n.as_str().unwrap().starts_with("garden__agent_")).cloned().collect::<Vec<_>>();
         let reads = chat(&Allowed::default(), "list", json!({}));
         assert!(reads.as_array().unwrap().iter().all(|n| n.as_str().unwrap().starts_with("garden__")), "{reads}");
         assert!(!reads.to_string().contains("garden__plant"), "no write: {reads}");
+        assert!(!reads.to_string().contains("agent_"), "no work for the agent: {reads}");
         assert_eq!(chat(&Allowed::default(), "agent_look", json!({}))["reason"], "outOfScope");
         let fern = json!({"kind": "plant", "id": "p1"});
         assert_eq!(chat(&Allowed::default(), "garden__get", fern.clone())["result"]["value"]["value"]["name"], "Fern");
@@ -317,7 +319,11 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
 
         // One that may suggest takes no request from the agent that can do it, and does nothing.
         let suggests = Allowed::suggesting();
-        assert_eq!(agents(chat(&suggests, "list", json!({}))), ["agent_look", "agent_answer"]);
+        assert_eq!(agents(chat(&suggests, "list", json!({}))), ["garden__agent_look", "garden__agent_answer"]);
+        // The agent's tools are this app's and no other's, whatever name is called.
+        for other in ["notes__agent_look", "library__agent_look", "garden__notes__agent_look", "garden__agent_other", "plain:agent_look"] {
+            assert_eq!(chat(&suggests, other, json!({}))["reason"], "outOfScope", "{other}");
+        }
         for tool in ["agent_next", "agent_give_up", "agent_take"] {
             assert_eq!(chat(&suggests, tool, json!({"job": id, "change": "x.0"}))["reason"], "outOfScope");
         }
@@ -506,6 +512,52 @@ impl Transport for ByRoad {
         self.2 = end;
         self.1.until(end);
     }
+}
+
+/// A chat app calls a tool by the name it was offered, or by the tool's own, and reaches nothing more by either.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_chat_app_calls_tools_by_names_it_can_take() {
+    let g = garden();
+    let owner = g.tmp.join("reader");
+    let made = g.run(&owner, &["create", "--home", ORIGIN, "--namespaces", "reading.saved,reading.books"]);
+    let account = made["account"].as_str().unwrap();
+    let helper = g.tmp.join("helper");
+    let asked = g.run(&helper, &[
+        "request", "--account", account, "--home", &format!("{ORIGIN}/v1/libraries/{account}"), "--label", "Reader", "--read", "reading.saved,reading.books",
+        "--write", "reading.saved",
+    ]);
+    g.run(&owner, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    g.run(&helper, &["sync"]);
+    let mut e = env(&helper, g.relay.port);
+    let session = colophon_cli::host::Session::open(&e, colophon_cli::dir::select_member(&helper, None).unwrap()).unwrap();
+    let mut member = MemberTools { env: &mut e, session, synced_ms: None, agent: None, hears: false };
+    let served = ["reading.saved".to_string()];
+    let mut ask = |propose: bool, method: &str, params: Value| {
+        let from = Paired { id: "a".into(), name: "Chat".into(), allowed: Allowed { propose, save: Vec::new() } };
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string().into_bytes();
+        colophon_cli::relay::answer_call(&mut member, &GatewayCall { call: 1, from, body }, Some(&served)).unwrap()["result"].clone()
+    };
+    let list = ask(false, "tools/list", json!({}));
+    let names: Vec<&str> = list["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"reading_saved__items") && names.iter().all(|n| n.starts_with("reading_saved__")), "{names:?}");
+    assert!(list.get("_meta").is_none(), "{list}");
+    for name in ["reading_saved__items", "reading.saved__items"] {
+        let r = ask(false, "tools/call", json!({"name": name, "arguments": {}}));
+        assert_eq!((&r["isError"], &r["structuredContent"]["tool"]), (&json!(false), &json!("reading.saved__items")), "{name}: {r}");
+    }
+    // A section that isn't served, and a change where the chat app may only read: by neither name.
+    let change = a_change(&ask(true, "tools/list", json!({})));
+    for name in ["reading_books__books", "reading.books__books", &change, &change.replace("reading_saved", "reading.saved")] {
+        let r = ask(false, "tools/call", json!({"name": name, "arguments": {}}));
+        assert_eq!(r["structuredContent"]["reason"], "outOfScope", "{name}: {r}");
+    }
+}
+
+/// The first tool of a list that suggests something.
+fn a_change(list: &Value) -> String {
+    let tools = list["tools"].as_array().unwrap();
+    tools.iter().find(|t| t["_meta"]["colophon/effect"] == "propose").unwrap()["name"].as_str().unwrap().to_string()
 }
 
 /// What the relay server knows of the pairings: they stand for so many more looks, and may use these tools.
