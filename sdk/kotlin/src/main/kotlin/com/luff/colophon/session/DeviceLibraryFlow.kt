@@ -641,7 +641,7 @@ class DeviceLibraryFlow(
             pending.delete()
             waitingKeyFile.delete()
             if (!session.syncNow()) _notice.value = LibraryFlowNotice.NotSyncing
-        } else _notice.value = LibraryFlowNotice.KeyWaiting(name, session.notices.waiting.addingAt(id))
+        } else _notice.value = LibraryFlowNotice.KeyWaiting(name, session.notices.addsKeyDue(id))
         refreshDates(session)
         return done
     }
@@ -715,7 +715,6 @@ class DeviceLibraryFlow(
         keys.any { it.kind == LibraryKey.Kind.THIS_DEVICE && it.changesKeys } || (app.notes.read()?.passkey != null && descriptorFile.isFile)
 
     private fun keys(st: SessionState): List<LibraryKey> {
-        val waitingChanges = st.notices.waiting
         val dates = _entryDates.value
         val rows = st.libraryKeys.filter { !it.provisional }.map { c ->
             val kind = when {
@@ -723,17 +722,18 @@ class DeviceLibraryFlow(
                 c.id == deviceOwnerId -> LibraryKey.Kind.THIS_DEVICE
                 else -> LibraryKey.Kind.OTHER_DEVICE
             }
-            val removal = waitingChanges.firstOrNull { c.id in it.dropsKeys }
+            val removal = st.notices.waiting.firstOrNull { c.id in it.dropsKeys }
+            val earlier = if (removal == null) st.notices.earlierRemoval(c.id) else null
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended,
                 isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
-                isBeingRemoved = removal != null, removingAtMs = removal?.dueMs, lastUsedMs = LibraryFollowing.lastSeen(st.readers, c.id))
+                isBeingRemoved = removal != null || earlier != null, removingAtMs = if (removal != null) removal.dueMs else earlier?.dueMs, lastUsedMs = LibraryFollowing.lastSeen(st.readers, c.id))
         }.toMutableList()
         // The key this app is still adding is not one yet: shown as waiting, with its date.
         val waiting = waitingKey()
         if (waiting != null && rows.none { it.id == waiting.id }) {
             rows.add(LibraryKey(waiting.id, waiting.kind, waiting.name, null, changesKeys = false, isLastOwner = false,
-                isWaiting = true, waitingUntilMs = waitingChanges.addingAt(waiting.id)))
+                isWaiting = true, waitingUntilMs = st.notices.addsKeyDue(waiting.id)))
         }
         return rows
     }
@@ -810,9 +810,6 @@ class DeviceLibraryFlow(
     }
 
     private fun end(ms: Long?): Long? = ms?.takeIf { it < NO_END_MS }
-
-    /** When the waiting change that adds key [id] takes effect, when known. */
-    private fun List<WaitingChange>.addingAt(id: String): Long? = firstOrNull { change -> change.addsKeys.any { it.id == id } }?.dueMs
 
     private class WaitingKey(val id: String, val name: String, val kind: LibraryKey.Kind)
     private fun waitingKey(): WaitingKey? {
@@ -1021,8 +1018,10 @@ class DeviceLibraryFlow(
     private suspend fun removeKeyNow(session: ColophonSession, key: LibraryKey) {
         if (!orProposed(session) { session.removeLibraryKey(key.id, ownerKeys(session, setOf(key.id))) }) return
         if (session.homes.isNotEmpty()) session.syncNow()
-        if (session.libraryKeys.any { it.id == key.id })
-            _notice.value = LibraryFlowNotice.KeyRemovalWaiting(key.name, session.notices.waiting.firstOrNull { key.id in it.dropsKeys }?.dueMs)
+        if (session.libraryKeys.any { it.id == key.id }) {
+            val removal = session.notices.waiting.firstOrNull { key.id in it.dropsKeys }
+            _notice.value = LibraryFlowNotice.KeyRemovalWaiting(key.name, if (removal != null) removal.dueMs else session.notices.earlierRemoval(key.id)?.dueMs)
+        }
     }
 
     // Homes
