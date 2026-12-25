@@ -301,6 +301,7 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   chat app where it may suggest, and refused elsewhere. Nothing is written at once, even when the key could.
   A request ID counts once for each chat app: asking again with the same one and the same input is safe after
   a lost answer. It counts only if the program passes it on: the chat app's own is in `params._meta["colophon/requestId"]`.
+- Several suggestions go in one `colophon/call`, a list: `groups` in place of `tool` and `input` (below).
 - `colophon proposals` names the chat app behind a suggestion (`chatApp`: the pairing's `id`, and what the app `callsItself`) where the server's
   member is kept in the same Colophon folder, or where the suggestion says it itself (`from` in a `colophon.suggest`), then on every device.
 - A message has 25 seconds from when it came. If the program hasn't answered by then, the chat app gets the reason `timedOut`, the
@@ -321,6 +322,37 @@ the terminal that chat apps with access keep working and that a new one may have
 The program runs as the same user as Colophon. It is given no key and no `COLOPHON_…` variable, but nothing here
 keeps it from other files, and Colophon can't check what it does outside the library. Its standard error goes to the
 terminal as it is.
+
+**A list of suggestions.** In a 1.0 library a program asks with
+
+    {"method": "colophon/call", "params": {"message": 7, "requestId": "trip-1", "title": "Trader Joe's",
+      "groups": [{"calls": [{"tool": "kitchen__item", "input": {…}, "was": {"left": 6}},
+                            {"tool": "kitchen__item", "input": {…}, "ifThere": "skip"}]},
+                 {"calls": [{"tool": "kitchen__item", "input": {…}}]}]}}
+
+and a chat app without a program with the tool `<section>__suggest`, offered where it may suggest. That tool takes
+`requestId`, `title` and `groups`, and reaches its own section only: a relay goes by the section in the name.
+
+- A group is one `colophon.suggest`: the person answers all of it with one yes or no. Changes that only make sense
+  together stand in one group, in order; each separate change is a group of its own. The calls of a group are in one
+  section, and groups don't depend on each other.
+- 1 to 64 groups, at most 64 calls in each and 200 in all. A group counts as one record toward the key's allowance.
+- `was` names fields as they must still be when the person says yes (`null`: not there; `"was": null`: no such record
+  yet). `"ifThere": "skip"` leaves a call out where the record is there already. Never both.
+- Everything is checked before anything is signed. `{"ok": false, "reason": "invalidList", "wrong": [{"group", "call",
+  "reason", "detail"}]}` names all that is wrong, and nothing was suggested.
+- The answer is `{"ok": true, "list": "<id>", "groups": [{"proposal", "ids", "alike"?}], "published": true}`. `ids` are the
+  records' IDs in the order of the calls. `alike` is another open list of this chat app that holds the same calls.
+- `requestId` is needed. The same request again suggests only the groups that are missing, also after a crash or a lost
+  answer, and one that was answered is not asked again. It costs the home nothing for what is there. The same ID with a
+  group changed or left out is refused as `conflict`, with the state of each group there is: take a new ID for what is left.
+- The home gets one request for each new group, none for its calls, and one catch-up before. With `"published": false` the
+  list is kept on this computer: ask again with the same ID to send it.
+- Before 1.0 a list is refused as `cannotGroup`. Suggest one by one there.
+
+The owner sees who asked on any device, since every suggestion of a chat app in a 1.0 library says it (`from`), one alone
+too. `colophon accept --namespace <section> --list <id>` says yes to all of a list that still fits, group by group, and names
+the rest; its answer gives the records as they were just before. `decline --list` declines what is open.
 
 ### 5.2 Through a five-verb door
 

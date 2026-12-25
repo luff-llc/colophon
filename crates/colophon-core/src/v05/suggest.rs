@@ -18,6 +18,26 @@ pub const MAX_BYTES: usize = 1 << 20;
 /// The longest name or title, in characters.
 pub const MAX_TEXT: usize = 80;
 
+/// The chat app a suggestion is made for.
+#[derive(Clone, Copy, Debug)]
+pub struct ChatApp<'a> {
+    /// Its pairing's ID, as the gateway made it.
+    pub pairing: &'a str,
+    /// What it calls itself. Without a name the suggestion doesn't say who asked.
+    pub name: Option<&'a str>,
+}
+
+impl ChatApp<'_> {
+    /// The suggestion's `from`: the pairing's ID in digits alone, and the name as far as the format takes it.
+    pub(crate) fn said(&self) -> Option<Value> {
+        let name: String = self.name?.chars().filter(|c| !c.is_control()).take(MAX_TEXT).collect();
+        let name = Some(name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Chat app".into());
+        let digits = self.pairing.replace('-', "");
+        let pairing = if is_key_id(&digits) { digits } else { digest(self.pairing.as_bytes())[..32].to_owned() };
+        Some(json!({"pairing": pairing, "name": name}))
+    }
+}
+
 /// One record a suggestion would write.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Child<'a> {

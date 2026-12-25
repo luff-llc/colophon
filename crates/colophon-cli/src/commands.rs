@@ -7,6 +7,7 @@ use crate::state::{self, MemberFile};
 use colophon_core::domain::Effect;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{Account, CallResult};
+use colophon_core::v05::suggest::ChatApp;
 use serde_json::{json, Value};
 
 /// What a command prints, and how it exits.
@@ -172,7 +173,8 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                     "`{tool}` is not a read tool: use `colophon call`"
                 )));
             }
-            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, propose.then_some("call-propose"))
+            let held = ChatApp { pairing: "call-propose", name: None };
+            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, propose.then_some(&held))
         }
         // Served by `crate::mcp::serve` over the process's standard streams (`main.rs`); a
         // caller that reaches here has no streams to serve on.
@@ -270,9 +272,9 @@ pub fn call_tool(
     input: Value,
     request_id: Option<&str>,
     publish: bool,
-    pairing: Option<&str>,
+    from: Option<&ChatApp<'_>>,
 ) -> CliResult<Reply> {
-    let result = s.call(tool, input, request_id, pairing).map_err(|e| {
+    let result = s.call(tool, input, request_id, from).map_err(|e| {
         if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
             CliError::refused("outOfScope", "That tool isn't part of the access this key was given.")
         } else {

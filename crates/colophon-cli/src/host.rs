@@ -16,6 +16,7 @@ use colophon_core::v05::account::{
 use colophon_core::v05::engine::exchange::{Fault, Method, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::slots::answer_with_identity;
+use colophon_core::v05::suggest::ChatApp;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
 use colophon_core::v05::Failure;
@@ -383,9 +384,32 @@ impl Session {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
-        pairing: Option<&str>,
+        from: Option<&ChatApp<'_>>,
     ) -> CliResult<CallResult> {
-        self.call_steps(tool, input, request_id, pairing, &mut |_| Ok(()))
+        self.call_steps(tool, input, request_id, from, &mut |_| Ok(()))
+    }
+
+    /// Suggests what is missing of a list ([`colophon_core::v05::account::Account::plan_list`]) and gives the answer.
+    /// Each group is stored before the next is signed. Publishing is the caller's.
+    pub fn suggest_list(&mut self, from: &ChatApp<'_>, asked: &Value, offered: &[Spec]) -> CliResult<Value> {
+        let mut list = match self.engine.plan_list(from, asked, offered)? {
+            Ok(list) => list,
+            Err(refused) => return Ok(refused),
+        };
+        let mut signed = false;
+        for group in list.groups.iter_mut().filter(|g| g.proposal.is_none()) {
+            let (id, action) = self.engine.begin_group(group, fresh()?)?.map_err(|d| CliError::refused(&d.reason, &d.detail))?;
+            let signatures = sign_steps(&self.identity, action.steps())?;
+            let written = self.engine.finish_write(action, signatures)?;
+            self.replica.store(&written.stores)?;
+            group.proposal = Some(id);
+            signed = true;
+        }
+        if signed {
+            self.persist()?;
+        }
+        let groups: Vec<Value> = list.groups.iter().map(|g| g.said()).collect();
+        Ok(json!({"ok": true, "list": list.id, "groups": groups}))
     }
 
     /// [`Session::call`], stopping at `at` as a crash there would: for tests of what a restart
@@ -417,12 +441,12 @@ impl Session {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
-        pairing: Option<&str>,
+        from: Option<&ChatApp<'_>>,
         at: &mut dyn FnMut(CallStep) -> CliResult<()>,
     ) -> CliResult<CallResult> {
         let seed = fresh()?;
-        let call = match pairing {
-            Some(id) => self.engine.begin_tool_proposal(tool, input, request_id, id, seed)?,
+        let call = match from {
+            Some(from) => self.engine.begin_chat_proposal(tool, input, request_id, from, seed)?,
             None => self.engine.begin_tool_call(tool, input, request_id, seed)?,
         };
         let pending = match call {

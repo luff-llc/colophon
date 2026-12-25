@@ -31,7 +31,7 @@ use crate::mcp::{Called, Library, MemberTools, Server, Surface};
 use crate::through::{Answered, Door, Through};
 use colophon_agent::Brief;
 use colophon_core::domain::Spec;
-use colophon_core::gateway::mcp::{chat_names, from_chat, pairing_tools};
+use colophon_core::gateway::mcp::{chat_names, from_chat, list_section, pairing_tools, section_list};
 use colophon_core::v05::suggest;
 use colophon_core::gateway::{
     self, AccessState, Allowed, ChatAccess, Deferred, Drbg, GatewayCall, GatewayDevice, GatewayError,
@@ -706,6 +706,7 @@ pub fn command(
             let [id] = positional.as_slice() else {
                 return Err(usage("mcp-revoke <pairing id> (mcp-pairings lists them)"));
             };
+            let id = &whole_id(id);
             let v = pairings.revoke(id, now)?;
             Ok(ok(
                 json!({"ok": true, "pairing": v}),
@@ -758,8 +759,23 @@ impl Surface for PairingTools<'_, '_> {
         let mut all = self.member.session.tools();
         all.extend(self.member.agent_for(self.call));
         let offered = pairing_tools(&all, self.call.from.allowed.propose, self.namespaces);
+        if let Some(section) = list_section(&offered, tool) {
+            // No other section's tool can be on it: a relay counted this call for this one.
+            let only = [section];
+            let own = pairing_tools(&offered, true, Some(&only));
+            let asked = section_list(&only[0], &own, input, request_id);
+            return self.member.suggest(None, &asked, (self.call, Some(&only)));
+        }
         let tool = from_chat(&offered, tool).or_else(|| from_chat(&all, tool)).map_or(tool, |t| t.name.as_str());
         self.member.dispatch(tool, input, request_id, Some((self.call, self.namespaces)))
+    }
+}
+
+/// A pairing's ID with its dashes: suggestions name it without them.
+fn whole_id(id: &str) -> String {
+    match (id.len(), id.is_ascii()) {
+        (32, true) => [&id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]].join("-"),
+        _ => id.to_owned(),
     }
 }
 

@@ -26,13 +26,14 @@
 //! a full judgement; `tests/v05_account_engine.rs` shows it over shuffled arrival orders.
 pub use crate::engine::RecordSource;
 use crate::model::{Denial, LedgerEntry, OperationView, Outcome};
-use crate::v05::account::{Account, Changes, Identity, Incoming, Status};
+use crate::v05::account::{Account, Changes, Identity, Incoming, ListGroup, Status, SuggestList};
 use crate::v05::history::Objects;
 use crate::v05::records::{HeldRecord, OperationHeader};
+use crate::v05::suggest::{self, ChatApp};
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Failure, Reason, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroize;
@@ -1902,7 +1903,48 @@ impl<S: RecordSource> Engine<S> {
         pairing: &str,
         seed: [u8; 32],
     ) -> Result<Outcome<crate::v05::account::ToolCall>> {
-        self.dispatch_tool(tool, input, request_id, Some(pairing), seed)
+        self.begin_chat_proposal(tool, input, request_id, &ChatApp { pairing, name: None }, seed)
+    }
+
+    /// [`Engine::begin_tool_proposal`] for a chat app whose name the suggestion says (`from`), where the library is 1.0.
+    pub fn begin_chat_proposal(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        from: &ChatApp<'_>,
+        seed: [u8; 32],
+    ) -> Result<Outcome<crate::v05::account::ToolCall>> {
+        self.dispatch_tool(tool, input, request_id, Some(from), seed)
+    }
+
+    /// Reads a list of suggestions ([`Account::plan_list`]), or says why it is none. Nothing is signed.
+    pub fn plan_list(&self, from: &ChatApp<'_>, asked: &Value, offered: &[crate::domain::Spec]) -> Result<std::result::Result<SuggestList, Value>> {
+        self.check_ready()?;
+        self.account.refuse_if_stopped()?;
+        if let Some(d) = self.partial_budget_denial() {
+            return Ok(Err(json!({"ok": false, "reason": d.reason, "detail": d.detail})));
+        }
+        self.account.plan_list(from, asked, offered)
+    }
+
+    /// Prepares one group of a planned list. Sign it, finish it with [`Engine::finish_write`] and store it before the
+    /// next. Its suggestion has the ID given here.
+    pub fn begin_group(&self, group: &ListGroup, seed: [u8; 32]) -> Result<std::result::Result<(String, crate::v05::account::PendingAction), Denial>> {
+        let mut action = match self.begin_write(&group.namespace, suggest::KIND, group.payload.clone(), crate::v05::records::Level::Propose, seed)? {
+            Ok(action) => action,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        for child in suggest::children(&group.payload) {
+            for head in self.heads_to_retain(&group.namespace, child.payload)? {
+                if !action.retained.contains(&head) {
+                    action.retained.push(head);
+                }
+            }
+        }
+        let [step] = action.steps() else { return Err(malformed("a suggestion is one record")) };
+        let id = crate::v05::account::operation_of(step.path()).ok_or_else(|| malformed("a suggestion is one record"))?;
+        Ok(Ok((id.to_owned(), action)))
     }
 
     fn dispatch_tool(
@@ -1910,7 +1952,7 @@ impl<S: RecordSource> Engine<S> {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
-        pairing: Option<&str>,
+        from: Option<&ChatApp<'_>>,
         seed: [u8; 32],
     ) -> Result<Outcome<crate::v05::account::ToolCall>> {
         use crate::v05::account::ToolCall;
@@ -1933,7 +1975,7 @@ impl<S: RecordSource> Engine<S> {
         let payload = input.clone();
         let mut r = self
             .account
-            .dispatch_tool(tool, input, request_id, pairing, seed)?;
+            .dispatch_tool(tool, input, request_id, from, seed)?;
         if let Outcome::Success {
             value: ToolCall::Sign(p),
             ..

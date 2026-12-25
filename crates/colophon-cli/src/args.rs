@@ -97,6 +97,9 @@ keeping a library (in its own --dir):
   proposals [--namespace <part>]
                       what agents suggested, and how each was answered
   accept|decline --namespace <part> <proposal>...
+  accept|decline --namespace <part> --list <list>
+                      answer everything still open of one list; what no longer fits stays
+                      open and is named
   namespace add <part> [--kinds <file>]
                       add a part to the library: a built-in one by its name, or your own with
                       its record kinds (a JSON array of kind documents); this computer's
