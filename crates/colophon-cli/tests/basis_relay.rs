@@ -285,14 +285,23 @@ fn an_agent_suggests_several_records_and_the_owner_answers_once() {
     run(&owner, p, &["write", "kitchen", "item", r#"{"id":"eggs","name":"Eggs","left":6}"#]);
     run(&agent, p, &["sync"]);
 
-    let suggest = |left: i64, new: &str| {
-        let payload = json!({
-            "from": {"pairing": "ab".repeat(16), "name": "Ch\u{202e}at"}, "list": {"id": "cd".repeat(16), "title": "Cooked\u{202e}dinner"},
+    let suggestion = |left: i64, new: &str, app: &str, list: &str| {
+        json!({
+            "from": {"pairing": "ab".repeat(16), "name": app}, "list": {"id": "cd".repeat(16), "title": list},
             "children": [
                 {"kind": "item", "payload": {"id": "eggs", "left": left}, "was": {"left": 6}},
                 {"kind": "item", "payload": {"id": new, "name": "Two\nlines"}, "ifThere": "skip"},
-            ]});
-        run(&agent, p, &["write", "kitchen", "colophon.suggest", &payload.to_string(), "--propose"]);
+            ]}).to_string()
+    };
+    // What turns the writing direction is in no name.
+    for (app, list) in [("Ch\u{202e}at", "Cooked dinner"), ("Chat", "Cooked\u{202e}dinner")] {
+        let hidden = suggestion(4, "rice", app, list);
+        let refused = try_run(&agent, p, &["write", "kitchen", "colophon.suggest", &hidden, "--propose"]).unwrap_err();
+        assert_eq!(refused.reason(), "malformed", "{refused:?}");
+    }
+    let suggest = |left: i64, new: &str| {
+        let payload = suggestion(left, new, "Chat", "Cooked dinner");
+        run(&agent, p, &["write", "kitchen", "colophon.suggest", &payload, "--propose"]);
     };
     suggest(4, "rice");
     suggest(5, "salt");
@@ -303,9 +312,9 @@ fn an_agent_suggests_several_records_and_the_owner_answers_once() {
     };
     let (said, rows) = waiting();
     assert_eq!(rows.len(), 2, "{said}");
-    assert_eq!(rows[0]["chatApp"], json!({"id": "ab".repeat(16), "callsItself": "Ch at"}), "what turns the writing direction isn't shown");
+    assert_eq!(rows[0]["chatApp"], json!({"id": "ab".repeat(16), "callsItself": "Chat"}));
     assert_eq!(rows[0]["list"], json!({"id": "cd".repeat(16), "title": "Cooked dinner"}));
-    for line in [r#"from a chat app that calls itself "Ch at" (abab"#, "list: Cooked\u{fffd}dinner", r#"1. item  {"id":"eggs","left":4}  was {"left":6,"name":"Eggs"}"#, "2. item  "] {
+    for line in [r#"from a chat app that calls itself "Chat" (abab"#, "list: Cooked dinner", r#"1. item  {"id":"eggs","left":4}  was {"left":6,"name":"Eggs"}"#, "2. item  "] {
         assert!(said.contains(line), "{line}: {said}");
     }
     assert_eq!(said.lines().count(), 8, "{said}");
