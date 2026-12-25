@@ -400,6 +400,8 @@ struct Home {
     /// The home took another history of the library in this pass (409). What stands isn't known here until the
     /// next, so nothing citing an entry the home has not acknowledged goes before that.
     authority_conflict: bool,
+    /// Whether this pass asked for the history though the home's head covers nothing new.
+    asked_past_head: bool,
     /// The request being answered.
     inflight: Option<(u64, Tag)>,
     /// Cursor resets this pass.
@@ -469,6 +471,7 @@ impl Default for Home {
             deferred_authority: None,
             authority_refused: false,
             authority_conflict: false,
+            asked_past_head: false,
             inflight: None,
             stalls: 0,
             halted: false,
@@ -857,6 +860,7 @@ impl<S: RecordSource> Engine<S> {
                 h.refreshed_for_call = false;
                 h.authority_refused = false;
                 h.authority_conflict = false;
+                h.asked_past_head = false;
                 h.pass_pages = 0;
                 h.pass_entries = 0;
                 h.pass_seen.clear();
@@ -1954,6 +1958,17 @@ impl<S: RecordSource> Engine<S> {
                     h.queue.push_front(item.clone());
                     return Ok(report);
                 }
+            }
+            // A home signs no head over the close of a library and then answers a member nothing but the
+            // history, so the head of this pass can hide the close. Ask once.
+            let hides = matches!(tag, Tag::PullPending | Tag::Changes) && response.status == 403 && carried;
+            if hides && !std::mem::replace(&mut self.home_mut(home).asked_past_head, true) {
+                let h = self.home_mut(home);
+                h.queue.clear();
+                h.head_seq = None;
+                h.phase = Phase::PushAuthority;
+                self.plan(home, "", Phase::PullAuthority)?;
+                return Ok(report);
             }
             let method = item.map_or(Method::Get, |i| i.1);
             let audience = self

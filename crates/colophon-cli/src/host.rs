@@ -221,10 +221,11 @@ pub struct Session {
     lock: Option<MemberLock>,
 }
 
-/// Changes of the library made by its key on this computer hold for its devices here at once, sent or not: one
-/// writes nothing for someone the person has just removed. An entry is taken only where it goes on from one the device
-/// has, since the key's folder can be behind, or on a change that came second.
-fn take_own_changes(dir: &MemberDir, replica: &Replica) -> CliResult<()> {
+/// What one key of a library on this computer has of its changes holds for the others here at once: a device writes
+/// nothing for someone the person has just removed, and the library's key learns of a close, which a home tells
+/// members alone. An entry is taken only where it goes on from one this folder has, since the other can be behind, or
+/// on a change that came second.
+fn take_changes_here(dir: &MemberDir, replica: &Replica) -> CliResult<()> {
     let seq = |path: &str| match paths::classify(path) {
         Some(paths::Kind::Authority(seq)) => Some(seq),
         _ => None,
@@ -236,11 +237,11 @@ fn take_own_changes(dir: &MemberDir, replica: &Replica) -> CliResult<()> {
     let read = |from: &Replica, path: &str| from.read(path).map_err(|e| CliError::local(e.0));
     let here = replica.listing()?;
     let last = here.iter().filter_map(|p| seq(p)).max().unwrap_or(0);
-    for owner in crate::dir::list_members(&dir.root)? {
-        if owner.account != dir.account || !MemberFile::load(&owner).is_ok_and(|m| m.controller && m.joined) {
+    for other in crate::dir::list_members(&dir.root)? {
+        if other.account != dir.account || other.name == dir.name || !MemberFile::load(&other).is_ok_and(|m| m.joined) {
             continue;
         }
-        let theirs = Replica::snapshot(&owner)?;
+        let theirs = Replica::snapshot(&other)?;
         let listing = theirs.listing()?;
         let mut newer: Vec<(u64, &String)> = listing.iter().filter_map(|p| Some((seq(p)?, p))).collect();
         newer.retain(|(at, _)| *at > last);
@@ -345,8 +346,8 @@ impl Session {
         } else {
             Replica::snapshot(&dir)?
         };
-        if persist && !member.controller {
-            take_own_changes(&dir, &replica)?;
+        if persist {
+            take_changes_here(&dir, &replica)?;
         }
         let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, env.now())?;
         // The ledger is restored after the records are loaded, so a reservation whose record
