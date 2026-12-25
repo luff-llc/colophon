@@ -100,6 +100,12 @@ private func activation() -> SeenActivation {
         #expect(session.acknowledged == 1)
     }
 
+    /// What this device does by itself and the home refuses is said, with nothing to do about it.
+    @Test func whatTheHomeKeepsRefusingIsTold() throws {
+        let card = try #require(GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, heldOff: "malformed")).first)
+        #expect(card.title == NoticeWords.heldOff && card.lines == [NoticeWords.heldOffWhy] && card.controls.isEmpty)
+    }
+
     /// The notices a person must see, as values: words, identifiers, controls.
     @Test func noticesSayWhatThePersonMustSeeAndOfferWhatTheyCanDo() {
         let veto = String(repeating: "cd", count: 32)

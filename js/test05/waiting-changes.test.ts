@@ -1,7 +1,7 @@
 // Changes that wait out the library's delay: when one takes effect it leaves nothing owed (the reader has the keys, the
 // lock a removed key opened is replaced), and a device that can't store it says so.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { type AdditionalController, glue, HomeTransportError, init, keyIdOf, MemoryMedium, plain, WebCryptoKeyProvider } from '../src/session/index.js';
+import { type AdditionalController, type HomeTransport, glue, HomeTransportError, init, keyIdOf, MemoryMedium, plain, WebCryptoKeyProvider } from '../src/session/index.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { admitted, approveByCode, Device, equal, note, RelayHome, sleep, SoftPasskey } from './support.ts';
@@ -11,11 +11,11 @@ beforeAll(async () => { await init(); });
 afterAll(async () => { await host.stopAll(); });
 
 /** One owner device with a home on a clock the test moves, whose changes wait an hour. */
-async function library(more: { medium?: MemoryMedium; additional?: AdditionalController[]; namespaces?: string[] } = {}) {
+async function library(more: { medium?: MemoryMedium; additional?: AdditionalController[]; namespaces?: string[]; through?: (home: HomeTransport) => HomeTransport } = {}) {
   let now = Date.parse('2026-11-20T09:00:00Z');
   const clock = (): number => now;
   const relay = await RelayHome.make(host, `https://home.test/v1/accounts/waiting-${crypto.randomUUID().slice(0, 8)}`, clock);
-  const homes = [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+  const homes = [{ endpoint: `${relay.base}/`, transport: more.through?.(relay.transport()) ?? relay.transport(),
     request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }];
   const owner = await Device.make({ now: clock, namespaces: more.namespaces ?? ['notes', 'tasks'], homes, medium: more.medium,
     additional: more.additional });
@@ -82,6 +82,40 @@ test('access that ran out leaves a new key owed, and the next sync of the owner 
     await settle(owner);
     equal(entries(), before + 1, 'still one');
     equal(owner.session.lastError, undefined, 'without an error');
+  } finally { owner.close(); guest.close(); }
+}, 60_000);
+
+test('a home that refuses the key the library owes gets it once, not with every sync', async () => {
+  let refusing = false, sent = 0;
+  const { owner, relay, clock, settle, later } = await library({ through: home => ({ send: async (request, signal) => {
+    if (!refusing || request.method !== 'POST' || !request.url.endsWith('/authority')) return home.send(request, signal);
+    sent++;
+    return { status: 422, headers: [], body: new TextEncoder().encode('{"result":"malformed"}') };
+  } }) });
+  const guest = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes', 'tasks'],
+    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+  try {
+    await guest.session.restore();
+    guest.session.stopSync();
+    const ends = new Date(Math.floor((clock() + 3_600_000) / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+    await approveByCode(guest.session, owner.session, `{"expires":"${ends}","records":[{"access":"read","namespace":"notes"}]}`);
+    await settle(owner);
+    later(3_700_000);
+    refusing = true;
+    for (let n = 0; n < 3; n++) await settle(owner);
+    equal(sent, 1, 'signed and sent once');
+    equal(owner.session.notices.heldOff, 'malformed', 'the person can see that the home refuses');
+    later(86_500_000);
+    for (let n = 0; n < 2; n++) await settle(owner);
+    equal(sent, 2, 'and once more a day later');
+    refusing = false;
+    const notes = owner.session.worker as unknown as { journal: { refused: unknown[] } };
+    equal(notes.journal.refused.length, 0, 'nobody asked for it, so nobody is told that it was made');
+    // A change of the library ends the wait.
+    await owner.session.addNamespaces([{ namespace: 'work', kinds: [{ name: 'task', version: 1, merge: 'replace', maxBytes: 120, required: ['status'], fields: { status: { type: 'string' } } }] }]);
+    for (let n = 0; n < 2; n++) await settle(owner);
+    equal(owner.session.notices.heldOff, undefined, 'over');
+    equal(await owner.session.worker.keepUp(), false, 'nothing is owed');
   } finally { owner.close(); guest.close(); }
 }, 60_000);
 

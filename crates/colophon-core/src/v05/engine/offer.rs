@@ -98,6 +98,9 @@ impl<S: RecordSource> Engine<S> {
         uploads.truncate(PAGE);
         let uploads: Vec<&Vec<u8>> = uploads.into_iter().map(|(_, bytes)| bytes).collect();
         let next = if uploads.is_empty() { Vec::new() } else { self.offers(&uploads, known)? };
+        // The library's first home decides, so where it isn't asked no other home's refusal is the last word.
+        let first = self.exchange_homes().into_iter().find(|home| home.primary);
+        let unclear = first.is_some_and(|first| next.iter().all(|request| request.home != first.id));
         Ok(Offer {
             stores,
             entries,
@@ -105,7 +108,7 @@ impl<S: RecordSource> Engine<S> {
             asked: None,
             refused: None,
             took: false,
-            unclear: false,
+            unclear,
             taken: 0,
         })
     }
@@ -151,6 +154,7 @@ impl Offer {
                 self.took = true;
                 return;
             }
+            // Its head then stands on the other change, so it doesn't say how many of these it took.
             409 => {
                 self.refused = Some("fork".into());
                 return;

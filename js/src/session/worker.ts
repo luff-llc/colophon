@@ -168,34 +168,56 @@ export class SessionWorker {
    * Persists what the owner's key signed, once the homes were offered the changes of the library in it (spec §17.5
    * "Homes first"): every later change goes on from the one before, so one that is kept and that no home takes would stop
    * them all. Where they refuse it, nothing they refused is kept and the owner's engine, which holds it, ends.
+   * `automatic`: nobody asked for it, so nobody is told that it was made after all.
    */
-  private async keep(stores: readonly Store[], owner: ColophonEngine): Promise<void> {
-    const known = this.engine?.run(e => e.homes_hold()) ?? [];
-    const homes = plain<Home[]>(owner.run(e => e.homes()));
-    const ends = AbortSignal.timeout(HomeLimits.offerTimeMs);
-    const offer = owner.run(e => e.offer_change(stores.map(s => new glue.Store(s.path, s.bytes)), known));
-    let result: { refused?: string; stores: Store[]; dropped: { seq: bigint; digest: string }[] };
+  private async keep(stores: readonly Store[], owner: ColophonEngine, automatic = false): Promise<void> {
     try {
-      for (let request = offer.next(); request; request = offer.next()) {
-        const { home, method, url, headers, body } = plain<HttpRequest>(request);
-        const named = homes.find(h => h.id === home);
-        const target = named && this.transportFor(named);
-        let answer: HomeAnswer | undefined;
-        if (target?.isAllowed && !this.retryFor(home) && !ends.aborted) {
-          try { answer = await raceAbort(target.transport.send({ method: methodName(method), url, headers, body }, ends), ends); }
-          catch (error) { if (!ends.aborted && !(error instanceof HomeTransportError)) throw error; }
+      const known = this.engine?.run(e => e.homes_hold()) ?? [];
+      const homes = plain<Home[]>(owner.run(e => e.homes()));
+      const ends = AbortSignal.timeout(HomeLimits.offerTimeMs);
+      const offer = owner.run(e => e.offer_change(stores.map(s => new glue.Store(s.path, s.bytes)), known));
+      const waits = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
+      let result: { refused?: string; stores: Store[]; dropped: { seq: bigint; digest: string }[] };
+      try {
+        for (let request = offer.next(); request; request = offer.next()) {
+          const { home, method, url, headers, body } = plain<HttpRequest>(request);
+          const named = homes.find(h => h.id === home);
+          const target = named && this.transportFor(named);
+          let answer: HomeAnswer | undefined;
+          if (target?.isAllowed && !this.retryFor(home) && !ends.aborted) {
+            // However it fails, the home may have it.
+            answer = await raceAbort(target.transport.send({ method: methodName(method), url, headers, body }, ends), ends).catch(() => undefined);
+          }
+          const { code, retryAfterSeconds } = (answer && homeRefusal(answer)) ?? {};
+          if (retryAfterSeconds !== undefined) {
+            waits.set(home, { until: this.nowMs + retryAfterSeconds * 1000, denied: false,
+              problem: code?.startsWith('refused:') ? { kind: 'remoteCallRefused', code, retryAfterSeconds } : { kind: 'homeUnavailable', retryAfterSeconds } });
+          }
+          offer.answered(answer && new glue.HttpAnswer(answer.status, answer.headers.map(h => new glue.Header(h.name, h.value)), answer.body));
         }
-        offer.answered(answer && new glue.HttpAnswer(answer.status, answer.headers.slice(0, 256).map(h => new glue.Header(h.name, h.value)), answer.body));
+        result = plain(offer.end());
+      } finally { offer.free(); }
+      if (result.refused === undefined) return await this.persist(result.stores, owner);
+      for (const [home, wait] of waits) this.retry.set(home, wait);
+      if (!automatic) {
+        // Noted before anything else: only this tells what to say if one of them comes back.
+        this.journal.refused = [...this.journal.refused, ...result.dropped].slice(-64);
+        await this.saveJournal();
       }
-      result = plain(offer.end());
-    } catch (error) { owner.discard(); throw error; } finally { offer.free(); }
-    if (result.refused === undefined) return this.persist(result.stores, owner);
-    // Noted before anything else: only this tells what to say if one of them comes back.
-    this.journal.refused = [...this.journal.refused, ...result.dropped].slice(-64);
+      await this.persist(result.stores, owner);
+      throw new ChangeRefused(result.refused);
+    } catch (error) { owner.discard(); throw error; } // It holds what is not stored.
+  }
+  /** What this device does by itself that the homes refused on this head. They would refuse it again with every sync. */
+  private heldOff(engine: ColophonEngine): { what: string; code: string }[] {
+    if (this.journal.heldOff.length === 0) return [];
+    const head = engine.run(e => e.head_digest()), now = this.nowMs;
+    return this.journal.heldOff.filter(h => h.head === head && h.until > now && h.until <= now + HomeLimits.holdOffMs);
+  }
+  private async holdOff(what: string, engine: ColophonEngine, { refusal: code }: ChangeRefused): Promise<void> {
+    const head = engine.run(e => e.head_digest());
+    this.journal.heldOff = [...this.journal.heldOff.filter(h => h.head === head && h.what !== what), { what, head, until: this.nowMs + HomeLimits.holdOffMs, code }];
     await this.saveJournal();
-    await this.persist(result.stores, owner);
-    owner.discard();
-    throw new ChangeRefused(result.refused);
   }
 
   // Opening
@@ -451,7 +473,7 @@ export class SessionWorker {
     const activations = raw.activations.filter(a => !this.journal.seenActivations.has(a.seq));
     const waiting = waitingChanges(engine);
     const made = this.journal.refused.filter(r => engine.run(e => e.refused_stands(new glue.RefusedChange(r.seq, r.digest))));
-    return noticesFrom({ ...raw, pending, activations }, waiting, made.map(r => r.digest));
+    return noticesFrom({ ...raw, pending, activations }, waiting, made.map(r => r.digest), this.heldOff(engine).find(h => h.code !== 'fork')?.code);
   }
 
   /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
@@ -923,7 +945,7 @@ export class SessionWorker {
    * asked here, or a prompt that is dismissed, refuses all of it.
    */
   private async settled(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal,
-    change: (engine: glue.AccountEngine) => glue.AccountAction, check: () => void = () => {}): Promise<void> {
+    change: (engine: glue.AccountEngine) => glue.AccountAction, check: () => void = () => {}, automatic = false): Promise<void> {
     const stores: Store[] = [];
     const run = async (begin: (engine: glue.AccountEngine) => glue.AccountAction | undefined): Promise<boolean> => {
       const written = await owner.execute(custody, begin, undefined, waiting);
@@ -962,7 +984,7 @@ export class SessionWorker {
     }
     throwIfAborted(waiting);
     check();
-    await this.keep(stores, owner);
+    await this.keep(stores, owner, automatic);
   }
   /**
    * The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and the
@@ -989,14 +1011,17 @@ export class SessionWorker {
         if (!due) return false;
         due.free();
       } catch (error) { if (refusedForNow(error)) return false; throw error; }
-      if (!engine.run(e => e.upkeep_falls_to(ownerId))) return false;
+      if (!engine.run(e => e.upkeep_falls_to(ownerId)) || this.heldOff(engine).some(h => h.what === 'upkeep')) return false;
       let made = false;
       try {
         await this.withOwner(signal, (owner, custody, id, waiting) => this.upkeep(owner, custody, id, waiting, async written => {
-          await this.persistOn(owner)(written);
+          await this.keep(written.stores, owner, true);
           made = true;
         }));
-      } catch (error) { if (!(error instanceof ChangeRefused)) throw error; } // What the homes refuse now is made by a later sync.
+      } catch (error) {
+        if (!(error instanceof ChangeRefused)) throw error;
+        await this.holdOff('upkeep', engine, error);
+      }
       return made;
     });
   }
@@ -1029,8 +1054,8 @@ export class SessionWorker {
     if (due.length === 0) return;
     const ownerId = await this.silentOwner(engine);
     if (ownerId === undefined) return;
-    const held = this.heldNow(engine);
-    return due.find(c => c.by === ownerId && this.asksNobody(engine, c, ownerId) && this.notHere.get(c.id) !== held)?.id;
+    const held = this.heldNow(engine), off = this.heldOff(engine);
+    return due.find(c => !off.some(h => h.what === c.id) && c.by === ownerId && this.asksNobody(engine, c, ownerId) && this.notHere.get(c.id) !== held)?.id;
   }
   /**
    * What a refusal to put a change in force was judged by: the library's head, how much this device holds, and which changes
@@ -1054,13 +1079,13 @@ export class SessionWorker {
    * change looks like from here: it may take back what someone let in meanwhile, or whose access changes by itself, wrote.
    * Then it is refused. `asSigned` leaves that out instead, and is the way when a home is gone for good.
    */
-  async enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], signal?: AbortSignal, asSigned = false): Promise<SessionSnapshot> {
+  async enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], signal?: AbortSignal, asSigned = false, automatic = false): Promise<SessionSnapshot> {
     const review = await this.gated(async () => {
       await this.reconcile(signal);
       return asSigned ? undefined : this.finalReview();
     });
     return this.withFinalSync(signal, review, keeping, (owner, custody, ownerId, waiting, check) => this.settled(owner, custody, ownerId, waiting,
-      e => refusable(() => asSigned ? e.begin_law_enact_as_signed(id, NOTHING) : e.begin_law_enact(id, NOTHING)), check));
+      e => refusable(() => asSigned ? e.begin_law_enact_as_signed(id, NOTHING) : e.begin_law_enact(id, NOTHING)), check, automatic));
   }
   /** Calls off every waiting change of law, signed by the owner key. */
   cancelChanges(signal?: AbortSignal): Promise<SessionSnapshot> {
@@ -1886,9 +1911,13 @@ export class SessionWorker {
     });
     for (let id = await next(true); id !== undefined; id = await next()) {
       tried.add(id);
-      try { await this.enactChange(id); } catch (error) {
+      try { await this.enactChange(id, [], undefined, false, true); } catch (error) {
+        if (error instanceof ChangeRefused) {
+          await this.gated(async () => { if (this.engine) await this.holdOff(id, this.engine, error); });
+          continue;
+        }
         // A home could not be heard, or the library moved on meanwhile: it stays waiting for the next time.
-        if (error instanceof HomeTransportError || (error instanceof SessionError && (error.code === 'notReady' || error.code === 'staleRevision' || error.code === 'changeRefused'))) continue;
+        if (error instanceof HomeTransportError || (error instanceof SessionError && (error.code === 'notReady' || error.code === 'staleRevision'))) continue;
         // It can't be made as signed, or not by this key alone. It stays waiting, and is tried again once this device holds more.
         if (!isAccountFault(error) && !(error instanceof SessionError && error.code === 'invalidCommand')) throw error;
         const engine = this.engine;

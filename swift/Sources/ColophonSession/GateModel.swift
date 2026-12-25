@@ -106,6 +106,9 @@ public enum GateModel {
             cards.append(NoticeCard(id: "library.notice.madeAfterAll", title: NoticeWords.madeAfterAll, lines: [NoticeWords.madeAfterAllWhy],
                                     controls: [GateControl(.answerCameSecond(notices.madeAfterAll), "I’ve Seen This", "library.notice.madeAfterAll.answer")]))
         }
+        if notices.heldOff != nil {
+            cards.append(NoticeCard(id: "library.notice.heldOff", title: NoticeWords.heldOff, lines: [NoticeWords.heldOffWhy], controls: []))
+        }
         for removal in duties.removals {
             var lines = ["A key you removed (" + LibraryFlowWords.andList(removal.removed.map { name($0) })
                          + ") let others in while its removal was waiting."]

@@ -33,6 +33,8 @@ export const HomeLimits = {
   exchangeTimeMs: 180_000,
   /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
   offerTimeMs: 15_000,
+  /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */
+  holdOffMs: 86_400_000,
   /** The longest one request may take, from the first byte sent to the last byte read. */
   requestTimeMs: 60_000,
 

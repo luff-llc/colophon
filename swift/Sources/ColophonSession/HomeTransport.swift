@@ -44,6 +44,8 @@ public enum HomeLimits {
     public static let exchangeTime: Duration = .seconds(180)
     /// The longest a change of the library waits for the homes to take it before it is kept here and sent later.
     public static let offerTime: Duration = .seconds(15)
+    /// How long what this device does by itself is not done again after the homes refused it, if the library stays as it is.
+    public static let holdOff: TimeInterval = 86_400
 
     /// Whether `endpoint` may be a home: `https`, or `http` to a loopback address when `allowingLoopbackHTTP` (tests and a
     /// home on this machine during development): `localhost`, a literal `127.0.0.0/8` address (four decimal octets) or

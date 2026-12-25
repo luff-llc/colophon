@@ -74,6 +74,8 @@ export class SessionJournal {
   answeredRemovals = new Set<bigint>();
   /** Changes signed here that no home took, the newest: a note for telling the person when one stands after all. */
   refused: { seq: bigint; digest: string }[] = [];
+  /** What this device does by itself and the homes refused (`upkeep`, or a due change's ID): not done again on that head before then. */
+  heldOff: { what: string; head: string; until: number; code: string }[] = [];
 
   encode(): Uint8Array {
     return text.encode(JSON.stringify({
@@ -81,6 +83,7 @@ export class SessionJournal {
       seenActivations: [...this.seenActivations].map(String), routes: Object.fromEntries(this.routes),
       answeredRemovals: [...this.answeredRemovals].map(String),
       refused: this.refused.map(r => ({ seq: r.seq.toString(), digest: r.digest })),
+      heldOff: this.heldOff,
     }));
   }
 
@@ -108,6 +111,10 @@ export class SessionJournal {
     j.refused = (Array.isArray(m.refused) ? m.refused as unknown[] : []).flatMap(r => {
       const { seq, digest } = Object.fromEntries(entries(r));
       return typeof digest === 'string' && typeof seq === 'string' && /^[0-9]{1,20}$/.test(seq) ? [{ seq: BigInt(seq), digest }] : [];
+    });
+    j.heldOff = (Array.isArray(m.heldOff) ? m.heldOff as unknown[] : []).flatMap(r => {
+      const { what, head, until, code } = Object.fromEntries(entries(r));
+      return typeof what === 'string' && typeof head === 'string' && typeof until === 'number' && typeof code === 'string' ? [{ what, head, until, code }] : [];
     });
     return j;
   }

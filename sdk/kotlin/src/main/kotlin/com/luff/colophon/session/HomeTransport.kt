@@ -51,6 +51,8 @@ object HomeLimits {
     const val EXCHANGE_TIME_MS = 180_000L
     /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
     const val OFFER_TIME_MS = 15_000L
+    /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */
+    const val HOLD_OFF_MS = 86_400_000L
 
     /**
      * `https`, or `http` to a loopback address when `allowingLoopbackHttp` (tests): `localhost`, a literal IPv4 address

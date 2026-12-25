@@ -31,6 +31,8 @@ type Stores = Vec<(String, Vec<u8>)>;
 
 /// Steps one exchange pass may take with a home.
 const MAX_STEPS: usize = 20_000;
+/// How long a change that this key makes by itself is not made again after a home refused it, if the library stays as it is.
+const HOLD_OFF_MS: i64 = 86_400_000;
 /// Passes in one sync: repeated while a pass moves something.
 const MAX_PASSES: usize = 4;
 /// Times one sync starts over with the earlier homes because a later one brought records.
@@ -604,6 +606,11 @@ impl Session {
     /// Store what an action made, once the library's homes were offered the changes in it. Where they refuse,
     /// nothing here keeps what they refused, and the answer is why.
     pub(crate) fn commit_change(&mut self, env: &mut Env, stores: Stores) -> CliResult<()> {
+        self.offer_change(env, stores, true)
+    }
+
+    /// `asked`: a person asked for the change, so they are told if it was made after all.
+    fn offer_change(&mut self, env: &mut Env, stores: Stores, asked: bool) -> CliResult<()> {
         let mut offer = self.engine.offer(stores)?;
         while let Some(r) = offer.next() {
             let req = HttpRequest { method: r.method, url: r.url, headers: r.headers, body: r.body };
@@ -613,10 +620,12 @@ impl Session {
             OfferEnd::Keep(stores) => return self.commit_actions(&stores),
             OfferEnd::Refused { code, keep, dropped } => (code, keep, dropped),
         };
-        // Noted before anything else: only this tells what to say if one of them comes back.
-        let mut noted = state::refused_changes(&self.dir)?;
-        noted.extend(dropped);
-        state::keep_refused_changes(&self.dir, &noted)?;
+        if asked {
+            // Noted before anything else: only this tells what to say if one of them comes back.
+            let mut noted = state::refused_changes(&self.dir)?;
+            noted.extend(dropped);
+            state::keep_refused_changes(&self.dir, &noted)?;
+        }
         if !keep.is_empty() {
             self.replica.store_together(&keep)?;
         }
@@ -1040,11 +1049,16 @@ impl Session {
     }
 
     /// Whether anything was done. What the library refuses for now, as past the day's limit,
-    /// waits for a later sync and does not fail this one.
+    /// waits for a later sync and does not fail this one. What a home refuses waits for another head, or [`HOLD_OFF_MS`].
     fn upkeep(&mut self, env: &mut Env) -> CliResult<bool> {
         let me = [self.id().to_owned()];
-        // The owners' devices take turns, so that two never record the same thing at once.
         let account = self.engine.account();
+        if let Some(held) = state::held_off(&self.dir)? {
+            if held.head == account.head().1 && (1..=HOLD_OFF_MS).contains(&(held.until_ms - account.now_ms())) {
+                return Ok(false);
+            }
+        }
+        // The owners' devices take turns, so that two never record the same thing at once.
         let turn = account.upkeep_turn_ms(&me[0]);
         if turn != Some(account.now_ms()) {
             if matches!(account.begin_upkeep(&me, fresh()?), Ok(Some(_))) {
@@ -1075,8 +1089,13 @@ impl Session {
     /// and then nothing changed. Any other error, as a failed write, is an error here too.
     fn act_or_later(&mut self, env: &mut Env, action: Result<PendingAction, Failure>) -> CliResult<Option<CliError>> {
         match self.stage_or_later(action)? {
-            Ok(stores) => match self.commit_change(env, stores) {
-                Err(refused @ CliError::Refused { .. }) => Ok(Some(refused)),
+            Ok(stores) => match self.offer_change(env, stores, false) {
+                Err(refused @ CliError::Refused { .. }) => {
+                    let account = self.engine.account();
+                    let held = state::HeldOff { head: account.head().1, until_ms: account.now_ms() + HOLD_OFF_MS };
+                    state::hold_off(&self.dir, &held)?;
+                    Ok(Some(refused))
+                }
                 kept => kept.map(|()| None),
             },
             Err(refused) => Ok(Some(refused)),

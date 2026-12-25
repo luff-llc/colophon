@@ -3258,7 +3258,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_nowplayingcore_update() and 0xFFFF) != 17243) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_changeoffer_answered() and 0xFFFF) != 30603) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_changeoffer_answered() and 0xFFFF) != 36493) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_changeoffer_end() and 0xFFFF) != 29093) {
@@ -10660,7 +10660,7 @@ public object FfiConverterTypeAccountRequest: FfiConverter<AccountRequest, Long>
 public interface ChangeOfferInterface {
     
     /**
-     * The answer to the request `next` gave last, or none where it was lost.
+     * The answer to the request `next` gave last, or none where it was lost. One past the limits says nothing either.
      */
     fun `answered`(`answer`: HttpAnswer?)
     
@@ -10784,7 +10784,7 @@ open class ChangeOffer: Disposable, AutoCloseable, ChangeOfferInterface
 
     
     /**
-     * The answer to the request `next` gave last, or none where it was lost.
+     * The answer to the request `next` gave last, or none where it was lost. One past the limits says nothing either.
      */
     @Throws(AccountException::class)override fun `answered`(`answer`: HttpAnswer?)
         = 

@@ -27,6 +27,8 @@ enum NoticeWords {
     static let cameSecondWhy = "Another of your devices changed the library first. Make your change again if you still want it."
     static let madeAfterAll = "A change you made did happen"
     static let madeAfterAllWhy = "You were told your library’s home didn’t take it, but it did. Don’t make it again."
+    static let heldOff = "Your library’s home refuses a change"
+    static let heldOffWhy = "This device has something to finish in your library, and the home didn’t take it. It tries again in a day, or when the library changes."
     static let writingWaits = "Some of what you wrote here is waiting"
     static func held(_ count: UInt64) -> String {
         "What you write on this device stays here until you remove them again or let them stay."

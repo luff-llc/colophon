@@ -8,7 +8,7 @@
 //!
 //! Order everywhere: records go to the replica first, then [`commit`], then anything is
 //! published to a home.
-use crate::dir::{MemberDir, KEY_FILE, MEMBER_FILE, REFUSED_FILE, STATE_FILE};
+use crate::dir::{MemberDir, HELD_OFF_FILE, KEY_FILE, MEMBER_FILE, REFUSED_FILE, STATE_FILE};
 use crate::error::{CliError, CliResult};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::account::ToolLedgerEntry;
@@ -340,6 +340,28 @@ pub fn keep_refused_changes(dir: &MemberDir, changes: &[RefusedChange]) -> CliRe
     let newest = &changes[changes.len().saturating_sub(REFUSED_KEPT)..];
     let bytes = serde_json::to_vec(newest).map_err(|e| CliError::local(e.to_string()))?;
     dir.open(true)?.write_atomic(REFUSED_FILE, &bytes)
+}
+
+/// Changes this key makes by itself, that a home refused. They are not made again until the library changes or the time
+/// is over: a home that refuses them for good would otherwise get a new one with every sync.
+#[derive(Serialize, Deserialize)]
+pub struct HeldOff {
+    /// The library's newest entry when it was refused.
+    pub head: String,
+    /// When it is tried again all the same.
+    pub until_ms: i64,
+}
+
+/// What [`hold_off`] kept, if anything.
+pub fn held_off(dir: &MemberDir) -> CliResult<Option<HeldOff>> {
+    let Some(bytes) = dir.open(false)?.read(HELD_OFF_FILE, 1 << 16)? else { return Ok(None) };
+    serde_json::from_slice(&bytes).map(Some).map_err(|_| CliError::local("held-off.json is damaged"))
+}
+
+/// Replace it.
+pub fn hold_off(dir: &MemberDir, held: &HeldOff) -> CliResult<()> {
+    let bytes = serde_json::to_vec(held).map_err(|e| CliError::local(e.to_string()))?;
+    dir.open(true)?.write_atomic(HELD_OFF_FILE, &bytes)
 }
 
 /// Read the state file; none yet is an empty state.

@@ -467,8 +467,11 @@ public struct SessionNotices: Equatable, Sendable {
     /// Changes the homes refused (`SessionError.changeRefused`) that were made after all, by ID. Nobody should make them
     /// again. Answered as `cameSecond` is.
     public let madeAfterAll: [String]
-    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false, madeAfterAll: [String] = []) {
-        self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting; self.madeAfterAll = madeAfterAll
+    /// The code with which the homes refused what this device does for the library by itself. It tries again a day later, or
+    /// when the library changes.
+    public let heldOff: String?
+    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false, madeAfterAll: [String] = [], heldOff: String? = nil) {
+        self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting; self.madeAfterAll = madeAfterAll; self.heldOff = heldOff
     }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }

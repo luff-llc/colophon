@@ -2646,6 +2646,8 @@ it. What 0.5 requires is that people learn of pending changes from syncing:
   the host stores it and sends it later, as where no home answers, or where a home may take it later
   (`early`, a full window or quota, a format it can't read yet). A home can have an entry it said it
   refused: the host SHOULD remember the digest of each it did not store, and say so when one stands.
+  What a host makes unasked and the homes refused it SHOULD NOT make again before the history has a new
+  head or a day has passed.
 - **A change that came second.** Where an entry held here lost a conflict (§8.6), it did not happen,
   whoever signed it. Only a history that verifies up to it counts: an envelope alone proves no
   signer. Once the device holds the entry that stands, the host MUST say which change did not

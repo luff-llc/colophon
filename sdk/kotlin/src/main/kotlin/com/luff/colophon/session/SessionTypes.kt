@@ -308,7 +308,9 @@ data class WaitingChange(
 /** What a person may be shown about this account that is not content (§17.5, §18). */
 data class SessionNotices(val notices: Notices, /** Changes of law waiting out the library's delay. */ val waiting: List<WaitingChange> = listOf(),
                           /** Changes the homes refused ([SessionError.ChangeRefused]) that were made after all, by ID. Nobody should make them again. Answered as [cameSecond] is. */
-                          val madeAfterAll: List<String> = listOf()) {
+                          val madeAfterAll: List<String> = listOf(),
+                          /** The code with which the homes refused what this device does for the library by itself. It tries again a day later, or when the library changes. */
+                          val heldOff: String? = null) {
     /** Transitions still pending, with signers, first-seen seq, deadline and `vetoable`. */
     val pending: List<Pending> get() = notices.pending
     /** Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen. */

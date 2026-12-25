@@ -3,7 +3,8 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { ChangeRefused, HomeTransportError, init, MemoryMedium } from '../src/session/index.js';
 import { BunRelayHost } from './relay-bun.ts';
-import { Device, equal, RelayHome } from './support.ts';
+import { authorityOnly, settle, untilApproved } from './journey.ts';
+import { approveByScan, assert, Device, equal, RelayHome } from './support.ts';
 
 const host = new BunRelayHost();
 beforeAll(async () => { await init(); });
@@ -25,7 +26,7 @@ test('a change the home refuses is not kept', async () => {
   const device = await Device.make({ now: () => now, homes: [{ endpoint: `${relay.base}/`, transport,
     request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }] });
   const { session } = device;
-  const settle = async (): Promise<void> => {
+  const settled = async (): Promise<void> => {
     for (let n = 0; n < 8; n++) {
       now += 1000;
       const ok = await session.syncNow();
@@ -44,27 +45,48 @@ test('a change the home refuses is not kept', async () => {
   try {
     await session.create();
     session.stopSync();
-    await settle();
+    await settled();
 
     const before = history();
     next = 'refused';
     await refused('one');
     expect(history()).toEqual(before);
     await add('one');
-    await settle();
+    await settled();
 
     next = 'taken and lost';
     await add('two');
-    await settle();
+    await settled();
 
     const then = history();
     next = 'taken and refused';
     await refused('three');
     expect(history()).toEqual(then);
-    await settle();
+    await settled();
     const told = session.notices.madeAfterAll;
     equal(told.length, 1, 'the change that was made after all is told');
     await session.answerCameSecond(told);
     expect(session.notices.madeAfterAll).toEqual([]);
   } finally { device.close(); }
+}, 60_000);
+
+test('a home shuts out a removed device as soon as its owner removes it', async () => {
+  const relay = await RelayHome.make(host, `https://home.test/v1/accounts/first-${crypto.randomUUID().slice(0, 8)}`);
+  const first = await Device.make({ homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+    request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+  await first.session.create();
+  first.session.stopSync();
+  assert(await settle(first), () => first.describe());
+  const second = await Device.make({ medium: authorityOnly(first.medium as MemoryMedium), homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+  try {
+    await second.session.restore();
+    second.session.stopSync();
+    await approveByScan(second.session, first.session);
+    assert(await settle(first), () => first.describe());
+    await untilApproved(second);
+    await first.session.revoke(second.session.memberId!);
+    // The owner's device has not synced since.
+    await second.session.syncNow();
+    equal(second.session.state.syncState.kind, 'unauthorized', second.describe());
+  } finally { first.close(); second.close(); }
 }, 60_000);

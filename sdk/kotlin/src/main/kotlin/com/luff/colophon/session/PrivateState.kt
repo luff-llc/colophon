@@ -73,12 +73,19 @@ internal class SessionJournal(
     var answeredRemovals: Set<ULong> = setOf(),
     /** Changes signed here that no home took, the newest: a note for telling the person when one stands after all. */
     var refused: List<RefusedChange> = listOf(),
+    /** What this device does by itself and the homes refused. */
+    var heldOff: List<HeldOff> = listOf(),
 ) {
+    /** [what] (`upkeep`, or a due change's ID) is not done again on [head] before [until]. */
+    data class HeldOff(val what: String, val head: String, val until: Long, val code: String)
+
+
     fun encode(): ByteArray = Json.write(mapOf(
         "account" to account, "left" to left, "shownSeq" to shownSeq.toString(), "shownTransitions" to shownTransitions,
         "seenActivations" to seenActivations.map { it.toString() }, "routes" to routes,
         "answeredRemovals" to answeredRemovals.map { it.toString() },
         "refused" to refused.map { mapOf("seq" to it.seq.toString(), "digest" to it.digest) },
+        "heldOff" to heldOff.map { mapOf("what" to it.what, "head" to it.head, "until" to it.until.toString(), "code" to it.code) },
     )).toByteArray(Charsets.UTF_8)
 
     companion object {
@@ -96,6 +103,11 @@ internal class SessionJournal(
                 refused = (m.list("refused") ?: listOf()).mapNotNull { r ->
                     val change = r as? Map<String, Any?> ?: return@mapNotNull null
                     RefusedChange(change.string("seq")?.toULongOrNull() ?: return@mapNotNull null, change.string("digest") ?: return@mapNotNull null)
+                },
+                heldOff = (m.list("heldOff") ?: listOf()).mapNotNull { r ->
+                    val held = r as? Map<String, Any?> ?: return@mapNotNull null
+                    HeldOff(held.string("what") ?: return@mapNotNull null, held.string("head") ?: return@mapNotNull null,
+                        held.string("until")?.toLongOrNull() ?: return@mapNotNull null, held.string("code") ?: return@mapNotNull null)
                 },
             )
         }

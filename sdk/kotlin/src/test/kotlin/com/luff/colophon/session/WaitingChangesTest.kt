@@ -1,6 +1,8 @@
 package com.luff.colophon.session
 
 import com.luff.colophon.ControllerRole
+import com.luff.colophon.HttpAnswer
+import com.luff.colophon.HttpMethod
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.time.Instant
@@ -17,12 +19,12 @@ class WaitingChangesTest {
     private val now = AtomicLong(Instant.parse("2026-11-20T09:00:00Z").toEpochMilli())
     private val clock = { now.get() }
 
-    private fun home(relay: RelayHome): HomeConfiguration {
+    private fun home(relay: RelayHome, transport: HomeTransport = relay.transport()): HomeConfiguration {
         var started = false
         return HomeConfiguration("${relay.base}/", request = { account ->
             synchronized(relay) { if (!started) { relay.start(account); started = true } }
             relay.memberRequest(account)
-        }, transport = relay.transport())
+        }, transport = transport)
     }
     private suspend fun settle(device: Device, relay: RelayHome) {
         repeat(8) {
@@ -103,6 +105,41 @@ class WaitingChangesTest {
     }
 
     /** Of the owner's devices only the one that made the latest change makes the owed key, so two never record it at once. */
+    @Test fun aHomeThatRefusesTheKeyThatIsOwedGetsItOnce() = runBlocking<Unit> {
+        val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-refused", clockSource = clock)
+        val devices = ArrayList<Device>()
+        var refusing = false
+        var sent = 0
+        try {
+            val transport = HomeTransport { r ->
+                if (!refusing || r.method != HttpMethod.POST || !r.url.endsWith("/authority")) relay.transport().send(r)
+                else { sent++; HttpAnswer(422u, listOf(), "{\"result\":\"malformed\"}".toByteArray()) }
+            }
+            val owner = Device(homes = listOf(home(relay, transport)), createWithoutHome = false, now = clock).also { devices.add(it) }
+            owner.session.create(); owner.session.stopSync()
+            settle(owner, relay)
+            val guest = Device(medium = MemoryMedium(owner.medium.snapshot().filterKeys { it.startsWith("authority/") }),
+                homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())), createWithoutHome = false, now = clock).also { devices.add(it) }
+            guest.session.restore(); guest.session.stopSync()
+            val ends = Instant.ofEpochSecond(now.get() / 1000 + 3600)
+            approveByCode(guest.session, owner.session, """{"expires":"$ends","records":[{"access":"read","namespace":"notes"}]}""")
+            settle(owner, relay)
+            now.addAndGet(3_700_000)
+            refusing = true
+            repeat(3) { settle(owner, relay) }
+            assertEquals(1, sent, "signed and sent once")
+            assertEquals("malformed", owner.session.state.value.notices.heldOff)
+            now.addAndGet(86_500_000)
+            repeat(2) { settle(owner, relay) }
+            assertEquals(2, sent, "and once more a day later")
+            refusing = false
+            now.addAndGet(86_500_000)
+            repeat(2) { settle(owner, relay) }
+            assertEquals(null, owner.session.state.value.notices.heldOff)
+            assertEquals(listOf(), owner.session.state.value.notices.madeAfterAll)
+        } finally { devices.forEach { it.close() }; relay.stop() }
+    }
+
     @Test fun oneOfTheOwnersDevicesMakesTheKeyThatIsOwed() = runBlocking<Unit> {
         val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-race", clockSource = clock)
         val devices = ArrayList<Device>()

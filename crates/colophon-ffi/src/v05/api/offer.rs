@@ -31,9 +31,9 @@ impl ChangeOffer {
     pub fn next(&self) -> Result<Option<HttpRequest>, AccountError> {
         self.with(|offer| offer.next().map(http_request))
     }
-    /// The answer to the request `next` gave last, or none where it was lost.
+    /// The answer to the request `next` gave last, or none where it was lost. One past the limits says nothing either.
     pub fn answered(&self, answer: Option<HttpAnswer>) -> Result<(), AccountError> {
-        let answer = answer.map(response).transpose()?;
+        let answer = answer.and_then(|answer| response(answer).ok());
         self.with(|offer| offer.answered(answer.as_ref()))
     }
     /// What to store now, and what the homes refused. The offer is over.

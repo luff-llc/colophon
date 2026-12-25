@@ -5209,7 +5209,7 @@ public func FfiConverterTypeAccountRequest_lower(_ value: AccountRequest) -> UIn
 public protocol ChangeOfferProtocol: AnyObject, Sendable {
     
     /**
-     * The answer to the request `next` gave last, or none where it was lost.
+     * The answer to the request `next` gave last, or none where it was lost. One past the limits says nothing either.
      */
     func answered(answer: HttpAnswer?) throws 
     
@@ -5282,7 +5282,7 @@ open class ChangeOffer: ChangeOfferProtocol, @unchecked Sendable {
 
     
     /**
-     * The answer to the request `next` gave last, or none where it was lost.
+     * The answer to the request `next` gave last, or none where it was lost. One past the limits says nothing either.
      */
 open func answered(answer: HttpAnswer?)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
@@ -24841,7 +24841,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_nowplayingcore_update() != 17243) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_changeoffer_answered() != 30603) {
+    if (uniffi_colophon_ffi_checksum_method_changeoffer_answered() != 36493) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_changeoffer_end() != 29093) {

@@ -476,6 +476,8 @@ pub const KEY_FILE: &str = "key.json";
 pub const STATE_FILE: &str = "state.json";
 /// Changes of the library that a home refused.
 pub const REFUSED_FILE: &str = "refused.json";
+/// What this key makes by itself and a home refused.
+pub const HELD_OFF_FILE: &str = "held-off.json";
 
 /// Every member under `root`, as `(account, name)`, sorted. A member directory that is a
 /// symbolic link is listed, so that opening it is refused with a reason rather than ignored.
