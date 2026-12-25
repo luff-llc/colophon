@@ -306,7 +306,7 @@ impl Account {
     fn open_waiting(&self, w: &OperationHeader) -> Option<(Value, usize)> {
         let keys = [&self.d.keys].into_iter().chain(self.lost_keys.iter().map(|(_, keys)| keys)).enumerate();
         let mut keys = keys.filter_map(|(at, k)| Some((at, k.get(&w.account, &w.namespace, w.epoch)?)));
-        keys.find_map(|(at, k)| Some((k.open(w).ok()?, at)))
+        keys.find_map(|(at, k)| Some((k.open(w, self.d.auth.state().is_v1()).ok()?, at)))
     }
 
     /// Whether what `w` says was written again and refused: this member has it twice, and one is sealed with a key of

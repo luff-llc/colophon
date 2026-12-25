@@ -1447,7 +1447,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         configuration.history?.let { policy["history"] = it.wire }
         configuration.headQuorum?.let { policy["headQuorum"] = it }
         // The shared catalog is never declared bare at genesis: [ensureCatalog] declares it with its kind documents.
-        val params = CreateParams(configuration.memberLabel, LibraryCatalog.without(configuration.libraryNamespaces).sorted(), controllers, slots, null, null, null, false,
+        val params = CreateParams(configuration.memberLabel, LibraryCatalog.without(configuration.libraryNamespaces).sorted(), controllers, slots, null, null,
             Json.write(policy), listOf(ownerId), listOf(ownerId), expires)
         val (creation, created) = AccountCreator.create(params, AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), custody, nowMs)
         creation.use {

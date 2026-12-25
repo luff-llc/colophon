@@ -179,7 +179,7 @@ fn no_panics_anywhere() {
                 2 => drop(Policy::parse(v.clone(), "p").map(|p| p.check_homes(&[]))),
                 3 => drop(Call::parse(&env(&v))),
                 4 => drop(
-                    OperationHeader::parse(&env(&v)).map(|(h, _)| (h.aad(), h.open(&[0u8; 32]))),
+                    OperationHeader::parse(&env(&v)).map(|(h, _)| (h.aad(), h.open(&[0u8; 32], false))),
                 ),
                 5 => drop(Request::parse(&env(&v), r.chance(1, 2))),
                 6 => drop(verify_head(

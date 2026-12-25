@@ -153,8 +153,6 @@ impl AccountCreation {
                     .collect::<R<Vec<_>>>()?,
                 threshold: params.threshold,
                 recover_threshold: params.recover_threshold,
-                add_threshold: params.add_threshold,
-                count_by_holders: params.count_by_holders,
                 policy: if params.policy_json.is_empty() {
                     None
                 } else {

@@ -12,8 +12,8 @@ use crate::v05::encoding::{
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::keyring::Keyring;
 use crate::v05::history::{
-    check_admissible_transition, check_pending_transition, check_pending_veto, transition_timing,
-    verify_history, HomeStatus, Objects, Persisted, State, Stop,
+    awaits_recording, check_admissible_transition, check_pending_transition, check_pending_veto, descendants, parse_entry,
+    transition_timing, verify_history, HomeStatus, Objects, Persisted, State, Stop,
 };
 use crate::v05::signature::{AuthorityRule, RawEnvelope};
 use crate::v05::slots::{validate_self_slot, validate_slots, validate_vault_entry_slots};
@@ -172,6 +172,12 @@ fn verify_appended(
     let mut all = objects.clone();
     all.entries.push(env.to_vec());
     let verdict = verify_history(&all, &Persisted::default(), now_ms);
+    // One that counts once the home has recorded it is held until then, right after what is here.
+    if let (Some(Stop::Held { seq: at, .. }), Some(state)) = (&verdict.stop, &verdict.state) {
+        if *at == seq && awaits_recording(state, &[(seq, env.to_vec())], now_ms) {
+            return Ok(());
+        }
+    }
     // The entry that makes a layout raise final stops the reader at the raise (§1 "A stop"): a
     // verified state, not a failure of this entry, which must still be the branch head. A 0.5
     // reader records it as any activation until the raise is final (§13.6).
@@ -394,14 +400,19 @@ pub struct GenesisParams {
 pub fn prepare_genesis(p: &GenesisParams, now_ms: i64) -> Result<PendingBatch> {
     // The verifier caps genesis at 64 namespaces; the builder refuses what it would.
     crate::v05::history::check_namespace_count(p.namespaces.len())?;
-    let k = Keyring::parse(p.keyring.clone(), 1)?;
+    let v1 = p.protocol == super::AUTHORITY_PROTOCOL;
+    let k = if v1 { Keyring::parse_founding(p.keyring.clone())? } else { Keyring::parse(p.keyring.clone(), 1)? };
+    if v1 {
+        k.unknown.check()?;
+    }
     validate_slots(&k.controllers, &k.slots, 1)?;
     require(!p.signers.is_empty(), "genesis needs a signer")?;
     require(
         p.signers.iter().all(|s| k.controllers.contains_key(s)),
         "a genesis signer is not a controller of its keyring",
     )?;
-    if !control_rule(&k, &p.signers, k.threshold) {
+    let all_control = p.signers.iter().all(|s| k.controllers[s].has(&Role::Control));
+    if !control_rule(&k, &p.signers, k.threshold) || (v1 && !all_control) {
         return Err(bad_signature(
             "genesis: control rule not met by these signers",
         ));
@@ -417,6 +428,7 @@ pub fn prepare_genesis(p: &GenesisParams, now_ms: i64) -> Result<PendingBatch> {
         protocol: p.protocol.clone(),
         seq: 1,
         previous: None,
+        recorded: None,
         issued: format_date(p.issued_ms),
         by: by.clone(),
     })?;
@@ -469,6 +481,7 @@ pub(crate) fn next_header(state: &State, issued_ms: i64, by: &str) -> Result<Hea
         protocol: state.protocol().into(),
         seq: state.history().len() as u64 + 1,
         previous: state.history().last().cloned(),
+        recorded: state.recording().map(str::to_owned),
         issued: format_date(issued_ms),
         by: by.to_string(),
     })
@@ -645,6 +658,23 @@ pub fn prepare_law(
         now_ms,
         plan: Plan::Entry { seq, body },
     })
+}
+
+/// The longest line held that goes through the entry `kept`, and the state at its end: where a
+/// `settle` that keeps this side of a fork is written.
+pub(crate) fn kept_side(objects: &Objects, now_ms: i64, kept: &str) -> Result<(Objects, State)> {
+    let entries: Vec<_> = objects.entries.iter().filter_map(|b| parse_entry(b).ok()).collect();
+    let after = descendants(&entries.iter().collect::<Vec<_>>(), kept);
+    let mut tips: Vec<_> = entries.iter().filter(|e| after.contains(&e.env.digest)).collect();
+    tips.sort_by(|a, b| (b.seq, &a.env.digest).cmp(&(a.seq, &b.env.digest)));
+    for tip in tips {
+        let line = chain_to(objects, &tip.env.digest)?;
+        // An entry that is not valid is no part of the side.
+        if let Some(state) = head_state(&line, now_ms).ok().filter(|s| s.history().last() == Some(&tip.env.digest)) {
+            return Ok((line, state));
+        }
+    }
+    Err(unavailable("that side of the fork is not held"))
 }
 
 /// Prepare an `endSessions` the member signs for itself (§8.4 "Member rule": raw, one
@@ -1693,6 +1723,7 @@ fn prepare_activate_resolve(
             .checked_add(1)
             .ok_or_else(|| malformed("seq overflow"))?,
         previous: Some(a_digest),
+        recorded: None,
         issued: format_date(timing.due_ms.max(state.last_issued_ms())),
         by: timing.by,
     };

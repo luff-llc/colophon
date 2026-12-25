@@ -8,6 +8,7 @@ use crate::model::{Denial, LedgerEntry, Member, NamespaceView, Outcome, Rejectio
 use crate::v05::descriptor::{KeyForm, Role};
 use crate::v05::encoding::{bounds, decode_base64};
 use crate::v05::history::envelope::AuthEnvelope;
+use crate::v05::history::law::{Carried, Writing};
 use crate::v05::history::{transition_timing, HomeStatus, Objects, State};
 use colophon_law::rules::Answer;
 use crate::v05::names::shown;
@@ -678,7 +679,7 @@ impl Account {
         let mut out = Vec::new();
         for (&seq, entry) in &entries {
             let signed = match entry.value["operation"].as_str() {
-                None | Some("propose" | "proposeRecovery" | "cancel") => continue,
+                None | Some("propose" | "proposeRecovery" | "cancel" | "settle") => continue,
                 Some("enact") => {
                     let id = entry.value["proposal"].as_str().unwrap_or_default();
                     entries.values().find(|e| e.digest == id)
@@ -1898,9 +1899,9 @@ impl Account {
                         .filter_map(|m| m["member"].as_str().map(str::to_string))
                         .collect()
                 };
-                let (proposed, accounts) = st
+                let (proposed, brings) = st
                     .proposed_law(&id)
-                    .map_or_else(|_| (None, BTreeMap::new()), |(law, with)| (Some(law), with.accounts));
+                    .map_or_else(|_| (None, Carried::default()), |(law, with)| (Some(law), with));
                 let adds_keys: Vec<(String, String)> = list("keys")
                     .iter()
                     .filter_map(|key| {
@@ -1934,9 +1935,9 @@ impl Account {
                 let homes = next_law.as_ref().is_some_and(|next| moves_homes(law, next));
                 // Also what it takes from someone let in, or given more, since it was signed.
                 let ends_writing = !list("removed").is_empty()
-                    || !list("retained").is_empty()
+                    || list("retained").iter().any(|row| row["level"] != Writing::Owner.as_str())
                     || st.newer_access_cut(&id, self.now_ms).is_ok_and(|cut| !cut.is_empty())
-                    || next_law.as_ref().is_some_and(|next| !self.writing_scopes(next, &accounts).is_empty());
+                    || next_law.as_ref().is_some_and(|next| !self.taken_away(&self.writing_scopes(next, &brings)).is_empty());
                 // Given more by the entry, or let up by the law to what its terms already give.
                 let mut widens: Vec<String> = ids("access");
                 widens.extend(st.members_let_up(&next_law.unwrap_or_else(|| law.clone())));
@@ -2077,6 +2078,7 @@ impl Account {
         }
         match v["operation"].as_str() {
             Some("cancel") => return ("lawCancelled", format!("{who} cancelled the waiting changes.")),
+            Some("settle") => return ("forkSettled", format!("{who} chose which side of a fork the library goes on with.")),
             Some("enact") => return ("lawEnacted", "A waiting change of the rules took effect.".into()),
             Some("leave") => return ("left", format!("{who} gave up access.")),
             Some("act") => return ("acted", format!("{who} recorded an act.")),

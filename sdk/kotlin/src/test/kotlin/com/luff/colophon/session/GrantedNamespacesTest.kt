@@ -25,7 +25,7 @@ class GrantedNamespacesTest {
         val d = Device(namespaces = listOf("notes"), libraryNamespaces = listOf("notes"))
         try {
             d.session.create()
-            val add = """{"name":"reader","holder":{"key":"k-agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}"""
+            val add = """{"name":"reader","holder":{"key":"0123456789abcdef0123456789abcdef"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}"""
             assertTrue(d.session.previewAct("agent.add", add).contains("notes.read"))
             d.session.performAct("agent.add", add)
             // Watching may start another pass at any moment: usable is what counts.

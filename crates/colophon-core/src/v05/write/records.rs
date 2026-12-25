@@ -38,7 +38,7 @@ use crate::v05::history::Objects;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::records::{
-    admit, admit_opened, chain_heads, epoch_info, judge_core, may_settle, operation_id, revocation_reach,
+    admit, admit_opened, chain_heads, epoch_info, judge_core, may_settle, operation_id, plaintext_bytes, revocation_reach,
     verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeaderInfo, HeldRecord, Judgement, Kept,
     Level, NamespaceView, OperationHeader, RecordAuthority,
 };
@@ -891,7 +891,7 @@ pub fn removed_member(
         }
     }
     let most = room / DIGEST_BYTES;
-    let (reached, _) = revocation_reach(&headers, member, &[], &heads);
+    let (reached, _) = revocation_reach(&headers, member, &[], &heads, auth.state().is_v1());
     let mut listed: Vec<&HeaderInfo> =
         headers.iter().filter(|h| !reached.contains(&h.digest)).collect();
     listed.sort_by(|a, b| (a.clock, &a.digest).cmp(&(b.clock, &b.digest)));
@@ -957,7 +957,7 @@ pub fn prepare_revoke(
                 .iter()
                 .map(|h| (h.namespace.clone(), h.digest.clone()))
                 .collect();
-            let (reached, _) = revocation_reach(&headers, member, &[], &pairs0);
+            let (reached, _) = revocation_reach(&headers, member, &[], &pairs0, auth.state().is_v1());
             let mut kept: Vec<String> = headers
                 .iter()
                 .filter(|h| h.live && !reached.contains(&h.digest))
@@ -1001,7 +1001,7 @@ pub fn prepare_revoke(
         .iter()
         .map(|h| (h.namespace.clone(), h.digest.clone()))
         .collect();
-    let (_, walk_incomplete) = revocation_reach(&headers, member, &kept, &pairs);
+    let (_, walk_incomplete) = revocation_reach(&headers, member, &kept, &pairs, auth.state().is_v1());
     let readable: Vec<String> = m
         .terms
         .records()
@@ -1199,13 +1199,14 @@ pub fn prepare_operation(
         "that nonce is already used under this epoch key: pass a fresh seed",
     )?;
     let created = format_date(now_ms);
+    let v1 = auth.state().is_v1();
     let mut plain = json!({
         "id": "", "kind": spec.kind, "v": 1, "clock": clock,
         "authority": authority, "created": created, "payload": spec.payload,
     });
-    let id = operation_id(spec.namespace, spec.author, epoch, &nonce, &plain)?;
+    let id = operation_id(v1, spec.namespace, spec.author, epoch, &nonce, &plain)?;
     plain["id"] = json!(id);
-    let plain_bytes = canonical(&plain)?;
+    let plain_bytes = plaintext_bytes(v1, &plain)?;
     // The AAD is the verifier's own: build the header without its ciphertext.
     let level = spec.level;
     let sketch = crate::v05::records::OperationHeader {
@@ -1406,13 +1407,14 @@ pub(crate) fn prepare_operation_fast_claimed(
         "that nonce is already used under this epoch key: pass a fresh seed",
     )?;
     let created = format_date(created_ms);
+    let v1 = auth.state().is_v1();
     let mut plain = json!({
         "id": "", "kind": spec.kind, "v": 1, "clock": clock,
         "authority": authority, "created": created, "payload": spec.payload,
     });
-    let id = operation_id(spec.namespace, spec.author, epoch, &nonce, &plain)?;
+    let id = operation_id(v1, spec.namespace, spec.author, epoch, &nonce, &plain)?;
     plain["id"] = json!(id);
-    let plain_bytes = canonical(&plain)?;
+    let plain_bytes = plaintext_bytes(v1, &plain)?;
     // The AAD is the verifier's own: build the header without its ciphertext.
     let level = spec.level;
     let sketch = crate::v05::records::OperationHeader {
@@ -1491,7 +1493,7 @@ pub(crate) fn prepare_operation_fast_claimed(
         Admission::Refused(r) => return Err(Failure::Refused(r)),
         Admission::Held(w) => return Err(Failure::Unavailable(format!("held: {w}"))),
         Admission::NewerFormat => {
-            return Err(Failure::NewerFormat("a condition or a kind this version does not know".into()))
+            return Err(Failure::NewerFormat("something this version does not know".into()))
         }
     }
     match entry.map(|e| admit_opened(&plain, e, &member.terms)) {
@@ -1636,9 +1638,10 @@ pub fn prepare_resolution(
             })
         });
         require_ok(may, Failure::Refused(Reason::NotGranted))?;
+        let seq = auth.authority_seq();
         require_ok(
             (!accept && p.proposer == author)
-                || may_settle(&auth, p, author, accept, auth.authority_seq()),
+                || may_settle(&auth, p, author, accept, seq, auth.state().member_is_controller_at(author, seq)),
             Failure::Rule("writers: this member may not answer a proposal for what others write".into()),
         )?;
         highest_named = highest_named.max(p.clock);

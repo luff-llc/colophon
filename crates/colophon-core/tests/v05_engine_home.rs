@@ -12,11 +12,11 @@ mod support;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::encoding::canonical;
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
+use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::account::CameSecond;
-use colophon_core::v05::engine::Engine;
 use colophon_core::v05::records::Level;
 use colophon_core::v05::suggest;
-use colophon_core::v05::write::SignatureResult;
+use colophon_core::v05::write::{format_date, SignatureResult};
 use colophon_core::v05::write::records::NamespaceDeclaration;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1809,4 +1809,79 @@ fn display_names_sync_as_records_and_leave_verified_permissions_alone() {
         .controllers()
         .iter()
         .any(|c| c.id == controller));
+}
+
+/// A key that may let agents in, by a grant with this end, and its engine.
+fn approver(ends: i64) -> (Setup, String, Engine<MemSource>, MemSource) {
+    let (mut s, _) = setup(LISTEN, &[]);
+    let ci = s.f.host.identity(54);
+    let key = s.f.host.raw_controller(&ci, "CI", &["approve"]);
+    let args = json!({"key": key, "services": {"https://deploy.example": ["deploy"]}, "expires": ends / 1000});
+    let me = [s.f.d.clone()];
+    let evidence = s.f.account.begin_act("approver.add", &args, vec![], &me, None).unwrap();
+    let new = &evidence.unproven_keys().unwrap()[0];
+    let signature = s.f.host.ids[&ci].sign(&new.statement).to_vec();
+    let proof = colophon_core::v05::write::SignatureResult { signature, assertion: None };
+    let evidence = evidence.prove_key(&ci, &proof).unwrap();
+    run(&mut s.f.account, &s.f.host, evidence);
+    s.authority.store_account(&s.f.account);
+    s.sim = SimHome::new(&s.f, &s.home, "https://home.example", s.f.account.now_ms());
+    let src = device_source(&s);
+    let options = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+        .with_modules(support::data_modules::registry());
+    let id = colophon_core::v05::account::Identity::Controller(ci.clone());
+    let mut engine = Engine::open(src.clone(), src.listing(), id, options, None, NOW).unwrap();
+    engine.load().unwrap();
+    (s, ci, engine, src)
+}
+
+/// The approver's change that lets an agent in, signed and finished at `now`.
+fn lets_an_agent_in(s: &mut Setup, ci: &str, e: &mut Engine<MemSource>, src: &MemSource, now: i64) -> String {
+    let agent = s.f.host.identity(55);
+    let terms = json!({"services": [{"audience": "https://deploy.example", "purposes": ["deploy"]}],
+        "expires": format_date(NOW + 60_000)});
+    e.advance(now).unwrap();
+    let request = request_for(&s.f, &s.f.host, &agent, "Deploy", "agent", terms.clone(), now);
+    let seen = paired_on(e.account(), &request);
+    let seed = s.f.host.fresh();
+    let evidence = e.account().begin_approve(&request.raw, terms, &[ci.to_owned()], seed, seen).unwrap();
+    let written = engine_finish(e, &s.f.host, src, evidence);
+    assert!(written.stores.is_empty() && e.awaits_recording().is_some(), "nothing happened yet");
+    agent
+}
+fn is_in(e: &Engine<MemSource>, member: &str) -> bool {
+    e.account().members().iter().any(|m| m.member.id == member)
+}
+
+#[test]
+fn what_a_grant_with_an_end_allows_happens_once_the_home_has_recorded_it() {
+    let (mut s, ci, mut e, src) = approver(NOW + HOUR);
+    let agent = lets_an_agent_in(&mut s, &ci, &mut e, &src, NOW);
+    let before = e.account().head().0;
+    assert!(!is_in(&e, &agent));
+    let faults = sync_pass(&mut e, &src, &s.home, &mut s.sim, &s.f.host, NOW + 1_000);
+    assert!(faults.is_empty() && e.awaits_recording().is_none(), "{faults:?}");
+    assert!(e.account().head().0 == before + 1 && is_in(&e, &agent));
+    // What it stored is enough to open again, with the home's receipt among it.
+    let id = colophon_core::v05::account::Identity::Controller(ci);
+    let options = EngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY)
+        .with_modules(support::data_modules::registry());
+    let again = Engine::open(src.clone(), src.listing(), id, options, None, NOW + 2_000).unwrap();
+    assert!(is_in(&again, &agent));
+    // Another device gets the receipt with the entry.
+    let owner_src = device_source(&s);
+    let mut owner = controller_engine(&s.f, &s.f.host, &owner_src, &s.f.d.clone(), NOW + 2_000);
+    let faults = sync_pass(&mut owner, &owner_src, &s.home, &mut s.sim, &s.f.host, NOW + 2_000);
+    assert!(faults.is_empty() && is_in(&owner, &agent), "{faults:?}");
+}
+
+#[test]
+fn what_the_home_records_after_the_grant_has_ended_never_happens() {
+    let (mut s, ci, mut e, src) = approver(NOW + 60_000);
+    let agent = lets_an_agent_in(&mut s, &ci, &mut e, &src, NOW + 59_000);
+    let before = e.account().head();
+    let faults = sync_pass(&mut e, &src, &s.home, &mut s.sim, &s.f.host, NOW + 61_000);
+    assert!(matches!(&faults[..], [Fault::Refused { code, .. }] if code == "badSignature"), "{faults:?}");
+    assert!(e.awaits_recording().is_none() && !is_in(&e, &agent));
+    assert_eq!(e.account().head(), before);
 }

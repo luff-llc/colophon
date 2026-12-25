@@ -9,7 +9,7 @@ test('a named act is previewed, then done by the owner key', async () => {
   const first = await Device.make();
   try {
     await first.session.create();
-    const add = { name: 'reader', holder: { key: 'k-agent' }, scope: { notes: 'read' }, expires: 4102444800, sessions: false };
+    const add = { name: 'reader', holder: { key: 'a'.repeat(32) }, scope: { notes: 'read' }, expires: 4102444800, sessions: false };
     expect(await first.session.previewAct('agent.add', add)).toContain('notes.read');
     await first.session.performAct('agent.add', add);
     // In force now: adding it again is refused, and removing it takes the reading away.

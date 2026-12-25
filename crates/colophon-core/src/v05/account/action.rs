@@ -298,6 +298,10 @@ impl PendingAction {
         }
     }
 
+    pub(crate) fn makes_an_entry(&self) -> bool {
+        matches!(&self.stage, Stage::Sign(stage) if matches!(stage.work, Work::Batch(..) | Work::Signed(..)))
+    }
+
     /// What the action is.
     pub fn info(&self) -> &ActionInfo {
         &self.info
@@ -330,6 +334,9 @@ impl PendingAction {
 /// What a finished action produced: the bytes to store and publish, and what changed.
 #[derive(Clone, Debug)]
 pub struct Finished {
+    /// The entries count only once the home that orders the library's entries has recorded them:
+    /// the account has not taken them in, and does when they come back with the home's receipts.
+    pub unrecorded: bool,
     /// Authority entries with their seq.
     pub entries: Vec<(u64, Vec<u8>)>,
     /// Transitions and vetoes held outside the history.
@@ -450,6 +457,7 @@ impl Account {
         let st = self.d.auth.state();
         if st.adopted() {
             let act = match need {
+                SignerChoice::Member if st.is_v1() => "member.add",
                 SignerChoice::Member => "grant",
                 SignerChoice::Rekey => "rekey",
                 SignerChoice::Control | SignerChoice::Recovery => "transition",
@@ -570,7 +578,7 @@ impl Account {
     /// `member.signing`, within its lifetime.
     fn spend_pairing(&self, request: &[u8], pairing: ConfirmedPairing) -> Result<()> {
         let req = Request::parse(request, true)?;
-        crate::v05::names::check_label(&req.label)?;
+        req.check_names()?;
         pairing.spend_for_grant(self.d.auth.account(), &req.signing, self.now_ms)
     }
 
@@ -1306,7 +1314,9 @@ impl Account {
     }
 
     /// Resolve a fork (§8.6, §8.7): a transition on the branch ending at `anchor` that keeps
-    /// the entry `kept` at the forked seq. Works while the history is stopped at the fork.
+    /// the entry `kept` at the forked seq. Works while the history is stopped at the fork. For
+    /// libraries from before 1.0: a 1.0 library has [`LawChange::Settle`], whose signers sign a
+    /// statement first ([`Account::begin_law_evidence`]).
     pub fn begin_resolve(
         &self,
         anchor: (u64, String),
@@ -1315,6 +1325,10 @@ impl Account {
         rule: TransitionRule,
     ) -> Result<PendingAction> {
         self.refuse_if_stopped()?;
+        require(
+            !self.d.auth.state().is_v1(),
+            "a 1.0 library settles a fork by a change of law: settle",
+        )?;
         if self.d.verdict.rollback {
             return Err(Failure::Refused(Reason::Rollback));
         }
@@ -1512,7 +1526,8 @@ impl Account {
     /// operation's signed `created` (§11.2) is that date instead of the account's clock, so an
     /// app importing old data keeps each item's original date. Only `created` changes: the
     /// clock, the cited authority, the budget and every check run at the real time. A claimed
-    /// date later than the account's clock is refused, and so is a write by a member whose
+    /// date later than the account's clock is refused, in a 1.0 library one before the library's
+    /// last change too, for a record is not older than the entry it cites, and so is a write by a member whose
     /// grant has expired by the real time.
     pub fn begin_write_claimed(
         &self,
@@ -2033,6 +2048,21 @@ impl Account {
         }
     }
 
+    /// Whether entries signed here count only once a home has recorded them. Without a home that
+    /// can, they never would, so that is refused.
+    fn awaits_recording(&self, entries: &[(u64, Vec<u8>)]) -> Result<bool> {
+        let st = self.d.auth.state();
+        if !crate::v05::history::awaits_recording(st, entries, self.now_ms) {
+            return Ok(false);
+        }
+        if self.recording_home().is_none() {
+            return Err(unavailable(
+                "this change is allowed for a time only, or by a rule, so it counts once the library's home has recorded it, and the library has no home that can: add a home first",
+            ));
+        }
+        Ok(true)
+    }
+
     /// Check the signatures of an authority entry and hold it as it will be sent, without taking it
     /// in: a home can have it first. [`Account::finish`], with no signatures, then takes it in.
     pub fn sign_ahead(
@@ -2085,6 +2115,7 @@ impl Account {
             work, keys, seed, keeps, ..
         } = *stage;
         let mut finished = Finished {
+            unrecorded: false,
             entries: Vec::new(),
             pending: Vec::new(),
             records: Vec::new(),
@@ -2108,6 +2139,10 @@ impl Account {
                 extra.objects.pending = r.pending.clone();
                 finished.entries = r.entries;
                 finished.pending = r.pending;
+                if self.awaits_recording(&finished.entries)? {
+                    finished.unrecorded = true;
+                    return Ok(finished);
+                }
             }
             Work::Operation(op) => {
                 // §11.2: never publish a second successor of the same author-chain tip.

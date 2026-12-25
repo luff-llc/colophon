@@ -16,10 +16,10 @@ use colophon_law::rules::Answer;
 use colophon_law::file;
 use serde_json::{json, Map, Value};
 
-const FIELDS: [&str; 17] = [
+const FIELDS: [&str; 18] = [
     "account", "seq", "head", "change", "law", "keys", "issued", "accounts", "members", "access",
     "removed", "retained", "by", "founded", "links", "proofs",
-    "rules",
+    "rules", "kept",
 ];
 
 impl LawEvidence {
@@ -34,7 +34,7 @@ impl LawEvidence {
                 let raw = m["request"].as_str().ok_or_else(|| malformed("a member without a request"))?;
                 let raw = decode_base64(raw, bounds::REQUEST_BODY * 2 + 4_096)?;
                 let request = crate::v05::members::Request::parse(&raw, true)?;
-                crate::v05::names::check_label(&request.label)?;
+                request.check_names()?;
                 Ok(json!({"member": request.member_id(), "label": request.label, "terms": m["terms"]}))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -52,7 +52,7 @@ impl LawEvidence {
             .iter()
             .map(|k| {
                 let c = crate::v05::descriptor::Controller::parse(k.clone(), "keys[]")?;
-                crate::v05::names::check_label(c.label())?;
+                c.check_names()?;
                 Ok((c.id(), c.label().to_owned()))
             })
             .collect()
@@ -70,6 +70,12 @@ impl Account {
             LawChange::Amend(_) | LawChange::Propose(_) => speaks(LAW_AMEND),
             LawChange::ProposeRecovery(_) => speaks(LAW_RECOVER),
             LawChange::Cancel => speaks(LAW_VETO),
+            // At a fork the state is the one before it.
+            LawChange::Settle { .. } => match self.ground(change) {
+                Ok(side) if speaks(LAW_AMEND) == Answer::Yes => side.state().speaks_at(keys, LAW_AMEND, self.now_ms),
+                Ok(_) => speaks(LAW_AMEND),
+                Err(_) => Answer::No,
+            },
             LawChange::End => st.answer_at(keys, authority::MEMBER_REMOVE, self.now_ms),
             LawChange::Admit(name) | LawChange::Act(name) => {
                 st.answer_at(keys, name, self.now_ms)
@@ -81,7 +87,7 @@ impl Account {
             }
             LawChange::Leave { account, grant } => {
                 let gives_up = world.law(account).is_some_and(|law| {
-                    law.grants.iter().any(|g| &g.id == grant && crate::v05::history::law::may_give_up(&world, keys, &g.holder))
+                    law.grants.iter().any(|g| &g.id == grant && st.may_give_up(keys, &g.holder))
                 });
                 if gives_up { Answer::Yes } else { Answer::No }
             }
@@ -176,7 +182,7 @@ impl Account {
 
     /// The change as data, for another key to read, judge and sign.
     pub fn law_change_json(&self, evidence: &LawEvidence) -> Result<Value> {
-        let (seq, head) = self.head();
+        let (seq, head) = self.ground(&evidence.change)?.head()?;
         let c = &evidence.carried;
         let mut out = json!({
             "account": self.id().as_str(), "seq": seq, "head": head,
@@ -189,6 +195,10 @@ impl Account {
             LawChange::Propose(law) => ("propose", Some(law)),
             LawChange::ProposeRecovery(law) => ("proposeRecovery", Some(law)),
             LawChange::Cancel => ("cancel", None),
+            LawChange::Settle { seq, digest } => {
+                out["kept"] = json!({"seq": seq, "digest": digest});
+                ("settle", None)
+            }
             LawChange::Admit(_)
             | LawChange::End
             | LawChange::Act(_)
@@ -213,7 +223,6 @@ impl Account {
     /// Whoever it lets in was checked by the key that made it, which spent the pairing: the entry
     /// needs that key's own signatures, over the statement and over the same body.
     pub fn law_change_from(&self, value: &Value, cosigner: &str) -> Result<LawEvidence> {
-        self.require_writable()?;
         let bad = || malformed("that is not a change of this library's rules");
         let o: &Map<String, Value> = value.as_object().ok_or_else(bad)?;
         require(
@@ -224,29 +233,38 @@ impl Account {
         let list = |name: &str| o.get(name).and_then(Value::as_array).cloned().ok_or_else(bad);
         let law = |v: &Value| file::parse_law(v).map_err(|e| malformed(e.0));
         require(text("account")? == self.id().as_str(), "that change is for another library")?;
-        let (seq, head) = self.head();
-        require(
-            o.get("seq").and_then(Value::as_u64) == Some(seq) && text("head")? == head,
-            "the library changed since that change was made: make it again",
-        )?;
-        let st = self.d.auth.state();
-        let issued_ms = o.get("issued").and_then(Value::as_i64).ok_or_else(bad)?;
-        require(
-            issued_ms >= st.last_issued_ms() && issued_ms <= self.now_ms.saturating_add(60_000),
-            "that change is dated wrongly: check both computers' clocks",
-        )?;
         let next = || law(o.get("law").ok_or_else(bad)?);
         let change = match text("change")? {
             "amend" => LawChange::Amend(next()?),
             "propose" => LawChange::Propose(next()?),
             "proposeRecovery" => LawChange::ProposeRecovery(next()?),
             "cancel" => LawChange::Cancel,
+            "settle" => {
+                let kept = o.get("kept").ok_or_else(bad)?;
+                LawChange::Settle {
+                    seq: kept["seq"].as_u64().ok_or_else(bad)?,
+                    digest: kept["digest"].as_str().ok_or_else(bad)?.to_owned(),
+                }
+            }
             _ => return Err(bad()),
         };
+        let ground = self.ground(&change)?;
+        let (seq, head) = ground.head()?;
+        require(
+            o.get("seq").and_then(Value::as_u64) == Some(seq) && text("head")? == head,
+            "the library changed since that change was made: make it again",
+        )?;
+        let st = ground.state();
+        let issued_ms = o.get("issued").and_then(Value::as_i64).ok_or_else(bad)?;
+        require(
+            issued_ms >= st.last_issued_ms() && issued_ms <= self.now_ms.saturating_add(60_000),
+            "that change is dated wrongly: check both computers' clocks",
+        )?;
         let statement = match &change {
             LawChange::Amend(law) | LawChange::Propose(law) => authority::statement(st, law),
             LawChange::ProposeRecovery(law) => authority::recovery_statement(st, law),
             LawChange::Cancel => authority::cancel_statement(st),
+            LawChange::Settle { .. } => authority::settle_statement(st),
             _ => return Err(bad()),
         };
         let by = text("by")?.to_owned();
@@ -281,7 +299,7 @@ impl Account {
                 proofs,
                 rules: list("rules")?,
             },
-            approved: true,
+            to_approve: Vec::new(),
             copies: Vec::new(),
             left_out: 0,
             as_made: false,

@@ -1,10 +1,10 @@
 //! A suggestion of several records that stand or fall together, `colophon.suggest`: who asked for it,
 //! which list it is on, and its children in order. It is one operation with one ID, so an accept names
 //! all of it or none. Written only in 1.0 libraries.
-use super::encoding::{canonical, digest, Obj};
+use super::encoding::{digest, record_len, Obj};
 use super::ids::is_key_id;
 use super::kinds::valid_field_name;
-use super::names;
+use super::names::{self, check_label};
 use super::terms::valid_kind;
 use super::{require, Result};
 use crate::model::OperationView;
@@ -74,23 +74,23 @@ pub struct Child<'a> {
 /// The children of a suggestion's payload, if it keeps to the format. `declared`: its namespace is one with
 /// declared kinds, which the entry that adds a namespace settles for good. A module compares versions itself.
 pub fn read(payload: &Value, declared: bool) -> Result<Vec<Child<'_>>> {
-    let text = |s: &str| (1..=MAX_TEXT).contains(&s.chars().count()) && !s.chars().any(char::is_control);
+    let text = |s: &str| s.chars().count() <= MAX_TEXT && !names::is_blank(s) && check_label(s).is_ok();
     let mut o = Obj::new(payload.clone(), "suggestion")?;
     if let Some(mut from) = o.opt_obj("from")? {
         require(is_key_id(&from.string("pairing")?), "suggestion: a pairing ID")?;
-        require(text(&from.string("name")?), "suggestion: a name of 1 to 80 characters")?;
+        require(text(&from.string("name")?), "suggestion: a name of 1 to 80 characters, on one line and visible")?;
         from.finish_closed()?;
     }
     if let Some(mut list) = o.opt_obj("list")? {
         require(is_key_id(&list.string("id")?), "suggestion: a list ID")?;
         if let Some(title) = list.opt_string("title")? {
-            require(text(&title), "suggestion: a title of 1 to 80 characters")?;
+            require(text(&title), "suggestion: a title of 1 to 80 characters, on one line and visible")?;
         }
         list.finish_closed()?;
     }
     o.value("children")?;
     o.finish_closed()?;
-    require(canonical(payload)?.len() <= MAX_BYTES, "a suggestion is at most 1 MiB")?;
+    require(record_len(payload)? <= MAX_BYTES, "a suggestion is at most 1 MiB")?;
     let children = payload["children"].as_array().map(Vec::as_slice).unwrap_or_default();
     require((1..=MAX_CHILDREN).contains(&children.len()), "a suggestion holds 1 to 64 records")?;
     children.iter().map(|child| read_child(child, declared)).collect()

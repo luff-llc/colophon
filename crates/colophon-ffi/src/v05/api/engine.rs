@@ -273,7 +273,8 @@ pub(crate) enum Prepared {
     Denied(colophon_core::model::Denial),
 }
 /// A law entry's change: `{"operation": "amend"|"propose"|"proposeRecovery", "law": {…}}`,
-/// `{"operation": "cancel"}` or `{"operation": "act", "act": name}`.
+/// `{"operation": "cancel"}`, `{"operation": "act", "act": name}`, or at a fork
+/// `{"operation": "settle", "kept": {"seq", "digest"}}`, one of `fork_candidates`.
 fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
     use colophon_core::v05::account::LawChange;
     let v = auth_json(change_json, "the law change")?;
@@ -286,6 +287,10 @@ fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
         Some("propose") => Ok(LawChange::Propose(law()?)),
         Some("proposeRecovery") => Ok(LawChange::ProposeRecovery(law()?)),
         Some("cancel") => Ok(LawChange::Cancel),
+        Some("settle") => match (v["kept"]["seq"].as_u64(), v["kept"]["digest"].as_str()) {
+            (Some(seq), Some(digest)) => Ok(LawChange::Settle { seq, digest: digest.to_owned() }),
+            _ => Err(AccountError::bad("a settlement names the entry it keeps")),
+        },
         Some("act") => match v["act"].as_str() {
             Some(name) => Ok(LawChange::Act(name.to_owned())),
             None => Err(AccountError::bad("an act names its act")),

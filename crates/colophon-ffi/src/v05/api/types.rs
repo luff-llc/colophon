@@ -832,8 +832,6 @@ record! {
         pub slots: Vec<SlotPlan>,
         pub threshold: Option<u64>,
         pub recover_threshold: Option<u64>,
-        pub add_threshold: Option<u64>,
-        pub count_by_holders: bool,
         pub policy_json: String,
         pub signers: Vec<String>,
         pub rekey_signers: Vec<String>,

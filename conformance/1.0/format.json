@@ -59,20 +59,18 @@
     "colophon/suggest-child/1": "derived",
     "colophon/suggest-list/1": "derived",
     "colophon/suggest-record/1": "derived",
-    "colophon/transition/5": "signed",
+    "colophon/transition/5": "earlier",
     "colophon/translation/1": "local",
     "colophon/vault-part/4": "derived",
     "colophon/vault-previous/5": "derived",
     "colophon/vault-slot/4": "derived",
     "colophon/vault-transfer/5": "derived",
     "colophon/vault/4": "carried",
-    "colophon/veto/5": "signed"
+    "colophon/veto/5": "earlier"
   },
   "entries": {
     "staying": [
-      "activate",
       "endSessions",
-      "final",
       "genesis",
       "keyring",
       "kind.update",
@@ -81,8 +79,7 @@
       "namespace.add",
       "rekey",
       "renew",
-      "vault",
-      "vetoed"
+      "vault"
     ],
     "retiringInPart": {},
     "retiring": []
@@ -205,12 +202,35 @@
           "retained"
         ]
       },
+      "settle": {
+        "required": [
+          "keys",
+          "evidence",
+          "statement",
+          "kept"
+        ],
+        "optional": []
+      },
       "enact": {
         "required": [
-          "proposal"
+          "proposal",
+          "receipt"
         ],
         "optional": []
       }
+    },
+    "recorded": {
+      "operations": [
+        "act",
+        "propose",
+        "proposeRecovery"
+      ],
+      "by": "colophon/receipt/5",
+      "scope": "The home always records entries of these operations. It also records an entry of any other operation or kind that the law does not allow its signers by a rule of keys alone or a grant without an end: one that turns on a grant that has an end, or on an installed rule. The ordering home's receipt says when it recorded the entry, and nothing else does: no head. An act, and an entry that turns on such a grant or rule, is judged at that time and held until there is a receipt, so the receipt belongs to the history. The grant must be there and not over at the entry's own date too, as every rule is taken to say yes then, or the entry is refused and waits for no receipt. Whoever keeps or passes on the entries keeps and passes on their receipts. The next entry carries the receipt it was built on, so only the receipts of the last entry and of changes that wait are needed beside the entries. An enactment carries its proposal's receipt."
+    },
+    "carries": {
+      "field": "recorded",
+      "rule": "Any entry after the first, of any kind. Where the entry before it is judged when it was recorded, it carries the recording it was built on: the home's receipt in base64, as its canonical envelope with the low form of the signature. Nowhere else has an entry this field. The entry before it is judged at the time of that receipt and at no other: it must be allowed then, and it does what it does then. A receipt that an entry carries for the one before it counts like one held beside the history. Any receipt of the ordering home from within its 300 seconds may be carried, and until an entry follows, the earliest one held by which the entry is allowed counts. A receipt dated up to clockLeadSeconds ahead of the reader's clock counts, as the date of an entry does. One from further ahead, by which an entry would be allowed, holds that entry, and the next if that carries it. So a home that dates a receipt ahead can bring forward what a rule or a grant allows only from a set time, by clockLeadSeconds at most."
     }
   },
   "law": {
@@ -246,7 +266,23 @@
     },
     "writtenOnlyWhen": {
       "proveNewKeys": false
-    }
+    },
+    "unnamed": {
+      "sensitive": [
+        "endSessions",
+        "keyring",
+        "kind.update",
+        "member.access",
+        "member.add",
+        "member.remove",
+        "namespace.add",
+        "rekey",
+        "renew",
+        "vault"
+      ],
+      "laterKind": "kind:"
+    },
+    "unnamedRule": "An act that `levels` does not name has the `defaultLevel`. The acts in `sensitive`, which change the library itself, have no less than the level of that name. An act that begins with `laterKind` is at the level `amend`."
   },
   "statement": {
     "domain": "colophon-law/v1",
@@ -262,7 +298,8 @@
           "act",
           "admit",
           "cancel",
-          "end"
+          "end",
+          "settle"
         ]
       },
       "amend": {
@@ -310,13 +347,47 @@
     },
     "scope": "A joint act and a leave name only the library and accounts it owns. An act shared by two libraries is not part of 1.0."
   },
+  "fork": {
+    "act": "law.settle",
+    "kept": [
+      "seq",
+      "digest"
+    ],
+    "rule": [
+      "Two valid entries at one place are a fork. The first of these that decides it does.",
+      "Heads: an entry covered by heads of `headQuorum` homes stands before one that none covers.",
+      "An entry judged by the law stands before one its signer makes for itself alone (`endSessions` of its own sessions, `leave`), unless an entry signed under the law follows that one. Of two such entries the earlier stands, then the one with the lower digest.",
+      "A signed entry stands before an enactment that no home covers.",
+      "Of two enactments, one that an entry signed under the law follows stands before one that none follows, then the earlier stands, then the one with the lower digest. Heads decide nothing between two enactments of one proposal.",
+      "A `settle` on one side keeps that side. Its signers meet the law's `amend` in the law before the fork, in the law where it is written, and in the law at the end of every line held on the other sides. It takes effect at once, raises the revision and ends every wait. Among more than `forkSides` entries at one place no `settle` counts, only heads.",
+      "Where none of these decides, or two sides are kept, the history ends before the fork.",
+      "Where one key may change the law alone, one that was taken out can still sign an entry at the place where it was, and so open a fork there that no `settle` decides. Only heads do: nothing else says which came first."
+    ]
+  },
   "results": [
     "ok",
     "held",
+    "fork",
     "malformed",
     "badSignature",
     "newerFormat",
     "refused:notGranted"
+  ],
+  "recordResults": [
+    "admitted",
+    "malformed",
+    "badSignature",
+    "newerFormat",
+    "refused:notGranted",
+    "refused:expired",
+    "refused:revoked",
+    "refused:wrongEpoch",
+    "refused:clockJump",
+    "refused:invalidPayload",
+    "refused:duplicateID",
+    "held:unavailable",
+    "held:authorityBehind",
+    "held:revokedBackdated"
   ],
   "bounds": {
     "authorityBody": 1048576,
@@ -331,7 +402,8 @@
     "nesting": 64,
     "namespaces": 64,
     "foundingKeys": 64,
-    "slots": 256
+    "slots": 256,
+    "forkSides": 64
   },
   "founding": {
     "policy": {
@@ -351,8 +423,10 @@
         "bytes": [4194304, 268435456]
       }
     },
+    "rateBytes": "body bytes: the length of the entry's canonical body, without its signatures",
     "rateHours": 24,
     "rateEighths": {
+      "ownSessions": 2,
       "act": 4,
       "admit": 4,
       "leave": 4,
@@ -363,8 +437,9 @@
       "propose": 6,
       "amend": 8,
       "cancel": 8,
-      "enact": 8
-    }
+      "settle": 8
+    },
+    "ownSessionsADay": 2
   },
   "suites": [
     "conformance/0.5",
@@ -461,6 +536,40 @@
     "optional": ["from", "list"],
     "child": { "required": ["kind", "payload"], "optional": ["was", "ifThere"] }
   },
+  "retained": {
+    "row": ["member", "namespace", "level", "digests", "heads"],
+    "levels": ["write", "propose", "owner"],
+    "heads": 16,
+    "digests": 15405
+  },
+  "import": {
+    "output": "colophon/import-output/1",
+    "outputOf": ["the first 32 hex digits of the library's ID", "section", "key", "child"],
+    "written": ["author", "label", "kind", "created"]
+  },
+  "record": {
+    "protocol": "colophon/operation/5",
+    "id": "colophon/operation-id/3",
+    "header": ["protocol", "account", "namespace", "author", "epoch", "id", "clock", "authority", "created", "level", "previous", "nonce", "ciphertext"],
+    "headerOptional": ["live"],
+    "live": ["account", "slot", "generation", "operationID"],
+    "plaintext": ["id", "kind", "v", "clock", "authority", "created", "payload"],
+    "version": 1,
+    "kinds": {
+      "colophon.accept": ["proposals"],
+      "colophon.decline": ["proposals"],
+      "colophon.takeBack": ["sourceLibrary", "publications"],
+      "colophon.suggest": ["children", "from?", "list?"],
+      "colophon.importBatch": ["key", "evidence", "children"],
+      "colophon.blobPublish": ["reference", "manifest", "required?"],
+      "colophon.blobReference": ["reference", "digest", "retain", "required?"]
+    },
+    "mostAnswered": 64,
+    "mostTakenBack": 256,
+    "clockAhead": 1024,
+    "largest": 16777216
+  },
+  "recordNumbers": "Every number in a record is a double, written as JavaScript writes it (RFC 8785, 3.2.2.3). The names in an object are in the order of their code points, which RFC 8785 sorts otherwise. A field of the type integer holds a whole number within `largestInteger`.",
   "rule": {
     "required": [
       "format",
@@ -476,6 +585,7 @@
     },
     "documentBytes": 65536,
     "mostInOneLaw": 64,
+    "mostAsked": 64,
     "asked": {
       "amend": "law.amend",
       "recovery": "law.recover",
@@ -486,6 +596,75 @@
       "no",
       "cannot tell"
     ]
+  },
+  "ruleEngines": {
+    "cedar/4": {
+      "cedar": "4.16.0",
+      "asked": {
+        "principal": "Account",
+        "action": "Action",
+        "resource": "Account",
+        "context": [
+          "act",
+          "now",
+          "settings"
+        ]
+      },
+      "forms": {
+        "a policy that allows, over anyone, any act and any account": "permit(principal, action, resource)",
+        "a policy that forbids": "forbid(principal, action, resource)",
+        "one account, act or thing in a policy's head": "action == Action::\"notes.write\"",
+        "what is in another, in its head": "principal in Account::\"a1\"",
+        "an act among some, in its head": "action in [Action::\"notes.read\", Action::\"notes.write\"]",
+        "any number of conditions": "when { true } unless { false } when { true }",
+        "a choice": "if (1 < 2) then (true) else (false)",
+        "and, or and not": "!(false && 1) && (true || 1)",
+        "equal or not, between any two values": "1 != \"1\" && !(true == 1)",
+        "order, of numbers, dates or lengths of time": "1 < 2 && 2 <= 2 && 3 > 2 && 3 >= 3",
+        "sums of whole numbers of 64 bits": "1 + 2 * 3 - 4 == 3 && -1 < 0",
+        "in, for one or a set": "principal in [Account::\"a2\", Account::\"a1\"]",
+        "a name with its kind, of any kind": "Some::Kind::\"x\" in Some::Kind::\"x\"",
+        "a set, without order or doubles": "[1, 2] == [2, 1, 1]",
+        "a record": "{a: 1, \"b c\": {d: 2}}",
+        "a field, by its name or a text": "{a: 1}[\"a\"] == {a: 1}.a",
+        "has a field, or one within another": "{a: {b: 1}} has a.b && {\"b c\": 1} has \"b c\"",
+        "a text and its escapes": "\"\\x41\\u{42}\\t\\n\\r\\0\\\\\\\"\\'\" != \"AB\"",
+        "a comment, to the end of its line": "// so"
+      },
+      "formsRule": "The grammar of a rule is that of Cedar 4.16.0 without what `notHere` lists, and a later Cedar that reads more changes nothing here. These are its forms, each with an example, beside the functions. Every example is in a rule of `cases` that says yes.",
+      "characters": "Outside a text in quotes a rule holds the printable characters of ASCII, and as white space a blank, a tab, a line feed and a carriage return. A comment holds the same, and ends at a line feed or a carriage return. A text holds any character. A rule with another character has no answer.",
+      "tokenRule": "A run of ASCII letters, digits and _ is one token, and one that starts with a digit holds digits only: `1is` has no answer. A text in quotes is one, and so is any other character that is not white space. Comments are not counted.",
+      "functions": [
+        "contains",
+        "containsAll",
+        "containsAny",
+        "datetime",
+        "duration",
+        "durationSince",
+        "offset",
+        "toDate",
+        "toDays",
+        "toHours",
+        "toMilliseconds",
+        "toMinutes",
+        "toSeconds",
+        "toTime"
+      ],
+      "notHere": [
+        "is",
+        "like",
+        "?",
+        "@"
+      ],
+      "sourceBytes": 4096,
+      "tokens": 512,
+      "depth": 16,
+      "settingsBytes": 4096,
+      "settingsBytesOf": "the settings in the canonical form",
+      "nameBytes": 1024,
+      "cannotTell": "A source that does not read, calls anything else, holds what is not here, or is past a limit; settings with null, a number that is not whole or past a limit; a longer name; a time past the year 9999; and more rules than mostAsked that could turn one answer.",
+      "cases": "crates/colophon-rules/conformance/cedar-4.json"
+    }
   },
   "requestCheck": {
     "label": "colophon/request-check/1",
@@ -517,6 +696,100 @@
         "signing": "BPA51hVtCtJuyDJNb4HIqyuZw+c+FmxfbFrpZNqHRrR3QmdtJ67CXwFQle1aGPJdCMIjY7X8AwiRr85UDaS5i0c=",
         "check": "UVYN HXZY E3BX"
       }
+    ]
+  },
+  "later": {
+    "ways": [
+      "A law in a later version of its language, which may name keys, accounts, grants and acts in forms this one refuses and bring keys of another form.",
+      "An entry of a kind this version does not have, by any name.",
+      "A rule for another engine, or in a later format.",
+      "A member written with a field or with terms this version does not have.",
+      "A rule's document with a field more.",
+      "For one record alone: a header field, a `v` or a `colophon.` kind this version does not have."
+    ],
+    "rule": "A library that is there moves to a later format in one of these ways, and a 1.0 reader stops at the entry with newerFormat if its signers may do it. For an entry of a kind it does not have, the law is asked about the act `kind:` and the kind's name, which is at the level `amend` unless the law names it. It stops whatever else is held at that place, unless heads of `headQuorum` homes cover another entry there. Anything else a reader does not know in an entry after the first is malformed and set aside. A new library may start in a later format or with anything new in its first entry.",
+    "forGood": "What the first entry says of the policy and of the daily limits. No later entry of this version changes them.",
+    "meansNothing": [
+      "addThreshold, which is 1",
+      "holder",
+      "roles of a key that a law brings in"
+    ]
+  },
+  "ownSessionsRule": "A member that is no owner ends its own sessions twice in a day at most. A third time it has to wait, also in an emergency, and whoever holds a stolen key can use up the two. Whoever may end the sessions of others still ends them, and may put the member out.",
+  "boundsRule": "Sizes of single fields, such as a label or a passkey's client data, are in the signed cases, each at its edge where one is refused. What has no bound here or there ends with the size of its entry or record, and every whole number at `largestInteger`.",
+  "oneReader": {
+    "rule": "What a second reader does not judge yet. The freeze covers what the cases here show of it, and no more: where the two could differ, nobody has looked.",
+    "parts": {
+      "access": "`access` in an entry of the law: more records or a later end for a member that is in.",
+      "entries": "Entries of the kinds `vault` and `keyring`: who may write them, their fields and what they do.",
+      "foundedBefore": "A library founded before 1.0.",
+      "linkByAccount": "A link signed by a key that speaks for its library through another account.",
+      "oneFirstEntry": "Entries with no first one, or with several: which library they are.",
+      "recordsUnderAGrant": "Terms with `records` that an approver gives under its own grant.",
+      "rules": "What a rule says. The second reader has no engine: it takes the answers a case lists. The answers of `cedar/4` are in its own cases, judged by one engine.",
+      "sectionsWithoutKinds": "The records of a section without declared kinds, which one of the built-in parts reads: books, notes, saved links, podcasts and the rest.",
+      "takeBack": "What `colophon.takeBack` does to the records of an import.",
+      "terms": "A member's terms with `conditions`, `writes`, `depth` or, for a section, `kinds`: what they let it do."
+    },
+    "answers": [
+      "amend",
+      "amendStatement",
+      "chain",
+      "edges",
+      "enact",
+      "law",
+      "lawcheck",
+      "lawread",
+      "link",
+      "permitAmount",
+      "preview",
+      "previewAll",
+      "recover",
+      "requirements",
+      "resolve",
+      "resolvecheck",
+      "restamped",
+      "statement",
+      "warnings"
+    ],
+    "markers": [
+      "colophon/blob/1",
+      "colophon/call/5",
+      "colophon/chat-sign-in/1",
+      "colophon/copy/1",
+      "colophon/entropy/3",
+      "colophon/equivocation/5",
+      "colophon/home-stream/6",
+      "colophon/import-occurrence/1",
+      "colophon/link/5",
+      "colophon/listening-import-occurrence/1",
+      "colophon/meeting/1",
+      "colophon/notes-import-run/1",
+      "colophon/notes-import/1",
+      "colophon/notes-prefix/1",
+      "colophon/pair-code/5",
+      "colophon/pair-qr/5",
+      "colophon/pair/5",
+      "colophon/reading.saved/image/1",
+      "colophon/reading.saved/import/1",
+      "colophon/reading.saved/source/1",
+      "colophon/recovery/3",
+      "colophon/session-frame/6",
+      "colophon/session-key/6",
+      "colophon/session/5",
+      "colophon/session/6",
+      "colophon/suggest-list/1",
+      "colophon/suggest-record/1",
+      "colophon/vault-part/4",
+      "colophon/vault-previous/5",
+      "colophon/vault-slot/4",
+      "colophon/vault-transfer/5",
+      "colophon/vault/4"
+    ],
+    "more": [
+      "Live values.",
+      "Sessions, links and calls to a service, and what a home answers.",
+      "Pairing, the vault, recovery and files."
     ]
   }
 }

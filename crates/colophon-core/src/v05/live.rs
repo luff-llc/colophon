@@ -193,7 +193,7 @@ fn judge_one(
     let opened = match cache.as_ref().and_then(|c| c.opened_get(&body)) {
         Some(o) => o,
         None => {
-            let o = key.open(&hd).ok();
+            let o = key.open(&hd, auth.state().is_v1()).ok();
             if let Some(c) = cache.as_mut() {
                 c.opened_put(&body, o.clone());
             }
@@ -203,6 +203,9 @@ fn judge_one(
     let Some(pt) = opened else {
         return Err(LiveVerdict::Refused("invalidPayload"));
     };
+    if auth.in_later_form(&hd, &pt) {
+        return Err(LiveVerdict::Quarantined("newerFormat"));
+    }
     if auth.kinds(&hd.namespace).is_some() {
         return Err(LiveVerdict::Refused("invalidPayload"));
     }

@@ -15,11 +15,22 @@ pub(crate) const KIND: &str = "colophon.takeBack";
 /// Maximum number of publications named by a single signed take-back.
 pub const TAKE_BACK_LIMIT: usize = 256;
 
+/// The source library and the publications a take-back names, if its payload names them.
+pub(crate) fn named(payload: &Value) -> Option<(&str, Vec<&str>)> {
+    let source = payload["sourceLibrary"].as_str().filter(|source| is_lower_hex(source, 64))?;
+    let digests = payload["publications"].as_array()?;
+    let digests: Vec<_> =
+        digests.iter().map(|v| v.as_str().filter(|s| is_lower_hex(s, 64))).collect::<Option<_>>()?;
+    (1..=TAKE_BACK_LIMIT).contains(&digests.len()).then_some((source, digests))
+}
+
 struct Removal {
     source: String,
     namespace: String,
     signer: String,
     authority: u64,
+    /// Whether it counts as from one of the owner's devices.
+    owners: bool,
     clock: u64,
 }
 
@@ -40,32 +51,20 @@ impl Removals {
         {
             return false;
         }
-        let payload = &plain["payload"];
-        let (Some(author), Some(namespace), Some(source), Some(digests)) = (
-            &record.author,
-            &record.namespace,
-            payload["sourceLibrary"].as_str(),
-            payload["publications"].as_array(),
-        ) else {
+        let (Some(author), Some(namespace), Some((source, digests))) =
+            (&record.author, &record.namespace, named(&plain["payload"]))
+        else {
             return false;
         };
-        if !is_lower_hex(source, 64)
-            || digests.is_empty()
-            || digests.len() > TAKE_BACK_LIMIT
-            || !digests
-                .iter()
-                .all(|v| v.as_str().is_some_and(|s| is_lower_hex(s, 64)))
-        {
-            return false;
-        }
         let request = Arc::new(Removal {
             signer: author.clone(),
             namespace: namespace.clone(),
             source: source.into(),
             authority: record.authority,
+            owners: record.owners,
             clock: record.clock,
         });
-        for digest in digests.iter().filter_map(Value::as_str) {
+        for digest in digests {
             self.0
                 .entry(digest.into())
                 .or_default()
@@ -91,7 +90,7 @@ impl Removals {
                     auth,
                     &request.signer,
                     record.author.as_ref() == Some(&request.signer),
-                    request.authority,
+                    (request.authority, request.owners),
                     &request.namespace,
                     &plain["payload"],
                 )
@@ -105,7 +104,7 @@ fn may_remove(
     auth: &RecordAuthority,
     signer: &str,
     made: bool,
-    seq: u64,
+    (seq, linked): (u64, bool),
     namespace: &str,
     batch: &Value,
 ) -> bool {
@@ -115,7 +114,6 @@ fn may_remove(
     let Some(scope) = member.record_entry_at(namespace, seq) else {
         return false;
     };
-    let linked = auth.state().member_is_controller_at(signer, seq);
     matches!(member.request.kind, MemberKind::App | MemberKind::Device)
         && batch["children"].as_array().is_some_and(|children| {
             children.iter().all(|child| {
@@ -163,6 +161,7 @@ impl Account {
                 .as_deref()
                 .is_some_and(|ns| readable.contains(ns))
                 && matches!(record.outcome, Outcome::Held(_) | Outcome::NewerFormat)
+                && !self.d.auth.stands_alone(record)
             {
                 return Err(Failure::Unavailable(
                     "Some records in this library still need to be verified.".into(),
@@ -196,6 +195,7 @@ impl Account {
             if bound != crate::records::digest(&bytes) {
                 continue;
             }
+            let seq = self.d.auth.authority_seq();
             if self
                 .authorize(ns, crate::v05::terms::Access::Write)
                 .is_some()
@@ -203,7 +203,7 @@ impl Account {
                     &self.d.auth,
                     self.identity().id(),
                     record.author.as_deref() == Some(self.identity().id()),
-                    self.d.auth.authority_seq(),
+                    (seq, self.d.auth.state().member_is_controller_at(self.identity().id(), seq)),
                     ns,
                     batch,
                 )

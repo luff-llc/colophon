@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex};
 /// accept's position, and whoever accepted it stands behind it as its author does.
 fn kind_context<'a>(
     auth: &'a RecordAuthority,
-    proposals: &'a [ProposalStatus],
+    judgement: &'a Judgement,
     namespace: &'a str,
     view: &OperationView,
     position: &'a (u64, String, String, String),
@@ -43,12 +43,13 @@ fn kind_context<'a>(
         .map(|_| ())
         .or_else(|| (view.kind == suggest::KIND).then_some(()))
         .and_then(|()| {
-            proposals
+            judgement
+                .proposals
                 .iter()
                 .find(|p| p.id == view.id && p.namespace == namespace)
         })
         .and_then(|p| match &p.state {
-            ProposalState::Accepted { by, authority, .. } => Some((by.as_str(), *authority)),
+            ProposalState::Accepted { by, owners, .. } => Some((by.as_str(), *owners)),
             _ => None,
         });
     let group = (view.kind == suggest::KIND && auth.state().is_v1()).then(|| Group {
@@ -56,17 +57,23 @@ fn kind_context<'a>(
         namespace,
         authority: view.authority.unwrap_or(0),
     });
-    let controls = |member: &str, seq| auth.state().member_is_controller_at(member, seq);
     FoldContext {
         kind,
         controller: (kind.is_some() || group.is_some())
-            && (controls(&view.author, view.authority.unwrap_or(0))
-                || accept.is_some_and(|(by, seq)| controls(by, seq))),
+            && (judgement.owners.contains(&position.3) || accept.is_some_and(|(_, owners)| owners)),
         accepter: accept.map(|(by, _)| by),
         position: Some(position),
         group,
+        at_accept: auth.state().is_v1(),
         ..FoldContext::default()
     }
+}
+
+/// Where an accepted proposal folds, and whether its accept was an owner's device's and counts as
+/// one no longer.
+struct Accepted {
+    at: (u64, String, String),
+    closed: bool,
 }
 
 /// Why a kind takes no such write. One decided on an older state of the record can be decided again; one with the
@@ -606,7 +613,7 @@ impl Derived {
     fn fold_item(
         &self,
         j: &crate::v05::records::Judged,
-        accepted: &BTreeMap<(String, String), (u64, String, String)>,
+        accepted: &BTreeMap<(String, String), Accepted>,
     ) -> Option<FoldItem> {
         if j.outcome != Outcome::Admitted {
             return None;
@@ -635,7 +642,7 @@ impl Derived {
         }
         // A proposal folds once, at its accept's clock (§11.6), and never before.
         let position = match j.level {
-            Some(Level::Propose) => match accepted.get(&(ns.clone(), id.clone())) {
+            Some(Level::Propose) => match accepted.get(&(ns.clone(), id.clone())).map(|a| &a.at) {
                 // A module knows one clock, the writer and the ID, and lists by them: that is the
                 // order they take effect in too.
                 Some((clock, ..)) if self.auth.kinds(ns).is_none() => (*clock, author.clone(), id.clone(), dg.clone()),
@@ -652,6 +659,12 @@ impl Derived {
         // it passes no other operation.
         let folded = if j.level == Some(Level::Propose) && self.auth.kinds(ns).is_none() {
             crate::records::digest(serde_json::json!([dg, position]).to_string().as_bytes())
+        } else if self.was_owners(author, j.authority, j.owners)
+            || accepted.get(&(ns.clone(), id.clone())).is_some_and(|a| a.closed)
+        {
+            // So is that it counts as from an owner's device no longer, which a header that
+            // arrives late can change back.
+            crate::records::digest(format!("closed {dg}").as_bytes())
         } else {
             dg.clone()
         };
@@ -690,13 +703,19 @@ impl Derived {
         ))
     }
 
-    fn accepted_proposals(&self) -> BTreeMap<(String, String), (u64, String, String)> {
+    /// Whether a record was written as an owner's device, and counts as from one no longer.
+    fn was_owners(&self, author: &str, authority: u64, counts: bool) -> bool {
+        !counts && self.auth.state().member_is_controller_at(author, authority)
+    }
+
+    fn accepted_proposals(&self) -> BTreeMap<(String, String), Accepted> {
         self.judgement
             .proposals
             .iter()
             .filter_map(|p| match &p.state {
-                ProposalState::Accepted { at, .. } => {
-                    Some(((p.namespace.clone(), p.id.clone()), at.clone()))
+                ProposalState::Accepted { at, by, authority, owners, .. } => {
+                    let closed = self.was_owners(by, *authority, *owners);
+                    Some(((p.namespace.clone(), p.id.clone()), Accepted { at: at.clone(), closed }))
                 }
                 _ => None,
             })
@@ -920,7 +939,7 @@ impl Derived {
                 } else {
                     policy.clone()
                 };
-                let context = kind_context(&self.auth, &self.judgement.proposals, &ns, view, pos);
+                let context = kind_context(&self.auth, &self.judgement, &ns, view, pos);
                 f.fold.append(dg, view, ctx, context, &step);
                 f.admitted.push(view.clone());
                 f.keys.push(pos.clone());
@@ -1152,7 +1171,7 @@ impl Derived {
         let clock = self.windex.highest.get(ns).copied().unwrap_or(0) + 1;
         let accepted = ids
             .iter()
-            .map(|id| ((ns.to_string(), (*id).to_string()), (clock, String::new(), String::new())))
+            .map(|id| ((ns.to_string(), (*id).to_string()), Accepted { at: (clock, String::new(), String::new()), closed: false }))
             .collect();
         let mut items: Vec<_> = self
             .judgement
@@ -1253,6 +1272,7 @@ impl Derived {
             controller: state.member_is_controller_at(author, authority),
             position: Some(&position),
             group: Some(Group { state, namespace: ns, authority }),
+            at_accept: true,
             unsettled: true,
             ..FoldContext::default()
         };
@@ -1335,7 +1355,7 @@ impl Derived {
         view: &OperationView,
         position: &'a (u64, String, String, String),
     ) -> FoldContext<'a> {
-        kind_context(&self.auth, &self.judgement.proposals, namespace, view, position)
+        kind_context(&self.auth, &self.judgement, namespace, view, position)
     }
 
     fn ctx_of(&self, author: &str) -> Option<AuthorContext> {

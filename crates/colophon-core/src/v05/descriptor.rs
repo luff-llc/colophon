@@ -416,6 +416,11 @@ impl Controller {
         }
         value
     }
+    /// Whether its label, and its holder if it names one, are names a 1.0 library takes.
+    pub(crate) fn check_names(&self) -> Result<()> {
+        super::names::check_shown(&self.label, 200)?;
+        self.holder.as_deref().map_or(Ok(()), |holder| super::names::check_shown(holder, 64))
+    }
     /// Parse and validate a controller object (§6.1).
     pub fn parse(value: Value, path: &str) -> Result<Self> {
         let mut o = Obj::new(value, path)?;
@@ -526,7 +531,7 @@ impl RateLimit {
     pub fn entries(&self) -> u64 {
         self.entries
     }
-    /// Envelope bytes per 24 hours.
+    /// Bytes of entries, each counted by its canonical body, per 24 hours.
     pub fn bytes(&self) -> u64 {
         self.bytes
     }

@@ -218,8 +218,9 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     assert!((200..300).contains(&status), "{status} {body}");
     assert_eq!(seen, "admitted");
 
-    // An entry the front desk signs, which only the unknown rule could make lawful: neither the
-    // home nor the laptop goes past it, and the home takes the owner's next change as before.
+    // An entry the front desk signs, which only the unknown rule could make lawful: the laptop
+    // waits for the home to record it, and the home, which can't tell, takes the owner's next
+    // change as before.
     let objects = laptop.account().objects().clone();
     let at = LATER + 2 * MINUTE;
     let history = RecordAuthority::from_objects(&objects, at).unwrap();
@@ -248,7 +249,7 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     let mut objects = objects;
     objects.entries.push(entry.clone());
     let read = colophon_core::v05::history::verify_history(&objects, &Default::default(), at);
-    assert_eq!(read.code(), "newerFormat", "{:?}", read.stop);
+    assert_eq!((read.code().as_str(), read.stopped), ("held", None), "{:?}", read.stop);
     relay.set_clock(at);
     let entry: Value = serde_json::from_slice(&entry).unwrap();
     let (status, answer) = relay.post(
@@ -257,7 +258,6 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     );
     assert_eq!((status, &answer["result"]), (422, &json!("newerFormat")), "{answer}");
     assert_eq!(answer["why"], authority::RULE_NOT_RUN);
-    assert_eq!(read.stopped, Some(history.authority_seq() + 1));
     let mut law = law_of(&owner.engine);
     grant(&mut law, "app:")["holder"] = app_holder;
     owner.amend(&host, &law, vec![], &[], at);

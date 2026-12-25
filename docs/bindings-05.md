@@ -599,7 +599,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `OpenInfo` | `mode: OpenMode`, `reason: optional<String>` | How the open treated saved state: `mode`, and why when it was invalidated. |
 | `SavedPart` | `namespace: String`, `bytes: bytes` | One sealed part of saved state. |
 | `SavedState` | `verifier: bytes`, `checkpoint: bytes`, `parts: list<SavedPart>` | The sealed state a host stores between sessions (caches sealed under the device key). An empty `verifier` and `checkpoint` mean "no saved state". |
-| `ForkCandidate` | `seq: u64`, `first: String`, `second: String` | Two candidates at a seq a `resolve` may choose between. |
+| `ForkCandidate` | `seq: u64`, `first: String`, `second: String` | Two candidates at a seq that a `settle` (before 1.0, a `resolve`) may choose between. |
 | `Header` | `name: String`, `value: String` | A header of an HTTP message. |
 | `HttpRequest` | `ticket: u64`, `home: String`, `method: HttpMethod`, `url: String`, `headers: list<Header>`, `body: bytes` | A request for the host to send. |
 | `RemovalFollowUp` | `seq: u64`, `anchor_seq: u64`, `removed: list<String>`, `members: list<String>`, `controllers: list<String>` | `AccountEngine.removal_follow_up()`: per activation that removed controllers, the current members whose grant a removed key signed and the `approve`/`sign` controllers it added by immediate entries since the transition's anchor (§17.5). |
@@ -617,7 +617,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `BlobChunk` | `path: String`, `bytes: bytes` | A sealed chunk to store before the manifest is published. |
 | `VerifyProgress` | `checked: u64`, `remaining: u64` | Progress of the integrity audit. |
 | `RevokeKeep` | `mode: KeepMode`, `kept: list<String>`, `heads: list<HeadRef>` | Which of a revoked member's records a revocation keeps (§9.5). |
-| `CreateParams` | `label: String`, `namespaces: list<String>`, `controllers: list<ControllerSpec>`, `slots: list<SlotPlan>`, `threshold: optional<u64>`, `recover_threshold: optional<u64>`, `add_threshold: optional<u64>`, `count_by_holders: bool`, `policy_json: String`, `signers: list<String>`, `rekey_signers: list<String>` | What to create. `controllers` are typed (§6.1); `policy_json` the §6.3 policy document (empty: the §18 person default). |
+| `CreateParams` | `label: String`, `namespaces: list<String>`, `controllers: list<ControllerSpec>`, `slots: list<SlotPlan>`, `threshold: optional<u64>`, `recover_threshold: optional<u64>`, `policy_json: String`, `signers: list<String>`, `rekey_signers: list<String>` | What to create. `controllers` are typed (§6.1); `policy_json` the §6.3 policy document (empty: the §18 person default). |
 | `Created` | `account: String`, `stores: list<Store>` | A created account: its ID and everything to store. |
 | `RequestSpec` | `account: String`, `signing: bytes`, `agreement: bytes`, `label: String`, `kind: AccountMemberKind`, `terms_json: String`, `created: String`, `custody: optional<String>`, `operator: optional<String>`, `endpoints: list<String>` | A member's request (§9.1). |
 | `RequestInfo` | `raw: bytes`, `member: String`, `label: String`, `kind: AccountMemberKind`, `kind_raw: optional<String>`, `terms_json: String` | A verified request as an approver sees it. |
