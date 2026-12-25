@@ -35,7 +35,10 @@ struct GrantNarrowingTests {
     @Test func leavingTheServicesOutLeavesDepthOut() throws {
         let asked = #"{"depth":2,"records":[{"access":"read","namespace":"notes"}],"services":[{"audience":"https://a.test","purposes":["a.b"]}]}"#
         #expect(try object(SessionWorker.narrowed(requestTerms: asked, grant: ServiceGrant(services: []))).keys.sorted() == ["records"])
-        #expect(try object(SessionWorker.narrowed(requestTerms: asked, grant: ServiceGrant())).keys.sorted() == ["depth", "records", "services"])
+        #expect(try object(SessionWorker.narrowed(requestTerms: asked, grant: ServiceGrant())).keys.sorted() == ["records"])
+        let service = ServiceTerms(audience: "https://a.test", purposes: ["a.b"])
+        #expect(try object(SessionWorker.narrowed(requestTerms: asked, grant: ServiceGrant(services: [service]))).keys.sorted() == ["depth", "records", "services"])
+        #expect(try object(SessionWorker.narrowed(requestTerms: asked, grant: ServiceGrant(services: [service], sessions: false))).keys.sorted() == ["records", "services"])
     }
 
     @Test func namingAServiceGivesNoRecordsUnlessTheyAreNamedToo() throws {
@@ -47,12 +50,18 @@ struct GrantNarrowingTests {
         let one = ServiceGrant(services: [service])
         let alone = #"{"services":[{"audience":"https://a.test","purposes":["a.b"]}]}"#
         #expect(try given(one, nil) == alone)
-        // An end or a write budget names no records.
-        #expect(try object(given(one, RecordGrantOptions(namespaces: nil, access: nil, expires: "2027-01-01T00:00:00Z", writeBudget: 5))).keys.sorted() == ["expires", "services", "writes"])
+        // An end or a write budget names no records, and the budget goes with them.
+        #expect(try object(given(one, RecordGrantOptions(namespaces: nil, access: nil, expires: "2027-01-01T00:00:00Z", writeBudget: 5))).keys.sorted() == ["expires", "services"])
         #expect(try given(one, RecordGrantOptions(namespaces: ["notes"], access: nil, expires: nil, writeBudget: nil))
             == #"{"records":[{"access":"write","namespace":"notes"}],"services":[{"audience":"https://a.test","purposes":["a.b"]}]}"#)
-        // The overload without services, and one that names none, give the records as asked.
-        #expect(try object(given(ServiceGrant(services: []), nil))["records"] as? [[String: Any]] != nil)
+        // No service named: the records as asked or as named, and no service.
+        #expect(try object(given(ServiceGrant(), nil)).keys.sorted() == ["records"])
+        #expect(try given(ServiceGrant(), RecordGrantOptions(namespaces: ["notes"], access: nil, expires: nil, writeBudget: nil))
+            == #"{"records":[{"access":"write","namespace":"notes"}]}"#)
+        #expect(throws: SessionError.invalidCommand) { try given(one, RecordGrantOptions(namespaces: ["other"], access: nil, expires: nil, writeBudget: nil)) }
+        #expect(throws: SessionError.invalidCommand) {
+            try given(ServiceGrant(services: [ServiceTerms(audience: "https://a.test", purposes: ["a.z"])]), nil)
+        }
     }
 
     @Test func lettingInGrantsRecordsAndTheirLimitsOnly() throws {

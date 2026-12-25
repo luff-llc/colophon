@@ -2186,31 +2186,30 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         fun servicesCover(services: List<ServiceTerms>, audience: String, purpose: String): Boolean =
             purpose == "colophon.membership" || services.any { it.audience == audience && purposesCover(it.purposes, listOf(purpose)) }
         /**
-         * The request's terms narrowed by `grant` (`ServiceGrant`): each granted service names an audience the request asks
-         * for with purposes it asks; `expires` is no later than a requested one; conditions are added to any the request
-         * carries. Without services it may not start sessions either (`depth`). Once a service or a namespace is named,
-         * only what is named is given; otherwise the rest is kept. A grant wider than the request, or one that leaves no `records`, `services` or
-         * `serves`, is `InvalidCommand`.
+         * The request's terms narrowed by `grant` (`ServiceGrant`): the services it names and no other; the records it
+         * names, or as asked when it names neither records nor a service; `expires` no later than a requested one;
+         * conditions added to any the request carries. A grant wider than the request, or one that leaves no `records` or
+         * `services`, is `InvalidCommand`.
          */
-        fun narrowed(requestTerms: String, grant: ServiceGrant = ServiceGrant(services = emptyList())): String {
+        fun narrowed(requestTerms: String, grant: ServiceGrant = ServiceGrant()): String {
             val terms = LinkedHashMap(Json.obj(requestTerms) ?: throw SessionError.InvalidCommand())
-            // Naming records and no service gives no service.
-            val services = grant.services ?: grant.records?.let { emptyList() }
-            if (grant.records != null || !services.isNullOrEmpty()) {
-                val named = grant.records.orEmpty().toSet()
-                val kept = (terms["records"] as? List<*>).orEmpty().filter { (it as? Map<*, *>)?.get("namespace") in named }
-                if (kept.size != named.size) throw SessionError.InvalidCommand()
-                if (kept.isEmpty()) terms.remove("records") else terms["records"] = kept
-                terms.remove("serves"); terms.remove("import")
+            terms.remove("serves"); terms.remove("import")
+            val services = grant.services.orEmpty()
+            if (grant.records != null || services.isNotEmpty()) {
+                val named = grant.records.orEmpty()
+                val asked = (terms["records"] as? List<*>).orEmpty().map { it to (it as? Map<*, *>)?.get("namespace") }
+                if (!named.all { n -> asked.any { it.second == n } }) throw SessionError.InvalidCommand()
+                terms["records"] = asked.filter { it.second in named }.map { it.first }
+                if (named.isEmpty()) { terms.remove("records"); terms.remove("writes") } // the write budget is the records'
             }
-            services?.let { granted ->
-                val asked = requestedServices(requestTerms)
-                for (g in granted) {
-                    val a = asked.firstOrNull { it.audience == g.audience }
-                    if (a == null || !purposesCover(a.purposes, g.purposes)) throw SessionError.InvalidCommand()
-                }
-                if (granted.isEmpty()) { terms.remove("services"); terms.remove("depth") } else terms["services"] = servicesValue(granted)
+            val askedServices = requestedServices(requestTerms)
+            for (g in services) {
+                val a = askedServices.firstOrNull { it.audience == g.audience }
+                if (a == null || !purposesCover(a.purposes, g.purposes)) throw SessionError.InvalidCommand()
             }
+            if (services.isEmpty()) terms.remove("services") else terms["services"] = servicesValue(services)
+            // Sessions sign only for services.
+            if (services.isEmpty() || !grant.sessions) terms.remove("depth")
             grant.expires?.let { expires ->
                 val held = terms["expires"] as? String
                 if (held != null && expires > held) throw SessionError.InvalidCommand()
@@ -2223,7 +2222,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 for (c in added) if (seen.add(Json.write(c))) held.add(c)
                 if (held.isNotEmpty()) terms["conditions"] = held
             }
-            if (terms["records"] == null && terms["services"] == null && terms["serves"] == null) throw SessionError.InvalidCommand()
+            if (terms["records"] == null && terms["services"] == null) throw SessionError.InvalidCommand()
             return Json.write(terms)
         }
         /** The account and the `service.endpoints` a request envelope's signed body names (empty when it does not parse). */

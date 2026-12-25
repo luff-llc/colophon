@@ -290,18 +290,19 @@ public struct ServiceTerms: Equatable, Hashable, Sendable {
     public init(audience: String, purposes: [String]) { self.audience = audience; self.purposes = purposes }
 }
 
-/// What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3), beside
-/// `RecordGrantOptions`: `services` keeps entries for audiences the request names with purposes it asks (nil: as requested).
-/// Naming a service gives only what is named: the request's records come along only when the `RecordGrantOptions` given with
-/// it name `namespaces` or an `access`;
-/// `expires` (a §2.2 date) and `conditionsJSON` (a JSON array of §10.4 predicates) are added. A grant wider than the
+/// What an approver grants of a request beside `RecordGrantOptions`, narrowing it (spec §10.1, §10.3): `services` names the
+/// services given, each an audience the request names with purposes it asks (nil: none). Once a service is named, the
+/// request's records are given only when the `RecordGrantOptions` name `namespaces` or an `access`. `sessions: false` gives
+/// the services without letting the member start sessions of its own there. `expires` (a §2.2 date) and `conditionsJSON` (a
+/// JSON array of §10.4 predicates) are added. Importing or serving the library is never given. A grant wider than the
 /// request is `SessionError.invalidCommand`, and nothing is signed.
 public struct ServiceGrant: Equatable, Sendable {
     public let services: [ServiceTerms]?
+    public let sessions: Bool
     public let expires: String?
     public let conditionsJSON: String?
-    public init(services: [ServiceTerms]? = nil, expires: String? = nil, conditionsJSON: String? = nil) {
-        self.services = services; self.expires = expires; self.conditionsJSON = conditionsJSON
+    public init(services: [ServiceTerms]? = nil, sessions: Bool = true, expires: String? = nil, conditionsJSON: String? = nil) {
+        self.services = services; self.sessions = sessions; self.expires = expires; self.conditionsJSON = conditionsJSON
     }
 }
 
