@@ -223,6 +223,9 @@ fn amend_touches_only_target() {
     assert_eq!(checkpoint(&beta), original);
 }
 
+/// The key that holds the grant a link narrows.
+const READER: &str = "7ead7ead7ead7ead7ead7ead7ead7ead";
+
 fn linked() -> (Chain, Key, Link) {
     let owner = key(1);
     let mut chain = account("links", &owner);
@@ -230,7 +233,7 @@ fn linked() -> (Chain, Key, Link) {
     law.levels.insert("adopt".into(), Level::Amend);
     law.grants.push(Grant {
         id: "library-card".into(),
-        holder: Validator::Key("reader".into()),
+        holder: Validator::Key(READER.into()),
         acts: vec!["read".into(), "borrow".into(), "adopt".into()],
         pass_on: true,
         expires: None,
@@ -243,7 +246,7 @@ fn linked() -> (Chain, Key, Link) {
     let link = Link {
         target: chain.account(),
         grant: "library-card".into(),
-        issuer: vec!["reader".into()],
+        issuer: vec![READER.into()],
         to: "session".into(),
         acts: vec!["read".into(), "erase".into(), "adopt".into()],
         pass_on: false,
@@ -456,7 +459,8 @@ fn a_grant_cannot_be_stamped_after_its_law_revision() {
 #[test]
 fn lean_lawcheck_vectors_through_the_fold() {
     let owner = key(1);
-    let genesis = account("vectors", &owner);
+    // The cases name keys `a` and `k10` and count to 0, which only a library from before 1.0 takes.
+    let genesis = account_before_v1("vectors", &owner);
     let mut counts = [0; 2];
     let corpus = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../colophon-law/conformance/vectors.jsonl"),
