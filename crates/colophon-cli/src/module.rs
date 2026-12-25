@@ -4,11 +4,9 @@
 //! the library's law, so it is shown, signed, held and co-signed as `law do` is. The kinds of record
 //! it brings go in first, as `namespace add` adds them. Nothing a module brings runs here.
 use crate::commands::{ok, publish_write, Reply};
-use crate::dir::lock;
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
 use crate::owners::{catch_up, OwnersDevice, Waits};
-use crate::state::MemberFile;
 use colophon_core::catalog::TRANSLATIONS;
 use colophon_core::v05::account::Account;
 use colophon_core::v05::kinds::{Kind, Kinds};
@@ -265,7 +263,7 @@ fn translated(env: &mut Env, wanted: Option<&str>, act: &str, args: &Value, mut 
 fn change(env: &mut Env, wanted: Option<&str>, g: &Given, act: &str, name: &str, mut args: Value) -> CliResult<Reply> {
     let (owner, device) = crate::owner::dirs(env, wanted)?;
     // A preview sends nothing, not even what waits here to be published.
-    let mut s = if g.dry { Session::open_snapshot(env, owner.clone())? } else { Session::open(env, owner.clone())? };
+    let mut s = if g.dry { Session::open_snapshot(env, owner)? } else { Session::open(env, owner)? };
     if !g.dry {
         s.sync_required(env)?;
     }
@@ -324,21 +322,8 @@ fn change(env: &mut Env, wanted: Option<&str>, g: &Given, act: &str, name: &str,
             let action = s.engine.account().begin_module_kinds(&args, &me, fresh()?)?;
             s.change(env, action.ok_or_else(|| CliError::local("the module's kinds are in place already"))?)?;
         }
+        // The library's key opens the new parts with this sync, or with the next one if it stops here.
         s.sync_required(env)?;
-        // The library's key opens the new parts too, as after `namespace add`.
-        drop(s);
-        {
-            let _held = lock(&owner)?;
-            let mut m = MemberFile::load(&owner)?;
-            for part in kinds.as_array().into_iter().flatten().filter_map(|k| k["namespace"].as_str()) {
-                if !m.namespaces.iter().any(|n| n == part) {
-                    m.namespaces.push(part.to_owned());
-                }
-            }
-            m.namespaces.sort();
-            m.store(&owner)?;
-        }
-        s = Session::open(env, owner)?;
     }
     let new: Vec<&str> = kinds
         .as_array()

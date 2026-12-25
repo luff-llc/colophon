@@ -289,7 +289,8 @@ fn a_library_has_two_owners_on_two_computers() {
     // And the second may remove the first: no key is above the other.
     let first = keys["keys"].as_array().unwrap().iter().find(|k| k["label"] != "Second owner").unwrap();
     run(&two, p, &["keys", "remove", first["key"].as_str().unwrap(), "--yes"]);
-    assert!(refused(&one, p, &["keys", "remove", "Second owner", "--yes"]).len() > 1);
+    let no = refused(&one, p, &["keys", "remove", "Second owner", "--yes"]);
+    assert!(no.starts_with("notGranted"), "{no}");
     // The first computer goes on as a device: each command that only reads does, time after time.
     for command in ["keys", "members", "changes", "members"] {
         run(&one, p, &[command]);
