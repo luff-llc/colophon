@@ -54,7 +54,6 @@ impl AuthorityHeader {
         // A first entry follows nothing, and an earlier library has no such field.
         let named = seq > 1 && protocol == crate::v05::history::law::PROTOCOL;
         let recorded = named.then(|| o.opt_string("recorded")).transpose()?.flatten();
-        require(recorded.as_deref().is_none_or(is_digest), "recorded must be a digest")?;
         let issued = o.date("issued")?;
         let by = o.key_id("by")?;
         let kind = o.string("kind")?;

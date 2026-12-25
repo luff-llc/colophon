@@ -1043,7 +1043,7 @@ impl Account {
                 let (descriptor, _) =
                     read_offered_key(self.d.auth.state().account().as_str(), &args["key"])?;
                 let c = Controller::parse(descriptor, "key")?;
-                crate::v05::names::check_label(c.label())?;
+                c.check_names()?;
                 check_added_roles(&c)?;
                 let mut module = args.clone();
                 module["key"] = json!(c.id());
@@ -1069,7 +1069,7 @@ impl Account {
         )?;
         let request = admitted_request(act, args)?
             .ok_or_else(|| malformed(format!("{act} lets nobody in")))?;
-        crate::v05::names::check_label(&crate::v05::members::Request::parse(&request, true)?.label)?;
+        crate::v05::members::Request::parse(&request, true)?.check_names()?;
         let (id, parsed, member) = crate::v05::write::records::admitted_member(
             &self.writable_objects(),
             self.now_ms,

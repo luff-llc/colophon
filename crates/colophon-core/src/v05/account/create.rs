@@ -305,7 +305,7 @@ impl Creation {
             (1..=200).contains(&params.label.len()),
             "the label is 1 to 200 bytes",
         )?;
-        crate::v05::names::check_label(&params.label)?;
+        crate::v05::names::check_shown(&params.label, 200)?;
         require(
             !params.slots.is_empty(),
             "an account is created with a slot",
@@ -330,7 +330,7 @@ impl Creation {
         let mut controllers = BTreeMap::new();
         for c in &params.controllers {
             let c = Controller::parse(c.clone(), "controller")?;
-            crate::v05::names::check_label(c.label())?;
+            c.check_names()?;
             require(
                 controllers.insert(c.id(), c).is_none(),
                 "a controller appears twice",

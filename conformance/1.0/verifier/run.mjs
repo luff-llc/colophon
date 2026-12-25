@@ -6,7 +6,7 @@ import { KIND, SUGGESTION, fold, foldGroups, kindAnswer, suggestionAnswer, unrea
 import { RECORD, readRecords } from "./records.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { answer, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, verify, POLICY, RATE, EIGHTHS, OWN_SESSIONS, NAMED, founds } from "./history.mjs";
+import { answer, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, verify, POLICY, RATE, EIGHTHS, OWN_SESSIONS, NAMED, BOUNDS, NOT_READ, founds } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -29,11 +29,13 @@ const answers = {
 };
 let judged = 0;
 let passed = 0;
+const unasked = new Set();
 for (const line of readFileSync(at(`${model}vectors.jsonl`), "utf8").split("\n")) {
   if (!line) continue;
   const v = JSON.parse(line);
   if (!answers[v.kind]) {
     passed += 1;
+    unasked.add(v.kind);
     continue;
   }
   judged += 1;
@@ -173,8 +175,8 @@ for (const file of cases) {
 const shapes = Object.fromEntries(Object.entries(json("../format.json").statement.shapes));
 expectSame("the statement shapes listed", law.STATEMENTS, shapes);
 expectSame("the levels of acts a law does not name", law.UNNAMED, json("../format.json").law.unnamed);
-const { header, operations, names } = json("../format.json").lawEntry;
-expectSame("what an entry names a recording by", NAMED, names.field);
+const { header, operations, carries } = json("../format.json").lawEntry;
+expectSame("the field in which an entry carries a recording", NAMED, carries.field);
 expectSame("the fields every law entry has", [...HEADER, "revision", "operation"], header);
 for (const [name, { required, optional }] of Object.entries(operations))
   expectSame(`the fields of ${name} listed`, OPERATIONS[name]?.map((l) => [...l].sort()), [required, optional].map((l) => [...l].sort()));
@@ -182,11 +184,24 @@ expectSame("the operations listed", Object.keys(OPERATIONS).sort(), Object.keys(
 expectSame("what settles a fork", FORK, (({ act, kept }) => ({ act, kept }))(json("../format.json").fork));
 expectSame("what is said of rules", RULE, json("../format.json").rule);
 expectSame("the fields of a kind listed", KIND, json("../format.json").kind);
-expectSame("what an entry says of writing it closes", RETAINED, (({ row: _, ...listed }) => listed)(json("../format.json").retained));
+expectSame("what an entry says of writing it closes", RETAINED, json("../format.json").retained);
 expectSame("what a suggestion may hold", SUGGESTION, json("../format.json").suggestion);
 expectSame("how an import is read", IMPORT, json("../format.json").import);
 expectSame("the fields of a record listed", RECORD, json("../format.json").record);
 expectSame("the fields of an epoch listed", EPOCH, json("../format.json").epoch);
+const format = json("../format.json");
+expectSame("the bounds listed", BOUNDS, format.bounds);
+expectSame("the engines listed", Object.keys(RULE.engines), Object.keys(format.ruleEngines));
+const results = new Set(cases.flatMap((file) => (({ result, setAside }) => [result, ...Object.values(setAside)])(json(`../law/${file}`).expect)));
+expectSame("results that are not listed", [...results].filter((r) => !format.results.includes(r)), []);
+// What this reader leaves to the other one is said, so that nobody takes it for judged twice.
+const text = readdirSync(at("./")).filter((f) => f !== "run.mjs").map((f) => readFileSync(at(f), "utf8")).join("\n");
+const { parts, answers: left, markers } = format.oneReader;
+expectSame("what only one reader judges", [...NOT_READ].sort(), Object.keys(parts).sort());
+expectSame("the law's answers only one reader gives", [...unasked].sort(), left);
+expectSame("the markers only one reader reads", Object.entries(format.markers)
+  .filter(([name, use]) => ["signed", "carried", "derived"].includes(use) && !format.requestCheck.label.startsWith(name) && !text.includes(`"${name}`) && !text.includes(`\`${name}`))
+  .map(([name]) => name), markers);
 expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);

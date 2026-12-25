@@ -89,6 +89,7 @@ fn granted(c: &Case, member: &Key, fields: Value) -> Value {
 
 pub fn cases(out: &mut Out) {
     owners_device(out);
+    owners_device_removed(out);
     linked_again(out);
     taken_away(out);
     ran_out(out);
@@ -145,6 +146,26 @@ fn owners_device(out: &mut Out) {
 }
 
 /// Another key of the owner's vouches for the device in the entry that ends the first one's.
+/// What an owner's device wrote counts as an owner's after it is out, as far as it is kept.
+fn owners_device_removed(out: &mut Out) {
+    const REMOVED: &str = "What is kept of a member that was one of the owner's devices goes on counting as from one, at the entries where it was one. The rest is held, as any other member's is.";
+    let mut r = Records::new("An owner's device is removed", REMOVED, kinds());
+    let asked = r.suggest(1, "ruled", json!({"id": "asked", "state": "open"}), "accepted");
+    let more = r.suggest(2, "ruled", json!({"id": "more", "state": "open"}), "pending");
+    let (kept, digest) = put(&mut r, draft(&PHONE, 3, "ruled", stated("kept")), "admitted");
+    let yes = Draft { previous: Some(digest), ..draft(&PHONE, 4, "colophon.accept", text(&json!({"proposals": [asked]}))) };
+    let (_, head) = put(&mut r, yes, "admitted");
+    put(&mut r, draft(&PHONE, 5, "ruled", stated("not named")), "held:revokedBackdated");
+    put(&mut r, draft(&PHONE, 6, "colophon.accept", text(&json!({"proposals": [more]}))), "held:revokedBackdated");
+    let mut e = r.c.act("end", "member.remove", sg![A], 120);
+    e.fields = json!({"removed": [{"member": PHONE.id, "kept": [], "heads": [{"namespace": NS, "digest": head}]}]});
+    let env = r.c.sign(&e);
+    let me = r.c.id();
+    r.c.left(env, &me, &PHONE.id, 1);
+    let state = json!({"state": "open"});
+    r.done(out, "record-owner-removed", json!({"ruled": [row("asked", &asked, state.clone()), row("kept", &kept, state)]}), 0);
+}
+
 fn linked_again(out: &mut Out) {
     let mut r = Records::new("A device linked again in the same change stays the owner's", OWNER, kinds());
     let then = Some(r.c.chain.envs.len());

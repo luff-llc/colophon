@@ -748,7 +748,7 @@ pub(crate) struct Entry {
     pub env: AuthEnvelope,
     pub seq: u64,
     pub previous: Option<String>,
-    /// The recording by which the entry before it is allowed ([`State::recordings`]).
+    /// The recording by which the entry before it is allowed, as [`law::written_receipt`] writes it.
     pub recorded: Option<String>,
     pub issued: i64,
     pub by: String,
@@ -760,6 +760,10 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    /// The receipt it carries for the entry before it.
+    fn carried(&self) -> Option<Vec<u8>> {
+        crate::v05::encoding::decode_base64(self.recorded.as_deref()?, crate::v05::encoding::bounds::RECEIPT_ENVELOPE).ok()
+    }
     fn is_enactment(&self) -> bool {
         self.is_law() && self.env.value["operation"] == "enact"
     }
@@ -1071,7 +1075,8 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
             _ => std::cmp::Ordering::Equal,
         });
     }
-    let pending = state::Pending::parse(&objects.pending);
+    let mut pending = state::Pending::parse(&objects.pending);
+    pending.carried(by_seq.values().flatten().flatten());
     let heads = state::HeadSet::parse(&objects.heads);
     let mut verdict = Verdict {
         branch: Vec::new(),
@@ -1094,7 +1099,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         let retained: std::collections::BTreeSet<&Vec<u8>> = cp.objects.entries.iter().collect();
         // Recreate a proposal's ordering home from its place in the fold on reopen.
         // Newly supplied receipts can also change the earliest authenticated recording.
-        let law_evidence = retained_law || saved.adopted();
+        let law_evidence = retained_law || saved.adopted() || saved.recording().is_some();
         let safe = retained_folded
             && persisted.libraries.covers(&incoming.libraries.0)
             && (!law_evidence || (persisted.folded_here && incoming.pending.is_empty()))
@@ -1105,7 +1110,11 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
             && incoming.heads.iter().all(|h| cp.objects.heads.contains(h))
             && incoming.entries.iter().all(|b| {
                 retained.contains(b)
-                    || parse_entry(b).is_ok_and(|e| e.seq > saved.history().len() as u64)
+                    || parse_entry(b).is_ok_and(|e| {
+                        e.seq > saved.history().len() as u64
+                            && (e.previous.as_ref() != saved.history().last()
+                                || e.recorded.is_none_or(|receipt| saved.recorded_by(&receipt)))
+                    })
             });
         if safe {
             verdict.branch = saved.history().to_vec();
@@ -1299,7 +1308,8 @@ impl Folder<'_> {
             .flat_map(|(_, list)| list.iter().filter_map(|r| r.as_ref().ok()))
             .filter(|e| e.settles().is_some_and(|(at, _)| at == seq))
             .collect();
-        if settles.is_empty() {
+        // Past so many sides nobody settles it: a history costs no more to read than it is long.
+        if settles.is_empty() || valid.len() > MAX_FORK_SIDES {
             return None;
         }
         self.before.borrow_mut().insert(s.history().last()?.clone(), s.clone());
@@ -1623,6 +1633,9 @@ impl Folder<'_> {
 fn by_seq_all(by_seq: &BTreeMap<u64, Vec<Result<Entry, Failure>>>) -> Vec<&Entry> {
     by_seq.values().flatten().filter_map(|r| r.as_ref().ok()).collect()
 }
+
+/// The most entries at one place among which a `settle` chooses, in a 1.0 library.
+pub const MAX_FORK_SIDES: usize = 64;
 
 /// The most namespaces a 0.5 genesis declares (§8.2). The verifier, account creation and
 /// genesis preparation share it, so the writer never creates an account its verifier refuses.

@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-const WINDOW: i64 = 300_000;
+pub(super) const WINDOW: i64 = 300_000;
 const AUTHORITY_FACT: &str = "authority:";
 const MAX_AUTHORITY_FACTS: usize = 64;
 /// The persisted format of [`HomeState`]: 2 stores bytes as base64 and keeps the checkpoint's
@@ -1885,6 +1885,15 @@ fn admit_entry(
     batch: &[Vec<u8>],
 ) -> AdmitResult<Vec<Notice>> {
     let entry = super::entry_from_envelope(env.clone(), incoming)?;
+    // It may be built on another recording of the last entry than the one held here.
+    let other = entry.carried().filter(|_| {
+        entry.previous.as_ref() == st.history().last() && entry.recorded.as_ref().is_some_and(|r| !st.recorded_by(r))
+    });
+    let told = other.and_then(|receipt| {
+        let objects = Objects { pending: vec![receipt], ..Default::default() };
+        verify_history(&objects, persisted, now_ms).state.filter(|with| with.history() == st.history())
+    });
+    let st = told.as_ref().unwrap_or(st);
     // A reader passes over a kind it can't read; a home records only what it can judge whole.
     if crate::v05::kinds::declares_newer(&entry.env.value) {
         return Err(unreadable_entry(&entry, None));
@@ -1988,9 +1997,14 @@ fn admit_entry(
     // An entry that comes back after another stood in its place keeps the time it was recorded
     // at: with a second one it could be enacted twice.
     let recorded = next.pending.iter().filter(|p| p.kind == "receipt" && p.target == env.digest);
+    let carried: Vec<Vec<u8>> = later
+        .iter()
+        .filter_map(|b| parse_entry(b).ok().filter(|e| e.previous.as_ref() == Some(&env.digest))?.carried())
+        .collect();
     let receipt = recorder.as_ref().and_then(|home| {
         batch
             .iter()
+            .chain(&carried)
             .chain(recorded.map(|p| &p.envelope))
             .chain(next.unmatched_receipts.iter().map(|r| &r.envelope))
             .filter_map(|bytes| {

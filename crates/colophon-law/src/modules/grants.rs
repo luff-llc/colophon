@@ -46,12 +46,13 @@ pub fn dotted(name: &str) -> bool {
     name.split('.').all(|part| part.starts_with(|c: char| c.is_ascii_alphanumeric()))
 }
 
-/// Whether a text can name a namespace: 1 to 128 lowercase ASCII letters, digits, `.` and `_`, each
-/// part between two dots starting with a letter or a digit.
+/// Whether a text can name a namespace: 1 to 128 lowercase ASCII letters and digits, with single
+/// `.` and `_` between them. A tool's name joins a namespace and a kind with `__`, so no namespace
+/// has that in it or ends in a way that moves it.
 pub fn is_namespace(name: &str) -> bool {
     name.len() <= 128
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_')
-        && dotted(name)
+        && name.split(['.', '_']).all(|part| !part.is_empty())
 }
 
 /// The namespace and record act an act string names, if it is one.

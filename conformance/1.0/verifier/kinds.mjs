@@ -60,7 +60,7 @@ const same = (a, b) => b !== undefined && canonical(a) === canonical(b);
 function readRules({ rules, fields, merge, required }) {
   closed(rules, [], KIND.rules);
   const { transitions = {}, requiredWhen = {}, writers = {} } = rules;
-  need([transitions, requiredWhen, writers, ...Object.values(transitions)].every(isObject), "rules");
+  need([transitions, requiredWhen, writers].every(isObject) && Object.values(transitions).every(isObject), "rules");
   const each = (v, holds) => need(Array.isArray(v) && new Set(v).size === v.length && v.every((x) => isText(x) && holds(x)), "a rule's list");
   for (const [name, steps] of Object.entries(transitions)) {
     need(Object.hasOwn(fields, name) && !["list", "json"].includes(fields[name].type), "a field with transitions");

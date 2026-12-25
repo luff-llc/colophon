@@ -318,6 +318,7 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("nesting", colophon_core::v05::encoding::MAX_NESTING as u64),
         ("namespaces", colophon_core::v05::history::MAX_NAMESPACES as u64),
         ("foundingKeys", colophon_core::v05::history::keyring::MAX_CONTROLLERS as u64),
+        ("forkSides", colophon_core::v05::history::MAX_FORK_SIDES as u64),
         ("slots", colophon_core::v05::history::keyring::MAX_SLOTS as u64),
     ] {
         assert_eq!(b[name], value, "{name}");
@@ -512,8 +513,10 @@ fn records(case: &Value, objects: &Objects) -> Value {
     let mut keys = EpochKeys::new();
     let spaces: BTreeSet<String> = auth.state().namespaces().iter().cloned().collect();
     for space in &spaces {
-        for request in auth.epoch_seal_requests(space, 1, member) {
-            keys.insert(auth.open_epoch(space, 1, member, &agreed(case, &request.enc)).unwrap()).unwrap();
+        for epoch in 1..=auth.epoch_at(space, auth.authority_seq()).unwrap_or(0) {
+            for request in auth.epoch_seal_requests(space, epoch, member) {
+                keys.insert(auth.open_epoch(space, epoch, member, &agreed(case, &request.enc)).unwrap()).unwrap();
+            }
         }
     }
     let mut held = held_records(case);
@@ -632,6 +635,24 @@ fn a_home_takes_an_enactment_long_after_its_time_and_passes_receipts_on() {
     }
 }
 
+/// A home that holds another receipt of the last entry than the next one was built on, as after it
+/// was put back from a backup, takes that one all the same.
+#[test]
+fn a_home_takes_an_entry_built_on_a_receipt_it_does_not_hold() {
+    if writes("vectors") {
+        return;
+    }
+    let case = law_case("recorded-named-and-not-held");
+    let n = case["entries"].as_array().unwrap().len();
+    let state = HomeState::new(derived("v1/home").id, &first(&case, n - 1), vec![], at(620)).unwrap();
+    let next = &case["entries"][n - 1];
+    let taken = admit(&state, &env_bytes(next), &ts(620));
+    assert!(taken.result.is_ok(), "{:?}", taken.result);
+    let kept = taken.state.persisted().unwrap().objects().unwrap().clone();
+    let read = verify_history(&kept, &Persisted::default(), at(620));
+    assert_eq!(json!(read.branch), case["expect"]["branch"]);
+}
+
 /// Each epoch the branch makes, by what its entry calls its key.
 fn epochs(branch: &[String], objects: &Objects) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -734,6 +755,68 @@ fn the_core_answers_every_law_case() {
         wrong.join("\n")
     );
     assert_eq!(seen, results, "every listed result has a case");
+}
+
+/// A reader that kept what it made of a part of the history, and gets the rest later, ends where
+/// one that reads the whole at once does: each entry in turn arrives last, and so does each half.
+#[test]
+fn what_arrives_late_changes_nothing() {
+    if writes("vectors") {
+        return;
+    }
+    let mut paths = Vec::new();
+    files(&home().join("law"), &mut paths);
+    let wrong: Vec<String> = std::thread::scope(|threads| {
+        let parts = paths.chunks(paths.len().div_ceil(8)).map(|part| threads.spawn(|| part.iter().flat_map(|p| read_in_parts(p)).collect::<Vec<_>>()));
+        parts.collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(wrong.is_empty(), "{} differences:\n{}", wrong.len(), wrong.join("\n"));
+}
+/// Where a case ends otherwise when a part of its entries comes late.
+fn read_in_parts(path: &std::path::Path) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let name = path.file_stem().unwrap().to_str().unwrap();
+    let case: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+    let fresh = Persisted::from_libraries(&held_libraries(&case["libraries"], now));
+    let all = Objects {
+        entries: envelopes(case.get("entries")),
+        pending: envelopes(case.get("receipts")),
+        heads: envelopes(case.get("heads")),
+        ..Objects::default()
+    };
+    let read = |previous: &Persisted| {
+        let v = verify_history(&all, previous, now);
+        let law = v.state.as_ref().map(|s| canonical(&file::law_json(s.law_in_force())));
+        let stop = v.stop.as_ref().map(|s| match s {
+            Stop::Held { .. } => "held".to_owned(),
+            Stop::Failed { failure, .. } => failure.code(),
+            Stop::Fork { .. } => "fork".to_owned(),
+        });
+        (v.branch, v.set_aside, law, stop)
+    };
+    let whole = read(&fresh);
+    let n = all.entries.len();
+    let mut parts: Vec<(String, Vec<Vec<u8>>)> = (1..n)
+        .map(|late| {
+            let mut kept = all.entries.clone();
+            kept.remove(late);
+            (format!("entry {late} late"), kept)
+        })
+        .collect();
+    parts.push(("the second half late".into(), all.entries[..n.div_ceil(2)].to_vec()));
+    for (why, entries) in parts {
+        for with in [true, false].into_iter().filter(|with| *with || why.contains("half")) {
+            let (pending, heads) = if with { (all.pending.clone(), all.heads.clone()) } else { Default::default() };
+            let part = Objects { entries: entries.clone(), pending, heads, ..Objects::default() };
+            let kept = Persisted::checkpoint(&part, &fresh, now);
+            let got = read(&kept);
+            if got != whole {
+                wrong.push(format!("{name}: {why}, receipts and heads first: {with}: {:?} {:?}, not {:?} {:?}", got.0.len(), got.3, whole.0.len(), whole.3));
+            }
+        }
+    }
+    wrong
 }
 
 #[test]

@@ -346,15 +346,21 @@ pub fn enact_body(
         .filter_map(|bytes| Some((state.law_receipt_time(&entry, home?, bytes).ok()?, bytes)))
         .min()
         .ok_or_else(|| malformed("the home's recording of this change is not here yet: sync first"))?;
-    let raw = RawEnvelope::parse_bounded(receipt, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true)?;
+    fields["receipt"] = json!(written_receipt(receipt)?);
+    let issued = state.enacted_at(&entry, received);
+    require(issued <= issued_ms, "enactment issued before the law delay ended")?;
+    law_body(state, fields, &entry.by, issued)
+}
+
+/// A receipt as an entry carries it: in base64, its canonical envelope with the low one of the two
+/// forms of its signature. Anyone can turn one into the other, and the entry would have another digest.
+pub(super) fn written_receipt(bytes: &[u8]) -> Result<String> {
+    let raw = RawEnvelope::parse_bounded(bytes, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true)?;
     let receipt = canonical(&json!({
         "body": STANDARD.encode(&raw.body),
         "signature": STANDARD.encode(low_s(&raw.signature)?),
     }))?;
-    fields["receipt"] = json!(STANDARD.encode(receipt));
-    let issued = state.enacted_at(&entry, received);
-    require(issued <= issued_ms, "enactment issued before the law delay ended")?;
-    law_body(state, fields, &entry.by, issued)
+    Ok(STANDARD.encode(receipt))
 }
 
 fn law_body(state: &State, mut fields: Value, by: &str, issued_ms: i64) -> Result<Vec<u8>> {
@@ -1862,13 +1868,13 @@ impl State {
         Ok(received)
     }
 
-    /// The valid recordings held here of an entry by its ordering home: when, and the digest of
-    /// each, the earliest first.
+    /// The valid recordings held here of an entry by its ordering home: when, and each as
+    /// an entry carries it, the earliest first.
     pub(super) fn recorded_at(&self, entry: &Entry, home: Option<&RecordingHome>, pending: &Pending) -> Vec<(i64, String)> {
         let Some(home) = home else { return Vec::new() };
         let receipts = pending.receipts.get(&entry.env.digest).into_iter().flatten();
         let mut recorded: Vec<_> = receipts
-            .filter_map(|bytes| Some((self.law_receipt_time(entry, home, bytes).ok()?, state::receipt_digest(bytes).ok()?)))
+            .filter_map(|bytes| Some((self.law_receipt_time(entry, home, bytes).ok()?, written_receipt(bytes).ok()?)))
             .collect();
         recorded.sort();
         recorded.dedup();
@@ -2815,8 +2821,10 @@ impl State {
             records,
             shares,
         } = change;
+        // Who gives it is asked at this time too, so nobody gives to a member that is out by then.
+        let at = admitting.map_or(entry.issued, |(_, _, asked)| asked.ms());
         require(
-            self.member_granted_at(&member, false, entry.issued),
+            self.member_granted_at(&member, false, at),
             "access is given only to a member the law grants",
         )?;
         let index = self
@@ -2841,7 +2849,7 @@ impl State {
         let mut m = m.clone();
         m.via = via;
         if let Some(expires) = expires_ms {
-            m.check_later_end(entry.issued, expires)?;
+            m.check_later_end(at, expires)?;
             m.expires_ms = Some(expires);
             m.renewals.push((entry.seq, expires));
         }
@@ -2852,7 +2860,7 @@ impl State {
                 "a home reads and writes no records",
             )?;
             added.extend(
-                m.check_widen(entry.issued, &self.namespaces, &records)?
+                m.check_widen(at, &self.namespaces, &records)?
                     .into_iter()
                     .map(str::to_owned),
             );

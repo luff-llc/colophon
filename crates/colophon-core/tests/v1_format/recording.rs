@@ -130,9 +130,9 @@ pub fn cases(out: &mut Out) {
     unnamed_acts(out);
 }
 
-/// The entry after one that was recorded says which recording it was built on.
+/// The entry after one that was recorded carries the recording it was built on.
 fn named(out: &mut Out) {
-    const NAMES: &str = "The entry after one that is judged when it was recorded names the receipt it was built on, by the SHA-256 of the receipt's body in hex, and that receipt must allow the entry before it. Every reader then judges that entry by the same one, whichever receipts it holds. Without the receipt that is named an entry is held. Where the entry before it needs no receipt, an entry names none.";
+    const NAMES: &str = "The entry after one that is judged when it was recorded carries the receipt it was built on, in base64: the canonical envelope with the low form of its signature. That receipt must allow the entry before it. So every reader judges that entry by the same one, whichever receipts it holds, and a history needs no receipt beside it but its last entry's. Where the entry before it needs no receipt, an entry carries none.";
     // The agent was let in under the grant that ends, and the home signed two receipts for it.
     let setup = |title, times: &[i64]| {
         let (mut c, home) = setup(title, true);
@@ -154,7 +154,7 @@ fn named(out: &mut Out) {
         }
         (c.seal(&body, sg![A], PLAIN), next)
     };
-    let by = |receipt: &Value| json!(sha(&body_of(receipt)));
+    let by = |receipt: &Value| json!(carried(receipt));
     for (which, title, name) in [
         (0, "An entry built on the first recording of the one before it", "recorded-named-first"),
         (1, "An entry built on another recording of the one before it", "recorded-named-second"),
@@ -164,8 +164,13 @@ fn named(out: &mut Out) {
         c.refuse(naming(&c, by(&receipts[2])).0, "malformed");
         c.refuse(naming(&c, Value::Null).0, "malformed");
         c.refuse(naming(&c, json!("")).0, "malformed");
-        c.refuse(naming(&c, json!(sha(b"x").to_uppercase())).0, "malformed");
-        c.refuse(naming(&c, json!([sha(b"x")])).0, "malformed");
+        c.refuse(naming(&c, json!(sha(&body_of(&receipts[which])))).0, "malformed");
+        c.refuse(naming(&c, json!([carried(&receipts[which])])).0, "malformed");
+        c.refuse(naming(&c, low(&receipts[which])).0, "malformed");
+        // The same receipt, written another way.
+        c.refuse(naming(&c, json!(b64(&canonical(&form(&receipts[which], true))))).0, "malformed");
+        c.refuse(naming(&c, json!(b64(&serde_json::to_vec_pretty(&low(&receipts[which])).unwrap()))).0, "malformed");
+        c.refuse(naming(&c, json!(carried(&with(&receipts[which], json!({"signature": b64(&[1; 64])}))))).0, "malformed");
         let (env, next) = naming(&c, by(&receipts[which]));
         c.installed(env, &next);
         // This one waited for no recording.
@@ -177,17 +182,32 @@ fn named(out: &mut Out) {
         c.installed(env, &next);
         c.write(out, name);
     }
-    let (mut c, home, _) = setup("An entry built on a recording this reader does not hold", &[590]);
-    let last = c.chain.envs.last().unwrap().clone();
-    let env = naming(&c, by(&c.receipt(&home, &last, 585))).0;
-    c.stops = Some((env, "held"));
-    c.write(out, "recorded-named-and-not-held");
+    for (receipts, title, name) in [
+        (true, "An entry built on a recording that is not beside the history", "recorded-named-and-not-held"),
+        (false, "A history without a receipt beside it", "recorded-in-the-next-entry-only"),
+    ] {
+        let (mut c, home, _) = setup(title, &[590]);
+        let last = c.chain.envs.last().unwrap().clone();
+        let (env, next) = naming(&c, by(&c.receipt(&home, &last, 585)));
+        if !receipts {
+            c.receipts.clear();
+        }
+        c.installed(env, &next);
+        c.write(out, name);
+    }
     let (mut c, home, _) = setup("A recording of another entry", &[590]);
     let other = c.receipt(&home, &c.chain.envs[1], 585);
     let env = naming(&c, by(&other)).0;
     c.receipts.push(other);
-    c.stops = Some((env, "held"));
+    c.refuse(env, "malformed");
     c.write(out, "recorded-named-of-another-entry");
+    let (mut c, home, _) = setup("An entry built on a recording from ahead of this clock", &[590]);
+    let last = c.chain.envs.last().unwrap().clone();
+    // Past the time an entry has to be recorded, a receipt says nothing, whatever this clock says.
+    c.refuse(naming(&c, by(&c.receipt(&home, &last, 881))).0, "malformed");
+    c.now = 595;
+    c.stops = Some((naming(&c, by(&c.receipt(&home, &last, 599))).0, "held"));
+    c.write(out, "recorded-named-ahead");
 }
 
 /// A law whose default is `use` still keeps what changes the library for the sensitive level.

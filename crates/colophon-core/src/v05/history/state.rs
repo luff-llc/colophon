@@ -347,8 +347,8 @@ pub struct State {
     pub(super) combined_test_copy: Option<ClosedTestCopy>,
     pub(crate) digests: Vec<String>,
     pub(crate) issued: Vec<i64>,
-    /// The home's recordings held here by which the last entry is allowed, by the digests of their
-    /// bodies, the earliest first. None where it is allowed without one ([`judged`]).
+    /// The home's recordings held here by which the last entry is allowed, each as
+    /// [`super::law::written_receipt`] writes it, the earliest first. None where it is allowed without one ([`judged`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) recordings: Recordings,
     pub(crate) keyring: Keyring,
@@ -483,9 +483,13 @@ pub(crate) struct AddedNamespace {
 pub(crate) const LAYOUT_5: u64 = 2;
 
 impl State {
-    /// The recording that the next entry names: the earliest by which the last one is allowed.
+    /// The recording that the next entry carries: the earliest by which the last one is allowed.
     pub fn recording(&self) -> Option<&str> {
         self.recordings.as_ref()?.first().map(String::as_str)
+    }
+    /// Whether the last entry is allowed by this recording, as an entry carries it.
+    pub(super) fn recorded_by(&self, receipt: &str) -> bool {
+        self.recordings.iter().flatten().any(|r| r == receipt)
     }
     pub(crate) fn combined_frozen(&self) -> bool {
         self.combined_into.is_some() && self.frozen_law()
@@ -1208,6 +1212,22 @@ pub(crate) struct Pending {
 impl Pending {
     pub fn parse(objs: &[Vec<u8>]) -> Self {
         let mut p = Self::default();
+        p.add(objs);
+        p
+    }
+    /// The receipts that entries carry for the entry before them count wherever they come from:
+    /// each is the word of its home, which signed it.
+    pub fn carried<'a>(&mut self, entries: impl IntoIterator<Item = &'a Entry>) {
+        for e in entries {
+            let Some(receipt) = e.carried() else { continue };
+            let object = RawEnvelope::parse_bounded(&receipt, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true);
+            if object.is_ok_and(|r| r.value["object"].as_str() == e.previous.as_deref()) {
+                self.add(&[receipt]);
+            }
+        }
+    }
+    fn add(&mut self, objs: &[Vec<u8>]) {
+        let p = self;
         for o in objs {
             if let Ok(e) = AuthEnvelope::parse(
                 o,
@@ -1228,7 +1248,6 @@ impl Pending {
                 }
             }
         }
-        p
     }
 }
 /// A head as parsed (not yet verified against a key).
@@ -2973,7 +2992,7 @@ fn check_entry_header(s: &State, e: &Entry) -> Step<()> {
         crate::v05::require(e.env.additions.is_empty(), "the entry proves no addition")?;
         crate::v05::require(
             e.recorded.is_some() == s.recordings.is_some(),
-            "an entry names the home's recording of the entry before it where that one needs it, and only there",
+            "an entry carries the home's recording of the entry before it where that one needs it, and only there",
         )?;
         check_kept_in_v1(s, e)?;
     }
@@ -3063,7 +3082,7 @@ pub(super) fn judged<T>(
         return Err(Outcome::Held("awaiting the home's signed recording".into()));
     }
     let (mut allowed, mut refused, mut by) = (None, None, Vec::new());
-    for (at, digest) in recorded {
+    for (at, receipt) in recorded {
         let judged = match at <= now_ms {
             true => judge(Asked::At(at)),
             false => Err(Outcome::Held("the entry's recording is in the future".into())),
@@ -3071,7 +3090,7 @@ pub(super) fn judged<T>(
         match judged {
             Ok(judged) => {
                 allowed.get_or_insert(judged);
-                by.push(digest);
+                by.push(receipt);
             }
             Err(outcome) => {
                 refused.get_or_insert(outcome);
@@ -3085,26 +3104,25 @@ pub(super) fn judged<T>(
     }
 }
 
-/// That the recording an entry names is held, and allows the entry before it. Its signers were
-/// found to be allowed the entry already, so nobody else can hold a history up here.
-fn check_recorded(s: &State, e: &Entry, pending: &Pending) -> Step<()> {
-    let (Some(named), Some(allowing)) = (&e.recorded, &s.recordings) else {
+/// That the recording an entry carries allows the entry before it. One from ahead of this clock
+/// waits, as the entry it is of would.
+fn check_recorded(s: &State, e: &Entry, now_ms: i64) -> Step<()> {
+    let (Some(named), Some(_)) = (&e.recorded, &s.recordings) else {
         return Ok(());
     };
-    if allowing.contains(named) {
+    if s.recorded_by(named) {
         return Ok(());
     }
-    let held = s.digests.last().and_then(|last| pending.receipts.get(last)).into_iter().flatten();
-    if held.filter_map(|bytes| receipt_digest(bytes).ok()).any(|digest| digest == *named) {
-        return Err(malformed("the recording it names does not allow the entry before it").into());
+    let ahead = || {
+        let bytes = e.carried()?;
+        let raw = RawEnvelope::parse_bounded(&bytes, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true).ok()?;
+        let at = crate::v05::encoding::parse_date(raw.value["received"].as_str()?)?;
+        Some(at > now_ms && at <= s.last_issued().saturating_add(super::home::WINDOW))
+    };
+    if ahead() == Some(true) {
+        return Err(Outcome::Held("the recording it carries is in the future".into()));
     }
-    Err(Outcome::Held("the recording of the entry before it, which it names, is not here".into()))
-}
-
-/// What an entry names a receipt by: the digest of its body.
-pub(super) fn receipt_digest(bytes: &[u8]) -> Result<String> {
-    let env = RawEnvelope::parse_bounded(bytes, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true)?;
-    Ok(crate::v05::encoding::digest(&env.body))
+    Err(malformed("the recording it carries does not allow the entry before it").into())
 }
 
 /// Whether the entry, right after `s`, is valid or not by the time its ordering home records it:
@@ -3154,7 +3172,7 @@ pub(crate) fn apply(
         apply_asked(s, e, pending, heads, now_ms, asked)
     });
     let (mut n, recordings) = check_issued(s, e, result, now_ms)?;
-    check_recorded(s, e, pending)?;
+    check_recorded(s, e, now_ms)?;
     n.recordings = recordings;
     finish_entry(s, &mut n, e)?;
     Ok(n)
@@ -3224,7 +3242,7 @@ pub(super) fn apply_in_place(
     check_entry_header(s, e)?;
     let plan = judged(s, e, pending, now_ms, |asked| prepare_immediate(s, e, asked));
     let (plan, recordings) = check_issued(s, e, plan, now_ms)?;
-    check_recorded(s, e, pending)?;
+    check_recorded(s, e, now_ms)?;
     let Immediate::Update(change, rate) = plan else {
         unreachable!("linear immediate entry has a prepared update");
     };

@@ -28,7 +28,8 @@ pub fn valid_purpose(s: &str) -> bool {
 /// host follows the `rp` grammar, with an optional path and no port, query, fragment or user
 /// information, or a `urn:` URI. A path is written in one way: segments of `A–Z a–z 0–9 - . _ ~`,
 /// none empty, `.` or `..`, and a last slash or none. A server that resolves `..` or decodes `%2e`
-/// would else be asked at one address and signed for at another.
+/// would else be asked at one address and signed for at another. With and without the last slash are
+/// two audiences: compare the text, as a server that is asked does.
 pub fn valid_audience(s: &str) -> bool {
     if !byte_len_in(s, 1, 512) {
         return false;

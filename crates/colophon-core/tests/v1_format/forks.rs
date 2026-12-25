@@ -53,6 +53,55 @@ pub fn cases(out: &mut Out) {
     forks_in_a_side(out);
     heads_first(out);
     for_itself_alone(out);
+    many_sides(out);
+    either_owner_alone(out);
+}
+
+/// So many entries at one place that nobody settles it.
+fn many_sides(out: &mut Out) {
+    const MANY: &str = "Among more than 64 entries at one place no settle counts, only heads: a history costs no more to read than it is long.";
+    for (sides, title, name) in [
+        (64, "A fork of 64 sides is settled", "fork-of-64-sides"),
+        (65, "A fork of 65 sides is not", "fork-of-65-sides"),
+    ] {
+        let c = Case::new(title, MANY, &A);
+        let mut each: Vec<Case> = (0..sides)
+            .map(|n| {
+                let mut side = c.clone();
+                side.goes(key(&*A), sg![A], 60 + n);
+                side
+            })
+            .collect();
+        each[0].settle(2, sg![A], 200);
+        if sides == 64 {
+            let others: Vec<&Case> = each[1..].iter().collect();
+            each[0].clone().beside(&others).write(out, name);
+        } else {
+            c.forks(&each.iter().collect::<Vec<_>>(), out, name);
+        }
+    }
+}
+
+/// Two owners, each of whom may change the law alone, take each other out.
+fn either_owner_alone(out: &mut Out) {
+    const EITHER: &str = "Where one key may change the law alone, one that was taken out can still sign an entry at the place where it was. No settle decides between the two, for each side has taken out who would sign it on the other. The heads of the homes do: nothing else says which came first.";
+    let setup = |title| {
+        let mut c = Case::new(title, EITHER, &A);
+        let home = c.home(&A, 50);
+        let l = c.next(json!({"amend": at_least(1, &[key(&*A), key(&*B)])}));
+        c.amend_with(&l, vec![descriptor(&*B, "Second")], sg![A], 60);
+        let (mut one, mut other) = (c.clone(), c.clone());
+        one.goes(key(&*A), sg![A], 70);
+        other.goes(key(&*B), sg![B], 65);
+        (c, one, other, home)
+    };
+    let (c, mut one, mut other, _) = setup("Two owners took each other out, and no home says which came first");
+    one.settle(4, sg![A], 90);
+    other.settle(4, sg![B], 90);
+    c.forks(&[&one, &other], out, "fork-by-a-removed-owner");
+    let (_, mut one, other, home) = setup("The home went on from the first of the two");
+    one.heads.push(envelope(&one.head_at(&home, 4, 80), &home));
+    one.beside(&[&other]).write(out, "fork-by-a-removed-owner-with-a-head");
 }
 
 /// Any two of three owners change the law. The fork comes at the third place, on two sides of two
@@ -211,6 +260,17 @@ fn what_it_names(out: &mut Out) {
     one.refuse(one.sign(&e), "malformed");
     one.settle(3, sg![A, B], 90);
     one.write(out, "settle");
+
+    let mut c = Case::new("A settle where there is no fork", "A settle ends every wait, a recovery's too, as a cancellation does.", &A);
+    let home = c.home(&A, 10);
+    let l = c.next(json!({"recovery": key(&*B), "recoveryDelay": 200}));
+    c.amend_with(&l, vec![descriptor(&*B, "Recovery")], sg![A], 60);
+    let wanted = c.next(json!({"amend": key(&*B)}));
+    let p = c.propose("proposeRecovery", &wanted, sg![B], 80);
+    c.receipts.push(c.receipt(&home, &p, 81));
+    c.settle(3, sg![A], 90);
+    c.refuse(c.enact(&p, 281), "malformed");
+    c.write(out, "settle-ends-a-recovery");
 
     // Its signers are judged by the law before the entry it keeps, whether or not there is a fork.
     let mut c = Case::new("A settle of an entry from before the signer's time", WHO, &A);

@@ -226,11 +226,11 @@
         "proposeRecovery"
       ],
       "by": "colophon/receipt/5",
-      "scope": "The home always records entries of these operations. It also records an entry of any other operation or kind that the law does not allow its signers by a rule of keys alone or a grant without an end: one that turns on a grant that has an end, or on an installed rule. The ordering home's receipt says when it recorded the entry, and nothing else does: no head. An act, and an entry that turns on such a grant or rule, is judged at that time and held until there is a receipt, so the receipt belongs to the history. Whoever keeps or passes on the entries keeps and passes on their receipts. The next entry names the receipt it was built on. An enactment carries its proposal's receipt."
+      "scope": "The home always records entries of these operations. It also records an entry of any other operation or kind that the law does not allow its signers by a rule of keys alone or a grant without an end: one that turns on a grant that has an end, or on an installed rule. The ordering home's receipt says when it recorded the entry, and nothing else does: no head. An act, and an entry that turns on such a grant or rule, is judged at that time and held until there is a receipt, so the receipt belongs to the history. The grant must be there and not over at the entry's own date too, as every rule is taken to say yes then, or the entry is refused and waits for no receipt. Whoever keeps or passes on the entries keeps and passes on their receipts. The next entry carries the receipt it was built on, so only the receipts of the last entry and of changes that wait are needed beside the entries. An enactment carries its proposal's receipt."
     },
-    "names": {
+    "carries": {
       "field": "recorded",
-      "rule": "Any entry after the first, of any kind. Where the entry before it is judged when it was recorded, it names the recording it was built on: the SHA-256 of the body of the home's receipt, in hex. Nowhere else has an entry this field. The entry before it must be allowed at the time of that receipt. An entry that names a receipt a reader doesn't have is held. Any receipt of the ordering home from within its 300 seconds may be named, and until an entry follows, any one held by which the entry is allowed will do."
+      "rule": "Any entry after the first, of any kind. Where the entry before it is judged when it was recorded, it carries the recording it was built on: the home's receipt in base64, as its canonical envelope with the low form of the signature. Nowhere else has an entry this field. The entry before it must be allowed at the time of that receipt. A receipt that an entry carries for the one before it counts like one held beside the history. Any receipt of the ordering home from within its 300 seconds may be carried, and until an entry follows, any one held by which the entry is allowed will do. A receipt from ahead of the reader's clock, within those 300 seconds, holds the entry."
     }
   },
   "law": {
@@ -359,8 +359,9 @@
       "An entry judged by the law stands before one its signer makes for itself alone (`endSessions` of its own sessions, `leave`), unless an entry signed under the law follows that one. Of two such entries the earlier stands, then the one with the lower digest.",
       "A signed entry stands before an enactment that no home covers.",
       "Of two enactments, one that an entry signed under the law follows stands before one that none follows, then the earlier stands, then the one with the lower digest. Heads decide nothing between two enactments of one proposal.",
-      "A `settle` on one side keeps that side. Its signers meet the law's `amend` in the law before the fork, in the law where it is written, and in the law at the end of every line held on the other sides. It takes effect at once, raises the revision and ends every wait.",
-      "Where none of these decides, or two sides are kept, the history ends before the fork."
+      "A `settle` on one side keeps that side. Its signers meet the law's `amend` in the law before the fork, in the law where it is written, and in the law at the end of every line held on the other sides. It takes effect at once, raises the revision and ends every wait. Among more than `forkSides` entries at one place no `settle` counts, only heads.",
+      "Where none of these decides, or two sides are kept, the history ends before the fork.",
+      "Where one key may change the law alone, one that was taken out can still sign an entry at the place where it was, and so open a fork there that no `settle` decides. Only heads do: nothing else says which came first."
     ]
   },
   "results": [
@@ -385,7 +386,8 @@
     "nesting": 64,
     "namespaces": 64,
     "foundingKeys": 64,
-    "slots": 256
+    "slots": 256,
+    "forkSides": 64
   },
   "founding": {
     "policy": {
@@ -551,6 +553,7 @@
     "clockAhead": 1024,
     "largest": 16777216
   },
+  "recordNumbers": "Every number in a record is a double, written as JavaScript writes it (RFC 8785, 3.2.2.3). A field of the type integer holds a whole number within `largestInteger`.",
   "rule": {
     "required": [
       "format",
@@ -694,6 +697,82 @@
       "addThreshold, which is 1",
       "holder",
       "roles of a key that a law brings in"
+    ]
+  },
+  "boundsRule": "Sizes of single fields, such as a label or a passkey's client data, are in the signed cases, each at its edge where one is refused. What has no bound here or there ends with the size of its entry or record, and every whole number at `largestInteger`.",
+  "oneReader": {
+    "rule": "What a second reader does not judge yet. The freeze covers what the cases here show of it, and no more: where the two could differ, nobody has looked.",
+    "parts": {
+      "access": "`access` in an entry of the law: more records or a later end for a member that is in.",
+      "entries": "Entries of the kinds `vault` and `keyring`: who may write them, their fields and what they do.",
+      "foundedBefore": "A library founded before 1.0.",
+      "linkByAccount": "A link signed by a key that speaks for its library through another account.",
+      "oneFirstEntry": "Entries with no first one, or with several: which library they are.",
+      "recordsUnderAGrant": "Terms with `records` that an approver gives under its own grant.",
+      "rules": "What a rule says. The second reader has no engine: it takes the answers a case lists. The answers of `cedar/4` are in its own cases, judged by one engine.",
+      "sectionsWithoutKinds": "The records of a section without declared kinds, which one of the built-in parts reads: books, notes, saved links, podcasts and the rest.",
+      "takeBack": "What `colophon.takeBack` does to the records of an import.",
+      "terms": "A member's terms with `conditions`, `writes`, `depth` or, for a section, `kinds`: what they let it do."
+    },
+    "answers": [
+      "amend",
+      "amendStatement",
+      "chain",
+      "edges",
+      "enact",
+      "law",
+      "lawcheck",
+      "lawread",
+      "link",
+      "permitAmount",
+      "preview",
+      "previewAll",
+      "recover",
+      "requirements",
+      "resolve",
+      "resolvecheck",
+      "restamped",
+      "statement",
+      "warnings"
+    ],
+    "markers": [
+      "colophon/blob/1",
+      "colophon/call/5",
+      "colophon/chat-sign-in/1",
+      "colophon/copy/1",
+      "colophon/entropy/3",
+      "colophon/equivocation/5",
+      "colophon/home-stream/6",
+      "colophon/import-occurrence/1",
+      "colophon/link/5",
+      "colophon/listening-import-occurrence/1",
+      "colophon/meeting/1",
+      "colophon/notes-import-run/1",
+      "colophon/notes-import/1",
+      "colophon/notes-prefix/1",
+      "colophon/pair-code/5",
+      "colophon/pair-qr/5",
+      "colophon/pair/5",
+      "colophon/reading.saved/image/1",
+      "colophon/reading.saved/import/1",
+      "colophon/reading.saved/source/1",
+      "colophon/recovery/3",
+      "colophon/session-frame/6",
+      "colophon/session-key/6",
+      "colophon/session/5",
+      "colophon/session/6",
+      "colophon/suggest-list/1",
+      "colophon/suggest-record/1",
+      "colophon/vault-part/4",
+      "colophon/vault-previous/5",
+      "colophon/vault-slot/4",
+      "colophon/vault-transfer/5",
+      "colophon/vault/4"
+    ],
+    "more": [
+      "Live values.",
+      "Sessions, links and calls to a service, and what a home answers.",
+      "Pairing, the vault, recovery and files."
     ]
   }
 }

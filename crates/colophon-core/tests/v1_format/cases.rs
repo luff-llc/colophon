@@ -374,7 +374,7 @@ impl Case {
         }
         header
     }
-    /// The recording that the next entry names, where the last entry needs one: it is an act, or by
+    /// The recording that the next entry carries, where the last entry needs one: it is an act, or by
     /// keys that may sign for a time or by a rule only. It is the first that the home made.
     fn recording(&self) -> Option<String> {
         let last = self.chain.envs.last().filter(|env| self.chain.envs.len() > 1 && env.get("signature").is_some())?;
@@ -389,7 +389,7 @@ impl Case {
         let known = self.receipts.iter().filter(|r| fstr(r, "object") == object).min_by_key(|r| fstr(r, "received"));
         let made = || self.recorder.as_ref().map(|home| self.received(home, last, &fstr_in(&body, "issued")));
         let receipt = known.cloned().or_else(made).expect("a receipt for the last entry");
-        Some(sha(&body_of(&receipt)))
+        Some(carried(&receipt))
     }
     fn sign(&self, e: &Entry) -> Value {
         let mut body = with(&self.header(&e.signers[0].id(), e.issued), e.fields.clone());
@@ -611,7 +611,7 @@ impl Case {
         }
         if !self.records.is_empty() {
             case["records"] = json!(self.records);
-            case["reader"] = records::reader();
+            case["reader"] = if self.members.contains(&records::PHONE.id) { records::reader() } else { records::other_reader() };
             case["expect"]["records"] = self.made;
         }
         self.ended.sort();
@@ -650,6 +650,10 @@ pub fn form(receipt: &Value, other: bool) -> Value {
 pub fn low(receipt: &Value) -> Value {
     form(receipt, false)
 }
+/// The receipt as the entry after the one it records carries it.
+pub fn carried(receipt: &Value) -> String {
+    b64(&canonical(&low(receipt)))
+}
 
 fn pretty(v: &Value) -> Vec<u8> {
     // Through the canonical writer first, so the order of names never depends on a feature.
@@ -669,6 +673,7 @@ pub fn build(format: &Value) -> Out {
     statements(&mut out);
     laws(&mut out);
     grants(&mut out);
+    choices(&mut out);
     keys(&mut out);
     key_proofs(&mut out);
     session_keys(&mut out);
@@ -994,6 +999,21 @@ fn laws(out: &mut Out) {
     c.refuse(c.sign(&e), "badSignature");
     c.answer(sg![a], "read", 60, true);
     c.write(out, "law-later-version");
+}
+
+/// Two choices of a list may be open to one key. The list counts choices, not keys.
+fn choices(out: &mut Out) {
+    let mut c = Case::new(
+        "One key that meets two choices",
+        "`atLeast` counts the choices that are met. No choice is given twice, but two may be open to one key, which then meets both by itself: whoever writes the rule says so.",
+        &A,
+    );
+    let l = c.next(json!({"use": at_least(2, &[key(&*A), json!({"either": [key(&*A), key(&*B)]})])}));
+    c.amend_with(&l, vec![descriptor(&*B, "Second")], sg![A], 60);
+    c.answer(sg![A], "publish", 70, true);
+    c.answer(sg![B], "publish", 70, false);
+    c.answer(sg![A, B], "publish", 70, true);
+    c.write(out, "choices-one-key-meets");
 }
 
 fn grants(out: &mut Out) {
@@ -2572,6 +2592,8 @@ fn approvers(out: &mut Out) {
         // More than the member's own request asks for.
         json!([{"audience": OTHER_AUD, "purposes": ["*"]}]),
         json!([{"audience": "https://third.example", "purposes": ["task.read"]}]),
+        // An address with a last slash is another address.
+        json!([{"audience": format!("{AUD}/"), "purposes": ["task.read"]}]),
     ] {
         let env = lets_in(&c, &a, agent(&c, with(&reads(300), json!({"services": services}))), 120);
         c.refuse(env, "malformed");

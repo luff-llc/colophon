@@ -286,7 +286,7 @@ pub fn call_tool(
         let read = matches!(result, CallResult::Read { .. });
         return Ok(if publish && !read { publish_write(env, s, value) } else { Reply::ok(value) });
     };
-    let kind = tool.rsplit_once("__").map_or(tool, |(_, kind)| kind);
+    let kind = tool.split_once("__").map_or(tool, |(_, kind)| kind);
     if !publish {
         let mut value = value;
         value["published"] = json!(false);

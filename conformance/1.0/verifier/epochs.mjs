@@ -7,7 +7,7 @@ export const EPOCH = {
   made: ["namespace", "epoch", "seals", "check"], share: ["namespace", "epoch", "seals"],
   seal: ["enc", "ciphertext"], check: "colophon/epoch-check/1", info: "colophon/epoch/3",
 };
-const NAMESPACE = /^(?=.{1,128}$)[a-z0-9][a-z0-9_]*(\.[a-z0-9][a-z0-9_]*)*$/;
+const NAMESPACE = /^(?=.{1,128}$)[a-z0-9]+([._][a-z0-9]+)*$/;
 export const isNamespace = (name) => typeof name === "string" && NAMESPACE.test(name);
 
 export const isNamed = (value) => typeof value?.check === "string" && /^[0-9a-f]{64}$/.test(value.check);

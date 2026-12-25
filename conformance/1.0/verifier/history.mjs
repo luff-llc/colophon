@@ -2,9 +2,8 @@
 // the Rust core. It reads a genesis, law entries, the entries that make and share epoch keys,
 // receipts and heads.
 //
-// Not read here: vault slots, `access` in a law entry,
-// and every other entry kind. Records are read in records.mjs. A history that needs any of these throws `NotRead`: it is never
-// guessed at.
+// What it does not read is in `NOT_READ`. A history that needs any of that throws `NotRead`: it is
+// never guessed at. Records are read in records.mjs.
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
   LEVELS, Refused, accountsOf, byCodePoint, canChange, canonical, closed, closed as closedTo, install, isObject, keysOf, levelOf, UNNAMED, need, own, permits, readLaw,
@@ -17,7 +16,21 @@ import { isPlainLine, isVisible, readDeclaration, updateKind } from "./kinds.mjs
 
 const ROLES = ["approve", "control", "recover", "sign"];
 
-export class NotRead extends Error {}
+/** What this reader does not judge, listed in the format as `oneReader.parts` with what each is. */
+export const NOT_READ = ["access", "entries", "foundedBefore", "linkByAccount", "oneFirstEntry", "recordsUnderAGrant",
+  "rules", "sectionsWithoutKinds", "takeBack", "terms"];
+export class NotRead extends Error {
+  constructor(part) {
+    if (!NOT_READ.includes(part)) throw new Error(`${part} is not listed as something this reader does not judge`);
+    super(part);
+  }
+}
+/** The sizes and numbers the format lists as `bounds`. */
+export const BOUNDS = {
+  authorityBody: 1_048_576, importBatch: 1_048_576, receiptBody: 512, receiptEnvelope: 1_024, receiptWindowSeconds: 300,
+  clockLeadSeconds: 60, foundingNonce: 128, retainedHeads: 16, largestInteger: Number.MAX_SAFE_INTEGER, nesting: 64,
+  namespaces: 64, foundingKeys: 64, slots: 256, forkSides: 64,
+};
 class Held extends Error {}
 /** The history goes no further here: a later version may read the entry. */
 class Stopped extends Error {}
@@ -40,12 +53,12 @@ const EARLIER = "colophon/authority/5";
 const textLike = (form) => ({ test: (v) => typeof v === "string" && form.test(v) });
 const KEY_ID = textLike(/^[0-9a-f]{32}$/);
 const DIGEST = textLike(/^[0-9a-f]{64}$/);
-const WINDOW = 300_000;
+const WINDOW = BOUNDS.receiptWindowSeconds * 1000;
 /** Most bytes of what a passkey signs. */
 const CLIENT_DATA = 8_192;
-const LEAD = 60_000;
+const LEAD = BOUNDS.clockLeadSeconds * 1000;
 /** Objects and lists inside one another in anything that is signed, the outermost counted. */
-const NESTING = 64;
+const NESTING = BOUNDS.nesting;
 export const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const keyId = (point) => sha(point).slice(0, 32);
 
@@ -211,7 +224,7 @@ function readController(c, later) {
 function readEnvelope(env) {
   closed(env, ["body"], ["signature", "assertion", "cosignatures", "additions"]);
   const raw = bytes(env.body);
-  const body = readBody(raw, 1_048_576);
+  const body = readBody(raw, BOUNDS.authorityBody);
   const short = (s) => need(s.length <= 80, "a signature's length") ?? s;
   const item = (i) => ({ signer: i.signer, signature: short(bytes(i.signature)), assertion: enveloped(i.assertion) });
   const items = (list) => {
@@ -229,7 +242,7 @@ function readEnvelope(env) {
 }
 
 export const HEADER = ["protocol", "seq", "previous", "issued", "by", "kind"];
-/** What an entry names the recording of the entry before it by, where that one needs one. */
+/** The field in which an entry carries the recording of the entry before it, where that one needs one. */
 export const NAMED = "recorded";
 
 function readEntry(env) {
@@ -246,7 +259,7 @@ function readEntry(env) {
   const issued = date(b.issued);
   if (b.seq === 1 || b.protocol !== MARKER) return { ...e, issued };
   const { recorded, ...body } = b;
-  need(!Object.hasOwn(b, NAMED) || DIGEST.test(recorded), NAMED);
+  need(!Object.hasOwn(b, NAMED) || typeof recorded === "string", NAMED);
   return { ...e, body, recorded, issued };
 }
 
@@ -259,7 +272,7 @@ function readSigned(env) {
   const raw = bytes(env.body);
   return { raw, body: readBody(raw, 16_384), signature: bytes(env.signature) };
 }
-const embedded = (text) => readBody(bytes(text), 1_048_576);
+const embedded = (text) => readBody(bytes(text), BOUNDS.authorityBody);
 
 // ---- the state a history folds into -----------------------------------------------------------
 
@@ -347,7 +360,7 @@ function charged(s, e, libraries) {
 
 /** The ways into the vault: what each is, whom it names, and that it fits their keys. */
 function readSlots(slots, controllers) {
-  need(slots.length >= 1 && slots.length <= 256, "slots");
+  need(slots.length >= 1 && slots.length <= BOUNDS.slots, "slots");
   const sealedTo = (c) => c.key.form === "raw" && c.key.agreement !== undefined;
   const holds = {
     sealed: (v, c) => { readSeal(closedTo(v.sealed, ["enc", "ciphertext"])); need(sealedTo(c), "sealed to a key that opens nothing"); },
@@ -378,7 +391,7 @@ function readSlots(slots, controllers) {
 }
 
 function genesis(e, now) {
-  if (e.body.protocol !== MARKER) throw new NotRead("a library founded before 1.0");
+  if (e.body.protocol !== MARKER) throw new NotRead("foundedBefore");
   need(e.body.kind === "genesis", "a history starts with a genesis");
   need(e.issued >= 0, "founded before 1970, from when the law counts its seconds");
   // Another algorithm has other points and other signatures, so nothing else of the key is looked at.
@@ -396,7 +409,7 @@ function genesis(e, now) {
   const vault = [bytes(ring.vault.signing), bytes(ring.vault.agreement)];
   vault.forEach(publicKey);
   need(!vault[0].equals(vault[1]), "two different points");
-  need(ring.controllers.length >= 1 && ring.controllers.length <= 64, "one to 64 keys");
+  need(ring.controllers.length >= 1 && ring.controllers.length <= BOUNDS.foundingKeys, "one to 64 keys");
   const controllers = ring.controllers.map((c) => readController(c, later));
   need(controllers.every((c, i) => i === 0 || controllers[i - 1].id < c.id), "each key once, in rising order");
   const having = (role) => controllers.filter((c) => c.value.roles.includes(role));
@@ -421,7 +434,7 @@ function genesis(e, now) {
   need(later.length === 0, `something this version does not have: ${later}`, "newerFormat");
   need(isShown(e.body.label, 200), "label");
   const sections = e.body.namespaces;
-  need(Array.isArray(sections) && sections.length <= 64 && sections.every((n) => isNamespace(n) && !n.startsWith("colophon.")), "namespaces");
+  need(Array.isArray(sections) && sections.length <= BOUNDS.namespaces && sections.every((n) => isNamespace(n) && !n.startsWith("colophon.")), "namespaces");
   need(sections.every((n, i) => i === 0 || sections[i - 1] < n), "namespaces rise");
   need(ring.policy.primaryHome === undefined, "no home is there yet");
   const points = new Set();
@@ -429,7 +442,7 @@ function genesis(e, now) {
   return {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
     keys, added: new Map(controllers.map((c) => [c.id, 1])),
-    links: new Map(), owners: [], closed: [], points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
+    links: new Map(), owners: [], closed: [], points, members: new Map(), known: new Set(), proposals: new Map(), ended: [], left: new Map(), made: {},
     vault: keyId(bytes(ring.vault.signing)), opens: ring.slots.flatMap((slot) => slot?.controllers ?? []), retiring: false,
     putOut: new Map(), kinds: {}, epochs: Object.fromEntries(sections.map((n) => [n, []])), sent: [],
     rate: ring.policy.rate, day: [], headQuorum: ring.policy.headQuorum,
@@ -488,7 +501,7 @@ export function memberGranted(s, world, id, ms) {
 /** When this receipt says that `home` recorded `entry`. Heads say nothing of it: they come and go. */
 function receivedAt(s, home, entry, env) {
   const r = readSigned(env);
-  need(r.raw.length <= 512 && r.signature.length <= 64, "a receipt that is too long");
+  need(canonical(env).length <= BOUNDS.receiptEnvelope && r.raw.length <= BOUNDS.receiptBody && r.signature.length <= 64, "a receipt that is too long");
   closed(r.body, ["protocol", "account", "object", "received", "by"]);
   need(r.body.protocol === "colophon/receipt/5", "a receipt");
   const at = date(r.body.received);
@@ -500,22 +513,32 @@ function receivedAt(s, home, entry, env) {
   return at;
 }
 
-/** The recordings of an entry held beside the history: when, and the digest of each, the earliest first. */
+/** Half the order of P-256: a signature with a larger s has another form that verifies too. */
+const HALF = "7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8";
+const ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+
+/** A receipt as an entry carries it: base64 of its canonical envelope, with the low form of its signature. */
+function written(env) {
+  const signature = bytes(env.signature);
+  const s = signature.toString("hex", 32);
+  const low = s <= HALF ? s : (ORDER - BigInt(`0x${s}`)).toString(16).padStart(64, "0");
+  const base64 = (b) => Buffer.from(b).toString("base64");
+  return base64(canonical({ body: env.body, signature: base64(Buffer.concat([signature.subarray(0, 32), Buffer.from(low, "hex")])) }));
+}
+
+/** The recordings held of an entry: when, and each as an entry carries it, the earliest first. */
 function recordingsOf(s, entry, { libraries, receipts }) {
   const home = homeOf(s, libraries);
   const found = new Map();
   for (const env of receipts)
     try {
       const at = receivedAt(s, home, entry, env);
-      found.set(sha(bytes(env.body)), at);
+      found.set(written(env), at);
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
     }
   return [...found].sort(([a, x], [b, y]) => x - y || byCodePoint(a, b));
 }
-
-/** Half the order of P-256: a signature with a larger s has another form that verifies too. */
-const HALF = "7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8";
 
 /** When the home held with a proposal recorded it, by the receipt that its enactment carries. */
 function carriedAt(s, { entry, home }, text) {
@@ -618,7 +641,7 @@ function readOwned(s, accounts, founded, libraries) {
       need(accounts && Object.hasOwn(accounts, id), "a nonce for an account that is not carried");
       need(typeof nonce === "string", "nonce");
       const bytes = Buffer.byteLength(nonce);
-      need(bytes >= 1 && bytes <= 128, "nonce");
+      need(bytes >= 1 && bytes <= BOUNDS.foundingNonce, "nonce");
     }
   }
   if (accounts === undefined) return {};
@@ -705,7 +728,7 @@ function makeEpochs(s, e, world) {
   const kinds = { ...s.kinds };
   if (adds) {
     need(Array.isArray(b.namespaces), "namespaces");
-    need(Object.keys(s.epochs).length + b.namespaces.length <= 64, "too many namespaces");
+    need(Object.keys(s.epochs).length + b.namespaces.length <= BOUNDS.namespaces, "too many namespaces");
     b.namespaces.forEach((n) => {
       const documents = readDeclaration(n);
       if (documents.length > 0) kinds[n.namespace] = documents.map((document) => ({ seq: b.seq, document }));
@@ -724,7 +747,8 @@ function makeEpochs(s, e, world) {
     epochs = { ...epochs, [made.namespace]: [...before, made.check] };
     sent.push(...seals);
   }
-  return { ...s, epochs, kinds, sent };
+  const at = Object.fromEntries(b.epochs.map((x) => [x.namespace, [...(own(s.made, x.namespace) ?? []), b.seq]]));
+  return { ...s, epochs, kinds, sent, made: { ...s.made, ...at } };
 }
 
 /** `kind.update`: a kind in a later version, or one more. A section made without kinds never gets
@@ -809,7 +833,7 @@ function closes(s, next, retained, libraries, { at, seq, signed, law }) {
       continue;
     }
     need(isRow, "retained names exactly what closes, in order");
-    closed(waiting.shift(), ["member", "namespace", "level", "digests", "heads"]);
+    closed(waiting.shift(), RETAINED.row);
     for (const list of [row.digests, row.heads])
       need(Array.isArray(list) && list.every((d, i) => DIGEST.test(d) && (i === 0 || list[i - 1] < d)), "digests that rise");
     need(row.heads.length <= RETAINED.heads, "too many heads");
@@ -821,7 +845,7 @@ function closes(s, next, retained, libraries, { at, seq, signed, law }) {
   return { ...next, closed: [...s.closed, ...out] };
 }
 /** What a row of `retained` is about, in the order the rows of one section have, and its bounds. */
-export const RETAINED = { levels: ["write", "propose", "owner"], heads: 16, digests: 15405 };
+export const RETAINED = { row: ["member", "namespace", "level", "digests", "heads"], levels: ["write", "propose", "owner"], heads: 16, digests: 15405 };
 const WRITING = RETAINED.levels;
 /** Was the member one of the owner's devices at that entry? */
 export const ownersAt = (s, id, seq) => s.owners.findLast((o) => o.member === id && o.seq <= seq)?.is === true;
@@ -960,7 +984,7 @@ function readMembers(s, items, admits, issued) {
     need(known && terms.unknown.length === 0 && Object.keys(item).length === 3, "something this version does not have", "newerFormat");
     need(!home || (reads.length === 0 && terms.services.length === 0), "a home's terms");
     if (terms.conditions || terms.writes !== undefined || terms.depth > 0 || reads.some((g) => g.kinds))
-      throw new NotRead("terms with conditions or limits");
+      throw new NotRead("terms");
     return { id, ends, point: points[0], points, home, item, reads, sent, imports: terms.imports };
   });
   // Whether an `admit` may let each of them in is asked first.
@@ -981,7 +1005,7 @@ function readRemoved(items) {
     const names = i.heads.map((h) => `${h.namespace} ${h.digest}`);
     need(i.heads.every((h, n) => n === 0 || byCodePoint(i.heads[n - 1].namespace, h.namespace) < 0 ||
       (i.heads[n - 1].namespace === h.namespace && names[n - 1] < names[n])), "heads rise");
-    need([...Map.groupBy(i.heads, (h) => h.namespace).values()].every((of) => of.length <= 16), "16 heads of a namespace");
+    need([...Map.groupBy(i.heads, (h) => h.namespace).values()].every((of) => of.length <= BOUNDS.retainedHeads), "16 heads of a namespace");
     return i.member;
   });
   need(new Set(ids).size === ids.length, "a member is removed once");
@@ -1019,7 +1043,7 @@ function checkLink(s, { raw, body, signature, assertion }, at) {
   need(s.branch[body.seq - 1] === body.head, "a link to another history");
   const named = [s.law.sensitive, s.law.amend].flatMap(keysOf);
   if (!named.includes(body.by) && [s.law.sensitive, s.law.amend].some((v) => accountsOf(v).length > 0))
-    throw new NotRead("a link by a key of another account");
+    throw new NotRead("linkByAccount");
   need(named.includes(body.by), "not a controller", "badSignature");
   need(s.keys.has(body.by), "a key nobody described", "badSignature");
   need(s.added.get(body.by) <= body.seq, "a controller that came later");
@@ -1054,7 +1078,7 @@ function handed(s, world, signers, act, terms, asked) {
  * act, may be passed on, covers all the access given, and does not end before it. */
 function handedUnder(s, world, signers, act, terms, asked) {
   if (speaks(world, signers, s.law[levelOf(s.law, act)])) return undefined;
-  if (terms.records) throw new NotRead("records given under a grant");
+  if (terms.records) throw new NotRead("recordsUnderAGrant");
   const now = liveAt(asked);
   const calls = readTerms(terms).services.flatMap(({ audience, purposes }) => purposes.map((p) => [audience, p]));
   // A service as a whole covers a purpose there, but a level the law names for that very purpose
@@ -1121,7 +1145,7 @@ function says(s, { rule, with: settings }, act, account, asked) {
     return "unknown";
   const question = { rule, with: settings, act, account, at: seconds(asked) };
   const found = s.engine.find(({ says: _, ...q }) => same({ account: s.library, ...q }, question));
-  if (!found) throw new NotRead("what a rule says, where the case does not list it");
+  if (!found) throw new NotRead("rules");
   return found.says;
 }
 
@@ -1175,7 +1199,7 @@ function applyLaw(s, e, evidence, now) {
   }
   const signers = votes(source, keys);
   // Only who signed it makes this reader give up.
-  if (b.access !== undefined) throw new NotRead("record access");
+  if (b.access !== undefined) throw new NotRead("access");
   newKeys(s, brought, b);
   let unread; // from a newer format, if its signers may do this at all
   const known = (read) => {
@@ -1530,32 +1554,34 @@ function judged(s, e, evidence, now, judge) {
   } catch (error) {
     if (!(error instanceof Stopped) && error.code !== "newerFormat") throw error;
   }
-  // Any one recording that allows it does, and the next entry says which it was built on.
+  // Any one recording that allows it does, and the next entry carries the one it was built on.
   let refused;
   const allowed = [];
-  for (const [digest, at] of recordingsOf(s, e, evidence))
+  for (const [receipt, at] of recordingsOf(s, e, evidence))
     try {
       if (at > now) throw new Held("recorded later than this clock");
-      allowed.push({ digest, judged: judge({ ...e, asked: at }) });
+      allowed.push({ receipt, judged: judge({ ...e, asked: at }) });
     } catch (error) {
       if (!(error instanceof Refused || error instanceof Held || error instanceof Stopped)) throw error;
       refused ??= error;
     }
   if (allowed.length === 0) throw refused ?? new Held("nobody recorded it");
-  return { judged: allowed[0].judged, by: allowed.map((a) => a.digest) };
+  return { judged: allowed[0].judged, by: allowed.map((a) => a.receipt) };
 }
 
-/** The recording an entry names is held, and allows the entry before it. */
-function checkRecorded(s, e, { receipts }) {
+/** The recording an entry carries allows the entry before it. One from ahead of this clock waits. */
+function checkRecorded(s, e, now) {
   if (!s.recordings || s.recordings.includes(e.recorded)) return;
-  const last = s.branch.at(-1);
-  const held = receipts.some((env) => tried(() => {
-    const { raw, body } = readSigned(env);
-    return body.object === last && sha(raw) === e.recorded;
-  }));
-  need(!held, "the recording it names does not allow the entry before it");
-  throw new Held("the recording it names is not here");
+  const at = tried(() => date(readSigned(embedded(e.recorded)).body.received));
+  if (at > now && at <= s.issued + WINDOW) throw new Held("the recording it carries is later than this clock");
+  need(false, "the recording it carries does not allow the entry before it");
 }
+
+/** The receipts that entries carry for the entry before them count wherever they come from: its home signed each. */
+const carriedIn = (entries) => entries.filter((e) => e.recorded !== undefined).flatMap((e) => {
+  const env = tried(() => embedded(e.recorded));
+  return env && tried(() => readSigned(env).body.object) === e.body.previous ? [env] : [];
+});
 
 /** The state after an entry, by its kind. */
 function judge(s, e, evidence, now) {
@@ -1567,7 +1593,7 @@ function judge(s, e, evidence, now) {
   if (e.body.kind === "endSessions") return endSessions(s, e, world);
   if (e.body.kind === "library.combined") return combine(s, e, world);
   need(!RETIRED.includes(e.body.kind), "a kind a 1.0 library does not have");
-  if (KINDS.includes(e.body.kind)) throw new NotRead(`entry kind ${e.body.kind}`);
+  if (KINDS.includes(e.body.kind)) throw new NotRead("entries");
   // A later version may read it, if its signers may make it: then this reader goes no further.
   const signers = signersOf(s, e);
   decided(permitted(s, world, signers, s.library, UNNAMED.laterKind + e.body.kind, e.asked), "not permitted");
@@ -1577,7 +1603,7 @@ function judge(s, e, evidence, now) {
 
 function apply(s, e, evidence, now) {
   need(e.body.protocol === MARKER, "marker");
-  need((e.recorded === undefined) === (s.recordings === undefined), "names a recording where the entry before it needs one, and only there");
+  need((e.recorded === undefined) === (s.recordings === undefined), "carries a recording where the entry before it needs one, and only there");
   need(e.issued >= s.issued, "issued before the entry it follows");
   need(!isClosed(s), "nothing follows the end of a library that named another one", "refused:notGranted");
   need(s.branch.length > 1 || Object.keys(s.epochs).length === 0 || e.body.kind === "rekey", "the first epochs come first");
@@ -1587,10 +1613,14 @@ function apply(s, e, evidence, now) {
     day: isEnactment(e) ? s.day : charged(s, e, evidence.libraries),
   }));
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
-  checkRecorded(s, e, evidence);
+  checkRecorded(s, e, now);
   const owners = [...next.links.keys()].map((member) => ({ member, seq: e.body.seq, is: isOwners(next, member, evidence.libraries) }))
     .filter((o) => o.is !== ownersAt(s, o.member, e.body.seq));
-  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued, recordings: by,
+  // Who is out since this entry, with what it keeps of theirs.
+  const { removed = [] } = isEnactment(e) ? s.proposals.get(e.body.proposal).entry.body : e.body;
+  const left = [...s.members.values()].filter((m) => !next.members.has(m.id))
+    .map((m) => [m.id, { ...m, out: e.body.seq, kept: [], heads: [], ...removed.find((i) => i.member === m.id) }]);
+  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued, recordings: by, left: new Map([...s.left, ...left]),
     owners: [...s.owners, ...owners], prior: s };
 }
 
@@ -1608,7 +1638,7 @@ function step(s, e, evidence, now) {
     while (before.branch.length >= e.body.kept.seq) before = before.prior;
     const { by } = judged(s, e, evidence, now, (e) =>
       decided(mayAmend(before, evidence.libraries, e), "no power over the law before the fork"));
-    const both = next.recordings && by ? by.filter((digest) => next.recordings.includes(digest)) : next.recordings ?? by;
+    const both = next.recordings && by ? by.filter((receipt) => next.recordings.includes(receipt)) : next.recordings ?? by;
     need(both?.length !== 0, "no one recording allows it under both laws");
     return { ...next, recordings: both };
   }
@@ -1648,7 +1678,7 @@ export function readFile(kind, payload) {
   return need(chunks.reduce((sum, chunk) => sum + chunk.size, 0) === descriptor.size, "chunks as long as the file");
 }
 
-const IMPORT_BATCH = 1024 * 1024;
+const IMPORT_BATCH = BOUNDS.importBatch;
 const HEX = (value, length) => typeof value === "string" && value.length === length && /^[0-9a-f]+$/.test(value);
 
 /** How the output of an import is named, and what `written` says of who wrote it first. */
@@ -1789,6 +1819,8 @@ function chosen(s, valid, at, evidence, now, stopped) {
   const first = candidates.find((x) => candidates.every((y) => x === y || before(x, y) === x));
   if (first) return first.after;
 
+  // Past so many sides nobody settles it, so that a history costs no more to read than it is long.
+  if (candidates.length > BOUNDS.forkSides) return undefined;
   const settlements = [];
   for (let seq = s.branch.length + 2, there; (there = at(seq)).length > 0; seq += 1)
     settlements.push(...there.flat().filter((e) => isSettlement(e) && e.body.kept?.seq === s.branch.length + 1));
@@ -1820,7 +1852,7 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, eng
     if (v.result !== "ok" || v.state.library !== id) throw new Error(`library ${id} does not verify`);
     laws[id] = lawOf(v.state);
   }
-  const evidence = { receipts, heads, libraries: laws };
+  const evidence = { receipts: [...receipts], heads, libraries: laws };
   const setAside = {};
   const why = {};
   const aside = (id, error) => {
@@ -1836,12 +1868,13 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, eng
       aside(sha(canonical(env)), error);
     }
   }
+  evidence.receipts.push(...carriedIn(waiting));
   // The envelopes over one body are one entry, by the first that verifies, in the order of their
   // own text. An entry given twice is that entry.
   waiting.sort((a, b) => byCodePoint(a.text, b.text));
   const at = (seq) => [...Map.groupBy(waiting.filter((e) => e.body.seq === seq), (e) => e.digest).values()];
   const [first, ...others] = at(1);
-  if (!first || others.length > 0) throw new NotRead("no single genesis");
+  if (!first || others.length > 0) throw new NotRead("oneFirstEntry");
   let state;
   first.forEach((e, i) => {
     if (state) return;

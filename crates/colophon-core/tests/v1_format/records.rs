@@ -31,6 +31,11 @@ pub fn reader() -> Value {
     json!({"member": PHONE.id, "agreement": b64(&PHONE_A.scalar)})
 }
 
+/// The same where the phone is out.
+pub fn other_reader() -> Value {
+    json!({"member": ANN.id, "agreement": b64(&ANN_A.scalar)})
+}
+
 fn lets_in(c: &mut Case, who: (&Key, &Key), kind: &str, access: &str, at: i64) {
     lets_in_until(c, who, kind, access, at, json!({}));
 }
@@ -81,6 +86,7 @@ pub(super) struct Draft<'a> {
     pub kind: &'a str,
     pub payload: String,
     pub v: u64,
+    pub epoch: u64,
     /// More fields of the plaintext, each with a comma after it.
     pub more: &'a str,
     pub header: Value,
@@ -93,7 +99,7 @@ pub(super) struct Draft<'a> {
 }
 pub(super) fn draft<'a>(by: &'a Key, clock: u64, kind: &'a str, payload: impl Into<String>) -> Draft<'a> {
     let level = if by.id == AGENT_K.id { "propose" } else { "write" };
-    Draft { by, level, clock, kind, payload: payload.into(), v: 1, more: "", header: json!({}), authority: None, at: None, previous: None }
+    Draft { by, level, clock, kind, payload: payload.into(), v: 1, epoch: 1, more: "", header: json!({}), authority: None, at: None, previous: None }
 }
 impl Draft<'_> {
     /// The envelope, and the record's ID.
@@ -109,15 +115,15 @@ impl Draft<'_> {
             )
         };
         let over = format!(
-            r#"{{"author":"{}","epoch":1,"namespace":"{NS}","nonce":{},"operation":{},"purpose":"colophon/operation-id/3"}}"#,
-            self.by.id, serde_json::to_string(nonce).unwrap(), plaintext("")
+            r#"{{"author":"{}","epoch":{},"namespace":"{NS}","nonce":{},"operation":{},"purpose":"colophon/operation-id/3"}}"#,
+            self.by.id, self.epoch, serde_json::to_string(nonce).unwrap(), plaintext("")
         );
         let id = sha(over.as_bytes())[..32].to_owned();
-        let aad = json!({"protocol": "colophon/operation/5", "account": c.id(), "namespace": NS, "author": self.by.id, "epoch": 1,
+        let aad = json!({"protocol": "colophon/operation/5", "account": c.id(), "namespace": NS, "author": self.by.id, "epoch": self.epoch,
             "id": id, "clock": self.clock, "authority": authority, "created": created, "level": self.level, "previous": self.previous});
         let nonce: [u8; 12] = nonce.try_into().unwrap();
         let plaintext = plaintext(&id);
-        let sealed = Aes256Gcm::new(&epoch_key(1, false).into())
+        let sealed = Aes256Gcm::new(&epoch_key(self.epoch, false).into())
             .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext.as_bytes(), aad: &canonical(&aad) })
             .unwrap();
         let mut header = with(&with(&aad, json!({"nonce": b64(&nonce), "ciphertext": b64(&sealed)})), self.header.clone());
@@ -177,6 +183,7 @@ pub fn cases(out: &mut Out) {
     accepted(out);
     many_at_once(out);
     versions(out);
+    a_second_epoch(out);
 }
 
 pub(super) fn card() -> Value {
@@ -565,4 +572,66 @@ pub fn drawn(dice: &mut Dice) -> Value {
     let mut out = Out::new();
     c.write(&mut out, "drawn");
     serde_json::from_slice(&out["drawn.json"]).unwrap()
+}
+
+/// A member goes, and the section gets a new key.
+fn a_second_epoch(out: &mut Out) {
+    const EPOCHS: &str = "A record is under the newest epoch of its section at the entry it cites. After a member is removed the rest write under the epoch there is until an entry makes the next. Whoever is out keeps what the entry that ended them names, by digests and by heads that keep every record they reach back to. What cites that entry or a later one is refused, and any other record of theirs is held for good, or until a header between a head and it arrives.";
+    let digest = |r: &Records| sha(&body_of(r.c.records.last().unwrap()));
+    for (name, title, whole) in [
+        ("record-second-epoch", "Records before and after a member is removed", true),
+        ("record-second-epoch-missing", "A kept record that is not here holds up what is before it", false),
+    ] {
+        let mut r = Records::new(title, EPOCHS, json!([card()]));
+        let then = Some(r.c.chain.envs.len());
+        let titled = |id: &str| text(&json!({"id": id, "title": id}));
+        let old = |by, clock, id: &str| Draft { authority: then, ..draft(by, clock, "card", titled(id)) };
+        let mut rows = vec![];
+        let mut shown = |id: &str, operation: String| rows.push(row(id, &operation, json!({"title": id})));
+        let reaches = |yes: &'static str| if whole { yes } else { "held:unavailable" };
+        let first = r.add(&old(&HELPER, 1, "a first"), reaches("admitted"));
+        let second = Draft { previous: Some(digest(&r)), ..old(&HELPER, 2, "b second") };
+        let second = if whole { Some(r.add(&second, "admitted")) } else { None };
+        let head = match whole {
+            true => digest(&r),
+            false => "5".repeat(64),
+        };
+        let named = r.add(&old(&HELPER, 3, "c named"), "admitted");
+        let kept = digest(&r);
+        r.add(&old(&HELPER, 4, "d not named"), reaches("held:revokedBackdated"));
+        let theirs = r.add(&old(&ANN, 5, "e another's"), "admitted");
+        if whole {
+            shown("a first", first);
+            shown("b second", second.unwrap());
+        }
+        shown("c named", named);
+        shown("e another's", theirs);
+
+        let mut e = r.c.act("end", "member.remove", sg![A], 120);
+        e.fields = json!({"removed": [{"member": HELPER.id, "kept": [kept], "heads": [{"namespace": NS, "digest": head}]}]});
+        let env = r.c.sign(&e);
+        let me = r.c.id();
+        r.c.left(env, &me, &HELPER.id, 1);
+        let between = Draft { at: Some(125), ..draft(&ANN, 6, "card", titled("f between")) };
+        shown("f between", r.add(&between, "admitted"));
+        r.add(&Draft { at: Some(125), ..draft(&HELPER, 7, "card", titled("g after")) }, "refused:revoked");
+        r.add(&Draft { epoch: 2, at: Some(125), ..draft(&ANN, 7, "card", titled("g too soon")) }, "refused:wrongEpoch");
+        let before = Some(r.c.chain.envs.len());
+
+        let mut made = epoch(&r.c, 2);
+        for (key, agreement) in [(&*PHONE, &*PHONE_A), (&*ANN, &*ANN_A), (&*AGENT_K, &*AGENT_A)] {
+            made["seals"][&key.id] = sealed(&r.c, NS, 2, &key.id, &agreement.point, epoch_key(2, false));
+        }
+        let env = plain(&r.c, "rekey", json!({"epochs": [made]}), sg![A], 130);
+        r.c.accept(env);
+        let second = check(&r.c, 2);
+        r.c.epochs.get_mut(NS).unwrap().push(second);
+        r.add(&Draft { at: Some(140), ..draft(&ANN, 8, "card", titled("h old key")) }, "refused:wrongEpoch");
+        let late = Draft { authority: before, at: Some(128), ..draft(&ANN, 8, "card", titled("h late")) };
+        shown("h late", r.add(&late, "admitted"));
+        let new = Draft { epoch: 2, at: Some(140), ..draft(&PHONE, 9, "card", titled("i new key")) };
+        shown("i new key", r.add(&new, "admitted"));
+        r.add(&Draft { epoch: 3, at: Some(140), ..draft(&PHONE, 10, "card", titled("j no such")) }, "refused:wrongEpoch");
+        r.done(out, name, json!({"card": rows}), 0);
+    }
 }

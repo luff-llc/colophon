@@ -1,8 +1,7 @@
 // The records of a section with declared kinds: what each is, and what they make together, in
 // whatever order they arrive.
 //
-// Not read here: sections whose module reads the records itself, live values, what takes
-// imports back, a writer who is out, and a section with more than one epoch.
+// What is not read here is in `NOT_READ` (history.mjs).
 import { createDecipheriv } from "node:crypto";
 import { openEpoch, isNamespace } from "./epochs.mjs";
 import { NotRead, bytes, mayUseRecords, memberGranted, outputID, ownersAt, readBody, readBatch, readFile, sha, signed } from "./history.mjs";
@@ -123,6 +122,13 @@ function keptBy({ digests, heads, member, namespace }, held) {
   return { kept, missing };
 }
 
+/** What becomes of a record by who was put out later: undefined if it is kept. */
+function afterIt({ id, kept, heads }, { digest }, held) {
+  const walks = heads.map((h) => keptBy({ digests: [], heads: [h.digest], member: id, namespace: h.namespace }, held));
+  if (kept.includes(digest) || walks.some((w) => w.kept.has(digest))) return undefined;
+  return walks.some((w) => w.missing) ? "held:unavailable" : "held:revokedBackdated";
+}
+
 /** What a later entry said of a record: "kept", "lost", "unavailable" while a header between a
  *  head and it may be missing, "in time" where the permission only ran out; undefined for nothing. */
 function closedSince(s, { h, digest, member }, held) {
@@ -200,8 +206,8 @@ export function readRecords(s, { records, reader }) {
     try {
       const op = { ...readHeader(env), at };
       need(op.h.account === s.library, "another library's");
-      const member = s.members.get(op.h.author);
-      if (member === undefined) throw new NotRead("a record by who is not in");
+      const member = s.members.get(op.h.author) ?? s.left.get(op.h.author);
+      need(member !== undefined, "nobody of this library", "unknownAuthor");
       need(signed(member.point, op.raw, op.signature, "ieee-p1363"), "signature", "badSignature");
       read.push({ ...op, member });
     } catch (error) {
@@ -218,8 +224,8 @@ export function readRecords(s, { records, reader }) {
 
 function readSection(s, name, read, held, reader, say) {
   const documents = own(s.kinds, name);
-  if (!documents || s.epochs[name].length !== 1) throw new NotRead("a section without kinds, or with several epochs");
-  const key = openEpoch(s, { ...reader, namespace: name, epoch: 1 });
+  if (!documents) throw new NotRead("sectionsWithoutKinds");
+  const keys = s.epochs[name].map((_, i) => openEpoch(s, { ...reader, namespace: name, epoch: i + 1 }));
   const world = { [s.library]: s.law, ...s.owned };
   const seen = new Set();
   let highest = 0;
@@ -227,13 +233,12 @@ function readSection(s, name, read, held, reader, say) {
   for (const op of read) {
     const { h, member } = op;
     const created = date(h.created);
-    if (h.epoch !== 1) throw new NotRead("a record of another epoch");
     const since = closedSince(s, op, held);
     if (since === "unavailable") {
       say(op.at, "held:unavailable");
       continue;
     }
-    const allowed = since !== "lost" && (since !== undefined ||
+    const allowed = since !== "lost" && (since !== undefined || member.out !== undefined ||
       (memberGranted(s, world, member.id, created) && mayUseRecords(s, world, member.id, name, h.level, created)));
     const access = member.reads.find((r) => r.namespace === name)?.access;
     if (!allowed || member.seq > h.authority || ACCESS.indexOf(access) < ACCESS.indexOf(h.level)) {
@@ -244,8 +249,19 @@ function readSection(s, name, read, held, reader, say) {
       say(op.at, "refused:expired");
       continue;
     }
+    // Whoever is out wrote what the entry that put them out keeps, and nothing that cites it.
+    const lost = member.out === undefined ? undefined : h.authority >= member.out ? "refused:revoked" : afterIt(member, op, held);
+    if (lost) {
+      say(op.at, lost);
+      continue;
+    }
     if (h.authority > s.branch.length) {
       say(op.at, "held:authorityBehind");
+      continue;
+    }
+    // The epoch is the newest at the entry the record cites.
+    if (h.epoch !== s.made[name].filter((seq) => seq <= h.authority).length) {
+      say(op.at, "refused:wrongEpoch");
       continue;
     }
     op.owners = isOwners(s, op, held);
@@ -254,6 +270,11 @@ function readSection(s, name, read, held, reader, say) {
       continue;
     }
     highest = Math.max(highest, h.clock);
+    const key = keys[h.epoch - 1];
+    if (!key) {
+      say(op.at, "held:unavailable");
+      continue;
+    }
     const { live } = h;
     try {
       need(!live || (live.account === s.library && live.generation === h.clock && live.operationID === h.id), "a stamp of another record");
@@ -275,7 +296,7 @@ function readSection(s, name, read, held, reader, say) {
     }
     seen.add(`${h.author} ${h.id}`);
     say(op.at, "admitted");
-    if (op.plain.kind === "colophon.takeBack") throw new NotRead("what takes imports back");
+    if (op.plain.kind === "colophon.takeBack") throw new NotRead("takeBack");
     ops.push(op);
   }
   const proposals = answered(s, ops);
