@@ -197,6 +197,7 @@ impl From<colophon_core::v05::Failure> for CliError {
                 };
                 Self::refused(&code, detail)
             }
+            Failure::Rule(why) => Self::refused("rule", &format!("The change breaks a rule of this kind of record ({why}).")),
             _ => Self::Refused {
                 reason: f.code(),
                 detail: f.detail().to_string(),

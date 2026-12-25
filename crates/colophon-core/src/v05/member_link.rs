@@ -68,7 +68,7 @@ fn read(proof: &Value) -> Result<(MemberLink, AuthEnvelope)> {
 }
 
 fn valid_home(home: &str) -> bool {
-    home.starts_with("https://") && super::terms::valid_audience(home) && !home.ends_with('/')
+    super::terms::valid_address(home) && !home.ends_with('/')
 }
 
 impl MemberLink {

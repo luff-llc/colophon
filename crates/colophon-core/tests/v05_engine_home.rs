@@ -1166,7 +1166,7 @@ fn display_names_sync_as_records_and_leave_verified_permissions_alone() {
         f.host.fresh(),
     );
     assert!(
-        matches!(denied, Err(Failure::Malformed(detail)) if detail.contains("writers: labels"))
+        matches!(denied, Err(Failure::Rule(detail)) if detail.contains("writers: labels"))
     );
 
     let note = engine_write(

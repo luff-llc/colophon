@@ -654,6 +654,9 @@ export class ColophonSession {
       // A refused command does not decide the phase: the engine's access check does, on the next refresh.
       this.set({ lastError: error.message });
       void this.refresh();
+    } else if (isAccountFault(error) && (error.code === 'refused:rule' || error.code === 'refused:outdated')) {
+      // The kind's rules don't take this change. Nothing was signed, and nothing is wrong with the library.
+      this.set({ lastError: error.message });
     } else if (isAccountFault(error) || error instanceof StorageError || error instanceof KeyCustodyError) {
       this.commandFailureRevision++; this.fail(error);
     } else this.set({ lastError: describe(error) });
