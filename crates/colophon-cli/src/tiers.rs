@@ -239,7 +239,7 @@ fn set(
         let mut owner = Session::open(env, owner_dir)?;
         catch_up(&mut owner, env)?;
         links = !marked(&owner, &device.member)?;
-        let waiting = if links { link_importer(&mut owner, &device.member)? } else { None };
+        let waiting = if links { link_importer(env, &mut owner, &device.member)? } else { None };
         if let Some(id) = waiting {
             let mut value = json_of(ns, from);
             value["ok"] = json!(true);

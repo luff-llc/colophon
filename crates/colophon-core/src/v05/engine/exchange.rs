@@ -1152,11 +1152,24 @@ impl<S: RecordSource> Engine<S> {
     /// answers 200. These belong to no pass: their answers are not given to the engine.
     pub fn send_ahead(&self, action: &crate::v05::account::PendingAction) -> Result<Vec<Request>> {
         self.check_ready()?;
-        let entries = action.signed_entries();
-        let from = entries.first().ok_or_else(|| malformed("the entry is not signed yet"))?.0;
-        let body = self.authority_body(from, &entries.iter().map(|(_, bytes)| bytes).collect::<Vec<_>>())?;
+        self.uploads(&action.signed_entries().iter().map(|(_, bytes)| bytes).collect::<Vec<_>>(), |_| true)
+    }
+
+    /// As [`Self::send_ahead`], for new entries the account took in and the host has not stored, oldest
+    /// first: to each home that has all before them. The host stores nothing a home refused.
+    pub fn offer(&self, entries: &[&Vec<u8>]) -> Result<Vec<Request>> {
+        self.check_ready()?;
+        let first = entries.first().ok_or_else(|| malformed("no entry to offer"))?;
+        let before = parse_entry(first)?.seq.saturating_sub(1);
+        self.uploads(entries, |home| self.exchange.homes.get(home).is_some_and(|h| h.acked == before))
+    }
+
+    fn uploads(&self, entries: &[&Vec<u8>], to: impl Fn(&str) -> bool) -> Result<Vec<Request>> {
+        let first = entries.first().ok_or_else(|| malformed("the entry is not signed yet"))?;
+        let body = self.authority_body(parse_entry(first)?.seq, entries)?;
         self.exchange_homes()
             .into_iter()
+            .filter(|home| to(&home.id))
             .map(|home| {
                 let endpoint = home.endpoints.first().ok_or_else(|| malformed("the home names no endpoint"))?;
                 Ok(Request {

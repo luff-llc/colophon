@@ -394,7 +394,7 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
     })?;
     let mut done = Done { ends: account.law_change_ends_reading(&evidence), ..Done::default() };
     let action = account.begin_law(evidence, vec![raw(&signature(&row["signature"])?), raw(&signature(&v["statement"])?)])?;
-    s.install_law(action, &[(signer.clone(), signature(&v["body"])?)], (!held).then_some(&mut done))?;
+    s.install_law(env, action, &[(signer.clone(), signature(&v["body"])?)], (!held).then_some(&mut done))?;
     let proposal = held.then(|| s.engine.account().head().1);
     let revision = publish_law(env, s)?;
     drop(writer);

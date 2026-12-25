@@ -460,3 +460,70 @@ fn a_computer_whose_change_came_second_goes_on() {
     }
     assert_eq!(run(&one, p, &["read", "notes"]).to_string().matches("still here").count(), 2);
 }
+
+/// A home that takes no change of the library, or takes another computer's first.
+enum Instead {
+    Refuse,
+    Overtake(PathBuf, u16),
+}
+struct AtChange(Box<dyn Transport>, Option<Instead>);
+impl Transport for AtChange {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            match self.1.take() {
+                Some(Instead::Refuse) => {
+                    let body = br#"{"result":"malformed"}"#.to_vec();
+                    return Ok(Response { status: 422, headers: vec![], body });
+                }
+                Some(Instead::Overtake(other, port)) => {
+                    run(&other, port, &["revoke", "Agent two"]);
+                }
+                None => {}
+            }
+        }
+        self.0.send(req)
+    }
+}
+
+/// A change the home doesn't take is not made here either, so the next one goes on from what the home has. Before, the
+/// computer kept it, and the home refused all that followed.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_change_the_home_refuses_is_not_kept() {
+    let (relay, tmp, account) = library("refused");
+    let p = relay.port;
+    let (one, two) = (tmp.join("owner"), tmp.join("second"));
+    let asked = run(&two, p, &["keys", "request", &format!("{account} {ORIGIN}"), "--label", "Second owner"]);
+    run(&one, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
+    run(&two, p, &["members"]);
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    for label in ["Agent one", "Agent two"] {
+        let asked = run(&tmp.join(label), p, &[
+            "request", "--account", &account, "--home", &home, "--label", label, "--read", "notes",
+        ]);
+        run(&one, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    }
+    let revision = |root: &Path| run(root, p, &["law", "show"])["revision"].clone();
+    let before = revision(&one);
+    let revoke = args::parse(&strs(&["revoke", "Agent one"])).unwrap();
+    for (instead, words) in [
+        (Instead::Refuse, "It was not made"),
+        (Instead::Overtake(two.clone(), p), "Another device changed the library"),
+    ] {
+        let mut env = env(&one, p);
+        env.transport = Box::new(AtChange(env.transport, Some(instead)));
+        let refused = colophon_cli::commands::run(&mut env, &revoke).map(|r| r.value).unwrap_err();
+        assert!(refused.detail().contains(words), "{refused:?}");
+        assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_ok());
+        if words.starts_with("It") {
+            assert_eq!(revision(&one), before);
+        }
+    }
+    assert!(run(&one, p, &["changes"])["cameSecond"].is_null());
+    run(&one, p, &["revoke", "Agent one"]);
+    for agent in ["Agent one", "Agent two"] {
+        assert!(try_run(&tmp.join(agent), p, &["read", "notes"]).is_err());
+    }
+    run(&two, p, &["say", "still here"]);
+    assert!(run(&one, p, &["read", "notes"]).to_string().contains("still here"));
+}

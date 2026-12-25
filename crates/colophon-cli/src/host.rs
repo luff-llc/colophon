@@ -13,7 +13,7 @@ use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     CallResult, Changes, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
-use colophon_core::v05::engine::exchange::{Fault, Method, Step};
+use colophon_core::v05::engine::exchange::{Fault, Method, Step, PAGE};
 use colophon_core::v05::encoding::bounds::AUTHORITY_BODY;
 use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
 use colophon_core::v05::history::envelope::AuthEnvelope;
@@ -546,6 +546,83 @@ impl Session {
         self.persist()
     }
 
+    /// [`Self::act`] for a change of the library: its homes take it before it is kept here ([`Self::offer`]).
+    pub(crate) fn change(&mut self, env: &mut Env, action: PendingAction) -> CliResult<()> {
+        let stores = self.stage_action(action)?;
+        self.commit_change(env, stores)
+    }
+
+    pub(crate) fn commit_change(&mut self, env: &mut Env, mut stores: Stores) -> CliResult<()> {
+        let refused = self.offer(env, &mut stores)?;
+        if let Some(refused) = refused {
+            if !stores.is_empty() {
+                self.replica.store_together(&stores)?;
+            }
+            self.reopen(env)?;
+            return Err(refused);
+        }
+        self.commit_actions(&stores)
+    }
+
+    /// Send the homes the entries in `stores`, which nothing here has kept yet. Every later change goes on from the
+    /// one before, so one that is kept and that no home takes would stop them all. The answer is why no home took
+    /// them, and `stores` then holds only what one did take. Where none can be asked they are kept and sent later.
+    fn offer(&self, env: &mut Env, stores: &mut Stores) -> CliResult<Option<CliError>> {
+        let seq = |path: &str| match paths::classify(path) {
+            Some(paths::Kind::Authority(seq)) => Some(seq),
+            _ => None,
+        };
+        let mut entries: Vec<(u64, &Vec<u8>)> = stores.iter().filter_map(|(p, b)| Some((seq(p)?, b))).collect();
+        entries.sort();
+        entries.truncate(PAGE);
+        let Some(first) = entries.first().map(|(at, _)| *at) else { return Ok(None) };
+        let entries: Vec<&Vec<u8>> = entries.into_iter().map(|(_, bytes)| bytes).collect();
+        let mut refused = None;
+        for r in self.engine.offer(&entries)? {
+            let base = r.url.trim_end_matches("/authority").to_owned();
+            let req = HttpRequest { method: r.method, url: r.url, headers: r.headers, body: r.body };
+            let Ok(answer) = env.send(&req) else { continue };
+            let code = home_result(&answer);
+            match answer.status {
+                200 => return Ok(None),
+                409 => {
+                    refused = Some((0, CliError::refused(
+                        "fork",
+                        "Another device changed the library at the same moment, so this change was not made. \
+                         Look at the library and do it again if you still want it.",
+                    )));
+                }
+                // One it can't read yet is sent again once the home is updated.
+                403 | 422 if code.as_deref() != Some("newerFormat") => {
+                    let code = code.unwrap_or_else(|| "refused".into());
+                    let why = crate::words::home_refused("this change of the library", &code);
+                    let error = CliError::refused(code.strip_prefix("refused:").unwrap_or(&code), &format!("{why} It was not made."));
+                    // It may have taken the ones before the one it refused.
+                    let get = HttpRequest { method: Method::Get, url: format!("{base}/head"), headers: vec![], body: vec![] };
+                    let head = if entries.len() == 1 { Some(0) } else { env.send(&get).ok().and_then(|head| head_seq(&head.body)) };
+                    let Some(head) = head else { return Ok(None) };
+                    refused = Some((head, error));
+                }
+                _ => {}
+            }
+        }
+        let Some((head, error)) = refused else { return Ok(None) };
+        if head < first {
+            stores.clear();
+        } else {
+            stores.retain(|(path, _)| seq(path).is_none_or(|at| at <= head));
+        }
+        Ok(Some(error))
+    }
+
+    /// Open the engine again over what this computer has, without what was not kept.
+    fn reopen(&mut self, env: &Env) -> CliResult<()> {
+        let key = KeyFile::load(&self.dir)?;
+        self.engine = open_engine(&self.replica, &self.member, &self.identity, *key.seal, &self.state, env.now())?;
+        self.engine.restore_tool_ledger(self.state.ledger.clone())?;
+        Ok(())
+    }
+
     /// Like [`Session::act`], with signatures another device gave for the steps this key does
     /// not sign (a new key's possession proof): `(signer, r ‖ s over the step's body)`.
     pub fn act_with(
@@ -937,7 +1014,7 @@ impl Session {
         }
         let mut done = false;
         while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?).transpose() {
-            if let Some(refused) = self.act_or_later(action)? {
+            if let Some(refused) = self.act_or_later(env, action)? {
                 env.say(&format!(
                     "Some of the library's new keys wait for a later sync. {}",
                     refused.detail()
@@ -951,9 +1028,12 @@ impl Session {
 
     /// Do an action that may as well be done later. The answer is why the library refused it,
     /// and then nothing changed. Any other error, as a failed write, is an error here too.
-    fn act_or_later(&mut self, action: Result<PendingAction, Failure>) -> CliResult<Option<CliError>> {
+    fn act_or_later(&mut self, env: &mut Env, action: Result<PendingAction, Failure>) -> CliResult<Option<CliError>> {
         match self.stage_or_later(action)? {
-            Ok(stores) => self.commit_actions(&stores).map(|()| None),
+            Ok(stores) => match self.commit_change(env, stores) {
+                Err(refused @ CliError::Refused { .. }) => Ok(Some(refused)),
+                kept => kept.map(|()| None),
+            },
             Err(refused) => Ok(Some(refused)),
         }
     }
@@ -1367,6 +1447,14 @@ pub fn standing_json(s: &Standing) -> Option<Value> {
         Standing::Unknown(_) => Some(json!({"unknown": true})),
         Standing::Controller(_) => None,
     }
+}
+
+/// The seq a home's signed head names.
+fn head_seq(head: &[u8]) -> Option<u64> {
+    use base64::Engine as _;
+    let head: Value = serde_json::from_slice(head).ok()?;
+    let body = base64::engine::general_purpose::STANDARD.decode(head["body"].as_str()?).ok()?;
+    serde_json::from_slice::<Value>(&body).ok()?["authority"]["seq"].as_u64()
 }
 
 /// What a sync says while the home's own wait runs.

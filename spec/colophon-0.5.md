@@ -2639,6 +2639,10 @@ it. What 0.5 requires is that people learn of pending changes from syncing:
   on this device signed and the person hasn't seen, with when each home receipted it. A recovery
   key is no exception: a person whose only device was stolen learns of the thief's transitions the
   next time they use any recovery key with any host.
+- **Homes first.** Each entry goes on from the one before, so one that is kept here and that no home
+  takes stops every later one. Before a host stores a new entry it SHOULD send it to a home that has
+  all before it, and store nothing a home refused. Where no home answers, it stores the entry and
+  sends it later. An answer that is lost leaves the entry at the home: the next exchange brings it.
 - **A change that came second.** Where an entry held here lost a conflict (§8.6), it did not happen,
   whoever signed it. Only a history that verifies up to it counts: an envelope alone proves no
   signer. Once the device holds the entry that stands, the host MUST say which change did not

@@ -700,7 +700,7 @@ impl Old {
     fn name(&self, env: &mut Env, device: &mut Session, name: &str) -> CliResult<()> {
         if !device.engine.account().can_import_display_names() {
             let mut owner = Session::open(env, MemberDir::new(&env.root, &device.dir.account, OWNER)?)?;
-            link_importer(&mut owner, device.id())?;
+            link_importer(env, &mut owner, device.id())?;
             paced(env, |env| owner.sync_import(env))?;
             paced(env, |env| device.sync_import(env))?;
         }
