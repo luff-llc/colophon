@@ -6,18 +6,18 @@
 //! signs, finishes and stores for a member.
 use crate::dir::{lock, MemberDir, MemberLock, Replica};
 use crate::error::{CliError, CliResult};
-use crate::state::{self, KeyFile, MemberFile, RefusedChange, SavedState, StateFile};
+use crate::state::{self, KeyFile, MemberFile, SavedState, StateFile};
 use crate::transport::{home_result, retry_after, HttpRequest, Transport};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     CallResult, Changes, EpochSecret, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
-use colophon_core::v05::engine::exchange::{verified_pending_path, Fault, Method, Step, PAGE};
+use colophon_core::v05::engine::exchange::{verified_pending_path, Fault, Method, Step};
 use colophon_core::v05::encoding::bounds::AUTHORITY_BODY;
+use colophon_core::v05::engine::offer::OfferEnd;
 use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
 use colophon_core::v05::history::envelope::AuthEnvelope;
-use colophon_core::v05::records::OperationHeader;
 use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
@@ -601,120 +601,45 @@ impl Session {
         self.commit_change(env, stores)
     }
 
-    pub(crate) fn commit_change(&mut self, env: &mut Env, mut stores: Stores) -> CliResult<()> {
-        let refused = self.offer(env, &mut stores)?;
-        if let Some((dropped, refused)) = refused {
-            // Noted before anything else: only this tells what to say if one of them comes back.
-            let mut noted = state::refused_changes(&self.dir)?;
-            noted.extend(dropped);
-            state::keep_refused_changes(&self.dir, &noted)?;
-            if !stores.is_empty() {
-                self.replica.store_together(&stores)?;
-            }
-            self.reopen(env)?;
-            return Err(refused);
-        }
-        self.commit_actions(&stores)
-    }
-
-    /// Send the homes the entries in `stores`, which nothing here has kept yet. Every later change goes on from the
-    /// one before, so one that is kept and that no home takes would stop them all. The answer is what no home took
-    /// (the seq and digest of each) and why, and `stores` then holds only the rest. A home whose answer is lost or
-    /// unclear may have them, so then they are kept and sent later, as where none can be asked.
-    ///
-    /// A longer change than one upload holds is offered up to there, and the sync that follows sends the rest.
-    fn offer(&self, env: &mut Env, stores: &mut Stores) -> CliResult<Option<(Vec<RefusedChange>, CliError)>> {
-        let mut all = Vec::new();
-        for (path, bytes) in stores.iter() {
-            if let Some(paths::Kind::Authority(seq)) = paths::classify(path) {
-                all.push((seq, AuthEnvelope::parse(bytes, AUTHORITY_BODY, AUTHORITY_BODY.saturating_mul(2), false)?, bytes));
-            }
-        }
-        all.sort_by_key(|(seq, ..)| *seq);
-        let entries: Vec<&Vec<u8>> = all.iter().take(PAGE).map(|(.., bytes)| *bytes).collect();
-        if entries.is_empty() {
-            return Ok(None);
-        }
-        let (mut refused, mut unclear) = (None, false);
-        // The newest a home has. A refusing home may have taken the entries before the one it refused.
-        let mut taken = 0;
-        for r in self.engine.offer(&entries)? {
-            let base = r.url.trim_end_matches("/authority").to_owned();
+    /// Store what an action made, once the library's homes were offered the changes in it. Where they refuse,
+    /// nothing here keeps what they refused, and the answer is why.
+    pub(crate) fn commit_change(&mut self, env: &mut Env, stores: Stores) -> CliResult<()> {
+        let mut offer = self.engine.offer(stores)?;
+        while let Some(r) = offer.next() {
             let req = HttpRequest { method: r.method, url: r.url, headers: r.headers, body: r.body };
-            let Ok(answer) = env.send(&req) else {
-                unclear = true;
-                continue;
-            };
-            let code = home_result(&answer);
-            match answer.status {
-                200 => return Ok(None),
-                409 => {
-                    refused = Some(CliError::refused(
-                        "fork",
-                        "Another device changed the library at the same moment, so the library's home didn't take this \
-                         change. Look at the library and do it again if you still want it.",
-                    ));
-                    continue;
-                }
-                // It takes the change only after the library's first home.
-                421 => {}
-                403 | 422 if code.as_deref().is_some_and(may_pass) => {}
-                403 | 422 => {
-                    let code = code.unwrap_or_else(|| "refused".into());
-                    let why = crate::words::home_refused("this change of the library", &code);
-                    refused = Some(CliError::refused(
-                        code.strip_prefix("refused:").unwrap_or(&code),
-                        &format!("{why} This computer didn't keep it either."),
-                    ));
-                }
-                _ => unclear = true,
-            }
-            if entries.len() > 1 && !unclear {
-                let get = HttpRequest { method: Method::Get, url: format!("{base}/head"), headers: vec![], body: vec![] };
-                match env.send(&get).ok().and_then(|head| head_seq(&head.body)) {
-                    Some(head) => taken = taken.max(head),
-                    None => unclear = true,
-                }
-            }
+            offer.answered(env.send(&req).ok().as_ref());
         }
-        let Some(error) = refused.filter(|_| !unclear) else { return Ok(None) };
-        let (kept, dropped): (Vec<_>, Vec<_>) = all.iter().partition(|(seq, ..)| *seq <= taken);
-        if dropped.is_empty() {
-            return Ok(None); // It has them all, whatever it answered.
-        }
-        let names = |entries: &[&(u64, AuthEnvelope, &Vec<u8>)], digest: &str| {
-            entries.iter().any(|(_, entry, _)| entry.value.to_string().contains(digest))
+        let (code, keep, dropped) = match offer.end() {
+            OfferEnd::Keep(stores) => return self.commit_actions(&stores),
+            OfferEnd::Refused { code, keep, dropped } => (code, keep, dropped),
         };
-        let gone: BTreeSet<String> = stores
-            .iter()
-            .filter(|(path, bytes)| match paths::classify(path) {
-                Some(paths::Kind::Authority(seq)) => seq > taken,
-                // A record made permanent for an entry goes with it.
-                Some(paths::Kind::Op { .. }) => OperationHeader::parse(bytes)
-                    .map(|(_, record)| colophon_core::v05::encoding::digest(&record.body))
-                    .is_ok_and(|digest| names(&dropped, &digest) && !names(&kept, &digest)),
-                _ => false,
-            })
-            .map(|(path, _)| path.clone())
-            .collect();
-        let dropped = dropped.iter().map(|(seq, entry, _)| RefusedChange { seq: *seq, digest: entry.digest.clone() }).collect();
-        let nothing = kept.is_empty();
-        stores.retain(|(path, _)| !nothing && !gone.contains(path));
-        Ok(Some((dropped, error)))
+        // Noted before anything else: only this tells what to say if one of them comes back.
+        let mut noted = state::refused_changes(&self.dir)?;
+        noted.extend(dropped);
+        state::keep_refused_changes(&self.dir, &noted)?;
+        if !keep.is_empty() {
+            self.replica.store_together(&keep)?;
+        }
+        self.reopen(env)?;
+        let words = if code == "fork" {
+            "Another device changed the library at the same moment, so the library's home didn't take this change. \
+             Look at the library and do it again if you still want it."
+                .into()
+        } else {
+            let why = crate::words::home_refused("this change of the library", &code);
+            format!("{why} This computer didn't keep it either.")
+        };
+        Err(CliError::refused(code.strip_prefix("refused:").unwrap_or(&code), &words))
     }
 
     /// Say it where a change that a home had refused to any key or device here stands after all: that home, or
     /// another, had it.
     fn refused_that_stand(&self, env: &mut Env) -> CliResult<()> {
-        let branch = self.engine.account().branch_digests();
-        let stands = |c: &RefusedChange| {
-            usize::try_from(c.seq).ok().and_then(|seq| branch.get(seq.checked_sub(1)?)) == Some(&c.digest)
-        };
         let mut told = false;
         for dir in crate::dir::list_members(&env.root)?.into_iter().filter(|dir| dir.account == self.dir.account) {
             let mut noted = state::refused_changes(&dir)?;
             let before = noted.len();
-            noted.retain(|c| !stands(c));
+            noted.retain(|c| !self.engine.refused_stands(c));
             if noted.len() == before {
                 continue;
             }
@@ -1567,24 +1492,6 @@ pub fn standing_json(s: &Standing) -> Option<Value> {
         Standing::Unknown(_) => Some(json!({"unknown": true})),
         Standing::Controller(_) => None,
     }
-}
-
-/// Whether a home that refuses a change for this may take the same change later.
-fn may_pass(code: &str) -> bool {
-    matches!(
-        code.strip_prefix("refused:").unwrap_or(code),
-        "newerFormat" | "early" | "window" | "overQuota" | "historyQuota" | "pendingFull" | "proposerFull" | "vetoFull"
-            | "subscriptionLapsed"
-    )
-}
-
-/// The seq a home's signed head names. The signature is not checked on purpose: it only decides how much of a change
-/// is kept, and a home that says too much is found out by the next sync.
-fn head_seq(head: &[u8]) -> Option<u64> {
-    use base64::Engine as _;
-    let head: Value = serde_json::from_slice(head).ok()?;
-    let body = base64::engine::general_purpose::STANDARD.decode(head["body"].as_str()?).ok()?;
-    serde_json::from_slice::<Value>(&body).ok()?["authority"]["seq"].as_u64()
 }
 
 /// What a sync says while the home's own wait runs.

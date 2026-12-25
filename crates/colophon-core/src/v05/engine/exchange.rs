@@ -1160,8 +1160,8 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// As [`Self::send_ahead`], for new entries the account took in and the host has not stored, oldest
-    /// first: to each home that has all before them. The host stores nothing a home refused.
-    pub fn offer(&self, entries: &[&Vec<u8>]) -> Result<Vec<Request>> {
+    /// first: to each home that has all before them ([`Engine::offer`]).
+    pub(super) fn offers(&self, entries: &[&Vec<u8>]) -> Result<Vec<Request>> {
         self.check_ready()?;
         let first = entries.first().ok_or_else(|| malformed("no entry to offer"))?;
         let before = parse_entry(first)?.seq.saturating_sub(1);

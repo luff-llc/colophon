@@ -12,6 +12,7 @@ use crate::dir::{MemberDir, KEY_FILE, MEMBER_FILE, REFUSED_FILE, STATE_FILE};
 use crate::error::{CliError, CliResult};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::account::ToolLedgerEntry;
+use colophon_core::v05::engine::offer::RefusedChange;
 use colophon_core::v05::engine::Saved;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -321,15 +322,6 @@ pub struct StateFile {
     /// The changes that came second the person has answered (`Account::answer_came_second`).
     #[serde(default)]
     pub answered_second: std::collections::BTreeSet<String>,
-}
-
-/// An authority entry signed here that a home refused, so that nothing here kept it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RefusedChange {
-    /// Its place in the library's history.
-    pub seq: u64,
-    /// Its digest.
-    pub digest: String,
 }
 
 /// Refused changes a key or device remembers, the newest.
