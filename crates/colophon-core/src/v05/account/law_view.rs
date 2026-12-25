@@ -660,11 +660,11 @@ mod tests {
         law.levels.insert("shop#pay".into(), Level::Use);
         type Edit = fn(&mut Law);
         let edits: [(&str, Edit); 22] = [
-            ("who may use it: both(Ada, Ben) becomes Ada", |l| l.use_ = key("a")),
-            ("who may do sensitive things: both(Ada, Ben) becomes Ada", |l| l.sensitive = key("a")),
-            ("who may change the rules: both(Ada, Ben) becomes Ada", |l| l.amend = key("a")),
-            ("who may cancel a waiting change, beside those who may change the rules: nobody becomes Ada", |l| l.veto = key("a")),
-            ("who may recover it: nobody becomes Ada", |l| l.recovery = key("a")),
+            ("who may use it: both(key Ada, key Ben) becomes key Ada", |l| l.use_ = key("a")),
+            ("who may do sensitive things: both(key Ada, key Ben) becomes key Ada", |l| l.sensitive = key("a")),
+            ("who may change the rules: both(key Ada, key Ben) becomes key Ada", |l| l.amend = key("a")),
+            ("who may cancel a waiting change, beside those who may change the rules: nobody becomes key Ada", |l| l.veto = key("a")),
+            ("who may recover it: nobody becomes key Ada", |l| l.recovery = key("a")),
             ("a change of the rules waits: no wait becomes 1 day", |l| l.amend_delay = 86_400),
             ("a recovery waits: no wait becomes 90 seconds", |l| l.recovery_delay = 90),
             ("a new key must prove it is held: yes becomes no", |l| l.prove_new_keys = false),
@@ -673,7 +673,7 @@ mod tests {
                 l.levels.insert("wipe".into(), Level::Sensitive);
             }),
             ("\"shop#pay\" needs: the use level becomes no level of its own (the use level)", |l| l.levels.clear()),
-            ("grant g: Ada may read, up to the use level, with no end becomes Ben may", |l| l.grants[0].holder = key("b")),
+            ("grant g: key Ada may read, up to the use level, with no end becomes key Ben may", |l| l.grants[0].holder = key("b")),
             ("may read, write", |l| l.grants[0].acts.push("write".into())),
             ("may pass it on", |l| l.grants[0].pass_on = true),
             ("until 1970-01-02T00:00:00Z", |l| l.grants[0].expires = Some(86_400)),
@@ -681,13 +681,13 @@ mod tests {
             ("at most 5 at a time", |l| l.grants[0].cap = Some(5)),
             ("at most 7 in all", |l| l.grants[0].budget = Some(7)),
             ("grant g ends", |l| l.grants.clear()),
-            ("new grant h: Ada may read", |l| {
+            ("new grant h: key Ada may read", |l| {
                 let mut h = l.grants[0].clone();
                 h.id = "h".into();
                 l.grants.push(h);
             }),
             // Two keys of one name: the change is still said, with the key's own id.
-            ("who may change the rules: both(a, b) becomes both(a, b2)", |l| {
+            ("who may change the rules: both(key a, key b) becomes both(key a, key b2)", |l| {
                 l.amend = Validator::both(key("a"), key("b2"));
             }),
             ("grant g:", |l| l.grants[0].expires = Some(u64::MAX)),
