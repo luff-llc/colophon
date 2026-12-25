@@ -135,7 +135,7 @@ extension DeviceLibraryFlow {
         let waiting = asSigned.map(\.alone)
         guard !waiting.isEmpty else { return [] }
         let names = Dictionary(session.members.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
-        let groups = Dictionary(grouping: waiting.filter { $0.namespace == "library" }, by: \.proposer)
+        let groups = Dictionary(grouping: waiting.filter { $0.namespace == "library" && $0.chatApp == nil }, by: \.proposer)
         var rows: [LibrarySuggestion] = []
         var paired = Set<String>()
         for item in waiting {
@@ -174,7 +174,7 @@ extension DeviceLibraryFlow {
                 // cannot stand in for a missing app.
                 do {
                     let existing = try await session.libraryApp(id: id)
-                    if id == item.proposer, let group = groups[id], group.count == 2,
+                    if id == item.proposer, item.chatApp == nil, let group = groups[id], group.count == 2,
                        let registration = group.first(where: { $0.kind == "app" }),
                        let offered = try? JSONDecoder().decode(LibraryApp.self, from: registration.payload),
                        offered.id == id, !offered.name.isEmpty, !offered.link.isEmpty,

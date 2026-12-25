@@ -62,13 +62,13 @@ public enum LibraryTools {
             }
         } catch {
             text = try? libraryToolsFailed(callIdJson: step.callIdJson, tool: step.tool, reason: reason(of: error),
-                                           detail: error.localizedDescription)
+                                           detail: words(for: error))
         }
         return text.map { Data($0.utf8) }
     }
 
     /// A chat app is answered within this time, before the relay (25 seconds) stops waiting: a list that isn't finished
-    /// then says how far it is.
+    /// then says how far it is. The five seconds between are for the way here and back.
     static let patience: Duration = .seconds(20)
 
     /// The answer to a list. The relay hands over calls side by side, and one that wrote just before says nothing against
@@ -78,7 +78,7 @@ public enum LibraryTools {
         let chat = ChatProposal(pairing: from.pairing, name: from.name, requestID: step.requestId)
         while true {
             do { return try await session.suggestList(step, chat: chat, observed: session.observedRevision, until: end) }
-            catch SessionError.staleRevision where ContinuousClock.now < end { continue }
+            catch SessionError.staleRevision where ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(20)) }
         }
     }
 
@@ -113,6 +113,17 @@ public enum LibraryTools {
             return .failure(Refused(reason: reason))
         }
         return .success(String(decoding: bytes, as: UTF8.self))
+    }
+
+    /// What a chat app is told of an error: the core's own words for a refusal, and otherwise nothing of this device, such
+    /// as a file's path.
+    static func words(for error: Error) -> String {
+        switch error {
+        case ColophonError.denied(_, _, _, let detail), ColophonError.refused(_, _, let detail): detail
+        case SessionError.staleRevision, SessionError.destinationChanged: "The library changed meanwhile"
+        case SessionError.invalidCommand(_): "The library doesn't take this here"
+        default: "This device can't do that right now"
+        }
     }
 
     static func reason(of error: Error) -> String {

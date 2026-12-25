@@ -3161,7 +3161,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_stream_client() and 0xFFFF) != 28099) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_list() and 0xFFFF) != 60978) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_list() and 0xFFFF) != 61368) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() and 0xFFFF) != 8095) {
@@ -6067,7 +6067,8 @@ public interface AccountEngineInterface {
     
     /**
      * Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
-     * signed here, and a list with one fault is refused whole. `name` is what the chat app calls itself.
+     * signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+     * `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
      */
     fun `beginToolList`(`tool`: kotlin.String, `namespace`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `name`: kotlin.String): ToolList
     
@@ -9085,7 +9086,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     
     /**
      * Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
-     * signed here, and a list with one fault is refused whole. `name` is what the chat app calls itself.
+     * signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+     * `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
      */
     @Throws(AccountException::class)override fun `beginToolList`(`tool`: kotlin.String, `namespace`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `name`: kotlin.String): ToolList {
             return FfiConverterTypeToolList.lift(

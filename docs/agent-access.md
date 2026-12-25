@@ -363,7 +363,8 @@ A list ID that two keys used is refused there: name the proposals.
 
 An iPhone or Mac app that answers chat apps itself (Swift `LibraryTools.answer`) offers the same tool and makes the same list.
 There `ColophonSession.suggestions` gives the name and the title fit to be shown (`chatApp`, `list`). A chat app's single
-change has the kind `colophon.suggest` too, with one child: an app that reads suggestions by their kind looks inside.
+change has the kind `colophon.suggest` too, with one child: an app that reads suggestions by their kind looks inside (`Suggestion.alone`). A list is answered once it is
+stored on that device, with no `published`: it goes to the homes with the next sync.
 
 ### 5.2 Through a five-verb door
 

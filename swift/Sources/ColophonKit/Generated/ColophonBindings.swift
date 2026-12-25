@@ -2087,7 +2087,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
-     * signed here, and a list with one fault is refused whole. `name` is what the chat app calls itself.
+     * signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+     * `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
      */
     func beginToolList(tool: String, namespace: String, inputJson: String, pairing: String, name: String) throws  -> ToolList
     
@@ -4334,7 +4335,8 @@ open func streamClient(home: String, config: StreamConfig, cursor: String?)throw
     
     /**
      * Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
-     * signed here, and a list with one fault is refused whole. `name` is what the chat app calls itself.
+     * signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+     * `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
      */
 open func beginToolList(tool: String, namespace: String, inputJson: String, pairing: String, name: String)throws  -> ToolList  {
     return try  FfiConverterTypeToolList_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -24467,7 +24469,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_stream_client() != 28099) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_list() != 60978) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_list() != 61368) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() != 8095) {

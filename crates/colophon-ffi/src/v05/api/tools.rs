@@ -359,7 +359,8 @@ impl AccountEngine {
     }
 
     /// Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
-    /// signed here, and a list with one fault is refused whole. `name` is what the chat app calls itself.
+    /// signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+    /// `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
     pub fn begin_tool_list(&self, tool: String, namespace: String, input_json: String, pairing: String, name: String) -> Result<ListHandle, AccountError> {
         self.run(|e| {
             let asked = json(&input_json, "list input")?;

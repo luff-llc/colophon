@@ -359,14 +359,15 @@ public struct Suggestion: Equatable, Sendable, Identifiable {
     }
 
     /// The change itself where this is a `colophon.suggest` of just one; otherwise the suggestion as it is. It keeps the
-    /// ID, and only that is needed to answer it.
-    var alone: Suggestion {
-        guard kind == "colophon.suggest",
-              let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+    /// ID, and only that is needed to answer it. One that is left out where its record is there already (`ifThere`) stays
+    /// as it is too: a yes may then change nothing, which `ColophonSession.review` says.
+    public var alone: Suggestion {
+        guard self.kind == "colophon.suggest",
+              let object = try? JSONSerialization.jsonObject(with: self.payload) as? [String: Any],
               let children = object["children"] as? [[String: Any]], children.count == 1,
-              let kind = children[0]["kind"] as? String, let value = children[0]["payload"],
-              let payload = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]) else { return self }
-        return Suggestion(id: id, namespace: namespace, kind: kind, proposer: proposer, payload: payload, chatApp: chatApp, list: list)
+              children[0]["ifThere"] == nil, let changeKind = children[0]["kind"] as? String, let value = children[0]["payload"],
+              let change = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]) else { return self }
+        return Suggestion(id: id, namespace: namespace, kind: changeKind, proposer: proposer, payload: change, chatApp: chatApp, list: list)
     }
 }
 

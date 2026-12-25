@@ -3420,8 +3420,8 @@ actor SessionWorker {
                 if !Self.leavesEngineUnchanged(error) { await discard(engine) }
                 stopped = error
             }
-            let text = try list.answer(callIdJson: step.callIdJson, reason: stopped.map(LibraryTools.reason),
-                                       detail: stopped?.localizedDescription)
+            let text = try list.answer(callIdJson: step.callIdJson, reason: stopped.map(LibraryTools.reason(of:)),
+                                       detail: stopped.map(LibraryTools.words(for:)))
             return (text, await settled())
         }
     }
