@@ -1837,6 +1837,15 @@ actor SessionWorker {
         }
     }
 
+    /// The change a waiting transition carries, from its stored file: the engine's own list gives no permission's terms.
+    private func pendingChange(_ digest: String) -> [String: Any]? {
+        guard let bytes = try? storage().read("transitions/\(digest).json"),
+              let envelope = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let body = (envelope["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
+              let value = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+        return value["change"] as? [String: Any]
+    }
+
     private func authorizeImporter(_ raw: Data, id: String, spaces: [String], using owner: CombineSigningSession) async throws {
         let engine = owner.engine
         let existing = try await engine.run { try $0.members().first { $0.id == id } }

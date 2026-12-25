@@ -56,6 +56,8 @@ private func activation() -> SeenActivation {
         #expect(notices.addsKeyDue(["55555555555555555555555555555555"]) == 260_000_000)
         #expect(notices.addsKeyDue(["none"]) == nil)
         #expect(notices.dropsKeyDue("new") == nil)
+        #expect(notices.dropsKey("old"))
+        #expect(!notices.dropsKey("new"))
     }
 
     /// Every notice control calls the session through `GateModel.perform`, the one function the buttons call: the veto
