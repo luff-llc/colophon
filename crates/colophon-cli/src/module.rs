@@ -322,7 +322,7 @@ fn change(env: &mut Env, wanted: Option<&str>, g: &Given, act: &str, name: &str,
                 return Err(crate::cosign::ask_kinds(&s, needs, &args)?);
             }
             let action = s.engine.account().begin_module_kinds(&args, &me, fresh()?)?;
-            s.act(action.ok_or_else(|| CliError::local("the module's kinds are in place already"))?)?;
+            s.change(env, action.ok_or_else(|| CliError::local("the module's kinds are in place already"))?)?;
         }
         s.sync_required(env)?;
         // The library's key opens the new parts too, as after `namespace add`.

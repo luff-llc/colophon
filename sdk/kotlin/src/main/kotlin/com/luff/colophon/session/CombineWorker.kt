@@ -306,7 +306,7 @@ private suspend fun SessionWorker.givePermission(raw: ByteArray, id: String, spa
 /** The collections' keys [member] is owed. */
 private suspend fun SessionWorker.share(member: String, owner: ColophonEngine, custody: KeyCustody, ownerId: String) {
     if (owner.run { it.owedShares() }.none { it.member == member && !it.provisional }) return
-    while (true) owner.executeIfAny(custody, { persist(it.stores, owner) }) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } ?: break
+    while (true) owner.executeIfAny(custody, { store(it.stores, owner) }) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } ?: break
 }
 
 /** The collections this library declares. */

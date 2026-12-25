@@ -365,6 +365,7 @@ impl Account {
         self.fold_seed.clear();
         // The old derivation's opened plaintext is overwritten before it is freed.
         self.d.wipe_plaintext();
+        self.lost_keys.clear();
         let (o, r, p, n) = (
             self.objects.clone(),
             self.records.clone(),
@@ -407,6 +408,11 @@ impl Account {
                 }
             }
         }
+        for step in self.lost_agreements() {
+            if !out.contains(&step) {
+                out.push(step);
+            }
+        }
         out
     }
 
@@ -418,13 +424,24 @@ impl Account {
     pub fn finish_unlock_epochs(&mut self, results: Vec<EpochSecret>) -> Result<Changes> {
         let want = self.begin_unlock_epochs();
         let mut keys = EpochKeys::new();
+        let auth = &self.d.auth;
+        let stands = |s: &EpochAgreement| auth.epoch_seal_requests(&s.namespace, s.epoch, &s.recipient).iter().any(|r| r.enc == s.peer);
+        let lost: Vec<bool> = results.iter().map(|r| !stands(&r.step)).collect();
         let (mut opened, mut bad, mut locked) = (false, Vec::new(), None);
-        for r in &results {
+        for (r, lost) in results.iter().zip(lost) {
             require(
                 want.contains(&r.step),
                 "an answer for a share this account did not ask for",
             )?;
             let step = &r.step;
+            if lost {
+                if self.open_lost(step, &r.shared)? {
+                    opened = true;
+                } else {
+                    bad.push((step.namespace.clone(), step.epoch, step.peer.clone()));
+                }
+                continue;
+            }
             match self.d.auth.open_epoch(&step.namespace, step.epoch, &step.recipient, &r.shared) {
                 Ok(key) => {
                     opened = true;

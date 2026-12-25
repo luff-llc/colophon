@@ -80,7 +80,7 @@ impl OwnersDevice {
             let mut owner = Session::open(env, owner_dir.to_owned())?;
             catch_up(&mut owner, env)?;
             let links = !marked(&owner, &self.member, self.namespace, doing)?;
-            let waiting = if links { link_importer(&mut owner, &self.member)? } else { None };
+            let waiting = if links { link_importer(env, &mut owner, &self.member)? } else { None };
             let waits = waiting.map(|id| {
                 held(&owner, json!({"ok": true}) as Value, "marking this computer's device as yours", &id)
             });

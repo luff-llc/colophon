@@ -99,7 +99,7 @@ fn method(m: Method) -> HttpMethod {
         Method::Put => HttpMethod::Put,
     }
 }
-fn http_request(r: colophon_core::v05::engine::exchange::Request) -> HttpRequest {
+pub(crate) fn http_request(r: colophon_core::v05::engine::exchange::Request) -> HttpRequest {
     HttpRequest {
         ticket: r.ticket,
         home: r.home,
@@ -108,6 +108,18 @@ fn http_request(r: colophon_core::v05::engine::exchange::Request) -> HttpRequest
         headers: headers(&r.headers),
         body: r.body,
     }
+}
+pub(crate) fn response(answer: HttpAnswer) -> R<Response> {
+    bytes_ok(&answer.body, 128 << 20, "a response body")?;
+    let status = u16::try_from(answer.status).map_err(|_| AccountError::bound("status"))?;
+    if answer.headers.len() > 256 {
+        return Err(AccountError::bound("too many headers"));
+    }
+    Ok(Response {
+        status,
+        headers: answer.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+        body: answer.body,
+    })
 }
 pub(crate) fn fault_of(f: &Fault) -> ExchangeFault {
     let mut o = ExchangeFault {
@@ -978,6 +990,14 @@ impl AccountEngine {
             done(e.account().begin_law(made, evidence))
         })
     }
+    fn write_again_inner(&self, mut entropy: Vec<u8>) -> R<Option<AccountAction>> {
+        let r = self.ensure_live().and_then(|()| {
+            let seed = seeds32(&entropy, 1)?[0];
+            self.run(|e| Ok(e.account().begin_write_again(seed)?))
+        });
+        wipe(&mut entropy);
+        Ok(r?.map(|p| AccountAction::ready(p, self.owner, ActionKind::Write)))
+    }
     fn upkeep_inner(&self, signers: Vec<String>, mut entropy: Vec<u8>) -> R<Option<AccountAction>> {
         let r = self.ensure_live().and_then(|()| {
             let seed = seeds32(&entropy, 1)?[0];
@@ -1035,6 +1055,12 @@ impl AccountEngine {
     ) -> Result<Option<Arc<AccountAction>>, AccountError> {
         Ok(self.upkeep_inner(signers, entropy)?.map(Arc::new))
     }
+    /// Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+    /// was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+    /// Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
+    pub fn begin_write_again(&self, entropy: Vec<u8>) -> Result<Option<Arc<AccountAction>>, AccountError> {
+        Ok(self.write_again_inner(entropy)?.map(Arc::new))
+    }
     /// The next entry that adds kinds of record a module brings and this library lacks, or none.
     /// Do them until there is none, then the act `module.install` or `module.upgrade` by
     /// `begin_law`. It takes that act's arguments. 32 bytes of entropy.
@@ -1077,6 +1103,12 @@ impl AccountEngine {
         entropy: Vec<u8>,
     ) -> Result<Option<AccountAction>, AccountError> {
         self.upkeep_inner(signers, entropy)
+    }
+    /// Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+    /// was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+    /// Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
+    pub fn begin_write_again(&self, entropy: Vec<u8>) -> Result<Option<AccountAction>, AccountError> {
+        self.write_again_inner(entropy)
     }
     /// The next entry that adds kinds of record a module brings and this library lacks, or none.
     /// Do them until there is none, then the act `module.install` or `module.upgrade` by
@@ -2276,28 +2308,8 @@ impl AccountEngine {
         ticket: u64,
         answer: HttpAnswer,
     ) -> Result<Report, AccountError> {
-        bytes_ok(&answer.body, 128 << 20, "a response body")?;
-        let status = u16::try_from(answer.status).map_err(|_| AccountError::bound("status"))?;
-        if answer.headers.len() > 256 {
-            return Err(AccountError::bound("too many headers"));
-        }
-        let hs = answer
-            .headers
-            .into_iter()
-            .map(|h| (h.name, h.value))
-            .collect();
-        self.run(|e| {
-            let r = e.exchange_answer(
-                &home,
-                ticket,
-                Response {
-                    status,
-                    headers: hs,
-                    body: answer.body,
-                },
-            )?;
-            Ok(report(&r))
-        })
+        let answer = response(answer)?;
+        self.run(|e| Ok(report(&e.exchange_answer(&home, ticket, answer)?)))
     }
     /// Queue the pulls of the chunks of a blob this device lacks. Returns how many.
     pub fn exchange_want_blob(

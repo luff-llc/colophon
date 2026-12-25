@@ -325,7 +325,7 @@ pub fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
     } else if !device.exists() {
         let now = env.now();
         let made = make_device(
-            &env.root, &mut owner, &file.account, &file.home,
+            env, &mut owner, &file.account, &file.home,
             &device_name(&file.label), &spaces, DEVICE, None, now,
         );
         match made {

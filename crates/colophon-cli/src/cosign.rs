@@ -498,7 +498,8 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
     if let Some(body) = row["kinds"].as_str() {
         let body = STANDARD.decode(body).map_err(|_| damaged())?;
         let action = s.engine.account().begin_kinds_from(&body, &signature(&row["signature"])?, &[me, signer.clone()])?;
-        s.act_with(action, &[(signer.clone(), signature(&v["body"])?)])?;
+        let stores = s.stage_action_with(action, &[(signer.clone(), signature(&v["body"])?)])?;
+        s.commit_change(env, stores)?;
         s.sync_required(env)?;
         keep(s, kept(s)?)?;
         let who = labels(s.engine.account(), std::slice::from_ref(&signer)).remove(0);
@@ -531,7 +532,7 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
     })?;
     let mut done = Done { ends: account.law_change_ends_reading(&evidence), ..Done::default() };
     let action = account.begin_law(evidence, vec![raw(&signature(&row["signature"])?), raw(&signature(&v["statement"])?)])?;
-    s.install_law(action, &[(signer.clone(), signature(&v["body"])?)], (!held).then_some(&mut done))?;
+    s.install_law(env, action, &[(signer.clone(), signature(&v["body"])?)], (!held).then_some(&mut done))?;
     let proposal = held.then(|| s.latest_change());
     let revision = publish_law(env, s)?;
     drop(writer);

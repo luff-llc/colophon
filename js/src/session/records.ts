@@ -67,6 +67,8 @@ export interface CameSecond {
   held: bigint;
   /** How many records this device wrote under such a change that the library can't take. No other device reads them, and this one doesn't show them. */
   waiting: bigint;
+  /** How many of those are left to write again (`writeAgain`), at the most: 0 when none can be now. Files are not among them, nor what the library refuses. */
+  again: bigint;
 }
 export interface Notices {
   pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean; cameSecond?: CameSecond;

@@ -689,6 +689,7 @@ pub(crate) fn notices(n: &acc::Notices) -> Notices {
             still_in: c.still_in.clone(),
             held: c.held,
             waiting: c.waiting,
+            again: c.again,
         }),
     }
 }

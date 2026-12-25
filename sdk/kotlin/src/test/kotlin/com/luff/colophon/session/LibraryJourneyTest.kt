@@ -32,6 +32,8 @@ class LibraryJourneyTest {
     private val now = { System.currentTimeMillis() + ahead.get() }
     /** The home answers that it can't take the close: the one upload that is sent outside an exchange. */
     @Volatile private var refusesClose = false
+    /** The home takes the close and its answer never arrives. */
+    @Volatile private var losesAnswer = false
 
     /** An app on a device, and its flow as a fresh process would make it. */
     private inner class Phone(val name: String, transport: HomeTransport?, private val passkey: TestPasskey) {
@@ -57,8 +59,9 @@ class LibraryJourneyTest {
         private val settings = LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { if (ownHome) "$oldBase/" else "$base/" }, homeLabel = "Test home",
             homeRequest = { account, _ -> check(ownHome); old.start(account); oldRuns = true; old.memberRequest(account) }, now = now)
         private val transport = transport?.let { inner -> HomeTransport { request ->
-            if (refusesClose && request.ticket == 0uL && request.url.endsWith("/authority")) HttpAnswer(503u, listOf(), ByteArray(0))
-            else inner.send(request)
+            val close = request.ticket == 0uL && request.url.endsWith("/authority")
+            if (refusesClose && close) HttpAnswer(503u, listOf(), ByteArray(0))
+            else inner.send(request).also { if (losesAnswer && close) throw HomeTransportException.Offline("the answer was lost") }
         } }
         /** The app as this process has it: its own scheduler, so nothing of the last one runs on. */
         fun device() = DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf("notes"), medium = medium,
@@ -222,7 +225,14 @@ class LibraryJourneyTest {
         assertEquals(LibraryJourneyFailure.EARLIER_UNREACHABLE, flow.journey.value?.failure)
         assertNull(open(flow).pairDecisions(pair)?.closed)
         refusesClose = false
+        // One home has the close and this device doesn't: the next try reads it back and signs nothing again.
+        losesAnswer = true
         assertTrue(flow.reviewBringIn()?.canCloseEarlier == true, "${flow.journey.value?.plan?.json} ${flow.journey.value}")
+        flow.closeEarlier()
+        assertEquals(LibraryJourneyFailure.EARLIER_UNREACHABLE, flow.journey.value?.failure, "${flow.journey.value}")
+        assertNull(open(flow).pairDecisions(pair)?.closed)
+        delay(1_500)
+        flow.reviewBringIn()
         flow.closeEarlier()
         assertNull(flow.journey.value, "${flow.journey.value}")
         assertTrue(open(flow).pairDecisions(pair)?.closed != null)

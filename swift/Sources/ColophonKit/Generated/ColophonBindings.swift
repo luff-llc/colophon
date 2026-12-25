@@ -1446,6 +1446,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginWrite(namespace: String, kind: String, payloadJson: String, entropy: Data) throws  -> AccountAction
     
     /**
+     * Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+     * was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+     * Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
+     */
+    func beginWriteAgain(entropy: Data) throws  -> AccountAction?
+    
+    /**
      * A record write whose signed `created` is `claimed_ms` (ms since the Unix epoch) instead
      * of the engine's clock: an app importing old data keeps each item's original date. Only
      * `created` changes; a claimed date later than the engine's clock is refused, and so is a
@@ -2008,6 +2015,22 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Run the shared combine using the host's signing, import and publication sessions.
      */
     func combineRun(readers: [AccountEngine], into: AccountEngine, intoOwner: AccountEngine, keepKeys: [String], host: CombineSessionHost, expires: LibraryExpirySpec?) throws  -> String
+    
+    /**
+     * How much of the library's history each home is known to hold.
+     */
+    func homesHold() throws  -> [HomeHolds]
+    
+    /**
+     * Offer the homes the changes of the library in what a finish or a due write gave to store,
+     * before any of it is stored. `known` is `homes_hold` of the engine that syncs.
+     */
+    func offerChange(stores: [Store], known: [HomeHolds]) throws  -> ChangeOffer
+    
+    /**
+     * Whether a change that the homes refused (`OfferResult.dropped`) stands in the library after all.
+     */
+    func refusedStands(change: RefusedChange) throws  -> Bool
     
     /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
@@ -2787,6 +2810,21 @@ open func beginWrite(namespace: String, kind: String, payloadJson: String, entro
         FfiConverterString.lower(namespace),
         FfiConverterString.lower(kind),
         FfiConverterString.lower(payloadJson),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+     * was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+     * Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
+     */
+open func beginWriteAgain(entropy: Data)throws  -> AccountAction?  {
+    return try  FfiConverterOptionTypeAccountAction.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_write_again(
+            self.uniffiCloneHandle(),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -4186,6 +4224,46 @@ open func combineRun(readers: [AccountEngine], into: AccountEngine, intoOwner: A
 }
     
     /**
+     * How much of the library's history each home is known to hold.
+     */
+open func homesHold()throws  -> [HomeHolds]  {
+    return try  FfiConverterSequenceTypeHomeHolds.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_homes_hold(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Offer the homes the changes of the library in what a finish or a due write gave to store,
+     * before any of it is stored. `known` is `homes_hold` of the engine that syncs.
+     */
+open func offerChange(stores: [Store], known: [HomeHolds])throws  -> ChangeOffer  {
+    return try  FfiConverterTypeChangeOffer_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_offer_change(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeStore.lower(stores),
+        FfiConverterSequenceTypeHomeHolds.lower(known),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether a change that the homes refused (`OfferResult.dropped`) stands in the library after all.
+     */
+open func refusedStands(change: RefusedChange)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_refused_stands(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeRefusedChange_lower(change),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
      * engine then holds the seed and reads the records it reaches.
      */
@@ -5537,6 +5615,171 @@ public func FfiConverterTypeAccountRequest_lift(_ handle: UInt64) throws -> Acco
 #endif
 public func FfiConverterTypeAccountRequest_lower(_ value: AccountRequest) -> UInt64 {
     return FfiConverterTypeAccountRequest.lower(value)
+}
+
+
+
+
+
+
+/**
+ * New entries on their way to the homes. Send what `next` gives, one after another, and give each
+ * answer to `answered`; `end` then says what to store.
+ */
+public protocol ChangeOfferProtocol: AnyObject, Sendable {
+    
+    /**
+     * The answer to the request `next` gave last, or none where it was lost. One past the limits says nothing either.
+     */
+    func answered(answer: HttpAnswer?) throws 
+    
+    /**
+     * What to store now, and what the homes refused. The offer is over.
+     */
+    func end() throws  -> OfferResult
+    
+    /**
+     * The next request to send, or none when `end` can be called.
+     */
+    func next() throws  -> HttpRequest?
+    
+}
+/**
+ * New entries on their way to the homes. Send what `next` gives, one after another, and give each
+ * answer to `answered`; `end` then says what to store.
+ */
+open class ChangeOffer: ChangeOfferProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_colophon_ffi_fn_clone_changeoffer(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_colophon_ffi_fn_free_changeoffer(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The answer to the request `next` gave last, or none where it was lost. One past the limits says nothing either.
+     */
+open func answered(answer: HttpAnswer?)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_changeoffer_answered(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeHttpAnswer.lower(answer),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * What to store now, and what the homes refused. The offer is over.
+     */
+open func end()throws  -> OfferResult  {
+    return try  FfiConverterTypeOfferResult_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_changeoffer_end(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The next request to send, or none when `end` can be called.
+     */
+open func next()throws  -> HttpRequest?  {
+    return try  FfiConverterOptionTypeHttpRequest.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_changeoffer_next(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeChangeOffer: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = ChangeOffer
+
+    public static func lift(_ handle: UInt64) throws -> ChangeOffer {
+        return ChangeOffer(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: ChangeOffer) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ChangeOffer {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: ChangeOffer, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChangeOffer_lift(_ handle: UInt64) throws -> ChangeOffer {
+    return try FfiConverterTypeChangeOffer.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeChangeOffer_lower(_ value: ChangeOffer) -> UInt64 {
+    return FfiConverterTypeChangeOffer.lower(value)
 }
 
 
@@ -9930,6 +10173,12 @@ public struct CameSecond: Equatable, Hashable {
      * other device reads them, and this one doesn't show them.
      */
     public let waiting: UInt64
+    /**
+     * How many of those are left to write again with `begin_write_again`, at the most: 0 when none can be
+     * now. Not among them are files, what names one, what the library refuses, and a section where someone
+     * reads on that a change would have ended.
+     */
+    public let again: UInt64
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -9947,11 +10196,17 @@ public struct CameSecond: Equatable, Hashable {
         /**
          * How many records this device wrote under a change that came second and that the library can't take. No
          * other device reads them, and this one doesn't show them.
-         */waiting: UInt64) {
+         */waiting: UInt64, 
+        /**
+         * How many of those are left to write again with `begin_write_again`, at the most: 0 when none can be
+         * now. Not among them are files, what names one, what the library refuses, and a section where someone
+         * reads on that a change would have ended.
+         */again: UInt64) {
         self.changes = changes
         self.stillIn = stillIn
         self.held = held
         self.waiting = waiting
+        self.again = again
     }
 
     
@@ -9973,7 +10228,8 @@ public struct FfiConverterTypeCameSecond: FfiConverterRustBuffer {
                 changes: FfiConverterSequenceTypeLostChange.read(from: &buf), 
                 stillIn: FfiConverterSequenceString.read(from: &buf), 
                 held: FfiConverterUInt64.read(from: &buf), 
-                waiting: FfiConverterUInt64.read(from: &buf)
+                waiting: FfiConverterUInt64.read(from: &buf), 
+                again: FfiConverterUInt64.read(from: &buf)
         )
     }
 
@@ -9982,6 +10238,7 @@ public struct FfiConverterTypeCameSecond: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.stillIn, into: &buf)
         FfiConverterUInt64.write(value.held, into: &buf)
         FfiConverterUInt64.write(value.waiting, into: &buf)
+        FfiConverterUInt64.write(value.again, into: &buf)
     }
 }
 
@@ -11856,6 +12113,63 @@ public func FfiConverterTypeHome_lower(_ value: Home) -> RustBuffer {
 
 
 /**
+ * A home, and the seq up to which it is known to hold this device's history of the library.
+ */
+public struct HomeHolds: Equatable, Hashable {
+    public let home: String
+    public let seq: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(home: String, seq: UInt64) {
+        self.home = home
+        self.seq = seq
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension HomeHolds: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHomeHolds: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> HomeHolds {
+        return
+            try HomeHolds(
+                home: FfiConverterString.read(from: &buf), 
+                seq: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: HomeHolds, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.home, into: &buf)
+        FfiConverterUInt64.write(value.seq, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHomeHolds_lift(_ buf: RustBuffer) throws -> HomeHolds {
+    return try FfiConverterTypeHomeHolds.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHomeHolds_lower(_ value: HomeHolds) -> RustBuffer {
+    return FfiConverterTypeHomeHolds.lower(value)
+}
+
+
+/**
  * One path's answer to `HostSource::read_many`: its bytes, or why it cannot be read now (it reaches the caller as
  * `Host`). `bytes` is empty when `error` is set.
  */
@@ -13287,6 +13601,69 @@ public func FfiConverterTypeNowPlayingStep_lower(_ value: NowPlayingStep) -> Rus
 
 
 /**
+ * How an offer ended. `stores` is what to store, whatever became of it. With `refused` (the
+ * home's code, or `fork` where another device's change came first) the engine holds what
+ * `dropped` names and the device does not keep it: open the engine again.
+ */
+public struct OfferResult: Equatable, Hashable {
+    public let refused: String?
+    public let stores: [Store]
+    public let dropped: [RefusedChange]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(refused: String?, stores: [Store], dropped: [RefusedChange]) {
+        self.refused = refused
+        self.stores = stores
+        self.dropped = dropped
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension OfferResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOfferResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> OfferResult {
+        return
+            try OfferResult(
+                refused: FfiConverterOptionString.read(from: &buf), 
+                stores: FfiConverterSequenceTypeStore.read(from: &buf), 
+                dropped: FfiConverterSequenceTypeRefusedChange.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: OfferResult, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.refused, into: &buf)
+        FfiConverterSequenceTypeStore.write(value.stores, into: &buf)
+        FfiConverterSequenceTypeRefusedChange.write(value.dropped, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOfferResult_lift(_ buf: RustBuffer) throws -> OfferResult {
+    return try FfiConverterTypeOfferResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOfferResult_lower(_ value: OfferResult) -> RustBuffer {
+    return FfiConverterTypeOfferResult.lower(value)
+}
+
+
+/**
  * How the open treated saved state: `mode`, and why when it was invalidated.
  */
 public struct OpenInfo: Equatable, Hashable {
@@ -14062,6 +14439,64 @@ public func FfiConverterTypeRecordVerdict_lift(_ buf: RustBuffer) throws -> Reco
 #endif
 public func FfiConverterTypeRecordVerdict_lower(_ value: RecordVerdict) -> RustBuffer {
     return FfiConverterTypeRecordVerdict.lower(value)
+}
+
+
+/**
+ * A change of the library signed here that no home took, so that nothing here kept it. A home
+ * can have it all the same: keep these, and tell the person when `refused_stands` says so.
+ */
+public struct RefusedChange: Equatable, Hashable {
+    public let seq: UInt64
+    public let digest: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(seq: UInt64, digest: String) {
+        self.seq = seq
+        self.digest = digest
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RefusedChange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRefusedChange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RefusedChange {
+        return
+            try RefusedChange(
+                seq: FfiConverterUInt64.read(from: &buf), 
+                digest: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RefusedChange, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.seq, into: &buf)
+        FfiConverterString.write(value.digest, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRefusedChange_lift(_ buf: RustBuffer) throws -> RefusedChange {
+    return try FfiConverterTypeRefusedChange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRefusedChange_lower(_ value: RefusedChange) -> RustBuffer {
+    return FfiConverterTypeRefusedChange.lower(value)
 }
 
 
@@ -22696,6 +23131,31 @@ fileprivate struct FfiConverterSequenceTypeHome: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeHomeHolds: FfiConverterRustBuffer {
+    typealias SwiftType = [HomeHolds]
+
+    public static func write(_ value: [HomeHolds], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHomeHolds.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [HomeHolds] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [HomeHolds]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHomeHolds.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeHostRead: FfiConverterRustBuffer {
     typealias SwiftType = [HostRead]
 
@@ -23013,6 +23473,31 @@ fileprivate struct FfiConverterSequenceTypeReceipted: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeReceipted.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRefusedChange: FfiConverterRustBuffer {
+    typealias SwiftType = [RefusedChange]
+
+    public static func write(_ value: [RefusedChange], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRefusedChange.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RefusedChange] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RefusedChange]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRefusedChange.read(from: &buf))
         }
         return seq
     }
@@ -24627,6 +25112,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write() != 50503) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write_again() != 41031) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write_claimed() != 39144) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24933,6 +25421,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_combine_run() != 51454) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_homes_hold() != 8867) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_offer_change() != 25715) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_refused_stands() != 13674) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer() != 36683) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25147,6 +25644,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_nowplayingcore_update() != 17243) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_changeoffer_answered() != 36493) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_changeoffer_end() != 29093) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_changeoffer_next() != 37587) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountpairing_abandon() != 34220) {

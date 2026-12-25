@@ -1,4 +1,4 @@
-import { BatchInterruption, KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
+import { BatchInterruption, ChangeRefused, KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { LibraryCatalog, type CatalogNamespace } from './library-catalog.js';
 import { base64url, keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
 import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
@@ -628,6 +628,14 @@ export class ColophonSession {
   async answerCameSecond(changes: string[]): Promise<void> {
     try { this.apply(await this.worker.answerCameSecond(changes)); this.requestSync(); } catch (error) { this.set({ lastError: describe(error) }); }
   }
+  /**
+   * Writes again, with its date, what this device wrote after a change that came second and the library can't take
+   * (`notices.cameSecond.again`). Only when the person asks. Files stay.
+   */
+  async writeAgain(): Promise<void> {
+    try { const { made, snapshot } = await this.worker.writeAgain(this.life.signal); this.apply(snapshot); if (made) this.requestSync(); }
+    catch (error) { this.handleCommandError(error); throw error; }
+  }
   /** How many homes hold a verified receipt for a transition, out of how many the account names. */
   receipts(object: string): { receipted: number; homes: number } { return this.worker.receipts(object); }
 
@@ -856,7 +864,11 @@ export class ColophonSession {
       this.set({ lastError: error.message });
     } else if (isAccountFault(error) || error instanceof StorageError || error instanceof KeyCustodyError) {
       this.commandFailureRevision++; this.fail(error);
-    } else this.set({ lastError: describe(error) });
+    } else {
+      this.set({ lastError: describe(error) });
+      // The homes have something this device doesn't, so it catches up before the person makes the change again.
+      if (error instanceof ChangeRefused) this.requestSync();
+    }
   }
   private fail(error: unknown): void {
     // A stopped account refuses every write (`newerFormat`) and every call (`unavailable`): that is the stopped phase the

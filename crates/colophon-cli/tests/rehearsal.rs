@@ -2571,6 +2571,53 @@ fn an_owners_device_makes_the_key_that_is_owed_when_the_other_is_gone() {
     }
 }
 
+/// Refuses every change of the library, and counts them.
+struct RefusesChanges(Box<dyn Transport>, Rc<Cell<usize>>);
+impl Transport for RefusesChanges {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            self.1.set(self.1.get() + 1);
+            return Ok(Response { status: 422, headers: vec![], body: br#"{"result":"malformed"}"#.to_vec() });
+        }
+        self.0.send(req)
+    }
+}
+
+/// A home that refuses the key the library owes gets it once, not with every sync.
+#[test]
+fn a_key_that_is_owed_and_refused_is_not_made_again_on_every_sync() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
+    let account = made["account"].as_str().unwrap();
+    let agent = rig.ok(&rig.agent_root.join("agent"), &[
+        "request", "--account", account, "--home", made["home"].as_str().unwrap(), "--label", "Agent", "--read", "notes",
+    ]);
+    rig.owner_ok(&["approve", agent["request"].as_str().unwrap(), "--expires", "1d", "--yes"]);
+    let day = 25 * 3_600 * SEC;
+    rig.clock.set(rig.clock.get() + day);
+    let sent = Rc::new(Cell::new(0));
+    let sync = || {
+        let mut env = rig.env(&rig.owner_root);
+        env.transport = Box::new(RefusesChanges(env.transport, sent.clone()));
+        rig.diag.borrow_mut().clear();
+        colophon_cli::commands::run(&mut env, &colophon_cli::args::parse(&["keys".to_owned()]).unwrap()).unwrap();
+        rig.diag.borrow().join("\n").contains("wait for a later sync")
+    };
+    assert_eq!([sync(), sync(), sync()], [true, false, false], "said once");
+    assert_eq!(sent.get(), 1);
+    rig.clock.set(rig.clock.get() + day);
+    assert!(sync() && !sync());
+    assert_eq!(sent.get(), 2, "tried again a day later");
+    let dir = colophon_cli::dir::select_member(&rig.owner_root, Some(&format!("{account}/owner"))).unwrap();
+    assert!(colophon_cli::state::refused_changes(&dir).unwrap().is_empty(), "nobody asked for it");
+    // A change of the library ends the wait.
+    rig.owner_ok(&["namespace", "add", "listening.podcasts"]);
+    rig.owner_ok(&["keys"]);
+    let session = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), dir).unwrap();
+    let me = [session.id().to_owned()];
+    assert!(matches!(session.engine.account().begin_upkeep(&me, [0; 32]), Ok(None)));
+}
+
 /// A change that two owners sign carries the first one's date, and a home takes none that is five minutes old.
 #[test]
 fn a_change_two_owners_sign_is_completed_in_time_or_made_again() {
