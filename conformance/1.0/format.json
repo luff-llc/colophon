@@ -230,7 +230,7 @@
     },
     "carries": {
       "field": "recorded",
-      "rule": "Any entry after the first, of any kind. Where the entry before it is judged when it was recorded, it carries the recording it was built on: the home's receipt in base64, as its canonical envelope with the low form of the signature. Nowhere else has an entry this field. The entry before it is judged at the time of that receipt and at no other: it must be allowed then, and it does what it does then. A receipt that an entry carries for the one before it counts like one held beside the history. Any receipt of the ordering home from within its 300 seconds may be carried, and until an entry follows, the earliest one held by which the entry is allowed counts. A receipt from ahead of the reader's clock that allows the entry before it holds the entry."
+      "rule": "Any entry after the first, of any kind. Where the entry before it is judged when it was recorded, it carries the recording it was built on: the home's receipt in base64, as its canonical envelope with the low form of the signature. Nowhere else has an entry this field. The entry before it is judged at the time of that receipt and at no other: it must be allowed then, and it does what it does then. A receipt that an entry carries for the one before it counts like one held beside the history. Any receipt of the ordering home from within its 300 seconds may be carried, and until an entry follows, the earliest one held by which the entry is allowed counts. A receipt dated up to clockLeadSeconds ahead of the reader's clock counts, as the date of an entry does. One from further ahead, by which an entry would be allowed, holds that entry, and the next if that carries it."
     }
   },
   "law": {

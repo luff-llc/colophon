@@ -3134,7 +3134,8 @@ pub(super) fn judged<T>(
     let (mut allowed, mut refused, mut recordings) = (None, None, Recordings::default());
     for (at, receipt) in recorded {
         match judge(Asked::At(at)) {
-            Ok(judged) if at <= now_ms => {
+            // The home's clock and this one are never the same, as with who signs an entry.
+            Ok(judged) if at <= now_ms.saturating_add(60 * SEC) => {
                 allowed.get_or_insert(judged);
                 recordings.by.push(receipt);
             }
@@ -3155,7 +3156,7 @@ pub(super) fn judged<T>(
 }
 
 /// That the state is the one after the entry before it by the recording that `e` carries. One from
-/// ahead of this clock waits, as the entry it is of would.
+/// over a minute ahead of this clock waits, as the entry it is of would.
 fn check_recorded(s: &State, e: &Entry) -> Step<()> {
     let (Some(named), Some(held)) = (&e.recorded, &s.recordings) else {
         return Ok(());

@@ -86,6 +86,13 @@ pub fn cases(out: &mut Out) {
     c.stops = Some((env, held));
     c.write(out, "recorded-too-late");
 
+    let (mut c, home) = setup("An entry recorded more than a minute ahead of this clock", true);
+    c.now = 530;
+    let env = ends(&c, sg![K1], 580);
+    c.receipts.push(c.receipt(home.as_ref().unwrap(), &env, 591));
+    c.stops = Some((env, held));
+    c.write(out, "recorded-further-ahead");
+
     // Whoever is let in is held by the grant as it was when the home recorded it.
     let (mut c, home) = setup("A member let in under a grant that ends", true);
     let home = home.unwrap();
@@ -147,15 +154,16 @@ fn named(out: &mut Out) {
         c.left(env, &me, &agent, 1);
         (c, home, receipts)
     };
-    let naming = |c: &Case, recorded: Value| {
+    let naming_at = |c: &Case, recorded: Value, at: i64| {
         let next = c.next(json!({"defaultLevel": "use"}));
-        let mut body = body_json(&c.sign(&c.change("amend", &next, sg![A], 620)));
+        let mut body = body_json(&c.sign(&c.change("amend", &next, sg![A], at)));
         body["recorded"] = recorded;
         if body["recorded"].is_null() {
             body.as_object_mut().unwrap().remove("recorded");
         }
         (c.seal(&body, sg![A], PLAIN), next)
     };
+    let naming = |c: &Case, recorded: Value| naming_at(c, recorded, 620);
     let by = |receipt: &Value| json!(carried(receipt));
     for (which, title, name) in [
         (0, "An entry built on the first recording of the one before it", "recorded-named-first"),
@@ -206,13 +214,24 @@ fn named(out: &mut Out) {
     let (mut c, home, _) = setup("An entry built on a recording from ahead of this clock", &[590]);
     let last = c.chain.envs.last().unwrap().clone();
     // Past the time an entry has to be recorded, a receipt says nothing, whatever this clock says.
-    c.refuse(naming(&c, by(&c.receipt(&home, &last, 881))).0, "malformed");
-    c.now = 595;
-    c.stops = Some((naming(&c, by(&c.receipt(&home, &last, 599))).0, "held"));
+    c.refuse(naming_at(&c, by(&c.receipt(&home, &last, 881)), 585).0, "malformed");
+    // This clock is a minute and four seconds behind that recording, and a minute behind the other.
+    c.now = 535;
+    let mut near = c.clone();
+    c.stops = Some((naming_at(&c, by(&c.receipt(&home, &last, 599)), 585).0, "held"));
     c.write(out, "recorded-named-ahead");
+    near.title = "An entry built on a recording from a minute ahead of this clock";
+    near.aside.clear();
+    let (env, next) = naming_at(&near, by(&near.receipt(&home, &last, 595)), 585);
+    near.receipts.clear();
+    near.installed(env, &next);
+    near.write(out, "recorded-named-a-minute-ahead");
+    let (mut c, _, _) = setup("The last entry's recording is from a minute ahead of this clock", &[590]);
+    c.now = 530;
+    c.write(out, "recorded-a-minute-ahead");
 
     let (mut c, home, _) = setup("What is no recording holds nothing, whatever time it says", &[590]);
-    c.now = 595;
+    c.now = 535;
     let last = c.chain.envs.last().unwrap().clone();
     let ahead = c.receipt(&home, &last, 599);
     let said = |more: Value| envelope(&with(&body_json(&ahead), more), &home);
@@ -226,9 +245,9 @@ fn named(out: &mut Out) {
         // It would not allow the entry before it when its time comes.
         c.receipt(&home, &last, 601),
     ] {
-        c.refuse(naming(&c, by(&made_up)).0, "malformed");
+        c.refuse(naming_at(&c, by(&made_up), 585).0, "malformed");
     }
-    c.refuse(naming(&c, json!(b64(&canonical(&json!({"received": ts(599)}))))).0, "malformed");
+    c.refuse(naming_at(&c, json!(b64(&canonical(&json!({"received": ts(599)})))), 585).0, "malformed");
     c.write(out, "recorded-named-ahead-made-up");
 }
 

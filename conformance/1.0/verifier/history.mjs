@@ -1560,8 +1560,8 @@ function judged(s, e, evidence, now, judge) {
   for (const [receipt, at] of recordingsOf(s, e, evidence))
     try {
       const made = { receipt, judged: judge({ ...e, asked: at }) };
-      (at > now ? ahead : allowed).push(made);
-      if (at > now) throw new Held("recorded later than this clock");
+      (at > now + LEAD ? ahead : allowed).push(made);
+      if (at > now + LEAD) throw new Held("recorded later than this clock");
     } catch (error) {
       if (!(error instanceof Refused || error instanceof Held || error instanceof Stopped)) throw error;
       refused ??= error;
@@ -1580,7 +1580,7 @@ const byRecording = (s, receipt, evidence, now) =>
 const foundBy = (s, e, evidence, now) =>
   s.recordings?.slice(1).includes(e.recorded) ? byRecording(s, e.recorded, evidence, now) : s;
 
-/** The state is the one by the recording that the entry carries. One from ahead of this clock waits. */
+/** The state is the one by the recording that the entry carries. One from over a minute ahead of this clock waits. */
 function checkRecorded(s, e) {
   if (!s.recordings || s.recordings[0] === e.recorded) return;
   if (s.ahead.includes(e.recorded)) throw new Held("the recording it carries is later than this clock");
