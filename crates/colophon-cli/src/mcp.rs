@@ -46,6 +46,8 @@ use colophon_core::gateway::{mcp::pairing_tools, GatewayCall};
 use colophon_core::v05::account::Account;
 use serde_json::Value;
 use std::io::{BufRead, Write};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
+use std::time::{Duration, Instant};
 
 // The protocol is the core's, shared with every app that answers chat apps through the gateway.
 pub use colophon_core::gateway::mcp::{
@@ -68,6 +70,60 @@ pub struct MemberTools<'a> {
     pub agent: Option<colophon_agent::Brief>,
     /// That agent talks with the person itself, and its word on what they said counts (`--save`).
     pub hears: bool,
+}
+
+type Job = Box<dyn FnOnce(&mut MemberTools<'_>) + Send>;
+
+/// The member's tools on a thread of their own, for a server that has more to do than wait for the home.
+pub struct Library {
+    jobs: SyncSender<Job>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl Library {
+    /// Moves the session there. `env` makes what it runs with, on that thread.
+    pub fn start(
+        session: Session,
+        agent: Option<colophon_agent::Brief>,
+        env: impl FnOnce() -> Env + Send + 'static,
+    ) -> Self {
+        let (jobs, todo) = sync_channel::<Job>(1);
+        let thread = std::thread::spawn(move || {
+            let mut env = env();
+            let mut member = MemberTools { env: &mut env, session, synced_ms: None, agent, hears: false };
+            for job in todo {
+                job(&mut member);
+            }
+        });
+        Self { jobs, thread }
+    }
+
+    /// Whether it broke off, after which it answers nothing more.
+    pub fn ended(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// Does `work` there and gives its result. Until it is there, `meanwhile` runs about every 20 ms.
+    pub fn ask<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut MemberTools<'_>) -> T + Send + 'static,
+        meanwhile: &mut dyn FnMut(),
+    ) -> CliResult<T> {
+        let (done, result) = sync_channel(1);
+        let job: Job = Box::new(move |member| {
+            let _ = done.send(work(member));
+        });
+        // The thread only ends by a panic, which has said why on standard error.
+        let gone = || CliError::local("the library stopped answering in this server: start it again");
+        self.jobs.send(job).map_err(|_| gone())?;
+        loop {
+            match result.recv_timeout(Duration::from_millis(20)) {
+                Ok(v) => return Ok(v),
+                Err(RecvTimeoutError::Timeout) => meanwhile(),
+                Err(RecvTimeoutError::Disconnected) => return Err(gone()),
+            }
+        }
+    }
 }
 
 /// How long a catch-up serves the reads after it. Writes always catch up first.
@@ -117,6 +173,21 @@ impl MemberTools<'_> {
             tools.extend(crate::agent::tools(self.reach(Some(call))));
         }
         tools
+    }
+
+    /// [`MemberTools::dispatch`] for a chat app that waits until `end`: the home gets no longer than that.
+    pub(crate) fn dispatch_until(
+        &mut self,
+        end: Instant,
+        tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        chat: (&GatewayCall, Option<&[String]>),
+    ) -> Called {
+        self.env.transport.until(Some(end));
+        let called = self.dispatch(tool, input, request_id, Some(chat));
+        self.env.transport.until(None);
+        called
     }
 
     pub(crate) fn dispatch(
@@ -179,7 +250,14 @@ impl MemberTools<'_> {
         }
         let pairing = chat.map(|(call, _)| call.from.id.as_str());
         match call_tool(self.env, &mut self.session, tool, input, request_id, true, pairing) {
-            Ok(r) => Called::Reply(r.value),
+            Ok(r) => {
+                if let (Some((call, _)), Some(id)) = (chat, r.value["result"]["proposal"].as_str()) {
+                    if let Err(e) = crate::relay::note_suggestion(&self.session.dir.path, id, &call.from) {
+                        self.env.say(&format!("a suggestion was made, but not who made it: {e}"));
+                    }
+                }
+                Called::Reply(r.value)
+            }
             Err(e) => Called::Failed(e.to_json()),
         }
     }
@@ -289,7 +367,7 @@ impl LocalTools<'_> {
                 for n in &session.member.namespaces {
                     all.extend(session.engine.account().proposals(n));
                 }
-                Ok(serde_json::json!({"ok": true, "proposals": all}))
+                crate::relay::with_chat_apps(env, &session.member.account, &all).map(|all| serde_json::json!({"ok": true, "proposals": all}))
             }
         };
         let mut value = match answer {

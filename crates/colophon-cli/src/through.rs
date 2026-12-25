@@ -25,9 +25,10 @@
 //! - **Time.** A message has [`ANSWER`] from the moment it came, less than a chat app waits. One still in line
 //!   when a fifth of it is left is refused and never passed on. One the program has gets an error, the program
 //!   `notifications/cancelled`, and its late answer is dropped; after two in a row that weren't
-//!   the home's doing the program is started again.
-//!   No library call begins after that time, and no call is ever repeated from here. [`Through::step`] never
-//!   waits for the program, so the tunnel stays open meanwhile.
+//!   the home's doing (the calls to the library took less than half the time together) the program is started again.
+//!   No library call begins after that time, one that waits for the home gives up two seconds before it, and no call is
+//!   ever repeated from here. [`Through::step`] never waits for the program; while it waits for the library,
+//!   [`Door::meanwhile`] keeps the tunnel going and whoever's time is over still hears so.
 //! - **End.** When the program stops, the open message gets an error, and it is started again after a pause that
 //!   doubles up to a minute. To end it, its input is closed; whatever is left of its process group is killed
 //!   [`GRACE`] later, or as soon as the command itself has ended: it has to stay in the foreground. A second
@@ -37,7 +38,7 @@
 //! its own: Colophon can't see it. It runs as the same user, so "holds no key" is a rule for it that nothing here
 //! enforces. Its standard error goes to this server's as it is. It needs `/bin/sh`.
 use crate::error::{CliError, CliResult};
-use crate::mcp::{call_result, error, Called, MemberTools, Server, Step, Surface, INVALID_PARAMS, INVALID_REQUEST, MAX_LINE, METHOD_NOT_FOUND, PROTOCOL_VERSIONS, REQUEST_ID_META};
+use crate::mcp::{call_result, error, Called, Library, MemberTools, Server, Step, Surface, INVALID_PARAMS, INVALID_REQUEST, MAX_LINE, METHOD_NOT_FOUND, PROTOCOL_VERSIONS, REQUEST_ID_META};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::gateway::{mcp::pairing_tools, GatewayCall};
 use serde_json::{json, Value};
@@ -59,6 +60,8 @@ const PAUSE: Duration = Duration::from_secs(3);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// The names of all its tools together, in bytes: they are kept in small files beside the pairings.
 const MAX_NAMES: usize = 3_000;
+/// The longest name of a tool.
+const MAX_NAME: usize = 64;
 /// How many messages wait at most, and how many bytes of them.
 const MAX_LINE_UP: (usize, usize) = (16, 4 << 20);
 /// Ends its own process group once its input closes, which happens however this server ends.
@@ -66,6 +69,14 @@ const WATCH: &str = "while read -r _; do :; done; sleep 2; kill -9 0";
 /// The longest command.
 const MAX_COMMAND: usize = 1_000;
 const BUSY: &str = "The app was still busy with something else, so this wasn't passed on. Nothing was done: ask again.";
+const GAVE_UP: &str = "The app gave no answer in time. What was asked for may still have been done: look before asking again. \
+    With the same request ID, asking again adds nothing twice to the library.";
+const STOPPED: &str = "The app behind this connection stopped. What was asked for may still have been done: look before asking \
+    again. With the same request ID, asking again adds nothing twice to the library.";
+/// Before the program's own `instructions`.
+const ABOUT: &str = "From the app behind this connection, in its own words:\n";
+/// The most of them that is passed on, in characters.
+const MAX_ABOUT: usize = 8_000;
 /// JSON-RPC: the program gave no answer.
 const NO_ANSWER: i64 = -32000;
 
@@ -75,20 +86,24 @@ pub trait Door {
     fn live(&mut self, pairing: &str) -> bool;
     /// The tools of this program that a person let the pairing use.
     fn tools(&mut self, pairing: &str) -> Vec<String>;
+    /// While a call waits for the library: sends these answers, keeps the tunnel going, and gives the messages
+    /// that came with the moment they did.
+    fn meanwhile(&mut self, ready: Vec<Answered>) -> Vec<(GatewayCall, Instant)>;
 }
 
 /// A message's answer: the call's number, and what to send (None for a notification).
 pub type Answered = (u64, Option<Value>);
 
-/// Whether a program may offer a tool of this name: `section__tool`, a section in small letters that is not one
-/// of the shared ones.
+/// Whether a program may offer a tool of this name: `section__tool`, both beginning with a small letter, the section
+/// in small letters and digits and not one of the shared ones. It is what relays and chat apps take: a chat app may
+/// refuse a whole server for one other name, and Claude takes 64 characters.
 pub fn tool_name(name: &str) -> bool {
     let Some((section, tool)) = name.split_once("__") else { return false };
-    let plain = |s: &str, ok: fn(u8) -> bool| (1..=64).contains(&s.len()) && s.bytes().all(ok);
+    let plain = |s: &str, ok: fn(u8) -> bool| s.starts_with(|c: char| c.is_ascii_lowercase()) && s.bytes().all(ok);
     let first = |n: &str| n.split('.').next() == Some(section);
-    section.starts_with(|c: char| c.is_ascii_lowercase())
+    name.len() <= MAX_NAME
         && plain(section, |c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && plain(tool, |c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        && plain(tool, |c| c.is_ascii_alphanumeric() || c == b'_')
         && !matches!(section, "library" | "connections" | "colophon" | "agent")
         && !crate::modules().namespaces().any(first)
         && !colophon_core::catalog::default_namespaces().any(|d| first(d.namespace))
@@ -105,13 +120,17 @@ pub struct Through {
     not_before: Option<Instant>,
     /// Messages the program was too late with, in a row.
     late: u32,
-    /// The longest the library took for one call of the message the program has.
+    /// How long the library took for all calls of the message the program has.
     home: Duration,
     line: VecDeque<Open>,
     /// The program has the first message of the line, under this number.
     with: Option<u64>,
     /// The tools seen, once it has said them.
     tools: Option<Vec<String>>,
+    /// What the program says of itself to whoever connects (its `instructions`).
+    about: Option<String>,
+    /// Answers for the next [`Through::step`].
+    ready: Vec<Answered>,
 }
 
 /// A chat app's message that waits for its answer.
@@ -309,7 +328,7 @@ impl Through {
     pub fn waiting(command: &str, answer: Duration) -> Self {
         Self {
             command: command.into(), answer, running: None, last: 0, pause: Duration::ZERO, not_before: None, late: 0, home: Duration::ZERO,
-            line: VecDeque::new(), with: None, tools: None,
+            line: VecDeque::new(), with: None, tools: None, about: None, ready: Vec::new(),
         }
     }
 
@@ -325,7 +344,7 @@ impl Through {
 
     /// Whether a message waits, or the program is starting: [`Through::step`] is then due every few milliseconds.
     pub fn busy(&self) -> bool {
-        !self.line.is_empty() || self.running.as_ref().is_some_and(|r| !matches!(r.stage, Stage::Ready))
+        !self.line.is_empty() || !self.ready.is_empty() || self.running.as_ref().is_some_and(|r| !matches!(r.stage, Stage::Ready))
     }
 
     /// Takes a message that came at `at`. The protocol's own messages, and all that is no request, are answered
@@ -336,7 +355,14 @@ impl Through {
         match step {
             Step::Call(_) => {}
             Step::Done(Some(v)) if asked["method"] == "tools/list" && v.get("result").is_some() => {}
-            Step::Done(v) => return Some((call.call, v)),
+            Step::Done(mut v) => {
+                if let (true, Some(about), Some(v)) = (asked["method"] == "initialize", &self.about, &mut v) {
+                    if v.get("result").is_some() {
+                        v["result"]["instructions"] = json!(format!("{ABOUT}{about}"));
+                    }
+                }
+                return Some((call.call, v));
+            }
         }
         let bytes: usize = self.line.iter().map(|o| o.call.body.len()).sum();
         let full = self.line.len() >= MAX_LINE_UP.0 || bytes + call.body.len() > MAX_LINE_UP.1;
@@ -351,21 +377,22 @@ impl Through {
     /// Forgets every message in line, when nobody is left to hear the answers. Gives the calls' numbers.
     pub fn forget(&mut self) -> Vec<u64> {
         self.cancel("the chat app is gone");
-        self.line.drain(..).map(|o| o.call.call).collect()
+        let ready = self.ready.drain(..).map(|(call, _)| call);
+        ready.chain(self.line.drain(..).map(|o| o.call.call)).collect()
     }
 
     /// Does what can be done now without waiting for the program, and gives the answers that are ready. It makes
     /// at most one call to the library.
-    pub fn step(&mut self, member: &mut MemberTools<'_>, namespaces: Option<&[String]>, door: &mut dyn Door) -> Vec<Answered> {
-        let mut out = Vec::new();
+    pub fn step(&mut self, library: &Library, namespaces: Option<&[String]>, door: &mut dyn Door) -> CliResult<Vec<Answered>> {
+        let mut out = std::mem::take(&mut self.ready);
         self.keep_running(&mut out);
         self.give_up_late(&mut out);
-        self.pass_on(&mut out, member, namespaces, door);
+        self.pass_on(&mut out, library, namespaces, door)?;
         for _ in 0..16 {
             let Some(program) = &self.running else { break };
             match program.lines.try_recv() {
                 Ok(line) => {
-                    if self.hear(line, member, namespaces, door, &mut out) {
+                    if self.hear(line, library, namespaces, door, &mut out)? {
                         break;
                     }
                 }
@@ -376,7 +403,18 @@ impl Through {
                 }
             }
         }
-        out
+        out.append(&mut self.ready);
+        Ok(out)
+    }
+
+    /// While the library is at work: whoever's time is over hears so, and what comes joins the line.
+    pub fn meanwhile(&mut self, door: &mut dyn Door) {
+        let mut out = std::mem::take(&mut self.ready);
+        self.give_up_late(&mut out);
+        for (call, at) in door.meanwhile(out) {
+            let answered = self.take(call, at);
+            self.ready.extend(answered);
+        }
     }
 
     fn keep_running(&mut self, out: &mut Vec<Answered>) {
@@ -419,7 +457,7 @@ impl Through {
             // A slow home isn't the program's doing.
             self.late += u32::from(self.home < self.answer / 2);
             if let Some(open) = self.line.pop_front() {
-                out.push(open.refuse("timedOut", "The app gave no answer in time. What was asked for may still have been done: look before asking again."));
+                out.push(open.refuse("timedOut", GAVE_UP));
             }
             if self.late >= 2 {
                 self.stopped(out);
@@ -435,9 +473,9 @@ impl Through {
         }
     }
 
-    fn pass_on(&mut self, out: &mut Vec<Answered>, member: &MemberTools<'_>, namespaces: Option<&[String]>, door: &mut dyn Door) {
+    fn pass_on(&mut self, out: &mut Vec<Answered>, library: &Library, namespaces: Option<&[String]>, door: &mut dyn Door) -> CliResult<()> {
         while self.with.is_none() && self.running.as_ref().is_some_and(|r| matches!(r.stage, Stage::Ready)) {
-            let Some(open) = self.line.pop_front() else { return };
+            let Some(open) = self.line.pop_front() else { break };
             let from = open.call.from.id.clone();
             if !door.live(&from) {
                 out.push(open.over());
@@ -451,33 +489,34 @@ impl Through {
                     continue;
                 }
             }
-            let (method, params) = (open.method().to_string(), open.params(may_propose(member, namespaces)));
+            let (method, params) = (open.method().to_string(), open.params(may_propose(library, namespaces)?));
             self.line.push_front(open);
             self.home = Duration::ZERO;
             self.with = Some(self.request(&method, params));
         }
+        Ok(())
     }
 
     /// One line of the program's. True once it made a call to the library.
     fn hear(
         &mut self,
         line: Value,
-        member: &mut MemberTools<'_>,
+        library: &Library,
         namespaces: Option<&[String]>,
         door: &mut dyn Door,
         out: &mut Vec<Answered>,
-    ) -> bool {
+    ) -> CliResult<bool> {
         let Some(asks) = line["method"].as_str() else {
             // An answer, maybe a late one to a message given up.
             if line.get("result").is_some() != line.get("error").is_some() {
-                self.answered(line, may_propose(member, namespaces), door, out);
+                self.answered(line, may_propose(library, namespaces)?, door, out);
             }
-            return false;
+            return Ok(false);
         };
-        let Some(theirs) = line.get("id").cloned() else { return false };
+        let Some(theirs) = line.get("id").cloned() else { return Ok(false) };
         let mut called = false;
         let answer = match asks {
-            "colophon/call" => match self.library(&line["params"], member, namespaces, door) {
+            "colophon/call" => match self.library(&line["params"], library, namespaces, door)? {
                 Ok(v) => {
                     called = true;
                     json!({"jsonrpc": "2.0", "id": theirs, "result": v})
@@ -487,47 +526,62 @@ impl Through {
             "ping" => json!({"jsonrpc": "2.0", "id": theirs, "result": {}}),
             _ => error(theirs, METHOD_NOT_FOUND, &format!("no method `{asks}`")),
         };
-        if !self.running.as_ref().is_some_and(|r| r.send(&answer)) {
+        // It may have been ended while the library was at work.
+        if self.running.as_ref().is_some_and(|r| !r.send(&answer)) {
             self.stopped(out);
         }
-        called
+        Ok(called)
     }
 
+    /// The library's answer, or why the program's request is none.
     fn library(
         &mut self,
         p: &Value,
-        member: &mut MemberTools<'_>,
+        library: &Library,
         namespaces: Option<&[String]>,
         door: &mut dyn Door,
-    ) -> Result<Value, &'static str> {
-        let open = match (self.with, self.line.front()) {
-            (Some(id), Some(open)) if p["message"].as_u64() == Some(id) => open,
-            _ => return Err("`message` is the id of the message being answered"),
+    ) -> CliResult<Result<Value, &'static str>> {
+        const OVER: &str = "the time for that message is over";
+        let (call, until) = match (self.with, self.line.front()) {
+            (Some(id), Some(open)) if p["message"].as_u64() == Some(id) => (open.call.clone(), open.until),
+            _ => return Ok(Err("`message` is the id of the message being answered")),
         };
-        let tool = p["tool"].as_str().ok_or("a call names its `tool`")?;
+        let Some(tool) = p["tool"].as_str().map(str::to_string) else { return Ok(Err("a call names its `tool`")) };
         let input = match &p["input"] {
             Value::Null => json!({}),
             v @ Value::Object(_) => v.clone(),
-            _ => return Err("`input` is an object"),
+            _ => return Ok(Err("`input` is an object")),
         };
         let request_id = match &p["requestId"] {
             Value::Null => None,
-            Value::String(s) => Some(s.as_str()),
-            _ => return Err("`requestId` is a string"),
+            Value::String(s) => Some(s.clone()),
+            _ => return Ok(Err("`requestId` is a string")),
         };
-        if Instant::now() >= open.until {
-            return Err("the time for that message is over");
+        if Instant::now() >= until {
+            return Ok(Err(OVER));
         }
-        if !door.live(&open.call.from.id) {
-            return Ok(json!({"ok": false, "reason": "revoked", "detail": "this chat app's access has ended"}));
+        if !door.live(&call.from.id) {
+            return Ok(Ok(json!({"ok": false, "reason": "revoked", "detail": "this chat app's access has ended"})));
         }
-        let began = Instant::now();
-        let called = member.dispatch(tool, input, request_id, Some((&open.call, namespaces)));
-        self.home = self.home.max(began.elapsed());
-        Ok(match called {
+        // A little is kept back, so that the program can still say what went wrong.
+        let end = until.checked_sub(self.answer / 12).unwrap_or(until);
+        let (with, before, began) = (self.with, self.home, Instant::now());
+        let (named, served) = (tool.clone(), namespaces.map(<[String]>::to_vec));
+        let work = move |member: &mut MemberTools<'_>| {
+            member.dispatch_until(end, &tool, input, request_id.as_deref(), (&call, served.as_deref()))
+        };
+        let called = library.ask(work, &mut || {
+            self.home = before + began.elapsed();
+            self.meanwhile(door);
+        })?;
+        self.home = before + began.elapsed();
+        if self.with != with {
+            return Ok(Err(OVER));
+        }
+        Ok(Ok(match called {
             Called::Reply(v) | Called::Failed(v) => v,
-            Called::Unknown => json!({"ok": false, "reason": "unknownTool", "detail": format!("no tool `{tool}`")}),
-        })
+            Called::Unknown => json!({"ok": false, "reason": "unknownTool", "detail": format!("no tool `{named}`")}),
+        }))
     }
 
     fn answered(&mut self, mut line: Value, propose: bool, door: &mut dyn Door, out: &mut Vec<Answered>) {
@@ -540,6 +594,8 @@ impl Through {
                 if !sent {
                     return self.stopped(out);
                 }
+                self.about = line["result"]["instructions"].as_str().map(str::trim).filter(|t| !t.is_empty())
+                    .map(|t| t.chars().take(MAX_ABOUT).collect());
                 let caller = json!({"pairing": "colophon", "name": "Colophon", "allowed": {"propose": propose}});
                 let id = self.request("tools/list", json!({"_meta": {CALLER_META: caller}}));
                 self.stage(Stage::Listing(id, until));
@@ -587,7 +643,7 @@ impl Through {
             } else if tool_name(name) {
                 known.push(name.to_string());
             } else {
-                eprintln!("colophon mcp: left out the tool {name:?}: a name is section__tool, the section in small letters and the app's own (kitchen__add_to_list)");
+                eprintln!("colophon mcp: left out the tool {name:?}: a name is section__tool in letters, digits and _, at most 64 of them, both parts beginning with a small letter, the section all small and the app's own (kitchen__add_to_list)");
             }
         }
     }
@@ -620,7 +676,7 @@ impl Through {
         }
         if self.with.take().is_some() {
             if let Some(open) = self.line.pop_front() {
-                out.push(open.refuse("appUnavailable", "The app behind this connection stopped. What was asked for may still have been done: look before asking again."));
+                out.push(open.refuse("appUnavailable", STOPPED));
             }
         }
         self.late = 0;
@@ -631,8 +687,12 @@ impl Through {
 }
 
 /// Whether a suggestion can be made here at all: this server's own key may only read, or the sections served may.
-fn may_propose(member: &MemberTools<'_>, namespaces: Option<&[String]>) -> bool {
-    pairing_tools(&member.session.tools(), true, namespaces).iter().any(|t| t.effect == Some(Effect::Propose))
+fn may_propose(library: &Library, namespaces: Option<&[String]>) -> CliResult<bool> {
+    let served = namespaces.map(<[String]>::to_vec);
+    let work = move |member: &mut MemberTools<'_>| {
+        pairing_tools(&member.session.tools(), true, served.as_deref()).iter().any(|t| t.effect == Some(Effect::Propose))
+    };
+    library.ask(work, &mut || {})
 }
 
 /// Reads `--through`'s value.
