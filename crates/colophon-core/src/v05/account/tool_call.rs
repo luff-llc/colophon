@@ -279,6 +279,7 @@ pub(super) fn query_specs(module: &dyn domain::DomainModule) -> Vec<Spec> {
 pub(super) fn kind_operation_specs(kinds: &crate::v05::kinds::Kinds) -> Vec<Spec> {
     kinds
         .iter()
+        .filter(|k| k.readable())
         .map(|k| Spec {
             name: k.name.clone(),
             description: format!(
@@ -518,7 +519,7 @@ impl Account {
             ));
         }
         if let Some(kind) = kinds.as_ref().and_then(|k| k.get(name)) {
-            if let Err(why) = kind.check(&input) {
+            if let Err(why) = kind.payload_of(&mut input).and_then(|()| kind.check(&input)) {
                 return Ok(deny("invalidPayload", why));
             }
         }
@@ -530,7 +531,11 @@ impl Account {
             Ok(Ok(action)) => action,
             Ok(Err(d)) => return Ok(Outcome::failure(d)),
             Err(Failure::Refused(r)) => {
-                return Ok(deny(r.as_str(), "Refused before signing, as a merge would"))
+                let why = match r {
+                    Reason::Outdated => "The record has changed since: read it again before deciding",
+                    _ => "Refused before signing, as a merge would",
+                };
+                return Ok(deny(r.as_str(), why));
             }
             Err(e) => return Err(e),
         };

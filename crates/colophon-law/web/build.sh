@@ -2,7 +2,7 @@
 # Build the phone page: the checker as WebAssembly, inlined with the model's "start" world.
 set -eu
 cd "$(dirname "$0")/../../.."
-cargo build -q -p colophon-law --lib --target wasm32-unknown-unknown --profile release-wasm
+cargo build -q -p colophon-law --lib --no-default-features --target wasm32-unknown-unknown --profile release-wasm
 python3 - <<'PY'
 import base64, json
 w = base64.b64encode(open("target/wasm32-unknown-unknown/release-wasm/colophon_law.wasm","rb").read()).decode()

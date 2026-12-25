@@ -250,9 +250,13 @@ import os
     private var nudgeLoaded = false
     /// What this device decided for each pair of libraries this run, read from and kept in the libraries
     /// (`library.devices`). A choice the libraries can't keep yet (the namespace isn't declared, or the device wasn't
-    /// let in with it) stays here only: after a relaunch it counts as not chosen. Never a file.
+    /// let in with it) also waits in a file on this device (`unkeptFile`) until one can.
     @ObservationIgnored private var heldDecisions: [String: PairDecisions] = [:]
-    var pendingApproval: (asking: DeviceAsking, scanned: ScannedRequest, context: UUID)?
+    var pendingApproval: (asking: DeviceAsking, request: AccessRequest, pairing: AccountPairing, context: UUID)?
+    /// When the request under review was read.
+    var reviewStarted = Date.distantPast
+    /// The review the person last ended with They Don't Match or Don't Allow.
+    var turnedAway: UUID?
     public internal(set) var waitingRequests: [LibraryJoinRequest] = []
     public internal(set) var anotherDevice: AnotherDeviceCode?
     public internal(set) var awaitingCodeFrom: String?
@@ -292,7 +296,7 @@ import os
         let catalog = Set(LibraryCatalog.defaultNamespaces.map(\.namespace))
         // Every device reads and keeps its own decisions in the library it opens (`library.devices`), whichever app it is,
         // and asks for them. An approver drops that one namespace from the grant while the library doesn't declare it
-        // (`SessionWorker.droppingUndeclaredDeviceRecords`); it comes later with the catalog and a widen.
+        // (`SessionWorker.droppingUndeclaredDeviceRecords`); `SessionWorker.catalogPlan` says which devices get it later.
         let decisions = ColophonSession.deviceNamespace
         if !app.namespaces.contains(decisions) { app.namespaces.append(decisions) }
         app.deviceNamespaces += app.namespaces.filter { catalog.contains($0) && !app.deviceNamespaces.contains($0) }
@@ -1208,11 +1212,13 @@ import os
             if case .approval(let approval) = journey?.step, approval.route == .thisDevice || approval.route == .passkey,
                approval.request == nil, journey?.bringInKeys == nil, decisions(pair)?.choice == .bringIn, !plan.importAccessNamespaces.isEmpty,
                let request = plan.importRequest, request.state == .pending || request.state == .finishing {
+                guard await mayGoOnAlone(pair) else { return }
                 try await requestImportAccess(pair)
                 plan = try await previewCombineAside(pair)
             }
             if case .bringing = journey?.step {
                 if plan.canBringIn || decisions(pair)?.canFinish(plan) == true {
+                    guard await mayGoOnAlone(pair) else { return }
                     await combineAside(pair, automatic: true)
                 } else {
                     journey?.failure = .couldNotFinish
@@ -1393,6 +1399,7 @@ import os
                 // Catch-up right before the switch: the app stops writing to its earlier library, and whatever it
                 // wrote during the copy comes in too. Copying is by operation, so only new ones are added.
                 let earlier = session?.libraryID == pair.source ? session : nil
+                if let earlier { await dropApproval(in: earlier) }
                 await earlier?.lock()
                 do {
                     await source.refresh()
@@ -1641,9 +1648,12 @@ import os
 
     /// This device's record for the pair in its own copy of the kept library (`keptApp`), read without opening that
     /// library for use: a read-only reader of the decisions namespace, with its own journal, no home and no owner.
-    /// Nil when the device has no copy yet (no bring-in or switch happened) or the record isn't there.
-    private func keptCopyDecisions(_ pair: LibraryPair) async -> PairDecisions? {
-        guard let kept = try? keptApp(pair.kept), FileManager.default.fileExists(atPath: kept.privateContainer.path) else { return nil }
+    /// None when the device has no copy yet (no bring-in or switch happened) or the record isn't there.
+    private func keptCopyDecisions(_ pair: LibraryPair) async -> KnownDecisions {
+        guard let kept = try? keptApp(pair.kept) else { return .unreadable }
+        guard FileManager.default.fileExists(atPath: kept.privateContainer.path) else { return .none }
+        // A fetch that ended before the library's history arrived left nothing to read.
+        if let empty = try? kept.records.resolve().listing(prefix: "authority/").isEmpty, empty { return .none }
         var config = SessionConfiguration(memberLabel: kept.deviceLabel, namespaces: [ColophonSession.deviceNamespace],
             access: [.read], location: kept.records,
             privateContainer: kept.privateContainer.deletingLastPathComponent()
@@ -1655,10 +1665,31 @@ import os
         let reader = ColophonSession(configuration: config, expectedAccount: pair.kept)
         reader.stopSync()
         await reader.restore()
-        let read = reader.libraryID == pair.kept ? await reader.pairDecisions(pair) : nil
+        let read = reader.libraryID == pair.kept ? await reader.knownDecisions(pair) : .unreadable
         await reader.lock()
-        Self.trace("kept copy of \(pair.kept.prefix(8)): pair decisions \(read == nil ? "absent" : "found")")
+        Self.trace("kept copy of \(pair.kept.prefix(8)): pair decisions \(read.trace)")
         return read
+    }
+
+    /// Whether every place this device keeps the pair's choice in agrees that a copy may start by itself: the kept
+    /// library's copy here, the earlier library's, and the waiting file. In doubt it may not.
+    private func agreesToCopy(_ pair: LibraryPair, kept: KnownDecisions) async -> Bool {
+        guard kept.allowsCopy, waitingDecisions(pair).allowsCopy,
+              let source = try? await openAsideSource(pair.source, localOnly: true) else { return false }
+        return await source.knownDecisions(pair).allowsCopy
+    }
+
+    /// The same question right before a step of the journey starts by itself. If it may not, the person chooses again.
+    private func mayGoOnAlone(_ pair: LibraryPair) async -> Bool {
+        let agreed = await agreesToCopy(pair, kept: await keptCopyDecisions(pair))
+        // The person can have stopped it while this was read.
+        guard decisions(pair)?.choice == .bringIn else { return false }
+        if agreed { return true }
+        guard asideLibraries == pair, journey?.pair == pair, !isWorking else { return false }
+        Self.trace("journey: the choice isn't clear, so nothing starts by itself")
+        heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
+        setJourney(pair, working: .earlier, step: .found)
+        return false
     }
 
     /// Reads this device's record for the pair from `library` (the earlier library's local copy at arrival, the kept one
@@ -1823,6 +1854,13 @@ import os
         return held.first { $0.pair == Self.pairKey(pair) }?.decisions
     }
 
+    private func waitingDecisions(_ pair: LibraryPair) -> KnownDecisions {
+        guard FileManager.default.fileExists(atPath: unkeptFile.path) else { return .none }
+        guard let bytes = try? AtomicFile.read(unkeptFile, maximumBytes: 64 * 1024),
+              let held = try? JSONDecoder().decode([UnkeptDecisions].self, from: bytes) else { return .unreadable }
+        return held.first { $0.pair == Self.pairKey(pair) }.map { .made($0.decisions) } ?? .none
+    }
+
     private func keepUnkeptDecisions(_ decided: PairDecisions, for pair: LibraryPair) {
         var held = (try? AtomicFile.read(unkeptFile, maximumBytes: 64 * 1024))
             .flatMap { try? JSONDecoder().decode([UnkeptDecisions].self, from: $0) } ?? []
@@ -1954,6 +1992,7 @@ import os
             address = listedAddress
         }
         if let previous = session, previous !== candidate {
+            await dropApproval(in: previous)
             previous.stopSync()
             await previous.lock()
         }
@@ -2094,27 +2133,17 @@ import os
         // readable before anything else opens. The kept library's record, the newer side, is read once it opens.
         // After a switch the decisions are only in the kept library: read this device's copy of it, when it has one.
         let waiting = unkeptDecisions(pair)
-        var stopped = false
-        if let kept = await keptCopyDecisions(pair) {
-            // The two histories have no shared revision order. If a recorded copy conflicts
-            // with a signed stop, ask again without writing either side. A completed switch
-            // still follows the kept library.
-            if kept.choice == .bringIn, !kept.broughtIn, let waiting, Self.opensAtOnce(waiting) {
-                // The person's stop here never reached that record. A recorded Bring Them In can start copying by
-                // itself, so nothing is chosen until they choose again, and the stop stays on this device until then.
-                stopped = true
-                heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
-            } else if kept.bringing, kept.choice == .bringIn, !kept.broughtIn,
-               let source = try? await openAsideSource(pair.source, localOnly: true),
-               let earlier = await source.pairDecisions(pair),
-               !earlier.bringing, !earlier.broughtIn, earlier.choice == .notNow || earlier.choice == .separate {
-                heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
-            } else {
-                heldDecisions[Self.pairKey(pair)] = kept
-            }
-        }
+        let kept = await keptCopyDecisions(pair)
+        if case .made(let recorded) = kept { heldDecisions[Self.pairKey(pair)] = recorded }
         if decisions(pair) == nil {
             await loadDecisions(pair, from: try? await openAsideSource(pair.source, localOnly: true))
+        }
+        // A Bring Them In can start copying by itself. The places a choice is kept in have no shared order, so where one of
+        // them says otherwise or can't be read, nothing is chosen until the person chooses again, and nothing is written.
+        var stopped = false
+        if let found = decisions(pair) ?? waiting, found.choice == .bringIn, !found.broughtIn, !(await agreesToCopy(pair, kept: kept)) {
+            stopped = true
+            heldDecisions[Self.pairKey(pair)] = PairDecisions(working: .earlier)
         }
         if let waiting, !stopped {
             if decisions(pair) != nil { forgetUnkeptDecisions(pair) }
@@ -2297,6 +2326,7 @@ import os
         } catch { app = previous; throw error }
         // The library the app worked on until now stops here: one working library per app per device.
         if let earlier, earlier !== session {
+            await dropApproval(in: earlier)
             earlier.stopSync()
             await earlier.lock()
         }
@@ -3674,6 +3704,7 @@ import os
         if let replacing, let old = replacing.libraryID {
             // Everything that could be refused has been checked: only now does the device's own library step aside.
             guard replacing === session, replacing.homes.isEmpty else { throw SessionError.destinationChanged }
+            await dropApproval(in: replacing)
             await replacing.lock()
             let keychain = app.keychain
             do {
@@ -3779,6 +3810,7 @@ import os
             // A saved note from an earlier address join that failed without a put-back would otherwise promise one here.
             note.joiningInsteadOf = nil
             try app.keychain.selectSuccessor(note, replacing: from)
+            await dropApproval(in: source)
             await source.lock()
             app = kept
             session = nil
@@ -3797,11 +3829,12 @@ import os
     public internal(set) var letInProblem: LetInProblem?
 
     /// Devices asking to open this library right now (an iPad after the records moved here): the key's device shows
-    /// the prompt without being asked. Each `code` goes to `read(code:)`, then `allow` or `refuse`.
+    /// the prompt without being asked. Once the person answers it, its `code` goes to `read(code:from:)` with `.relayed`:
+    /// never by itself, as each one read counts toward five an hour.
     public var devicesAsking: [LibraryDeviceRequest] {
         guard allowsDeviceLibraryActions, let session, canChangeKeys else { return [] }
         return session.requests.filter { $0.kind == .device }.map {
-            LibraryDeviceRequest(id: $0.id, name: $0.label, code: SessionWorker.base64url($0.record))
+            LibraryDeviceRequest(id: $0.id, name: accountShownName(name: $0.label), code: SessionWorker.base64url($0.record))
         }
     }
 
@@ -3849,7 +3882,10 @@ import os
         // Hide the library immediately. Drain the old session before reopening or moving records.
         session = nil
         let revokedAt = current.members.first { $0.id == member }?.revokedAt
+        let review = pendingApproval
+        pendingApproval = nil
         removalLock = Task { [weak self] in
+            if let review { try? await current.abandonApproval(review.pairing) }
             var since: Date?
             if let seq = revokedAt { since = await Self.entryDates(of: current)[seq] }
             await current.lock()
@@ -3910,12 +3946,15 @@ import os
                     throw SessionError.destinationChanged
                 }
             }
+            if let leaving { await dropApproval(in: leaving) }
+            let push = await leaving?.forgetPush()
             await leaving?.lock()
             // A library this device selected but never received holds nothing to keep aside.
             var nothingHere = false
             if stuck != nil {
                 do { nothingHere = try await !LibraryRecords.inspect(app.records, now: settings.now()).hasRecords }
                 catch StorageError.downloading(let files) { throw StorageError.downloading(files) } // held by iCloud, not absent
+                catch is StorageError {} // records that can't be read are records: they are kept aside
                 catch { nothingHere = true }
             }
             let removedRevision = removed?.revision
@@ -3928,6 +3967,7 @@ import os
                 }
             } catch {
                 await leaving?.unlock()
+                if let leaving, let push { Task { _ = await leaving.setPush(push) } }
                 throw error
             }
             session = nil

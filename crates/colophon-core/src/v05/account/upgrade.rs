@@ -305,9 +305,13 @@ impl Account {
     /// Whether `into` still has the parts, kinds and policy that a new library made now would have.
     pub fn founds_alike(&self, into: &Account) -> bool {
         let parts = |account: &Account| account.d.auth.namespaces().iter()
-            .map(|ns| (ns.clone(), account.d.auth.kinds(ns).map(|kinds| json!(kinds.documents()))))
+            .map(|ns| (ns.clone(), account.d.auth.kinds(ns).map(|kinds| kinds.documents())))
             .collect::<BTreeMap<_, _>>();
-        parts(self) == parts(into) && self.policy_to_carry() == into.policy_to_carry()
+        let mut made_now = parts(self);
+        for (ns, kinds) in &mut made_now {
+            *kinds = kinds.take().map(|kinds| crate::catalog::caught_up(ns, &kinds));
+        }
+        made_now == parts(into) && self.policy_to_carry() == into.policy_to_carry()
     }
 
     /// Every namespace this replica reads, to compare with [`Self::check_merge`] later.
@@ -855,6 +859,10 @@ impl Same {
         let [mut old, mut new] = [old, new].map(|mut state| state["projection"].take());
         comparable(&mut old);
         comparable(&mut new);
+        // The new library declares a shared kind as it is now.
+        if let Some(kinds) = old.pointer_mut("/Kinds/state/kinds").and_then(Value::as_array_mut) {
+            *kinds = crate::catalog::caught_up(ns, kinds);
+        }
         if self.within {
             self.review_additions(&old, &new, check);
             side_by_side(&mut old);

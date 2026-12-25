@@ -673,7 +673,22 @@ fn read_request(expected: &AccountId, request: &[u8]) -> Result<super::members::
         return Err(PairingAbort::WrongAccount);
     }
     check_point(&request.signing)?;
+    if !plain_words(&request) {
+        return Err(PairingAbort::InvalidRequest);
+    }
     Ok(request)
+}
+
+/// Its label and terms are shown where the person decides, so every text it signed is one plain line.
+fn plain_words(request: &super::members::Request) -> bool {
+    serde_json::from_slice(&request.body).is_ok_and(|shown| super::names::is_plain(&shown))
+}
+
+/// Whether a request can be read and its words are plain lines, for an app that says why it turns
+/// one away, before it counts as an attempt. [`scanned_request`] and [`relayed_request`] refuse
+/// any other themselves.
+pub fn request_is_plain(request: &[u8]) -> bool {
+    super::members::Request::parse(request, true).is_ok_and(|r| plain_words(&r))
 }
 
 /// How long one ceremony on the existing side may run (§7.3 "a timeout"): ten minutes from its

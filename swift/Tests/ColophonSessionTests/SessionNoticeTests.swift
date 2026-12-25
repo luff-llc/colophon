@@ -129,7 +129,7 @@ private func activation() -> SeenActivation {
         #expect(cards[1].lines.contains("1 of 2 homes have your no.") == false)
         // The person's own change says so, and offers no deadline to stop themselves.
         let own = GateModel.notices(notices, duties: duties, mine: ["22222222222222222222222222222222"])
-        #expect(own[0].lines.contains(NoticeWords.madeHere) && !own[0].lines.contains { $0.hasPrefix("If this wasn’t you") })
+        #expect(own[0].lines.contains(NoticeWords.madeWithKeyHeldHere) && !own[0].lines.contains { $0.hasPrefix("If this wasn’t you") })
         #expect(cards[1].controls.isEmpty, "a change this device cannot veto offers no veto")
         let took = cards[2]
         #expect(took.lines.contains { $0.hasPrefix("My Home recorded it ") }, "each home's receipt time is shown: \(took.lines)")
@@ -143,7 +143,12 @@ private func activation() -> SeenActivation {
         #expect(card?.lines.contains { $0.hasPrefix("If this wasn’t you, tap Stop This Change before") } == true)
         #expect(card?.controls.map(\.action) == [.cancelChanges])
         let ours = GateModel.notices(theirs, names: names, mine: ["22222222222222222222222222222222"]).first
-        #expect(ours?.lines.contains(NoticeWords.madeHere) == true && ours?.lines.contains { $0.hasPrefix("If this wasn’t you") } == false)
+        #expect(ours?.lines.contains(NoticeWords.madeWithKeyHeldHere) == true && ours?.lines.contains { $0.hasPrefix("If this wasn’t you") } == true,
+                "a key held here can sign elsewhere too")
+        let here = GateModel.notices(SessionNotices(notices: theirs.notices, waiting: theirs.waiting, mayCancelWaiting: true, madeHere: Set(theirs.waiting.map(\.id))),
+                                     names: names, mine: ["22222222222222222222222222222222"]).first
+        #expect(here?.lines.contains(NoticeWords.madeHere) == true && here?.lines.contains { $0.hasPrefix("If this wasn’t you") } == false)
+        #expect(card?.lines.contains(NoticeWords.stopCounts) == true && card?.lines.contains(NoticeWords.stopsAll) == false, "no other change waits")
         // The core proves only a removal of one key to be all a change does. Any other card says that there may be more.
         #expect(card?.lines.contains { $0.hasPrefix("It may change other rules of your library too") } == true)
         let removal = WaitingChange(id: String(repeating: "ab", count: 32), by: "22222222222222222222222222222222", issuedMs: 1_000, dueMs: 260_000_000,

@@ -1748,6 +1748,7 @@ impl AccountEngine {
                     // A limit that ran out is what a renewal lifts, not a bound on it.
                     "limit": a.member_law_end_ms(&member).filter(|end| *end >= a.now_ms()),
                     "records": scope.records().unwrap_or_default(),
+                    "asked": a.asked_records(&member),
                     "agentOptions": a.agent_edit_options(&member),
                     "services": scope.services().unwrap_or_default(),
                     "remaining": scope.writes().map(|n| n.saturating_sub(row.member.writes))
@@ -2012,6 +2013,30 @@ impl AccountEngine {
             },
         )
     }
+    /// Seal chunk `index` (64 KiB each) of a published blob again from its plaintext, for a
+    /// device that has the content and lacks chunks: store the result as `begin_blob`'s chunks
+    /// are stored. It is byte for byte the chunk the manifest names; other content is `Malformed`.
+    pub fn reseal_blob_chunk(
+        &self,
+        namespace: String,
+        digest: String,
+        index: u64,
+        plaintext: Vec<u8>,
+    ) -> Result<BlobChunk, AccountError> {
+        bytes_ok(&plaintext, 64 * 1024, "a blob chunk")?;
+        let i = usize::try_from(index).map_err(|_| AccountError::bound("index"))?;
+        self.run(
+            |e| match e.reseal_blob_chunk(&namespace, &digest, i, &plaintext)? {
+                Outcome::Success {
+                    value: (path, bytes),
+                    ..
+                } => Ok(BlobChunk { path, bytes }),
+                Outcome::Failure { reason, detail, .. } => {
+                    Err(AccountError::denied(&reason, &detail))
+                }
+            },
+        )
+    }
     /// The plaintext of one held chunk.
     pub fn blob_chunk(
         &self,
@@ -2064,6 +2089,18 @@ impl AccountEngine {
     /// Chunk paths of required blobs this device does not hold.
     pub fn required_blob_fetches(&self, namespace: String) -> Result<Vec<String>, AccountError> {
         self.run(|e| Ok(e.required_blob_fetches(&namespace)?))
+    }
+    /// The chunks the host may delete now. Call it holding the store's exclusive lock, with any
+    /// batch a crash left half written finished first; `held` is every path the store lists
+    /// under that lock. Delete the paths returned before releasing it. The call reads nothing
+    /// from the host. Empty when anything is in doubt.
+    pub fn removable_blob_chunks(
+        &self,
+        held: Vec<String>,
+        now_ms: i64,
+    ) -> Result<Vec<String>, AccountError> {
+        list_len(&held, "the listing")?;
+        self.run(|e| Ok(e.removable_blob_chunks(&held, now_ms)?))
     }
     /// The homes the account names, as the exchange sees them.
     pub fn exchange_homes(&self) -> Result<Vec<Home>, AccountError> {
@@ -2135,6 +2172,12 @@ impl AccountEngine {
         digest: String,
     ) -> Result<u64, AccountError> {
         self.run(|e| Ok(e.exchange_want_blob(&home, &namespace, &digest)? as u64))
+    }
+    /// Ask that the next pass with `home` check which unused chunks it holds (at most 256).
+    /// After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+    /// with nothing.
+    pub fn exchange_check_unused(&self, home: String) -> Result<(), AccountError> {
+        self.run(|e| Ok(e.exchange_check_unused(&home)?))
     }
     /// Homes whose verified receipt of `object` the account holds.
     pub fn receipted_by(&self, object: String) -> Result<Vec<String>, AccountError> {

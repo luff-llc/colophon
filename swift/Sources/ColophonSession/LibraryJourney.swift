@@ -248,7 +248,7 @@ public struct LibraryDeviceRequest: Sendable, Equatable, Identifiable {
     public let id: String
     /// What the asking device calls itself, shown as its own claim.
     public let name: String
-    /// Its request, for `read(code:)`.
+    /// Its request, for `read(code:from:)` with `.relayed`.
     public let code: String
     public init(id: String, name: String, code: String) { self.id = id; self.name = name; self.code = code }
 }

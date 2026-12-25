@@ -367,7 +367,7 @@ extension DeviceMachine {
             return .homeGone
         case is SessionKeyFailure, is KeyCustodyError, KeyProviderError.hardwareUnavailable, KeyProviderError.presenceFailed:
             return .keysUnavailable
-        case StorageError.unavailable(let reason):
+        case StorageError.unavailable(let reason), StorageError.recorded(_, let reason):
             if DeviceLibraryFlow.isDiskFull(reason) { return .deviceFull }
             if reason.hasPrefix("Keychain") { return .keysUnavailable }
             return .storageUnavailable

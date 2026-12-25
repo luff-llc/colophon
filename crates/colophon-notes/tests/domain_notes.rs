@@ -1122,3 +1122,26 @@ fn import_refuses_to_invent_source_order_or_resolve_unprojected_history() {
     assert!(translated.commands.is_empty());
     assert_eq!(translated.evidence[0].source.payload, large.payload);
 }
+
+#[test]
+fn rows_are_records_other_apps_can_translate() {
+    let mut s = base();
+    put(&mut s, 3, "putCell", json!({"id":"c","notebook":"b","entry":"e","kind":"code","language":"js","source":"one"}));
+    put(&mut s, 4, "putCell", json!({"id":"d","notebook":"b","kind":"markdown","source":"two"}));
+    let mut read = vec![];
+    for part in colophon_translate::parts().iter().filter(|p| p.name.namespace == "notes") {
+        let answer = Notes.query(&s, &part.query, &json!({})).unwrap();
+        for row in part.rows(&answer) {
+            let (id, value) = part.record(row).unwrap_or_else(|| panic!("{row}"));
+            read.push(json!([part.name.kind, id, value]));
+        }
+    }
+    let at = "2026-11-04T12:00:00Z";
+    assert_eq!(json!(read), json!([
+        ["notebook","b",{"title":"Book","kind":"notebook","created":at,"updated":at,"entryCount":1,"cellCount":2}],
+        ["note","c",{"text":"one","kind":"code","language":"js","notebook":"b","entry":"e",
+            "created":at,"updated":at,"origin":"person","authorLabel":"Writer"}],
+        ["note","d",{"text":"two","kind":"markdown","notebook":"b",
+            "created":at,"updated":at,"origin":"person","authorLabel":"Writer"}],
+    ]));
+}

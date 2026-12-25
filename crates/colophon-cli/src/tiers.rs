@@ -165,6 +165,7 @@ fn set(
     }
     let declared = keeps(&owner, tier::NAMESPACE);
     let mut from = read(&owner, ns)?;
+    let old = !owner.engine.account().founded_in_1_0();
     let device = crate::state::MemberFile::load(&device_dir)?;
     let mut links = !marked(&owner, &device.member)?;
     let standing = owner.engine.members().into_iter().find(|m| m.member.id == device.member);
@@ -219,6 +220,12 @@ fn set(
              a tier. This marks it, once. An owner's device that may write display names can then \
              also rename the library's keys.",
         );
+        if old {
+            env.say(
+                "This library was made before 1.0. An app that is not up to date may stop syncing it \
+                 after this, until the app is updated.",
+            );
+        }
     }
     // Bringing a part nearer is always safe. Reaching further, and marking the device, is asked.
     match (to > from, links) {

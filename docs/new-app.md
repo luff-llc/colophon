@@ -31,7 +31,8 @@ Choose your signing team and a unique bundle identifier. Add a user-defined targ
 two signed physical iPhones. The project uses the local Swift package and targets iOS 17 or later.
 
 For an empty app target, add the checkout as a local package, link `ColophonSavedKit` and
-`ColophonHosts`, and use the sample’s two Swift files as your app and view. Merge the two entries in
+`ColophonHosts`, and use the sample’s two Swift files as your app and view. Merge the four `Colophon`, `BGTaskScheduler` and
+`UIBackgroundModes` entries in
 [Info.plist](../examples/ColophonSample/Info.plist) into the target’s Info settings.
 Xcode expands `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)` to the app’s own Keychain
 group. The sample needs neither a shared app group nor a shared publisher Keychain group.
@@ -209,6 +210,11 @@ already has records. For the timed first-run check, use an empty test installati
 of changing a personal library. Render the request code in the waiting screen. In `choose`, confirm set-aside and leave actions
 before calling `action.perform(on: flow)`.
 
+A change to the library's keys, homes or access can wait before it takes effect. `GateModel.notices` gives the cards that
+show it, with **Stop This Change** where this device may stop it. For the time the app is not in front, the sample asks for the
+permission for notifications and calls `library.backgroundRefresh()` from a background task. After that sync the library shows a
+notification for each new change this app didn't make. iOS decides when the task runs.
+
 ## 5. Check delivery without a manual refresh
 
 1. Keep both apps open on **Saved items**. Time the interval from **Save link** on A to the
@@ -223,8 +229,10 @@ If a link is missing, record which direction failed and how long you waited. Try
 only after recording the failure. Record whether that recovered the link separately.
 
 The address is a locator. Access comes from the owner’s approval. In an app that already controls
-the library, the owner can instead inspect `await flow.read(code:)`, review the device and access,
-and explicitly call `await flow.allow(_:)`. The two sample phones are members. Neither can approve
+the library, the owner can instead inspect `await flow.read(code:from:)`, compare the check both devices
+show (`flow.confirmCheck(of:)`; a request the camera read needs none), review the device and access, and
+explicitly call `await flow.allow(_:)`. Services it asks to sign for are given only when the screen
+shows them and names them in `allowedServices`. The two sample phones are members. Neither can approve
 the other. This sample uses the owner’s address and `useLibrary(address:)`. See [session.md](session.md) for the other SDK flows.
 
 ## 6. Tests

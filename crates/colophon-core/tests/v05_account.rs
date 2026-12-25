@@ -2364,6 +2364,61 @@ fn a_key_a_pending_removal_would_remove_is_suspended_by_a_signer_of_it() {
     let _ = seed;
 }
 
+/// Where a rule this version cannot run decides who may suspend a key or stop a removal, it is not
+/// told that nobody may.
+#[test]
+fn a_suspension_or_a_veto_that_turns_on_an_unknown_rule_needs_a_newer_reader() {
+    let kept: Value = serde_json::from_str(include_str!("before_v1/unknown-rule.json")).unwrap();
+    let text = |name: &str| kept[name].as_str().unwrap().to_owned();
+    let bytes = |name: &str| kept[name].as_array().unwrap().iter().map(|e| canonical(e).unwrap()).collect();
+    let objects = Objects { entries: bytes("entries"), pending: bytes("pending"), heads: bytes("heads") };
+    let open = |key: String| {
+        Account::open_with_modules(objects.clone(), vec![], None, Identity::Controller(key),
+            kept["now"].as_i64().unwrap(), &data_modules::registry()).unwrap()
+    };
+    let (device, passkey, waiting) = (text("device"), text("passkey"), text("transition"));
+
+    let suspend = open(device.clone()).begin_suspend(&text("removed"), &waiting, &device);
+    assert_eq!(suspend.unwrap_err().code(), "newerFormat");
+    let p = open(passkey.clone());
+    let veto = p.begin_veto(&waiting, &[passkey.clone()]);
+    assert_eq!(veto.unwrap_err().code(), "newerFormat");
+    // Nor is a person told that their keys won't do.
+    let signers = p.suggest_signers(&[passkey], colophon_core::v05::account::SignerChoice::Veto);
+    assert_eq!(signers.unwrap_err().code(), "newerFormat");
+}
+
+/// Apps from before 1.0 stop at a law that asks a rule, and at a link without a home's address.
+#[test]
+fn a_rule_or_a_link_older_apps_cannot_read_is_not_written_before_1_0() {
+    for old in [false, true] {
+        if old {
+            before_v1();
+        }
+        let mut f = create(&["notes"]);
+        let rule = json!({"format": "colophon/rule/1", "engine": "abacus/9", "beads": 100});
+        let digest = digest(&canonical(&rule).unwrap());
+        let (me, world) = f.account.law_world();
+        let mut law = colophon_law::file::law_json(world.law(&me).unwrap());
+        let either = json!({"atLeast": 1, "of": [{"key": f.d}, {"key": f.p}]});
+        law["sensitive"] = json!({"both": [either, {"rule": digest, "with": {}}]});
+        let law = colophon_law::file::parse_law(&law).unwrap();
+        let evidence = f
+            .account
+            .begin_law_evidence(LawChange::Amend(law), vec![], &[f.d.clone()])
+            .unwrap()
+            .with_rules([rule]);
+        let votes = f.host.vote(&evidence);
+        let made = f.account.begin_law(evidence, votes);
+        assert_eq!(made.as_ref().is_err_and(|e| e.to_string().contains("before 1.0")), old, "{:?}", made.err());
+        assert_eq!(made.is_ok(), !old);
+
+        let member = f.host.identity(40);
+        let link = f.account.begin_member_link_proof(f.account.id().as_str(), &member, "");
+        assert_eq!(link.is_ok(), !old);
+    }
+}
+
 #[test]
 fn the_stored_state_of_another_account_is_not_mixed_into_this_one() {
     let mut f1 = create(&["notes"]);
@@ -4453,6 +4508,32 @@ fn a_kind_namespace_offers_search_and_a_write_tool_per_kind_by_grant() {
         None,
     );
     assert_eq!(refused(wrong), "invalidPayload");
+    // Taking a field away is said by name. `null` is not: many clients send it for a field they
+    // were only told about.
+    let about = |w: &Account| {
+        let args = json!({"kind": "project", "id": id});
+        match w.query("reading.projects", "get", args).unwrap() {
+            colophon_core::model::Outcome::Success { value, .. } => value["value"]["about"].clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    for (input, refusal, left) in [
+        (json!({"id": id, "about": "Years"}), None, json!("Years")),
+        (json!({"id": id, "about": null}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "about": "Now", "clear-fields": ["about"]}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "clear-fields": ["name"]}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "clear-fields": []}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "name": "Tolstoy", "clear-fields": "about"}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "name": "Tolstoy", "clear-fields": ["about", 7]}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "clear-fields": ["about"]}), None, Value::Null),
+    ] {
+        let said = call_tool(&mut w, &mut f.host, "reading.projects__project", input.clone(), None);
+        match refusal {
+            Some(why) => assert_eq!(refused(said), why, "{input}"),
+            None => assert!(matches!(said, colophon_core::model::Outcome::Success { .. }), "{input}: {said:?}"),
+        }
+        assert_eq!(about(&w), left, "{input}");
+    }
     let found = call_tool(
         &mut w,
         &mut f.host,
@@ -4629,15 +4710,26 @@ fn kinds_v2_read(account: &Account) -> Value {
 }
 
 fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRecord {
+    let objects = f.account.objects().clone();
+    kinds_v2_sign_kind(f, &objects, member, "task", payload)
+}
+
+fn kinds_v2_sign_kind(
+    f: &mut Fixture,
+    objects: &Objects,
+    member: &str,
+    kind: &str,
+    payload: Value,
+) -> HeldRecord {
     let now = f.account.now_ms();
-    let auth = RecordAuthority::from_objects(f.account.objects(), now).unwrap();
+    let auth = RecordAuthority::from_objects(objects, now).unwrap();
     let request = auth.epoch_seal_request("work", 1, member).unwrap();
     let dh = f.host.ids[member].agree(&request.enc).unwrap();
     let mut keys = EpochKeys::new();
     keys.insert(auth.open_epoch("work", 1, member, &dh).unwrap())
         .unwrap();
     let prepared = prepare_operation(
-        f.account.objects(),
+        objects,
         f.account.records(),
         &keys,
         now,
@@ -4645,7 +4737,7 @@ fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRe
             namespace: "work",
             author: member,
             level: Level::Write,
-            kind: "task",
+            kind,
             payload,
             clock: None,
         },
@@ -4739,6 +4831,121 @@ fn kinds_v2_rules_refuse_and_fold_in_order() {
             .unwrap();
     }
     assert_eq!(kinds_v2_read(&reader), expected);
+}
+
+/// An app from before 1.0 refuses the whole entry and stops there, so the writer never makes it.
+#[test]
+fn kinds_older_apps_cannot_read_are_not_written_before_1_0() {
+    for old in [false, true] {
+        if old {
+            before_v1();
+        }
+        let mut f = create(&["notes"]);
+        let kind = |version: u64, extra: Value| {
+            let mut kind = json!({"name": "request", "version": version, "merge": "fields", "required": [],
+                "maxBytes": 400, "fields": {"text": {"type": "string"}, "basis": {"type": "id"}}});
+            kind.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            kind
+        };
+        let declare = |kind: Value| NamespaceDeclaration { namespace: "work".into(), kinds: vec![kind], members: vec![] };
+        let rules = [
+            json!({"basis": "basis"}),
+            json!({"basis": "basis", "basisFree": ["text"]}),
+            json!({"once": ["text"]}),
+            json!({"writers": {"text": ["maker"]}}),
+        ];
+        for rules in &rules {
+            let made = f.account.begin_add_namespaces(
+                &[declare(kind(2, json!({"rules": rules})))], &[f.d.clone()], f.host.fresh());
+            match made {
+                Err(e) => assert!(old && e.to_string().contains("before 1.0"), "{rules}: {e}"),
+                Ok(_) => assert!(!old, "{rules}"),
+            }
+        }
+        let plain = kind(2, json!({"rules": {"transitions": {"text": {"": ["a"]}}}}));
+        let action = f.account.begin_add_namespaces(&[declare(plain)], &[f.d.clone()], f.host.fresh()).unwrap();
+        run(&mut f.account, &f.host, action);
+        let mut wider = kind(3, json!({"rules": {"transitions": {"text": {"": ["a"]}}, "once": ["first"]}}));
+        wider["fields"]["first"] = json!({"type": "string"});
+        let update = f.account.begin_update_kind("work", wider, &[f.d.clone()]);
+        assert_eq!(update.as_ref().is_err_and(|e| e.to_string().contains("before 1.0")), old);
+        assert_eq!(update.is_ok(), !old);
+        let ann = f.host.identity(40);
+        admit(&mut f, &ann, "Ann", "device", ns_terms("work", "write"), ns_terms("work", "write"));
+        let session = member_session(&f, &ann);
+        let clear = session.begin_write(
+            "work", "request", json!({"id": "r", "basis": null}), Level::Write, f.host.fresh());
+        match clear {
+            Err(e) => assert!(old && e.to_string().contains("only in a 1.0 library"), "{e}"),
+            Ok(made) => assert!(!old && made.is_ok(), "{:?}", made.err()),
+        }
+        // A record another library brings is held to the same.
+        for (text, refused) in [(json!("a"), false), (Value::Null, old)] {
+            let batch = json!({"key": "k", "children": [{"key": "c", "kind": "request", "payload": {"id": "r", "text": text}}]});
+            let made = session.begin_write(
+                "work", colophon_core::imports::BATCH_KIND, batch, Level::Write, f.host.fresh());
+            assert_eq!(made.is_err_and(|e| e.to_string().contains("only in a 1.0 library")), refused);
+        }
+    }
+}
+
+#[test]
+fn one_of_two_agents_gets_a_request_in_any_arrival_order() {
+    let mut f = create(&["notes"]);
+    let request = json!({"name": "request", "version": 2, "merge": "fields", "required": ["text"], "maxBytes": 400,
+        "fields": {"text": {"type": "string"}, "state": {"type": "string"}, "basis": {"type": "id"}},
+        "rules": {"basis": "basis"}});
+    let declaration = NamespaceDeclaration { namespace: "work".into(), kinds: vec![request], members: vec![] };
+    let action = f.account.begin_add_namespaces(&[declaration], &[f.d.clone()], f.host.fresh()).unwrap();
+    run(&mut f.account, &f.host, action);
+    let agents: Vec<String> = [30, 31].map(|seed| f.host.identity(seed)).to_vec();
+    for agent in &agents {
+        admit(&mut f, agent, "Agent", "agent", ns_terms("work", "write"), ns_terms("work", "write"));
+    }
+    let sign = |f: &mut Fixture, member: &str, payload| {
+        let objects = f.account.objects().clone();
+        kinds_v2_sign_kind(f, &objects, member, "request", payload)
+    };
+    let rows = |a: &Account| match a.query("work", "invalidOperations", json!({})).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    let asked = sign(&mut f, &agents[0], json!({"id": "r", "text": "Buy milk", "state": "waiting"}));
+    kinds_v2_merge(&mut f, asked);
+    let basis = kinds_v2_read(&f.account)["records"]["request"][0]["updated"]["operation"].clone();
+    // Both saw it waiting. Neither has seen the other.
+    let taken: Vec<HeldRecord> = agents
+        .iter()
+        .map(|agent| sign(&mut f, agent, json!({"id": "r", "state": "working", "basis": basis})))
+        .collect();
+    // Before signing, an app that has seen the first is told.
+    kinds_v2_merge(&mut f, taken[0].clone());
+    let late = member_session(&f, &agents[1]).begin_write("work", "request",
+        json!({"id": "r", "state": "working", "basis": basis}), Level::Write, f.host.fresh());
+    assert!(matches!(late, Err(Failure::Refused(Reason::Outdated))), "{late:?}");
+    kinds_v2_merge(&mut f, taken[1].clone());
+
+    let (read, refused) = (kinds_v2_read(&f.account), rows(&f.account));
+    assert_eq!(read["invalid"], 1);
+    assert_eq!(refused.as_array().unwrap().len(), 1);
+    assert_eq!(refused[0]["reason"], json!({"code": "outdated", "detail": "basis: basis"}));
+    let winner = &read["records"]["request"][0]["updated"]["author"];
+    assert_ne!(winner, &refused[0]["author"]);
+    let records = f.account.records().to_vec();
+    assert_eq!(records.len(), 3);
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let mut reader = Account::open_with_modules(f.account.objects().clone(), vec![], None,
+            Identity::Member(agents[0].clone()), f.account.now_ms(), &data_modules::registry()).unwrap();
+        let secrets = f.host.answer_epochs(&agents[0], reader.begin_unlock_epochs());
+        reader.finish_unlock_epochs(secrets).unwrap();
+        for i in order {
+            let incoming = Incoming { records: vec![records[i].clone()], ..Default::default() };
+            reader.merge(incoming, f.account.now_ms()).unwrap();
+            // It can win only until the earlier one arrives.
+            kinds_v2_read(&reader);
+        }
+        assert_eq!((kinds_v2_read(&reader), rows(&reader)), (read.clone(), refused.clone()), "{order:?}");
+    }
 }
 
 #[test]
@@ -4905,6 +5112,82 @@ fn kind_update_adds_a_kind_the_namespace_does_not_declare_yet() {
         json!({"outcome": "pass"}),
         "{read}"
     );
+}
+
+#[test]
+fn a_kind_in_a_later_language_holds_only_its_own_records() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    kinds_v2_declare(&mut f, vec![]);
+    let member = f.host.identity(32);
+    let terms = ns_terms("work", "write");
+    admit(&mut f, &member, "Writer", "device", terms.clone(), terms);
+    let home_id = appoint_home(&mut f);
+    let home =
+        colophon_core::v05::history::home::HomeState::new(home_id, f.account.objects(), vec![], T0)
+            .unwrap();
+    let later = json!({"name": "tally", "version": 1, "language": 2, "merge": "counter"});
+    // This version writes no such document, and a home that can't judge it doesn't record it.
+    assert!(matches!(
+        f.account.begin_update_kind("work", later.clone(), &[f.d.clone()]),
+        Err(Failure::Malformed(_))
+    ));
+    let plain = json!({"name": "tally", "version": 1, "merge": "append", "maxBytes": 200,
+                       "required": ["n"], "fields": {"n": {"type": "integer"}}});
+    let update = f.account.begin_update_kind("work", plain, &[f.d.clone()]).unwrap();
+    let mut body: Value = serde_json::from_slice(update.steps()[0].body()).unwrap();
+    let sign = |f: &Fixture, body: &Value| {
+        let bytes = canonical(body).unwrap();
+        let signature = f.host.ids[&f.d].sign(&bytes);
+        canonical(&json!({"body": b64(&bytes), "signature": b64(&signature)})).unwrap()
+    };
+    // A later version, which can read the kind, writes a record of it.
+    let mut readable = f.account.objects().clone();
+    readable.entries.push(sign(&f, &body));
+    let tally = kinds_v2_sign_kind(&mut f, &readable, &member, "tally", json!({"n": 1}));
+    body["document"] = later;
+    let entry = sign(&f, &body);
+    let refused = colophon_core::v05::history::home::admit(
+        &home,
+        &entry,
+        &colophon_core::v05::write::format_date(T0),
+    );
+    assert!(
+        matches!(
+            refused.result,
+            Err(colophon_core::v05::history::home::Refusal::UnreadableEntry { .. })
+        ),
+        "{:?}",
+        refused.result
+    );
+    // A reader takes the entry and passes over that kind alone.
+    let now = f.account.now_ms();
+    f.account
+        .merge(
+            Incoming {
+                objects: Objects { entries: vec![entry], ..Default::default() },
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(f.account.declared_namespaces()[1]["kinds"][0]["name"], "tally");
+    kinds_v2_merge(&mut f, tally);
+    let task = kinds_v2_sign_anyway(&mut f, &member, json!({"id": "x", "status": "open"}));
+    kinds_v2_merge(&mut f, task);
+    let view = match f.account.view("work").unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    let held: Vec<_> = view.held.iter().map(|r| r.reason.as_str()).collect();
+    assert_eq!((held, view.refused.len()), (vec!["newerFormat"], 0));
+    let read = kinds_v2_read(&f.account);
+    assert_eq!(read["records"]["task"][0]["id"], "x", "{read}");
+    assert_eq!(read["invalid"], 0, "{read}");
+    let session = member_session(&f, &member);
+    assert!(session
+        .begin_write("work", "tally", json!({"n": 1}), Level::Write, f.host.fresh())
+        .is_err());
 }
 
 #[test]
@@ -5176,6 +5459,94 @@ fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
         kinds_v2_read(&project.account)["records"]["task"][0]["value"]["priority"],
         7
     );
+}
+
+/// An app that may write `library` sets no other app's link and no default. What it suggests counts
+/// once one of the owner's own devices accepts it, though the app, not the owner, wrote it.
+#[test]
+fn what_opens_a_library_is_the_owners_to_say() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let library = colophon_core::catalog::namespace("library").unwrap().declaration();
+    let action = f.account.begin_add_namespaces(&[library], &[f.d.clone()], f.host.fresh()).unwrap();
+    run(&mut f.account, &f.host, action);
+    let (app, phone, other) = (f.host.identity(30), f.host.identity(31), f.host.identity(32));
+    for (member, label) in [(&app, "App"), (&phone, "Phone"), (&other, "Other")] {
+        admit(&mut f, member, label, "device", ns_terms("library", "write"), ns_terms("library", "write"));
+    }
+    let registration = json!({"id": "app", "name": "App", "publisher": "P", "link": "app://{id}"});
+    let choice = json!({"id": "notes", "app": "app"});
+    let mut records = Vec::new();
+    let mut writer = member_session(&f, &app);
+    for (kind, payload) in [("app", &registration), ("default", &choice)] {
+        let own = writer.begin_write("library", kind, payload.clone(), Level::Write, f.host.fresh());
+        assert!(matches!(own, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{own:?}");
+        let ask = writer.begin_propose("library", kind, payload.clone(), f.host.fresh()).unwrap().unwrap();
+        records.extend(run(&mut writer, &f.host, ask).records);
+    }
+    let arrive = |account: &mut Account, records: &[HeldRecord]| {
+        let now = account.now_ms();
+        account.merge(Incoming { records: records.to_vec(), ..Default::default() }, now).unwrap();
+    };
+    let shown = |account: &Account| match account.query("library", "read", json!({})).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+
+    // The phone is not yet the owner's by the library's word, and neither is the app.
+    let asked: Vec<String> = writer.proposals("library").into_iter().map(|p| p.id).collect();
+    for member in [&app, &phone] {
+        let mut asker = member_session(&f, member);
+        arrive(&mut asker, &records);
+        let refused = asker.begin_resolution("library", true, &asked, f.host.fresh());
+        assert!(matches!(refused, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{refused:?}");
+    }
+
+    let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &phone, "https://home.example").unwrap();
+    let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
+    let link = f.account.begin_link_member(serde_json::from_slice(&proof).unwrap(), &[f.d.clone()]).unwrap();
+    run(&mut f.account, &f.host, link);
+    let mut owners = member_session(&f, &phone);
+    arrive(&mut owners, &records);
+    let yes = owners.begin_resolution("library", true, &asked, f.host.fresh()).unwrap();
+    records.extend(run(&mut owners, &f.host, yes).records);
+    let read = shown(&owners);
+    assert_eq!(read["invalid"], 0);
+    assert_eq!(read["records"]["default"][0]["value"], json!({"app": "app"}));
+    assert_eq!(read["records"]["app"][0]["value"]["link"], "app://{id}");
+    assert_eq!(read["records"]["app"][0]["updated"]["author"], json!(app));
+
+    // Only its proposer may take a suggestion back, and nobody else says no for the owner.
+    let mut early = member_session(&f, &other);
+    arrive(&mut early, &records[..2]);
+    let no = early.begin_resolution("library", false, &asked, f.host.fresh());
+    assert!(matches!(no, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{no:?}");
+    let mut early = member_session(&f, &app);
+    arrive(&mut early, &records[..2]);
+    let mine = early.begin_resolution("library", false, &asked, f.host.fresh()).unwrap();
+    let mine = run(&mut early, &f.host, mine).records;
+    assert!(early.proposals("library").iter().all(|p| p.state != "pending"));
+    // Whatever clock it wrote, it does not undo the owner's yes.
+    for order in [[&mine, &records], [&records, &mine]] {
+        let mut reader = member_session(&f, &app);
+        order.iter().for_each(|some| arrive(&mut reader, some));
+        assert_eq!(shown(&reader), read);
+    }
+
+    // Every reader says the same, however the records arrive.
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let mut reader = member_session(&f, &app);
+        for i in order {
+            arrive(&mut reader, &records[i..=i]);
+        }
+        assert_eq!(shown(&reader), read, "{order:?}");
+    }
+    // Its own record is still not its to change.
+    let mut writer = member_session(&f, &app);
+    arrive(&mut writer, &records);
+    let moved = json!({"id": "app", "link": "https://elsewhere.example/{id}"});
+    let own = writer.begin_write("library", "app", moved, Level::Write, f.host.fresh());
+    assert!(matches!(own, Err(Failure::Malformed(ref why)) if why.contains("writers: link")), "{own:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5890,6 +6261,18 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
         )
         .unwrap();
     run(&mut copy.account, &copy.host, action);
+    // Its homes take no more records now, so no change may put off the close.
+    let (me, world) = copy.account.law_world();
+    let mut slow = world.law(&me).unwrap().clone();
+    slow.amend_delay = 3_600;
+    let slow = copy
+        .account
+        .begin_law_evidence(LawChange::Amend(slow), vec![], std::slice::from_ref(&copy.d))
+        .unwrap();
+    let slow = copy.account.begin_law(slow.clone(), copy.host.vote(&slow)).unwrap();
+    let signed = copy.host.sign(slow.steps());
+    let slow = copy.account.finish(slow, signed);
+    assert!(matches!(slow, Err(Failure::Malformed(ref why)) if why.contains("successor")), "{slow:?}");
     let evidence = copy
         .account
         .begin_law_evidence(
@@ -6145,6 +6528,8 @@ impl Forger {
 #[test]
 fn a_member_that_fills_the_entry_with_chains_is_still_ended() {
     let (mut f, writer) = with_writer();
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
     let mut session = member_session(&f, &writer);
     let real = write_note(&mut session, &mut f.host, "b9", "Real").records;
     let header = real.iter().find(|r| r.path.starts_with("ops/")).unwrap();
@@ -6163,15 +6548,18 @@ fn a_member_that_fills_the_entry_with_chains_is_still_ended() {
     }
     let now = f.account.now_ms();
     f.account.merge(Incoming { objects: Objects::default(), records }, now).unwrap();
-    // By a change of law that takes its grant away.
+    // By a change of law that takes its grant away, and waits. When it is due it still compares
+    // equal to what this device holds.
     let (me, world) = f.account.law_world();
     let mut law = world.law(&me).unwrap().clone();
     law.grants.retain(|g| g.id != writer);
     let me = [f.d.clone()];
-    let evidence = f.account.begin_law_evidence(LawChange::Amend(law), vec![], &me).unwrap();
+    let evidence = f.account.begin_law_evidence(LawChange::Propose(law), vec![], &me).unwrap();
     assert!(evidence.left_out() > 0);
-    let proofs = f.host.vote(&evidence);
-    f.account.begin_law(evidence, proofs).unwrap();
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    f.account.begin_law_enact(&proposal).unwrap();
 
     // And by the act that ends it.
     let evidence = f.account.begin_end_member(&writer, &me).unwrap();
@@ -7830,6 +8218,25 @@ fn a_joint_owners_key_is_not_removed_without_the_others_say() {
     assert_eq!(law_in_force(&f).amend, colophon_law::Validator::Key(f.d.clone()));
     let refused = f.account.act_preview("key.remove", &json!({"key": f.d})).unwrap_err();
     assert!(refused.detail().contains("add another owner first"), "{refused:?}");
+}
+
+/// Nor where the owners also ask an installed rule: it can't stand in for the one who goes.
+#[test]
+fn a_joint_owner_is_not_removed_from_beside_an_installed_rule() {
+    use colophon_law::Validator::{self, Key};
+    let (mut f, id) = with_joint_owner(0);
+    let rule = json!({"format": "colophon/rule/1", "engine": "abacus/9", "beads": 100});
+    let mut law = colophon_law::file::law_json(&law_in_force(&f));
+    law["amend"] = json!({"both": [law["amend"], {"rule": digest(&canonical(&rule).unwrap()), "with": {}}]});
+    let law = colophon_law::file::parse_law(&law).unwrap();
+    assert_ne!(law.amend, Validator::both(Key(f.d.clone()), Key(id.clone())));
+    let both = [f.d.clone(), id.clone()];
+    let evidence = f.account.begin_law_evidence(LawChange::Amend(law), vec![], &both).unwrap().with_rules([rule]);
+    sign_law(&mut f, evidence);
+    for act in ["key.remove", "device.remove"] {
+        let refused = f.account.act_draft(act, &json!({"key": id})).map(drop).unwrap_err();
+        assert!(refused.detail().contains("nobody could change"), "{act}: {refused:?}");
+    }
 }
 
 /// Rules someone wrote themselves may do that, with a warning. A waiting one is not told as that key's removal.

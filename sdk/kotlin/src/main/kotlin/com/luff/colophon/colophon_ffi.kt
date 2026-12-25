@@ -857,6 +857,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_request_check(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_request_is_plain(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_shown_name(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_session_clock_sample(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_session_default_policy(
@@ -1039,6 +1043,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_next(
@@ -1141,11 +1147,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_rejudged(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_removable_blob_chunks(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_renewal_scope_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_reseal_blob_chunk(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_revision(
     ): Int
@@ -1201,11 +1211,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_call(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_home_call(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_link(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_abort(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_begin_call(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_history_read(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal(
     ): Int
@@ -1352,6 +1366,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountpairing_send_nonce(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountpairing_stage(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_end_live(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_generation(
     ): Int
@@ -1728,6 +1744,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_answer(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`answer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_check_unused(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_homes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_next(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1830,11 +1848,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_rejudged(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_removable_blob_chunks(`ptr`: Long,`held`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_removal_follow_up(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_renewal_scope_json(`ptr`: Long,`member`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_required_blob_fetches(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_reseal_blob_chunk(`ptr`: Long,`namespace`: RustBuffer.ByValue,`digest`: RustBuffer.ByValue,`index`: Long,`plaintext`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_revision(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -1890,12 +1912,16 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_call(`ptr`: Long,`key`: RustBuffer.ByValue,`links`: RustBuffer.ByValue,`audience`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_home_call(`ptr`: Long,`audience`: RustBuffer.ByValue,`method`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`body`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_link(`ptr`: Long,`prior`: RustBuffer.ByValue,`toSigning`: RustBuffer.ByValue,`termsJson`: RustBuffer.ByValue,`notBeforeMs`: Long,`expiresMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_abort(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_begin_call(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`key`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_history_read(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_finish_tool_proposal(`ptr`: Long,`proposal`: Long,`signatures`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_is_locked(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2094,6 +2120,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_constructor_pairingfailurelimiter_open(`sealed`: RustBuffer.ByValue,`deviceKey`: RustBuffer.ByValue,`account`: RustBuffer.ByValue,`floor`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_pairingfailurelimiter_end_live(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_pairingfailurelimiter_generation(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_pairingfailurelimiter_is_live(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2315,6 +2343,10 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_func_now_playing_projection(`bytes`: RustBuffer.ByValue,`nowMs`: Long,`offsetMs`: Long,`errorMs`: Long,`sampleAgeMs`: Long,`maximumProjectionMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_request_check(`request`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_request_is_plain(`request`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
+    external fun uniffi_colophon_ffi_fn_func_account_shown_name(`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_session_clock_sample(`now`: Long,`t`: Long,`echo`: Long,`hold`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2551,6 +2583,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_request_check() and 0xFFFF) != 21044) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_request_is_plain() and 0xFFFF) != 21704) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_shown_name() and 0xFFFF) != 40092) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_session_clock_sample() and 0xFFFF) != 26025) {
@@ -2826,6 +2864,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() and 0xFFFF) != 46719) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() and 0xFFFF) != 32684) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes() and 0xFFFF) != 19345) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2979,6 +3020,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_rejudged() and 0xFFFF) != 45353) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_removable_blob_chunks() and 0xFFFF) != 57067) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() and 0xFFFF) != 53938) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2986,6 +3030,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches() and 0xFFFF) != 25336) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_reseal_blob_chunk() and 0xFFFF) != 61503) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_revision() and 0xFFFF) != 44890) {
@@ -3069,6 +3116,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_call() and 0xFFFF) != 12728) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_home_call() and 0xFFFF) != 34467) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_link() and 0xFFFF) != 48167) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3076,6 +3126,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_begin_call() and 0xFFFF) != 45599) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_history_read() and 0xFFFF) != 36917) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal() and 0xFFFF) != 60281) {
@@ -3295,6 +3348,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountpairing_stage() and 0xFFFF) != 51135) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_end_live() and 0xFFFF) != 49290) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_generation() and 0xFFFF) != 25863) {
@@ -5453,6 +5509,13 @@ public interface AccountEngineInterface {
     fun `exchangeAnswer`(`home`: kotlin.String, `ticket`: kotlin.ULong, `answer`: HttpAnswer): Report
     
     /**
+     * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
+     * After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+     * with nothing.
+     */
+    fun `exchangeCheckUnused`(`home`: kotlin.String)
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     fun `exchangeHomes`(): List<Home>
@@ -5726,6 +5789,14 @@ public interface AccountEngineInterface {
     fun `rejudged`(): List<kotlin.String>
     
     /**
+     * The chunks the host may delete now. Call it holding the store's exclusive lock, with any
+     * batch a crash left half written finished first; `held` is every path the store lists
+     * under that lock. Delete the paths returned before releasing it. The call reads nothing
+     * from the host. Empty when anything is in doubt.
+     */
+    fun `removableBlobChunks`(`held`: List<kotlin.String>, `nowMs`: kotlin.Long): List<kotlin.String>
+    
+    /**
      * The removal follow-up (§17.5): per activation that removed controllers, the current
      * members whose grant a removed key signed and the `approve`/`sign` controllers it added by
      * immediate entries since the transition's anchor. The host offers to remove them in one
@@ -5743,6 +5814,13 @@ public interface AccountEngineInterface {
      * Chunk paths of required blobs this device does not hold.
      */
     fun `requiredBlobFetches`(`namespace`: kotlin.String): List<kotlin.String>
+    
+    /**
+     * Seal chunk `index` (64 KiB each) of a published blob again from its plaintext, for a
+     * device that has the content and lacks chunks: store the result as `begin_blob`'s chunks
+     * are stored. It is byte for byte the chunk the manifest names; other content is `Malformed`.
+     */
+    fun `resealBlobChunk`(`namespace`: kotlin.String, `digest`: kotlin.String, `index`: kotlin.ULong, `plaintext`: kotlin.ByteArray): BlobChunk
     
     /**
      * The revision of a namespace's fold.
@@ -5891,6 +5969,14 @@ public interface AccountEngineInterface {
     fun `beginCall`(`key`: kotlin.ByteArray, `links`: List<ByteString>, `audience`: kotlin.String, `purpose`: kotlin.String, `argsJson`: kotlin.String, `target`: CallTarget, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * Prepare the call for a request the host itself makes, outside a pass, to the home at base
+     * URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)
+     * and exactly `body`, signed by this session's own `key`. 32 bytes of entropy (the request
+     * ID). `finish` judges it by the home's own rule and returns the envelope as `artifact`.
+     */
+    fun `beginHomeCall`(`audience`: kotlin.String, `method`: kotlin.String, `path`: kotlin.String, `body`: kotlin.ByteArray, `key`: kotlin.ByteArray, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
      * Prepare a link (§12): `prior` the chain so far, `to_signing` the next key, `terms_json`
      * the narrowed terms. No entropy. `finish` returns the link envelope as `artifact`.
      */
@@ -5909,6 +5995,12 @@ public interface AccountEngineInterface {
      * `exchange_provide_call`.
      */
     fun `exchangeBeginCall`(`home`: kotlin.String, `ticket`: kotlin.ULong, `key`: kotlin.ByteArray, `entropy`: kotlin.ByteArray): AccountAction
+    
+    /**
+     * Whether this pass read the history `home` showed: its head was accepted and is covered here.
+     * Ask when a pass is done, before the next one starts.
+     */
+    fun `exchangeHistoryRead`(`home`: kotlin.String): kotlin.Boolean
     
     /**
      * Finish a paired suggestion once, with the engine that prepared it.
@@ -7110,6 +7202,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
+     * After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+     * with nothing.
+     */
+    @Throws(AccountException::class)override fun `exchangeCheckUnused`(`home`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_check_unused(
+        it,
+        
+        FfiConverterString.lower(`home`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     @Throws(AccountException::class)override fun `exchangeHomes`(): List<Home> {
@@ -8044,6 +8155,28 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * The chunks the host may delete now. Call it holding the store's exclusive lock, with any
+     * batch a crash left half written finished first; `held` is every path the store lists
+     * under that lock. Delete the paths returned before releasing it. The call reads nothing
+     * from the host. Empty when anything is in doubt.
+     */
+    @Throws(AccountException::class)override fun `removableBlobChunks`(`held`: List<kotlin.String>, `nowMs`: kotlin.Long): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_removable_blob_chunks(
+        it,
+        
+        FfiConverterSequenceString.lower(`held`),
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * The removal follow-up (§17.5): per activation that removed controllers, the current
      * members whose grant a removed key signed and the `approve`/`sign` controllers it added by
      * immediate entries since the transition's anchor. The host offers to remove them in one
@@ -8093,6 +8226,29 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`namespace`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Seal chunk `index` (64 KiB each) of a published blob again from its plaintext, for a
+     * device that has the content and lacks chunks: store the result as `begin_blob`'s chunks
+     * are stored. It is byte for byte the chunk the manifest names; other content is `Malformed`.
+     */
+    @Throws(AccountException::class)override fun `resealBlobChunk`(`namespace`: kotlin.String, `digest`: kotlin.String, `index`: kotlin.ULong, `plaintext`: kotlin.ByteArray): BlobChunk {
+            return FfiConverterTypeBlobChunk.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_reseal_blob_chunk(
+        it,
+        
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`digest`),
+        FfiConverterULong.lower(`index`),
+        FfiConverterByteArray.lower(`plaintext`),_status)
 }
     }
     )
@@ -8606,6 +8762,32 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Prepare the call for a request the host itself makes, outside a pass, to the home at base
+     * URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)
+     * and exactly `body`, signed by this session's own `key`. 32 bytes of entropy (the request
+     * ID). `finish` judges it by the home's own rule and returns the envelope as `artifact`.
+     */
+    @Throws(AccountException::class)override fun `beginHomeCall`(`audience`: kotlin.String, `method`: kotlin.String, `path`: kotlin.String, `body`: kotlin.ByteArray, `key`: kotlin.ByteArray, `entropy`: kotlin.ByteArray): AccountAction {
+            return FfiConverterTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_home_call(
+        it,
+        
+        FfiConverterString.lower(`audience`),
+        FfiConverterString.lower(`method`),
+        FfiConverterString.lower(`path`),
+        FfiConverterByteArray.lower(`body`),
+        FfiConverterByteArray.lower(`key`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Prepare a link (§12): `prior` the chain so far, `to_signing` the next key, `terms_json`
      * the narrowed terms. No entropy. `finish` returns the link envelope as `artifact`.
      */
@@ -8664,6 +8846,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterULong.lower(`ticket`),
         FfiConverterByteArray.lower(`key`),
         FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether this pass read the history `home` showed: its head was accepted and is covered here.
+     * Ask when a pass is done, before the next one starts.
+     */
+    @Throws(AccountException::class)override fun `exchangeHistoryRead`(`home`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_history_read(
+        it,
+        
+        FfiConverterString.lower(`home`),_status)
 }
     }
     )
@@ -13253,6 +13454,12 @@ public object FfiConverterTypeNowPlayingCore: FfiConverter<NowPlayingCore, Long>
 public interface PairingFailureLimiterInterface {
     
     /**
+     * End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+     * it was closed). It stays counted, like any session that ended without a confirmation.
+     */
+    fun `endLive`(`nowMs`: kotlin.Long)
+    
+    /**
      * The ledger's generation, raised by every change: record it beside the sealed ledger.
      */
     fun `generation`(): kotlin.ULong
@@ -13382,6 +13589,24 @@ open class PairingFailureLimiter: Disposable, AutoCloseable, PairingFailureLimit
             UniffiLib.uniffi_colophon_ffi_fn_clone_pairingfailurelimiter(handle, status)
         }
     }
+
+    
+    /**
+     * End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+     * it was closed). It stays counted, like any session that ended without a confirmation.
+     */
+    @Throws(AccountException::class)override fun `endLive`(`nowMs`: kotlin.Long)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_pairingfailurelimiter_end_live(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
+}
+    }
+    
+    
 
     
     /**
@@ -27637,6 +27862,36 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterByteArray.lower(`request`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Whether a membership request can be read and every text in it is one plain line, as it was
+         * signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
+         */ fun `accountRequestIsPlain`(`request`: kotlin.ByteArray): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_request_is_plain(
+    
+        
+        FfiConverterByteArray.lower(`request`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * A name someone else chose, such as a request's label, for a sentence that quotes it: one line of
+         * at most 60 characters, with double curly quotes made straight.
+         */ fun `accountShownName`(`name`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_shown_name(
+    
+        
+        FfiConverterString.lower(`name`),_status)
 }
     )
     }

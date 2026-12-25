@@ -1,5 +1,5 @@
 //! Closed, data-only constraints on a kind's folded records.
-use super::{valid_id, Field, FieldType, FoldContext, KindState, Merge, Record};
+use super::{valid_id, Field, FieldType, FoldContext, KindState, Merge, Record, Source, Writer};
 use crate::model::OperationView;
 use crate::v05::encoding::{is_lower_hex, Obj};
 use crate::v05::{malformed, require, Result};
@@ -13,6 +13,12 @@ pub(super) struct Rules {
     transitions: BTreeMap<String, BTreeMap<String, Choices>>,
     required_when: BTreeMap<(String, String), Choices>,
     writers: BTreeMap<String, Choices>,
+    /// The field in which a write names the operation it was based on.
+    basis: Option<String>,
+    /// Fields a write may change without a basis, if it changes no other.
+    basis_free: Choices,
+    /// Fields that keep the first value they get.
+    once: Choices,
 }
 
 fn object(value: Value) -> Result<Map<String, Value>> {
@@ -62,8 +68,28 @@ fn matches(value: &Value, text: &str) -> bool {
     }
 }
 
+/// Whether two values are the same to every reader: many can't tell `1.0` in a `json` field from `1`,
+/// nor two whole numbers past 2^53 that lie side by side.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
 impl Rules {
-    pub(super) fn parse(value: Value, fields: &BTreeMap<String, Field>) -> Result<Self> {
+    pub(super) fn parse(
+        value: Value,
+        fields: &BTreeMap<String, Field>,
+        merge: Merge,
+        required: &BTreeSet<String>,
+    ) -> Result<Self> {
         let mut obj = Obj::new(value, "kind.rules")?;
         let mut sections = |name| -> Result<Map<String, Value>> {
             obj.opt_value(name)?
@@ -111,18 +137,72 @@ impl Rules {
             rules.writers.insert(
                 name,
                 choices(values, |v| {
-                    v == "any" || v == "controllers" || is_lower_hex(v, 32)
+                    matches!(v, "any" | "controllers" | "maker") || is_lower_hex(v, 32)
                 })?,
             );
+        }
+        if let Some(name) = obj.opt_string("basis")? {
+            require(
+                fields.get(&name).is_some_and(|f| f.ty == FieldType::Scalar(super::Scalar::Id)),
+                "kind.rules: basis names a declared id field",
+            )?;
+            require(merge == Merge::Fields, "kind.rules: basis is for records merged by fields")?;
+            // The first write of a record has nothing to name.
+            require(!required.contains(&name), "kind.rules: the basis field cannot be required")?;
+            rules.basis = Some(name);
+        }
+        if let Some(names) = obj.opt_value("basisFree")? {
+            require(rules.basis.is_some(), "kind.rules: basisFree needs a basis")?;
+            rules.basis_free = choices(names, |f| {
+                fields.contains_key(f) && rules.basis.as_deref() != Some(f)
+            })?;
+        }
+        if let Some(names) = obj.opt_value("once")? {
+            require(merge != Merge::Append, "kind.rules: what is appended is written once anyway")?;
+            rules.once = choices(names, |f| {
+                fields.contains_key(f) && rules.basis.as_deref() != Some(f)
+            })?;
         }
         obj.finish_closed()?;
         Ok(rules)
     }
 
-    fn field_writer(writers: &Choices, author: &str, controller: bool) -> bool {
-        writers.contains("any")
-            || writers.contains(author)
-            || (controller && writers.contains("controllers"))
+    /// Who made the record is not looked up here: a field its `maker` may write keeps nobody out.
+    pub(super) fn may_settle(&self, payload: &Value, merge: Merge, by: Writer<'_>) -> bool {
+        self.writers.iter().all(|(name, writers)| {
+            (merge != Merge::Replace && payload.get(name).is_none())
+                || Self::field_writer(writers, by, true)
+        })
+    }
+
+    /// Whether it says something that only versions since 1.0 can read.
+    pub(super) fn since_v1(&self) -> bool {
+        self.basis.is_some()
+            || !self.basis_free.is_empty()
+            || !self.once.is_empty()
+            || self.writers.values().any(|w| w.contains("maker"))
+    }
+
+    pub(super) fn has_writers(&self) -> bool {
+        !self.writers.is_empty()
+    }
+
+    /// Whether a write that changes these fields has to name its basis.
+    pub(super) fn needs_basis<'a>(&self, mut fields: impl Iterator<Item = &'a str>) -> bool {
+        self.basis.is_some() && !fields.all(|f| f == "id" || self.basis_free.contains(f))
+    }
+
+    pub(super) fn basis(&self) -> Option<&str> {
+        self.basis.as_deref()
+    }
+
+    /// `made`: the author made the record, or is making it now.
+    fn field_writer(writers: &Choices, by: Writer<'_>, made: bool) -> bool {
+        by.unsettled
+            || writers.contains("any")
+            || writers.iter().any(|w| by.is(w))
+            || (by.controller && writers.contains("controllers"))
+            || (made && writers.contains("maker"))
     }
 
     pub(super) fn can_retract(
@@ -131,10 +211,12 @@ impl Rules {
         merge: Merge,
         author: &str,
         controller: bool,
+        made: bool,
     ) -> bool {
+        let by = Writer { author, accepter: None, controller, unsettled: false };
         self.writers.iter().all(|(name, writers)| {
             (merge != Merge::Replace && payload.get(name).is_none())
-                || Self::field_writer(writers, author, controller)
+                || Self::field_writer(writers, by, made)
         })
     }
 
@@ -143,24 +225,41 @@ impl Rules {
         payload: &Map<String, Value>,
         prior: Option<&Record>,
         merge: Merge,
-        author: &str,
-        controller: bool,
+        by: Writer<'_>,
+        at: Option<&Source>,
     ) -> std::result::Result<(), String> {
-        let before = |name: &str| prior.and_then(|r| r.fields.get(name)).map(|(v, _)| v);
-        let after = |name: &str| {
-            payload.get(name).or_else(|| {
-                if merge == Merge::Fields {
-                    before(name)
-                } else {
-                    None
-                }
-            })
+        let before = |name: &str| prior.and_then(|r| r.get(name));
+        let after = |name: &str| match payload.get(name) {
+            None if merge == Merge::Fields => before(name),
+            given => given.filter(|v| !v.is_null()),
         };
+        // Whoever read another state of the record than the one it has here did not decide on this
+        // one. The basis is a field too, so every accepted write leaves its mark in `latest`, as
+        // long as it comes after what it names: one that sorts before it would change some fields
+        // and leave the record open to a second write on the same basis.
+        if let Some(field) = &self.basis {
+            let named = payload.get(field);
+            let latest = prior.and_then(Record::latest);
+            let before = latest.zip(at).is_some_and(|(l, at)| at.position() <= l.position());
+            let latest = latest.map(|s| s.stamp.id.as_str());
+            let free = named.is_none()
+                && !self.needs_basis(payload.keys().map(String::as_str));
+            let stale = before || named.is_some() != latest.is_some() || named.and_then(Value::as_str) != latest;
+            if stale && !free {
+                return Err(format!("basis: {field}"));
+            }
+        }
+        let made = prior.is_none_or(|r| r.maker.as_deref().is_some_and(|maker| by.is(maker)));
         for (field, writers) in &self.writers {
             let writes =
                 payload.contains_key(field) || (merge == Merge::Replace && before(field).is_some());
-            if writes && !Self::field_writer(writers, author, controller) {
+            if writes && !Self::field_writer(writers, by, made) {
                 return Err(format!("writers: {field}"));
+            }
+        }
+        for field in &self.once {
+            if before(field).is_some_and(|v| !after(field).is_some_and(|w| same(v, w))) {
+                return Err(format!("once: {field}"));
             }
         }
         for (field, transitions) in &self.transitions {
@@ -193,6 +292,13 @@ impl Rules {
         Ok(())
     }
 
+    /// Whether a write that takes this field away could ever be accepted.
+    pub(super) fn may_clear(&self, field: &str) -> bool {
+        self.basis() != Some(field)
+            && !self.transitions.contains_key(field)
+            && !self.once.contains(field)
+    }
+
     pub(super) fn widens(&self, old: &Self, fields: &BTreeMap<String, Field>) -> bool {
         // Introducing a restriction on a previously unrestricted field can exclude old writes.
         self.transitions
@@ -213,6 +319,10 @@ impl Rules {
                     None => !fields.contains_key(f) || after.contains("any"),
                 })
             && old.writers.keys().all(|f| self.writers.contains_key(f))
+            && old.basis == self.basis
+            && old.basis_free.is_subset(&self.basis_free)
+            && old.once.is_subset(&self.once)
+            && self.once.iter().all(|f| old.once.contains(f) || !fields.contains_key(f))
             && old
                 .required_when
                 .iter()
@@ -231,9 +341,7 @@ impl KindState {
         context: FoldContext<'_>,
     ) -> Option<Value> {
         let before = self.invalid;
-        let FoldContext {
-            kind, controller, ..
-        } = context;
+        let kind = context.kind;
         self.apply_version(operation, context);
         if self.invalid == before {
             return None;
@@ -247,9 +355,16 @@ impl KindState {
                 Err(detail) => json!({"code": "payload", "detail": detail}),
                 Ok(()) => {
                     let detail = self
-                        .validate(kind, &operation.payload, &operation.author, controller)
+                        .validate(
+                            kind,
+                            &operation.payload,
+                            context.writer(&operation.author),
+                            Some(&context.source(kind, operation)),
+                        )
                         .err()?;
-                    json!({"code": "rule", "detail": detail})
+                    // The word a writer is refused with who has seen the other write already.
+                    let outdated = detail.starts_with("basis: ");
+                    json!({"code": if outdated { "outdated" } else { "rule" }, "detail": detail})
                 }
             },
         };
@@ -270,7 +385,7 @@ impl KindState {
 #[cfg(test)]
 mod tests {
     use super::{KindState, OperationView};
-    use crate::v05::kinds::{Kind, Kinds};
+    use crate::v05::kinds::{Kind, Kinds, Writer};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -300,8 +415,8 @@ mod tests {
             state.validate(
                 &kind,
                 &json!({"id": "x", "status": status}),
-                "writer",
-                false,
+                Writer { author: "writer", accepter: None, controller: false, unsettled: false },
+                None,
             )
         };
         assert!(check("open").is_ok());
