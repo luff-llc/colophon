@@ -25,6 +25,11 @@ use std::collections::BTreeSet;
 /// In the new library's owner directory: the library it was made from, and how far the move got.
 const MARK: &str = "upgrade";
 
+/// Nothing a home or an app answers names its build, so this can only be said.
+const UPDATE_FIRST: &str = "Update every home and app of the library to this version first; this command can't tell which \
+    they run. An older one can't open the new library. Changes made to the old library's keys or access with this version \
+    also stop older apps: they save on their device, and nothing arrives until they are updated";
+
 /// Why a move that is over does not go on.
 const CHANGED: &str = "the old library changed after it was moved and compared, and nothing of that was moved: make \
     the changes again in the new library, or bring them in with `combine --bring-in`, through a key that may import";
@@ -80,6 +85,9 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     let until = earlier.as_ref().filter(|m| m.compared.is_none())
         .map(|m| importer_end(env, &m.library)).transpose()?.flatten();
     result["importUntil"] = json!(until.map(format_date));
+    if earlier.is_none() {
+        result["updateFirst"] = json!(UPDATE_FIRST);
+    }
     let fingerprint = plan.fingerprint()?;
     if earlier.as_ref().and_then(|m| m.compared.as_ref()).is_some_and(|before| *before != fingerprint) {
         result["changedSince"] = json!(true);
@@ -924,6 +932,9 @@ fn text(v: &Value) -> String {
         if v["changedSince"] == true {
             out.push_str(&format!("\nThis can't go on: {CHANGED}."));
             return out;
+        }
+        if let Some(first) = v["updateFirst"].as_str() {
+            out.push_str(&format!("\n{first}."));
         }
         out.push_str(&format!("\nNothing changed yet. To go on: --yes --review {review}"));
     }

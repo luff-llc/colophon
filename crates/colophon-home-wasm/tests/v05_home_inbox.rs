@@ -229,7 +229,7 @@ fn who_follows_is_listed_to_the_librarys_keys_and_devices_only() {
 #[test]
 fn a_signed_call_says_how_far_its_signer_has_read_and_the_host_keeps_its_last_word() {
     let l = library();
-    assert_eq!(call(json!({"op": "limits"}))["reads"], 3);
+    assert_eq!(call(json!({"op": "limits"}))["reads"], colophon_core::v05::readers::READS);
     let device = Some(("member", l.device.as_str()));
     let says = |reads| l.access_to("changes", "GET", None, device, reads);
     let named = says(Some("2; Notes/1.2"));
