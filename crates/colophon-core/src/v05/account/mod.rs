@@ -142,6 +142,9 @@ pub use imports::{BringIn, CombineHost, CombinePlan, CopyPlan, ImportIssue, Impo
 mod upgrade;
 pub use upgrade::{LeftBehind, MergeCheck, NamespaceBefore, NamespaceCheck, UpgradeCheck};
 mod law_view;
+mod lost;
+pub(crate) use lost::HeldRecords;
+pub use lost::{CameSecond, LostChange};
 pub use law_view::LawView;
 mod create;
 mod derived;
@@ -486,6 +489,9 @@ pub struct Account {
     tool_ledger: BTreeMap<String, ToolLedgerEntry>,
     /// The seals to this member that do not hold their epoch's key, by epoch: not tried again.
     bad_shares: BTreeSet<(String, u64, Vec<u8>)>,
+    lost: lost::LostCache,
+    /// The changes that came second the person has answered ([`Account::answer_came_second`]).
+    answered: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Account {
@@ -951,6 +957,8 @@ impl Account {
             first_seen: BTreeMap::new(),
             tool_ledger: BTreeMap::new(),
             bad_shares: BTreeSet::new(),
+            lost: lost::LostCache::default(),
+            answered: BTreeSet::new(),
         };
         a.note_pending();
         Ok(a)

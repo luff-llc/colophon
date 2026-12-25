@@ -425,9 +425,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     private suspend fun currentNotices(): SessionNotices {
         val engine = engine ?: return SessionNotices.empty
-        val keys = localKeyIds()
-        val seq = journal.shownSeq; val shown = journal.shownTransitions
-        val raw = engine.run { it.notices(seq, shown, keys) }
+        val raw = rawNotices() ?: return SessionNotices.empty
         // The member engine that reads the account is not a controller, so the engine reports nothing as vetoable to
         // it. The one-tap veto is the owner controller's: offered when the owner key is a controller with `control` or
         // `recover` and the deadline the engine computed has not passed.
@@ -437,7 +435,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val now = nowMs
         val pending = raw.pending.map { p -> p.copy(vetoable = ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs?.let { now <= it } ?: false)) }
         val activations = raw.activations.filter { it.seq !in journal.seenActivations }
-        return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome), engine.run(::waitingChanges))
+        return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome, raw.cameSecond), engine.run(::waitingChanges))
     }
 
     /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
@@ -455,11 +453,20 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         saveJournal()
         build()
     }
-    private suspend fun rawActivations(): List<SeenActivation> {
-        val engine = engine ?: return listOf()
+    private suspend fun rawActivations(): List<SeenActivation> = rawNotices()?.activations ?: listOf()
+    private suspend fun rawNotices(): Notices? {
+        val engine = engine ?: return null
         val keys = localKeyIds()
         val seq = journal.shownSeq; val shown = journal.shownTransitions
-        return engine.run { it.notices(seq, shown, keys) }.activations
+        return engine.run { it.answerCameSecond(shown); it.notices(seq, shown, keys) }
+    }
+    /** The person was told of these changes that came second, and lets who they would have ended stay. */
+    suspend fun answerCameSecond(changes: List<String>): SessionSnapshot = gated {
+        if (engine == null) return@gated snapshot(lastPhase)
+        loadJournal()
+        journal.shownTransitions = (journal.shownTransitions + changes).distinct()
+        saveJournal()
+        build()
     }
 
     // Host duties (§17.5)
@@ -699,6 +706,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         try {
             if (owner.run { it.controllers() }.none { it.id == ownerId }) throw SessionError.OwnerRequired()
             if (expected != null && (locked || expected !== engine)) throw SessionError.StaleRevision()
+            val answered = journal.shownTransitions
+            owner.run { it.answerCameSecond(answered) }
             unlockOwner(owner, custody, ownerId)
             return body(owner, custody, ownerId)
         } finally {

@@ -1021,10 +1021,7 @@ actor SessionWorker {
         return notices
     }
     private func currentNotices() async throws -> SessionNotices {
-        guard let engine else { return .empty }
-        let keys = await localKeyIDs()
-        let seq = journal.shownSeq, shown = journal.shownTransitions
-        let raw = try await engine.run { try $0.notices(shownSeq: seq, shownTransitions: shown, localKeys: keys) }
+        guard let engine, let raw = try await rawNotices() else { return .empty }
         // The member engine that reads the account is not a controller, so the engine reports nothing as vetoable
         // to it. The one-tap veto is the owner controller's: this device may offer it when the owner key is a
         // controller with `control` or `recover` and the deadline the engine computed has not passed.
@@ -1047,7 +1044,7 @@ actor SessionWorker {
                 || !change.widens.isEmpty || !change.removes.isEmpty
         }
         return SessionNotices(notices: Notices(pending: pending, activations: raw.activations.filter { !journal.seenActivations.contains($0.seq) }, owed: raw.owed,
-                                               controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome),
+                                               controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome, cameSecond: raw.cameSecond),
                               waiting: waiting, mayCancelWaiting: ownerMayVeto, madeHere: waiting.isEmpty ? [] : changesMadeHere())
     }
     /// Marks one activation seen, and nothing else: a pending transition is never dismissed by it (it stays until it is
@@ -1070,11 +1067,25 @@ actor SessionWorker {
             return try await build()
         }
     }
-    private func rawActivations() async throws -> [SeenActivation] {
-        guard let engine else { return [] }
+    private func rawActivations() async throws -> [SeenActivation] { try await rawNotices()?.activations ?? [] }
+    private func rawNotices() async throws -> Notices? {
+        guard let engine else { return nil }
         let keys = await localKeyIDs()
         let seq = journal.shownSeq, shown = journal.shownTransitions
-        return try await engine.run { try $0.notices(shownSeq: seq, shownTransitions: shown, localKeys: keys) }.activations
+        return try await engine.run {
+            try $0.answerCameSecond(changes: shown)
+            return try $0.notices(shownSeq: seq, shownTransitions: shown, localKeys: keys)
+        }
+    }
+    /// The person was told of these changes that came second, and lets who they would have ended stay.
+    func answerCameSecond(_ changes: [String]) async throws -> SessionSnapshot {
+        try await gated {
+            guard engine != nil else { return snapshot(phase: lastPhase) }
+            try loadJournal()
+            journal.shownTransitions += changes.filter { !journal.shownTransitions.contains($0) }
+            try saveJournal()
+            return try await build()
+        }
     }
 
     // MARK: Host duties (§17.5)
@@ -2054,6 +2065,8 @@ actor SessionWorker {
             saved: nil, deviceKey: key, nowMs: nowMs)
         do {
             guard try await owner.run({ try $0.controllers() }).contains(where: { $0.id == ownerID }) else { throw SessionError.ownerRequired }
+            let answered = journal.shownTransitions
+            try await owner.run { try $0.answerCameSecond(changes: answered) }
             if let finalSyncDevice {
                 // Other owner operations already hold the gate. A final sync releases it for network I/O.
                 try await gated {
