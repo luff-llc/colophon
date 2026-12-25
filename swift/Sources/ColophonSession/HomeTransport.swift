@@ -42,6 +42,8 @@ public enum HomeLimits {
     public static let combinePasses = 12
     /// The longest one exchange with one home may take.
     public static let exchangeTime: Duration = .seconds(180)
+    /// The longest a change of the library waits for the homes to take it before it is kept here and sent later.
+    public static let offerTime: Duration = .seconds(15)
 
     /// Whether `endpoint` may be a home: `https`, or `http` to a loopback address when `allowingLoopbackHTTP` (tests and a
     /// home on this machine during development): `localhost`, a literal `127.0.0.0/8` address (four decimal octets) or

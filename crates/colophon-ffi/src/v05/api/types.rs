@@ -716,6 +716,25 @@ record! {
     pub struct HttpAnswer { pub status: u32, pub headers: Vec<Header>, pub body: Vec<u8> }
 }
 record! {
+    /// A home, and the seq up to which it is known to hold this device's history of the library.
+    pub struct HomeHolds { pub home: String, pub seq: u64 }
+}
+record! {
+    /// A change of the library signed here that no home took, so that nothing here kept it. A home
+    /// can have it all the same: keep these, and tell the person when `refused_stands` says so.
+    pub struct RefusedChange { pub seq: u64, pub digest: String }
+}
+record! {
+    /// How an offer ended. `stores` is what to store, whatever became of it. With `refused` (the
+    /// home's code, or `fork` where another device's change came first) the engine holds what
+    /// `dropped` names and the device does not keep it: open the engine again.
+    pub struct OfferResult {
+        pub refused: Option<String>,
+        pub stores: Vec<Store>,
+        pub dropped: Vec<RefusedChange>,
+    }
+}
+record! {
     /// A fault of a home. Which fields are set depends on `kind`: `path` (Mismatch, Conflict,
     /// Race), `feed` (NoProgress, More), `code` (BadObject, Refused), `what` (Refused), `why`
     /// (Malformed), `purpose` and `audience` (Unauthorized), `endpoints` (Redirect), `status`

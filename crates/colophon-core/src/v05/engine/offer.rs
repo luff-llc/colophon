@@ -28,6 +28,15 @@ pub struct RefusedChange {
     pub digest: String,
 }
 
+/// A home, and the seq up to which it is known to hold the library's history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeHolds {
+    /// The home's member ID.
+    pub home: String,
+    /// The newest entry of this device's history it has.
+    pub seq: u64,
+}
+
 /// What became of an [`Offer`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OfferEnd {
@@ -68,6 +77,12 @@ impl<S: RecordSource> Engine<S> {
     /// A longer change than one upload holds is offered up to there, and the exchange that follows
     /// sends the rest.
     pub fn offer(&self, stores: Stores) -> Result<Offer> {
+        self.offer_from(stores, &[])
+    }
+
+    /// [`Engine::offer`] for an engine that is opened for one change and so has met no home: `known`
+    /// is what another engine on this device learned ([`Engine::homes_hold`]).
+    pub fn offer_from(&self, stores: Stores, known: &[HomeHolds]) -> Result<Offer> {
         self.check_ready()?;
         let mut entries = Vec::new();
         let mut uploads = Vec::new();
@@ -82,7 +97,7 @@ impl<S: RecordSource> Engine<S> {
         uploads.sort();
         uploads.truncate(PAGE);
         let uploads: Vec<&Vec<u8>> = uploads.into_iter().map(|(_, bytes)| bytes).collect();
-        let next = if uploads.is_empty() { Vec::new() } else { self.offers(&uploads)? };
+        let next = if uploads.is_empty() { Vec::new() } else { self.offers(&uploads, known)? };
         Ok(Offer {
             stores,
             entries,

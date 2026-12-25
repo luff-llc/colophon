@@ -49,6 +49,8 @@ object HomeLimits {
     const val FINAL_PASSES = 16
     /** The longest one exchange with one home may take. */
     const val EXCHANGE_TIME_MS = 180_000L
+    /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
+    const val OFFER_TIME_MS = 15_000L
 
     /**
      * `https`, or `http` to a loopback address when `allowingLoopbackHttp` (tests): `localhost`, a literal IPv4 address

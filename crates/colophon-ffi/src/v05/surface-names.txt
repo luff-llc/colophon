@@ -90,6 +90,7 @@ AccountEngine.head_digest
 AccountEngine.head_seq
 AccountEngine.history_json
 AccountEngine.homes
+AccountEngine.homes_hold
 AccountEngine.id
 AccountEngine.identity
 AccountEngine.is_load_deferred
@@ -114,6 +115,7 @@ AccountEngine.members
 AccountEngine.missing_covered
 AccountEngine.namespaces_json
 AccountEngine.notices
+AccountEngine.offer_change
 AccountEngine.open
 AccountEngine.open_blob_chunk
 AccountEngine.open_info
@@ -130,6 +132,7 @@ AccountEngine.receipted_by
 AccountEngine.record_due
 AccountEngine.record_verdict
 AccountEngine.refresh
+AccountEngine.refused_stands
 AccountEngine.rejudged
 AccountEngine.removal_follow_up
 AccountEngine.renewal_scope_json
@@ -189,6 +192,9 @@ AccountPairing.stage
 AccountRequest.finish
 AccountRequest.prepare
 AccountRequest.step
+ChangeOffer.answered
+ChangeOffer.end
+ChangeOffer.next
 HomeStream.attempts
 HomeStream.config
 HomeStream.cursor
@@ -614,6 +620,7 @@ object:AccountHistoryRead
 object:AccountLiveWrite
 object:AccountPairing
 object:AccountRequest
+object:ChangeOffer
 object:HomeStream
 object:LibraryGateway
 object:NowPlayingCore
@@ -859,6 +866,7 @@ record:Home.label
 record:Home.primary
 record:Home.status
 record:Home.status_raw
+record:HomeHolds
 record:HostRead
 record:HostRead.bytes
 record:HostRead.error
@@ -964,6 +972,10 @@ record:NowPlayingStep
 record:NowPlayingStep.effects
 record:NowPlayingStep.next_deadline
 record:NowPlayingStep.request
+record:OfferResult
+record:OfferResult.dropped
+record:OfferResult.refused
+record:OfferResult.stores
 record:OpenInfo
 record:Owed
 record:Owed.epoch
@@ -1024,6 +1036,7 @@ record:PrfRequest.rp
 record:PrfRequest.salt
 record:Receipted
 record:RecordVerdict
+record:RefusedChange
 record:RefusedHead
 record:RemovalFollowUp
 record:RemovalFollowUp.anchor_seq

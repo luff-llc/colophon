@@ -353,6 +353,11 @@ test('a due change this device cannot store stays waiting, and the person is tol
     expect(owner.session.lastError).toContain('the disk is full');
     await owner.session.refresh();
     equal(owner.session.notices.waiting.length, 1, 'nothing was half done');
-    equal((await owner.session.worker.recordDue()).notices.waiting.length, 0, 'the next pass finishes it');
+    // The home took the change before this device failed to store it.
+    await settle(owner);
+    equal(owner.session.notices.waiting.length, 0, 'the next sync brings it in');
+    await owner.session.perform({ namespace: 'notes', kind: 'note.put', payloadJson: JSON.stringify({ id: 'a', text: 'a' }) }, owner.session.observedRevision);
+    await settle(owner);
+    equal(await admitted(owner.session), 1, 'and the library goes on');
   } finally { owner.close(); }
 }, 60_000);

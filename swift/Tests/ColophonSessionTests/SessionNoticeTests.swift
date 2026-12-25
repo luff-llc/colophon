@@ -91,6 +91,15 @@ private func activation() -> SeenActivation {
         #expect(seen.title == NoticeWords.writingWaits && seen.lines == [NoticeWords.waits(1)] && seen.controls.isEmpty)
     }
 
+    /// A change the homes refused that the library has after all: that it happened, and that it was seen.
+    @Test func aRefusedChangeThatWasMadeIsTold() async throws {
+        let card = try #require(GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, madeAfterAll: ["ab"])).first)
+        #expect(card.title == NoticeWords.madeAfterAll && card.lines == [NoticeWords.madeAfterAllWhy] && card.controls.map(\.title) == ["I’ve Seen This"])
+        let session = FakeSession(.ready)
+        await GateModel.perform(try #require(card.controls.first).action, session: session, model: LibraryActionModel())
+        #expect(session.acknowledged == 1)
+    }
+
     /// The notices a person must see, as values: words, identifiers, controls.
     @Test func noticesSayWhatThePersonMustSeeAndOfferWhatTheyCanDo() {
         let veto = String(repeating: "cd", count: 32)

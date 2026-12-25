@@ -31,6 +31,8 @@ export const HomeLimits = {
   finalPasses: 16,
   /** The longest one exchange with one home may take, transport included. */
   exchangeTimeMs: 180_000,
+  /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
+  offerTimeMs: 15_000,
   /** The longest one request may take, from the first byte sent to the last byte read. */
   requestTimeMs: 60_000,
 

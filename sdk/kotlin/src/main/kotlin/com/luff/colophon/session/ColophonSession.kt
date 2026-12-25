@@ -732,6 +732,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             // A refused command does not decide the phase: the engine's access check does, on the next refresh.
             is AccountException.Denied -> { set { copy(lastError = e.message) }; refusalRefresh = scope.launch { refresh(false) } }
             is AccountException, is StorageException, is SessionKeyFailure, is KeyCustodyException -> { commandFailureRevision++; fail(e) }
+            // The homes have something this device doesn't, so it catches up before the person makes the change again.
+            is SessionError.ChangeRefused -> { set { copy(lastError = e.message) }; requestSync() }
             else -> set { copy(lastError = e.message) }
         }
     }

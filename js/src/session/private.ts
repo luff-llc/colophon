@@ -72,12 +72,15 @@ export class SessionJournal {
   routes = new Map<string, boolean>();
   /** Removal follow-ups the person answered, by activation seq. */
   answeredRemovals = new Set<bigint>();
+  /** Changes signed here that no home took, the newest: a note for telling the person when one stands after all. */
+  refused: { seq: bigint; digest: string }[] = [];
 
   encode(): Uint8Array {
     return text.encode(JSON.stringify({
       account: this.account ?? null, left: this.left, setupPending: this.setupPending, shownSeq: this.shownSeq.toString(), shownTransitions: this.shownTransitions,
       seenActivations: [...this.seenActivations].map(String), routes: Object.fromEntries(this.routes),
       answeredRemovals: [...this.answeredRemovals].map(String),
+      refused: this.refused.map(r => ({ seq: r.seq.toString(), digest: r.digest })),
     }));
   }
 
@@ -102,6 +105,10 @@ export class SessionJournal {
     j.seenActivations = new Set(seqs(m.seenActivations));
     j.routes = new Map(entries(m.routes).filter((e): e is [string, boolean] => typeof e[1] === 'boolean'));
     j.answeredRemovals = new Set(seqs(m.answeredRemovals));
+    j.refused = (Array.isArray(m.refused) ? m.refused as unknown[] : []).flatMap(r => {
+      const { seq, digest } = Object.fromEntries(entries(r));
+      return typeof digest === 'string' && typeof seq === 'string' && /^[0-9]{1,20}$/.test(seq) ? [{ seq: BigInt(seq), digest }] : [];
+    });
     return j;
   }
 }

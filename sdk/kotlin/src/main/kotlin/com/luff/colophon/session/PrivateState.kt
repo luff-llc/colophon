@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.RefusedChange
 import com.luff.colophon.SavedPart
 import com.luff.colophon.SavedState
 import java.io.ByteArrayOutputStream
@@ -70,11 +71,14 @@ internal class SessionJournal(
     var routes: Map<String, Boolean> = mapOf(),
     /** Removal follow-ups the person answered, by activation seq. */
     var answeredRemovals: Set<ULong> = setOf(),
+    /** Changes signed here that no home took, the newest: a note for telling the person when one stands after all. */
+    var refused: List<RefusedChange> = listOf(),
 ) {
     fun encode(): ByteArray = Json.write(mapOf(
         "account" to account, "left" to left, "shownSeq" to shownSeq.toString(), "shownTransitions" to shownTransitions,
         "seenActivations" to seenActivations.map { it.toString() }, "routes" to routes,
         "answeredRemovals" to answeredRemovals.map { it.toString() },
+        "refused" to refused.map { mapOf("seq" to it.seq.toString(), "digest" to it.digest) },
     )).toByteArray(Charsets.UTF_8)
 
     companion object {
@@ -89,6 +93,10 @@ internal class SessionJournal(
                 seenActivations = (m.list("seenActivations") ?: listOf()).mapNotNull { (it as? String)?.toULongOrNull() }.toSet(),
                 routes = (m.obj("routes") ?: mapOf()).mapNotNull { (k, v) -> (v as? Boolean)?.let { k to it } }.toMap(),
                 answeredRemovals = (m.list("answeredRemovals") ?: listOf()).mapNotNull { (it as? String)?.toULongOrNull() }.toSet(),
+                refused = (m.list("refused") ?: listOf()).mapNotNull { r ->
+                    val change = r as? Map<String, Any?> ?: return@mapNotNull null
+                    RefusedChange(change.string("seq")?.toULongOrNull() ?: return@mapNotNull null, change.string("digest") ?: return@mapNotNull null)
+                },
             )
         }
     }

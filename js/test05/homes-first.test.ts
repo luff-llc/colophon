@@ -1,0 +1,70 @@
+// A change of the library goes to its home before the device keeps it (spec §17.5 "Homes first"): one the home refuses is not
+// kept, one whose answer is lost is, and one the home had after all is told when it comes back.
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { ChangeRefused, HomeTransportError, init, MemoryMedium } from '../src/session/index.js';
+import { BunRelayHost } from './relay-bun.ts';
+import { Device, equal, RelayHome } from './support.ts';
+
+const host = new BunRelayHost();
+beforeAll(async () => { await init(); });
+afterAll(async () => { await host.stopAll(); });
+
+test('a change the home refuses is not kept', async () => {
+  let next: 'refused' | 'taken and refused' | 'taken and lost' | undefined;
+  let now = Date.parse('2026-11-20T09:00:00Z');
+  const relay = await RelayHome.make(host, `https://home.test/v1/accounts/first-${crypto.randomUUID().slice(0, 8)}`, () => now);
+  const real = relay.transport();
+  const transport: typeof real = { send: async (request, signal) => {
+    const upload = request.method === 'POST' && request.url.endsWith('/authority') ? next : undefined;
+    if (!upload) return real.send(request, signal);
+    next = undefined;
+    if (upload !== 'refused') equal((await real.send(request, signal)).status, 200, 'the home took it');
+    if (upload === 'taken and lost') throw new HomeTransportError('offline', 'connection lost');
+    return { status: 422, headers: [], body: new TextEncoder().encode('{"result":"malformed"}') };
+  } };
+  const device = await Device.make({ now: () => now, homes: [{ endpoint: `${relay.base}/`, transport,
+    request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+  const { session } = device;
+  const settle = async (): Promise<void> => {
+    for (let n = 0; n < 8; n++) {
+      now += 1000;
+      const ok = await session.syncNow();
+      await relay.tick();
+      if (ok && session.phase.kind === 'ready' && session.homeIssues.length === 0 && session.homeFaults.length === 0) return;
+    }
+    throw new Error(`did not settle: ${device.describe()}`);
+  };
+  const history = (): string[] => (device.medium as MemoryMedium).listing().map(e => e.path).filter(p => p.startsWith('authority/')).sort();
+  const add = (name: string) => session.performAct('agent.add', { name, holder: { key: `k-${name}` }, scope: { notes: 'read' }, expires: 4102444800, sessions: false });
+  const refused = async (name: string): Promise<void> => {
+    const error = await add(name).then(() => undefined, (e: unknown) => e);
+    expect(error).toBeInstanceOf(ChangeRefused);
+    equal((error as ChangeRefused).refusal, 'malformed', 'the home’s code');
+  };
+  try {
+    await session.create();
+    session.stopSync();
+    await settle();
+
+    const before = history();
+    next = 'refused';
+    await refused('one');
+    expect(history()).toEqual(before);
+    await add('one');
+    await settle();
+
+    next = 'taken and lost';
+    await add('two');
+    await settle();
+
+    const then = history();
+    next = 'taken and refused';
+    await refused('three');
+    expect(history()).toEqual(then);
+    await settle();
+    const told = session.notices.madeAfterAll;
+    equal(told.length, 1, 'the change that was made after all is told');
+    await session.answerCameSecond(told);
+    expect(session.notices.madeAfterAll).toEqual([]);
+  } finally { device.close(); }
+}, 60_000);

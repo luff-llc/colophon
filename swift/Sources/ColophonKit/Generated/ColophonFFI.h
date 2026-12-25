@@ -1142,6 +1142,21 @@ void uniffi_colophon_ffi_fn_method_accountengine_close_aside_run(uint64_t ptr, u
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_combine_run(uint64_t ptr, RustBuffer readers, uint64_t into, uint64_t into_owner, RustBuffer keep_keys, uint64_t host, RustBuffer expires, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOMES_HOLD
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOMES_HOLD
+RustBuffer uniffi_colophon_ffi_fn_method_accountengine_homes_hold(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_OFFER_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_OFFER_CHANGE
+uint64_t uniffi_colophon_ffi_fn_method_accountengine_offer_change(uint64_t ptr, RustBuffer stores, RustBuffer known, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_REFUSED_STANDS
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_REFUSED_STANDS
+int8_t uniffi_colophon_ffi_fn_method_accountengine_refused_stands(uint64_t ptr, RustBuffer change, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_ACCEPT_SEED_TRANSFER
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_ACCEPT_SEED_TRANSFER
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_accept_seed_transfer(uint64_t ptr, uint64_t key, uint64_t pairing, RustBuffer sealed, RustCallStatus *_Nonnull out_status
@@ -1525,6 +1540,31 @@ RustBuffer uniffi_colophon_ffi_fn_method_nowplayingcore_tick(uint64_t ptr, uint6
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_NOWPLAYINGCORE_UPDATE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_NOWPLAYINGCORE_UPDATE
 RustBuffer uniffi_colophon_ffi_fn_method_nowplayingcore_update(uint64_t ptr, RustBuffer playback, uint64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CLONE_CHANGEOFFER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CLONE_CHANGEOFFER
+uint64_t uniffi_colophon_ffi_fn_clone_changeoffer(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FREE_CHANGEOFFER
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FREE_CHANGEOFFER
+void uniffi_colophon_ffi_fn_free_changeoffer(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_CHANGEOFFER_ANSWERED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_CHANGEOFFER_ANSWERED
+void uniffi_colophon_ffi_fn_method_changeoffer_answered(uint64_t ptr, RustBuffer answer, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_CHANGEOFFER_END
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_CHANGEOFFER_END
+RustBuffer uniffi_colophon_ffi_fn_method_changeoffer_end(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_CHANGEOFFER_NEXT
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_CHANGEOFFER_NEXT
+RustBuffer uniffi_colophon_ffi_fn_method_changeoffer_next(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_CLONE_ACCOUNTPAIRING
@@ -3721,6 +3761,24 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_combine_run(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOMES_HOLD
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOMES_HOLD
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_homes_hold(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_OFFER_CHANGE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_OFFER_CHANGE
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_offer_change(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_REFUSED_STANDS
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_REFUSED_STANDS
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_refused_stands(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_ACCEPT_SEED_TRANSFER
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_ACCEPT_SEED_TRANSFER
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer(void
@@ -4108,6 +4166,24 @@ uint16_t uniffi_colophon_ffi_checksum_method_nowplayingcore_tick(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_NOWPLAYINGCORE_UPDATE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_NOWPLAYINGCORE_UPDATE
 uint16_t uniffi_colophon_ffi_checksum_method_nowplayingcore_update(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_CHANGEOFFER_ANSWERED
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_CHANGEOFFER_ANSWERED
+uint16_t uniffi_colophon_ffi_checksum_method_changeoffer_answered(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_CHANGEOFFER_END
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_CHANGEOFFER_END
+uint16_t uniffi_colophon_ffi_checksum_method_changeoffer_end(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_CHANGEOFFER_NEXT
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_CHANGEOFFER_NEXT
+uint16_t uniffi_colophon_ffi_checksum_method_changeoffer_next(void
     
 );
 #endif

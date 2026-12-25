@@ -34,6 +34,7 @@ mod engine;
 mod fault;
 mod gateway;
 mod join;
+mod offer;
 mod pairing;
 mod session;
 #[macro_use]
@@ -59,6 +60,7 @@ pub use fault::{AccountError, REFUSAL_REASONS};
 pub use gateway::*;
 pub use join::*;
 pub use now_playing::*;
+pub use offer::ChangeOffer;
 pub use pairing::{AccountPairing, PairingFailureLimiter, PairingTransferKey};
 pub use sessions::{
     session_clock_sample, session_default_policy, session_validate_policy, SessionAccountView,

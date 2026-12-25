@@ -1392,6 +1392,10 @@ import Observation
         case is ColophonError, is StorageError, is SessionKeyFailure, is KeyCustodyError:
             commandFailureRevision &+= 1
             fail(error)
+        case SessionError.changeRefused:
+            // The homes have something this device doesn't, so it catches up before the person makes the change again.
+            lastError = error.localizedDescription
+            requestSync()
         default: lastError = error.localizedDescription
         }
     }

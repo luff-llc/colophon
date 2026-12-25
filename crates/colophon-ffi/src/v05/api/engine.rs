@@ -99,7 +99,7 @@ fn method(m: Method) -> HttpMethod {
         Method::Put => HttpMethod::Put,
     }
 }
-fn http_request(r: colophon_core::v05::engine::exchange::Request) -> HttpRequest {
+pub(crate) fn http_request(r: colophon_core::v05::engine::exchange::Request) -> HttpRequest {
     HttpRequest {
         ticket: r.ticket,
         home: r.home,
@@ -108,6 +108,18 @@ fn http_request(r: colophon_core::v05::engine::exchange::Request) -> HttpRequest
         headers: headers(&r.headers),
         body: r.body,
     }
+}
+pub(crate) fn response(answer: HttpAnswer) -> R<Response> {
+    bytes_ok(&answer.body, 128 << 20, "a response body")?;
+    let status = u16::try_from(answer.status).map_err(|_| AccountError::bound("status"))?;
+    if answer.headers.len() > 256 {
+        return Err(AccountError::bound("too many headers"));
+    }
+    Ok(Response {
+        status,
+        headers: answer.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+        body: answer.body,
+    })
 }
 pub(crate) fn fault_of(f: &Fault) -> ExchangeFault {
     let mut o = ExchangeFault {
@@ -2112,28 +2124,8 @@ impl AccountEngine {
         ticket: u64,
         answer: HttpAnswer,
     ) -> Result<Report, AccountError> {
-        bytes_ok(&answer.body, 128 << 20, "a response body")?;
-        let status = u16::try_from(answer.status).map_err(|_| AccountError::bound("status"))?;
-        if answer.headers.len() > 256 {
-            return Err(AccountError::bound("too many headers"));
-        }
-        let hs = answer
-            .headers
-            .into_iter()
-            .map(|h| (h.name, h.value))
-            .collect();
-        self.run(|e| {
-            let r = e.exchange_answer(
-                &home,
-                ticket,
-                Response {
-                    status,
-                    headers: hs,
-                    body: answer.body,
-                },
-            )?;
-            Ok(report(&r))
-        })
+        let answer = response(answer)?;
+        self.run(|e| Ok(report(&e.exchange_answer(&home, ticket, answer)?)))
     }
     /// Queue the pulls of the chunks of a blob this device lacks. Returns how many.
     pub fn exchange_want_blob(

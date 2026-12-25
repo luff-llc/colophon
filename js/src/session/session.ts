@@ -1,4 +1,4 @@
-import { KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
+import { ChangeRefused, KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { base64url, keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
 import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
@@ -663,7 +663,11 @@ export class ColophonSession {
       void this.refresh();
     } else if (isAccountFault(error) || error instanceof StorageError || error instanceof KeyCustodyError) {
       this.commandFailureRevision++; this.fail(error);
-    } else this.set({ lastError: describe(error) });
+    } else {
+      this.set({ lastError: describe(error) });
+      // The homes have something this device doesn't, so it catches up before the person makes the change again.
+      if (error instanceof ChangeRefused) this.requestSync();
+    }
   }
   private fail(error: unknown): void {
     // A stopped account refuses every write (`newerFormat`) and every call (`unavailable`): that is the stopped phase the

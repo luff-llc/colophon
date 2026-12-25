@@ -1191,7 +1191,7 @@ import os
         switch error {
         case is EarlierHomeUnreachable: .earlierUnreachable
         case CombineFailure.homeRequired, HomeTransportError.offline, SessionError.syncRequired: .keptUnreachable
-        case SessionError.destinationChanged, SessionError.staleRevision: .changed
+        case SessionError.destinationChanged, SessionError.staleRevision, SessionError.changeRefused: .changed
         default: .couldNotFinish
         }
     }
@@ -4010,7 +4010,7 @@ import os
     static func cause(of error: any Error) -> LibraryNotice.Cause? {
         switch error {
         case SessionError.notReady: .libraryDidNotOpen
-        case SessionError.destinationChanged, SessionError.staleRevision: .changedMeanwhile
+        case SessionError.destinationChanged, SessionError.staleRevision, SessionError.changeRefused: .changedMeanwhile
         case StorageError.downloading: .iCloudStopped
         case is EarlierHomeUnreachable: .earlierHomeUnreachable
         case CombineFailure.homeRequired, is HomeTransportError, is JoinError: .homeUnreachable

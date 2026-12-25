@@ -279,7 +279,7 @@ internal class DeviceMachine {
                 else -> Fault.Unexpected("JoinError.Rejected.${error.code}")
             }
             is java.io.IOException -> Fault.Offline
-            is SessionError.DestinationChanged, is SessionError.StaleRevision -> Fault.LibraryChanged
+            is SessionError.DestinationChanged, is SessionError.StaleRevision, is SessionError.ChangeRefused -> Fault.LibraryChanged
             is StorageException -> Fault.StorageUnavailable
             else -> Fault.Unexpected(error::class.qualifiedName ?: error::class.java.name)
         }
