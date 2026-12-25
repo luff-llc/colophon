@@ -177,6 +177,9 @@ pub fn pairing_tools(device: &[Spec], propose: bool, namespaces: Option<&[String
 /// The longest name a chat app takes for a tool.
 pub const CHAT_NAME: usize = 64;
 
+/// How many tools that are left out are named.
+const MAX_LEFT_OUT: usize = 20;
+
 /// The `_meta` key of a tool list that says which tools it leaves out, and why.
 pub const LEFT_OUT_META: &str = "colophon/leftOut";
 
@@ -195,7 +198,7 @@ pub struct ChatNames {
 }
 
 /// `tools` under names every chat app takes. A tool is left out where another one would have the same name, unless
-/// that is its own name already, and where its name is longer than [`CHAT_NAME`].
+/// that is its own name already, and where its name is longer than [`CHAT_NAME`] or doesn't begin with a letter.
 pub fn chat_names(tools: &[Spec]) -> ChatNames {
     let mut out = ChatNames::default();
     for tool in tools {
@@ -203,11 +206,22 @@ pub fn chat_names(tools: &[Spec]) -> ChatNames {
         let other = tools.iter().find(|t| t.name != tool.name && chat_name(&t.name) == name);
         if name.len() > CHAT_NAME {
             out.left_out.push(format!("{}: chat apps take names of at most {CHAT_NAME} characters", tool.name));
+        } else if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            out.left_out.push(format!("{}: chat apps take names that begin with a letter", tool.name));
         } else if let Some(other) = other.filter(|_| tool.name != name) {
             out.left_out.push(format!("{}: {} would have the same name, {name}", tool.name, other.name));
         } else {
             out.tools.push(Spec { name, ..tool.clone() });
         }
+    }
+    // The list goes to the chat app each time: a few sentences say enough.
+    let more = out.left_out.len().saturating_sub(MAX_LEFT_OUT);
+    if more > 0 {
+        out.left_out.truncate(MAX_LEFT_OUT);
+        out.left_out.push(format!("and {more} more"));
+    }
+    for why in &mut out.left_out {
+        *why = why.chars().take(300).collect();
     }
     out
 }
@@ -525,6 +539,11 @@ mod tests {
         let tools = list(&[&fits, &long]);
         assert_eq!(offered(&tools), [chat_name(&fits)]);
         assert!(from_chat(&tools, &chat_name(&long)).is_none() && chat_names(&tools).left_out[0].contains("at most 64"));
+        let tools = list(&["9lives__x", "_a__b", ".a__b", "a__b"]);
+        assert_eq!((offered(&tools), chat_names(&tools).left_out.len()), (vec!["a__b".to_string()], 3));
+        let many: Vec<String> = (0..30).map(|n| format!("{n}__{}", "x".repeat(120))).collect();
+        let left_out = chat_names(&list(&many.iter().map(String::as_str).collect::<Vec<_>>())).left_out;
+        assert!(left_out.len() == 21 && left_out[20] == "and 10 more" && left_out.iter().all(|w| w.len() <= 300));
     }
 
     #[test]

@@ -262,7 +262,7 @@ protocol is outside this document.
 A tool's name is the CLI's with `_` for every other character than a letter or digit: `reading.saved__items` is
 offered as `reading_saved__items`, since chat apps refuse dots, some of them the whole connection. The device finds
 the tool in its own list, and takes the CLI's name too. A tool is left out when another one would get the same name
-or the name is longer than 64 characters; the list's `_meta["colophon/leftOut"]` says so.
+or the name is longer than 64 characters or doesn't begin with a letter; the list's `_meta["colophon/leftOut"]` says so.
 
 An app can bring its own tools to that endpoint: `colophon mcp --relay <origin> --through <command>`. The
 command is an MCP server on standard input and output (one JSON-RPC message a line) that holds no key.
@@ -288,7 +288,8 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   without another yes.
 - For the library, the program asks back on the same pipe while it answers, naming the message by the `id` it got:
   `{"jsonrpc": "2.0", "id": "a", "method": "colophon/call", "params": {"message": 7, "tool": "notes__get", "input": {}, "requestId": "…"}}`
-  (`input` and `requestId` may be left out). The answer's `result` is the JSON `colophon --json call` prints:
+  (`input` and `requestId` may be left out). `tool` is the CLI's name, dots included. Chat apps get only the program's
+  own tools from such a server, never the library's, so the two can't share a name. The answer's `result` is the JSON `colophon --json call` prints:
   `{"ok": true, "tool", "result", …}`, or `{"ok": false, "reason", "detail"}` for a refusal. A request that isn't of this shape, or
   names another message, gets a JSON-RPC `error`. Every one is answered. Reads are answered; a write is kept as a suggestion of that
   chat app where it may suggest, and refused elsewhere. Nothing is written at once, even when the key could.

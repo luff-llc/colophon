@@ -508,6 +508,52 @@ impl Transport for ByRoad {
     }
 }
 
+/// A chat app calls a tool by the name it was offered, or by the tool's own, and reaches nothing more by either.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_chat_app_calls_tools_by_names_it_can_take() {
+    let g = garden();
+    let owner = g.tmp.join("reader");
+    let made = g.run(&owner, &["create", "--home", ORIGIN, "--namespaces", "reading.saved,reading.books"]);
+    let account = made["account"].as_str().unwrap();
+    let helper = g.tmp.join("helper");
+    let asked = g.run(&helper, &[
+        "request", "--account", account, "--home", &format!("{ORIGIN}/v1/libraries/{account}"), "--label", "Reader", "--read", "reading.saved,reading.books",
+        "--write", "reading.saved",
+    ]);
+    g.run(&owner, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    g.run(&helper, &["sync"]);
+    let mut e = env(&helper, g.relay.port);
+    let session = colophon_cli::host::Session::open(&e, colophon_cli::dir::select_member(&helper, None).unwrap()).unwrap();
+    let mut member = MemberTools { env: &mut e, session, synced_ms: None, agent: None, hears: false };
+    let served = ["reading.saved".to_string()];
+    let mut ask = |propose: bool, method: &str, params: Value| {
+        let from = Paired { id: "a".into(), name: "Chat".into(), allowed: Allowed { propose, save: Vec::new() } };
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string().into_bytes();
+        colophon_cli::relay::answer_call(&mut member, &GatewayCall { call: 1, from, body }, Some(&served)).unwrap()["result"].clone()
+    };
+    let list = ask(false, "tools/list", json!({}));
+    let names: Vec<&str> = list["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"reading_saved__items") && names.iter().all(|n| n.starts_with("reading_saved__")), "{names:?}");
+    assert!(list.get("_meta").is_none(), "{list}");
+    for name in ["reading_saved__items", "reading.saved__items"] {
+        let r = ask(false, "tools/call", json!({"name": name, "arguments": {}}));
+        assert_eq!((&r["isError"], &r["structuredContent"]["tool"]), (&json!(false), &json!("reading.saved__items")), "{name}: {r}");
+    }
+    // A section that isn't served, and a change where the chat app may only read: by neither name.
+    let change = a_change(&ask(true, "tools/list", json!({})));
+    for name in ["reading_books__books", "reading.books__books", &change, &change.replace("reading_saved", "reading.saved")] {
+        let r = ask(false, "tools/call", json!({"name": name, "arguments": {}}));
+        assert_eq!(r["structuredContent"]["reason"], "outOfScope", "{name}: {r}");
+    }
+}
+
+/// The first tool of a list that suggests something.
+fn a_change(list: &Value) -> String {
+    let tools = list["tools"].as_array().unwrap();
+    tools.iter().find(|t| t["_meta"]["colophon/effect"] == "propose").unwrap()["name"].as_str().unwrap().to_string()
+}
+
 /// What the relay server knows of the pairings: they stand for so many more looks, and may use these tools.
 struct Known {
     looks: u32,
