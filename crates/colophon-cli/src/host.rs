@@ -696,21 +696,30 @@ impl Session {
     /// Say it where a change that a home had refused to any key or device here stands after all: that home, or
     /// another, had it.
     fn refused_that_stand(&self, env: &mut Env) -> CliResult<()> {
-        let mut told = false;
+        let mut told: Vec<String> = Vec::new();
         for dir in crate::dir::list_members(&env.root)?.into_iter().filter(|dir| dir.account == self.dir.account) {
             let mut noted = state::refused_changes(&dir)?;
             let before = noted.len();
-            noted.retain(|c| !self.engine.refused_stands(c));
+            let mut made = Vec::new();
+            noted.retain(|c| match self.engine.refused_stands(c) {
+                Some(change) => {
+                    made.push(change.text);
+                    false
+                }
+                None => true,
+            });
             if noted.len() == before {
                 continue;
             }
-            if !told {
-                env.say(
-                    "A change of the library that its home had refused was made after all, so don't make it again. \
+            made.retain(|text| !told.contains(text));
+            if !made.is_empty() {
+                env.say(&format!(
+                    "A change of the library that its home had refused was made after all, so don't make it again: {} \
                      `colophon log` and `colophon members` show the library as it is now.",
-                );
+                    made.join(" ")
+                ));
             }
-            told = true;
+            told.extend(made);
             state::keep_refused_changes(&dir, &noted)?;
         }
         Ok(())

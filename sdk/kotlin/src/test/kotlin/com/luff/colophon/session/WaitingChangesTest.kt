@@ -129,9 +129,13 @@ class WaitingChangesTest {
             repeat(3) { settle(owner, relay) }
             assertEquals(1, sent, "signed and sent once")
             assertEquals("malformed", owner.session.state.value.notices.heldOff)
+            owner.session.retryHeldOff()
+            assertEquals(null, owner.session.state.value.notices.heldOff)
+            repeat(2) { settle(owner, relay) }
+            assertEquals(2, sent, "the person asked for it now")
             now.addAndGet(86_500_000)
             repeat(2) { settle(owner, relay) }
-            assertEquals(2, sent, "and once more a day later")
+            assertEquals(3, sent, "and once more a day later")
             refusing = false
             now.addAndGet(86_500_000)
             repeat(2) { settle(owner, relay) }

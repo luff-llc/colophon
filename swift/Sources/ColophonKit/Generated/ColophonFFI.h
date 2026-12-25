@@ -1209,7 +1209,7 @@ uint64_t uniffi_colophon_ffi_fn_method_accountengine_offer_change(uint64_t ptr, 
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_REFUSED_STANDS
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_REFUSED_STANDS
-int8_t uniffi_colophon_ffi_fn_method_accountengine_refused_stands(uint64_t ptr, RustBuffer change, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_colophon_ffi_fn_method_accountengine_refused_stands(uint64_t ptr, RustBuffer change, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_ACCEPT_SEED_TRANSFER

@@ -1157,7 +1157,7 @@ actor SessionWorker {
         }
         let refused = journal.refused ?? []
         let made = try await engine.run { account in
-            try refused.filter { try account.refusedStands(change: RefusedChange(seq: $0.seq, digest: $0.digest)) }.map(\.digest)
+            try refused.compactMap { try account.refusedStands(change: RefusedChange(seq: $0.seq, digest: $0.digest)) }
         }
         return SessionNotices(notices: Notices(pending: pending, activations: raw.activations.filter { !journal.seenActivations.contains($0.seq) }, owed: raw.owed,
                                                controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome, cameSecond: raw.cameSecond),
@@ -1201,6 +1201,17 @@ actor SessionWorker {
             try loadJournal()
             journal.shownTransitions += changes.filter { !journal.shownTransitions.contains($0) }
             journal.refused?.removeAll { changes.contains($0.digest) }
+            try saveJournal()
+            return try await build()
+        }
+    }
+
+    /// The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it.
+    func retryHeldOff() async throws -> SessionSnapshot {
+        try await gated {
+            guard engine != nil else { return snapshot(phase: lastPhase) }
+            try loadJournal()
+            journal.heldOff = nil
             try saveJournal()
             return try await build()
         }

@@ -1967,7 +1967,7 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_offer_change(`ptr`: Long,`stores`: RustBuffer.ByValue,`known`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_refused_stands(`ptr`: Long,`change`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_accept_seed_transfer(`ptr`: Long,`key`: Long,`pairing`: Long,`sealed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_call(`ptr`: Long,`key`: RustBuffer.ByValue,`links`: RustBuffer.ByValue,`audience`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,`target`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -3244,7 +3244,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_offer_change() and 0xFFFF) != 25715) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_refused_stands() and 0xFFFF) != 13674) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_refused_stands() and 0xFFFF) != 63082) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer() and 0xFFFF) != 36683) {
@@ -6166,9 +6166,9 @@ public interface AccountEngineInterface {
     fun `offerChange`(`stores`: List<Store>, `known`: List<HomeHolds>): ChangeOffer
     
     /**
-     * Whether a change that the homes refused (`OfferResult.dropped`) stands in the library after all.
+     * The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
      */
-    fun `refusedStands`(`change`: RefusedChange): kotlin.Boolean
+    fun `refusedStands`(`change`: RefusedChange): LostChange?
     
     /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
@@ -9110,10 +9110,10 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Whether a change that the homes refused (`OfferResult.dropped`) stands in the library after all.
+     * The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
      */
-    @Throws(AccountException::class)override fun `refusedStands`(`change`: RefusedChange): kotlin.Boolean {
-            return FfiConverterBoolean.lift(
+    @Throws(AccountException::class)override fun `refusedStands`(`change`: RefusedChange): LostChange? {
+            return FfiConverterOptionalTypeLostChange.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_refused_stands(
@@ -19830,7 +19830,7 @@ public object FfiConverterTypeLiveWritten: FfiConverterRustBuffer<LiveWritten> {
 
 
 /**
- * One change of the library made here that did not happen.
+ * One change of the library made here that did not happen, or that did although the homes refused it.
  */
 data class LostChange (
     val `id`: kotlin.String
@@ -26482,6 +26482,38 @@ public object FfiConverterOptionalTypeLibraryExpirySpec: FfiConverterRustBuffer<
         } else {
             buf.put(1)
             FfiConverterTypeLibraryExpirySpec.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeLostChange: FfiConverterRustBuffer<LostChange?> {
+    override fun read(buf: ByteBuffer): LostChange? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeLostChange.read(buf)
+    }
+
+    override fun allocationSize(value: LostChange?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeLostChange.allocationSize(value)
+        }
+    }
+
+    override fun write(value: LostChange?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeLostChange.write(value, buf)
         }
     }
 }

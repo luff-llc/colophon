@@ -622,11 +622,17 @@ export class ColophonSession {
     try { this.apply(await this.worker.acknowledgeActivation(seq)); } catch (error) { this.set({ lastError: describe(error) }); }
   }
   /**
-   * Records that the person was told of these changes that came second (`notices.cameSecond.changes`, by ID). Who they
+   * Records that the person was told of these changes that came second (`notices.cameSecond.changes`, `notices.madeAfterAll`, by ID). Who they
    * would have ended may stay, so what was held back for that goes out.
    */
   async answerCameSecond(changes: string[]): Promise<void> {
     try { this.apply(await this.worker.answerCameSecond(changes)); this.requestSync(); } catch (error) { this.set({ lastError: describe(error) }); }
+  }
+  /** Tries now what the homes refused of this device's own work for the library (`notices.heldOff`), for a person who doesn't want to wait. */
+  async retryHeldOff(): Promise<void> {
+    try { this.apply(await this.worker.retryHeldOff()); } catch (error) { this.set({ lastError: describe(error) }); return; }
+    this.requestSync();
+    this.scheduler.run(this.dueJob, 'foreground');
   }
   /**
    * Writes again, with its date, what this device wrote after a change that came second and the library can't take

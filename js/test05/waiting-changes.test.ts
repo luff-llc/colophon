@@ -105,17 +105,21 @@ test('a home that refuses the key the library owes gets it once, not with every 
     for (let n = 0; n < 3; n++) await settle(owner);
     equal(sent, 1, 'signed and sent once');
     equal(owner.session.notices.heldOff, 'malformed', 'the person can see that the home refuses');
+    await owner.session.retryHeldOff();
+    equal(owner.session.notices.heldOff, undefined, 'the person asks for it now');
+    for (let n = 0; n < 2; n++) await settle(owner);
+    equal(sent, 2, 'so it is sent again, once');
     later(86_500_000);
     for (let n = 0; n < 2; n++) await settle(owner);
-    equal(sent, 2, 'and once more a day later');
+    equal(sent, 3, 'and once more a day later');
     later(86_500_000);
     status = 409;
     for (let n = 0; n < 2; n++) await settle(owner);
-    equal(sent, 3, 'another device came first, says the home');
+    equal(sent, 4, 'another device came first, says the home');
     equal(owner.session.notices.heldOff, undefined, 'the next sync settles that');
     later(3_700_000);
     await settle(owner);
-    equal(sent, 3, 'not sent again');
+    equal(sent, 4, 'not sent again');
     equal(owner.session.notices.heldOff, 'fork', 'but it stays');
     refusing = false;
     const notes = owner.session.worker as unknown as { journal: { refused: unknown[] } };
@@ -375,6 +379,35 @@ test('a passkey that stays confirms the new lock, and only when the person finis
     equal(owner.session.notices.waiting.length, 0, 'the removal is in force');
     equal(owner.session.notices.vaultRetiring, false, 'under a new lock');
     expect(passkey.asked).toBeGreaterThan(asked);
+  } finally { owner.close(); }
+}, 60_000);
+
+test('a due change that the home refuses is sent once, and again when the person asks', async () => {
+  let refusing = false, sent = 0;
+  const { owner, settle, later } = await library({ through: home => ({ send: async (request, signal) => {
+    if (!refusing || request.method !== 'POST' || !request.url.endsWith('/authority')) return home.send(request, signal);
+    sent++;
+    return { status: 422, headers: [], body: new TextEncoder().encode('{"result":"malformed"}') };
+  } }) });
+  try {
+    await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
+    await owner.session.addController(await WebCryptoKeyProvider.generate(), 'Tablet', [glue.ControllerRole.Approve]);
+    await settle(owner);
+    later(3_700_000);
+    refusing = true;
+    for (let n = 0; n < 3; n++) await owner.session.worker.recordDue();
+    equal(sent, 1, 'signed and sent once');
+    await owner.session.refresh();
+    equal(owner.session.notices.heldOff, 'malformed', 'the person can see that the home refuses');
+    equal(owner.session.notices.waiting.length, 1, 'it stays waiting');
+    refusing = false;
+    await owner.session.worker.recordDue();
+    equal(owner.session.notices.waiting.length, 1, 'and is not tried by itself');
+    await owner.session.retryHeldOff();
+    await owner.session.worker.recordDue();
+    await owner.session.refresh();
+    equal(owner.session.notices.waiting.length, 0, 'the person asked, so it is in force');
+    equal(owner.session.notices.heldOff, undefined, 'nothing is held off');
   } finally { owner.close(); }
 }, 60_000);
 

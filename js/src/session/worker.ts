@@ -6,7 +6,7 @@ import { withExclusiveLock } from './locks.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
 import { SavedStateCache, SessionJournal, type SavedUpdate } from './private.js';
 import type {
-  AccountDenial, AccountMember, AccountStop, CallNeed, Controller, Created, EpochAgreement, ExchangeStep, HistoryReport, Home, KeyDescriptor, Notices, Policy,
+  AccountDenial, AccountMember, AccountStop, CallNeed, Controller, Created, EpochAgreement, ExchangeStep, HistoryReport, Home, KeyDescriptor, LostChange, Notices, Policy,
   PrfRequest, RemovalFollowUp, Report, RequestInfo, SealedSeed, SigningStep, SlotInfo, Standing, Status, Store, UnlockInput, Written, NamespaceRevision, HttpRequest,
 } from './records.js';
 import { closeAll, withEntropy } from './secrets.js';
@@ -503,8 +503,8 @@ export class SessionWorker {
     const pending = raw.pending.map(p => ({ ...p, vetoable: ownerMayVeto && p.fullSet !== true && p.vetoDeadlineMs !== undefined && now <= p.vetoDeadlineMs }));
     const activations = raw.activations.filter(a => !this.journal.seenActivations.has(a.seq));
     const waiting = waitingChanges(engine);
-    const made = this.journal.refused.filter(r => engine.run(e => e.refused_stands(new glue.RefusedChange(r.seq, r.digest))));
-    return noticesFrom({ ...raw, pending, activations }, waiting, made.map(r => r.digest), this.toldHeldOff(engine));
+    const made = this.journal.refused.flatMap(r => plain<LostChange | undefined>(engine.run(e => e.refused_stands(new glue.RefusedChange(r.seq, r.digest)))) ?? []);
+    return noticesFrom({ ...raw, pending, activations }, waiting, made, this.toldHeldOff(engine));
   }
 
   /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
@@ -534,6 +534,17 @@ export class SessionWorker {
       await this.loadJournal();
       this.journal.shownTransitions = [...new Set([...this.journal.shownTransitions, ...changes])];
       this.journal.refused = this.journal.refused.filter(r => !changes.includes(r.digest));
+      await this.saveJournal();
+      return this.build();
+    });
+  }
+
+  /** The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it. */
+  retryHeldOff(): Promise<SessionSnapshot> {
+    return this.gated(async () => {
+      if (!this.engine) return this.snapshot(this.lastPhase);
+      await this.loadJournal();
+      this.journal.heldOff = [];
       await this.saveJournal();
       return this.build();
     });

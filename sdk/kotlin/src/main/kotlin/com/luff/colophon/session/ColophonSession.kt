@@ -690,11 +690,19 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         try { apply(worker.acknowledgeActivation(seq)) } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
     }
     /**
-     * Records that the person was told of these changes that came second (`notices.cameSecond.changes`, by ID). Who they
+     * Records that the person was told of these changes that came second (`notices.cameSecond.changes`, `notices.madeAfterAll`, by ID). Who they
      * would have ended may stay, so what was held back for that goes out.
      */
     suspend fun answerCameSecond(changes: List<String>) = facade {
         try { apply(worker.answerCameSecond(changes)); requestSync() } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
+    }
+    /** Tries now what the homes refused of this device's own work for the library (`notices.heldOff`), for a person who doesn't want to wait. */
+    suspend fun retryHeldOff() = facade {
+        try {
+            apply(worker.retryHeldOff())
+            requestSync()
+            steps.trySend { it.fire(dueJob, JobTrigger.TIME) }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
     }
     /**
      * Writes again, with its date, what this device wrote after a change that came second and the library can't take

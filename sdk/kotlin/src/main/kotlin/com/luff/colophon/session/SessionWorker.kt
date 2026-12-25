@@ -534,7 +534,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val pending = raw.pending.map { p -> p.copy(vetoable = ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs?.let { now <= it } ?: false)) }
         val activations = raw.activations.filter { it.seq !in journal.seenActivations }
         return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome, raw.cameSecond), engine.run(::waitingChanges),
-            engine.run { e -> journal.refused.filter(e::refusedStands) }.map { it.digest }, toldHeldOff(engine))
+            engine.run { e -> journal.refused.mapNotNull(e::refusedStands) }, toldHeldOff(engine))
     }
 
     /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
@@ -565,6 +565,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         loadJournal()
         journal.shownTransitions = (journal.shownTransitions + changes).distinct()
         journal.refused = journal.refused.filter { it.digest !in changes }
+        saveJournal()
+        build()
+    }
+
+    /** The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it. */
+    suspend fun retryHeldOff(): SessionSnapshot = gated {
+        if (engine == null) return@gated snapshot(lastPhase)
+        loadJournal()
+        journal.heldOff = listOf()
         saveJournal()
         build()
     }
