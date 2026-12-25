@@ -350,13 +350,14 @@ and a chat app without a program with the tool `<section>__suggest`, offered whe
 - The home gets one request for each new group, none for its calls, and one catch-up before. With `"published": false` the
   list is kept on this computer: ask again with the same ID to send it.
 - A list that can't be finished in time, or stops for another reason, is `{"ok": false, "reason", "list", "groups"}`
-  (`unfinished` when the time was over): a group whose `proposal` is null was not made, the others stand. Ask again with
-  the same ID.
+  (`unfinished` when the time was over): a group whose `proposal` is null was not made, the others stand. Those may still wait on this computer (`"published": false`). Ask again
+  with the same ID: it makes the rest and sends all of it.
 - `budgetSpent`, with `left` and `needed`: the key may not make that many more suggestions, and none was made.
 - Before 1.0 a list is refused as `cannotGroup`. Suggest one by one there.
 
 The owner sees who asked on any device, since every suggestion of a chat app in a 1.0 library says it (`from`), one alone
-too. `colophon accept --namespace <section> --list <id>` says yes to all of a list that still fits, group by group, and names
+too. `colophon proposals` gives that name and the list's title (`list`) fit to be shown; in the `payload` they stand as the
+suggester signed them, and an app that shows those cleans them first, as it does a device's label. `colophon accept --namespace <section> --list <id>` says yes to all of a list that still fits, group by group, and names
 the rest; its answer gives the records as they were just before. `decline --list` declines what is open.
 A list ID that two keys used is refused there: name the proposals.
 

@@ -900,6 +900,16 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let cancelled = who["told"].as_array().unwrap().iter().find(|m| m["method"] == "notifications/cancelled").unwrap();
     assert_eq!(cancelled["params"]["requestId"].as_u64().unwrap() + 1, who["id"].as_u64().unwrap(), "nothing came between");
 
+    // A list the time doesn't suffice for: what was made is said and stays, and the same request makes the rest.
+    let long = json!({"list": {"requestId": "l2", "groups": (0..64).map(|n| json!({"calls": [{"tool": "garden__chore", "input": {"title": format!("Bed {n}")}}]})).collect::<Vec<_>>()}});
+    let part = got(send(&mut quick, &library, "a", true, STANDS, tool("ask", long.clone())).unwrap());
+    let made = |v: &Value| v["groups"].as_array().unwrap().iter().filter(|g| g["proposal"].is_string()).count();
+    assert_eq!((&part["ok"], &part["reason"], &part["published"]), (&json!(false), &json!("unfinished"), &json!(false)), "{part}");
+    assert!((1..64).contains(&made(&part)), "{part}");
+    let whole = got(ask("a", true, STANDS, long));
+    assert_eq!((&whole["ok"], &whole["published"], made(&whole)), (&json!(true), &json!(true), 64), "{whole}");
+    assert_eq!(whole["groups"][0], part["groups"][0]);
+
     // A program that asks for the library without end is stopped by the time all the same.
     let started = Instant::now();
     let endless = send(&mut quick, &library, "b", false, STANDS, tool("ask", json!({"tool": "garden__get", "input": {"kind": "plant", "id": "p1"}, "ever": true})));

@@ -32,7 +32,7 @@ use crate::through::{Answered, Door, Through};
 use colophon_agent::Brief;
 use colophon_core::domain::Spec;
 use colophon_core::gateway::mcp::{chat_names, from_chat, list_section, pairing_tools, section_list};
-use colophon_core::v05::suggest;
+use colophon_core::v05::{names, suggest};
 use colophon_core::gateway::{
     self, AccessState, Allowed, ChatAccess, Deferred, Drbg, GatewayCall, GatewayDevice, GatewayError,
     GatewayEvent, GatewayResult, GatewayStore, Identity,
@@ -365,7 +365,8 @@ fn trim_suggestions(pairings: &Pairings) -> CliResult<()> {
 }
 
 /// Suggestions as they are shown, each with the chat app that made it (`chatApp`) where the suggestion or a server on
-/// this computer says. Its name is only what it calls itself, and is marked so.
+/// this computer says, and the `list` it is on. Its name is only what it calls itself, and is marked so. Whoever
+/// suggests wrote both texts, so they are given as words show them; the `payload` has them as they were signed.
 pub(crate) fn with_chat_apps(env: &Env, account: &str, all: &[colophon_core::v05::account::ProposalInfo]) -> CliResult<Vec<Value>> {
     let mut known = BTreeMap::new();
     if !all.is_empty() {
@@ -379,8 +380,16 @@ pub(crate) fn with_chat_apps(env: &Env, account: &str, all: &[colophon_core::v05
             // One of several records says itself which chat app it was made for.
             let from = &p.payload["from"];
             let said = (p.kind == suggest::KIND && from.is_object()).then(|| json!({"id": from["pairing"], "callsItself": from["name"]}));
-            if let Some(app) = said.or_else(|| known.get(&p.id).cloned()) {
+            if let Some(mut app) = said.or_else(|| known.get(&p.id).cloned()) {
+                app["callsItself"] = json!(names::shown_name(app["callsItself"].as_str().unwrap_or_default()));
                 v["chatApp"] = app;
+            }
+            let list = &p.payload["list"];
+            if p.kind == suggest::KIND && list.is_object() {
+                v["list"] = json!({"id": list["id"]});
+                if let Some(title) = list["title"].as_str() {
+                    v["list"]["title"] = json!(names::shown(title));
+                }
             }
             Ok(v)
         })
@@ -724,7 +733,7 @@ pub fn command(
 // What a pairing may call.
 
 /// Answer one authenticated gateway message with that pairing's permissions.
-/// The member session is shared, but the pairing and its approval last one call.
+/// The member session is shared, but the pairing and its approval last one call. No end is set to it here.
 pub fn answer_call(
     member: &mut MemberTools<'_>,
     call: &GatewayCall,

@@ -9085,7 +9085,8 @@ fn a_list_of_suggestions_is_all_checked_first() {
         assert_eq!(plan(&k.agent, &titled).unwrap_err()["reason"], "invalidList", "{title:?}");
     }
     let clash = plan(&k.agent, &list("a", json!([recipe("Soup")]))).unwrap_err();
-    assert_eq!((&clash["reason"], &clash["groups"][0]["state"]), (&json!("conflict"), &json!("declined")));
+    let copy = &clash["groups"][1]["proposal"];
+    assert_eq!((&clash["reason"], &clash["groups"]), (&json!("conflict"), &json!([{"proposal": id, "state": "declined"}, {"proposal": copy, "state": "pending"}])));
 
     // A key that may make one more suggestion makes none of two.
     let few = k.f.host.identity(35);

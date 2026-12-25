@@ -253,7 +253,7 @@ fn an_agent_suggests_several_records_and_the_owner_answers_once() {
 
     let suggest = |left: i64, new: &str| {
         let payload = json!({
-            "from": {"pairing": "ab".repeat(16), "name": "Chat"}, "list": {"id": "cd".repeat(16), "title": "Cooked dinner"},
+            "from": {"pairing": "ab".repeat(16), "name": "Ch\u{202e}at"}, "list": {"id": "cd".repeat(16), "title": "Cooked\u{202e}dinner"},
             "children": [
                 {"kind": "item", "payload": {"id": "eggs", "left": left}, "was": {"left": 6}},
                 {"kind": "item", "payload": {"id": new, "name": "Two\nlines"}, "ifThere": "skip"},
@@ -269,8 +269,9 @@ fn an_agent_suggests_several_records_and_the_owner_answers_once() {
     };
     let (said, rows) = waiting();
     assert_eq!(rows.len(), 2, "{said}");
-    assert_eq!(rows[0]["chatApp"], json!({"id": "ab".repeat(16), "callsItself": "Chat"}));
-    for line in [r#"from a chat app that calls itself "Chat" (abab"#, "list: Cooked dinner", r#"1. item  {"id":"eggs","left":4}  was {"left":6,"name":"Eggs"}"#, "2. item  "] {
+    assert_eq!(rows[0]["chatApp"], json!({"id": "ab".repeat(16), "callsItself": "Ch at"}), "what turns the writing direction isn't shown");
+    assert_eq!(rows[0]["list"], json!({"id": "cd".repeat(16), "title": "Cooked dinner"}));
+    for line in [r#"from a chat app that calls itself "Ch at" (abab"#, "list: Cooked\u{fffd}dinner", r#"1. item  {"id":"eggs","left":4}  was {"left":6,"name":"Eggs"}"#, "2. item  "] {
         assert!(said.contains(line), "{line}: {said}");
     }
     assert_eq!(said.lines().count(), 8, "{said}");
