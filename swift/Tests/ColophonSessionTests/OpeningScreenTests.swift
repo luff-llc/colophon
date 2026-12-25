@@ -186,6 +186,29 @@ import ColophonKitStorage
             return await DeviceLibraryFlow.keptScreen(of: library, in: app) == next
         })
     }
+    /// A session calls off its waiting save when a newer one is due. The one under way still stores the state, so it
+    /// stores the rows too: without them the next open would have none.
+    @Test func aSaveCalledOffStillKeepsItsRows() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let (app, _, session, library) = try await kept(fixture)
+        defer { session.stopSync() }
+        let next = Data("the next rows".utf8), worker = session.worker
+        #expect(try await until {
+            let revisions = current(session).revisions
+            let (asked, ask) = AsyncStream.makeStream(of: Void.self), (calledOff, callOff) = AsyncStream.makeStream(of: Void.self)
+            let save = Task {
+                await worker.saveForNextOpen(screen: {
+                    ask.finish()
+                    for await _ in calledOff {}
+                    return OpeningScreen(bytes: next, revisions: revisions)
+                })
+            }
+            for await _ in asked {}
+            save.cancel(); callOff.finish()
+            await save.value
+            return await DeviceLibraryFlow.keptScreen(of: library, in: app) == next
+        })
+    }
     /// The state is what matters: rows that don't come in time never hold it back.
     @Test func rowsThatComeLateDoNotHoldTheStateBack() async throws {
         let fixture = try DeviceLibraryFlowTests.Fixture()

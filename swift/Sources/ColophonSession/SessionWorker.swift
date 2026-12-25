@@ -808,13 +808,17 @@ actor SessionWorker {
         catch { OpenTiming.note("screen.keep", since: start, detail: "failed") }
     }
     static let screenWait: Duration = .seconds(1)
+    /// In a task of its own: a session calls off its waiting save when a newer one is due, and the state is stored all the
+    /// same. A stream read in a task called off ends at once, and the state would be left without its rows.
     private static func screen(from source: @escaping OpeningScreenSource) async -> OpeningScreen? {
-        let (answers, answer) = AsyncStream.makeStream(of: OpeningScreen?.self)
-        Task { answer.yield(await source()); answer.finish() }
-        let timer = Task { try? await Task.sleep(for: screenWait); answer.yield(nil); answer.finish() }
-        defer { timer.cancel() }
-        for await first in answers { return first }
-        return nil
+        await Task {
+            let (answers, answer) = AsyncStream.makeStream(of: OpeningScreen?.self)
+            Task { answer.yield(await source()); answer.finish() }
+            let timer = Task { try? await Task.sleep(for: screenWait); answer.yield(nil); answer.finish() }
+            defer { timer.cancel() }
+            for await first in answers { return first }
+            return nil
+        }.value
     }
     private func sealedScreen(_ source: OpeningScreenSource?, for state: SavedState, of engine: ColophonEngine, account: String,
                               since start: ContinuousClock.Instant) async -> Data? {
