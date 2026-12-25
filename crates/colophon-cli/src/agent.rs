@@ -26,6 +26,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use colophon_agent::{apply, job, judge, kinds, undo, Brief, Ground, MAX_TRIES};
 use colophon_core::domain::{Effect, Spec};
+use colophon_core::gateway::mcp::chat_name;
 use colophon_core::v05::account::CallResult;
 use colophon_core::v05::encoding::parse_date;
 use colophon_core::v05::engine::exchange::Method;
@@ -627,6 +628,23 @@ pub(crate) fn tools(reach: Reach) -> Vec<Spec> {
         all.retain(|t| t.name != "agent_take");
     }
     all
+}
+
+/// [`tools`] for a chat app: named with the app's section (`garden__agent_look`), as relays know a tool's section by its
+/// name. A brief has one section, and the agent reaches no other.
+pub(crate) fn chat_tools(brief: &Brief, reach: Reach) -> Vec<Spec> {
+    let own = tools(reach);
+    let named = |name: &str| format!("{}__{name}", brief.namespace);
+    // The descriptions name the tools as the chat app sees them, without dots.
+    let told = |text: &str| own.iter().fold(text.to_string(), |t, o| t.replace(&o.name, &chat_name(&named(&o.name))));
+    own.iter().map(|t| Spec { name: named(&t.name), description: told(&t.description), ..t.clone() }).collect()
+}
+
+/// The agent's own name for a tool that a chat app calls; None for one that isn't the agent's, or names
+/// another section or none: a relay counts a tool by its section.
+pub(crate) fn from_chat_tool<'t>(brief: &Brief, tool: &'t str) -> Option<&'t str> {
+    let (_, name) = tool.split_once("__").filter(|(section, _)| *section == brief.namespace)?;
+    matches!(name, "agent_next" | "agent_look" | "agent_answer" | "agent_give_up" | "agent_take").then_some(name)
 }
 
 /// A call to one of [`tools`].
