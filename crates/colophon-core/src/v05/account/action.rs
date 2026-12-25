@@ -1224,7 +1224,9 @@ impl Account {
     }
 
     /// Resolve a fork (§8.6, §8.7): a transition on the branch ending at `anchor` that keeps
-    /// the entry `kept` at the forked seq. Works while the history is stopped at the fork.
+    /// the entry `kept` at the forked seq. Works while the history is stopped at the fork. For
+    /// libraries from before 1.0: a 1.0 library has [`LawChange::Settle`], whose signers sign a
+    /// statement first ([`Account::begin_law_evidence`]).
     pub fn begin_resolve(
         &self,
         anchor: (u64, String),
@@ -1233,6 +1235,10 @@ impl Account {
         rule: TransitionRule,
     ) -> Result<PendingAction> {
         self.refuse_if_stopped()?;
+        require(
+            !self.d.auth.state().is_v1(),
+            "a 1.0 library settles a fork by a change of law: settle",
+        )?;
         if self.d.verdict.rollback {
             return Err(Failure::Refused(Reason::Rollback));
         }

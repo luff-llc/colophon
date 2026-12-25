@@ -5,6 +5,7 @@
 mod combined;
 mod ending;
 mod epochs;
+mod forks;
 mod founding;
 mod going;
 mod kinds;
@@ -179,6 +180,7 @@ fn nothing_kept(member: &Key) -> Value {
     json!({"member": member.id, "kept": [], "heads": []})
 }
 
+#[derive(Clone)]
 struct Case {
     title: &'static str,
     rule: &'static str,
@@ -562,6 +564,7 @@ pub fn build(format: &Value) -> Out {
     combined::cases(&mut out);
     ending::cases(&mut out);
     epochs::cases(&mut out);
+    forks::cases(&mut out);
     founding::cases(&mut out);
     going::cases(&mut out);
     kinds::cases(&mut out);
@@ -2653,6 +2656,7 @@ fn fields(out: &mut Out, format: &Value) {
             let signers = &[signer];
             let mut e = match operation.as_str() {
                 "cancel" | "act" => c.act(operation, if operation == "act" { "note" } else { "cancel" }, signers, 120),
+                "settle" => c.settling(3, signers, 120),
                 "leave" => c.leave(&c.id(), "own", 2, &[(&c.id(), 2)], signers, 120),
                 "end" => {
                     let mut e = c.act(operation, "member.remove", signers, 120);
@@ -2702,7 +2706,7 @@ fn fields(out: &mut Out, format: &Value) {
         let env = sign(&c, Box::new(|_| {}));
         match operation.as_str() {
             "amend" | "enact" => c.installed(env, &wanted),
-            "cancel" => {
+            "cancel" | "settle" => {
                 let same = c.law.clone();
                 c.installed(env, &same);
             }

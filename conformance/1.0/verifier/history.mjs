@@ -3,7 +3,7 @@
 // receipts and heads.
 //
 // Not read here: vault slots, `access` and `retained` in a law entry, shares in a change of law,
-// records, forks, and every other entry kind. A history that needs any of these throws `NotRead`: it is never
+// records, and every other entry kind. A history that needs any of these throws `NotRead`: it is never
 // guessed at.
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
@@ -22,9 +22,12 @@ class Held extends Error {}
 /** The history goes no further here: a later version may read the entry. */
 class Stopped extends Error {}
 /** The kinds of entry of this version, and those that only libraries founded before it have. */
-export const KINDS = ["activate", "endSessions", "final", "genesis", "keyring", "kind.update", "law", "library.combined",
-  "namespace.add", "rekey", "renew", "vault", "vetoed"];
-const RETIRED = ["grant", "widen", "revoke", "member.link", "namespace.add.v2", "suspend"];
+export const KINDS = ["endSessions", "genesis", "keyring", "kind.update", "law", "library.combined",
+  "namespace.add", "rekey", "renew", "vault"];
+const RETIRED = ["grant", "widen", "revoke", "member.link", "namespace.add.v2", "suspend", "activate", "vetoed", "final"];
+
+/** What a `settle` states, and what it keeps: the entry at the forked place. */
+export const FORK = { act: "law.settle", kept: ["seq", "digest"] };
 
 const DOMAIN = "colophon-law/v1";
 const KEY_DOMAIN = "colophon-law/key/v1";
@@ -276,7 +279,7 @@ const DAY = 86_400_000;
  * How much of the library's day may be used once such an entry is in, in eighths. No key can fill the day and hold off
  * what is done against it. A cancellation has all of it while something waits. */
 export const EIGHTHS = {
-  __proto__: null, act: 4, admit: 4, leave: 4, renew: 4, cancelNothing: 4, end: 5, proposeRecovery: 5, propose: 6, amend: 8, cancel: 8, enact: 8,
+  __proto__: null, act: 4, admit: 4, leave: 4, renew: 4, cancelNothing: 4, end: 5, proposeRecovery: 5, propose: 6, amend: 8, cancel: 8, settle: 8, enact: 8,
 };
 const eighthsOf = (s, { kind, operation }) => kind === "renew" ? EIGHTHS.renew : kind !== "law" ? undefined
   : EIGHTHS[operation === "cancel" && s.proposals.size === 0 ? "cancelNothing" : operation];
@@ -384,7 +387,7 @@ function genesis(e, now) {
     links: new Map(), points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
     vault: keyId(bytes(ring.vault.signing)), opens: ring.slots.flatMap((slot) => slot?.controllers ?? []), retiring: false,
     putOut: new Map(), newerKinds: {}, epochs: {}, sent: [], adopted: false,
-    rate: ring.policy.rate, day: [],
+    rate: ring.policy.rate, day: [], headQuorum: ring.policy.headQuorum,
   };
 }
 
@@ -482,6 +485,7 @@ export const OPERATIONS = {
   amend: [CHANGE, CARRIED], propose: [CHANGE, CARRIED], proposeRecovery: [CHANGE, CARRIED],
   admit: [VOTE, ["members", "access"]], cancel: [VOTE, ["proofs"]], act: [VOTE, []],
   end: [[...VOTE, "removed"], []], leave: [VOTE, ["removed", "retained"]], enact: [["proposal"], []],
+  settle: [[...VOTE, "kept"], []],
 };
 
 function readOperation(e) {
@@ -706,6 +710,43 @@ function renew(s, e, world) {
   need(signers.some((id) => readsAlone(s, world, id, e.issued)), "a share by who may not read alone", "badSignature");
   need(sent.every((x) => mayUseRecords(s, world, m.id, x.namespace, "read", e.issued)), "a share of what the law does not let it read");
   return { ...s, sent: [...s.sent, ...sent] };
+}
+
+/** The keys the law's upper levels name, also through an account: they sign as the law lets them. */
+function controllers(s, world) {
+  if (!s.adopted) return new Set(keysOf(s.law.use));
+  const [ids, visited] = [new Set(), new Set()];
+  const pending = ["sensitive", "amend"].map((level) => ({ account: s.library, level }));
+  while (pending.length > 0) {
+    const { account, level } = pending.pop();
+    const rule = !visited.has(`${level} ${account}`) && own(world, account)?.[level];
+    visited.add(`${level} ${account}`);
+    if (!rule) continue;
+    keysOf(rule).forEach((id) => ids.add(id));
+    pending.push(...spokenFor(rule));
+  }
+  return ids;
+}
+
+/** `endSessions`: a member ends its own, or whoever the law lets ends those of any member. */
+function endSessions(s, e, world) {
+  const { body: b } = e;
+  need(e.additions.length === 0, "additional authentication");
+  if (controllers(s, world).has(b.by)) {
+    if (!s.adopted) throw new NotRead(`${b.kind} before the first law entry`);
+    decided(permitted(s, world, signersOf(s, e), s.library, b.kind, e.issued), "not permitted");
+    closed(b, [...HEADER, "member"]);
+    need(s.members.has(b.member), "a member that is not in");
+    return s;
+  }
+  const m = s.members.get(b.by);
+  const [vote, ...others] = e.votes;
+  need(m && memberGranted(s, world, m.id, e.issued) && (m.ends === undefined || e.issued <= m.ends), "a current member", "badSignature");
+  need(vote && others.length === 0 && !vote.assertion && vote.signature.length === 64 &&
+    signed(m.point, e.raw, vote.signature, "ieee-p1363"), "its own signature alone", "badSignature");
+  closed(b, [...HEADER, "member"]);
+  need(b.member === b.by, "the sessions of another member");
+  return s;
 }
 
 /** What a key asks for (`colophon/request/5`), and who it says it is. */
@@ -947,6 +988,8 @@ const permitted = (s, world, keys, account, act, at) =>
 const opens = (s, world, seen, keys, door, at) =>
   answer(s, seen, RULE.asked[door], s.library, at, (rules) => speaks(seen, [...keys, ...rules], s.law[door]));
 
+const isOrdinary = (act) => act !== "cancel" && act !== FORK.act;
+
 function applyLaw(s, e, evidence, now) {
   let operation = readOperation(e);
   const world = worldOf(s, evidence.libraries);
@@ -993,7 +1036,7 @@ function applyLaw(s, e, evidence, now) {
   const seen = visible(world, statement.seen);
 
   if (act) {
-    need(statement.act !== undefined && statement.act !== "cancel", "an act");
+    need(statement.act !== undefined && isOrdinary(statement.act), "an act");
     need(b.keys.length === 0, "an act brings no keys");
     const at = recordedAt(s, homeOf(s, evidence.libraries), e, [...s.branch, e.digest], evidence);
     if (at > now) throw new Held("recorded later than this clock");
@@ -1045,6 +1088,15 @@ function applyLaw(s, e, evidence, now) {
     need(statement.act === "cancel", "a cancellation");
     const said = ["amend", "veto"].map((door) => opens(s, world, seen, signers, door, e.issued));
     decided(["yes", "unknown"].find((a) => said.includes(a)) ?? "no", "may not cancel");
+    return { ...s, law: { ...s.law, revision: s.law.revision + 1 }, proposals: new Map() };
+  }
+
+  if (operation === "settle") {
+    need(b.keys.length === 0, "settling a fork brings no keys");
+    const { seq, digest } = closed(b.kept, FORK.kept);
+    need(Number.isSafeInteger(seq) && seq > 1 && s.branch[seq - 1] === digest, "the entry it keeps is not in this history");
+    need(statement.act === FORK.act, "a settlement");
+    decided(opens(s, world, seen, signers, "amend", e.issued), "may not settle a fork");
     return { ...s, law: { ...s.law, revision: s.law.revision + 1 }, proposals: new Map() };
   }
 
@@ -1128,7 +1180,7 @@ function applyTogether(s, e, statement, world, evidence, now) {
   }
   const signers = votes(e, s.keys);
   allHere();
-  need(parts.every((p) => p.act !== "cancel"), "a cancellation");
+  need(parts.every((p) => isOrdinary(p.act)), "an act with an operation of its own");
   const everyday = parts.every((p) => levelOf(own(world, p.target), p.act) === "use");
   need(everyday || b.revision === s.law.revision, "revision");
   const at = recordedAt(s, homeOf(s, evidence.libraries), e, [...s.branch, e.digest], evidence);
@@ -1311,6 +1363,7 @@ function apply(s, e, evidence, now) {
   if (e.body.kind === "law") next = applyLaw(s, e, evidence, now);
   else if (["namespace.add", "rekey"].includes(e.body.kind)) next = makeEpochs(s, e, worldOf(s, evidence.libraries));
   else if (e.body.kind === "renew") next = renew(s, e, worldOf(s, evidence.libraries));
+  else if (e.body.kind === "endSessions") next = endSessions(s, e, worldOf(s, evidence.libraries));
   else if (e.body.kind === "library.combined") next = combine(s, e, worldOf(s, evidence.libraries));
   else if (RETIRED.includes(e.body.kind)) need(false, "a kind a 1.0 library does not have");
   else if (KINDS.includes(e.body.kind)) throw new NotRead(`entry kind ${e.body.kind}`);
@@ -1323,7 +1376,25 @@ function apply(s, e, evidence, now) {
   }
   const day = charged(s, e);
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
-  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued };
+  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued, prior: s };
+}
+
+/** Do these keys meet the law's `amend` in this state? */
+const mayAmend = (s, libraries, signers, at) => {
+  const world = worldOf(s, libraries);
+  return opens(s, world, world, signers, "amend", at);
+};
+const signersIn = (e) => e.votes.map((v) => v.signer);
+
+/** The entry applied. A `settle` is judged by the law before the entry it keeps, too. */
+function step(s, e, evidence, now) {
+  const next = apply(s, e, evidence, now);
+  if (isSettlement(e)) {
+    let before = s;
+    while (before.branch.length >= e.body.kept.seq) before = before.prior;
+    decided(mayAmend(before, evidence.libraries, signersIn(e), e.issued), "no power over the law before the fork");
+  }
+  return next;
 }
 
 /** Who first wrote an imported record: `evidence.written` of an import batch. */
@@ -1365,14 +1436,119 @@ export function readBatch(payload, { namespace, suggested }) {
 }
 
 const isEnactment = (e) => e.body.kind === "law" && e.body.operation === "enact";
+const isSettlement = (e) => e.body.kind === "law" && e.body.operation === "settle";
 
-/** Which of the valid entries at one place stands, where no home's head may cover any of them. */
-function chosen(valid, heads) {
+/** What `read` gives, or nothing where the entry does not stand. */
+function tried(read) {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof Refused || error instanceof Held || error instanceof Stopped) return undefined;
+    throw error;
+  }
+}
+
+/** The homes that are in: members that serve as one, with their place where the law names places. */
+function homesOf(s, libraries) {
+  const world = worldOf(s, libraries);
+  const named = s.law.grants.some((g) => g.id.startsWith("home:") && g.acts.includes("home.carry"));
+  return [...s.members.values()].filter((m) =>
+    m.home && (!named || carries(s.law, m.id)) && memberGranted(s, world, m.id, s.issued));
+}
+
+/**
+ * Which of several valid entries at one place stands: its state, or undefined at a fork.
+ * `at(seq)` gives the entries held at a place, the envelopes over one body together. */
+function chosen(s, valid, at, evidence, now) {
   if (valid.length === 1) return valid[0][1];
-  const signed = valid.filter(([e]) => !isEnactment(e));
-  if (signed.length > 1 || heads.length > 0) throw new NotRead("a fork");
-  const earlier = ([a], [b]) => a.issued - b.issued || byCodePoint(a.digest, b.digest);
-  return (signed[0] ?? valid.toSorted(earlier)[0])[1];
+  const { libraries } = evidence;
+  const homes = homesOf(s, libraries);
+  /** The envelopes from `e` to the entry with this digest, in order; undefined if it is not after `e`. */
+  const lineTo = (e, seq, digest) => {
+    const line = [];
+    for (let [n, d] = [seq, digest]; n >= e.body.seq; n -= 1) {
+      const there = at(n).find(([x]) => x.digest === d);
+      if (!there) return undefined;
+      line.unshift(there);
+      d = there[0].body.previous;
+    }
+    return line[0]?.[0].digest === e.digest ? line : undefined;
+  };
+  /** Does a head of this home cover `e`: signed over it or what follows it, with the home still in there? */
+  const covers = (home, e) => evidence.heads.some((env) => tried(() => {
+    const { raw, body: b, signature } = readSigned(env);
+    closed(b, ["protocol", "account", "authority", "issued", "by"]);
+    closed(b.authority, ["seq", "digest"]);
+    const issued = date(b.issued);
+    if (b.protocol !== "colophon/head/5" || b.account !== s.library || b.by !== home.id) return false;
+    if (home.ends !== undefined && issued > home.ends) return false;
+    if (!signed(home.point, raw, signature, "ieee-p1363")) return false;
+    const line = Number.isSafeInteger(b.authority.seq) && lineTo(e, b.authority.seq, b.authority.digest);
+    if (!line) return false;
+    let after = s;
+    for (const envelopes of line) {
+      const from = after;
+      after = envelopes.map((x) => tried(() => apply(from, x, evidence, Infinity))).find(Boolean);
+      if (!after) return false;
+    }
+    return homesOf(after, libraries).some((m) => m.id === home.id);
+  }));
+  /** Every entry held that is valid right after this state, with the state after it. */
+  const following = (from) => at(from.branch.length + 1).filter(([x]) => x.body.previous === from.branch.at(-1))
+    .map((envelopes) => envelopes.map((x) => [x, tried(() => step(from, x, evidence, now))]).find(([, next]) => next))
+    .filter(Boolean);
+  /** Is it one its signer makes for itself alone, whatever the law lets it do? */
+  const isForItself = (from, e) => (e.body.kind === "endSessions" && !controllers(from, worldOf(from, libraries)).has(e.body.by)) ||
+    (e.body.kind === "law" && e.body.operation === "leave");
+  const followed = (from) => {
+    const open = [from];
+    while (open.length > 0) {
+      const state = open.pop();
+      for (const [e, next] of following(state)) {
+        if (!isEnactment(e) && !isForItself(state, e)) return true;
+        open.push(next);
+      }
+    }
+    return false;
+  };
+  const candidates = valid.map(([e, after]) => ({
+    e, after, heads: homes.filter((home) => covers(home, e)).length, alone: isForItself(s, e) && !followed(after),
+  }));
+  /** The one of two that stands before the other, if either does. */
+  const before = (x, y) => {
+    const quorum = (a, b) => a.heads >= s.headQuorum && b.heads === 0;
+    if (quorum(x, y) || quorum(y, x)) return quorum(x, y) ? x : y;
+    const earlier = (x.e.issued - y.e.issued || byCodePoint(x.e.digest, y.e.digest)) < 0 ? x : y;
+    if (x.alone || y.alone) return x.alone && y.alone ? earlier : x.alone ? y : x;
+    const [a, b] = [isEnactment(x.e), isEnactment(y.e)];
+    if (a && b) return earlier;
+    if (a && x.heads === 0) return y;
+    if (b && y.heads === 0) return x;
+    return undefined;
+  };
+  const first = candidates.find((x) => candidates.every((y) => x === y || before(x, y) === x));
+  if (first) return first.after;
+
+  const settlements = [];
+  for (let seq = s.branch.length + 2, there; (there = at(seq)).length > 0; seq += 1)
+    settlements.push(...there.flat().filter((e) => isSettlement(e) && e.body.kept?.seq === s.branch.length + 1));
+  const ends = (from) => {
+    const next = following(from);
+    return next.length > 0 ? next.flatMap(([, state]) => ends(state)) : [from];
+  };
+  const leadsTo = (x, e) => {
+    const line = lineTo(x.e, e.body.seq, e.digest)?.slice(1);
+    return line !== undefined && line.reduce((from, envelopes) => from &&
+      envelopes.map((y) => tried(() => step(from, y, evidence, now))).find(Boolean), x.after) !== undefined;
+  };
+  // What gives way to another entry is not kept, and what gives way to this one has no say.
+  const kept = candidates.filter((x) => {
+    const others = candidates.filter((y) => y !== x && before(x, y) !== x);
+    return others.every((y) => before(x, y) === undefined) && settlements.some((e) =>
+      e.body.kept.digest === x.e.digest && leadsTo(x, e) && others.every((y) => ends(y.after).every((end) =>
+        mayAmend(end, libraries, signersIn(e), e.issued) === "yes")));
+  });
+  return kept.length === 1 ? kept[0].after : undefined;
 }
 
 /** Read a history: its branch, the law entries set aside, and the state at its end. */
@@ -1425,7 +1601,7 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, eng
     for (const entry of at(before.branch.length + 1).filter(([c]) => c.body.previous === before.branch.at(-1)))
       for (const e of entry) {
         try {
-          valid.push([e, apply(before, e, evidence, clock)]);
+          valid.push([e, step(before, e, evidence, clock)]);
           break;
         } catch (error) {
           // Nobody signs an enactment, so one that is not due yet stops nothing, nor does one this
@@ -1443,7 +1619,12 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, eng
         }
       }
     if (valid.length > 0) {
-      state = chosen(valid, heads);
+      const next = chosen(before, valid, at, evidence, clock);
+      if (!next) {
+        result = "fork";
+        break;
+      }
+      state = next;
       moved = true;
     }
     // Another entry in its place settles it.

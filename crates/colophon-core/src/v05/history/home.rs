@@ -2318,8 +2318,8 @@ fn check_activation(
 /// bytes (a candidate, §8.6), one continuing another candidate's branch, or any entry while the
 /// home's history stops at an unresolved fork. It is stored only when it is valid in its place
 /// (its own branch verifies through it) and either it stands (the verdict with it puts it on the
-/// branch: a displacement under §8.6 rule 1 or 2, or the `resolve` that settles a fork), or it is
-/// an immediate entry a primary head covers and the home now holds a fork (§13.1: a non-primary
+/// branch: a displacement under §8.6 rule 1 or 2, or the `resolve` or `settle` that ends a fork), or
+/// it is an immediate entry a primary head covers and the home now holds a fork (§13.1: a non-primary
 /// home stores what a primary head covers; §8.6 rule 3). Otherwise: `refused:fork` at a fork,
 /// 421 at a non-primary home for an entry no primary head covers, 409 (§14) at the primary.
 #[allow(clippy::too_many_arguments)]

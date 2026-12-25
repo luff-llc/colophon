@@ -6598,6 +6598,71 @@ fn a_record_dated_far_ahead_does_not_hold_up_less_access() {
     assert!(kept.contains("Plans") && !kept.contains("Tomorrow"));
 }
 
+/// Two devices of one owner change the law at the same place of a 1.0 library.
+#[test]
+fn a_fork_is_settled_by_a_change_of_law() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
+    let now = f.account.now_ms();
+    let law = law_in_force(&f);
+    let (host, d) = (f.host, [f.d.clone()]);
+    let device = || {
+        let mut a = Account::open_with_modules(
+            f.account.objects().clone(), vec![], None, Identity::Controller(d[0].clone()), now, &data_modules::registry(),
+        )
+        .unwrap();
+        unlock_controller(&host, &mut a, &d[0]);
+        a
+    };
+    let signs = |a: &mut Account, evidence: LawEvidence| {
+        let votes = host.vote(&evidence);
+        let action = a.begin_law(evidence, votes).unwrap();
+        run(a, &host, action)
+    };
+    let (mut a1, mut a2) = (device(), device());
+    let place = a1.head().0 + 1;
+    let mut entries = Vec::new();
+    for (a, delay) in [(&mut a1, 60), (&mut a2, 120)] {
+        let mut law = law.clone();
+        law.amend_delay = delay as _;
+        let evidence = a.begin_law_evidence(LawChange::Propose(law), vec![], &d).unwrap();
+        entries.push(signs(a, evidence).entries[0].1.clone());
+    }
+    let both = Objects { entries: entries.clone(), ..Objects::default() };
+    for a in [&mut a1, &mut a2] {
+        a.merge(Incoming { objects: both.clone(), records: vec![] }, now).unwrap();
+        assert_eq!(a.status().code, "refused:fork", "{:?}", a.status());
+        assert_eq!(a.fork_candidates().len(), 2);
+    }
+    assert_order_independent(a1.objects(), &[], now, &host, &d[0], true);
+
+    // A transition is of older libraries, and a settle names one of the two entries.
+    let kept = (place, digest_of(&entries[0]));
+    assert!(a2.begin_resolve(kept.clone(), kept.clone(), &d, TransitionRule::Control).is_err());
+    let settle = |digest: &str| LawChange::Settle { seq: place, digest: digest.to_owned() };
+    assert!(a2.begin_law_evidence(settle(&"0".repeat(64)), vec![], &d).is_err());
+
+    // The device whose own entry is given up settles it. The other owner's device reads the same.
+    let evidence = a2.begin_law_evidence(settle(&kept.1), vec![], &d).unwrap();
+    assert!(a2.law_votes_suffice(evidence.change(), &d));
+    assert!(!a2.law_votes_suffice(evidence.change(), std::slice::from_ref(&home)));
+    let told = a2.law_change_json(&evidence).unwrap();
+    assert_eq!(a1.law_change_from(&told, &f.p).unwrap().change(), evidence.change());
+    signs(&mut a2, evidence);
+    assert_eq!(a2.status().code, "ok", "it takes effect at once: {:?}", a2.status());
+    assert_eq!(a2.head().0, place + 1);
+    let settled = Incoming { objects: a2.objects().clone(), records: vec![] };
+    a1.merge(settled, now).unwrap();
+    assert_eq!(a1.status(), a2.status());
+    assert_order_independent(a1.objects(), &[], now, &host, &d[0], true);
+    // The library goes on, and nothing of either side waits.
+    assert!(a1.begin_law_enact(&kept.1).is_err());
+    let evidence = a1.begin_law_evidence(LawChange::Propose(law), vec![], &d).unwrap();
+    signs(&mut a1, evidence);
+    assert_eq!(a1.status().code, "ok");
+}
+
 /// The home records the newest entry now.
 fn record_head(f: &mut Fixture, home: &str) -> String {
     let (proposal, now) = (f.account.head().1, f.account.now_ms());
