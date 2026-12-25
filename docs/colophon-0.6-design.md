@@ -123,6 +123,25 @@ tested against the owner's own library.
      `outdated` (another write to a record with a `basis` came first), `rule`, `payload` or
      `unknownKind`. These results can change
      when a reader learns of an earlier concurrent operation.
+   - A suggestion of several records, kind `colophon.suggest`, is one operation at level `propose`
+     in one namespace of a 1.0 library, so one accept or decline names all of it:
+     `{"from"?: {"pairing", "name"}, "list"?: {"id", "title"?}, "children": [{"kind", "payload",
+     "was"?, "ifThere"?}]}`, with 1 to 64 children and at most 1 MiB. `from` is the chat app's own
+     claim; what the library knows is the member. A member may suggest only kinds it could suggest
+     alone, and none that begins with `colophon.`. Accepted, the children take effect at the place of
+     the accept, in their order, each under an ID of its own: 30 hex digits of
+     SHA-256(`colophon/suggest-child/1`, a line break, the suggestion's ID), then its place in two.
+     If one breaks a rule of its kind there, or is of a kind the namespace does not declare, none
+     takes effect, on any reader; `invalidOperations` names the first such `child`.
+     `"ifThere": "skip"` leaves a record alone that is there by then, which every reader works out
+     from the same order; a record is there once any write to it counted, even while it lacks a
+     required field. `was` names fields and their values (`null` for a field that is not there), or is
+     `null` for no record. Only the device that accepts compares it, with what it holds at that
+     moment, and refuses to sign (`outdated`): judged by readers, a change that arrives late would
+     undo what people have acted on. Where a clash has to be settled by everyone, the kind needs
+     `basis`. Then each record can be in a suggestion once, since a second child can't name the first.
+     A module's namespace takes neither `was` nor `ifThere`: a module compares versions itself
+     (`expect` in books), and a suggestion that would make a conflict is refused before it is signed.
    - The four built-in domains are still compiled into the core and are chosen by namespace
      name when a namespace has no kind documents. Converting them is not done.
    - Examples in use: `docs/domains/board.kinds.json`, `docs/domains/typeset.kinds.json`.

@@ -192,7 +192,7 @@ SavedState, key, now_ms)` (`identity` is a record: `kind` Controller or Member a
 head_digest controllers homes policy pending owed_shares notices(shown_seq, shown_transitions, local_keys)
 slots is_unlocked begin_unlock_slot(index) begin_unlock_epochs fork_candidates suggest_signers(available, need)
 latest_epoch write_denial record_verdict verdict_of (each `optional<RecordVerdict>`) live_heads open_info stats access revision revisions removal_follow_up me
-members`, and JSON: `proposals_json tools_json ledger_json view_json query_json history_json
+members`, and JSON: `proposals_json review_suggestion_json tools_json ledger_json view_json query_json history_json
 operation_at_json blob_manifest_json renewal_scope_json(member)`. The last shows what a renewal
 would restore under current library rules, which operations a level change can preserve, and the records the member asked
 for when it was let in (`asked`).

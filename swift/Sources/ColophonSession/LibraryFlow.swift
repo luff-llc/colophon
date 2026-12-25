@@ -726,6 +726,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var bookReviewed = false
     /// Whether the full change could be shown and its target is available.
     public var canAccept: Bool {
+        // Several records at once are shown by the app whose they are, not in one line here.
+        if kind == "colophon.suggest" { return false }
         if namespace == "reading.books" { return bookReviewed }
         return destination != nil || !(namespace == "library" && ["app", "default"].contains(kind))
     }

@@ -139,6 +139,7 @@ AccountEngine.renewal_scope_json
 AccountEngine.required_blob_fetches
 AccountEngine.reseal_blob_chunk
 AccountEngine.restore_tool_ledger
+AccountEngine.review_suggestion_json
 AccountEngine.revision
 AccountEngine.revisions
 AccountEngine.save
