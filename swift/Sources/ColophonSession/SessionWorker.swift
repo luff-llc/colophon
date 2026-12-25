@@ -1588,13 +1588,26 @@ actor SessionWorker {
             return .init(member: id, code: nil, due: nil, state: .ended)
         }
         // The waiting change that lets in this exact request's key, even with other changes in flight.
-        let pending = try await engine.run { try Self.waitingChanges($0) }.first { $0.admits.contains { $0.id == id } }
+        let change = try await engine.run { try Self.waitingChanges($0) }.first { $0.admits.contains { $0.id == id } }
+        let earlier = change == nil && member == nil ? try await earlierImport(raw, on: engine) : nil
+        let pending = change != nil || earlier != nil
         let local = try await canApproveImport(on: engine)
         // A declined or interrupted local grant needs confirmation again.
-        if local && pending == nil && member == nil { return nil }
+        if local && !pending && member == nil { return nil }
         return .init(member: id, code: local ? nil : Self.base64url(raw),
-                     due: pending.map { Date(timeIntervalSince1970: Double($0.dueMs) / 1_000) },
-                     state: pending != nil ? .pending : member == nil ? .needsOwner : .finishing)
+                     due: (change?.dueMs ?? earlier?.dueMs).map { Date(timeIntervalSince1970: Double($0) / 1_000) },
+                     state: pending ? .pending : member == nil ? .needsOwner : .finishing)
+    }
+
+    /// The permission for this exact request that a version from before libraries had a law signed, while it waits. It is
+    /// no change of law, so `waitingChanges` doesn't list it, and it still takes effect when its wait ends (`recordDue`).
+    private func earlierImport(_ raw: Data, on engine: ColophonEngine) async throws -> Pending? {
+        let request = raw.base64EncodedString()
+        return try await engine.run { try $0.pending() }.first {
+            guard let grant = pendingChange($0.digest)?["grant"] as? [String: Any],
+                  (grant["terms"] as? [String: Any])?["import"] as? Bool == true else { return false }
+            return grant["request"] as? String == request
+        }
     }
 
     private func authorizeImporter(_ raw: Data, id: String, spaces: [String], using owner: CombineSigningSession) async throws {
@@ -1606,6 +1619,8 @@ actor SessionWorker {
                 guard waiting.dueMs <= at else { return }
                 let enacted = try await change(on: engine, custody: owner.custody) { try $0.beginLawEnact(proposal: waiting.id, entropy: Data()) }
                 try await persist(enacted, on: engine)
+            } else if try await earlierImport(raw, on: engine) != nil {
+                return
             } else {
                 let expires = try accountFormatDate(ms: at + Int64(try await lawDelay(engine) * 1_000) + 7 * 86_400_000)
                 let records = spaces.map { ["namespace": $0, "access": "write"] }

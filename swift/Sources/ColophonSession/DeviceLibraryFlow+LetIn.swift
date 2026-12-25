@@ -143,7 +143,7 @@ extension DeviceLibraryFlow {
     func ownKeyWaits(in session: ColophonSession) async -> Date? {
         let mine = Set([deviceOwnerID, deviceKeyID].compactMap { $0 })
         guard !mine.isEmpty, !session.libraryKeys.contains(where: { mine.contains($0.id) && !$0.provisional }) else { return nil }
-        return session.notices.waiting.first { $0.addsKeys.contains { mine.contains($0.id) } }.map { Self.date($0.dueMs) }
+        return session.notices.addsKeyDue(mine).map(Self.date)
     }
 
     public func stopAskingAnotherDevice() async {

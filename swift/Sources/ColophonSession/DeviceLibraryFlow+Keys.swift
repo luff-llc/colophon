@@ -17,7 +17,7 @@ extension DeviceLibraryFlow {
     /// The keys of `session`'s library as the screens list them: the open library's, or the kept one's during a bring-in.
     func keys(in session: ColophonSession) -> [LibraryKey] {
         let ownerSlots = session.libraryOwnerSlots
-        let waiting = session.notices.waiting
+        let notices = session.notices
         let dates = entryDates
         let followers = session.followers.filter(\.key)
         var rows = session.libraryKeys.filter { !$0.provisional }.map { controller in
@@ -31,9 +31,9 @@ extension DeviceLibraryFlow {
                                  made: dates[controller.addedSeq], lastUsed: followers.standing(of: [controller.id]).lastSeen,
                                  changesKeys: controller.roles.contains(.control) && !controller.suspended,
                                  isLastOwner: !ownerSlots.contains { !$0.contains(controller.id) })
-            if let removal = waiting.first(where: { $0.dropsKeys.contains(controller.id) }) {
+            if let due = notices.dropsKeyDue(controller.id) {
                 key.isBeingRemoved = true
-                key.removingAt = Self.date(removal.dueMs)
+                key.removingAt = Self.date(due)
             }
             return key
         }
@@ -194,10 +194,9 @@ extension DeviceLibraryFlow {
         if session.libraryKeys.contains(where: { $0.id == held.id && $0.hasSlot && !$0.provisional }), held.note.replacing == nil {
             return nil
         }
-        let waiting = session.notices.waiting.first { $0.addsKeys.contains { $0.id == held.id } }
-        let until = waiting.map { Self.date($0.dueMs) }
+        let until = session.notices.addsKeyDue([held.id]).map(Self.date)
         return LibraryPendingKey(name: held.note.label, kind: held.kind, until: until,
-                                 canFinish: waiting == nil || (until.map { $0 <= settings.now() } ?? false))
+                                 canFinish: until.map { $0 <= settings.now() } ?? true)
     }
 
     public var ownKeyIDs: Set<String> {
