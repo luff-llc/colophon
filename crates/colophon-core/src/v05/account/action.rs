@@ -192,7 +192,8 @@ pub struct HomeCall {
     pub audience: String,
     /// The HTTP method, upper case.
     pub method: String,
-    /// The path and query relative to the base, exactly as it will be sent.
+    /// The path and query relative to the base, exactly as it will be sent; empty for the base
+    /// itself (`GET {base}`).
     pub path: String,
     /// The lowercase hex SHA-256 of the request body (of the empty string when none).
     pub body_sha256: String,
@@ -1823,8 +1824,8 @@ impl Account {
             "the method is an upper-case HTTP method",
         )?;
         require(
-            call.path.starts_with('/') && call.path.len() <= 4_096,
-            "the path starts with / and is at most 4,096 bytes",
+            (call.path.is_empty() || call.path.starts_with('/')) && call.path.len() <= 4_096,
+            "the path is empty (the base itself) or starts with /, and is at most 4,096 bytes",
         )?;
         require(
             crate::v05::encoding::is_lower_hex(&call.body_sha256, 64),

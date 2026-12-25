@@ -281,19 +281,22 @@ fn unmatched_expiry(received_ms: i64, st: &State) -> i64 {
 pub struct Notice {
     /// Digest of the object's canonical body.
     pub object: String,
-    /// Transition, veto or suspend.
+    /// Transition, veto, suspend or proposal (a change of law that waits out the law's delay).
     pub kind: &'static str,
     /// The object's signed issue time.
     pub issued: String,
-    /// The corresponding transition or veto deadline.
+    /// The corresponding transition or veto deadline, or when a proposal takes effect.
     pub deadline: String,
 }
 
 impl Notice {
     fn new(env: &AuthEnvelope, kind: &'static str, issued: i64, deadline: i64) -> Self {
+        Self::of(env.digest.clone(), kind, issued, deadline)
+    }
+    fn of(object: String, kind: &'static str, issued: i64, deadline: i64) -> Self {
         use crate::v05::write::format_date;
         Self {
-            object: env.digest.clone(),
+            object,
             kind,
             issued: format_date(issued),
             deadline: format_date(deadline),
@@ -313,6 +316,23 @@ pub struct Admission {
     /// Newly admitted objects that warrant a notice.
     pub notices: Vec<Notice>,
 }
+/// A `proposal` notice for each change of law that waits in `after` and did not in `before`: the
+/// home's states around one whole request. A change the same request also enacts or cancels, or
+/// whose delay already ended, waits no longer, so none is made for it.
+pub fn proposal_notices(before: &HomeState, after: &HomeState, now_ms: i64) -> Vec<Notice> {
+    let waiting = after.waiting_law(now_ms);
+    if waiting.iter().all(|(_, _, due)| *due <= now_ms) {
+        return Vec::new();
+    }
+    let known: BTreeSet<String> =
+        before.waiting_law(now_ms).into_iter().map(|(id, _, _)| id).collect();
+    waiting
+        .into_iter()
+        .filter(|(id, _, due)| *due > now_ms && !known.contains(id))
+        .map(|(id, issued, due)| Notice::of(id, "proposal", issued, due))
+        .collect()
+}
+
 /// Existing receipt envelopes whose objects occur in this authority page.
 pub fn authority_receipts<'a>(
     entries: impl IntoIterator<Item = &'a Vec<u8>>,
@@ -695,6 +715,21 @@ impl HomeState {
         }
         let (p, st, fork) = self.context_any(now_ms)?;
         Ok((p, Cow::Owned(st), fork))
+    }
+    /// [`State::waiting_law_times`] over what this home holds; none when its history can't be read.
+    fn waiting_law(&self, now_ms: i64) -> Vec<(String, i64, i64)> {
+        let Ok((persisted, st, _)) = self.admission_context(now_ms) else {
+            return Vec::new();
+        };
+        if st.waiting_proposals().is_empty() {
+            return Vec::new();
+        }
+        let pending: Vec<_> = self.pending.iter().map(|p| p.envelope.clone()).collect();
+        let heads = persisted.objects().map(|o| o.heads.clone()).unwrap_or_default();
+        st.waiting_law_times(&Pending::parse(&pending), &HeadSet::parse(&heads), |id| {
+            let body: Value = serde_json::from_slice(&self.drafts.get(id)?.body).ok()?;
+            crate::v05::encoding::parse_date(body["received"].as_str()?)
+        })
     }
     /// The seq of the unresolved fork the home's history stops at, if it does.
     pub fn fork_seq(&self, now_ms: i64) -> Result<Option<u64>> {
@@ -1311,7 +1346,10 @@ fn admit_full(
                         &json!({"protocol":"colophon/receipt/5", "account":st.account.as_str(), "object":env.digest, "received":now, "by":home.home}),
                     )?,
                 };
-                notices.push(Notice::new(&env, "transition", at, t.deadline_ms));
+                // A full set takes effect at once: nothing waits and nobody could stop it.
+                if !t.full_set {
+                    notices.push(Notice::new(&env, "transition", at, t.deadline_ms));
+                }
                 next.drafts.insert(env.digest, draft.clone());
                 receipts.push(draft);
             }

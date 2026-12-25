@@ -4,6 +4,14 @@
 <dict>
     <key>ColophonAccessGroup</key>
     <string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>BGTaskSchedulerPermittedIdentifiers</key>
+    <array>
+        <string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
+    </array>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>fetch</string>
+    </array>
     <key>ColophonHome</key>
     <string>$(COLOPHON_SAMPLE_HOME)</string>
     <key>UISupportedInterfaceOrientations~ipad</key>

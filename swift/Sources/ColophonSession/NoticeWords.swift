@@ -10,8 +10,25 @@ enum NoticeWords {
     static let keyBeingRemoved = "A key is being removed from your library"
     static let yourKeyWaiting = "Your new key is waiting"
     static let madeHere = "You made this change on this device."
+    static let madeWithKeyHeldHere = "Made with a key this device also holds."
+    static let stopCounts = "Stopping it counts once your home has it."
     static let unnamedKey = "a key without a name"
     static let libraryChangeWaiting = "A change to your library is waiting"
+    static let homesWaiting = "A change to your library’s homes is waiting"
+    static let accessWaiting = "A change to who can use your library is waiting"
+
+    /// The title of a waiting change, on its card and in its notification.
+    static func title(_ pending: Pending) -> String {
+        !pending.adds.isEmpty ? keyBeingAdded : !pending.removes.isEmpty ? keyBeingRemoved
+            : pending.components == ["homes"] ? homesWaiting
+            : pending.components == ["grant"] ? accessWaiting : pending.components.contains("keyring") ? changeWaiting : libraryChangeWaiting
+    }
+    static func title(_ change: WaitingChange) -> String {
+        !change.addsKeys.isEmpty ? keyBeingAdded : !change.dropsKeys.isEmpty ? keyBeingRemoved
+            : change.homes ? homesWaiting
+            : !(change.admits.isEmpty && change.removes.isEmpty && change.widens.isEmpty) ? accessWaiting : libraryChangeWaiting
+    }
+
     static func vetoDeadline(_ ms: Int64?, now: Date = Date()) -> String {
         guard let ms else { return "If this wasn’t you, stop it now." }
         return stopIt(before: ms, now: now)

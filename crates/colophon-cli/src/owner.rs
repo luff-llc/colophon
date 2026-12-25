@@ -2364,7 +2364,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         _ => "a key",
     };
     let mut preview = format!(
-        "Its check: {check}\n\"{}\" ({kind}) asks to {}.",
+        "Its check: {check}\n“{}” ({kind}) asks to {}.",
         crate::words::name(&info.label),
         describe(&info.terms)
     );

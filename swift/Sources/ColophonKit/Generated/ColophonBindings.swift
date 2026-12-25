@@ -1523,6 +1523,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func exchangeAnswer(home: String, ticket: UInt64, answer: HttpAnswer) throws  -> Report
     
     /**
+     * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
+     * After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+     * with nothing.
+     */
+    func exchangeCheckUnused(home: String) throws 
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     func exchangeHomes() throws  -> [Home]
@@ -1796,6 +1803,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func rejudged() throws  -> [String]
     
     /**
+     * The chunks the host may delete now. Call it holding the store's exclusive lock, with any
+     * batch a crash left half written finished first; `held` is every path the store lists
+     * under that lock. Delete the paths returned before releasing it. The call reads nothing
+     * from the host. Empty when anything is in doubt.
+     */
+    func removableBlobChunks(held: [String], nowMs: Int64) throws  -> [String]
+    
+    /**
      * The removal follow-up (§17.5): per activation that removed controllers, the current
      * members whose grant a removed key signed and the `approve`/`sign` controllers it added by
      * immediate entries since the transition's anchor. The host offers to remove them in one
@@ -1813,6 +1828,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Chunk paths of required blobs this device does not hold.
      */
     func requiredBlobFetches(namespace: String) throws  -> [String]
+    
+    /**
+     * Seal chunk `index` (64 KiB each) of a published blob again from its plaintext, for a
+     * device that has the content and lacks chunks: store the result as `begin_blob`'s chunks
+     * are stored. It is byte for byte the chunk the manifest names; other content is `Malformed`.
+     */
+    func resealBlobChunk(namespace: String, digest: String, index: UInt64, plaintext: Data) throws  -> BlobChunk
     
     /**
      * The revision of a namespace's fold.
@@ -1945,6 +1967,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginCall(key: Data, links: [ByteString], audience: String, purpose: String, argsJson: String, target: CallTarget, entropy: Data) throws  -> AccountAction
     
     /**
+     * Prepare the call for a request the host itself makes, outside a pass, to the home at base
+     * URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)
+     * and exactly `body`, signed by this session's own `key`. 32 bytes of entropy (the request
+     * ID). `finish` judges it by the home's own rule and returns the envelope as `artifact`.
+     */
+    func beginHomeCall(audience: String, method: String, path: String, body: Data, key: Data, entropy: Data) throws  -> AccountAction
+    
+    /**
      * Prepare a link (§12): `prior` the chain so far, `to_signing` the next key, `terms_json`
      * the narrowed terms. No entropy. `finish` returns the link envelope as `artifact`.
      */
@@ -1963,6 +1993,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * `exchange_provide_call`.
      */
     func exchangeBeginCall(home: String, ticket: UInt64, key: Data, entropy: Data) throws  -> AccountAction
+    
+    /**
+     * Whether this pass read the history `home` showed: its head was accepted and is covered here.
+     * Ask when a pass is done, before the next one starts.
+     */
+    func exchangeHistoryRead(home: String) throws  -> Bool
     
     /**
      * Finish a paired suggestion once, with the engine that prepared it.
@@ -2875,6 +2911,20 @@ open func exchangeAnswer(home: String, ticket: UInt64, answer: HttpAnswer)throws
 }
     
     /**
+     * Ask that the next pass with `home` check which unused chunks it holds (at most 256).
+     * After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+     * with nothing.
+     */
+open func exchangeCheckUnused(home: String)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_exchange_check_unused(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(home),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
 open func exchangeHomes()throws  -> [Home]  {
@@ -3554,6 +3604,23 @@ open func rejudged()throws  -> [String]  {
 }
     
     /**
+     * The chunks the host may delete now. Call it holding the store's exclusive lock, with any
+     * batch a crash left half written finished first; `held` is every path the store lists
+     * under that lock. Delete the paths returned before releasing it. The call reads nothing
+     * from the host. Empty when anything is in doubt.
+     */
+open func removableBlobChunks(held: [String], nowMs: Int64)throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_removable_blob_chunks(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(held),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The removal follow-up (§17.5): per activation that removed controllers, the current
      * members whose grant a removed key signed and the `approve`/`sign` controllers it added by
      * immediate entries since the transition's anchor. The host offers to remove them in one
@@ -3591,6 +3658,24 @@ open func requiredBlobFetches(namespace: String)throws  -> [String]  {
     uniffi_colophon_ffi_fn_method_accountengine_required_blob_fetches(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(namespace),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Seal chunk `index` (64 KiB each) of a published blob again from its plaintext, for a
+     * device that has the content and lacks chunks: store the result as `begin_blob`'s chunks
+     * are stored. It is byte for byte the chunk the manifest names; other content is `Malformed`.
+     */
+open func resealBlobChunk(namespace: String, digest: String, index: UInt64, plaintext: Data)throws  -> BlobChunk  {
+    return try  FfiConverterTypeBlobChunk_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_reseal_blob_chunk(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(digest),
+        FfiConverterUInt64.lower(index),
+        FfiConverterData.lower(plaintext),uniffiCallStatus
     )
 })
 }
@@ -3926,6 +4011,27 @@ open func beginCall(key: Data, links: [ByteString], audience: String, purpose: S
 }
     
     /**
+     * Prepare the call for a request the host itself makes, outside a pass, to the home at base
+     * URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)
+     * and exactly `body`, signed by this session's own `key`. 32 bytes of entropy (the request
+     * ID). `finish` judges it by the home's own rule and returns the envelope as `artifact`.
+     */
+open func beginHomeCall(audience: String, method: String, path: String, body: Data, key: Data, entropy: Data)throws  -> AccountAction  {
+    return try  FfiConverterTypeAccountAction_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_home_call(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(audience),
+        FfiConverterString.lower(method),
+        FfiConverterString.lower(path),
+        FfiConverterData.lower(body),
+        FfiConverterData.lower(key),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Prepare a link (§12): `prior` the chain so far, `to_signing` the next key, `terms_json`
      * the narrowed terms. No entropy. `finish` returns the link envelope as `artifact`.
      */
@@ -3972,6 +4078,20 @@ open func exchangeBeginCall(home: String, ticket: UInt64, key: Data, entropy: Da
         FfiConverterUInt64.lower(ticket),
         FfiConverterData.lower(key),
         FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether this pass read the history `home` showed: its head was accepted and is covered here.
+     * Ask when a pass is done, before the next one starts.
+     */
+open func exchangeHistoryRead(home: String)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_exchange_history_read(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(home),uniffiCallStatus
     )
 })
 }
@@ -6706,6 +6826,12 @@ public func FfiConverterTypeNowPlayingCore_lower(_ value: NowPlayingCore) -> UIn
 public protocol PairingFailureLimiterProtocol: AnyObject, Sendable {
     
     /**
+     * End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+     * it was closed). It stays counted, like any session that ended without a confirmation.
+     */
+    func endLive(nowMs: Int64) throws 
+    
+    /**
      * The ledger's generation, raised by every change: record it beside the sealed ledger.
      */
     func generation() throws  -> UInt64
@@ -6813,6 +6939,19 @@ public static func `open`(sealed: Data, deviceKey: Data, account: String, floor:
 }
     
 
+    
+    /**
+     * End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+     * it was closed). It stays counted, like any session that ended without a confirmation.
+     */
+open func endLive(nowMs: Int64)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_pairingfailurelimiter_end_live(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+}
+}
     
     /**
      * The ledger's generation, raised by every change: record it beside the sealed ledger.
@@ -23020,6 +23159,30 @@ public func accountRequestCheck(request: Data)throws  -> String  {
 })
 }
 /**
+ * Whether a membership request can be read and every text in it is one plain line, as it was
+ * signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
+ */
+public func accountRequestIsPlain(request: Data) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_request_is_plain(
+        FfiConverterData.lower(request),uniffiCallStatus
+    )
+})
+}
+/**
+ * A name someone else chose, such as a request's label, for a sentence that quotes it: one line of
+ * at most 60 characters, with double curly quotes made straight.
+ */
+public func accountShownName(name: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_shown_name(
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+/**
  * The §S7 sample of one `pong` (`rtt = max(0, (now - echo) - hold)`, `offset = t - now +
  * floor(rtt / 2)`, `error = ceil(rtt / 2)`), as the machine computes it.
  */
@@ -23448,6 +23611,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_request_check() != 21044) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_account_request_is_plain() != 21704) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_shown_name() != 40092) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_session_clock_sample() != 26025) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23718,6 +23887,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_answer() != 46719) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() != 32684) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes() != 19345) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23871,6 +24043,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_rejudged() != 45353) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_removable_blob_chunks() != 57067) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_removal_follow_up() != 53938) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23878,6 +24053,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_required_blob_fetches() != 25336) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_reseal_blob_chunk() != 61503) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_revision() != 44890) {
@@ -23952,6 +24130,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_call() != 12728) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_home_call() != 34467) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_link() != 48167) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23959,6 +24140,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_begin_call() != 45599) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_history_read() != 36917) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal() != 60281) {
@@ -24169,6 +24353,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountpairing_stage() != 51135) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_end_live() != 49290) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_pairingfailurelimiter_generation() != 25863) {
