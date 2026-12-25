@@ -23,6 +23,7 @@ fn fixture_objects(fixture: &Fixture) -> Objects {
         entries: objects.entries.clone(),
         pending: objects.pending.clone(),
         heads: objects.heads.clone(),
+        ..Objects::default()
     }
 }
 

@@ -1036,7 +1036,7 @@ import ColophonHosts
         let fixture = try Fixture()
         let medium = MemoryMedium()
         let app = fixture.app("Taupe", records: .memory(medium))
-        let roles: [ControllerRole] = cannotReadRecords ? [.control, .approve, .recover] : [.approve, .recover]
+        let roles: [ControllerRole] = cannotReadRecords ? [.control, .approve, .recover] : [.approve]
         let (old, existing) = try await fixture.existingLibrary(in: app, hosted: false, roles: roles)
         defer { old.stopSync(); medium.setFault(.none) }
         let flow = fixture.flow(app, named: "Taupe")

@@ -337,18 +337,16 @@ test('a passkey that stays confirms the new lock, and only when the person finis
 
 test('a due change this device cannot store stays waiting, and the person is told', async () => {
   const medium = new MemoryMedium();
-  // The session's own timer, which nobody waits for.
-  const every = globalThis.setInterval;
-  let tick: (() => void) | undefined;
-  globalThis.setInterval = ((body: () => void) => { tick = body; return 0; }) as unknown as typeof setInterval;
-  const { owner, settle, later } = await library({ medium }).finally(() => { globalThis.setInterval = every; });
+  const { owner, settle, later } = await library({ medium });
   try {
     await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
     await owner.session.addController(await WebCryptoKeyProvider.generate(), 'Tablet', [glue.ControllerRole.Approve]);
     await settle(owner);
     later(3_700_000);
     medium.failNextWrite = new Error('the disk is full');
-    tick!();
+    // The session's own run, which nobody waits for.
+    owner.session.scheduler.resume(owner.session.dueJob);
+    owner.session.scheduler.run(owner.session.dueJob, 'foreground');
     for (let n = 0; n < 100 && owner.session.lastError === undefined; n++) await sleep(20);
     expect(owner.session.lastError).toContain('the disk is full');
     await owner.session.refresh();

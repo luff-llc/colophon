@@ -34,7 +34,9 @@ export interface Controller {
   id: string; label: string; roles: glue.ControllerRole[]; rolesRaw: string[]; key: KeyDescriptor; form: glue.SignForm; verification: boolean;
   holder?: string; hasSlot: boolean; provisional: boolean; suspended: boolean; addedSeq: bigint; addedBy: string[];
 }
-export interface AccountGrant { namespaces: string[]; declaredWritable: string[]; readable: string[]; writable: string[]; proposalOnly: string[]; expires?: string; writeBudget?: bigint; import: boolean }
+export interface AccountGrant { namespaces: string[]; declaredWritable: string[]; readable: string[]; writable: string[]; proposalOnly: string[]; expires?: string; writeBudget?: bigint; import: boolean;
+  /** An owner lowered it on purpose: automatic setup never widens it. */
+  limited: boolean }
 export interface AccountMember {
   id: string; label: string; kind: glue.AccountMemberKind; kindRaw?: string; grant?: AccountGrant; since: bigint; revokedAt?: bigint;
   writes: bigint; expiresMs?: bigint; provisional: boolean; home: boolean; session: bigint; grantedBy: string[]; lastMs?: bigint;

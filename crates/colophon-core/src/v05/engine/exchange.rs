@@ -1402,7 +1402,9 @@ impl<S: RecordSource> Engine<S> {
                     .strip_prefix("/records/")
                     .and_then(home_record_writes)
                     .unwrap_or_default();
-                member_allows_home_write(identity.id(), &m.terms, endpoint, &writes)
+                member_allows_home_write(identity.id(), &m.terms, endpoint, &writes, |ns, need| {
+                    state.may_store(identity.id(), ns, need, self.account.now_ms())
+                })
             }
             Ok(Principal::Controller(c)) => {
                 state.controller_allows_call(c, endpoint, HOME_WRITE, self.account.now_ms())
@@ -3994,7 +3996,12 @@ impl<S: RecordSource> Engine<S> {
         // is not a value to compare with.
         let verdict = self.account.preview_live(cand.clone(), false)?;
         // A value this library refuses its writer is no fault of the home, and no position.
-        if matches!(verdict, crate::v05::live::LiveVerdict::Refused(_)) {
+        // So is one that turns on a rule this version cannot run: it is held alone.
+        if matches!(
+            verdict,
+            crate::v05::live::LiveVerdict::Refused(_)
+                | crate::v05::live::LiveVerdict::Quarantined("newerFormat")
+        ) {
             return Ok(());
         }
         let valid = matches!(

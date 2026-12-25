@@ -434,6 +434,24 @@ fn law_view(view: colophon_core::v05::Result<colophon_core::v05::account::LawVie
     value["text"] = Value::String(view.text);
     Ok(value.to_string())
 }
+/// Refuses a module with a translation no reader would take, before anything is signed.
+fn module_translations_read(args: &Value) -> R<()> {
+    let module = colophon_law::modules::installed::Module::of(args)
+        .map_err(|e| AccountError::bad(format!("the module: {}", e.0)))?;
+    if module.is_open() {
+        return Ok(());
+    }
+    let mut kinds = std::collections::BTreeMap::new();
+    for (namespace, documents) in &module.kinds {
+        let documents = documents.as_array().cloned().unwrap_or_default();
+        kinds.insert(namespace.as_str(), colophon_core::v05::kinds::Kinds::parse(documents)?);
+    }
+    for (name, document) in &module.translations {
+        colophon_translate::check_brought(document, &kinds)
+            .map_err(|e| AccountError::bad(format!("the module's translation {name}: {e}")))?;
+    }
+    Ok(())
+}
 fn law_draft(draft_json: &str) -> R<colophon_law::Law> {
     colophon_law::file::parse_law(&auth_json(draft_json, "the draft law")?)
         .map_err(|e| AccountError::bad(format!("the draft law: {}", e.0)))
@@ -964,6 +982,21 @@ impl AccountEngine {
         wipe(&mut entropy);
         Ok(r?.map(|p| AccountAction::ready(p, self.owner, ActionKind::Upkeep)))
     }
+    fn module_kinds_inner(
+        &self,
+        args_json: &str,
+        signers: Vec<String>,
+        mut entropy: Vec<u8>,
+    ) -> R<Option<AccountAction>> {
+        let r = self.ensure_live().and_then(|()| {
+            let seed = seeds32(&entropy, 1)?[0];
+            let signers = names(signers, "signers")?;
+            let args = auth_json(args_json, "the module")?;
+            self.run(|e| Ok(e.account().begin_module_kinds(&args, &signers, seed)?))
+        });
+        wipe(&mut entropy);
+        Ok(r?.map(|p| AccountAction::ready(p, self.owner, ActionKind::AddNamespaces)))
+    }
 }
 #[cfg(feature = "native05")]
 #[uniffi::export]
@@ -997,6 +1030,17 @@ impl AccountEngine {
     ) -> Result<Option<Arc<AccountAction>>, AccountError> {
         Ok(self.upkeep_inner(signers, entropy)?.map(Arc::new))
     }
+    /// The next entry that adds kinds of record a module brings and this library lacks, or none.
+    /// Do them until there is none, then the act `module.install` or `module.upgrade` by
+    /// `begin_law`. It takes that act's arguments. 32 bytes of entropy.
+    pub fn begin_module_kinds(
+        &self,
+        args_json: String,
+        signers: Vec<String>,
+        entropy: Vec<u8>,
+    ) -> Result<Option<Arc<AccountAction>>, AccountError> {
+        Ok(self.module_kinds_inner(&args_json, signers, entropy)?.map(Arc::new))
+    }
 }
 #[cfg(feature = "web05")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -1028,6 +1072,17 @@ impl AccountEngine {
         entropy: Vec<u8>,
     ) -> Result<Option<AccountAction>, AccountError> {
         self.upkeep_inner(signers, entropy)
+    }
+    /// The next entry that adds kinds of record a module brings and this library lacks, or none.
+    /// Do them until there is none, then the act `module.install` or `module.upgrade` by
+    /// `begin_law`. It takes that act's arguments. 32 bytes of entropy.
+    pub fn begin_module_kinds(
+        &self,
+        args_json: String,
+        signers: Vec<String>,
+        entropy: Vec<u8>,
+    ) -> Result<Option<AccountAction>, AccountError> {
+        self.module_kinds_inner(&args_json, signers, entropy)
     }
 }
 
@@ -1855,9 +1910,52 @@ impl AccountEngine {
             }
         })
     }
+    /// What a module's document brings and asks for, before it is installed: `{"name", "about",
+    /// "digest", "section", "anySection", "kinds", "rules", "asks", "warnings", "text"}`. It takes
+    /// `{"module": document}`, with `into`, the section, for one that leaves that open.
+    pub fn module_read_json(&self, args_json: String) -> Result<String, AccountError> {
+        law_view(colophon_core::v05::account::Account::module_read(&auth_json(
+            &args_json,
+            "the module",
+        )?))
+    }
+    /// The modules installed: `{"modules": [{"name", "account", "keys", "grants"}], "text"}`.
+    pub fn module_list_json(&self) -> Result<String, AccountError> {
+        self.run(|e| law_view(Ok(e.account().module_list())))
+    }
+    /// What `{"act": "module.install" | "module.upgrade" | "module.remove", "args": {…}}` would
+    /// change: as `law_preview_json`, with `kinds`, what `begin_module_kinds` still has to add,
+    /// `changesLaw`, whether the act itself is still to be done, and `translations`, what
+    /// `module_translations_json` lists: `[{"name", "removed"}]`.
+    pub fn module_preview_json(&self, change_json: String) -> Result<String, AccountError> {
+        self.run(|e| {
+            let v = auth_json(&change_json, "the change")?;
+            let act = v["act"].as_str().unwrap_or_default();
+            if act != "module.remove" {
+                module_translations_read(&v["args"])?;
+            }
+            law_view(e.account().module_preview(act, &v["args"]))
+        })
+    }
+    /// The payloads of the `translation` records in `library.translations` still to be written for
+    /// a change as `module_preview_json` takes it, once the library's law has it: a JSON list, empty
+    /// when all is done. One of the owner's devices writes them (`owners_mark`).
+    pub fn module_translations_json(&self, change_json: String) -> Result<String, AccountError> {
+        self.run(|e| {
+            let v = auth_json(&change_json, "the change")?;
+            let act = v["act"].as_str().unwrap_or_default();
+            Ok(Value::Array(e.account().module_translations(act, &v["args"])?).to_string())
+        })
+    }
     /// The stored proof for one member, pending verification against the person's home.
     pub fn member_link_proof_json(&self, member: String) -> Result<Option<String>, AccountError> {
         self.run(|e| Ok(e.account().member_link_proof(&member).map(Value::to_string)))
+    }
+    /// Whether `member` counts as the owner's own, which some of `namespace` asks of its writer, and
+    /// whether the library key `key` can say so (`begin_member_link_proof`): `notAsked`, `marked`,
+    /// `needed`, `elsewhere` or `notOwner`.
+    pub fn owners_mark(&self, member: String, key: String, namespace: String) -> Result<String, AccountError> {
+        self.run(|e| Ok(e.account().owners_mark(&member, &key, &namespace).to_owned()))
     }
     /// A namespace's folded view: JSON `{"ok":true,"value":{..}}` or `{"ok":false,"reason",..}`.
     pub fn view_json(&self, namespace: String) -> Result<String, AccountError> {

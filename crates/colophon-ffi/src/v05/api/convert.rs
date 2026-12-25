@@ -763,6 +763,7 @@ pub(crate) fn authority_objects(
         entries: take(o.entries, "an entry")?,
         pending: take(o.pending, "a pending object")?,
         heads: take(o.heads, "a head")?,
+        ..Default::default()
     })
 }
 

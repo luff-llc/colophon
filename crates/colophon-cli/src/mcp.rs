@@ -381,6 +381,25 @@ fn status_of(env: &Env, s: &Session) -> Value {
     })
 }
 
+/// Why this key is not in the library now: the home refused it (`fault`), or the history or the
+/// clock ended its access. None while it is in.
+fn access_ended(s: &Session, fault: Option<&CliError>, now: i64) -> Option<CliError> {
+    use colophon_core::v05::account::Standing;
+    if let Some(e @ CliError::Standing { .. }) = fault {
+        return Some(CliError::standing(e.reason(), e.detail()));
+    }
+    let account = s.engine.account();
+    if s.member.controller {
+        let current = match account.me() {
+            Standing::Controller(key) => !key.suspended,
+            _ => crate::second_key::approver_grant(account, s.id()).is_some(),
+        };
+        return (!current).then(|| CliError::standing("revoked", "This computer's key is no longer a key of the library."));
+    }
+    let (state, words) = crate::commands::access_words(&s.member, &s.state, now);
+    (state != "joined").then(|| CliError::standing(state, &words))
+}
+
 impl LocalTools<'_> {
     fn library_call(&mut self, tool: &str) -> Option<Called> {
         let MemberTools { env, session, synced_ms, .. } = &mut self.0;
@@ -398,8 +417,23 @@ impl LocalTools<'_> {
         if fault.is_none() {
             *synced_ms = Some(env.now());
         }
+        // What the library holds is for a key that is in it now. A copy kept from before the
+        // access ended answers nothing but where the key stands.
+        let ended = access_ended(session, fault.as_ref(), env.now());
+        if tool != "library_status" {
+            if let Some(ended) = ended {
+                return Some(Called::Failed(ended.to_json()));
+            }
+        }
         let answer = match tool {
-            "library_status" => Ok(status_of(env, session)),
+            "library_status" => {
+                let mut value = status_of(env, session);
+                if let Some(ended) = ended {
+                    value["state"] = Value::String(ended.reason().into());
+                    value["detail"] = Value::String(ended.detail().into());
+                }
+                Ok(value)
+            }
             "library_changes" => crate::changes::local_keys(env, &session.dir.account)
                 .map(|keys| crate::changes::report(session, &keys).0.detailed()),
             "library_homes" => Ok(crate::owner::homes_report(session, None).detailed()),
@@ -407,10 +441,7 @@ impl LocalTools<'_> {
             "library_purchases" => crate::purchases::report(session).map(Report::detailed),
             "library_conflicts" => crate::conflicts::report(session).map(Report::detailed),
             _ => {
-                let mut all = Vec::new();
-                for n in &session.member.namespaces {
-                    all.extend(session.engine.account().proposals(n));
-                }
+                let all = crate::owner::readable_proposals(session, &session.member.namespaces);
                 crate::relay::with_chat_apps(env, &session.member.account, &all).map(|all| serde_json::json!({"ok": true, "proposals": all}))
             }
         };

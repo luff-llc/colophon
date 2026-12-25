@@ -509,6 +509,7 @@ dependencies = [
  "colophon-listening",
  "colophon-notes",
  "colophon-saved",
+ "colophon-translate",
  "serde_json",
  "uniffi",
  "zeroize",
@@ -521,6 +522,7 @@ dependencies = [
  "base64 0.22.1",
  "colophon-books",
  "colophon-core",
+ "colophon-law",
  "colophon-listening",
  "colophon-notes",
  "colophon-saved",
@@ -606,6 +608,7 @@ dependencies = [
  "colophon-listening",
  "colophon-notes",
  "colophon-saved",
+ "colophon-translate",
  "serde_json",
  "wasm-bindgen",
 ]

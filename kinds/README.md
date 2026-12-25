@@ -29,6 +29,8 @@ Rules:
 - A `ref` is not access. A reader resolves it through its own grant: shown, missing, not allowed,
   or content not available.
 - Changing a namespace's `default` changes no access by itself. A default app needs `write`.
+- Whoever may write `library` may choose which app opens each kind and where an app's link leads.
+  Give that write only to an app the person would let choose.
 
 The four built-in namespaces are Rust modules outside the core (`crates/colophon-saved`, `-listening`,
 `-books`, `-notes`), still compiled into the CLI and the SDKs. They publish their contract as the

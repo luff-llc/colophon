@@ -2,6 +2,7 @@ package com.luff.colophon.session
 
 import com.luff.colophon.deviceHomeRefusal
 import com.luff.colophon.deviceReasonInfo
+import com.luff.colophon.deviceReasonWords
 
 /**
  * A reason from the core's closed list (`colophon_core::device::Reason`), as the core writes it: `code` and its fields.
@@ -31,6 +32,31 @@ class LibraryReason(val fields: Map<String, Any?>) {
     }
 }
 
+/**
+ * Why this library's changes aren't reaching its homes, from what the last exchange met; null while nothing is in the
+ * way (or it has no home). A home's refusal is named by the core's table, whichever way the home gave it.
+ */
+internal fun SessionState.sendingReason(nowMs: Long): LibraryReason? {
+    if (syncState == HomeSyncState.Disabled) return null
+    homeRefusalCode()?.let { return LibraryReason(mapOf("code" to "homeRefusedChanges", "refusal" to it)) }
+    for (issue in homeIssues) when (val problem = issue.problem) {
+        is HomeProblem.HomeUnavailable -> return LibraryReason(mapOf("code" to "homeBusy",
+            "retryAtMs" to problem.retryAfterSeconds?.let { nowMs + it * 1_000L }))
+        HomeProblem.Offline -> return LibraryReason(mapOf("code" to "offline"))
+        else -> {}
+    }
+    return when (syncState) {
+        is HomeSyncState.Offline -> LibraryReason(mapOf("code" to "offline"))
+        is HomeSyncState.Error, HomeSyncState.Unauthorized -> LibraryReason(mapOf("code" to "notSyncing"))
+        else -> null
+    }
+}
+
+/** The refusal of this device's changes a home answered with in the last exchange, in the core's words; null when none did. */
+internal fun SessionState.homeRefusalCode(): String? =
+    (homeIssues.mapNotNull { (it.problem as? HomeProblem.RemoteCallRefused)?.code } + homeFaults.mapNotNull { it.fault.code })
+        .firstNotNullOfOrNull(LibraryReason::homeRefusal)
+
 /** `stillWorks`: everything, readingOnDevice or nothing. `wayOn`: the core's way-on kind. */
 class LibraryReasonInfo(val stillWorks: String, val wayOn: String, val retryAtMs: Long?, val quiet: Boolean, val bug: Boolean) {
     companion object {
@@ -51,60 +77,15 @@ class LibraryReasonInfo(val stillWorks: String, val wayOn: String, val retryAtMs
 /** A reason's words: a title, a line saying what still works and what to do, and the way on's button (or none). */
 class LibraryReasonWords(val title: String, val line: String, val action: String?)
 
-/** Every reason has words here: `DeviceReasonsTest` checks each code in the core's vectors. */
+/** The core's words for [reason] (`device_reason_words`), with its times written for this person. No platform keeps its own. */
 fun LibraryFlowWords.reason(reason: LibraryReason, nowMs: Long = System.currentTimeMillis()): LibraryReasonWords {
-    val info = reason.info
-    val thisDevice = "this $device"
-    val still = when (info.stillWorks) {
-        "everything" -> "Everything on $thisDevice still works."
-        "readingOnDevice" -> "What is on $thisDevice can still be read; nothing new is saved or sent."
-        else -> "Nothing here was changed."
+    val happened = (reason.fields["sinceMs"] ?: reason.fields["endedMs"]) as? Number
+    val place = mapOf("app" to appName, "device" to device, "platform" to "android",
+        "when" to reason.info.retryAtMs?.let { soon(it, nowMs) }, "day" to happened?.let { onDay(it.toLong(), nowMs) })
+    fun words(fields: Map<String, Any?>) = Json.obj(deviceReasonWords(Json.write(mapOf("reason" to fields, "place" to place))))
+    val said = try { words(reason.fields) } catch (_: com.luff.colophon.AccountException) {
+        // The core refused a reason this SDK wrote: a bug, said as one.
+        words(mapOf("code" to "unexpected", "typeName" to reason.code))
     }
-    val (way, action) = when (info.wayOn) {
-        "waitsByItself" -> (info.retryAtMs?.let { "$appName tries again by itself ${day(it, nowMs)}." } ?: "$appName tries again by itself.") to null
-        "update" -> "Update $appName from the Play Store." to "Update $appName"
-        "unlockDevice" -> "Unlock $thisDevice, then try again." to "Try Again"
-        "freeSpace" -> "Free up space in Settings > Storage, then try again." to "Try Again"
-        "seeHome" -> "See your home in Settings > Library." to "See Home"
-        "leaveLibrary" -> "Leave this library to start fresh: what is on $thisDevice is kept aside, not deleted." to "Leave This Library"
-        "useExistingLibrary" -> "To open your other library, choose Use a Library You Already Have in Settings > Library." to "Use a Library You Already Have"
-        "askKeyHolder" -> "Ask someone with a key to your library, such as the device that made it." to null
-        "nothing" -> "" to null
-        else -> "Try again." to "Try Again"
-    }
-    return LibraryReasonWords(title(reason, thisDevice), listOf(still, way).filter { it.isNotEmpty() }.joinToString(" "), action)
-}
-
-private fun LibraryFlowWords.title(reason: LibraryReason, thisDevice: String): String = when (reason.code) {
-    "offline" -> "Can’t reach your library’s home"
-    "homeBusy" -> "Your library’s home is busy"
-    "notSyncing" -> "Not syncing"
-    "homeRefusedChanges" -> when (reason.fields["refusal"]) {
-        "full" -> "Your library’s home is full"
-        "accessEnded" -> "Your home’s access ended"
-        "needsAccess" -> "Your home needs access to keep this"
-        else -> "Your library’s home didn’t take the latest changes"
-    }
-    "updateRequired" -> "Update $appName to open your library"
-    "keysUnavailable" -> "$appName can’t use $thisDevice’s keys right now"
-    "deviceFull" -> "${thisDevice.replaceFirstChar { it.uppercase() }} is full"
-    "storageUnavailable" -> "$appName couldn’t read its storage"
-    "homeGone" -> "Your library’s home no longer has it"
-    "testLibraryEnded" -> "This test library has ended"
-    "removed" -> "${thisDevice.replaceFirstChar { it.uppercase() }} was removed from your library"
-    "libraryChanged" -> "Your library changed while this was open"
-    "passkeyCancelledMadeLibrary" -> "No passkey was used, so $appName made a new library"
-    "passkeyLibraryNotReached" -> "Your passkey’s library couldn’t be reached"
-    "passkeyNotForLibrary" -> "That passkey doesn’t open a library"
-    "passkeyForAnotherLibrary" -> "That passkey opens another library"
-    "earlierHomeUnreachable" -> "Can’t reach the home of the library $thisDevice had"
-    "keptHomeUnreachable" -> "Can’t reach the home of the library you’re bringing this into"
-    "bringInStopped" -> "Bringing your library in stopped"
-    "writeRefused" -> "Your library didn’t accept that change"
-    "changedSinceSeen" -> "This changed since you looked at it"
-    "forAnotherLibrary" -> "That change was for another library"
-    "invalidChange" -> "$appName couldn’t save that change"
-    "tooManyWaiting" -> "Too many changes are waiting to be sent"
-    // `unexpected` and any code a newer core adds: plain words, the type name only in the log.
-    else -> "That didn’t finish"
+    return LibraryReasonWords(said?.string("title") ?: "", said?.string("line") ?: "", said?.string("action"))
 }

@@ -12,6 +12,7 @@ use super::engine::{seeds32, AccountEngine};
 use super::fault::AccountError;
 use super::types::{json, wipe, AccountSigningStep};
 use super::{guard, Cell};
+use colophon_books::exports::{Host, HostError, Options};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::gateway::mcp::{chat_names, from_chat, list_section, list_tools, pairing_tools, section_list, Called, PendingCall, Server, Step, Surface};
 use colophon_core::model::Outcome;
@@ -390,6 +391,31 @@ impl AccountEngine {
         })
     }
 
+    /// The writes that add the books the person kept from an export (`chosen_ids_json`: an array of
+    /// candidate IDs, or `null` for all), decided by the shared import against this library as it is
+    /// now: `{"writes":[{"kind","input"}],"report"}`. `names`, `lengths` and `data` are the export's
+    /// files, as [`books_import_preview_files`] takes them. Nothing is written.
+    pub fn books_import_plan(
+        &self,
+        names: Vec<String>,
+        lengths: Vec<u32>,
+        data: Vec<u8>,
+        chosen_ids_json: String,
+    ) -> Result<String, AccountError> {
+        self.run(|e| {
+            let files = split_files(names, lengths, data)?;
+            plan_books_import(&files, &chosen_ids_json, |name, input| {
+                match e.query("reading.books", name, input.clone()) {
+                    Ok(Outcome::Success { value, .. }) => Some(value),
+                    Ok(Outcome::Failure { reason, .. }) => {
+                        Some(json!({"ok": false, "reason": reason}))
+                    }
+                    Err(_) => None,
+                }
+            })
+        })
+    }
+
     /// Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
     /// are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
     /// otherwise refuse every new one. An ID that was forgotten is new again. `name` is what the chat app calls
@@ -583,22 +609,7 @@ free_fn! {
         guard(|| {
             use colophon_books::lookup;
             let q = lookup::Query::from_book(&parse_json(&query_json, "lookup:query")?);
-            let answers = parse_json(&answers_json, "lookup:answers")?;
-            let sources = lookup::Sources { google_key, ..lookup::Sources::default() };
-            let mut found = Vec::new();
-            let mut failures = Vec::new();
-            for a in answers.as_array().into_iter().flatten() {
-                let Some(source) = a["source"].as_str().and_then(lookup::Source::from_name) else { continue };
-                if a["status"].as_u64() != Some(200) {
-                    failures.push(format!("{} answered {}", source.name(), a["status"]));
-                    continue;
-                }
-                match lookup::parse(source, a["body"].as_str().unwrap_or("").as_bytes()) {
-                    Ok(c) => found.extend(c),
-                    Err(e) => failures.push(e),
-                }
-            }
-            let editions = lookup::rank(&q, found, &sources);
+            let (editions, failures) = ranked(&q, &answers_json, google_key)?;
             let auto = lookup::automatic(&editions).map(|e| e as *const _);
             let out: Vec<Value> = editions
                 .iter()
@@ -611,6 +622,85 @@ free_fn! {
             Ok(serde_json::json!({"editions": out, "failures": failures}).to_string())
         })
     }
+
+    /// Whether an automatic fill looks up a book (`book_json`: the value `reading.books__book` gave).
+    pub fn books_lookup_wanted(book_json: String, check_filled: bool) -> Result<bool, AccountError> {
+        guard(|| Ok(colophon_books::lookup::wants_lookup(&parse_json(&book_json, "lookup:book")?, check_filled)))
+    }
+
+    /// What an automatic fill does with one book (`book_json`, as `books_lookup_wanted` takes it) and
+    /// its ranked editions (`books_lookup_rank`'s `editions`): `{"outcome","entry","input"}` with
+    /// `outcome` `write` (`input`: the `editBook` payload, blanks only; `entry`: what it sets),
+    /// `needsALook` or `doubtful` (`entry`: the book and its best editions), or `settled`.
+    pub fn books_lookup_fill(book_json: String, editions_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            use colophon_books::lookup::{fill_book, Fill};
+            let editions = parse_json(&editions_json, "lookup:editions")?;
+            let editions = editions.as_array().map_or(&[][..], Vec::as_slice);
+            Ok(match fill_book(&parse_json(&book_json, "lookup:book")?, editions) {
+                Fill::Write { input, entry, .. } => json!({"outcome": "write", "entry": entry, "input": input}),
+                Fill::NeedsALook(entry) => json!({"outcome": "needsALook", "entry": entry}),
+                Fill::Doubtful(entry) => json!({"outcome": "doubtful", "entry": entry}),
+                Fill::Settled => json!({"outcome": "settled"}),
+            }
+            .to_string())
+        })
+    }
+
+    /// The `editBook` payload when a person picks an edition (one of `books_lookup_rank`'s) for a
+    /// book (`book_json`: the value `reading.books__book` gave), with the cover at `cover_url` when
+    /// they picked that too. The title and author are never in it. `null` when there is nothing to set.
+    pub fn books_lookup_pick(book_json: String, edition_json: String, cover_url: Option<String>) -> Result<String, AccountError> {
+        guard(|| {
+            let detail = parse_json(&book_json, "lookup:book")?;
+            let edition = parse_json(&edition_json, "lookup:edition")?;
+            let input = colophon_books::lookup::pick_edition(&detail, &edition, cover_url.as_deref());
+            let sets = input.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "expect"));
+            Ok(if sets { input } else { Value::Null }.to_string())
+        })
+    }
+
+    /// The link that opens a `ref` (JSON) in the app with this `library.app` link template, or
+    /// nothing when the ref or the template is not one to follow (`colophon_core::catalog::record_link`).
+    pub fn record_link(template: String, ref_json: String) -> Option<String> {
+        colophon_core::catalog::record_link(&template, &serde_json::from_str(&ref_json).ok()?)
+    }
+
+    /// Whether `ref_json` is a well-formed `ref` (`{"namespace","kind","id","anchor"?}`, the anchor
+    /// an object of at most 1024 canonical bytes). Its shape only: a ref gives no access.
+    pub fn record_ref_is_valid(ref_json: String) -> bool {
+        serde_json::from_str(&ref_json).is_ok_and(|v| colophon_core::v05::kinds::valid_ref(&v))
+    }
+}
+
+/// The editions for `q` in the answers an app fetched (see [`books_lookup_rank`]), and what failed.
+fn ranked(
+    q: &colophon_books::lookup::Query,
+    answers_json: &str,
+    google_key: Option<String>,
+) -> Result<(Vec<colophon_books::lookup::Edition>, Vec<String>), AccountError> {
+    use colophon_books::lookup;
+    let answers = parse_json(answers_json, "lookup:answers")?;
+    let sources = lookup::Sources {
+        google_key,
+        ..lookup::Sources::default()
+    };
+    let mut found = Vec::new();
+    let mut failures = Vec::new();
+    for a in answers.as_array().into_iter().flatten() {
+        let Some(source) = a["source"].as_str().and_then(lookup::Source::from_name) else {
+            continue;
+        };
+        if a["status"].as_u64() != Some(200) {
+            failures.push(format!("{} answered {}", source.name(), a["status"]));
+            continue;
+        }
+        match lookup::parse(source, a["body"].as_str().unwrap_or("").as_bytes()) {
+            Ok(c) => found.extend(c),
+            Err(e) => failures.push(e),
+        }
+    }
+    Ok((lookup::rank(q, found, &sources), failures))
 }
 
 fn parse_json(json: &str, code: &str) -> Result<Value, AccountError> {
@@ -645,11 +735,98 @@ free_fn! {
     }
 }
 
+/// `exports::Host` for an app: reads are answered at once, writes are listed in order for the app
+/// to sign, since signing there is asynchronous.
+struct Planner<F> {
+    read: F,
+    writes: Vec<Value>,
+}
+
+/// Stands for the operation a listed write will become.
+const LATER: &str = "later";
+
+impl<F: FnMut(&str, &Value) -> Option<Value>> Host for Planner<F> {
+    fn call(
+        &mut self,
+        tool: &str,
+        mut input: Value,
+        request: Option<&str>,
+    ) -> Result<CallResult, HostError> {
+        let kind = tool.rsplit("__").next().unwrap_or(tool);
+        if request.is_none() {
+            return match (self.read)(kind, &input) {
+                Some(value) => Ok(CallResult::Read { value }),
+                None => Err(HostError {
+                    reason: "unavailable".into(),
+                    detail: format!("`{kind}` could not be read"),
+                }),
+            };
+        }
+        if input["expect"] == LATER {
+            if let Some(fields) = input.as_object_mut() {
+                fields.remove("expect");
+            }
+        }
+        self.writes.push(json!({"kind": kind, "input": input}));
+        Ok(CallResult::Written {
+            namespace: "reading.books".into(),
+            operation: LATER.into(),
+            id: None,
+        })
+    }
+}
+
+/// The writes for the books the person kept (`chosen`: a JSON array of candidate IDs, or `null` for
+/// all), decided by the import every host shares: `{"writes":[{"kind","input"}],"report"}`. `read`
+/// answers a `reading.books` query of the library as it is now.
+pub fn plan_books_import(
+    files: &[(String, Vec<u8>)],
+    chosen: &str,
+    read: impl FnMut(&str, &Value) -> Option<Value>,
+) -> Result<String, AccountError> {
+    let parsed =
+        colophon_books::exports::parse_files(files).map_err(|why| AccountError::Malformed {
+            code: "import:unreadable".into(),
+            detail: why.chars().take(512).collect(),
+        })?;
+    let only: Option<std::collections::HashSet<String>> = serde_json::from_str(chosen)
+        .map_err(|_| AccountError::bad("the chosen books are an array of IDs or null"))?;
+    let mut host = Planner {
+        read,
+        writes: Vec::new(),
+    };
+    let options = Options {
+        only,
+        ..Options::default()
+    };
+    let report = colophon_books::exports::apply(&mut host, &parsed, &options).map_err(|e| {
+        AccountError::Refused {
+            code: e.reason.clone(),
+            reason: e.reason,
+            detail: e.detail,
+        }
+    })?;
+    Ok(json!({"writes": host.writes, "report": report}).to_string())
+}
+
 fn parse_files(
     names: Vec<String>,
     lengths: Vec<u32>,
     data: Vec<u8>,
 ) -> Result<colophon_books::exports::Parsed, AccountError> {
+    let files = split_files(names, lengths, data)?;
+    colophon_books::exports::parse_files(&files).map_err(|why| AccountError::Malformed {
+        code: "import:unreadable".into(),
+        detail: why.chars().take(512).collect(),
+    })
+}
+
+/// An export's files, from their names, their sizes and all their bytes in the same order.
+fn split_files(
+    names: Vec<String>,
+    lengths: Vec<u32>,
+    data: Vec<u8>,
+) -> Result<Vec<(String, Vec<u8>)>, AccountError> {
     let bad = |detail: &str| AccountError::Malformed {
         code: "import:files".into(),
         detail: detail.into(),
@@ -670,10 +847,7 @@ fn parse_files(
     if at != data.len() {
         return Err(bad("data left over after the last file"));
     }
-    colophon_books::exports::parse_files(&files).map_err(|why| AccountError::Malformed {
-        code: "import:unreadable".into(),
-        detail: why.chars().take(512).collect(),
-    })
+    Ok(files)
 }
 
 fn rows(json: &str) -> Result<Vec<Value>, AccountError> {

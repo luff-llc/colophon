@@ -626,12 +626,8 @@ fn moved(before: &World, after: &World, only_rules: bool) -> Vec<(AccountId, Str
 impl World {
     /// Every rule any law here names, each use once.
     pub fn rules(&self) -> Vec<RuleUse> {
-        let mut out: Vec<RuleUse> = vec![];
-        for r in self.accounts.values().flat_map(Law::rules) {
-            if !out.contains(&r) {
-                out.push(r);
-            }
-        }
-        out
+        let mut seen = BTreeSet::new();
+        let named = self.accounts.values().flat_map(Law::rules);
+        named.filter(|r| seen.insert(r.voice.clone())).collect()
     }
 }

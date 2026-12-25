@@ -1370,6 +1370,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginMemberLinkProof(project: String, member: String, home: String, entropy: Data) throws  -> AccountAction
     
     /**
+     * The next entry that adds kinds of record a module brings and this library lacks, or none.
+     * Do them until there is none, then the act `module.install` or `module.upgrade` by
+     * `begin_law`. It takes that act's arguments. 32 bytes of entropy.
+     */
+    func beginModuleKinds(argsJson: String, signers: [String], entropy: Data) throws  -> AccountAction?
+    
+    /**
      * A proposal (§11.6). 32 bytes of entropy.
      */
     func beginPropose(namespace: String, kind: String, payloadJson: String, entropy: Data) throws  -> AccountAction
@@ -1721,6 +1728,33 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func missingCovered() throws  -> [String]
     
     /**
+     * The modules installed: `{"modules": [{"name", "account", "keys", "grants"}], "text"}`.
+     */
+    func moduleListJson() throws  -> String
+    
+    /**
+     * What `{"act": "module.install" | "module.upgrade" | "module.remove", "args": {…}}` would
+     * change: as `law_preview_json`, with `kinds`, what `begin_module_kinds` still has to add,
+     * `changesLaw`, whether the act itself is still to be done, and `translations`, what
+     * `module_translations_json` lists: `[{"name", "removed"}]`.
+     */
+    func modulePreviewJson(changeJson: String) throws  -> String
+    
+    /**
+     * What a module's document brings and asks for, before it is installed: `{"name", "about",
+     * "digest", "section", "anySection", "kinds", "rules", "asks", "warnings", "text"}`. It takes
+     * `{"module": document}`, with `into`, the section, for one that leaves that open.
+     */
+    func moduleReadJson(argsJson: String) throws  -> String
+    
+    /**
+     * The payloads of the `translation` records in `library.translations` still to be written for
+     * a change as `module_preview_json` takes it, once the library's law has it: a JSON list, empty
+     * when all is done. One of the owner's devices writes them (`owners_mark`).
+     */
+    func moduleTranslationsJson(changeJson: String) throws  -> String
+    
+    /**
      * Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
      * of each namespace declared with them.
      */
@@ -1751,6 +1785,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Shares members are owed (§9.4).
      */
     func owedShares() throws  -> [Owed]
+    
+    /**
+     * Whether `member` counts as the owner's own, which some of `namespace` asks of its writer, and
+     * whether the library key `key` can say so (`begin_member_link_proof`): `notAsked`, `marked`,
+     * `needed`, `elsewhere` or `notOwner`.
+     */
+    func ownersMark(member: String, key: String, namespace: String) throws  -> String
     
     /**
      * Pending transitions.
@@ -2111,6 +2152,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * for each section, a tool that suggests several changes at once. Its step has `list`.
      */
     func beginTools(body: Data, toolsJson: String, mayPropose: Bool) throws  -> ToolsStep
+    
+    /**
+     * The writes that add the books the person kept from an export (`chosen_ids_json`: an array of
+     * candidate IDs, or `null` for all), decided by the shared import against this library as it is
+     * now: `{"writes":[{"kind","input"}],"report"}`. `names`, `lengths` and `data` are the export's
+     * files, as [`books_import_preview_files`] takes them. Nothing is written.
+     */
+    func booksImportPlan(names: [String], lengths: [UInt32], data: Data, chosenIdsJson: String) throws  -> String
     
     /**
      * Restore this member's private ledger after loading records. A reservation
@@ -2519,6 +2568,23 @@ open func beginMemberLinkProof(project: String, member: String, home: String, en
         FfiConverterString.lower(project),
         FfiConverterString.lower(member),
         FfiConverterString.lower(home),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The next entry that adds kinds of record a module brings and this library lacks, or none.
+     * Do them until there is none, then the act `module.install` or `module.upgrade` by
+     * `begin_law`. It takes that act's arguments. 32 bytes of entropy.
+     */
+open func beginModuleKinds(argsJson: String, signers: [String], entropy: Data)throws  -> AccountAction?  {
+    return try  FfiConverterOptionTypeAccountAction.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_module_kinds(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(argsJson),
+        FfiConverterSequenceString.lower(signers),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -3428,6 +3494,64 @@ open func missingCovered()throws  -> [String]  {
 }
     
     /**
+     * The modules installed: `{"modules": [{"name", "account", "keys", "grants"}], "text"}`.
+     */
+open func moduleListJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_module_list_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What `{"act": "module.install" | "module.upgrade" | "module.remove", "args": {…}}` would
+     * change: as `law_preview_json`, with `kinds`, what `begin_module_kinds` still has to add,
+     * `changesLaw`, whether the act itself is still to be done, and `translations`, what
+     * `module_translations_json` lists: `[{"name", "removed"}]`.
+     */
+open func modulePreviewJson(changeJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_module_preview_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(changeJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What a module's document brings and asks for, before it is installed: `{"name", "about",
+     * "digest", "section", "anySection", "kinds", "rules", "asks", "warnings", "text"}`. It takes
+     * `{"module": document}`, with `into`, the section, for one that leaves that open.
+     */
+open func moduleReadJson(argsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_module_read_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(argsJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The payloads of the `translation` records in `library.translations` still to be written for
+     * a change as `module_preview_json` takes it, once the library's law has it: a JSON list, empty
+     * when all is done. One of the owner's devices writes them (`owners_mark`).
+     */
+open func moduleTranslationsJson(changeJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_module_translations_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(changeJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
      * of each namespace declared with them.
      */
@@ -3506,6 +3630,23 @@ open func owedShares()throws  -> [Owed]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_owed_shares(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether `member` counts as the owner's own, which some of `namespace` asks of its writer, and
+     * whether the library key `key` can say so (`begin_member_link_proof`): `notAsked`, `marked`,
+     * `needed`, `elsewhere` or `notOwner`.
+     */
+open func ownersMark(member: String, key: String, namespace: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_owners_mark(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(member),
+        FfiConverterString.lower(key),
+        FfiConverterString.lower(namespace),uniffiCallStatus
     )
 })
 }
@@ -4404,6 +4545,25 @@ open func beginTools(body: Data, toolsJson: String, mayPropose: Bool)throws  -> 
         FfiConverterData.lower(body),
         FfiConverterString.lower(toolsJson),
         FfiConverterBool.lower(mayPropose),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The writes that add the books the person kept from an export (`chosen_ids_json`: an array of
+     * candidate IDs, or `null` for all), decided by the shared import against this library as it is
+     * now: `{"writes":[{"kind","input"}],"report"}`. `names`, `lengths` and `data` are the export's
+     * files, as [`books_import_preview_files`] takes them. Nothing is written.
+     */
+open func booksImportPlan(names: [String], lengths: [UInt32], data: Data, chosenIdsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_books_import_plan(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(names),
+        FfiConverterSequenceUInt32.lower(lengths),
+        FfiConverterData.lower(data),
+        FfiConverterString.lower(chosenIdsJson),uniffiCallStatus
     )
 })
 }
@@ -23453,6 +23613,18 @@ public func deviceHomeRefusal(code: String) -> String  {
 })
 }
 /**
+ * The bring-in journey's step: `{decisions, plan?, importRequest?, needsCatalog, keys, nowMs}` in
+ * (`plan` as `bring_in_plan_json` gave it), `{step, nextCheck, canBringIn, everythingIn}` out.
+ */
+public func deviceJourneyStep(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_journey_step(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
  * The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
  * `{kind, id, fields}` out.
  */
@@ -23472,6 +23644,18 @@ public func deviceReasonInfo(reasonJson: String)throws  -> String  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_func_device_reason_info(
         FfiConverterString.lower(reasonJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * A reason as a person reads it: `{reason, place: {app, device, platform, when?, day?}}` in,
+ * `{title, line, action}` out, the same words on every platform.
+ */
+public func deviceReasonWords(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_reason_words(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
     )
 })
 }
@@ -23842,6 +24026,36 @@ public func booksImportWritesFiles(names: [String], lengths: [UInt32], data: Dat
 })
 }
 /**
+ * What an automatic fill does with one book (`book_json`, as `books_lookup_wanted` takes it) and
+ * its ranked editions (`books_lookup_rank`'s `editions`): `{"outcome","entry","input"}` with
+ * `outcome` `write` (`input`: the `editBook` payload, blanks only; `entry`: what it sets),
+ * `needsALook` or `doubtful` (`entry`: the book and its best editions), or `settled`.
+ */
+public func booksLookupFill(bookJson: String, editionsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_lookup_fill(
+        FfiConverterString.lower(bookJson),
+        FfiConverterString.lower(editionsJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * The `editBook` payload when a person picks an edition (one of `books_lookup_rank`'s) for a
+ * book (`book_json`: the value `reading.books__book` gave), with the cover at `cover_url` when
+ * they picked that too. The title and author are never in it. `null` when there is nothing to set.
+ */
+public func booksLookupPick(bookJson: String, editionJson: String, coverUrl: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_lookup_pick(
+        FfiConverterString.lower(bookJson),
+        FfiConverterString.lower(editionJson),
+        FfiConverterOptionString.lower(coverUrl),uniffiCallStatus
+    )
+})
+}
+/**
  * The ranked editions for one book from the answers the app fetched (`answers_json`: an
  * array of `{"source","status","body"}`, body as text): `{"editions":[...],"failures":[...]}`,
  * each edition with its covers, the sources' IDs, `confidence` (`sure`, `likely`,
@@ -23869,6 +24083,18 @@ public func booksLookupRequests(queryJson: String, googleKey: String?)throws  ->
     uniffi_colophon_ffi_fn_func_books_lookup_requests(
         FfiConverterString.lower(queryJson),
         FfiConverterOptionString.lower(googleKey),uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether an automatic fill looks up a book (`book_json`: the value `reading.books__book` gave).
+ */
+public func booksLookupWanted(bookJson: String, checkFilled: Bool)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_lookup_wanted(
+        FfiConverterString.lower(bookJson),
+        FfiConverterBool.lower(checkFilled),uniffiCallStatus
     )
 })
 }
@@ -23911,6 +24137,31 @@ public func libraryToolsRead(callIdJson: String, tool: String, valueJson: String
         FfiConverterString.lower(callIdJson),
         FfiConverterString.lower(tool),
         FfiConverterString.lower(valueJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * The link that opens a `ref` (JSON) in the app with this `library.app` link template, or
+ * nothing when the ref or the template is not one to follow (`colophon_core::catalog::record_link`).
+ */
+public func recordLink(template: String, refJson: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_record_link(
+        FfiConverterString.lower(template),
+        FfiConverterString.lower(refJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether `ref_json` is a well-formed `ref` (`{"namespace","kind","id","anchor"?}`, the anchor
+ * an object of at most 1024 canonical bytes). Its shape only: a ref gives no access.
+ */
+public func recordRefIsValid(refJson: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_record_ref_is_valid(
+        FfiConverterString.lower(refJson),uniffiCallStatus
     )
 })
 }
@@ -24087,10 +24338,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_device_home_refusal() != 58809) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_device_journey_step() != 6492) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_device_pair_write() != 19408) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_device_reason_info() != 24114) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_reason_words() != 30120) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_device_step() != 26101) {
@@ -24168,10 +24425,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_books_import_writes_files() != 23726) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_books_lookup_fill() != 43439) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_lookup_pick() != 9289) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_books_lookup_rank() != 29663) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_books_lookup_requests() != 41521) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_lookup_wanted() != 18856) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_begin() != 55329) {
@@ -24181,6 +24447,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_read() != 53839) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_record_link() != 6465) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_record_ref_is_valid() != 51845) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_agent_default_kinds() != 15884) {
@@ -24319,6 +24591,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof() != 45810) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_module_kinds() != 31111) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_propose() != 18993) {
@@ -24516,6 +24791,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_missing_covered() != 53781) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_module_list_json() != 27722) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_module_preview_json() != 30014) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_module_read_json() != 20736) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_module_translations_json() != 62587) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_namespaces_json() != 51895) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24532,6 +24819,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_owed_shares() != 21291) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_owners_mark() != 336) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_pending() != 4481) {
@@ -24718,6 +25008,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tools() != 57368) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_books_import_plan() != 17536) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_restore_tool_ledger() != 20310) {

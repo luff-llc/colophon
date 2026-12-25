@@ -16,6 +16,7 @@
     "colophon/authority/6": "signed",
     "colophon/blob/1": "carried",
     "colophon/call/5": "signed",
+    "colophon/caller/1": "local",
     "colophon/chat-sign-in/1": "derived",
     "colophon/combine/1": "signed",
     "colophon/copy/1": "signed",
