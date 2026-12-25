@@ -236,15 +236,21 @@ fn a_program_answers_and_the_person_has_the_last_word() {
     assert_eq!(g.request(&id)["problem"], "unclear");
 }
 
-/// Runs `then` once, right before the agent first sends the home a record after `file` names what it decided.
+/// Runs `then` once, right before the agent first sends the home a record after `file` names what it decided, or
+/// with `made`, after it has carried that out.
 struct Meddler<F: FnMut()> {
     way: Box<dyn Transport>,
     file: PathBuf,
+    made: bool,
+    decided: bool,
     then: Option<F>,
 }
 impl<F: FnMut()> Transport for Meddler<F> {
     fn send(&mut self, req: &HttpRequest) -> Result<colophon_core::v05::engine::exchange::Response, String> {
-        if req.method == colophon_core::v05::engine::exchange::Method::Put && std::fs::read_to_string(&self.file).is_ok_and(|t| t.contains("changes")) {
+        let now = std::fs::read_to_string(&self.file).is_ok_and(|t| t.contains("changes"));
+        let due = if self.made { self.decided && !now } else { now };
+        self.decided |= now;
+        if req.method == colophon_core::v05::engine::exchange::Method::Put && due {
             if let Some(mut then) = self.then.take() {
                 then();
             }
@@ -315,7 +321,7 @@ fn one_agent_gets_a_request_and_a_call_off_stops_it() {
             colophon_cli::commands::run(&mut env(&owner, port), &colophon_cli::args::parse(&argv).unwrap()).unwrap();
         }
     };
-    e.transport = Box::new(Meddler { way, file: file.clone(), then: Some(off(first)) });
+    e.transport = Box::new(Meddler { way, file: file.clone(), made: false, decided: false, then: Some(off(first)) });
     let argv = strs(&["agent", "run", "--brief", &crate::file("brief.json"), "--once", "--command", &program()]);
     let jobs = colophon_cli::commands::run(&mut e, &colophon_cli::args::parse(&argv).unwrap()).unwrap().value["jobs"].clone();
     assert_eq!(jobs[0], json!({"ok": false, "job": id, "reason": "outdated"}), "{jobs}");
@@ -340,7 +346,7 @@ fn one_agent_gets_a_request_and_a_call_off_stops_it() {
     let again = |then: Option<String>| {
         let mut e = env(&g.agent, g.relay.port);
         let way = std::mem::replace(&mut e.transport, local_home(ORIGIN, port.try_into().unwrap()));
-        e.transport = Box::new(Meddler { way, file: file.clone(), then: then.map(&off) });
+        e.transport = Box::new(Meddler { way, file: file.clone(), made: false, decided: false, then: then.map(&off) });
         colophon_cli::commands::run(&mut e, &colophon_cli::args::parse(&argv).unwrap()).unwrap();
         g.record("plant", "p2")["place"].clone()
     };
@@ -353,6 +359,21 @@ fn one_agent_gets_a_request_and_a_call_off_stops_it() {
     stopped("on");
     assert_eq!(again(None), "attic", "and one nobody called off is carried out");
     assert_eq!(g.request("on")["status"], "done");
+
+    // Called off while the changes are on their way: too late to stop them, and the person undoes them.
+    g.set("plant", json!({"id": "p1", "watered": false}));
+    let id = g.ask("I watered the fern");
+    let mut e = env(&g.agent, g.relay.port);
+    let way = std::mem::replace(&mut e.transport, local_home(ORIGIN, port.try_into().unwrap()));
+    e.transport = Box::new(Meddler { way, file: file.clone(), made: true, decided: false, then: Some(off(id.clone())) });
+    let jobs = colophon_cli::commands::run(&mut e, &colophon_cli::args::parse(&argv).unwrap()).unwrap().value["jobs"].clone();
+    assert_eq!((&jobs[0]["ok"], &jobs[0]["changes"]["0"]["form"]), (&json!(true), &json!("done")), "{jobs}");
+    assert_eq!(g.record("plant", "p1")["watered"], true);
+    let input = json!({"kind": "request", "id": id}).to_string();
+    let r = g.run(&g.owner, &["query", "garden__get", "--input", &input])["result"]["value"]["value"].clone();
+    assert_eq!((&r["removed"], &r["status"]), (&json!(true), &json!("working")), "the call-off came first: {r}");
+    g.person("undo", &[&format!("{id}.0")]);
+    assert_eq!(g.record("plant", "p1")["watered"], false);
 
     // What was asked stays as it was, and an agent's record is its own.
     let refused = |root: &Path, kind: &str, payload: Value| {

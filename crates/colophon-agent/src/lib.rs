@@ -27,6 +27,9 @@
 //! the request and not the records it is about: a call-off that arrives later, while the changes are being written,
 //! doesn't stop them, and the person undoes them. What the person asked (`text`, `about`, `at`, `heard`) keeps its first value.
 //!
+//! An agent makes its own `agent` record: nobody else's can be changed by it, and one that comes back with another
+//! key makes another. An owner's device puts the old one away.
+//!
 //! These rules came with `request` 4 and `agent` 2. A library that has an older version of the two kinds can't take
 //! them: an app that has records there makes new kinds, or a new section, and moves what it wants to keep.
 //!
@@ -514,7 +517,9 @@ fn one(
     let kind = text("kind").ok_or("malformed")?;
     // One label speaks for an item: its parts need none.
     let label = text("label").or(part.then_some("")).ok_or("malformed")?;
-    let mut set = change.get("set").and_then(Value::as_object).cloned().ok_or("malformed")?;
+    // `null` takes a field away, which only an undo does.
+    let set = change.get("set").and_then(Value::as_object).filter(|m| !m.values().any(Value::is_null));
+    let mut set = set.cloned().ok_or("malformed")?;
     let fields = brief.touch.get(kind).ok_or("kind")?;
     if set.keys().any(|f| !fields.contains(f)) {
         return Err("field");

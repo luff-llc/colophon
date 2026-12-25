@@ -163,7 +163,7 @@ fn call(s: &mut Session, brief: &Brief, tool: &str, input: Value) -> CliResult<V
 fn write(s: &mut Session, brief: &Brief, kind: &str, mut payload: Value) -> CliResult<()> {
     let known = kinds_of(s, brief)?.documents();
     let basis = known.iter().find(|d| d["name"] == kind).and_then(|d| d["rules"]["basis"].as_str());
-    if let Some(basis) = basis.filter(|b| kind != "request" || payload.get(*b).is_none()) {
+    if let Some(basis) = basis.filter(|b| kind != "request" || payload.get(*b).is_none_or(Value::is_null)) {
         let id = text(&payload, "id");
         match last_write(s, brief, kind, &id)? {
             Some(last) => payload[basis] = json!(last),
@@ -320,10 +320,13 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
         }
     }
     for r in begun {
-        let since = format_date(env.now());
-        write(s, brief, "request", json!({"id": r["id"], "basis": r["basis"], "status": "working", "since": since}))?;
-        if let Some(r) = still_ours(env, s, brief, &text(&r, "id"))? {
-            finish(s, brief, &r)?;
+        match go_on(env, s, brief, &r) {
+            // One request that the library refuses keeps no other waiting.
+            Err(CliError::Refused { detail, .. }) => {
+                eprintln!("colophon agent: {}: {detail}", text(&r, "id"));
+                forget(s, &text(&r, "id"))?;
+            }
+            done => done?,
         }
     }
     if let Some(r) = held {
@@ -521,7 +524,10 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
     let mut all = decided(s)?;
     all[id] = json!({"changes": digest(&r["changes"])?, "made": {}});
     keep_decided(s, &all)?;
-    write(s, brief, "request", r)?;
+    if let Err(e) = write(s, brief, "request", r) {
+        forget(s, id)?;
+        return Err(e);
+    }
     let Some(r) = still_ours(env, s, brief, id)? else {
         return Err(CliError::refused("outdated", "that request was called off or taken by another agent; nothing was changed"));
     };
@@ -544,6 +550,16 @@ fn still_ours(env: &mut Env, s: &mut Session, brief: &Brief, id: &str) -> CliRes
     match r {
         Some(r) if is_decided(s, &r)? => Ok(Some(r)),
         _ => forget(s, id).map(|()| None),
+    }
+}
+
+/// Carries out what this agent decided before it was stopped.
+fn go_on(env: &mut Env, s: &mut Session, brief: &Brief, r: &Value) -> CliResult<()> {
+    let since = format_date(env.now());
+    write(s, brief, "request", json!({"id": r["id"], "basis": r["basis"], "status": "working", "since": since}))?;
+    match still_ours(env, s, brief, &text(r, "id"))? {
+        Some(r) => finish(s, brief, &r).map(drop),
+        None => Ok(()),
     }
 }
 
