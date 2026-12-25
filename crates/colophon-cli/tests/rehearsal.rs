@@ -2654,6 +2654,14 @@ fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
     // One that was only touched could sign no change, and what the preview wouldn't show is not taken.
     let no_pin = security_key_asks(new, new, 21, 0x01, &json!({"label": "Blue"}));
     assert!(refused(&rig.agent_root, &["keys", "add", &no_pin, "--yes"]).contains("without its PIN"));
+    // Nor does one get in without its signature.
+    let unsigned = {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let mut line: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&blue).unwrap()).unwrap();
+        line.as_object_mut().unwrap().remove("proof");
+        URL_SAFE_NO_PAD.encode(line.to_string())
+    };
+    assert!(refused(&rig.agent_root, &["keys", "add", &unsigned, "--yes"]).contains("no proof that the device holds the key"));
     for more in [json!({"label": "Blue", "roles": ["control", "other"]}), json!({"label": "Blue", "holder": "me"})] {
         let line = security_key_asks(new, new, 21, 0x05, &more);
         assert!(refused(&rig.agent_root, &["keys", "add", &line, "--yes"]).contains("nothing else can be asked"));
