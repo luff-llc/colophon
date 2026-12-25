@@ -62,15 +62,15 @@ keeping a library (in its own --dir):
                       to let others in. Prints the line for `keys add`
   keys request <address> --label <name> --security-key
                       what to do in an app to make a security key a key of the library
-  cosign [<line> | -] [--yes | --dry-run | --refuse]
+  cosign [<line> | -] [--yes | --dry-run | --call-off]
   cosign <answer> [--drop-late-writes]
                       where owners decide together, a change prints a line for another owner.
                       Their `cosign <line>` shows the change and prints an answer; `cosign
                       <answer>` here completes it. With - the line is read from standard
                       input, for one longer than an argument may be; with no terminal to ask on
                       it then needs --yes. --drop-late-writes completes a change without what
-                      someone who loses access by it wrote since. --refuse says no to a change, or
-                      calls off one made here. Alone, cosign lists what waits for a signature
+                      someone who loses access by it wrote since. --call-off drops a change made
+                      here. Alone, cosign lists what waits for a signature
   keys remove <name|ID start> [--yes] [--dry-run]
                       a lost passkey, security key or device key stops opening the library;
                       says when, if the library makes the removal wait

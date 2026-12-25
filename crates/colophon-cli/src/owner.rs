@@ -4090,7 +4090,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let parsed = Controller::parse(controller.clone(), "controller")
         .and_then(|c| colophon_core::v05::names::check_label(c.label()).map(|()| c))
         .map_err(|e| CliError::refused("malformed", &format!("that key request: {e}")))?;
-    let hardware = parsed.key().webauthn().map(|w| w.rp().to_owned());
+    let hardware = parsed.key().webauthn();
     if parsed.key().is_unknown_form() {
         return Err(usage("this version does not know that kind of key: update the CLI"));
     }
@@ -4116,6 +4116,9 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
              it can't be the other owner or a limited approver, because this program can't ask it to sign",
         ));
     }
+    if hardware.is_some() {
+        security_key_asks(&parsed, &controller, &proven, o.has("--unlimited"))?;
+    }
     let (owner, _) = dirs(env, wanted)?;
     if o.has("--dry-run") && o.yes() {
         return Err(usage("choose --dry-run to preview or --yes to confirm"));
@@ -4136,10 +4139,9 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
         return Err(check_differs());
     }
-    env.say(&match hardware {
-        Some(_) => format!("Its check: {check}."),
-        None => format!("Its check: {check}. The device that asks shows the same one."),
-    });
+    if hardware.is_none() {
+        env.say(&format!("Its check: {check}. The device that asks shows the same one."));
+    }
     let me = s.id().to_string();
 
     // Nothing else in the change shows the device holds the key.
@@ -4170,8 +4172,8 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
              anything, for ever",
         ));
     }
-    if let Some(rp) = &hardware {
-        return add_security_key(env, &mut s, &o, &id, &label, rp, key);
+    if let Some(w) = hardware {
+        return add_security_key(env, &mut s, &o, &id, w, key);
     }
     // Already a key: give it its slot if it has none, else nothing to do.
     if let Some(c) = s
@@ -4292,10 +4294,64 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     give_key_slot(env, &mut s, &me, &id, &label)
 }
 
+/// What a security key's request may ask for: nothing the preview does not show, and a signature that shows its
+/// PIN or a fingerprint too. A touch alone proves the key is held, but every change of the library's keys takes
+/// more, so a key that never showed it could sign none.
+fn security_key_asks(
+    parsed: &colophon_core::v05::descriptor::Controller,
+    controller: &Value,
+    proven: &Option<Value>,
+    unlimited: bool,
+) -> CliResult<()> {
+    let known = |row: &String| ["key", "label", "roles"].contains(&row.as_str());
+    let plain = controller.as_object().is_some_and(|c| c.keys().all(known))
+        && controller["roles"].as_array().is_some_and(|roles| {
+            roles.iter().all(|r| ["approve", "control", "recover"].contains(&r.as_str().unwrap_or_default()))
+        })
+        && parsed.key().unknown().is_empty();
+    if !plain || unlimited {
+        return Err(usage(
+            "a security key becomes a key that can change the library's keys, and nothing else can be asked for it: \
+             leave out --unlimited, or make a request without more in it",
+        ));
+    }
+    let Some(key) = proven else { return Ok(()) };
+    let verified = key["proof"]["authenticatorData"]
+        .as_str()
+        .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+        .and_then(|data| data.get(32).copied())
+        .is_some_and(|flags| flags & 0x04 != 0);
+    if verified {
+        return Ok(());
+    }
+    Err(CliError::refused(
+        "notGranted",
+        "that security key was touched without its PIN or a fingerprint, and without one it can't sign changes: nothing \
+         changed. Set a PIN on the key if it has none, then make a new request that asks for it",
+    ))
+}
+
 /// `keys add` for a security key: the line holds its registration and its signature over this
 /// library's ID, so both touches are behind it. It may sign changes of the library's keys and
 /// access. It gets no way to open the library: only an app can ask it for that secret.
-fn add_security_key(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str, rp: &str, key: Value) -> CliResult<Reply> {
+fn add_security_key(
+    env: &mut Env,
+    s: &mut Session,
+    o: &Opts,
+    id: &str,
+    web: &colophon_core::v05::descriptor::WebAuthnKey,
+    key: Value,
+) -> CliResult<Reply> {
+    let label = key["label"].as_str().unwrap_or("Security key").to_owned();
+    let rp = web.rp();
+    let mut from = web.authority_origins().map_or_else(|| vec![format!("https://{rp}")], <[String]>::to_vec);
+    from.extend(web.origins().iter().filter(|o| web.authority_origin_allowed(o)).cloned());
+    from.sort();
+    from.dedup();
+    let calls = match web.origins() {
+        [] => String::new(),
+        all => format!(", and for signing in from {}", crate::words::and_list(all)),
+    };
     let account = s.engine.account();
     let value = json!({"ok": true, "key": id, "label": label, "securityKey": true});
     if account.controllers().iter().any(|c| c.id == id && !c.provisional) {
@@ -4308,9 +4364,11 @@ fn add_security_key(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &
     let shared = crate::cosign::together(account);
     env.say(&format!(
         "\"{label}\" is a security key, registered at {rp}. It signed for library {}.\n  Its key: {id}\n\
-         It becomes a key that can change the library's keys and let others in, from an app that asks it. \
+         It becomes a key that can change the library's keys and let others in, with its PIN or a fingerprint. \
+         Its signature counts from {}{calls}.\n\
          It does not open the library by itself: keep a computer or phone that does.{}",
         account.id().as_str(),
+        crate::words::and_list(&from),
         if shared { "\nThis library's owners decide together: it speaks as you do, and your keys count as one owner." } else { "" }
     ));
     if o.has("--dry-run") {
@@ -4325,7 +4383,7 @@ fn add_security_key(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &
     if let Some(proposal) = done.proposal {
         return Ok(held(s, value, &what, &proposal));
     }
-    Ok(ok(value, format!("\"{label}\" is a key of this library now. It can sign changes, and does not open the library by itself.")))
+    Ok(ok(value, format!("\"{label}\" is a key of this library now. It can sign changes with its PIN or a fingerprint, and does not open the library by itself.")))
 }
 
 /// The waiting change that adds key `id`.
@@ -4809,7 +4867,17 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
         key.id,
         crate::words::and_list(&stay)
     ));
-    if !left.iter().any(|k| k.form == "webauthn") {
+    // The keys that open the library then.
+    let mut opens = keys.iter().filter(|k| k.id != key.id && k.has_slot && !k.suspended && !k.provisional);
+    if let (Some(only), None) = (opens.next(), opens.next()) {
+        env.say(&format!(
+            "Of the library's keys, only \"{}\" opens it by itself then. If you lose that one, no other key can.",
+            only.label
+        ));
+    }
+    if left.iter().any(|k| k.form == "webauthn") {
+        env.say("A security key signs changes only with its PIN or a fingerprint. Make sure each one that stays has it.");
+    } else {
         env.say(
             "None of them is a security key or a passkey. If those devices are lost, nobody can change the \
              library's keys again: add one first (`colophon keys request <address> --label <name> --security-key` says how).",

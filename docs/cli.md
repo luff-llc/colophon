@@ -209,10 +209,9 @@ colophon cosign "$line"                 # Robin's: shows the change, asks, print
 colophon cosign "$answer"               # yours: completes it
 ```
 
-To say no, `colophon cosign "$line" --refuse` signs nothing and prints an answer; with it, the change
-no longer waits on the computer that made it. There, the same command calls the change off. It
-does not take back a signature already given: that one can still complete the change, for the five
-minutes a change may take.
+To say no, don't sign it: a change that isn't completed within five minutes never goes in. On the
+computer that made it, `colophon cosign "$line" --call-off` takes it off the list, and an answer that
+comes later completes nothing.
 
 `colophon cosign` alone lists what still waits. Robin's first change is their own device, so it
 starts with one line for you. The change is read against each computer's own copy of the library; if
@@ -628,7 +627,8 @@ colophon --dir "$FRESH" keys request "$address" --label 'Blue' --security-key
 3. `colophon --dir "$FRESH" keys` lists both.
 
 `keys add` also takes a security key's own key request, for an app or page that makes one: one touch
-registers the key, one signs for this library's ID (`account_new_key_statement`). No app in this
+registers the key, one signs for this library's ID (`account_new_key_statement`), with its PIN or a fingerprint. A key that was
+only touched is refused, because it could sign no change. No app in this
 repository makes that line yet. A security key added this way can sign changes in an app that asks it (with
 its PIN), and does not open the library by itself, so keep a computer or phone that does.
 
@@ -655,14 +655,14 @@ colophon --dir "$FRESH" cosign "$line"                                  # prints
 colophon --dir "$SECOND" cosign "$answer"
 ```
 
-To test it, let something in and answer once each way:
+To test it, let something in twice. Sign the first, and call the second off:
 
 ```sh
 colophon --dir "$FRESH" approve "$request"                              # waits, and prints a line
 colophon --dir "$SECOND" cosign "$line" --dry-run                       # shows the change
 colophon --dir "$SECOND" cosign "$line"                                 # yes: prints an answer
-colophon --dir "$SECOND" cosign "$line" --refuse                        # or no: prints an answer
-colophon --dir "$FRESH" cosign "$answer"                                # completes or drops it
+colophon --dir "$FRESH" cosign "$answer"                                # completes it
+colophon --dir "$FRESH" cosign "$line" --call-off                       # or drops it
 ```
 
 Which changes need both is fixed: letting anyone in, giving more access, and changing keys or rules

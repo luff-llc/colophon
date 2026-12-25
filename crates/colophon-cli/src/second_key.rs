@@ -205,7 +205,7 @@ pub fn security_key_steps(address: &str, label: &str) -> CliResult<Reply> {
          and Copy Request (skip this if the device is a key already)."
             .to_owned(),
         "On the computer that keeps the library's key: `colophon keys add <request>`.".to_owned(),
-        format!("On that device again: Library > Keys > Add a Key > Security Key, with the name \"{label}\". Touch the key each time the app asks."),
+        format!("On that device again: Library > Keys > Add a Key > Security Key, with the name \"{label}\". The key needs a PIN or a fingerprint. Touch it each time the app asks."),
         "Here: `colophon keys` lists it.".to_owned(),
     ];
     let text = steps.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect::<Vec<_>>().join("\n");

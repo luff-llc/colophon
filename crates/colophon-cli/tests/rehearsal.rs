@@ -2571,19 +2571,29 @@ fn a_waiting_change_names_whom_it_takes_newer_access_from() {
     assert!(rig.diag.borrow().iter().any(|l| l.contains("\"Helper\" was given access after this change was signed")));
 }
 
-/// A security key's request for `library`: registered, then touched once over that library's ID.
+/// A security key's request for `library`: registered, then touched once, with its PIN, over that library's ID.
 fn security_key_request(library: &str, signs_for: &str, scalar: u8, label: &str) -> String {
+    security_key_asks(library, signs_for, scalar, 0x05, &json!({"label": label}))
+}
+
+/// The same with the authenticator's `flags`, and `more` in the descriptor.
+fn security_key_asks(library: &str, signs_for: &str, scalar: u8, flags: u8, more: &Value) -> String {
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use base64::Engine as _;
     use colophon_core::v05::account::{new_key_statement, proven_key};
     let secret = p256::ecdsa::SigningKey::from_slice(&[scalar; 32]).unwrap();
     let point = secret.verifying_key().to_encoded_point(false);
-    let controller = json!({"key": {"form": "webauthn", "signing": STANDARD.encode(point.as_bytes()), "rp": support::RP,
-        "credential": STANDARD.encode([scalar])}, "label": label, "roles": ["approve", "control", "recover"]});
+    let mut controller = json!({"key": {"form": "webauthn", "signing": STANDARD.encode(point.as_bytes()), "rp": support::RP,
+        "credential": STANDARD.encode([scalar])}, "roles": ["approve", "control", "recover"]});
+    for (name, v) in more.as_object().unwrap() {
+        match name.as_str() {
+            "authorityOrigins" => controller["key"][name] = v.clone(),
+            _ => controller[name] = v.clone(),
+        }
+    }
     let statement = new_key_statement(signs_for, &controller).unwrap();
-    // 0x01: the key was touched, without its PIN. Changing the library with it takes the PIN too.
     let touch = colophon_core::keys::testing::SyntheticAuthenticator::from_scalar(&[scalar; 32]).unwrap()
-        .assertion(&statement, support::RP, support::ORIGIN, 0x01, false).unwrap();
+        .assertion(&statement, support::RP, support::ORIGIN, flags, false).unwrap();
     let proven = proven_key(signs_for, &controller, &SignatureResult {
         signature: touch.signature,
         assertion: Some((touch.assertion.authenticator_data, touch.assertion.client_data)),
@@ -2626,7 +2636,8 @@ fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
         rig.diag.borrow_mut().clear();
         rig.agent_ok(argv);
         let said = rig.diag.borrow().join("\n");
-        assert!(said.contains("These can still change the library's keys: \"New key\""), "{said}");
+        assert!(said.contains("\"New key\" (device key, opens the library)"), "{said}");
+        assert!(said.contains("only \"New key\" opens it by itself then"), "{said}");
         said.contains("None of them is a security key")
     };
     assert!(warned(&["keys", "remove", &founder, "--dry-run"]));
@@ -2640,6 +2651,18 @@ fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
     assert!(refused(&rig.agent_root, &["keys", "add", &elsewhere, "--yes"]).contains("isn't signed by the key"));
     rig.agent_ok(&["keys", "add", &blue, "--dry-run"]);
     assert_eq!(rig.agent_ok(&["keys"])["keys"].as_array().unwrap().len(), 2, "a preview adds nothing");
+    // One that was only touched could sign no change, and what the preview wouldn't show is not taken.
+    let no_pin = security_key_asks(new, new, 21, 0x01, &json!({"label": "Blue"}));
+    assert!(refused(&rig.agent_root, &["keys", "add", &no_pin, "--yes"]).contains("without its PIN"));
+    for more in [json!({"label": "Blue", "roles": ["control", "other"]}), json!({"label": "Blue", "holder": "me"})] {
+        let line = security_key_asks(new, new, 21, 0x05, &more);
+        assert!(refused(&rig.agent_root, &["keys", "add", &line, "--yes"]).contains("nothing else can be asked"));
+    }
+    assert!(refused(&rig.agent_root, &["keys", "add", &blue, "--unlimited", "--yes"]).contains("nothing else can be asked"));
+    let elsewhere = security_key_asks(new, new, 21, 0x05, &json!({"label": "Blue", "authorityOrigins": [support::ORIGIN, format!("https://keys.{}", support::RP)]}));
+    rig.diag.borrow_mut().clear();
+    rig.agent_ok(&["keys", "add", &elsewhere, "--dry-run"]);
+    assert!(rig.diag.borrow().join("\n").contains("https://keys."), "{:?}", rig.diag.borrow());
     for line in [&blue, &green] {
         rig.agent_ok(&["keys", "add", line, "--yes"]);
     }
@@ -2682,19 +2705,17 @@ fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
     let answer = rig.ok(&cosigner, &["cosign", &change, "--yes"]);
     assert_eq!(rig.agent_ok(&["cosign", &text(&answer, "answer")])["done"], true);
     assert!(rig.ok(&helpers.join("Yes"), &["read", "notes"]).to_string().contains("Two"));
-    // One is refused: nothing is signed, and it no longer waits.
+    // One is called off where it was made, and nowhere else. An answer that comes later completes nothing.
     let change = ask("No");
-    let no = rig.ok(&cosigner, &["cosign", &change, "--refuse"]);
+    let answer = rig.ok(&cosigner, &["cosign", &change, "--yes"]);
+    assert!(refused(&cosigner, &["cosign", &change, "--call-off"]).contains("only the one that made it"));
     assert_eq!(waiting(&rig.agent_root), 1);
-    rig.agent_ok(&["cosign", &text(&no, "answer")]);
+    rig.agent_ok(&["cosign", &change, "--call-off"]);
     assert_eq!(waiting(&rig.agent_root), 0);
+    assert!(refused(&rig.agent_root, &["cosign", &text(&answer, "answer")]).contains("no change made here waits"));
     assert!(rig.run(&helpers.join("No"), &["read", "notes"]).is_err());
     let members = rig.agent_ok(&["members"]).to_string();
     assert!(members.contains("\"Yes\"") && !members.contains("\"No\""), "{members}");
-    // One is called off where it was made.
-    let change = ask("Later");
-    rig.agent_ok(&["cosign", &change, "--refuse"]);
-    assert_eq!(waiting(&rig.agent_root), 0);
     // A third security key still joins, as this owner's, once both agree.
     let red = security_key_request(new, new, 23, "Red");
     let half = rig.agent_ok(&["keys", "add", &red, "--yes"]);
