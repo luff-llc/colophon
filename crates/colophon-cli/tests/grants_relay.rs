@@ -617,3 +617,121 @@ fn a_change_one_home_refuses_and_another_may_have_is_kept() {
     assert!(kept.detail().contains("Saved locally"), "{kept:?}");
     assert!(!reads("Three"));
 }
+
+/// Loses every request.
+struct Offline;
+impl Transport for Offline {
+    fn send(&mut self, _: &HttpRequest) -> Result<Response, String> {
+        Err("no connection".into())
+    }
+}
+
+/// What one folder on a computer has of the library's changes is checked before another folder there takes it: a change
+/// that isn't signed right and one that lost to another are not taken, and a folder that can't be read stops nothing.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_key_takes_only_what_stands_from_another_folder_here() {
+    let (relay, tmp, account) = library("folders");
+    let p = relay.port;
+    let one = tmp.join("owner");
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let ask = ["request", "--account", &account, "--home", &home, "--label", "Agent", "--read", "notes"];
+    let asked = run(&tmp.join("agent"), p, &ask);
+    run(&one, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    for key in ["owner", "device"] {
+        run(&one, p, &["--as", key, "sync"]);
+    }
+    let copy = |from: &Path, to: &Path| {
+        assert!(std::process::Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
+    };
+    let changes = |root: &Path, key: &str| root.join(&account).join(key).join("replica/authority");
+    let listed = |dir: &Path| -> std::collections::BTreeMap<String, Vec<u8>> {
+        let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap());
+        files.map(|f| (f.file_name().into_string().unwrap(), std::fs::read(f.path()).unwrap())).collect()
+    };
+    let old = tmp.join("old");
+    copy(&one, &old);
+    let known = listed(&changes(&old, "owner"));
+
+    // A change of two entries signed on a copy that never gets out, and then one here of one entry that the home has.
+    let lost = tmp.join("lost");
+    copy(&one, &lost);
+    let mut cut = env(&lost, p);
+    cut.transport = Box::new(CutAtChange(cut.transport));
+    let argv = args::parse(&strs(&["revoke", "Agent"])).unwrap();
+    assert!(colophon_cli::commands::run(&mut cut, &argv).is_err());
+    let losing: Vec<_> = listed(&changes(&lost, "owner")).into_iter().filter(|(f, _)| !known.contains_key(f)).collect();
+    run(&one, p, &["access", "Agent", "--expires", "20d", "--yes"]);
+    run(&one, p, &["--as", "device", "sync"]);
+    let standing: Vec<_> = listed(&changes(&one, "owner")).into_iter().filter(|(f, _)| !known.contains_key(f)).collect();
+    assert!(losing.len() > standing.len() && !standing.is_empty());
+
+    // Open the library's key with no home to ask: what it has then came from the folders here.
+    let opened = |root: &Path| {
+        let said = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let mut e = env(root, p);
+        e.transport = Box::new(Offline);
+        let to = said.clone();
+        e.diag = Box::new(move |line| to.borrow_mut().push_str(line));
+        let argv = args::parse(&strs(&["--as", "owner", "sync"])).unwrap();
+        let error = colophon_cli::commands::run(&mut e, &argv).map(|r| r.value).unwrap_err();
+        assert!(matches!(error, CliError::Transport { .. }), "{error:?}");
+        let said = said.borrow().clone();
+        (listed(&changes(root, "owner")), said)
+    };
+    let plant = |root: &Path, files: &[(String, Vec<u8>)]| {
+        use std::os::unix::fs::PermissionsExt;
+        for (file, bytes) in files {
+            let path = changes(root, "device").join(file);
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    };
+    let planted = |name: &str, files: &[(String, Vec<u8>)]| {
+        let root = tmp.join(name);
+        copy(&old, &root);
+        plant(&root, files);
+        root
+    };
+
+    // What stands is taken.
+    let good = planted("good", &standing);
+    let quiet = |root: &Path| {
+        let (has, said) = opened(root);
+        assert!(!said.contains("Skipping"), "{said}");
+        has
+    };
+    assert_eq!(quiet(&good).len(), known.len() + standing.len());
+
+    // With another signature it is not, and the key takes the change from the home after that.
+    let forged: Vec<_> = standing
+        .iter()
+        .map(|(file, bytes)| {
+            let mut entry: Value = serde_json::from_slice(bytes).unwrap();
+            let other: Value = serde_json::from_slice(&losing[0].1).unwrap();
+            assert_ne!(entry["signature"], other["signature"]);
+            entry["signature"] = other["signature"].clone();
+            (file.clone(), entry.to_string().into_bytes())
+        })
+        .collect();
+    let bad = planted("bad", &forged);
+    assert_eq!(quiet(&bad), known);
+    run(&bad, p, &["--as", "owner", "sync"]);
+    assert_eq!(listed(&changes(&bad, "owner")).len(), known.len() + standing.len());
+
+    // Where this key has the change that stands, a longer history that lost to it is not taken.
+    let here = tmp.join("here");
+    copy(&one, &here);
+    let before = listed(&changes(&here, "owner"));
+    plant(&here, &losing);
+    assert_eq!(quiet(&here), before);
+    run(&here, p, &["--as", "owner", "sync"]);
+    assert!(try_run(&tmp.join("agent"), p, &["read", "notes"]).is_ok());
+
+    // A folder that can't be read is said and passed over.
+    let broken = planted("broken", &[]);
+    std::os::unix::fs::symlink("/nowhere", changes(&broken, "device").join("00000099.json")).unwrap();
+    let (has, said) = opened(&broken);
+    assert_eq!(has, known);
+    assert!(said.contains("Skipping what \"device\""), "{said}");
+}

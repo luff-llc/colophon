@@ -189,6 +189,15 @@ pub struct MemberFile {
 }
 
 impl MemberFile {
+    /// Whom the engine opens the library as.
+    pub(crate) fn identity(&self) -> colophon_core::v05::account::Identity {
+        use colophon_core::v05::account::Identity;
+        if self.controller {
+            Identity::Controller(self.member.clone())
+        } else {
+            Identity::Member(self.member.clone())
+        }
+    }
     /// A new member file.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -327,7 +336,8 @@ pub struct RefusedChange {
 const REFUSED_KEPT: usize = 64;
 
 /// The changes of this key or device that a home refused, oldest first. A home can have one all the same. They have a
-/// file of their own, because whichever key or device here learns of one tells it.
+/// file of their own, because whichever key or device here learns of one tells it. It is a note for telling the person, not a record:
+/// only the newest are kept, and nothing is decided by it.
 pub fn refused_changes(dir: &MemberDir) -> CliResult<Vec<RefusedChange>> {
     let Some(bytes) = dir.open(false)?.read(REFUSED_FILE, 1 << 20)? else { return Ok(Vec::new()) };
     serde_json::from_slice(&bytes).map_err(|_| CliError::local("refused.json is damaged"))

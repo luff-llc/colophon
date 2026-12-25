@@ -11,9 +11,9 @@ use crate::transport::{home_result, retry_after, HttpRequest, Transport};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
-    CallResult, Changes, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
+    CallResult, Changes, EpochSecret, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
-use colophon_core::v05::engine::exchange::{Fault, Method, Step, PAGE};
+use colophon_core::v05::engine::exchange::{verified_pending_path, Fault, Method, Step, PAGE};
 use colophon_core::v05::encoding::bounds::AUTHORITY_BODY;
 use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
 use colophon_core::v05::history::envelope::AuthEnvelope;
@@ -220,60 +220,112 @@ pub struct Session {
     seal_nonce: [u8; 32],
     /// None in a trial, which the session it was made from outlives.
     lock: Option<MemberLock>,
+    /// What opening it found, for the next sync to say.
+    unsaid: Vec<String>,
 }
 
 /// What one key of a library on this computer has of its changes holds for the others here at once: a device writes
 /// nothing for someone the person has just removed, and the library's key learns of a close, which a home tells
 /// members alone. An entry is taken only where it goes on from one this folder has, since the other can be behind, or
-/// on a change that came second.
-fn take_changes_here(dir: &MemberDir, replica: &Replica) -> CliResult<()> {
-    let seq = |path: &str| match paths::classify(path) {
+/// on a change that came second, and where it stands ([`standing_here`]). The answer is what to say of a folder that
+/// can't be read, which holds up no other.
+fn take_changes_here(dir: &MemberDir, member: &MemberFile, replica: &Replica, now: i64) -> CliResult<Vec<String>> {
+    let mut said = Vec::new();
+    for other in crate::dir::list_members(&dir.root)? {
+        if other.account != dir.account || other.name == dir.name || !MemberFile::load(&other).is_ok_and(|m| m.joined) {
+            continue;
+        }
+        match newer_in(&other, replica).and_then(|newer| standing_here(member, replica, newer, now)) {
+            Ok(stores) if stores.is_empty() => {}
+            Ok(stores) => replica.store_together(&stores)?,
+            Err(error) => said.push(format!(
+                "Skipping what \"{}\" on this computer has of the library's changes: {}",
+                other.name,
+                error.detail()
+            )),
+        }
+    }
+    Ok(said)
+}
+
+fn authority_seq(path: &str) -> Option<u64> {
+    match paths::classify(path) {
         Some(paths::Kind::Authority(seq)) => Some(seq),
         _ => None,
-    };
+    }
+}
+
+/// The entries in the folder `other` that say they go on from the newest here, and what waits beside them. Nothing in
+/// them is checked yet.
+fn newer_in(other: &MemberDir, replica: &Replica) -> CliResult<Stores> {
     let entry = |bytes: &[u8]| {
         let envelope = AuthEnvelope::parse(bytes, AUTHORITY_BODY, 2 * AUTHORITY_BODY, false).ok()?;
         Some((envelope.digest, envelope.value["previous"].as_str().map(String::from)))
     };
     let read = |from: &Replica, path: &str| from.read(path).map_err(|e| CliError::local(e.0));
     let here = replica.listing()?;
-    let last = here.iter().filter_map(|p| seq(p)).max().unwrap_or(0);
-    for other in crate::dir::list_members(&dir.root)? {
-        if other.account != dir.account || other.name == dir.name || !MemberFile::load(&other).is_ok_and(|m| m.joined) {
-            continue;
-        }
-        let theirs = Replica::snapshot(&other)?;
-        let listing = theirs.listing()?;
-        let mut newer: Vec<(u64, &String)> = listing.iter().filter_map(|p| Some((seq(p)?, p))).collect();
-        newer.retain(|(at, _)| *at > last);
-        if newer.is_empty() {
-            continue;
-        }
-        newer.sort();
-        let mut joins = BTreeSet::new();
-        for path in here.iter().filter(|p| seq(p) == Some(last)) {
-            joins.extend(entry(&read(replica, path)?).map(|(digest, _)| digest));
-        }
-        let mut stores = Vec::new();
-        for (_, path) in newer {
-            let bytes = read(&theirs, path)?;
-            if let Some((digest, Some(previous))) = entry(&bytes) {
-                if joins.contains(&previous) {
-                    joins.insert(digest);
-                    stores.push((path.clone(), bytes));
-                }
+    let last = here.iter().filter_map(|p| authority_seq(p)).max().unwrap_or(0);
+    let theirs = Replica::snapshot(other)?;
+    let listing = theirs.listing()?;
+    let mut newer: Vec<(u64, &String)> = listing.iter().filter_map(|p| Some((authority_seq(p)?, p))).collect();
+    newer.retain(|(at, _)| *at > last);
+    newer.sort();
+    let mut stores = Vec::new();
+    if newer.is_empty() {
+        return Ok(stores);
+    }
+    let mut joins = BTreeSet::new();
+    for path in here.iter().filter(|p| authority_seq(p) == Some(last)) {
+        joins.extend(entry(&read(replica, path)?).map(|(digest, _)| digest));
+    }
+    for (_, path) in newer {
+        let bytes = read(&theirs, path)?;
+        if let Some((digest, Some(previous))) = entry(&bytes) {
+            if joins.contains(&previous) {
+                joins.insert(digest);
+                stores.push((path.clone(), bytes));
             }
-        }
-        if !stores.is_empty() {
-            // What a change waited on, and which homes recorded it, are files beside it.
-            let beside = |p: &&String| matches!(paths::classify(p), Some(paths::Kind::Pending | paths::Kind::Receipt));
-            for path in listing.iter().filter(beside).filter(|p| here.binary_search(p).is_err()) {
-                stores.push((path.clone(), read(&theirs, path)?));
-            }
-            return replica.store_together(&stores);
         }
     }
-    Ok(())
+    if !stores.is_empty() {
+        // What a change waited on, and which homes recorded it, are files beside it.
+        let beside = |p: &&String| matches!(paths::classify(p), Some(paths::Kind::Pending | paths::Kind::Receipt));
+        for path in listing.iter().filter(beside).filter(|p| here.binary_search(p).is_err()) {
+            stores.push((path.clone(), read(&theirs, path)?));
+        }
+    }
+    Ok(stores)
+}
+
+/// Of `stores`, what stands in the library as this folder has it, judged as what a home sends is: the engine reads
+/// them beside this folder's own files, and nothing is stored before. An entry that isn't signed right, or that lost to
+/// another, is left out, and so is a file beside them that doesn't verify.
+fn standing_here(member: &MemberFile, replica: &Replica, stores: Stores, now: i64) -> CliResult<Stores> {
+    if stores.is_empty() {
+        return Ok(stores);
+    }
+    let trial = replica.trial();
+    trial.store(&stores)?;
+    let mut listing = trial.listing()?;
+    listing.retain(|path| {
+        use paths::Kind::{Authority, Head, Pending, Receipt};
+        matches!(paths::classify(path), Some(Authority(_) | Head | Pending | Receipt))
+    });
+    // Nothing of this engine is kept, so the key that would seal its state is one nobody has.
+    let mut options = EngineOptions::new(&member.account, fresh()?);
+    options.modules = crate::modules();
+    let mut engine = Engine::open_owned(trial, listing, member.identity(), options, None, now)?;
+    engine.load()?;
+    let account = engine.account();
+    let stands = |path: &str, bytes: &Vec<u8>| match authority_seq(path) {
+        Some(_) => AuthEnvelope::parse(bytes, AUTHORITY_BODY, 2 * AUTHORITY_BODY, false)
+            .is_ok_and(|entry| account.branch_digests().contains(&entry.digest)),
+        None => {
+            account.objects().pending.binary_search(bytes).is_ok()
+                && verified_pending_path(bytes).as_deref() == Some(path)
+        }
+    };
+    Ok(stores.into_iter().filter(|(path, bytes)| stands(path, bytes)).collect())
 }
 
 /// The engine over a member's replica, unlocked for the parts its file names.
@@ -289,13 +341,8 @@ fn open_engine(
     options.modules = crate::modules();
     options.namespaces = member.namespaces.clone();
     let saved = state.saved.as_ref().and_then(SavedState::to_saved);
-    let me = if member.controller {
-        Identity::Controller(member.member.clone())
-    } else {
-        Identity::Member(member.member.clone())
-    };
     let mut engine =
-        Engine::open_owned(replica.clone(), replica.listing()?, me, options, saved, now)?;
+        Engine::open_owned(replica.clone(), replica.listing()?, member.identity(), options, saved, now)?;
     engine.answer_came_second(state.answered_second.iter().cloned());
     if member.controller {
         // A limited approver lets others in and opens nothing itself.
@@ -347,9 +394,7 @@ impl Session {
         } else {
             Replica::snapshot(&dir)?
         };
-        if persist {
-            take_changes_here(&dir, &replica)?;
-        }
+        let unsaid = if persist { take_changes_here(&dir, &member, &replica, env.now())? } else { Vec::new() };
         let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, env.now())?;
         // The ledger is restored after the records are loaded, so a reservation whose record
         // the replica holds is settled at once.
@@ -363,6 +408,7 @@ impl Session {
             identity,
             seal_nonce: fresh()?,
             lock: Some(held),
+            unsaid,
         };
         if persist && !settled.is_empty() {
             s.commit_ledger()?;
@@ -385,6 +431,7 @@ impl Session {
             identity,
             seal_nonce: fresh()?,
             lock: None,
+            unsaid: Vec::new(),
         })
     }
 
@@ -1035,6 +1082,9 @@ impl Session {
     /// that the home does not. Honours a home's `Retry-After`. The key of the library that made its
     /// latest change then does what is due (`Account::begin_upkeep`) and publishes that too.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
+        for line in std::mem::take(&mut self.unsaid) {
+            env.say(&line);
+        }
         let before = self.came_second();
         let caught_up = self.exchange(env);
         self.refused_that_stand(env)?;

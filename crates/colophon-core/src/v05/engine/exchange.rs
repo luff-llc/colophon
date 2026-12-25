@@ -3888,7 +3888,7 @@ impl<S: RecordSource> Engine<S> {
 }
 
 /// The path of a pending object, or `None` for what the engine does not store.
-pub(super) fn verified_pending_path(env: &[u8]) -> Option<String> {
+pub fn verified_pending_path(env: &[u8]) -> Option<String> {
     use crate::v05::encoding::bounds;
     if let Some(path) = checked_receipt_path(env) {
         return Some(path);
