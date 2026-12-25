@@ -31,10 +31,8 @@ extension DeviceLibraryFlow {
                                  made: dates[controller.addedSeq], lastUsed: followers.standing(of: [controller.id]).lastSeen,
                                  changesKeys: controller.roles.contains(.control) && !controller.suspended,
                                  isLastOwner: !ownerSlots.contains { !$0.contains(controller.id) })
-            if let due = notices.dropsKeyDue(controller.id) {
-                key.isBeingRemoved = true
-                key.removingAt = Self.date(due)
-            }
+            key.isBeingRemoved = notices.dropsKey(controller.id)
+            key.removingAt = notices.dropsKeyDue(controller.id).map(Self.date)
             return key
         }
         // The key this device is still adding is not one yet: shown as waiting, with its date.
