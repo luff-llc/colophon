@@ -7,7 +7,7 @@
 // guessed at.
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
-  LEVELS, Refused, accountsOf, byCodePoint, canChange, canonical, closed, closed as closedTo, install, isObject, keysOf, levelOf, need, own, permits, readLaw,
+  LEVELS, Refused, accountsOf, byCodePoint, canChange, canonical, closed, closed as closedTo, install, isObject, keysOf, levelOf, UNNAMED, need, own, permits, readLaw,
   rulesIn, rulesOf, settle, voiceOf, isPlain, isShallow,
   readStatement, same, seenHolds, speaks, spokenFor, visible, RULES,
 } from "./law.mjs";
@@ -229,6 +229,8 @@ function readEnvelope(env) {
 }
 
 export const HEADER = ["protocol", "seq", "previous", "issued", "by", "kind"];
+/** What an entry names the recording of the entry before it by, where that one needs one. */
+export const NAMED = "recorded";
 
 function readEntry(env) {
   const e = readEnvelope(env);
@@ -241,8 +243,15 @@ function readEntry(env) {
   need(Number.isSafeInteger(b.seq) && b.seq > 0, "seq");
   need(b.seq === 1 ? b.previous === null : DIGEST.test(b.previous), "previous");
   need(typeof b.by === "string" && KEY_ID.test(b.by) && typeof b.kind === "string", "by and kind");
-  return { ...e, issued: date(b.issued) };
+  const issued = date(b.issued);
+  if (b.seq === 1 || b.protocol !== MARKER) return { ...e, issued };
+  const { recorded, ...body } = b;
+  need(!Object.hasOwn(b, NAMED) || DIGEST.test(recorded), NAMED);
+  return { ...e, body, recorded, issued };
 }
+
+/** A time as every writer of this format writes it: with a fraction only where it isn't a whole second. */
+const asWritten = (ms) => new Date(ms).toISOString().replace(".000Z", "Z");
 
 /** `{body, signature}` by one raw key, as a receipt, a head and a request are. */
 function readSigned(env) {
@@ -294,9 +303,11 @@ const DAY = 86_400_000;
  * How much of the library's day may be used once such an entry is in, in eighths. No key can fill the day and hold off
  * what is done against it. A cancellation has all of it while something waits. */
 export const EIGHTHS = {
-  __proto__: null, act: 4, admit: 4, leave: 4, renew: 4, cancelNothing: 4, end: 5, proposeRecovery: 5, propose: 6, amend: 8, cancel: 8, settle: 8,
+  __proto__: null, ownSessions: 2, act: 4, admit: 4, leave: 4, renew: 4, cancelNothing: 4, end: 5, proposeRecovery: 5, propose: 6, amend: 8, cancel: 8, settle: 8,
 };
-const eighthsOf = (s, { kind, operation }) => kind === "renew" ? EIGHTHS.renew : kind !== "law" ? undefined
+/** How often a member may end its own sessions in a day. */
+export const OWN_SESSIONS = 2;
+const eighthsOf = (s, { kind, operation }, own) => own ? EIGHTHS.ownSessions : kind === "renew" ? EIGHTHS.renew : kind !== "law" ? undefined
   : EIGHTHS[operation === "cancel" && s.proposals.size === 0 ? "cancelNothing" : operation];
 
 /** A genesis that holds what this version does not know asks for a newer reader: nothing goes on without it. */
@@ -321,13 +332,15 @@ function readPolicy(policy, later) {
 }
 
 /** The entries of the last 24 hours, this one among them, within what the policy allows. */
-function charged(s, e) {
-  const eighths = eighthsOf(s, e.body);
+function charged(s, e, libraries) {
+  const own = e.body.kind === "endSessions" && !controllers(s, worldOf(s, libraries)).has(e.body.by);
+  const eighths = eighthsOf(s, e.body, own);
   const together = eighths !== undefined;
-  const day = [...s.day.filter((d) => d.issued > e.issued - DAY), { by: e.body.by, issued: e.issued, size: e.raw.length, together }];
+  const day = [...s.day.filter((d) => d.issued > e.issued - DAY), { by: e.body.by, issued: e.issued, size: e.raw.length, together, own }];
   const within = (some, most, part = 8) => some.length <= Math.floor(most.entries * part / 8) &&
     some.reduce((n, d) => n + d.size, 0) <= Math.floor(most.bytes * part / 8);
   need(within(day.filter((d) => d.by === e.body.by), s.rate.signer), "the signer's day is full");
+  need(day.filter((d) => d.own && d.by === e.body.by).length <= OWN_SESSIONS, "its own sessions are ended often enough today");
   need(!together || within(day.filter((d) => d.together), s.rate.account, eighths), "the library's day is full");
   return day;
 }
@@ -487,21 +500,18 @@ function receivedAt(s, home, entry, env) {
   return at;
 }
 
-/** When the ordering home first recorded an entry, by the receipts held beside the history. */
-function recordedInTime(s, entry, { libraries, receipts }, now) {
+/** The recordings of an entry held beside the history: when, and the digest of each, the earliest first. */
+function recordingsOf(s, entry, { libraries, receipts }) {
   const home = homeOf(s, libraries);
-  const times = receipts.flatMap((env) => {
+  const found = new Map();
+  for (const env of receipts)
     try {
-      return [receivedAt(s, home, entry, env)];
+      const at = receivedAt(s, home, entry, env);
+      found.set(sha(bytes(env.body)), at);
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
-      return [];
     }
-  });
-  if (times.length === 0) throw new Held("nobody recorded it");
-  const at = Math.min(...times);
-  if (at > now) throw new Held("recorded later than this clock");
-  return at;
+  return [...found].sort(([a, x], [b, y]) => x - y || byCodePoint(a, b));
 }
 
 /** Half the order of P-256: a signature with a larger s has another form that verifies too. */
@@ -1184,7 +1194,7 @@ function applyLaw(s, e, evidence, now) {
   if (act) {
     need(statement.act !== undefined && isOrdinary(statement.act), "an act");
     need(b.keys.length === 0, "an act brings no keys");
-    const at = recordedInTime(s, e, evidence, now);
+    const at = e.asked;
     need(seenHolds(world, statement.seen, everyday), "seen", "badSignature");
     decided(permitted(s, seen, signers, s.library, statement.act, at), "not permitted");
     return s;
@@ -1273,6 +1283,8 @@ function applyLaw(s, e, evidence, now) {
     return { ...s, proposals: new Map(s.proposals).set(e.digest, { entry: e, home: homeOf(s, evidence.libraries), points: theirs }) };
   }
   if (enact) {
+    // Nobody signs it, so a second spelling of the time would be a second entry.
+    need(e.body.issued === asWritten(e.issued), "one spelling of its time");
     const at = carriedAt(s, s.proposals.get(source.digest), e.body.receipt);
     const due = at + (recovery ? s.law.recoveryDelay : s.law.amendDelay) * 1000;
     need(e.issued === Math.max(due, s.issued), "issued when the wait ends, or with the entry before it if that is later");
@@ -1330,7 +1342,7 @@ function applyTogether(s, e, statement, world, evidence, now) {
   need(parts.every((p) => isOrdinary(p.act)), "an act with an operation of its own");
   const everyday = parts.every((p) => levelOf(own(world, p.target), p.act) === "use");
   need(everyday || b.revision === s.law.revision, "revision");
-  const at = recordedInTime(s, e, evidence, now);
+  const at = e.asked;
   allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, everyday), "domain or seen");
   allowed(parts.length > 0 && parts.every((p, i) => i === 0 || byCodePoint(parts[i - 1].target, p.target) < 0),
     "each account once, in rising order");
@@ -1503,21 +1515,46 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
 /**
  * What `judge` makes of an entry, whose `asked` says what the law is asked about its signers. What
  * they may do by no grant that has an end, and without a rule, does not depend on when. Anything
- * else is judged when the ordering home recorded the entry, for its `issued` is its signer's word;
+ * else, and every act, is judged when the ordering home recorded the entry, for its `issued` is its signer's word;
  * and what no rule's yes would allow at that time waits for no recording. */
 function judged(s, e, evidence, now, judge) {
-  if (e.body.kind === "law" && ["act", "enact"].includes(e.body.operation)) return judge({ ...e, asked: e.issued });
-  try {
-    return judge({ ...e, asked: { ms: e.issued, lasting: true } });
-  } catch (error) {
-    if (!(error instanceof Refused) || error.code === "newerFormat") throw error;
-  }
+  if (isEnactment(e)) return { judged: judge({ ...e, asked: e.issued }) };
+  if (e.body.kind !== "law" || e.body.operation !== "act")
+    try {
+      return { judged: judge({ ...e, asked: { ms: e.issued, lasting: true } }) };
+    } catch (error) {
+      if (!(error instanceof Refused) || error.code === "newerFormat") throw error;
+    }
   try {
     judge({ ...e, asked: { ms: e.issued, might: true } });
   } catch (error) {
     if (!(error instanceof Stopped) && error.code !== "newerFormat") throw error;
   }
-  return judge({ ...e, asked: recordedInTime(s, e, evidence, now) });
+  // Any one recording that allows it does, and the next entry says which it was built on.
+  let refused;
+  const allowed = [];
+  for (const [digest, at] of recordingsOf(s, e, evidence))
+    try {
+      if (at > now) throw new Held("recorded later than this clock");
+      allowed.push({ digest, judged: judge({ ...e, asked: at }) });
+    } catch (error) {
+      if (!(error instanceof Refused || error instanceof Held || error instanceof Stopped)) throw error;
+      refused ??= error;
+    }
+  if (allowed.length === 0) throw refused ?? new Held("nobody recorded it");
+  return { judged: allowed[0].judged, by: allowed.map((a) => a.digest) };
+}
+
+/** The recording an entry names is held, and allows the entry before it. */
+function checkRecorded(s, e, { receipts }) {
+  if (!s.recordings || s.recordings.includes(e.recorded)) return;
+  const last = s.branch.at(-1);
+  const held = receipts.some((env) => tried(() => {
+    const { raw, body } = readSigned(env);
+    return body.object === last && sha(raw) === e.recorded;
+  }));
+  need(!held, "the recording it names does not allow the entry before it");
+  throw new Held("the recording it names is not here");
 }
 
 /** The state after an entry, by its kind. */
@@ -1533,25 +1570,27 @@ function judge(s, e, evidence, now) {
   if (KINDS.includes(e.body.kind)) throw new NotRead(`entry kind ${e.body.kind}`);
   // A later version may read it, if its signers may make it: then this reader goes no further.
   const signers = signersOf(s, e);
-  decided(permitted(s, world, signers, s.library, e.body.kind, e.asked), "not permitted");
+  decided(permitted(s, world, signers, s.library, UNNAMED.laterKind + e.body.kind, e.asked), "not permitted");
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
   throw new Stopped(`entry kind ${e.body.kind}`);
 }
 
 function apply(s, e, evidence, now) {
   need(e.body.protocol === MARKER, "marker");
+  need((e.recorded === undefined) === (s.recordings === undefined), "names a recording where the entry before it needs one, and only there");
   need(e.issued >= s.issued, "issued before the entry it follows");
   need(!isClosed(s), "nothing follows the end of a library that named another one", "refused:notGranted");
   need(s.branch.length > 1 || Object.keys(s.epochs).length === 0 || e.body.kind === "rekey", "the first epochs come first");
-  const { next, day } = judged(s, e, evidence, now, (e) => ({
+  const { judged: { next, day }, by } = judged(s, e, evidence, now, (e) => ({
     next: judge(s, e, evidence, now),
     // An enactment has one time, so it can't wait for a day with room. Its proposal was counted.
-    day: isEnactment(e) ? s.day : charged(s, e),
+    day: isEnactment(e) ? s.day : charged(s, e, evidence.libraries),
   }));
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
+  checkRecorded(s, e, evidence);
   const owners = [...next.links.keys()].map((member) => ({ member, seq: e.body.seq, is: isOwners(next, member, evidence.libraries) }))
     .filter((o) => o.is !== ownersAt(s, o.member, e.body.seq));
-  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued,
+  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued, recordings: by,
     owners: [...s.owners, ...owners], prior: s };
 }
 
@@ -1567,8 +1606,11 @@ function step(s, e, evidence, now) {
   if (isSettlement(e)) {
     let before = s;
     while (before.branch.length >= e.body.kept.seq) before = before.prior;
-    judged(s, e, evidence, now, (e) =>
+    const { by } = judged(s, e, evidence, now, (e) =>
       decided(mayAmend(before, evidence.libraries, e), "no power over the law before the fork"));
+    const both = next.recordings && by ? by.filter((digest) => next.recordings.includes(digest)) : next.recordings ?? by;
+    need(both?.length !== 0, "no one recording allows it under both laws");
+    return { ...next, recordings: both };
   }
   return next;
 }
@@ -1666,8 +1708,8 @@ function homesOf(s, libraries) {
 /**
  * Which of several valid entries at one place stands: its state, or undefined at a fork.
  * `at(seq)` gives the entries held at a place, the envelopes over one body together. */
-function chosen(s, valid, at, evidence, now) {
-  if (valid.length === 1) return valid[0][1];
+function chosen(s, valid, at, evidence, now, stopped) {
+  if (valid.length === 1 && !stopped) return valid[0][1];
   const { libraries } = evidence;
   const homes = homesOf(s, libraries);
   /** The envelopes from `e` to the entry with this digest, in order; undefined if it is not after `e`. */
@@ -1700,6 +1742,12 @@ function chosen(s, valid, at, evidence, now) {
     }
     return homesOf(after, libraries).some((m) => m.id === home.id);
   }));
+  // Past what a later version may do here, the law would not be the one known here. Another entry takes that away only
+  // where the homes went on from it.
+  if (stopped) {
+    const covered = valid.filter(([e]) => homes.filter((home) => covers(home, e)).length >= s.headQuorum);
+    return covered.length > 0 ? chosen(s, covered, at, evidence, now) : null;
+  }
   /** Every entry held that is valid right after this state, with the state after it. */
   const following = (from) => at(from.branch.length + 1).filter(([x]) => x.body.previous === from.branch.at(-1))
     .map((envelopes) => envelopes.map((x) => [x, tried(() => step(from, x, evidence, now))]).find(([, next]) => next))
@@ -1831,15 +1879,15 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, eng
         }
       }
     if (valid.length > 0) {
-      const next = chosen(before, valid, at, evidence, clock);
+      const next = chosen(before, valid, at, evidence, clock, stopped);
       if (!next) {
-        result = "fork";
+        result = next === null ? "newerFormat" : "fork";
         break;
       }
       state = next;
       moved = true;
     }
-    // Another entry in its place settles it.
+    // Another entry in the place of one that waits settles it.
     if (!moved && (held || stopped)) result = stopped ? "newerFormat" : "held";
   }
   return { result, setAside, why, state, world: worldOf(state, laws) };

@@ -53,6 +53,7 @@ fn sign(f: &Fixture, before: &State, signer: &str, kind: &Kind) -> Entry {
             protocol: before.protocol().into(),
             seq: before.seq() + 1,
             previous: before.history().last().cloned(),
+            recorded: None,
             issued: format_date(ISSUED),
             by: signer.to_owned(),
         })

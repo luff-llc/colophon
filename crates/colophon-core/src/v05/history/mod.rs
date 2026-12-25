@@ -748,6 +748,8 @@ pub(crate) struct Entry {
     pub env: AuthEnvelope,
     pub seq: u64,
     pub previous: Option<String>,
+    /// The recording by which the entry before it is allowed ([`State::recordings`]).
+    pub recorded: Option<String>,
     pub issued: i64,
     pub by: String,
     pub kind: String,
@@ -876,6 +878,7 @@ fn entry_from_envelope(env: AuthEnvelope, bytes: &[u8]) -> Result<Entry, Failure
         env,
         seq: h.seq,
         previous: h.previous,
+        recorded: h.recorded,
         issued: h.issued.1,
         by: h.by,
         kind: h.kind,
@@ -1177,15 +1180,22 @@ impl Folder<'_> {
     /// The state after `e` in `s`. A `settle` is signed at the amend level twice over: as the law
     /// is where it stands, which [`state::apply`] judges, and as it was before the entry it keeps.
     fn step(&self, s: &State, e: &Entry) -> Result<State, state::Outcome> {
-        let next = state::apply(s, e, self.pending, self.heads, self.now_ms)?;
+        let mut next = state::apply(s, e, self.pending, self.heads, self.now_ms)?;
         if let Some((seq, _)) = e.settles() {
             let before = self.before(s, seq).ok_or_else(|| {
                 state::Outcome::Held("the history before the fork is not held".into())
             })?;
-            state::judged(s, e, self.pending, self.heads, self.now_ms, |asked| {
+            let (_, recordings) = state::judged(s, e, self.pending, self.now_ms, |asked| {
                 let answer = before.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, asked);
                 Ok(law::permitted(answer, "the signers could not change the law before the fork")?)
             })?;
+            next.recordings = match (next.recordings, recordings) {
+                (Some(here), Some(before)) => Some(here.into_iter().filter(|by| before.contains(by)).collect()),
+                (here, before) => here.or(before),
+            };
+            if next.recordings.as_ref().is_some_and(Vec::is_empty) && self.pending.recording.is_none() {
+                return Err(crate::v05::malformed("no one recording allows it under both laws").into());
+            }
         }
         Ok(next)
     }
@@ -1203,8 +1213,7 @@ impl Folder<'_> {
             let mut envelopes = self.held(at, digest);
             st = Some(match &st {
                 None => envelopes.find_map(|e| self.first(e).ok())?,
-                Some(s) => envelopes
-                    .find_map(|e| state::apply(s, e, self.pending, self.heads, self.now_ms).ok())?,
+                Some(s) => envelopes.find_map(|e| self.step(s, e).ok())?,
             });
         }
         self.before.borrow_mut().insert(last.clone(), st.clone()?);
@@ -1309,7 +1318,7 @@ impl Folder<'_> {
                     kept && self.leads_to(after, e).is_some_and(|stands| {
                         others.iter().all(|&(j, _)| {
                             ends[j].get_or_init(|| self.ends(&valid[j].1)).iter().all(|end| {
-                                state::judged(&stands, e, self.pending, self.heads, self.now_ms, |asked| {
+                                state::judged(&stands, e, self.pending, self.now_ms, |asked| {
                                     let answer = end.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, asked);
                                     Ok(law::permitted(answer, "a side does not let them choose")?)
                                 })
@@ -1474,6 +1483,14 @@ impl Folder<'_> {
             if !valid.is_empty() {
                 if let Some(t) = held_at {
                     verdict.held_until = Some(verdict.held_until.map_or(t, |h| h.min(t)));
+                }
+            }
+            // Past what a later version may do here, the law would not be the one this reader knows.
+            // Another entry at the place takes that away only where the homes went on from it.
+            if let (Some(s), Some((Stop::Failed { failure: Failure::NewerFormat(_), .. }, _))) = (&st, &first_failure) {
+                if s.is_v1() {
+                    let all = self.fork_entries.get_or_init(|| by_seq_all(self.by_seq));
+                    valid.retain(|(e, _)| state::covered(s, e, self.heads, all, self.pending));
                 }
             }
             let chosen = match valid.len() {

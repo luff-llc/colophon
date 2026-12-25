@@ -9,10 +9,10 @@ use super::{
     State,
 };
 use crate::v05::descriptor::Controller;
-use crate::v05::history::state::{HeadSet, HomeStatus, Outcome, Pending};
+use crate::v05::history::state::{HomeStatus, Outcome};
 use crate::v05::{bad_signature, malformed, require, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use super::ruling::{permitted, ruled_open, willing};
+use super::ruling::{permitted, ruled_open, willing, Asked};
 use colophon_law::leaving::{Departure, JointStatement, LeaveStatement};
 use colophon_law::rules::ruled_leave;
 use colophon_law::modules::grant;
@@ -466,9 +466,7 @@ impl State {
         entry: &Entry,
         told: &Signable,
         mut fields: Obj,
-        pending: &Pending,
-        heads: &HeadSet,
-        now_ms: i64,
+        asked: Asked,
     ) -> std::result::Result<Self, Outcome> {
         require(self.is_v1(), "only a 1.0 library holds this statement")?;
         require(fields.array("keys")?.is_empty(), "this act brings in no keys")?;
@@ -531,12 +529,7 @@ impl State {
                         || entry.env.value["revision"].as_u64() == Some(self.law_revision()),
                     "law revision does not match",
                 )?;
-                let received = self.act_time(entry, pending, heads, now_ms)?;
-                let refusal = "a part of the joint act is not permitted";
-                if keys.iter().any(|id| self.suspended(id, received)) {
-                    return Err(bad_signature(refusal).into());
-                }
-                permitted(self.answer_joint(&keys, s, received), refusal)?;
+                permitted(self.answer_joint(&keys, s, asked), "a part of the joint act is not permitted")?;
                 Ok(self.clone())
             }
             _ => Err(malformed("expected a joint act or a departure").into()),

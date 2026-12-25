@@ -103,6 +103,23 @@ fn markers_in(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The other libraries a case has, each verified.
+fn held_libraries(held: &Value, now: i64) -> VerifiedLibraries {
+    let mut libraries = VerifiedLibraries::default();
+    for (id, entries) in held.as_object().into_iter().flatten() {
+        let objects = Objects {
+            entries: envelopes(Some(entries)),
+            ..Objects::default()
+        };
+        let verdict = verify_history(&objects, &Persisted::default(), now);
+        assert!(verdict.stop.is_none(), "library {id}: {:?}", verdict.stop);
+        libraries
+            .include(&objects, &Persisted::default(), now)
+            .unwrap_or_else(|e| panic!("library {id}: {e}"));
+    }
+    libraries
+}
+
 #[test]
 fn the_list_names_every_version_marker_the_source_has() {
     let mut found = BTreeSet::new();
@@ -305,12 +322,15 @@ fn the_bounds_listed_are_the_bounds_read() {
     ] {
         assert_eq!(b[name], value, "{name}");
     }
-    use colophon_core::v05::history::law::{DAY_EIGHTHS, IDLE_CANCEL, RENEW};
-    let mut shares = json!({"cancelNothing": IDLE_CANCEL, "renew": RENEW});
+    use colophon_core::v05::history::law::{DAY_EIGHTHS, IDLE_CANCEL, OWN_SESSIONS, OWN_SESSIONS_A_DAY, RENEW};
+    let mut shares = json!({"cancelNothing": IDLE_CANCEL, "ownSessions": OWN_SESSIONS, "renew": RENEW});
     for (operation, eighths) in DAY_EIGHTHS {
         shares[*operation] = json!(eighths);
     }
     assert_eq!(format()["founding"]["rateEighths"], shares);
+    assert_eq!(format()["founding"]["ownSessionsADay"], OWN_SESSIONS_A_DAY);
+    use colophon_law::model::{LATER_KIND, STRUCTURAL};
+    assert_eq!(format()["law"]["unnamed"], json!({"sensitive": STRUCTURAL, "laterKind": LATER_KIND}));
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
     assert_eq!(format()["fork"]["act"], colophon_core::v05::history::law::LAW_SETTLE);
     use colophon_core::v05::suggest;
@@ -378,18 +398,7 @@ fn envelopes(v: Option<&Value>) -> Vec<Vec<u8>> {
 /// The core's answer to a case, in the form the case states it.
 fn answer(case: &Value) -> Value {
     let now = parse_date(case["now"].as_str().unwrap()).unwrap();
-    let mut libraries = VerifiedLibraries::default();
-    for (id, entries) in case["libraries"].as_object().into_iter().flatten() {
-        let objects = Objects {
-            entries: envelopes(Some(entries)),
-            ..Objects::default()
-        };
-        let verdict = verify_history(&objects, &Persisted::default(), now);
-        assert!(verdict.stop.is_none(), "library {id}: {:?}", verdict.stop);
-        libraries
-            .include(&objects, &Persisted::default(), now)
-            .unwrap_or_else(|e| panic!("library {id}: {e}"));
-    }
+    let libraries = held_libraries(&case["libraries"], now);
     let objects = Objects {
         entries: envelopes(case.get("entries")),
         pending: envelopes(case.get("receipts")),

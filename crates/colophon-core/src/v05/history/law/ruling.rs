@@ -241,7 +241,7 @@ impl State {
     }
 
     /// Whether every part of a joint act is allowed, each part's rules asked about that part.
-    pub(super) fn answer_joint(&self, keys: &[String], s: &JointStatement, at_ms: i64) -> Answer {
+    pub(super) fn answer_joint(&self, keys: &[String], s: &JointStatement, asked: Asked) -> Answer {
         let world = self.world();
         if s.parts.is_empty() || !s.parts.windows(2).all(|two| two[0].0 < two[1].0) {
             return Answer::No;
@@ -250,9 +250,9 @@ impl State {
         for (account, act) in &s.parts {
             let part = JointStatement { parts: vec![(account.clone(), act.clone())], ..s.clone() };
             let ways = asking::ways(&world, account, act);
-            let answer = self.settled(&world, ways, keys, (account, act, at_ms.into()), |rules| {
+            let answer = self.settled(&world, ways, keys, (account, act, asked), |rules| {
                 let keys = [keys, rules].concat();
-                permits_joint(&world, model_time(at_ms), evidence::DOMAIN, &keys, &part)
+                permits_joint(&world, asked.grants(), evidence::DOMAIN, &keys, &part)
             });
             match answer {
                 Answer::Yes => {}

@@ -224,6 +224,8 @@ struct Case {
     /// The home that records every entry of the case at the entry's own time, unless the case has
     /// a receipt for it already.
     recorder: Option<Key>,
+    /// The keys that may sign an entry for a time or by a rule only, so that a home records it.
+    timed: Vec<String>,
     libraries: BTreeMap<String, Vec<Value>>,
     now: i64,
     law: Value,
@@ -244,6 +246,10 @@ struct Case {
     /// Signed records, in the order they arrive, and what each is and they make together.
     records: Vec<Value>,
     made: Value,
+}
+
+fn fstr_in(value: &Value, field: &str) -> String {
+    value[field].as_str().unwrap().to_owned()
 }
 
 impl Case {
@@ -269,6 +275,7 @@ impl Case {
             receipts: vec![],
             heads: vec![],
             recorder: None,
+            timed: vec![],
             libraries: BTreeMap::new(),
             now: 86_400,
             law: first_law(ring),
@@ -359,9 +366,30 @@ impl Case {
         self.members.retain(|id| id != grant);
     }
     fn header(&self, by: &str, at: i64) -> Value {
-        json!({"protocol": "colophon/authority/6", "kind": "law", "seq": self.chain.envs.len() + 1,
+        let mut header = json!({"protocol": "colophon/authority/6", "kind": "law", "seq": self.chain.envs.len() + 1,
                "previous": sha(&self.chain.last()), "issued": ts(at), "by": by,
-               "revision": self.revision()})
+               "revision": self.revision()});
+        if let Some(recorded) = self.recording() {
+            header["recorded"] = json!(recorded);
+        }
+        header
+    }
+    /// The recording that the next entry names, where the last entry needs one: it is an act, or by
+    /// keys that may sign for a time or by a rule only. It is the first that the home made.
+    fn recording(&self) -> Option<String> {
+        let last = self.chain.envs.last().filter(|env| self.chain.envs.len() > 1 && env.get("signature").is_some())?;
+        let body = body_json(last);
+        let others = last["cosignatures"].as_array().into_iter().flatten().map(|one| fstr_in(one, "signer"));
+        let timed = others.chain([fstr_in(&body, "by")]).all(|id| self.timed.contains(&id));
+        // A holder gives its grant up whether it still has it or not.
+        if body["operation"] == "leave" || body["operation"] != "act" && !timed {
+            return None;
+        }
+        let object = sha(&body_of(last));
+        let known = self.receipts.iter().filter(|r| fstr(r, "object") == object).min_by_key(|r| fstr(r, "received"));
+        let made = || self.recorder.as_ref().map(|home| self.received(home, last, &fstr_in(&body, "issued")));
+        let receipt = known.cloned().or_else(made).expect("a receipt for the last entry");
+        Some(sha(&body_of(&receipt)))
     }
     fn sign(&self, e: &Entry) -> Value {
         let mut body = with(&self.header(&e.signers[0].id(), e.issued), e.fields.clone());
@@ -1609,6 +1637,11 @@ fn delays(out: &mut Out) {
         // The other form of the receipt's signature verifies too, and anyone can make it.
         let high = form(&c.receipts[0], true);
         c.refuse(edited(json!({"receipt": emb(&high)})), "malformed");
+        // So does another way to write its time, which nobody signs.
+        for part in [".0Z", ".000Z"] {
+            let issued = fstr(&done, "issued").replace('Z', part);
+            c.refuse(edited(json!({"issued": issued})), "malformed");
+        }
         c.installed(done, &wanted);
         // Nothing beside the entries: they are the whole history.
         c.receipts.clear();
@@ -2506,6 +2539,7 @@ fn approvers(out: &mut Out) {
         c.amend_with(&l, vec![descriptor(&*B, "Recovery"), descriptor(&*K1, "CI")], sg![A], 60);
         // The approver's grant has an end, so what it lets in is judged when the home records it.
         c.recorder = Some(home.clone());
+        c.timed = vec![K1.id.clone()];
         (c, home)
     };
     let reads = |at: i64| json!({"services": [{"audience": AUD, "purposes": ["task.read"]}], "expires": ts(at)});
@@ -2616,6 +2650,7 @@ fn approvers(out: &mut Out) {
         law: c.law.clone(),
         receipts: c.receipts.clone(),
         recorder: Some(home.clone()),
+        timed: c.timed.clone(),
         ..Case::new("", "", &a)
     };
     c.write(out, "admit-while-waiting");
@@ -2660,6 +2695,7 @@ fn approvers(out: &mut Out) {
         members: c.members.clone(),
         ended: c.ended.clone(),
         recorder: Some(home),
+        timed: c.timed.clone(),
         ..Case::new("", "", &a)
     };
     let env = lets_in(&c, &ci, asks(&c.id(), &late, &late_agree, reads(3_000)), 130);

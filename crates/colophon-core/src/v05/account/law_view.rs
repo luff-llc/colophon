@@ -417,7 +417,7 @@ fn rules_changed(before: Option<&Law>, after: &Law, n: &Labels) -> Vec<String> {
         // so losing one says something even where the level comes out the same.
         let at = |l: &Law| match l.levels.get(act) {
             Some(own) => level(*own),
-            None => format!("no level of its own ({})", level(l.default_level)),
+            None => format!("no level of its own ({})", level(l.unnamed_level(act))),
         };
         if before.map(|l| l.levels.get(act)) != Some(levels.get(act)) {
             say(&format!("\"{act}\" needs"), before.map(at), at(after));

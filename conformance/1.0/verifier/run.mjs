@@ -6,7 +6,7 @@ import { KIND, SUGGESTION, fold, foldGroups, kindAnswer, suggestionAnswer, unrea
 import { RECORD, readRecords } from "./records.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { answer, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, verify, POLICY, RATE, EIGHTHS, founds } from "./history.mjs";
+import { answer, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, verify, POLICY, RATE, EIGHTHS, OWN_SESSIONS, NAMED, founds } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -172,7 +172,9 @@ for (const file of cases) {
 }
 const shapes = Object.fromEntries(Object.entries(json("../format.json").statement.shapes));
 expectSame("the statement shapes listed", law.STATEMENTS, shapes);
-const { header, operations } = json("../format.json").lawEntry;
+expectSame("the levels of acts a law does not name", law.UNNAMED, json("../format.json").law.unnamed);
+const { header, operations, names } = json("../format.json").lawEntry;
+expectSame("what an entry names a recording by", NAMED, names.field);
 expectSame("the fields every law entry has", [...HEADER, "revision", "operation"], header);
 for (const [name, { required, optional }] of Object.entries(operations))
   expectSame(`the fields of ${name} listed`, OPERATIONS[name]?.map((l) => [...l].sort()), [required, optional].map((l) => [...l].sort()));
@@ -193,7 +195,7 @@ console.log(`signed: ${cases.length} cases, ${entries} entries`);
 const founding = json("../founding/genesis.json");
 for (const c of founding.cases) expectSame(`founding: ${c.why}`, founds(c.entry, founding.now), c.expect);
 if (founding.cases.length === 0) wrong.push("no first entry was found");
-expectSame("the policy and the daily limits listed", { policy: POLICY, rate: RATE, rateHours: 24, rateEighths: EIGHTHS },
+expectSame("the policy and the daily limits listed", { policy: POLICY, rate: RATE, rateHours: 24, rateEighths: EIGHTHS, ownSessionsADay: OWN_SESSIONS },
   (({ rateBytes: _, ...listed }) => listed)(json("../format.json").founding));
 console.log(`founding: ${founding.cases.length} first entries`);
 

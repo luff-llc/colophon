@@ -363,6 +363,9 @@ fn law_body(state: &State, mut fields: Value, by: &str, issued_ms: i64) -> Resul
     fields["kind"] = json!("law");
     fields["seq"] = json!(h.seq);
     fields["previous"] = json!(h.previous);
+    if let Some(recorded) = h.recorded {
+        fields["recorded"] = json!(recorded);
+    }
     fields["issued"] = json!(h.issued);
     fields["by"] = json!(by);
     fields["revision"] = json!(state.law_revision());
@@ -614,6 +617,10 @@ pub const DAY_EIGHTHS: &[(&str, u64)] = &[
 pub const IDLE_CANCEL: u64 = 4;
 /// How much of the day may be used once a `renew` is in, in eighths.
 pub const RENEW: u64 = 4;
+/// The same once a member ended its own sessions, which it may do whatever the law says.
+pub const OWN_SESSIONS: u64 = 2;
+/// How often a member may do that in a day.
+pub const OWN_SESSIONS_A_DAY: usize = 2;
 
 /// Whether a law entry has the fields of its operation, before anything in them is read. In a
 /// library from before 1.0 (not `v1`) an enactment carries no receipt.
@@ -628,7 +635,8 @@ fn check_operation(body: &Value, v1: bool) -> Result<()> {
         require(body.get(field).is_some(), &format!("missing field: {field}"))?;
     }
     let has = |field: &str| HEADER.iter().chain(required).chain(*optional).any(|known| *known == field);
-    let other = body.as_object().into_iter().flatten().find(|(field, _)| !has(field));
+    let recorded = |field: &str| v1 && field == "recorded";
+    let other = body.as_object().into_iter().flatten().find(|(field, _)| !has(field) && !recorded(field));
     require(other.is_none(), &format!("unexpected field in a law entry: {other:?}"))
 }
 
@@ -1854,6 +1862,19 @@ impl State {
         Ok(received)
     }
 
+    /// The valid recordings held here of an entry by its ordering home: when, and the digest of
+    /// each, the earliest first.
+    pub(super) fn recorded_at(&self, entry: &Entry, home: Option<&RecordingHome>, pending: &Pending) -> Vec<(i64, String)> {
+        let Some(home) = home else { return Vec::new() };
+        let receipts = pending.receipts.get(&entry.env.digest).into_iter().flatten();
+        let mut recorded: Vec<_> = receipts
+            .filter_map(|bytes| Some((self.law_receipt_time(entry, home, bytes).ok()?, state::receipt_digest(bytes).ok()?)))
+            .collect();
+        recorded.sort();
+        recorded.dedup();
+        recorded
+    }
+
     fn recording_time(
         &self,
         entry: &Entry,
@@ -1862,15 +1883,8 @@ impl State {
         heads: &HeadSet,
     ) -> std::result::Result<i64, Outcome> {
         let held = || Outcome::Held("awaiting the home's signed recording".into());
+        let receipt = self.recorded_at(entry, home, pending).first().map(|(at, _)| *at);
         let home = home.ok_or_else(held)?;
-        let receipts = pending
-            .receipts
-            .get(&entry.env.digest)
-            .into_iter()
-            .flatten();
-        let receipt = receipts
-            .filter_map(|bytes| self.law_receipt_time(entry, home, bytes).ok())
-            .min();
         // Heads come and go, so in a 1.0 library they date nothing: readers that hold different
         // ones would judge an act at different times.
         if self.is_v1() {
@@ -1916,9 +1930,9 @@ impl State {
         receipt.into_iter().chain(first_head).min().ok_or_else(held)
     }
 
-    /// When the ordering home recorded an act, or another entry that is judged at that time
-    /// ([`state::judged`]).
-    pub(super) fn act_time(
+    /// When an act is judged in a library from before 1.0: the first time that its ordering home
+    /// showed it had the act. In a 1.0 library [`state::judged`] says when.
+    fn act_time(
         &self,
         entry: &Entry,
         pending: &Pending,
@@ -2019,7 +2033,7 @@ impl State {
         }
         let statement = match (operation.as_str(), told) {
             ("act", told @ Signable::Joint(_)) | ("leave", told @ Signable::Leave(_)) => {
-                return self.apply_together(entry, &told, fields, pending, heads, now_ms);
+                return self.apply_together(entry, &told, fields, asked);
             }
             (operation, Signable::Single(statement))
                 if operation != "leave"
@@ -2192,12 +2206,12 @@ impl State {
                 directory.len() == self.signer_directory().len(),
                 "an act cannot add keys",
             )?;
-            let received = self.act_time(entry, pending, heads, now_ms)?;
             let refusal = "the recorded act is not permitted";
-            if keys.iter().any(|id| self.suspended(id, received)) {
+            let asked = if self.is_v1() { asked } else { Asked::At(self.act_time(entry, pending, heads, now_ms)?) };
+            if keys.iter().any(|id| self.suspended(id, asked.ms())) {
                 return Err(bad_signature(refusal).into());
             }
-            permitted(self.answer_statement(&signed, &statement, received), refusal)?;
+            permitted(self.answer_statement(&signed, &statement, asked), refusal)?;
             return Ok(self.clone());
         }
         let law = match law {
@@ -2297,6 +2311,11 @@ impl State {
                     // The model uses seconds. Enforce the signed clocks at full wire precision.
                     let received = if let Some(receipt) = &receipt {
                         let received = self.carried_receipt_time(proposal, receipt)?;
+                        // Nobody signs it, so a second spelling of the time would be a second entry.
+                        require(
+                            entry.env.value["issued"] == crate::v05::write::format_date(entry.issued),
+                            "an enactment's `issued` has a fraction only where it isn't a whole second",
+                        )?;
                         require(
                             entry.issued == self.enacted_at(proposal, received),
                             "an enactment is issued when the wait ends, or with the entry before it if that is later",

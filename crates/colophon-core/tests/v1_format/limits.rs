@@ -10,6 +10,7 @@ pub fn cases(out: &mut Out) {
     a_day_of_a_key(out);
     an_enactment_on_a_full_day(out);
     a_day_of_a_library(out);
+    a_day_of_own_sessions(out);
     a_day_a_device_fills(out);
     a_day_while_changes_wait(out);
     a_second_home_ends_in_the_wait(out);
@@ -127,6 +128,47 @@ fn an_enactment_on_a_full_day(out: &mut Out) {
 }
 
 const SHARED: &str = "No key can fill the library's day and hold off what is done against it. An act, a member let in, a grant given up, a renew and a cancellation while nothing waits may use half of what the policy says for the account; an end and a proposed recovery five eighths; a proposal three quarters; a change of law and a cancellation of what waits all of it. Beyond its part an entry is malformed.";
+
+/// A member ends its own sessions, which every reader keeps for good, whatever the law says.
+fn a_day_of_own_sessions(out: &mut Out) {
+    const OWN: &str = "A member ends its own sessions at most twice within 24 hours, and only while a quarter of the library's day is not used. Signers the law lets end sessions are not held to this.";
+    let setup = |title, day| {
+        let mut c = founded_with(title, OWN, day, day);
+        let mut l = c.next(json!({}));
+        l["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K));
+        let mut e = c.change("amend", &l, sg![A], 60);
+        e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+        let env = c.sign(&e);
+        c.installed(env, &l);
+        c.members.push(AGENT_K.id.clone());
+        c
+    };
+    let ends = |c: &Case, by: &dyn Signer, at: i64| plain(c, "endSessions", json!({"member": AGENT_K.id}), &[by], at);
+    let mut c = setup("A member ends its own sessions twice a day", 64);
+    c.accept(ends(&c, &*AGENT_K, 70));
+    c.accept(ends(&c, &*AGENT_K, 80));
+    c.refuse(ends(&c, &*AGENT_K, 90), "malformed");
+    c.accept(ends(&c, &*A, 90));
+    c.accept(ends(&c, &*A, 91));
+    c.refuse(ends(&c, &*AGENT_K, 69 + DAY), "malformed");
+    // The first of them is a day old.
+    c.accept(ends(&c, &*AGENT_K, 70 + DAY));
+    c.refuse(ends(&c, &*AGENT_K, 71 + DAY), "malformed");
+    c.write(out, "own-sessions-twice-a-day");
+    let mut c = setup("A member's own sessions on a day that is a quarter full", 64);
+    for n in 0..14 {
+        passes(&mut c, sg![A], 61 + n);
+    }
+    let mut full = c.clone();
+    c.accept(ends(&c, &*AGENT_K, 80));
+    c.refuse(ends(&c, &*AGENT_K, 81), "malformed");
+    c.write(out, "own-sessions-in-the-last-place");
+    full.title = "A member's own sessions past a quarter of the day";
+    passes(&mut full, sg![A], 79);
+    full.refuse(ends(&full, &*AGENT_K, 80), "malformed");
+    full.accept(ends(&full, &*A, 80));
+    full.write(out, "own-sessions-past-a-quarter");
+}
 
 fn a_day_a_device_fills(out: &mut Out) {
     let mut c = founded_with("A device fills its part of the day and is still taken out", SHARED, 64, 64);

@@ -25,6 +25,9 @@ pub struct AuthorityHeader {
     pub seq: u64,
     /// SHA-256 hex of the preceding body; `None` only at seq 1.
     pub previous: Option<String>,
+    /// The recording by which the preceding entry is allowed, in a 1.0 library where that entry
+    /// needs one: SHA-256 hex of the body of the home's receipt.
+    pub recorded: Option<String>,
     /// `issued` in ms, and its spelling.
     pub issued: (String, i64),
     /// The primary signer's ID.
@@ -48,6 +51,10 @@ impl AuthorityHeader {
             previous.is_none() == (seq == 1),
             "previous is null exactly at seq 1",
         )?;
+        // A first entry follows nothing, and an earlier library has no such field.
+        let named = seq > 1 && protocol == crate::v05::history::law::PROTOCOL;
+        let recorded = named.then(|| o.opt_string("recorded")).transpose()?.flatten();
+        require(recorded.as_deref().is_none_or(is_digest), "recorded must be a digest")?;
         let issued = o.date("issued")?;
         let by = o.key_id("by")?;
         let kind = o.string("kind")?;
@@ -56,6 +63,7 @@ impl AuthorityHeader {
                 protocol,
                 seq,
                 previous,
+                recorded,
                 issued,
                 by,
                 kind,

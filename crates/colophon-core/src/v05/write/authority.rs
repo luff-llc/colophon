@@ -428,6 +428,7 @@ pub fn prepare_genesis(p: &GenesisParams, now_ms: i64) -> Result<PendingBatch> {
         protocol: p.protocol.clone(),
         seq: 1,
         previous: None,
+        recorded: None,
         issued: format_date(p.issued_ms),
         by: by.clone(),
     })?;
@@ -480,6 +481,7 @@ pub(crate) fn next_header(state: &State, issued_ms: i64, by: &str) -> Result<Hea
         protocol: state.protocol().into(),
         seq: state.history().len() as u64 + 1,
         previous: state.history().last().cloned(),
+        recorded: state.recording().map(str::to_owned),
         issued: format_date(issued_ms),
         by: by.to_string(),
     })
@@ -1721,6 +1723,7 @@ fn prepare_activate_resolve(
             .checked_add(1)
             .ok_or_else(|| malformed("seq overflow"))?,
         previous: Some(a_digest),
+        recorded: None,
         issued: format_date(timing.due_ms.max(state.last_issued_ms())),
         by: timing.by,
     };

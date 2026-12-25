@@ -6149,6 +6149,7 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
             protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: seq + 1,
             previous: Some(previous),
+            recorded: None,
             issued: successor.at.clone(),
             by: host.left.d.clone(),
         })

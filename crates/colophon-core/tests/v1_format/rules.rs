@@ -308,11 +308,13 @@ fn doors(out: &mut Out) {
         c.refuse(c.sign(&c.change(operation, &wanted, signer, EARLY)), "badSignature");
     }
     c.propose("propose", &wanted, sg![A], OPEN);
+    c.timed = vec![A.id.clone()];
     // The watcher takes it back, in office hours.
     let env = c.sign(&c.act("cancel", "cancel", sg![K1], OPEN + 10));
     c.accept(env);
     c.law["revision"] = json!(c.revision() + 1);
     c.waiting.clear();
+    c.timed = vec![A.id.clone(), K1.id.clone()];
     let recovery = c.propose("proposeRecovery", &wanted, sg![K1], LAST);
     c.receipts.push(c.receipt(&home, &recovery, LAST));
     // It came due after hours.
@@ -467,6 +469,7 @@ fn readers(out: &mut Out) {
     says(&mut c, "rekey", OPEN);
     says(&mut c, "rekey", 32_500);
     made(&mut c, "rekey", sg![A], OPEN);
+    c.timed = vec![A.id.clone()];
     let env = plain(&c, "rekey", json!({"epochs": [epoch(&c, 3)]}), sg![A], 32_500);
     c.refuse(env, "badSignature");
     assert_eq!(c.epochs[NS].len(), 2);
@@ -502,6 +505,7 @@ fn approvers(out: &mut Out) {
         for act in ["member.add", "member"] {
             says(&mut c, act, at);
         }
+        c.timed = vec![K1.id.clone()];
         let env = c.sign(&lets_in(&c, at, &library(&c)));
         c.admitted(env, &late);
         // Without the first grant, whoever came in under it is out.

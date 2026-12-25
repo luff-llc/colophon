@@ -11,14 +11,15 @@ const ENDS: i64 = 600;
 fn setup(title: &'static str, homed: bool) -> (Case, Option<Key>) {
     let mut c = Case::new(title, RULE, &A);
     let mut l = c.next(json!({"defaultLevel": "sensitive"}));
-    l["levels"]["later.kind"] = json!("sensitive");
-    let acts = ["member.add", "member.remove", "rekey", "later.kind", &format!("{AUD}#task.read")];
+    l["levels"]["kind:later.kind"] = json!("sensitive");
+    let acts = ["member.add", "member.remove", "rekey", "kind:later.kind", &format!("{AUD}#task.read")];
     let sensitive = |g: Value, more: Value| with(&with(&g, json!({"reach": "sensitive"})), more);
     l["grants"].as_array_mut().unwrap().extend([
         member_grant(&AGENT_K),
         sensitive(grant("until", key(&*K1), &acts), json!({"passOn": true, "expires": T0_SECONDS + ENDS})),
         sensitive(grant("lasting", key(&*K2), &["member.remove"]), json!({})),
     ]);
+    c.timed = vec![K1.id.clone()];
     let mut items = vec![agent_item(&c.id(), &AGENT_K)];
     let mut home = None;
     if homed {
@@ -125,4 +126,107 @@ pub fn cases(out: &mut Out) {
     let (mut c, _) = setup("A later kind of entry that nobody recorded", true);
     c.stops = Some((later(&c, 120), held));
     c.write(out, "recorded-later-kind-by-nobody");
+    named(out);
+    unnamed_acts(out);
+}
+
+/// The entry after one that was recorded says which recording it was built on.
+fn named(out: &mut Out) {
+    const NAMES: &str = "The entry after one that is judged when it was recorded names the receipt it was built on, by the SHA-256 of the receipt's body in hex, and that receipt must allow the entry before it. Every reader then judges that entry by the same one, whichever receipts it holds. Without the receipt that is named an entry is held. Where the entry before it needs no receipt, an entry names none.";
+    // The agent was let in under the grant that ends, and the home signed two receipts for it.
+    let setup = |title, times: &[i64]| {
+        let (mut c, home) = setup(title, true);
+        c.rule = NAMES;
+        let home = home.unwrap();
+        let env = ends(&c, sg![K1], 580);
+        let receipts: Vec<Value> = times.iter().map(|at| c.receipt(&home, &env, *at)).collect();
+        c.receipts = receipts.clone();
+        let (me, agent) = (c.id(), AGENT_K.id.clone());
+        c.left(env, &me, &agent, 1);
+        (c, home, receipts)
+    };
+    let naming = |c: &Case, recorded: Value| {
+        let next = c.next(json!({"defaultLevel": "use"}));
+        let mut body = body_json(&c.sign(&c.change("amend", &next, sg![A], 620)));
+        body["recorded"] = recorded;
+        if body["recorded"].is_null() {
+            body.as_object_mut().unwrap().remove("recorded");
+        }
+        (c.seal(&body, sg![A], PLAIN), next)
+    };
+    let by = |receipt: &Value| json!(sha(&body_of(receipt)));
+    for (which, title, name) in [
+        (0, "An entry built on the first recording of the one before it", "recorded-named-first"),
+        (1, "An entry built on another recording of the one before it", "recorded-named-second"),
+    ] {
+        let (mut c, _, receipts) = setup(title, &[590, 600, 601]);
+        // Recorded after the grant ended, so it does not allow what the next entry is built on.
+        c.refuse(naming(&c, by(&receipts[2])).0, "malformed");
+        c.refuse(naming(&c, Value::Null).0, "malformed");
+        c.refuse(naming(&c, json!("")).0, "malformed");
+        c.refuse(naming(&c, json!(sha(b"x").to_uppercase())).0, "malformed");
+        c.refuse(naming(&c, json!([sha(b"x")])).0, "malformed");
+        let (env, next) = naming(&c, by(&receipts[which]));
+        c.installed(env, &next);
+        // This one waited for no recording.
+        let mut body = body_json(&c.sign(&c.change("amend", &next, sg![A], 630)));
+        body["recorded"] = by(&receipts[which]);
+        c.refuse(c.seal(&body, sg![A], PLAIN), "malformed");
+        body.as_object_mut().unwrap().remove("recorded");
+        let env = c.seal(&body, sg![A], PLAIN);
+        c.installed(env, &next);
+        c.write(out, name);
+    }
+    let (mut c, home, _) = setup("An entry built on a recording this reader does not hold", &[590]);
+    let last = c.chain.envs.last().unwrap().clone();
+    let env = naming(&c, by(&c.receipt(&home, &last, 585))).0;
+    c.stops = Some((env, "held"));
+    c.write(out, "recorded-named-and-not-held");
+    let (mut c, home, _) = setup("A recording of another entry", &[590]);
+    let other = c.receipt(&home, &c.chain.envs[1], 585);
+    let env = naming(&c, by(&other)).0;
+    c.receipts.push(other);
+    c.stops = Some((env, "held"));
+    c.write(out, "recorded-named-of-another-entry");
+}
+
+/// A law whose default is `use` still keeps what changes the library for the sensitive level.
+fn unnamed_acts(out: &mut Out) {
+    let mut c = Case::new(
+        "What a law with a use default says of the library's own acts",
+        "An act that `levels` does not name has the `defaultLevel`. The acts that change the library itself have no less than the sensitive level unless the law names them, and an entry of a kind this version does not have, `kind:` and its name, is at the amend level.",
+        &A,
+    );
+    let mut l = c.next(json!({"use": at_least(1, &[key(&*A), key(&*K1), key(&*K2)]),
+        "sensitive": at_least(1, &[key(&*A), key(&*K2)]), "defaultLevel": "use"}));
+    l["levels"] = json!({"member.remove": "use"});
+    l["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K));
+    let mut e = c.change("amend", &l, sg![A], 60);
+    e.keys = vec![descriptor(&*K1, "Reader"), descriptor(&*K2, "Editor")];
+    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(AGENT_K.id.clone());
+    for (kind, fields) in [
+        ("rekey", json!({"epochs": [epoch(&c, 1)]})),
+        ("namespace.add", json!({"namespaces": {}, "epochs": [epoch(&c, 1)]})),
+        ("endSessions", json!({"member": AGENT_K.id})),
+    ] {
+        c.refuse(plain(&c, kind, fields, sg![K1], 70), "badSignature");
+    }
+    for by in [&*K1, &*K2] {
+        c.refuse(plain(&c, "later.kind", json!({}), &[by], 70), "badSignature");
+    }
+    let env = plain(&c, "endSessions", json!({"member": AGENT_K.id}), sg![K2], 70);
+    c.accept(env);
+    let structural = ["endSessions", "keyring", "kind.update", "member.access", "member.add", "namespace.add", "rekey", "renew", "vault"];
+    for act in structural {
+        c.answer(sg![K1], act, 80, false);
+        c.answer(sg![K2], act, 80, true);
+    }
+    for act in ["member.remove", "notes.write"] {
+        c.answer(sg![K1], act, 80, true);
+    }
+    c.answer(sg![K2], "kind:later.kind", 80, false);
+    c.write(out, "acts-a-law-does-not-name");
 }

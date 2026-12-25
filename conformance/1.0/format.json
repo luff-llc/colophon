@@ -226,7 +226,11 @@
         "proposeRecovery"
       ],
       "by": "colophon/receipt/5",
-      "scope": "The home always records entries of these operations. It also records an entry of any other operation or kind that the law does not allow its signers by a rule of keys alone or a grant without an end: one that turns on a grant that has an end, or on an installed rule. The ordering home's receipt says when it recorded the entry, and nothing else does: no head. An act, and an entry that turns on such a grant or rule, is judged at that time and held until there is a receipt, so the receipt belongs to the history. Whoever keeps or passes on the entries keeps and passes on their receipts. An enactment carries its proposal's receipt."
+      "scope": "The home always records entries of these operations. It also records an entry of any other operation or kind that the law does not allow its signers by a rule of keys alone or a grant without an end: one that turns on a grant that has an end, or on an installed rule. The ordering home's receipt says when it recorded the entry, and nothing else does: no head. An act, and an entry that turns on such a grant or rule, is judged at that time and held until there is a receipt, so the receipt belongs to the history. Whoever keeps or passes on the entries keeps and passes on their receipts. The next entry names the receipt it was built on. An enactment carries its proposal's receipt."
+    },
+    "names": {
+      "field": "recorded",
+      "rule": "Any entry after the first, of any kind. Where the entry before it is judged when it was recorded, it names the recording it was built on: the SHA-256 of the body of the home's receipt, in hex. Nowhere else has an entry this field. The entry before it must be allowed at the time of that receipt. An entry that names a receipt a reader doesn't have is held. Any receipt of the ordering home from within its 300 seconds may be named, and until an entry follows, any one held by which the entry is allowed will do."
     }
   },
   "law": {
@@ -262,7 +266,23 @@
     },
     "writtenOnlyWhen": {
       "proveNewKeys": false
-    }
+    },
+    "unnamed": {
+      "sensitive": [
+        "endSessions",
+        "keyring",
+        "kind.update",
+        "member.access",
+        "member.add",
+        "member.remove",
+        "namespace.add",
+        "rekey",
+        "renew",
+        "vault"
+      ],
+      "laterKind": "kind:"
+    },
+    "unnamedRule": "An act that `levels` does not name has the `defaultLevel`. The acts in `sensitive`, which change the library itself, have no less than the level of that name. An act that begins with `laterKind` is at the level `amend`."
   },
   "statement": {
     "domain": "colophon-law/v1",
@@ -388,6 +408,7 @@
     "rateBytes": "body bytes: the length of the entry's canonical body, without its signatures",
     "rateHours": 24,
     "rateEighths": {
+      "ownSessions": 2,
       "act": 4,
       "admit": 4,
       "leave": 4,
@@ -399,7 +420,8 @@
       "amend": 8,
       "cancel": 8,
       "settle": 8
-    }
+    },
+    "ownSessionsADay": 2
   },
   "suites": [
     "conformance/0.5",
@@ -635,16 +657,18 @@
   "later": {
     "ways": [
       "A law in a later version of its language, which may name keys, accounts, grants and acts in forms this one refuses and bring keys of another form.",
-      "An entry of a kind this version does not have.",
-      "A rule for another engine, or in a later format."
+      "An entry of a kind this version does not have, by any name.",
+      "A rule for another engine, or in a later format.",
+      "A member written with a field or with terms this version does not have.",
+      "A rule's document with a field more.",
+      "For one record alone: a header field, a `v` or a `colophon.` kind this version does not have."
     ],
-    "rule": "A library that is there moves to a later format in one of these ways, and a 1.0 reader stops at the entry with newerFormat if its signers may do it. Anything else a reader does not know in an entry after the first is malformed and set aside. A new library may start in a later format or with anything new in its first entry.",
+    "rule": "A library that is there moves to a later format in one of these ways, and a 1.0 reader stops at the entry with newerFormat if its signers may do it. For an entry of a kind it does not have, the law is asked about the act `kind:` and the kind's name, which is at the level `amend` unless the law names it. It stops whatever else is held at that place, unless heads of `headQuorum` homes cover another entry there. Anything else a reader does not know in an entry after the first is malformed and set aside. A new library may start in a later format or with anything new in its first entry.",
     "forGood": "What the first entry says of the policy and of the daily limits. No later entry of this version changes them.",
     "meansNothing": [
       "addThreshold, which is 1",
       "holder",
-      "roles of a key that a law brings in",
-      "linkMaxAge"
+      "roles of a key that a law brings in"
     ]
   }
 }

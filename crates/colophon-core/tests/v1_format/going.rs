@@ -313,20 +313,23 @@ fn a_home_whose_grant_is_over(out: &mut Out) {
 }
 
 fn kinds_of_later_versions(out: &mut Out) {
-    const LATER: &str = "A kind of entry this version does not have is judged by its signers alone: the law's level for the kind's name, or a grant that lists it. Where they may make it, the history goes on only in a newer reader. From anyone else it is set aside, and so is a kind that this version no longer takes.";
+    const LATER: &str = "A kind of entry this version does not have is judged by its signers alone: the law's level for the act `kind:` and the kind's name, which is `amend` where the law does not name it, or a grant that lists that act. Where they may make it, the history goes on only in a newer reader, whatever else is held at the place, unless heads of headQuorum homes cover another entry there. From anyone else it is set aside, and so is a kind that this version no longer takes.";
     let other = |c: &Case, kind: &str, signers: &[&dyn Signer], at| plain(c, kind, json!({"later": true}), signers, at);
-    // K1 may only use what the owner has; K2 has a key here and no standing.
+    // K1 may only use what the owner has, K2 has the sensitive level, and B a key and no standing.
     let setup = |title, edit: &dyn Fn(&mut Value)| {
         let mut c = Case::new(title, LATER, &A);
         let mut l = c.next(json!({
-            "use": at_least(1, &[key(&*A), key(&*K1)]), "sensitive": key(&*A), "amend": key(&*A),
-            "defaultLevel": "sensitive", "levels": {"catalog.sync": "use"},
+            "use": at_least(1, &[key(&*A), key(&*K1)]), "sensitive": at_least(1, &[key(&*A), key(&*K2)]), "amend": key(&*A),
+            "defaultLevel": "sensitive", "levels": {"kind:catalog.sync": "use", "catalog.plain": "use"},
         }));
         edit(&mut l);
-        c.amend_with(&l, vec![descriptor(&*K1, "Reader"), descriptor(&*K2, "Nobody")], sg![A], 60);
+        c.amend_with(&l, vec![descriptor(&*K1, "Reader"), descriptor(&*K2, "Editor"), descriptor(&*B, "Nobody")], sg![A], 60);
         for (kind, by, code) in [
-            ("catalog.sync", &*K2, "badSignature"),
-            ("catalog.other", &*K1, "badSignature"),
+            ("catalog.sync", &*B, "badSignature"),
+            // The law names the other act, not a kind of entry of that name.
+            ("catalog.plain", &*K1, "badSignature"),
+            ("kind:catalog.sync", &*K1, "badSignature"),
+            ("catalog.other", &*K2, "badSignature"),
             ("grant", &*A, "malformed"),
             ("suspend", &*A, "malformed"),
         ] {
@@ -358,17 +361,25 @@ fn kinds_of_later_versions(out: &mut Out) {
     c.write(out, "later-kind");
 
     let mut c = setup("A grant for a later kind stops the reader too", &|l| {
-        let held = with(&grant("syncs", key(&*K1), &["catalog.move"]), json!({"reach": "sensitive"}));
+        let held = with(&grant("syncs", key(&*K1), &["kind:catalog.move"]), json!({"reach": "sensitive"}));
         l["grants"].as_array_mut().unwrap().push(held);
+        l["levels"]["kind:catalog.move"] = json!("sensitive");
     });
     c.stops = Some((other(&c, "catalog.move", sg![K1, A], 80), "newerFormat"));
     c.write(out, "later-kind-under-a-grant");
 
-    let mut c = setup("An entry this version reads takes the place of one of a later kind", &|_| {});
-    let env = other(&c, "catalog.sync", sg![K1], 80);
-    c.unjudged.push(env);
+    let mut c = setup("Another entry at the place does not take one of a later kind away", &|_| {});
+    c.stops = Some((other(&c, "catalog.sync", sg![K1], 80), "newerFormat"));
+    let next = c.next(json!({"defaultLevel": "use"}));
+    c.unjudged = vec![c.sign(&c.change("amend", &next, sg![A], 80))];
+    c.write(out, "later-kind-beside-another");
+
+    let mut c = setup("The homes went on from an entry this version reads", &|_| {});
+    let home = c.home(&A, 75);
+    c.unjudged.push(other(&c, "catalog.sync", sg![K1], 80));
     let next = c.next(json!({"defaultLevel": "use"}));
     c.amend(&next, sg![A], 80);
+    c.heads.push(c.head(&home, 90));
     c.write(out, "later-kind-passed");
 }
 
@@ -481,6 +492,7 @@ fn requests(out: &mut Out) {
         // Conditions, a budget and depth are for whoever lets it in to give or not.
         (asks_for(json!({"conditions": [{"eq": ["args.day", 1]}, {"all": []}], "writes": 3, "depth": 1})), "ok"),
     ];
+    let mut newer = vec![];
     for (fields, code) in wrong {
         let asked = emb(&envelope(&with(&body, fields), &AGENT_K));
         let mut e = c.change("amend", &l, sg![A], 60);
@@ -490,13 +502,18 @@ fn requests(out: &mut Out) {
             c.installed(env, &l);
             c.members.push(AGENT_K.id.clone());
         } else if code == "newerFormat" {
-            // It would stop a history that has nothing else at this place.
-            c.unjudged.push(env);
+            newer.push(env);
         } else {
             c.refuse(env, code);
         }
     }
+    let rule = c.rule;
     c.write(out, "member-request");
+    // The owner may let it in, so each of them stops a reader of this version, whatever else is there.
+    let mut c = Case::new("A request that needs a newer reader", rule, &A);
+    c.stops = newer.pop().map(|env| (env, "newerFormat"));
+    c.unjudged = newer;
+    c.write(out, "member-request-newer");
 
     // Whether an entry is set aside does not wait for its date.
     let mut c = Case::new(
