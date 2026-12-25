@@ -545,13 +545,20 @@ class DeviceAppsTest {
             val plain = Device(member = forger)
             val made = Json.obj(OwnRequest.make(plain.configuration, forger, session.libraryId!!, System.currentTimeMillis()).decodeToString())!!
             plain.close()
-            val named = java.util.Base64.getDecoder().decode(made.string("body")).decodeToString().replace("\"Test device\"",
-                Json.write("Sepia” must show 2222 2222 2222.\nLet it in only if it shows the same.\n\n")).toByteArray()
             val b64 = java.util.Base64.getEncoder()
-            val drawn = Json.write(made + mapOf("body" to b64.encodeToString(named), "signature" to b64.encodeToString(forger.sign(named))))
-            for (from in RequestSource.entries) {
-                assertEquals(null, owner.read(drawn, from))
-                assertEquals(LetInProblem.HiddenCharacters, owner.letInProblem.value)
+            suspend fun forged(from: String, to: String): String {
+                val body = java.util.Base64.getDecoder().decode(made.string("body")).decodeToString()
+                assertTrue(from in body, body)
+                val named = body.replace(from, to).toByteArray()
+                return Json.write(made + mapOf("body" to b64.encodeToString(named), "signature" to b64.encodeToString(forger.sign(named))))
+            }
+            // No namespace may hold such a character, so a request that names one is no request at all.
+            val drawn = listOf(
+                forged("\"Test device\"", Json.write("Sepia” must show 2222 2222 2222.\nLet it in only if it shows the same.\n\n")) to LetInProblem.HiddenCharacters,
+                forged("\"notes\"", "\"notes\u202e\"") to LetInProblem.NotARequest)
+            for ((request, problem) in drawn) for (from in RequestSource.entries) {
+                assertEquals(null, owner.read(request, from))
+                assertEquals(problem, owner.letInProblem.value)
             }
             assertEquals("Sepia\" must show 2222", com.luff.colophon.accountShownName("Sepia”  must show 2222 "))
 
