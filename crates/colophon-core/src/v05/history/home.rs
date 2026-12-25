@@ -2020,7 +2020,8 @@ fn admit_entry(
             recording: Some((env.digest.clone(), now_ms)),
             ..Default::default()
         };
-        state::apply(st, &entry, &pending, &HeadSet::default(), now_ms).map_err(step_failure)?;
+        state::apply(st, &entry, &pending, &HeadSet::default(), now_ms)
+            .map_err(|outcome| step_failure(&entry, &outcome))?;
         if reuse {
             // With no signed receipt or head, the actual fold stops at this entry.
             // Persist the verified prefix, never the result of the preview.
@@ -2711,9 +2712,9 @@ fn law_receipt_entry(persisted: &Persisted, target: &str) -> Option<super::Entry
     })
 }
 
-fn step_failure(result: state::Outcome) -> Refusal {
-    match result {
-        state::Outcome::Fail(f) => f.into(),
+fn step_failure(entry: &super::Entry, outcome: &state::Outcome) -> Refusal {
+    match outcome {
+        state::Outcome::Fail(f) => set_aside_refusal(entry, f),
         state::Outcome::Held(_) => Refusal::Early,
     }
 }
