@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.HttpAnswer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,11 +27,18 @@ import kotlin.test.assertTrue
 /** A person's second library on one device, end to end over the real relay: what was decided is only ever in the two libraries. */
 class LibraryJourneyTest {
     private val base = "https://home-journey.test/v1/accounts/kotlin"
+    private val oldBase = "https://home-journey-old.test/v1/accounts/kotlin"
     private val ahead = AtomicLong()
     private val now = { System.currentTimeMillis() + ahead.get() }
+    /** The home answers that it can't take the close: the one upload that is sent outside an exchange. */
+    @Volatile private var refusesClose = false
 
     /** An app on a device, and its flow as a fresh process would make it. */
     private inner class Phone(val name: String, transport: HomeTransport?, private val passkey: TestPasskey) {
+        lateinit var old: RelayHome
+        @Volatile var oldRuns = false
+        /** The library this phone makes gets a home of its own, with its passkey. */
+        @Volatile var ownHome = false
         val dir: File = Files.createTempDirectory("colophon-journey-").toFile()
         private val medium = MemoryMedium()
         private val others = HashMap<String, MemoryMedium>()
@@ -38,14 +46,20 @@ class LibraryJourneyTest {
         private val owner = SoftwareKeys()
         private val secrets = MemoryDeviceSecrets()
         private val passkeys = object : LibraryPasskeys {
-            override suspend fun register(account: String, name: String): RegisteredPasskey = error("no passkey is made here")
+            override suspend fun register(account: String, name: String): RegisteredPasskey {
+                check(ownHome) { "no passkey is made here" }
+                return RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+            }
             override fun authenticator() = passkey.authenticator()
             override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
             override fun isCancellation(error: Throwable) = false
         }
-        private val settings = LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { "$base/" }, homeLabel = "Test home",
-            homeRequest = { _, _ -> error("no home is added here") }, now = now)
-        private val transport = transport
+        private val settings = LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { if (ownHome) "$oldBase/" else "$base/" }, homeLabel = "Test home",
+            homeRequest = { account, _ -> check(ownHome); old.start(account); oldRuns = true; old.memberRequest(account) }, now = now)
+        private val transport = transport?.let { inner -> HomeTransport { request ->
+            if (refusesClose && request.ticket == 0uL && request.url.endsWith("/authority")) HttpAnswer(503u, listOf(), ByteArray(0))
+            else inner.send(request)
+        } }
         /** The app as this process has it: its own scheduler, so nothing of the last one runs on. */
         fun device() = DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf("notes"), medium = medium,
             privateDirectory = File(dir, "session"), memberKeys = member, deviceSecrets = secrets, notes = FileDeviceNote(File(dir, "note.json")),
@@ -68,14 +82,20 @@ class LibraryJourneyTest {
         val relay = RelayHome(base, clockSource = now)
         val passkey = TestPasskey()
         val computer = Phone("Sepia", relay.transport(), passkey)
-        val phone = Phone("Taupe", relay.transport(), passkey)
+        // The home of the phone's own library, once a test gives it one.
+        val old = RelayHome(oldBase, clockSource = now)
+        val (toKept, toOld) = relay.transport() to old.transport()
+        val phone = Phone("Taupe", { request ->
+            if (request.url.startsWith(oldBase)) toOld.send(request) else toKept.send(request)
+        }, passkey)
+        phone.old = old
         var ticks: Job? = null
         try {
             coroutineScope {
                 val home = HomeConfiguration("$base/", "Test home", request = { relay.start(it); relay.memberRequest(it) }, transport = relay.transport())
                 val kept = if (!ownKey) ColophonDevice.create(computer.device(), home, passkey) else
                     ColophonDevice.create(computer.device(), home, SoftwareKeys(), additionalControllers = listOf(AdditionalController(passkey, "Passkey", ColophonDevice.OWNER_ROLES)))
-                ticks = launch(Dispatchers.IO) { while (isActive) { relay.tick(); delay(100) } }
+                ticks = launch(Dispatchers.IO) { while (isActive) { relay.tick(); if (phone.oldRuns) old.tick(); delay(100) } }
                 write(kept, "k")
                 if (ownKey) { assertTrue(kept.worker.addCatalog()); kept.refresh() }
                 settle(kept)
@@ -85,7 +105,7 @@ class LibraryJourneyTest {
             }
         } finally {
             ticks?.cancel()
-            relay.stop()
+            relay.stop(); old.stop()
             computer.dir.deleteRecursively(); phone.dir.deleteRecursively()
         }
     }
@@ -177,6 +197,35 @@ class LibraryJourneyTest {
         assertNull(flow.journey.value)
         // What this app decided is in the library the person kept.
         assertTrue(open(flow).pairDecisions(pair)?.closed != null, "${open(flow).pairDecisions(pair)}")
+        flow.session!!.shutdown()
+    }
+
+    /** The home has the close before the device keeps it: one that doesn't take it leaves the earlier library open. */
+    @Test(timeout = 600_000)
+    fun aHomeThatDoesNotTakeTheCloseLeavesTheEarlierLibraryOpen() = journey(ownKey = true) { phone, kept ->
+        val flow = phone.flow()
+        phone.ownHome = true
+        flow.start(); flow.startNewLibrary()
+        flow.addPasskey()
+        assertTrue(open(flow).homesConfigured, "${flow.notice.value} ${flow.reason.value?.code}")
+        write(open(flow), "a")
+        settle(open(flow))
+        flow.useExistingLibrary("${kept.libraryId} $base/")
+        flow.reviewBringIn()
+        flow.bringIn()
+        assertEquals(LibraryJourney.Step.BroughtIn, flow.journey.value?.step, "${flow.journey.value}")
+        assertTrue(flow.reviewBringIn()?.canCloseEarlier == true, "${flow.journey.value?.plan?.json} ${flow.journey.value}")
+        val pair = flow.journey.value!!.pair
+        refusesClose = true
+        flow.closeEarlier()
+        assertTrue(flow.journey.value != null && flow.journey.value?.closePending == false, "${flow.journey.value}")
+        assertEquals(LibraryJourneyFailure.EARLIER_UNREACHABLE, flow.journey.value?.failure)
+        assertNull(open(flow).pairDecisions(pair)?.closed)
+        refusesClose = false
+        assertTrue(flow.reviewBringIn()?.canCloseEarlier == true, "${flow.journey.value?.plan?.json} ${flow.journey.value}")
+        flow.closeEarlier()
+        assertNull(flow.journey.value, "${flow.journey.value}")
+        assertTrue(open(flow).pairDecisions(pair)?.closed != null)
         flow.session!!.shutdown()
     }
 

@@ -314,16 +314,12 @@ fn an_upgrade_against_the_reference_relay() {
     assert_eq!(approve(&close, Some(1)).unwrap_err().reason(), "transport");
     let held = ops_held(&tmp.join("relay"));
     let late = cli(&["--as", &device, "write", "reading.books", "addBook", r#"{"id": "late", "title": "Late", "creator": "A"}"#]);
-    assert_eq!(ops_held(&tmp.join("relay")), held, "{:?}", late.map(|r| r.value));
+    assert_eq!(late.unwrap_err().reason(), "notGranted");
     let books = tmp.join("books.csv");
     std::fs::write(&books, "index,Title,Author,Format,Status,Ownership,Added date,Started date,Finished date,Archived\n1,Emma,Jane Austen,,,,,,,\n").unwrap();
     let import = cli(&["--as", &device, "import", "books", books.to_str().unwrap()]).unwrap().value;
-    assert_eq!((&import["books"]["added"], &import["published"], ops_held(&tmp.join("relay"))), (&json!(1), &json!(false), held), "{import:#}");
-    // It is on this computer, so it can still come along, and only then is the old one closed.
-    let missing = approve(&close, None).unwrap_err();
-    assert!(missing.detail().contains("missing a source operation"), "{}", missing.detail());
-    let brought = approve(&["combine", "--from", &device, "--into", &importer, "--bring-in"], None).unwrap();
-    assert_eq!((brought.exit, &brought.value["ok"]), (0, &json!(true)), "{:#}", brought.value);
+    assert_eq!((&import["ok"], &import["refusals"][0]["reason"], ops_held(&tmp.join("relay"))), (&json!(false), &json!("notGranted"), held), "{import:#}");
+    // Nothing was kept that could go nowhere, so the close goes on.
     let closed = approve(&close, None).unwrap().value;
     assert_eq!(closed["combinedInto"]["into"], moved.value["into"], "{closed:#}");
     let _ = std::fs::remove_dir_all(&tmp);

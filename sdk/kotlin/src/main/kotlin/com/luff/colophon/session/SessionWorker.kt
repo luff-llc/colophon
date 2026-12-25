@@ -28,6 +28,7 @@ import com.luff.colophon.ExchangeFaultKind
 import com.luff.colophon.ExchangeStep
 import com.luff.colophon.ExchangeStepKind
 import com.luff.colophon.Home
+import com.luff.colophon.HttpRequest
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.CallTarget
 import com.luff.colophon.HttpMethod
@@ -1698,6 +1699,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     private fun transportFor(home: Home): HomeConfiguration? =
         homeConfigurations.firstOrNull { configured -> home.endpoints.any { it.trim('/') == configured.endpoint.trim('/') } }
+
+    /** Where the close that [reader] signed goes: the home it names, at that home's own address. */
+    @JvmSynthetic internal suspend fun closingTransport(reader: ColophonEngine, request: HttpRequest): HomeTransport {
+        val home = reader.run { it.exchangeHomes() }.firstOrNull { it.id == request.home } ?: throw CombineFailure.HomeRequired()
+        val configured = transportFor(home)?.takeIf { it.isAllowed && pending(home.id) == null } ?: throw CombineFailure.HomeRequired()
+        if (!request.url.startsWith(base(configured.endpoint) + "/")) throw CombineFailure.HomeRequired()
+        return configured.transport
+    }
 
     private class ClosingOwner(val engine: ColophonEngine, val custody: KeyCustody, val id: String, val device: ColophonEngine)
 

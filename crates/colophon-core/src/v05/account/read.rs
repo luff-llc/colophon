@@ -948,6 +948,20 @@ impl Account {
         Some(scope)
     }
 
+    /// The records a current member asked for when it was let in, whatever it was granted.
+    pub fn asked_records(&self, id: &str) -> Vec<RecordsEntry> {
+        self.d
+            .auth
+            .state()
+            .members()
+            .iter()
+            .rev()
+            .find(|m| m.request.member_id() == id && m.revoked_seq.is_none())
+            .and_then(|m| m.request.terms.records())
+            .unwrap_or_default()
+            .to_vec()
+    }
+
     /// The members: 0.4's counts of admitted writes are derived from admission, not counters.
     pub fn members(&self) -> Vec<MemberInfo> {
         let st = self.d.auth.state();
@@ -1521,7 +1535,7 @@ impl Account {
     }
     /// Why this session may not write `namespace` now, or `None` when it may.
     pub fn write_denial(&self, namespace: &str) -> Option<Denial> {
-        self.authorize(namespace, Access::Write)
+        self.closing_denial().or_else(|| self.authorize(namespace, Access::Write))
     }
 
     /// What to say when this member can't open `namespace` because of the share it was given.
@@ -2271,13 +2285,22 @@ impl Account {
 
     /// The write access a member needs for `level` of `namespace`.
     pub(super) fn authorize_level(&self, namespace: &str, level: Level) -> Option<Denial> {
-        self.authorize(
+        self.closing_denial().or_else(|| self.authorize(
             namespace,
             match level {
                 Level::Write => Access::Write,
                 Level::Propose => Access::Propose,
             },
-        )
+        ))
+    }
+
+    /// A record made in a closing library would stay on this device: its homes take none, and the
+    /// close may already have read the last.
+    pub(super) fn closing_denial(&self) -> Option<Denial> {
+        self.is_closing().then(|| Denial {
+            reason: crate::v05::Reason::NotGranted.as_str().into(),
+            detail: "This library is closing and takes no more changes".into(),
+        })
     }
 
     /// The epoch the head of the history is at for `namespace`, for display.

@@ -146,6 +146,7 @@ pub use law_view::LawView;
 mod modules;
 mod create;
 mod derived;
+mod files;
 #[doc(hidden)]
 pub use derived::set_fold_snapshot_interval;
 pub(crate) use derived::wipe_value;

@@ -21,7 +21,7 @@ use colophon_core::v05::heads::HeadContext;
 use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::history::home::{
     admit, admit_first_recorded, admit_pending_batch_notices, admit_with_receipts,
-    authority_receipts, FirstUpload, HomeState, ReceiptToSign, Refusal,
+    authority_receipts, proposal_notices, FirstUpload, HomeState, ReceiptToSign, Refusal,
 };
 use colophon_core::v05::history::{
     verify_history, Claim, HomeStatus, Objects, Persisted, Principal, State, Stop, Verdict,
@@ -1355,6 +1355,7 @@ fn post_authority(req: &Value) -> R<Value> {
         }
     }
     let before = files_before(&l)?;
+    let had = l.home.clone();
     let mut sign: Vec<Value> = Vec::new();
     let mut notify = Vec::new();
     let mut accepted = Vec::new();
@@ -1471,6 +1472,10 @@ fn post_authority(req: &Value) -> R<Value> {
             }
         }
     }
+    // A home that has just been appointed has no routes yet to tell anyone by.
+    if let (Some(had), Some(h)) = (&had, &l.home) {
+        notify.extend(proposal_notices(had, h, now_ms));
+    }
     let after = files_before(&l)?;
     let stored = new_files(&before, &after, now_ms)?;
     let mut out = outcome;
@@ -1516,8 +1521,10 @@ fn post_pending(req: &Value) -> R<Value> {
         }
     }
     let before = held(h)?;
-    let (next, results, receipts, notices) =
+    let (next, results, receipts, mut notices) =
         admit_pending_batch_notices(h, &objs, &now).map_err(|e| e.to_string())?;
+    // A receipt can be what first says when a change of law was recorded.
+    notices.extend(proposal_notices(h, &next, now_ms));
     let after = held(&next)?;
     let refused: Vec<Value> = results
         .iter()

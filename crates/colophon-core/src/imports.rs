@@ -239,6 +239,16 @@ impl ImportState {
         self.blobs.get(digest).map(|manifest| &manifest.descriptor)
     }
 
+    pub(crate) fn blobs(&self) -> &BTreeMap<String, crate::blobs::BlobManifest> {
+        &self.blobs
+    }
+    pub(crate) fn blob_references(&self, digest: &str) -> usize {
+        self.references.get(digest).map_or(0, BTreeSet::len)
+    }
+    pub(crate) fn alternatives(&self) -> &BTreeMap<String, Value> {
+        &self.alternatives
+    }
+
     pub(crate) fn evidence(&self, key: &str) -> Option<&Value> {
         self.batches.get(key)?.get("evidence")
     }
@@ -705,7 +715,7 @@ impl ImportState {
                     .as_str()
                     .ok_or_else(|| Error("Missing digest".into()))?;
                 Ok(Some(
-                    json!({"manifest":self.blobs.get(key),"references":self.references.get(key).map_or(0,BTreeSet::len),"required":self.required.contains(key)}),
+                    json!({"manifest":self.blobs.get(key),"references":self.blob_references(key),"required":self.required.contains(key)}),
                 ))
             }
             "blobs" => {
@@ -739,7 +749,7 @@ impl ImportState {
                         "size": manifest.descriptor.size,
                         "mediaType": manifest.descriptor.media_type,
                         "chunks": manifest.chunks.len(),
-                        "references": self.references.get(digest).map_or(0, BTreeSet::len),
+                        "references": self.blob_references(digest),
                         "required": required,
                     }));
                 }
@@ -1227,7 +1237,11 @@ pub trait CombineHost {
     fn publish_destination(&mut self) -> std::result::Result<(), Self::Error>;
     /// Sign and store the source's successor.
     fn record_successor(&mut self, action: PendingAction) -> std::result::Result<(), Self::Error>;
-    /// Sign and store the source's freeze.
+    /// Publish the successor, read all that the source's homes have, and bring the source signer
+    /// and every reader up to date with it. Once frozen, a source is never read again.
+    fn settle_source(&mut self) -> std::result::Result<(), Self::Error>;
+    /// Sign the source's freeze, have its homes accept it ([`Account::sign_ahead`]), and only then
+    /// store it.
     fn freeze(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error>;
     /// Publish the source history, including its freeze.
     fn publish_source(&mut self) -> std::result::Result<(), Self::Error>;
@@ -2634,6 +2648,26 @@ impl Account {
             }
         }
         Ok(out)
+    }
+
+    /// Whether a combine brought in everything the source holds now, which can be more than when
+    /// the combine was planned.
+    pub(super) fn check_combined_copies(&self, readers: &[&Account], into: &Account) -> TransferResult<()> {
+        let read: BTreeSet<&str> = readers.iter()
+            .flat_map(|reader| reader.records().iter().map(|record| record.path.as_str()))
+            .collect();
+        require(
+            self.records().iter().all(|record| read.contains(record.path.as_str())),
+            "a source reader is missing records. Sync it and combine again",
+        )?;
+        let (mut report, operations) = self.combine_operations(readers)?;
+        let revisions = into.revisions(&operations, false)?;
+        let imports = into.plan_writes(&operations, &revisions, ImportMode::Combine, &mut report);
+        report.require_clear()?;
+        require(
+            imports.writes.is_empty(),
+            "records arrived in the closing library during the combine. Combine again to bring them in",
+        )
     }
 
     /// Preview only the records this source reader can open. Closing and sharing keys

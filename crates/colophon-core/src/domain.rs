@@ -625,6 +625,30 @@ impl State {
         self.sidecar.blob_descriptor(digest)
     }
 
+    /// The published files' manifests, by the digest of the content.
+    pub(crate) fn blobs(&self) -> &std::collections::BTreeMap<String, crate::blobs::BlobManifest> {
+        self.sidecar.blobs()
+    }
+
+    pub(crate) fn blob_references(&self, digest: &str) -> usize {
+        self.sidecar.blob_references(digest)
+    }
+
+    /// The records as JSON text, with the historical alternatives nobody resolved. Not the
+    /// manifests, nor the evidence of an import: those say what a file is and where it came
+    /// from, not that something uses it.
+    pub(crate) fn records_json(&self) -> crate::Result<String> {
+        #[derive(Serialize)]
+        struct Shown<'a> {
+            projection: ProjectionOut<'a>,
+            alternatives: &'a std::collections::BTreeMap<String, Value>,
+        }
+        Ok(serde_json::to_string(&Shown {
+            projection: self.checkpoint_view()?.projection,
+            alternatives: self.sidecar.alternatives(),
+        })?)
+    }
+
     pub(crate) fn import_evidence(&self, key: &str) -> Option<&Value> {
         self.sidecar.evidence(key)
     }

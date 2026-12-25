@@ -175,7 +175,13 @@ impl PreparedMemberLink {
             "member.link: invalid member key ID",
         )?;
         // An app from before 1.0 refuses a link without an address, and stops at its entry.
-        let own = home.is_empty() && state.is_v1() && project == state.account().as_str();
+        let nameless = home.is_empty() && project == state.account().as_str();
+        let own = nameless && state.is_v1();
+        require(
+            own || !nameless,
+            "member.link: this library is from before 1.0 and has no home, so a device can't be marked as its \
+             owner's. Give it a home, or move it to 1.0 first (colophon upgrade)",
+        )?;
         require(own || valid_home(home), "member.link: invalid home endpoint")?;
         let head = state
             .history()

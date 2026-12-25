@@ -207,17 +207,16 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     let (status, body) = desk_reads(&host, &laptop, OPEN + 2 * MINUTE);
     assert_eq!((status, &body["result"], &body["why"]), (403, &json!("newerFormat"), &json!(authority::RULE_NOT_RUN)));
 
-    // More rules in one grant than a reader runs: the same answer, and soon.
-    let many: Vec<Value> = (0..65).map(|i| office(&format!("{i}m"))).collect();
-    let hostile = json!({"both": [app_holder, {"atLeast": 65, "of": many}]});
+    // As many rules as a law may ask, 64 with the front desk's: all are run, and soon.
+    let many: Vec<Value> = (0..63).map(|i| office(&format!("{i}m"))).collect();
     let mut law = law_of(&owner.engine);
-    grant(&mut law, "app:")["holder"] = hostile;
+    grant(&mut law, "app:")["holder"] = json!({"both": [app_holder, {"atLeast": 63, "of": many}]});
     owner.amend(&host, &law, vec![], &[], LATER);
     let began = std::time::Instant::now();
     let ((status, body), seen) = written(&mut host, &mut laptop, LATER + MINUTE);
-    eprintln!("a record under 65 rules, at the home and on the laptop: {:?}", began.elapsed());
-    assert_eq!((status, &body["result"]), (422, &json!("newerFormat")), "{body}");
-    assert!(seen.contains("newerFormat"), "{seen}");
+    eprintln!("a record under 63 rules, at the home and on the laptop: {:?}", began.elapsed());
+    assert!((200..300).contains(&status), "{status} {body}");
+    assert_eq!(seen, "admitted");
 
     // An entry the front desk signs, which only the unknown rule could make lawful: neither the
     // home nor the laptop goes past it, and the home takes the owner's next change as before.

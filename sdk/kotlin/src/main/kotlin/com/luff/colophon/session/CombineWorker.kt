@@ -7,6 +7,8 @@ import com.luff.colophon.AccountPairing
 import com.luff.colophon.AccountSigningStep
 import com.luff.colophon.BlobState
 import com.luff.colophon.CloseAsideSessionHost
+import com.luff.colophon.HttpAnswer
+import com.luff.colophon.HttpRequest
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.ExchangeFaultKind
 import com.luff.colophon.PairingFailureLimiter
@@ -323,8 +325,8 @@ private suspend fun SessionWorker.share(member: String, owner: ColophonEngine, c
 }
 
 /**
- * Signs this library's successor and its freeze with [keys], once everything in it is in [kept]. The freeze reaches the
- * homes with [settledExchange]; one that did not is sent again without signing anything.
+ * Signs this library's successor and its freeze with [keys], once everything in it is in [kept]. The homes have the
+ * freeze before this device keeps it: a frozen library is not read again.
  */
 @JvmSynthetic internal suspend fun SessionWorker.closeInto(kept: SessionWorker, keys: List<AsyncKeyProvider>): String {
     val custody = KeyCustody.of(keys.map { SessionKeys(it) })
@@ -332,14 +334,32 @@ private suspend fun SessionWorker.share(member: String, owner: ColophonEngine, c
     withReader { from ->
         val refusal = CloseRefusal.of(Json.obj(from.run { it.closeAsideKeysJson(held) })?.string("reason"))
         if (refusal != null) throw CloseRefusal(refusal)
-        val records = opsNow()
+        // What `from` has read. Nothing written here since may be left out of the close, until a home has accepted it.
+        var records = opsNow()
+        var accepted = false
         kept.withReader { into ->
             val host = CloseHost(custody, store = { stores ->
                 inGate {
-                    if (opsNow() != records) throw CombineFailure.Changed()
+                    if (!accepted && opsNow() != records) throw CombineFailure.Changed()
                     persist(stores, from)
                 }
-            }, publish = { settledExchange() })
+            }, publish = {
+                settledExchange()
+                inGate {
+                    val entries = storage().listing()
+                    from.run { it.refresh(listed(entries)) }
+                    records = ops(entries)
+                }
+            }, send = { request ->
+                val transport = inGate {
+                    if (opsNow() != records) throw CombineFailure.Changed()
+                    closingTransport(from, request)
+                }
+                transport.send(request).also {
+                    if (it.status.toInt() != 200) throw CombineFailure.HomeRequired()
+                    accepted = true
+                }
+            })
             // Off both engines' lanes: the core asks for signatures and stores between its own steps.
             withContext(Dispatchers.IO) {
                 try { from.current().closeAsideRun(into.current(), held, host) } catch (e: AccountException) { throw host.failure ?: e }
@@ -350,10 +370,12 @@ private suspend fun SessionWorker.share(member: String, owner: ColophonEngine, c
     if (!closed) throw SessionError.NotReady()
     return head
 }
-private fun SessionWorker.opsNow(): Set<MediumEntry> = storage().listing().filterTo(HashSet()) { it.path.startsWith("ops/") }
+private fun ops(entries: List<MediumEntry>): Set<MediumEntry> = entries.filterTo(HashSet()) { it.path.startsWith("ops/") }
+private fun SessionWorker.opsNow(): Set<MediumEntry> = ops(storage().listing())
 
 private class CloseHost(private val custody: KeyCustody, private val store: suspend (List<Store>) -> Unit,
-                        private val publish: suspend () -> Unit) : CloseAsideSessionHost {
+                        private val publish: suspend () -> Unit,
+                        private val send: suspend (HttpRequest) -> HttpAnswer) : CloseAsideSessionHost {
     /** What really stopped the core's run: its own error only says a host call failed. */
     @Volatile var failure: Exception? = null
 
@@ -375,4 +397,5 @@ private class CloseHost(private val custody: KeyCustody, private val store: susp
     }
     override fun store(stores: List<Store>) = perform { store.invoke(stores) }
     override fun publish() = perform { publish.invoke() }
+    override fun sendClose(request: HttpRequest): HttpAnswer = perform { send.invoke(request) }
 }

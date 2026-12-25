@@ -48,30 +48,6 @@ private final class SnapshotFailingMedium: RecordMedium, @unchecked Sendable {
     func changes() -> AsyncStream<Void> { base.changes() }
 }
 
-/// A store whose next write fails without writing anything. With `unreadable`, the listing that looks the written
-/// paths up again fails once too, so the outcome cannot be told.
-private final class UnverifiableMedium: RecordMedium, @unchecked Sendable {
-    let base = MemoryMedium()
-    private let lock = NSLock()
-    private var armed = false, unreadable = false, failing = false
-    func arm(unreadable: Bool) { lock.withLock { armed = true; self.unreadable = unreadable } }
-    func listing() throws -> [MediumEntry] { try base.listing() }
-    func listing(prefix: String) throws -> [MediumEntry] {
-        if lock.withLock({ let fail = failing; failing = false; return fail }) { throw StorageError.unavailable("the lookup failed") }
-        return try base.listing(prefix: prefix)
-    }
-    func read(_ path: String) throws -> Data { try base.read(path) }
-    func readBlob(_ path: String) throws -> Data { try base.readBlob(path) }
-    func write(_ writes: [MediumWrite]) throws {
-        if lock.withLock({ () -> Bool in
-            guard armed else { return false }
-            armed = false; failing = unreadable; return true
-        }) { throw StorageError.unavailable("the disk went away") }
-        try base.write(writes)
-    }
-    func changes() -> AsyncStream<Void> { base.changes() }
-}
-
 /// A store that, once armed, refuses the write `failing` calls later (0 is the next one) and writes nothing for it.
 private final class CountingMedium: RecordMedium, @unchecked Sendable {
     let base = MemoryMedium()
@@ -209,23 +185,18 @@ private final class CountingMedium: RecordMedium, @unchecked Sendable {
     }
 
 
-    /// A failed store write whose paths are absent when looked up again throws the store's own error; one whose lookup
-    /// fails too is reported as possibly recorded. Either way the next refresh shows nothing was written.
-    @Test(arguments: [false, true]) func aFailedWriteIsSettledByLookingItsPathsUp(unreadable: Bool) async throws {
-        let medium = UnverifiableMedium()
+    /// A store that refuses a write has written nothing: its own error is thrown, and the next refresh shows nothing.
+    @Test func aRefusedWriteThrowsTheStoresError() async throws {
+        let medium = CountingMedium()
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
         let session = ColophonSession(configuration: .init(memberLabel: "Test device", namespaces: ["reading.saved"], location: .medium(medium),
             privateContainer: home, keys: SoftwareKeys(), ownerController: SoftwareKeys(), createWithoutHome: true, deviceSecrets: MemoryDeviceSecrets()))
         await session.create()
         try #require(session.phase == .ready)
-        medium.arm(unreadable: unreadable)
-        do {
+        medium.fail(after: 0)
+        await #expect(throws: StorageError.unavailable("the disk refused the write")) {
             try await session.perform(try link("a"), observed: session.observedRevision)
-            Issue.record("the write was reported as saved")
-        } catch StorageError.unavailable(let reason) {
-            if unreadable { #expect(reason.contains("may have been recorded"), "\(reason)") }
-            else { #expect(reason == "the disk went away", "\(reason)") }
         }
         await session.refresh()
         #expect(session.phase == .ready, "\(session.phase)")
@@ -253,6 +224,31 @@ private final class CountingMedium: RecordMedium, @unchecked Sendable {
         let once: Set<String> = ["shared"]
         #expect(try await ids(device.session) == once)
         #expect(try await SavedStore(session: device.session).load(ItemsQuery(limit: 10)).get().total == 1)
+    }
+
+    /// An envelope an earlier version wrote but had not acknowledged when the app was updated is acknowledged, not written
+    /// again: that version's receipts, by envelope, are in the session's journal.
+    @Test func anEnvelopeAnEarlierVersionWroteIsNotWrittenAgain() async throws {
+        let device = Device()
+        await device.session.create()
+        let library = try #require(device.session.libraryID), member = try #require(device.session.memberID)
+        let group = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: group) }
+        let inbox = IngressInbox(appGroupContainer: group)
+        let written = IngressEnvelope(libraryID: library, memberID: member, command: try link("shared"))
+        try await inbox.enqueue(written)
+        // The receipt as that version kept it: a dictionary by UUID is a list of keys and values.
+        let file = device.home.appendingPathComponent("session.json")
+        var journal = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        journal["queued"] = nil
+        journal["ingress"] = [written.id.uuidString, "the operation"]
+        try JSONSerialization.data(withJSONObject: journal).write(to: file)
+        let updated = device.relaunch()
+        await updated.restore()
+        let results = try await updated.drain(inbox)
+        #expect(results[written.id] == .saved(operationID: "the operation"), "\(results)")
+        #expect(try await inbox.pending().isEmpty, "the envelope was acknowledged")
+        #expect(try await ids(updated).isEmpty, "nothing was written")
     }
 
     /// A store that refuses command 2 of 4 stops the batch there: commands 0 and 1 are durable after a reopen, and

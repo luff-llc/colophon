@@ -2371,7 +2371,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         _ => "a key",
     };
     let mut preview = format!(
-        "Its check: {check}\n\"{}\" ({kind}) asks to {}.",
+        "Its check: {check}\n“{}” ({kind}) asks to {}.",
         crate::words::name(&info.label),
         describe(&info.terms)
     );
@@ -4825,11 +4825,15 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         None => s.member.namespaces.clone(),
     };
     let all = readable_proposals(&s, &spaces);
+    let value = crate::relay::with_chat_apps(env, &s.member.account, &all)?;
     let lines: Vec<String> = all
         .iter()
-        .map(|p| format!("{}  {}  {}  {}", p.id, p.namespace, p.kind, p.state))
+        .zip(&value)
+        .map(|(p, v)| {
+            let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
+            format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default())
+        })
         .collect();
-    let value = serde_json::to_value(&all).map_err(|e| CliError::local(e.to_string()))?;
     let text = if lines.is_empty() {
         "No proposals.".to_string()
     } else {

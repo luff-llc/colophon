@@ -9,6 +9,7 @@ import https from 'node:https';
 import { appendLines, writeAll } from './files.js';
 import { failingChecks, healthChecks } from './health.js';
 import { carriesNoBody, HomeKey, HomeModule, HomeSlot, JOIN_REQUEST_BYTES, ModuleError, RateLimit, SUSPENSION_FILE, inboxRefusal, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
+import { PushSender, pushConfig } from './push.js';
 import { streamOptions } from './stream.js';
 import {
   ProvisionReplay, ProvisionTable, REPLAY_DIR, TABLE_FILE, clientAddressConfig, tableKind, clientAddressResolver, isJsonType, memberRequest,
@@ -566,13 +567,16 @@ async function serveBatch(res, slot, decisions) {
 /** Slot passes a timed scheduler pass keeps in flight at once. */
 const TICK_CONCURRENCY = 16;
 
-export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, expirySweepMs = tickMs > 0 ? 60_000 : 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, drainMs = DRAIN_MS, metrics, privateApi = false }) {
+export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, expirySweepMs = tickMs > 0 ? 60_000 : 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, push, pushHosts, drainMs = DRAIN_MS, metrics, privateApi = false }) {
   if (!dataDir) throw new Error('dataDir is required');
   const metricsToken = metricsConfig(metrics);
   if (cors !== undefined && cors !== null && (typeof cors !== 'object' || Array.isArray(cors))) throw new Error('cors must be an object with origins, an array of origins');
   const origins = corsOrigins(cors?.origins);
   const provisioning = provisionConfig(provision);
   streamOptions(streamOptionsIn);
+  const pushSettings = pushConfig(push);
+  // `pushHosts` is a test's stand-in for Apple's addresses; no setting reaches it.
+  const sender = pushSettings && new PushSender(pushSettings, { clock, ...(pushHosts ? { hosts: pushHosts } : {}) });
   // The address requests count against, for every per-address limit (never for access).
   const clientAddress = clientAddressResolver(clientAddressConfig(addressConfig));
   // Test builds only (tracing needs --test-clock): a marker on stderr, a SIGKILL of this process
@@ -712,7 +716,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
         if (isHome) {
           s.home = new HomeSlot({
             slot: s, wasm: homeModule, key: homeKey, base: homeSlots.get(name).base, account: homeSlots.get(name).account,
-            clock, resolve, tracing, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
+            clock, resolve, tracing, sender, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
             deps: { HttpError, send, readBody, readBatchBody, serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding,
               // A paid slot's kinds of data (its provisioning row's `by.kinds`); undefined is every kind.
               kinds: () => table.get(name)?.by?.kinds },
@@ -836,6 +840,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       await s.home.replayLock(() => s.home.closeReplay());
       s.home.lock = refuse; s.home.replayLock = refuse; s.exclusive = refuse;
       s.home.stream.closeAll('released');
+      s.home.stop();
       slots.delete(name); opening.delete(name);
       // One rename takes the directory out of the slot's name at once; its contents are removed
       // after the lock (a crash leaves the renamed directory, removed at the next start-up).
@@ -1438,7 +1443,9 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       published.blobBytes = Math.min(published.blobBytes, effective.inFlightBodyBytes);
       const { slotBytes } = effective;
       return send(res, 200, { protocol: PROTOCOL, slot: name, limits: published, ...(slotBytes ? { quotaBytes: slotBytes } : {}),
-        ...(s.home ? { home: { member: s.home.key.memberId }, layouts: homeModule.call({ op: 'limits' }).layouts } : {}) });
+        ...(s.home ? { home: { member: s.home.key.memberId }, layouts: homeModule.call({ op: 'limits' }).layouts } : {}),
+        // The apps this home can push to (a `push` route for another app is kept but never sent to).
+        ...(s.home && sender ? { push: { apns: [...sender.topics] } } : {}) });
     }
     if (section === 'changes') return serveChanges(req, res, url, s, recordPath);
     // A home's access decision named the record's kind already.
@@ -1512,21 +1519,28 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (!entry) throw new HttpError(404, 'Not found');
     const etag = `"${entry.sha256}"`;
     const conditional = req.headers['if-none-match'];
-    if (conditional === '*' || conditional?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag)) {
-      res.writeHead(304, { etag, 'cache-control': 'no-store' });
-      return res.end();
-    }
-    if (req.method === 'HEAD') {
+    const known = conditional === '*' || conditional?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag);
+    // A client may delete its own copy of a file chunk on a 304, so that one is said of bytes just checked.
+    const chunk = known && req.method === 'GET' && recordPath.startsWith('blobs/');
+    if (!chunk && (known || req.method === 'HEAD')) {
       const file = await s.target(recordPath, false);
       const st = file && await fsp.lstat(file).catch((e) => { if (e.code !== 'ENOENT') throw e; });
       if (!st) throw new HttpError(404, 'Not found');
       if (!st.isFile() || st.size !== entry.size) throw new HttpError(500, 'Relay storage does not match index');
+      if (known) {
+        res.writeHead(304, { etag, 'cache-control': 'no-store' });
+        return res.end();
+      }
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': entry.size, etag });
       return res.end();
     }
     const bytes = await s.readFile(recordPath);
     const actual = sha256(bytes);
     if (bytes.length !== entry.size || actual !== entry.sha256) throw new HttpError(500, 'Relay storage does not match index');
+    if (known) {
+      res.writeHead(304, { etag, 'cache-control': 'no-store' });
+      return res.end();
+    }
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length,
       etag, 'cache-control': 'no-store' });
     return res.end(bytes);
@@ -1691,6 +1705,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       s.home?.stop();
       for (const waiter of [...s.waiters]) waiter.wake();
     }
+    sender?.close();
     const drain = async () => {
       await Promise.allSettled([...requests, ...opening.values(), ...releases.values(), provisionTail, expirySweep]);
       // Then each home's own work no request carries (forwarding, its saves, queued lock work).

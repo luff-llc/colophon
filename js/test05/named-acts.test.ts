@@ -28,7 +28,8 @@ test('an act the core refuses leaves the session as it was', async () => {
     const refused = await first.session.performAct('member.access', nobody).then(() => undefined, (error: unknown) => error);
     expect(refused).toMatchObject({ code: 'invalidCommand', cause: { kind: 'Malformed' } });
     expect((refused as Error).message).toBe(((refused as Error).cause as { detail: string }).detail);
-    expect(first.session.phase.kind).toBe('ready');
+    // The sync that follows a creation may be running.
+    expect(['ready', 'refreshing']).toContain(first.session.phase.kind);
     await note(first.session, 'after');
     expect(await admitted(first.session)).toBe(1);
   } finally { first.close(); }

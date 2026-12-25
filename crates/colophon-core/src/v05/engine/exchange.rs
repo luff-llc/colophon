@@ -6,7 +6,8 @@
 //! request the engine did not make. A pass goes in the order the spec asks: the head, the
 //! authority history (pulled, then pushed), pending objects (pulled; ours submitted), the change
 //! feed with the scoped cursor, blob chunks pushed before records, immutable records pulled and
-//! pushed, live slots by conditional replacement, then the chunks of required blobs.
+//! pushed, live slots by conditional replacement, then the chunks of required blobs and, when the
+//! host asked, whether the home holds the unused ones.
 //!
 //! **A home is untrusted.** Every object it serves goes to the account, which verifies it, and
 //! to nothing else: an entry is taken only if the history verifier accepts it; a head only if
@@ -23,6 +24,7 @@
 //! for a call for requests that need one, including reads challenged by the home. The host uses
 //! [`Engine::exchange_begin_call`] to prepare the call, signs it with its own keys, and passes it
 //! to [`Engine::exchange_provide_call`].
+use crate::blobs::BlobRead;
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
 use crate::v05::account::{Changes, Identity, Incoming};
@@ -51,6 +53,8 @@ pub const MAX_PULLS_PER_PASS: usize = MAX_CHANGE_ENTRIES;
 pub const MAX_LIVE_PULLS_PER_PASS: usize = 16_384;
 /// Digests of junk a home served that the engine remembers.
 pub const MAX_JUNK: usize = 4_096;
+/// Unused chunks one pass asks a home about (16 MiB of files): one signed request each.
+pub const MAX_CHECKED_CHUNKS: usize = 256;
 const MAX_CHANGE_CURSOR_BYTES: usize = 256;
 /// Entries, objects or receipts per authority and pending page (§14).
 pub const PAGE: usize = 64;
@@ -339,6 +343,10 @@ enum Tag {
     PullBlob {
         path: String,
     },
+    /// Whether the home holds this chunk, which nothing here uses.
+    CheckBlob {
+        path: String,
+    },
     PullLive {
         path: String,
         sha: String,
@@ -409,8 +417,8 @@ struct Home {
     /// This pass's head, when it names an entry the account does not hold yet: judged again once
     /// the authority pull is complete (§13.3: the history is fetched further if needed).
     ahead: Option<Vec<u8>>,
-    /// The seq this pass's head covers, when the account accepted it (it is on our branch).
-    head_seq: Option<u64>,
+    /// The seq and digest of the history entry this pass's latest head covers, when the account accepted it.
+    accepted_head: Option<(u64, String)>,
     /// The request in flight, and whether it carried a call (for the 401 retry).
     last_item: Option<Queued>,
     carried_call: bool,
@@ -441,6 +449,12 @@ struct Home {
     /// rest of the session once it answered one with a 4xx other than 429 (a 0.5 home answers
     /// 405 or 404).
     batch: Option<bool>,
+    /// The host asked that the next pass check the unused chunks.
+    check_unused: bool,
+    /// Unused chunks this home said, in its latest pass, that it holds. Never saved.
+    confirmed: BTreeSet<String>,
+    /// Something went wrong since the latest pass began: `confirmed` counts for nothing.
+    faulted: bool,
     /// A batch failed for a reason that may pass (429, 5xx): the rest of this pass reads singly.
     batch_off_pass: bool,
 }
@@ -468,7 +482,7 @@ impl Default for Home {
             awaiting: None,
             provided: None,
             ahead: None,
-            head_seq: None,
+            accepted_head: None,
             last_item: None,
             carried_call: false,
             pass_pages: 0,
@@ -487,6 +501,9 @@ impl Default for Home {
             pulled: Vec::new(),
             batch: None,
             batch_off_pass: false,
+            check_unused: false,
+            confirmed: BTreeSet::new(),
+            faulted: false,
         }
     }
 }
@@ -600,6 +617,18 @@ pub struct State {
     recordings: Recordings,
     /// Homes that have receipted an object: object digest to home IDs. Local memory only.
     receipted: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// The history entry a home's head says it covers, not verified here.
+fn claimed_head(head: &[u8]) -> Option<(u64, String)> {
+    let v = serde_json::from_slice::<Value>(head).ok()?;
+    let body = crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, 4_096).ok()?;
+    let body = serde_json::from_slice::<Value>(&body).ok()?;
+    let authority = &body["authority"];
+    Some((
+        authority["seq"].as_u64()?,
+        authority["digest"].as_str()?.to_owned(),
+    ))
 }
 
 fn is_public(tag: &Tag) -> bool {
@@ -729,6 +758,40 @@ impl<S: RecordSource> Engine<S> {
         self.account.begin_home_call(key, &call, request_id)
     }
 
+    /// Prepare the call for a request the host makes itself, outside a pass, to the home at
+    /// `audience` (its base URL): `method`, `path` (empty for the base itself) and exactly `body`,
+    /// signed by this session's own `key`. The purpose is the one the home takes for that request,
+    /// `asOf` an entry the home is known to hold, and [`Engine::finish_write`] judges the call by
+    /// the home's own rule, so registering this key's own notice route needs no service grant.
+    pub fn begin_home_call(
+        &self,
+        audience: &str,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        key: &[u8],
+        request_id: [u8; 32],
+    ) -> Result<crate::v05::account::PendingAction> {
+        self.check_ready()?;
+        self.account.refuse_call_if_stopped()?;
+        let audience = base_of(audience);
+        let acked = self
+            .account
+            .homes()
+            .into_iter()
+            .find(|i| i.endpoints.iter().any(|e| base_of(e) == audience))
+            .and_then(|i| self.exchange.homes.get(&i.id))
+            .map_or(0, |h| h.acked);
+        let call = crate::v05::account::HomeCall {
+            audience,
+            method: method.to_string(),
+            path: path.to_string(),
+            body_sha256: super::hex(&super::sha(body)),
+            as_of: (acked > 0).then_some(acked),
+        };
+        self.account.begin_home_call(key, &call, request_id)
+    }
+
     /// The next request of a pass with `home`, a request that needs its own call, whether one is
     /// outstanding, or that the pass is done. A pass is strictly ordered: authority before
     /// records before live state before blobs. After `Done` the next call starts a new pass.
@@ -824,8 +887,10 @@ impl<S: RecordSource> Engine<S> {
                 // A frozen pass can end without a response. Its planning
                 // warnings must not be attached to a later upload.
                 h.notes.clear();
+                h.confirmed.clear();
+                h.faulted = false;
                 h.ahead = None;
-                h.head_seq = None;
+                h.accepted_head = None;
                 h.refreshed_for_call = false;
                 h.authority_refused = false;
                 h.pass_pages = 0;
@@ -878,10 +943,23 @@ impl<S: RecordSource> Engine<S> {
             h.halted = false;
             h.stalls = 0;
             h.verified_live.clear();
+            h.faulted = true;
         }
         self.flush_pulled(home, &mut report)?;
         self.store_unsaved_branch(&mut report);
         Ok(report)
+    }
+
+    /// Whether this pass read what `home` says is its history: the account accepted a head of the
+    /// home in this pass, and what that head covers is on the branch it holds now. Ask before the
+    /// next pass starts.
+    pub fn exchange_history_read(&self, home: &str) -> bool {
+        let branch = self.account.branch_digests();
+        self.exchange.homes.get(home).is_some_and(|h| {
+            h.accepted_head.as_ref().is_some_and(|(seq, digest)| {
+                branch.get(seq.saturating_sub(1) as usize) == Some(digest)
+            })
+        })
     }
 
     fn make_request(
@@ -972,7 +1050,12 @@ impl<S: RecordSource> Engine<S> {
                 // The home's accepted head covers nothing beyond what we hold: there is nothing
                 // to pull, and the push needs no call (a device ahead of a home pushes to it
                 // even where reading the history needs a call it cannot build yet).
-                if self.home_mut(home).head_seq.is_some_and(|s| s <= after) {
+                if self
+                    .home_mut(home)
+                    .accepted_head
+                    .as_ref()
+                    .is_some_and(|(seq, _)| *seq <= after)
+                {
                     return Ok(());
                 }
                 self.enqueue(
@@ -1018,7 +1101,10 @@ impl<S: RecordSource> Engine<S> {
             }
             Phase::Live => self.plan_live(home),
             Phase::LivePush => self.plan_live_push(home, endpoint),
-            Phase::PullBlobs => self.plan_pull_blobs(home)?,
+            Phase::PullBlobs => {
+                self.plan_pull_blobs(home)?;
+                self.plan_check_unused(home);
+            }
             Phase::Done => {}
         }
         Ok(())
@@ -1074,33 +1160,22 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut seq = acked + 1;
         while seq <= verified {
-            let mut entries: Vec<Value> = Vec::new();
             let mut envelopes = Vec::new();
             let from = seq;
-            while seq <= verified && entries.len() < PAGE {
+            while seq <= verified && envelopes.len() < PAGE {
                 let Some(b) = branch
                     .get((seq - 1) as usize)
                     .and_then(|d| by_digest.get(d))
                 else {
                     break;
                 };
-                entries.push(serde_json::from_slice(b).map_err(|e| malformed(e.to_string()))?);
                 envelopes.push(b);
                 seq += 1;
             }
-            if entries.is_empty() {
+            if envelopes.is_empty() {
                 break;
             }
-            let receipts = crate::v05::history::home::authority_receipts(
-                envelopes,
-                &self.account.objects().pending,
-            )
-            .into_iter()
-            .take(PAGE)
-            .map(|bytes| serde_json::from_slice::<Value>(bytes))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|e| malformed(e.to_string()))?;
-            let body = canonical(&json!({"from": from, "entries": entries, "receipts": receipts}))?;
+            let body = self.authority_body(from, &envelopes)?;
             self.enqueue(
                 home,
                 Tag::PushAuthority { last: seq - 1 },
@@ -1111,6 +1186,45 @@ impl<S: RecordSource> Engine<S> {
             );
         }
         Ok(())
+    }
+
+    fn authority_body(&self, from: u64, envelopes: &[&Vec<u8>]) -> Result<Vec<u8>> {
+        let values = |list: Vec<&Vec<u8>>| {
+            list.into_iter()
+                .map(|bytes| serde_json::from_slice::<Value>(bytes))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| malformed(e.to_string()))
+        };
+        let mut receipts = crate::v05::history::home::authority_receipts(
+            envelopes.iter().copied(),
+            &self.account.objects().pending,
+        );
+        receipts.truncate(PAGE);
+        canonical(&json!({"from": from, "entries": values(envelopes.to_vec())?, "receipts": values(receipts)?}))
+    }
+
+    /// The upload, to each home, of an entry this account signed ahead
+    /// ([`crate::v05::account::Account::sign_ahead`]) and has not taken in. A home has it when it
+    /// answers 200. These belong to no pass: their answers are not given to the engine.
+    pub fn send_ahead(&self, action: &crate::v05::account::PendingAction) -> Result<Vec<Request>> {
+        self.check_ready()?;
+        let entries = action.signed_entries();
+        let from = entries.first().ok_or_else(|| malformed("the entry is not signed yet"))?.0;
+        let body = self.authority_body(from, &entries.iter().map(|(_, bytes)| bytes).collect::<Vec<_>>())?;
+        self.exchange_homes()
+            .into_iter()
+            .map(|home| {
+                let endpoint = home.endpoints.first().ok_or_else(|| malformed("the home names no endpoint"))?;
+                Ok(Request {
+                    ticket: 0,
+                    url: format!("{}/authority", base_of(endpoint)),
+                    home: home.id,
+                    method: Method::Post,
+                    headers: json_post(),
+                    body: body.clone(),
+                })
+            })
+            .collect()
     }
 
     /// What `home` is owed (§14 `POST /pending`, §17.5 "Submitting"): the transitions and vetoes
@@ -1671,6 +1785,95 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
+    /// Ask that the next pass with `home` check which of the chunks nothing uses it holds, at
+    /// most [`MAX_CHECKED_CHUNKS`]. Once such a pass is done without a fault with every home, the host
+    /// calls [`Engine::removable_blob_chunks`]; it goes round again until that answers with nothing.
+    pub fn exchange_check_unused(&mut self, home: &str) -> Result<()> {
+        self.check_ready()?;
+        self.account.refuse_call_if_stopped()?;
+        self.home_mut(home).check_unused = true;
+        Ok(())
+    }
+
+    /// Each chunk is asked for by name, so that the answer is of this pass and a feed read for
+    /// some namespaces only, which lists no chunk, does not matter. The condition spares the
+    /// bytes: 304 says the home holds them.
+    fn plan_check_unused(&mut self, home: &str) {
+        if !std::mem::take(&mut self.home_mut(home).check_unused) {
+            return;
+        }
+        let unused = self.unused_chunks();
+        // A manifest's paths are its publisher's word. Only a chunk that opens with that manifest is
+        // its own: one that belongs to a file elsewhere does not, and stays.
+        let own = |(path, (ns, digest, index)): (String, (String, String, usize))| {
+            let opens = self.ix.listing.contains(&path)
+                && matches!(self.blob_chunk(&ns, &digest, index), Ok(BlobRead::Available(_)));
+            opens.then_some(path)
+        };
+        for path in unused.into_iter().filter_map(own).take(MAX_CHECKED_CHUNKS).collect::<Vec<_>>() {
+            let name = path.strip_prefix("blobs/").unwrap_or_default();
+            let condition = ("If-None-Match".into(), format!("\"{name}\""));
+            let url = format!("/records/{path}");
+            self.enqueue(
+                home,
+                Tag::CheckBlob { path },
+                Method::Get,
+                url,
+                vec![],
+                vec![condition],
+            );
+        }
+    }
+
+    fn on_check_blob(&mut self, home: &str, path: &str, r: &Response, report: &mut Report) {
+        let name = path.strip_prefix("blobs/").unwrap_or_default();
+        match r.status {
+            304 => {}
+            200 if super::hex(&super::sha(&r.body)) == name => {}
+            200 => {
+                report.faults.push(Fault::Mismatch {
+                    home: home.into(),
+                    path: path.into(),
+                });
+                return self.forget_listing(home, path);
+            }
+            // It lost the chunk or never had it: the next pass uploads it.
+            404 => return self.forget_listing(home, path),
+            status => {
+                return report.faults.push(Fault::Status {
+                    home: home.into(),
+                    status,
+                })
+            }
+        }
+        self.home_mut(home).confirmed.insert(path.to_string());
+    }
+
+    /// The chunks every home of the account holds, each by its own word in a pass that was recent
+    /// and finished without a fault, and after which every record it listed is loaded here: a
+    /// device that let a chunk go can't give it to a home that lacks it. A home that expired, was
+    /// removed or is being removed counts for nothing.
+    pub(super) fn confirmed_chunks(&self) -> BTreeSet<&String> {
+        let now = self.account.now_ms();
+        let fresh = (self.account.policy().head_max_age as i64).saturating_mul(1_000);
+        let current = self.account.homes();
+        let said = current.iter().filter(|info| info.status == "home").map(|info| {
+            let h = self.exchange.homes.get(&info.id).filter(|h| {
+                h.phase == Phase::Head
+                    && h.inflight.is_none()
+                    && !h.faulted
+                    && h.accepted_head.is_some()
+                    && (0..=fresh).contains(&now.saturating_sub(h.heads_requested_ms))
+                    && h.remote.keys().all(|p| {
+                        !matches!(paths::classify(p), Some(paths::Kind::Op { .. }))
+                            || self.ix.have.contains_key(p)
+                    })
+            });
+            h.map(|h| h.confirmed.iter().collect::<BTreeSet<_>>()).unwrap_or_default()
+        });
+        said.reduce(|a, b| &a & &b).unwrap_or_default()
+    }
+
     /// Queue the pulls of the chunks of one blob this device does not hold and the home lists
     /// (an optional blob is fetched lazily, on first read: 0.3 §7.2). The next
     /// [`Engine::exchange_next`] sends them. Returns how many were queued.
@@ -1742,7 +1945,13 @@ impl<S: RecordSource> Engine<S> {
         ticket: u64,
         response: Response,
     ) -> Result<Report> {
-        let mut report = self.exchange_answer_inner(home, ticket, response)?;
+        let answered = self.exchange_answer_inner(home, ticket, response);
+        if answered.as_ref().map_or(true, |r| !r.faults.is_empty()) {
+            if let Some(h) = self.exchange.homes.get_mut(home) {
+                h.faulted = true;
+            }
+        }
+        let mut report = answered?;
         self.store_unsaved_branch(&mut report);
         Ok(report)
     }
@@ -1933,6 +2142,7 @@ impl<S: RecordSource> Engine<S> {
             }
             Tag::PutBlob { path } => self.on_put(home, &path, "", false, &response, &mut report),
             Tag::PullBlob { path } => self.on_pull_blob(home, &path, &response, &mut report),
+            Tag::CheckBlob { path } => self.on_check_blob(home, &path, &response, &mut report),
             Tag::PullLive { path, sha } => {
                 self.on_pull_live(home, &path, &sha, &response, &mut report)?
             }
@@ -1974,6 +2184,7 @@ impl<S: RecordSource> Engine<S> {
     fn halt(&mut self, home: &str) {
         let h = self.home_mut(home);
         h.halted = true;
+        h.faulted = true;
         h.queue.clear();
     }
 
@@ -1982,6 +2193,11 @@ impl<S: RecordSource> Engine<S> {
             return Ok(());
         }
         let now = self.account.now_ms();
+        let claimed = match objects.heads.as_slice() {
+            [head] => claimed_head(head),
+            _ => None,
+        };
+        let faults_before = report.faults.len();
         let mut pending = objects.pending.clone();
         // Store dependencies first so an interrupted host write can be reopened safely.
         pending.sort_by_key(|bytes| receipt(bytes).is_ok());
@@ -2025,6 +2241,13 @@ impl<S: RecordSource> Engine<S> {
             report
                 .faults
                 .push(Fault::ForeignAccount { home: home.into() });
+        }
+        // Also the head a home answers an upload with says how far it holds our history.
+        if report.faults.len() == faults_before
+            && c.heads.accepted.iter().any(|h| h == home)
+            && claimed.is_some()
+        {
+            self.home_mut(home).accepted_head = claimed;
         }
         super::absorb(&mut report.changes, c);
         Ok(())
@@ -2188,7 +2411,10 @@ impl<S: RecordSource> Engine<S> {
                     heads: vec![r.body.clone()],
                     ..Default::default()
                 };
+                // The peer's own pass says what this device read from it.
+                let own = self.home_mut(peer).accepted_head.take();
                 self.merge_objects(o, report, peer)?;
+                self.home_mut(peer).accepted_head = own;
             }
             200 => report.faults.push(Fault::Malformed {
                 home: peer.into(),
@@ -2214,14 +2440,7 @@ impl<S: RecordSource> Engine<S> {
         last: bool,
         report: &mut Report,
     ) -> Result<()> {
-        let claimed = serde_json::from_slice::<Value>(&body)
-            .ok()
-            .and_then(|v| {
-                crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, 4_096)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            })
-            .and_then(|b| b["authority"]["seq"].as_u64());
+        let claimed = claimed_head(&body);
         let before = report.faults.len();
         let refused_before = report.changes.heads.refused.len();
         let accepted_before = report.changes.heads.accepted.len();
@@ -2240,7 +2459,9 @@ impl<S: RecordSource> Engine<S> {
                 // serves (§13.3: not wrong, but not to be hidden).
                 report.faults.push(Fault::HeadAhead { home: home.into() });
             } else {
-                self.home_mut(home).ahead = Some(body);
+                let h = self.home_mut(home);
+                h.ahead = Some(body);
+                h.accepted_head = None;
             }
         }
         if report.faults.len() == before {
@@ -2250,11 +2471,10 @@ impl<S: RecordSource> Engine<S> {
                 [accepted_before.min(report.changes.heads.accepted.len())..]
                 .iter()
                 .any(|h| h == home);
-            if let (Some(s), true) = (claimed, accepted) {
+            if let (Some((s, _)), true) = (claimed, accepted) {
                 let verified = self.account.head().0;
                 let h = self.home_mut(home);
                 h.acked = h.acked.max(s.min(verified));
-                h.head_seq = Some(s);
             }
         } else if !report.faults[before..]
             .iter()

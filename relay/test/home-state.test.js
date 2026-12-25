@@ -60,7 +60,7 @@ describe('home checkpoint recovery', { skip: ready ? false : 'module not built' 
   for (const [name, bytes] of [
     ['records/unrecognized-file', 'held'],
     ['log.jsonl', '{"path":"authority/00000001.json","deleted":true}\n'],
-    ['replay.log', ''], ['alive.json', '{}'], ['forward.json', '{}'],
+    ['replay.log', ''], ['alive.json', '{}'], ['forward.json', '{}'], ['push.json', '{}'],
   ]) test(`a missing checkpoint with only ${name} refuses startup without writes`, async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'colophon-state-'));
     try {

@@ -323,9 +323,6 @@ public struct AdditionalController: Sendable {
     }
 }
 
-/// A member's request for access, as an approver sees it. It carries no code: approving it spends a
-/// confirmed pairing for exactly its key (spec §9.1), from the six-digit code (`beginApproval`,
-/// `approvalCode`) or from scanning the request on the joining device's screen (`scanRequest`).
 /// A change an app or agent with propose access suggested (spec §11.6), waiting for a person: its operation, namespace,
 /// kind, who suggested it (a member's key ID) and the payload as signed (JSON).
 /// What it holds is the proposer's own words: show any name in it as someone else's, not as the library's.
@@ -340,6 +337,10 @@ public struct Suggestion: Equatable, Sendable, Identifiable {
     }
 }
 
+/// A member's request for access, as an approver sees it. It carries no code: approving it spends a
+/// confirmed pairing for exactly its key (spec §9.1): from the six-digit code (`beginApproval`,
+/// `approvalCode`), from scanning the request on the joining device's screen (`scanRequest`), or from
+/// comparing the check of a request that came another way (`relayedRequest`, `confirmPairing`).
 public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The member's key ID.
     public let id: String
@@ -356,17 +357,28 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     public var namespaces: [String] { records.map(\.namespace) }
     /// The access it asks for: read, plus write when any record entry asks for it.
     public var access: [AccessKind] { writeNamespaces.isEmpty ? [.read] : [.read, .write] }
-    var writeNamespaces: [String] { records.filter { $0.access == "write" }.map(\.namespace) }
+    /// The namespaces it asks to change.
+    public var writeNamespaces: [String] { records.filter { $0.access == "write" }.map(\.namespace) }
     /// The namespaces it asks to suggest changes to (`propose` access, spec §11.6): its changes wait for a person.
-    var proposeNamespaces: [String] { records.filter { $0.access == "propose" }.map(\.namespace) }
+    public var proposeNamespaces: [String] { records.filter { $0.access == "propose" }.map(\.namespace) }
     /// The end the request itself asks for (`terms.expires`), if any.
-    var requestedEnd: Date? {
+    public var requestedEnd: Date? {
         guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
               let text = object["expires"] as? String else { return nil }
         return try? Date(text, strategy: .iso8601)
     }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
+    /// It asks for something Let a Device In never gives (`SessionWorker.letInTerms`): sessions of its own that sign for its
+    /// services (`terms.depth`), importing, serving the library, or a term this version doesn't know.
+    var asksForMore: Bool {
+        guard let terms = (try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8))) as? [String: Any] else { return false }
+        return terms.contains { key, value in
+            // Sessions sign only for services, so `depth` asks for nothing without them.
+            if key == "depth" { return (value as? NSNumber)?.intValue != 0 && !services.isEmpty }
+            return !SessionWorker.letInFields.contains(key)
+        }
+    }
     struct Record: Decodable, Sendable {
         let namespace: String
         let access: String
@@ -394,6 +406,17 @@ public struct ApprovalStart: @unchecked Sendable {
 public struct ScannedRequest: @unchecked Sendable {
     public let request: AccessRequest
     public let pairing: AccountPairing
+}
+
+/// A request that came another way than this device's camera: through a home, a message or the clipboard
+/// (`ColophonSession.relayedRequest(_:)`). Its pairing approves nothing until the person has compared `check` with what
+/// the asking device shows of its own request (`accountRequestCheck(request:)`) and `ColophonSession.confirmPairing(_:)`
+/// ran; when they differ, `ColophonSession.rejectPairing(_:)`. Nothing is stored for it.
+public struct RelayedRequest: @unchecked Sendable {
+    public let request: AccessRequest
+    public let pairing: AccountPairing
+    /// Twelve characters in three groups, such as `K7QF 9M2T XC4D`.
+    public let check: String
 }
 
 /// A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect
@@ -462,8 +485,14 @@ public struct SessionNotices: Equatable, Sendable {
     public let waiting: [WaitingChange]
     /// This device holds a key that may call them off.
     public let mayCancelWaiting: Bool
+    /// The changes in `waiting` that this app's own session signed. One signed elsewhere with a key this device also holds
+    /// (a synced passkey) is not among them.
+    package let madeHere: Set<String>
     public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false) {
-        self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting
+        self.init(notices: notices, waiting: waiting, mayCancelWaiting: mayCancelWaiting, madeHere: [])
+    }
+    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeHere: Set<String>) {
+        self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting; self.madeHere = madeHere
     }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }

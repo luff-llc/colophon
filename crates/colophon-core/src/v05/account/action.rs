@@ -173,6 +173,8 @@ struct SignStage {
 }
 enum Work {
     Batch(PendingBatch, Vec<HeldRecord>),
+    /// A batch with its signatures checked, not taken in yet ([`Account::sign_ahead`]).
+    Signed(crate::v05::write::Records, Vec<HeldRecord>),
     Operation(Box<PreparedOperation>),
     Link(Box<PreparedLink>),
     MemberLink(Box<crate::v05::member_link::PreparedMemberLink>),
@@ -192,7 +194,8 @@ pub struct HomeCall {
     pub audience: String,
     /// The HTTP method, upper case.
     pub method: String,
-    /// The path and query relative to the base, exactly as it will be sent.
+    /// The path and query relative to the base, exactly as it will be sent; empty for the base
+    /// itself (`GET {base}`).
     pub path: String,
     /// The lowercase hex SHA-256 of the request body (of the empty string when none).
     pub body_sha256: String,
@@ -280,6 +283,18 @@ impl PendingAction {
             stage.keeps = Some(keeps);
         }
     }
+
+    /// The entries [`Account::sign_ahead`] checked, by sequence number.
+    pub(crate) fn signed_entries(&self) -> &[(u64, Vec<u8>)] {
+        match &self.stage {
+            Stage::Sign(stage) => match &stage.work {
+                Work::Signed(r, _) => &r.entries,
+                _ => &[],
+            },
+            Stage::Prf(_) => &[],
+        }
+    }
+
     /// What the action is.
     pub fn info(&self) -> &ActionInfo {
         &self.info
@@ -345,7 +360,8 @@ impl Account {
             self.refuse_call_if_stopped()
         } else {
             self.refuse_if_stopped()?;
-            if self.is_combined_frozen() {
+            let record = matches!(&action.stage, Stage::Sign(s) if matches!(s.work, Work::Operation(_)));
+            if self.is_combined_frozen() || record && self.is_closing() {
                 return Err(Failure::Refused(Reason::NotGranted));
             }
             Ok(())
@@ -1663,6 +1679,9 @@ impl Account {
         seed: [u8; 32],
     ) -> Result<PendingAction> {
         self.require_writable()?;
+        if self.is_closing() {
+            return Err(Failure::Refused(Reason::NotGranted));
+        }
         let me = self.me_member()?;
         let prepared = prepare_resolution(
             &self.writable_objects(),
@@ -1886,8 +1905,8 @@ impl Account {
             "the method is an upper-case HTTP method",
         )?;
         require(
-            call.path.starts_with('/') && call.path.len() <= 4_096,
-            "the path starts with / and is at most 4,096 bytes",
+            (call.path.is_empty() || call.path.starts_with('/')) && call.path.len() <= 4_096,
+            "the path is empty (the base itself) or starts with /, and is at most 4,096 bytes",
         )?;
         require(
             crate::v05::encoding::is_lower_hex(&call.body_sha256, 64),
@@ -1940,6 +1959,39 @@ impl Account {
     // -----------------------------------------------------------------------------------------
     // Finish.
 
+    fn check_keeps(&self, keeps: Option<&Keeps>) -> Result<()> {
+        match keeps {
+            Some(Keeps::Proposal(id)) => self.keeps_all(id),
+            Some(Keeps::Listed { removed, retained, laws }) => self.keeps(removed, retained, *laws).map(drop),
+            None => Ok(()),
+        }
+    }
+
+    /// Check the signatures of an authority entry and hold it as it will be sent, without taking it
+    /// in: a home can have it first. [`Account::finish`], with no signatures, then takes it in.
+    pub fn sign_ahead(
+        &self,
+        action: PendingAction,
+        signatures: Vec<SignatureResult>,
+    ) -> Result<PendingAction> {
+        require(
+            &action.account == self.d.auth.account(),
+            "the action is for another account",
+        )?;
+        self.refuse_stale(&action)?;
+        let PendingAction { retained, account, info, stage } = action;
+        let Stage::Sign(mut stage) = stage else {
+            return Err(malformed("the PRF assertions have not been provided"));
+        };
+        let Work::Batch(batch, records) = stage.work else {
+            return Err(malformed("only an authority entry can be signed ahead"));
+        };
+        self.check_keeps(stage.keeps.as_ref())?;
+        stage.work = Work::Signed(batch.finish(signatures)?, records);
+        stage.steps.clear();
+        Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage) })
+    }
+
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,
     /// and apply. Nothing changes unless the verifier accepts the result over the account's
     /// current objects. If another finish or merge advanced this author's chain since
@@ -1975,14 +2027,14 @@ impl Account {
             info,
         };
         let mut extra = Incoming::default();
-        match &keeps {
-            Some(Keeps::Proposal(id)) => self.keeps_all(id)?,
-            Some(Keeps::Listed { removed, retained, laws }) => self.keeps(removed, retained, *laws).map(drop)?,
-            None => {}
-        }
+        self.check_keeps(keeps.as_ref())?;
         match work {
-            Work::Batch(batch, records) => {
-                let r = batch.finish(signatures)?;
+            work @ (Work::Batch(..) | Work::Signed(..)) => {
+                let (r, records) = match work {
+                    Work::Batch(batch, records) => (batch.finish(signatures)?, records),
+                    Work::Signed(r, records) => (r, records),
+                    _ => return Err(malformed("not an authority entry")),
+                };
                 // Verify the signed change and any live heads it makes durable together.
                 extra.records = records.clone();
                 finished.records = records;

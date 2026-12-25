@@ -251,7 +251,8 @@ internal class LibraryJourneyFlow(
             change { copy(failure = if (side == LibrarySide.EARLIER) LibraryJourneyFailure.EARLIER_UNREADABLE else LibraryJourneyFailure.KEPT_UNREACHABLE) }
         }
         change { copy(step = restoredStep(known), returnPending = known.broughtIn && known.side == LibrarySide.EARLIER) }
-        val closing = if (known.broughtIn && known.closed == null) quietly { earlier(pair) }?.takeIf { it.combinedInto?.into == pair.kept } else null
+        val closing = if (known.broughtIn && known.closed == null)
+            quietly { earlier(pair).takeIf { it.combinedInto?.into == pair.kept && it.worker.closedHead().second } } else null
         if (closing?.homesConfigured == true) change { copy(closePending = true) }
         if (known.closed != null || closing?.homesConfigured == false) _journey.value = null
         releaseAsides()
@@ -591,7 +592,7 @@ internal class LibraryJourneyFlow(
 
     /**
      * Closes the earlier library into the kept one, once everything in it is there: its own keys sign the kept library's
-     * address and its freeze. Called again after its home didn't answer, it only sends what was signed.
+     * address and its freeze, which its homes take first. Called again once it is closed here, it only sends what was signed.
      */
     suspend fun closeEarlier() = step {
         val pair = pair()
@@ -611,10 +612,10 @@ internal class LibraryJourneyFlow(
             if (!plan.canCloseEarlier) throw CloseRefusal(CloseRefusal.Reason.NOT_ALLOWED)
             if (plan.review != seen.review) throw CombineFailure.Changed()
             try { source.worker.closeInto(kept.worker, closingKeys(source)) } catch (e: Exception) {
-                // A freeze that was signed stays on this device even when its home didn't take it.
+                // Its homes have the freeze before this device does. One that didn't take it leaves the library open.
                 asides.remove(pair.source)?.shutdown()
-                quietly { earlier(pair).combinedInto != null }?.let { change { copy(closePending = it) } }
-                throw e
+                quietly { earlier(pair).worker.closedHead().second }?.let { change { copy(closePending = it) } }
+                throw if (e is CombineFailure.HomeRequired || e is HomeTransportException) EarlierHomeUnreachable() else e
             }
         }
         keep(pair, decided.copy(working = LibrarySide.KEPT, bringing = false, broughtIn = true, closed = at))
