@@ -38,7 +38,7 @@ impl Case {
         c.stops = c.unjudged.pop().map(|env| (env, "fork"));
         c.write(out, name);
     }
-    fn head(&self, home: &Key, seq: usize, at: i64) -> Value {
+    fn head_at(&self, home: &Key, seq: usize, at: i64) -> Value {
         json!({"protocol": "colophon/head/5", "account": self.id(),
                "authority": {"seq": seq, "digest": sha(&body_of(&self.chain.envs[seq - 1]))},
                "issued": ts(at), "by": home.id})
@@ -309,12 +309,12 @@ fn heads_first(out: &mut Out) {
         (c, one, other, home)
     };
     let (_, mut one, mut other, home) = setup("A fork that the home's head decides", 1);
-    one.heads.push(envelope(&one.head(&home, 5, 90), &home));
+    one.heads.push(envelope(&one.head_at(&home, 5, 90), &home));
     other.settle(4, sg![A], 95);
     one.beside(&[&other]).write(out, "fork-decided-by-a-head");
 
     let (mut c, one, mut other, home) = setup("A home that signed heads over both sides decides nothing", 1);
-    c.heads = vec![envelope(&one.head(&home, 5, 90), &home), envelope(&other.head(&home, 4, 91), &home)];
+    c.heads = vec![envelope(&one.head_at(&home, 5, 90), &home), envelope(&other.head_at(&home, 4, 91), &home)];
     c.clone().forks(&[&one, &other], out, "fork-with-heads-on-both-sides");
     c.title = "The law settles what the heads leave open";
     other.settle(4, sg![A], 95);
@@ -323,11 +323,11 @@ fn heads_first(out: &mut Out) {
     other.beside(&[&one]).write(out, "fork-with-heads-on-both-sides-settled");
 
     let (mut c, one, other, home) = setup("One head where the law asks for two", 2);
-    c.heads.push(envelope(&one.head(&home, 5, 90), &home));
+    c.heads.push(envelope(&one.head_at(&home, 5, 90), &home));
     c.forks(&[&one, &other], out, "fork-with-too-few-heads");
 
     let (mut c, one, other, home) = setup("Heads that do not count", 1);
-    let head = one.head(&home, 5, 90);
+    let head = one.head_at(&home, 5, 90);
     let mut unknown = head.clone();
     unknown["authority"]["digest"] = json!("0".repeat(64));
     let mut wider = head.clone();
@@ -342,7 +342,7 @@ fn heads_first(out: &mut Out) {
         envelope(&unknown, &home),
         envelope(&wider, &home),
         // Over what both sides share.
-        envelope(&one.head(&home, 3, 90), &home),
+        envelope(&one.head_at(&home, 3, 90), &home),
     ];
     c.forks(&[&one, &other], out, "fork-with-heads-that-do-not-count");
 }
@@ -444,4 +444,36 @@ fn for_itself_alone(out: &mut Out) {
     let env = c.enact(&p, 220);
     c.installed(env, &wanted);
     c.beside(&[&own]).write(out, "end-sessions-beside-an-enactment");
+
+    // Two changes wait, the later one took effect, and then somebody enacts the earlier one there.
+    for (name, title, go_on) in [
+        ("enactment-that-was-built-on", "Something signed follows an enactment, and somebody enacts another change in its place", true),
+        ("enactment-of-either", "Two changes are enacted at one place", false),
+    ] {
+        let rule = "Of two enactments at one place, one that an entry signed under the law follows stands. So nobody, for nobody signs one, puts another in its place once something was built on it. Until then the earlier stands.";
+        let mut c = Case::new(title, rule, &A);
+        let home = c.home(&A, 10);
+        let l = c.next(json!({"use": key(&*A), "sensitive": key(&*A), "amend": key(&*A), "amendDelay": 100}));
+        c.amend(&l, sg![A], 60);
+        let changes = [(key(&*B), 120), (at_least(1, &[key(&*A), key(&*B)]), 130)].map(|(to, at)| {
+            let wanted = c.next(json!({"sensitive": to}));
+            let p = c.propose("propose", &wanted, sg![A], at);
+            c.receipts.push(c.receipt(&home, &p, at));
+            (p, wanted, at + 100)
+        });
+        let mut sides = changes.map(|(p, wanted, due)| {
+            let mut side = c.clone();
+            let env = side.enact(&p, due);
+            side.installed(env, &wanted);
+            side
+        });
+        if go_on {
+            let act = sides[1].sign(&sides[1].act("act", "publish", sg![A], 240));
+            sides[1].receipts.push(sides[1].receipt(&home, &act, 240));
+            sides[1].accept(act);
+        }
+        let [earlier, later] = sides;
+        let (stands, other) = if go_on { (later, earlier) } else { (earlier, later) };
+        stands.beside(&[&other]).write(out, name);
+    }
 }

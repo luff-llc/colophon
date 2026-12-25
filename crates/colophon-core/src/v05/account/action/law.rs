@@ -1397,8 +1397,10 @@ impl Account {
     }
 
     fn enactment(&self, proposal: &str) -> Result<PendingBatch> {
-        let body = authority::enact_body(self.d.auth.state(), proposal, self.issue_ms())?;
-        prepare_law(&self.writable_objects(), self.now_ms, body, &[])
+        let objects = self.writable_objects();
+        let body =
+            authority::enact_body(self.d.auth.state(), &objects.pending, proposal, self.issue_ms())?;
+        prepare_law(&objects, self.now_ms, body, &[])
     }
 
     /// Whether something this device holds that stands now, or still may, would not after the

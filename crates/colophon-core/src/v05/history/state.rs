@@ -2974,7 +2974,10 @@ pub(crate) fn apply(
             )?;
             let eighths = s.day_eighths(e);
             s.apply_law(e, pending, heads, now_ms).and_then(|mut n| {
-                charge_rate(&mut n, e, Some(eighths))?;
+                // An enactment has one time, so it can't wait for a day with room.
+                if !(s.is_v1() && e.is_enactment()) {
+                    charge_rate(&mut n, e, Some(eighths))?;
+                }
                 Ok(n)
             })
         }
@@ -4698,9 +4701,9 @@ pub(crate) struct Ctx<'a> {
     pub all: &'a [&'a Entry],
     pub pending: &'a Pending,
     pub now_ms: i64,
-    /// Of each candidate, whether it is one that gives way: signed by someone for itself alone
-    /// ([`for_itself`]), with nothing after it that the law's keys signed.
-    pub alone: &'a [bool],
+    /// Of each candidate, whether it is one that gives way: an enactment, or signed by someone for
+    /// itself alone ([`for_itself`]), with nothing after it that the law's keys signed.
+    pub loose: &'a [bool],
 }
 /// Whether a `final` covers the activate `act`, whose state after it is `after` (§8.6 rule 1,
 /// §8.7 "Final"): the activation is final, in any of the ways §8.7 gives, in `after` or in the
@@ -4844,6 +4847,13 @@ pub(crate) fn resolve_conflict(s: &State, valid: &[(&Entry, State)], ctx: &Ctx) 
     (0..valid.len())
         .find(|&i| (0..valid.len()).all(|j| i == j || pair(s, valid, i, j, ctx) == Some(i)))
 }
+/// Which of two enactments, or of two entries signed for oneself alone, stands: one that something
+/// signed under the law follows, then the earlier, then the one with the lower digest.
+fn of_two(valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> usize {
+    let rank = |k: usize| (ctx.loose[k], valid[k].0.issued, &valid[k].0.env.digest);
+    if rank(i) < rank(j) { i } else { j }
+}
+
 /// Which of two candidates stands before the other, if either does.
 pub(super) fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> Option<usize> {
     let (heads, all) = (ctx.heads, ctx.all);
@@ -4902,6 +4912,16 @@ pub(super) fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx
             let ky = (dy, oy, kind_rank(&y.kind), y.env.digest.clone());
             Some(if kx <= ky { i } else { j })
         }
+        // One change has one enactment here, unless its home signed two receipts for it with
+        // different times. Then the same one stands for every reader, whatever heads it holds.
+        (false, false)
+            if s.is_v1()
+                && x.is_enactment()
+                && y.is_enactment()
+                && x.env.value["proposal"] == y.env.value["proposal"] =>
+        {
+            Some(of_two(valid, i, j, ctx))
+        }
         (false, false) => {
             let homes: Vec<String> = s
                 .current_homes()
@@ -4921,22 +4941,24 @@ pub(super) fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx
             } else if !homes.is_empty() && cy >= quorum && cx == 0 {
                 Some(j)
             } else if s.is_v1() {
-                let earlier = if (x.issued, &x.env.digest) < (y.issued, &y.env.digest) { i } else { j };
+                // Nobody signs an enactment, so of two the one that stood when the law's keys signed
+                // something after it stands: nobody puts another in its place later.
+                if x.is_enactment() && y.is_enactment() {
+                    return Some(of_two(valid, i, j, ctx));
+                }
                 // What someone signs for itself alone stops nobody: it gives way to an entry
                 // judged by the law, and the earlier of two such stands.
-                match (ctx.alone[i], ctx.alone[j]) {
+                match (ctx.loose[i] && !x.is_enactment(), ctx.loose[j] && !y.is_enactment()) {
                     (true, false) => return Some(j),
                     (false, true) => return Some(i),
-                    (true, true) => return Some(earlier),
+                    (true, true) => return Some(of_two(valid, i, j, ctx)),
                     (false, false) => {}
                 }
-                // Nobody signs an enactment, so none can stop the library by standing beside
-                // another entry. Against a signed one it counts only where a home covers it, and
-                // of two the earlier stands.
+                // For the same reason none can stop the library by standing beside a signed
+                // entry: it counts there only where a home covers it.
                 match (x.is_enactment(), y.is_enactment()) {
                     (true, false) if cx == 0 => Some(j),
                     (false, true) if cy == 0 => Some(i),
-                    (true, true) => Some(earlier),
                     _ => None,
                 }
             } else {

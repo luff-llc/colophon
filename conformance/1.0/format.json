@@ -210,10 +210,20 @@
       },
       "enact": {
         "required": [
-          "proposal"
+          "proposal",
+          "receipt"
         ],
         "optional": []
       }
+    },
+    "recorded": {
+      "operations": [
+        "act",
+        "propose",
+        "proposeRecovery"
+      ],
+      "by": "colophon/receipt/5",
+      "scope": "The ordering home's receipt says when it recorded the entry, and nothing else does: no head. An act is judged at that time, so its receipt belongs to the history. Whoever keeps or passes on the entries keeps and passes on the receipts of the acts and of the proposals that wait. An enactment carries its proposal's receipt."
     }
   },
   "law": {
@@ -325,6 +335,7 @@
       "Heads: an entry covered by heads of `headQuorum` homes stands before one that none covers.",
       "An entry judged by the law stands before one its signer makes for itself alone (`endSessions` of its own sessions, `leave`), unless an entry signed under the law follows that one. Of two such entries the earlier stands, then the one with the lower digest.",
       "A signed entry stands before an enactment that no home covers.",
+      "Of two enactments, one that an entry signed under the law follows stands before one that none follows, then the earlier stands, then the one with the lower digest. Heads decide nothing between two enactments of one proposal.",
       "A `settle` on one side keeps that side. Its signers meet the law's `amend` in the law before the fork, in the law where it is written, and in the law at the end of every line held on the other sides. It takes effect at once, raises the revision and ends every wait.",
       "Where none of these decides, or two sides are kept, the history ends before the fork."
     ]
@@ -383,8 +394,7 @@
       "propose": 6,
       "amend": 8,
       "cancel": 8,
-      "settle": 8,
-      "enact": 8
+      "settle": 8
     }
   },
   "suites": [

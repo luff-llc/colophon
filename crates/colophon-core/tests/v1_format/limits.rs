@@ -8,6 +8,7 @@ const DAY: i64 = 86_400;
 pub fn cases(out: &mut Out) {
     keys_without_end(out);
     a_day_of_a_key(out);
+    an_enactment_on_a_full_day(out);
     a_day_of_a_library(out);
     a_day_a_device_fills(out);
     a_day_while_changes_wait(out);
@@ -97,7 +98,35 @@ fn a_day_of_a_library(out: &mut Out) {
     c.write(out, "a-day-of-a-library");
 }
 
-const SHARED: &str = "No key can fill the library's day and hold off what is done against it. An act, a member let in, a grant given up, a renew and a cancellation while nothing waits may use half of what the policy says for the account; an end and a proposed recovery five eighths; a proposal three quarters; a change of law, an enactment and a cancellation of what waits all of it. Beyond its part an entry is malformed.";
+/// The proposer signs all it may in a day while its change waits.
+fn an_enactment_on_a_full_day(out: &mut Out) {
+    let mut c = founded_with(
+        "A change takes effect on a day that is full",
+        "An enactment is not counted in anybody's day. It has one time, so it could not wait for a day with room, and its proposal was counted.",
+        16,
+        64,
+    );
+    let home = c.home(&A, 10);
+    let slow = c.next(json!({"amendDelay": 100}));
+    c.amend(&slow, sg![A], 20);
+    let wanted = c.next(json!({"defaultLevel": "use"}));
+    let p = c.propose("propose", &wanted, sg![A], 60);
+    c.receipts.push(c.receipt(&home, &p, 60));
+    for n in c.chain.envs.len()..17 {
+        let name = format!("notes{n}");
+        let made = epoch_in(&c, &name, 1);
+        c.epochs.insert(name, vec![made["check"].as_str().unwrap().to_owned()]);
+        let env = plain(&c, "namespace.add", adds(made), sg![A], 70);
+        c.accept(env);
+    }
+    let env = plain(&c, "namespace.add", adds(epoch_in(&c, "more", 1)), sg![A], 70);
+    c.refuse(env, "malformed");
+    let env = c.enact(&p, 160);
+    c.installed(env, &wanted);
+    c.write(out, "enactment-on-a-full-day");
+}
+
+const SHARED: &str = "No key can fill the library's day and hold off what is done against it. An act, a member let in, a grant given up, a renew and a cancellation while nothing waits may use half of what the policy says for the account; an end and a proposed recovery five eighths; a proposal three quarters; a change of law and a cancellation of what waits all of it. Beyond its part an entry is malformed.";
 
 fn a_day_a_device_fills(out: &mut Out) {
     let mut c = founded_with("A device fills its part of the day and is still taken out", SHARED, 64, 64);
@@ -325,6 +354,8 @@ fn a_second_home_ends_in_the_wait(out: &mut Out) {
             }
             let env = c.propose("propose", &wanted, sg![A], at);
             c.receipts.push(c.receipt(&home, &env, at + 1));
+            // The home that does not order the entries recorded it too.
+            c.refuse(c.enact_with(&env, &c.receipt(&other, &env, at + 1), at + 101), "malformed");
             c.installed(c.enact(&env, at + 101), &wanted);
         }
         c.members.push(home.id.clone());

@@ -150,7 +150,7 @@ fn a_later_change(out: &mut Out) {
     // K2 gives up one grant of two: it is still in, and the change gives it what it says.
     let env = c.sign(&c.leave(&me, "holds-two", 2, &[(&me, 2)], sg![K2], 140));
     c.left(env, &me, "holds-two", 2);
-    let env = c.enact(&p, 300);
+    let env = c.enact(&p, 290);
     c.installed(env, &wanted);
     for id in ["gate", "release"] {
         c.ended.push((me.clone(), id.into(), 3));
@@ -374,7 +374,7 @@ fn kinds_of_later_versions(out: &mut Out) {
 
 fn another_in_its_place(out: &mut Out) {
     let mut c = Case::new(
-        "A cancellation in the place of an enactment nobody recorded",
+        "A cancellation in the place of an enactment the home did not record",
         "A history is held only while nothing else follows: another valid entry in the place of one that is held settles it.",
         &A,
     );
@@ -383,7 +383,7 @@ fn another_in_its_place(out: &mut Out) {
     c.amend(&l, sg![A], 60);
     let wanted = c.next(json!({"amend": key(&*B)}));
     let p = c.propose("propose", &wanted, sg![A], 100);
-    let env = c.enact(&p, 300);
+    let env = c.enact_with(&p, &c.receipt(&A, &p, 110), 210);
     c.refuse(env, "malformed");
     let env = c.sign(&c.act("cancel", "cancel", sg![A], 300));
     let same = c.law.clone();

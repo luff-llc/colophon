@@ -279,7 +279,7 @@ const DAY = 86_400_000;
  * How much of the library's day may be used once such an entry is in, in eighths. No key can fill the day and hold off
  * what is done against it. A cancellation has all of it while something waits. */
 export const EIGHTHS = {
-  __proto__: null, act: 4, admit: 4, leave: 4, renew: 4, cancelNothing: 4, end: 5, proposeRecovery: 5, propose: 6, amend: 8, cancel: 8, settle: 8, enact: 8,
+  __proto__: null, act: 4, admit: 4, leave: 4, renew: 4, cancelNothing: 4, end: 5, proposeRecovery: 5, propose: 6, amend: 8, cancel: 8, settle: 8,
 };
 const eighthsOf = (s, { kind, operation }) => kind === "renew" ? EIGHTHS.renew : kind !== "law" ? undefined
   : EIGHTHS[operation === "cancel" && s.proposals.size === 0 ? "cancelNothing" : operation];
@@ -440,40 +440,44 @@ export function memberGranted(s, world, id, ms) {
     (g.expires === undefined || seconds(ms) <= g.expires) && speaks(world, [id], g.holder));
 }
 
-/** When the ordering home first recorded `entry`, by its receipt or by a head that covers it. */
-function recordedAt(s, home, entry, branch, evidence) {
-  const times = [];
-  const outAt = s.homesOut?.get(home?.id) ?? Infinity;
-  const attempt = (env, read) => {
+/** When this receipt says that `home` recorded `entry`. Heads say nothing of it: they come and go. */
+function receivedAt(s, home, entry, env) {
+  const r = readSigned(env);
+  need(r.raw.length <= 512 && r.signature.length <= 64, "a receipt that is too long");
+  closed(r.body, ["protocol", "account", "object", "received", "by"]);
+  need(r.body.protocol === "colophon/receipt/5", "a receipt");
+  const at = date(r.body.received);
+  need(r.body.by === home?.id && r.body.account === s.library, "not the ordering home");
+  need(signed(home.point, r.raw, r.signature, "ieee-p1363"), "signature", "badSignature");
+  need(r.body.object === entry.digest, "another entry");
+  need(at >= entry.issued && at <= entry.issued + WINDOW, "outside the window");
+  need(home.ends === undefined || at <= home.ends, "a home whose time is over");
+  return at;
+}
+
+/** When the ordering home first recorded an act, by the receipts held beside the history. */
+function recordedAt(s, home, entry, receipts) {
+  const times = receipts.flatMap((env) => {
     try {
-      const r = readSigned(env);
-      need(r.body.by === home?.id && r.body.account === s.library, "not the ordering home");
-      need(signed(home.point, r.raw, r.signature, "ieee-p1363"), "signature", "badSignature");
-      const at = read(r.body);
-      need(at >= entry.issued && at <= entry.issued + WINDOW, "outside the window");
-      need(home.ends === undefined || at <= home.ends, "a home whose time is over");
-      times.push(at);
+      return [receivedAt(s, home, entry, env)];
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
+      return [];
     }
-  };
-  for (const env of evidence.receipts)
-    attempt(env, (b) => {
-      closed(b, ["protocol", "account", "object", "received", "by"]);
-      need(b.protocol === "colophon/receipt/5" && b.object === entry.digest, "another entry");
-      return date(b.received);
-    });
-  for (const env of evidence.heads)
-    attempt(env, (b) => {
-      closed(b, ["protocol", "account", "authority", "issued", "by"]);
-      closed(b.authority, ["seq", "digest"]);
-      need(b.protocol === "colophon/head/5" && b.authority.seq >= entry.body.seq &&
-        branch[b.authority.seq - 1] === b.authority.digest, "another history");
-      need(b.authority.seq < outAt, "a home that is out");
-      return date(b.issued);
-    });
+  });
   if (times.length === 0) throw new Held("nobody recorded it");
   return Math.min(...times);
+}
+
+/** Half the order of P-256: a signature with a larger s has another form that verifies too. */
+const HALF = "7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8";
+
+/** When the home held with a proposal recorded it, by the receipt that its enactment carries. */
+function carriedAt(s, { entry, home }, text) {
+  const env = embedded(text);
+  const at = receivedAt(s, home, entry, env);
+  need(bytes(env.signature).toString("hex", 32) <= HALF, "a signature with a high s");
+  return at;
 }
 
 // ---- a law entry ------------------------------------------------------------------------------
@@ -484,7 +488,7 @@ const CARRIED = ["accounts", "founded", "members", "access", "links", "removed",
 export const OPERATIONS = {
   amend: [CHANGE, CARRIED], propose: [CHANGE, CARRIED], proposeRecovery: [CHANGE, CARRIED],
   admit: [VOTE, ["members", "access"]], cancel: [VOTE, ["proofs"]], act: [VOTE, []],
-  end: [[...VOTE, "removed"], []], leave: [VOTE, ["removed", "retained"]], enact: [["proposal"], []],
+  end: [[...VOTE, "removed"], []], leave: [VOTE, ["removed", "retained"]], enact: [["proposal", "receipt"], []],
   settle: [[...VOTE, "kept"], []],
 };
 
@@ -1009,6 +1013,7 @@ function applyLaw(s, e, evidence, now) {
   if (enact) {
     source = s.proposals.get(e.body.proposal)?.entry;
     need(source, "no such proposal waits");
+    need(bytes(e.body.receipt).length <= 1024, "a receipt that is too long");
     need(e.votes.length === 0 && e.body.by === source.body.by, "an enactment is unsigned, by the proposer");
     operation = source.body.operation;
   }
@@ -1049,7 +1054,7 @@ function applyLaw(s, e, evidence, now) {
   if (act) {
     need(statement.act !== undefined && isOrdinary(statement.act), "an act");
     need(b.keys.length === 0, "an act brings no keys");
-    const at = recordedAt(s, homeOf(s, evidence.libraries), e, [...s.branch, e.digest], evidence);
+    const at = recordedAt(s, homeOf(s, evidence.libraries), e, evidence.receipts);
     if (at > now) throw new Held("recorded later than this clock");
     need(seenHolds(world, statement.seen, everyday), "seen", "badSignature");
     decided(permitted(s, seen, signers, s.library, statement.act, at), "not permitted");
@@ -1135,9 +1140,9 @@ function applyLaw(s, e, evidence, now) {
     return { ...s, proposals: new Map(s.proposals).set(e.digest, { entry: e, home: homeOf(s, evidence.libraries), points: theirs }) };
   }
   if (enact) {
-    const { home } = s.proposals.get(source.digest);
-    const at = recordedAt(s, home, source, s.branch, evidence);
-    need(e.issued >= at + (recovery ? s.law.recoveryDelay : s.law.amendDelay) * 1000, "enacted too early");
+    const at = carriedAt(s, s.proposals.get(source.digest), e.body.receipt);
+    const due = at + (recovery ? s.law.recoveryDelay : s.law.amendDelay) * 1000;
+    need(e.issued === Math.max(due, s.issued), "issued when the wait ends, or with the entry before it if that is later");
     if (now < e.issued) throw new Held("not yet");
   } else need(s.law.amendDelay === 0, "this law waits: propose it", "badSignature");
   const next = broughtInByLaw(change(s, b.law, carried), evidence.libraries, admitted, e.issued);
@@ -1194,7 +1199,7 @@ function applyTogether(s, e, statement, world, evidence, now) {
   need(parts.every((p) => isOrdinary(p.act)), "an act with an operation of its own");
   const everyday = parts.every((p) => levelOf(own(world, p.target), p.act) === "use");
   need(everyday || b.revision === s.law.revision, "revision");
-  const at = recordedAt(s, homeOf(s, evidence.libraries), e, [...s.branch, e.digest], evidence);
+  const at = recordedAt(s, homeOf(s, evidence.libraries), e, evidence.receipts);
   if (at > now) throw new Held("recorded later than this clock");
   allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, everyday), "domain or seen");
   allowed(parts.length > 0 && parts.every((p, i) => i === 0 || byCodePoint(parts[i - 1].target, p.target) < 0),
@@ -1345,8 +1350,6 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
   next.members = new Map(s.members);
   const out = [...s.members.values()].filter((m) => granted(lawOf(s), m.id) && !granted(lawOf(next), m.id));
   out.forEach((m) => next.members.delete(m.id));
-  const homes = out.filter((m) => m.home).map((m) => [m.id, entry.body.seq]);
-  next.homesOut = new Map([...(s.homesOut ?? []), ...homes]);
   // Whoever was let in while the change waited ends with it, and nobody could have named them.
   const gone = out.filter((m) => !m.home && m.seq <= signed).map((m) => m.id);
   // Who is out already, since the change was signed, is out on its own entry's word.
@@ -1386,7 +1389,8 @@ function apply(s, e, evidence, now) {
     if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
     throw new Stopped(`entry kind ${e.body.kind}`);
   }
-  const day = charged(s, e);
+  // An enactment has one time, so it can't wait for a day with room. Its proposal was counted.
+  const day = isEnactment(e) ? s.day : charged(s, e);
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
   return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued, prior: s };
 }
@@ -1550,16 +1554,21 @@ function chosen(s, valid, at, evidence, now) {
     return false;
   };
   const candidates = valid.map(([e, after]) => ({
-    e, after, heads: homes.filter((home) => covers(home, e)).length, alone: isForItself(s, e) && !followed(after),
+    e, after, heads: homes.filter((home) => covers(home, e)).length,
+    loose: (isForItself(s, e) || isEnactment(e)) && !followed(after),
   }));
   /** The one of two that stands before the other, if either does. */
   const before = (x, y) => {
+    const earlier = (x.e.issued - y.e.issued || byCodePoint(x.e.digest, y.e.digest)) < 0 ? x : y;
+    const [a, b] = [isEnactment(x.e), isEnactment(y.e)];
+    const ofTwo = () => x.loose === y.loose ? earlier : x.loose ? y : x;
+    // Heads decide nothing between two enactments of one change.
+    if (a && b && x.e.body.proposal === y.e.body.proposal) return ofTwo();
     const quorum = (a, b) => a.heads >= s.headQuorum && b.heads === 0;
     if (quorum(x, y) || quorum(y, x)) return quorum(x, y) ? x : y;
-    const earlier = (x.e.issued - y.e.issued || byCodePoint(x.e.digest, y.e.digest)) < 0 ? x : y;
-    if (x.alone || y.alone) return x.alone && y.alone ? earlier : x.alone ? y : x;
-    const [a, b] = [isEnactment(x.e), isEnactment(y.e)];
-    if (a && b) return earlier;
+    if (a && b) return ofTwo();
+    const [mine, theirs] = [x.loose && !a, y.loose && !b];
+    if (mine || theirs) return mine && theirs ? earlier : mine ? y : x;
     if (a && x.heads === 0) return y;
     if (b && y.heads === 0) return x;
     return undefined;

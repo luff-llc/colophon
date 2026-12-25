@@ -23,7 +23,8 @@ mod damage;
 
 use colophon_core::imports::{read_batch, Written};
 use colophon_core::v05::encoding::{bounds, parse_date};
-use colophon_core::v05::history::law::{enact_body, VerifiedLibraries, OPERATIONS};
+use colophon_core::v05::history::home::{admit, authority_receipts, HomeState};
+use colophon_core::v05::history::law::{enact_body, recording_target, VerifiedLibraries, OPERATIONS};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{Account, EpochSecret, Identity};
@@ -405,14 +406,7 @@ fn answer(case: &Value) -> Value {
     );
 
     let state = verdict.state.as_ref().unwrap();
-    let waiting: Vec<String> = objects
-        .entries
-        .iter()
-        .map(|e| sha(&body_of(&serde_json::from_slice(e).unwrap())))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter(|id| enact_body(state, id, now.max(state.last_issued_ms())).is_ok())
-        .collect();
+    let waiting: Vec<String> = state.waiting_proposals().into_iter().map(|(id, ..)| id).collect();
     let mut members: Vec<String> = state
         .members()
         .iter()
@@ -542,6 +536,89 @@ fn records(case: &Value, objects: &Objects) -> Value {
         .collect();
     let verdicts: Vec<String> = judged.records.iter().map(|r| r.outcome.code()).collect();
     json!({"verdicts": verdicts, "sections": sections})
+}
+
+#[test]
+fn the_operations_a_home_records_are_the_ones_listed() {
+    if writes("vectors") {
+        return;
+    }
+    let entry = &format()["lawEntry"];
+    let recorded = strings(&entry["recorded"]["operations"]);
+    for operation in entry["operations"].as_object().unwrap().keys() {
+        let path = home().join(format!("law/fields-{operation}.json"));
+        let case: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let last = &case["expect"]["branch"].as_array().unwrap().last().unwrap().clone();
+        let entries = case["entries"].as_array().unwrap();
+        let env = entries.iter().find(|e| json!(sha(&body_of(e))) == *last).unwrap();
+        let target = recording_target(&env_bytes(env));
+        assert_eq!(target.is_some(), recorded.contains(operation), "{operation}");
+    }
+}
+
+/// The case's history up to entry `n`, with the receipts beside it.
+fn first(case: &Value, n: usize) -> Objects {
+    let entries = envelopes(case.get("entries")).into_iter().take(n).collect();
+    Objects { entries, pending: envelopes(case.get("receipts")), ..Objects::default() }
+}
+fn at(seconds: i64) -> i64 {
+    parse_date(&ts(seconds)).unwrap()
+}
+fn law_case(name: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(home().join(format!("law/{name}.json"))).unwrap()).unwrap()
+}
+
+/// Whoever writes the enactment writes the same one: from the earliest receipt, with the low
+/// form of its signature, at its one time.
+#[test]
+fn an_enactment_is_written_one_way() {
+    if writes("vectors") {
+        return;
+    }
+    let case = law_case("delay-enacted");
+    let n = case["expect"]["branch"].as_array().unwrap().len();
+    let good = &case["entries"][n - 1];
+    let state = verify_history(&first(&case, n - 1), &Persisted::default(), at(86_400)).state.unwrap();
+    let id = fstr(good, "proposal");
+    let carried: Value = serde_json::from_slice(&unb64(&fstr(good, "receipt"))).unwrap();
+    let key = derived("v1/home");
+    let mut later = body_json(&carried);
+    later["received"] = json!(ts(170));
+    let receipts = [envelope(&later, &key), cases::form(&carried, true)].map(|r| env_bytes(&r));
+    let written = |receipts: &[Vec<u8>], seconds: i64| enact_body(&state, receipts, &id, at(seconds));
+    assert_eq!(written(&receipts, 86_400).unwrap(), body_of(good));
+    assert_eq!(written(&receipts, 250).unwrap(), body_of(good));
+    assert!(written(&receipts, 249).is_err(), "the wait is not over");
+    assert!(written(&[], 86_400).is_err(), "nobody recorded it");
+}
+
+/// An act is read only with its receipt, so a home keeps it, serves it with the entry, and a
+/// home that starts from what a reader was served has it too.
+#[test]
+fn a_home_takes_an_enactment_long_after_its_time_and_passes_receipts_on() {
+    if writes("vectors") {
+        return;
+    }
+    let case = law_case("enactment-beside-a-signed-entry");
+    let n = case["expect"]["branch"].as_array().unwrap().len();
+    let entries = envelopes(case.get("entries"));
+    let act = sha(&body_of(&case["entries"][n - 2]));
+    let now = ts(86_400);
+    let mut held = first(&case, n - 1);
+    for _ in 0..2 {
+        let state = HomeState::new(derived("v1/home").id, &held, vec![], at(86_400)).unwrap();
+        let taken = admit(&state, &entries[n - 1], &now);
+        assert!(taken.result.is_ok(), "{:?}", taken.result);
+        let kept = taken.state.persisted().unwrap().objects().unwrap().clone();
+        let page = authority_receipts(&entries[n - 2..n], &kept.pending);
+        assert!(page.iter().any(|r| fstr(&serde_json::from_slice(r).unwrap(), "object") == act));
+        // A new device has the entries and the receipts served with them, and nothing else.
+        let served = authority_receipts(&entries[..n], &kept.pending).into_iter().cloned().collect();
+        let device = Objects { entries: entries[..n].to_vec(), pending: served, ..Objects::default() };
+        let read = verify_history(&device, &Persisted::default(), at(86_400));
+        assert_eq!(json!(read.branch), case["expect"]["branch"]);
+        held = Objects { entries: entries[..n - 1].to_vec(), ..device };
+    }
 }
 
 /// Each epoch the branch makes, by what its entry calls its key.

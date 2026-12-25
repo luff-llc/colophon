@@ -628,7 +628,7 @@ fn every_home_tells_of_a_waiting_change_until_the_time_its_first_recording_gives
     let caught_up = catch_up(after);
     assert_eq!(told(&home_b, &caught_up, after), vec![]);
     chain.objects.entries.push(proposal.clone());
-    let enact = envelope(&authority::enact_body(&chain.state(), &id, due).unwrap(), None, &[], &[])
+    let enact = envelope(&authority::enact_body(&chain.state(), &[], &id, due).unwrap(), None, &[], &[])
         .unwrap();
     let covering = head(
         current.account().as_str(), &a, chain.seq() + 1, &body_digest_of_env(&enact), due + SEC);
@@ -709,7 +709,7 @@ fn check_recorded_law_delay(recovery: bool) {
     assert_eq!(waiting.law_in_force(), current.law_in_force());
     let enact = |at| {
         envelope(
-            &authority::enact_body(&waiting, &id, at).unwrap(),
+            &authority::enact_body(&waiting, &[], &id, at).unwrap(),
             None,
             &[],
             &[],
@@ -807,7 +807,7 @@ fn check_recorded_law_delay(recovery: bool) {
     let mut expected = current.law_in_force().clone();
     expected.revision += 1;
     assert_eq!(cancelled.law_in_force(), &expected);
-    assert!(authority::enact_body(&cancelled, &id, due).is_err());
+    assert!(authority::enact_body(&cancelled, &[], &id, due).is_err());
     // Even a recording built at the cancelled revision cannot enact the vetoed proposal.
     assert!(home::admit(&vetoed.state, &ready, &format_date(due))
         .result
@@ -2168,8 +2168,14 @@ fn an_owner_who_left_neither_recovers_nor_calls_off() {
     // Nobody signs an enactment. One that a stranger dates a year ahead keeps no owner from
     // calling the recovery off, nor from writing anything else.
     let id = body_digest_of_env(waiting.objects.entries.last().unwrap());
-    let body = authority::enact_body(&waiting.state(), &id, chain.now + 365 * 86_400 * SEC).unwrap();
-    let forged = with(&waiting, serde_json::to_vec(&json!({"body": STANDARD.encode(&body)})).unwrap());
+    let theirs = receipt(st.account().as_str(), &key(63), &id, st.last_issued_ms());
+    let body = canonical(&json!({
+        "protocol": AUTHORITY_PROTOCOL, "kind": "law", "operation": "enact", "proposal": id,
+        "receipt": b64(&theirs), "seq": waiting.seq() + 1, "previous": id, "by": spare.id,
+        "revision": st.law_revision(), "issued": format_date(chain.now + 365 * 86_400 * SEC),
+    }))
+    .unwrap();
+    let forged = with(&waiting, canonical(&json!({"body": b64(&body)})).unwrap());
     assert!(takes(&forged, cancel(&waiting.state(), &two)));
     let ids = [one.id.clone()];
     prepare_rekey(&forged.objects, chain.now, &ids, chain.now, &["notes".into()], [8; 32]).unwrap();

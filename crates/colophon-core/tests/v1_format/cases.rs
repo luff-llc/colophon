@@ -374,11 +374,20 @@ impl Case {
         }
         env
     }
-    /// The unsigned entry that puts a waiting proposal in force.
+    /// The unsigned entry that puts a waiting proposal in force, with the first of the receipts
+    /// held for it.
     fn enact(&self, proposal: &Value, at: i64) -> Value {
+        let id = json!(sha(&body_of(proposal)));
+        let receipts = self.receipts.iter().filter(|r| body_json(r)["object"] == id);
+        let first = receipts.min_by_key(|r| fstr(r, "received"));
+        self.enact_with(proposal, first.expect("a receipt for the proposal"), at)
+    }
+    /// The same with this receipt, whatever it says.
+    fn enact_with(&self, proposal: &Value, receipt: &Value, at: i64) -> Value {
         let body = with(
             &self.header(&fstr(proposal, "by"), at),
-            json!({"operation": "enact", "proposal": sha(&body_of(proposal))}),
+            json!({"operation": "enact", "proposal": sha(&body_of(proposal)),
+                   "receipt": b64(&env_bytes(&low(receipt)))}),
         );
         json!({"body": b64(&canonical(&body))})
     }
@@ -476,6 +485,15 @@ impl Case {
             home,
         )
     }
+    /// The home's head over the last entry.
+    fn head(&self, home: &Key, at: i64) -> Value {
+        envelope(
+            &json!({"protocol": "colophon/head/5", "account": self.id(),
+                    "authority": {"seq": self.chain.envs.len(), "digest": sha(&self.chain.last())},
+                    "issued": ts(at), "by": home.id}),
+            home,
+        )
+    }
     /// The law in force with other fields, keeping its grants (a home's among them).
     fn next(&self, fields: Value) -> Value {
         with(&self.law, fields)
@@ -541,6 +559,20 @@ impl Case {
             "{name} twice"
         );
     }
+}
+
+/// The receipt with the lower of the two forms of its signature, or `other` the higher.
+pub fn form(receipt: &Value, other: bool) -> Value {
+    let raw = p256::ecdsa::Signature::from_slice(&unb64(receipt["signature"].as_str().unwrap()));
+    let Ok(raw) = raw else { return receipt.clone() };
+    let low = raw.normalize_s().unwrap_or(raw);
+    let (r, s) = low.split_scalars();
+    let s = if other { -s } else { s };
+    let wanted = p256::ecdsa::Signature::from_scalars(r, s).unwrap();
+    with(receipt, json!({"signature": b64(&wanted.to_bytes())}))
+}
+pub fn low(receipt: &Value) -> Value {
+    form(receipt, false)
 }
 
 fn pretty(v: &Value) -> Vec<u8> {
@@ -1396,7 +1428,7 @@ fn delays(out: &mut Out) {
     };
     const SENT: i64 = 120;
     const SEEN: i64 = 150;
-    let wait = "A change waits from the moment the ordering home recorded it, not from the time its author wrote.";
+    const DATED: &str = "A change waits from the moment the ordering home recorded it, not from the time its author wrote. Its enactment carries the home's receipt, so the history says by itself when the wait was over, and the receipt determines the enactment's one time: when the wait ends, or the time of the entry before it if that is later. Any other is malformed, before its time it is set aside, and nobody signs one, so none stops anything.";
 
     let (mut c, _) = setup(
         "A law with a wait refuses a direct change",
@@ -1425,128 +1457,83 @@ fn delays(out: &mut Out) {
     c.answer(sg![b], "publish", SENT, false);
     c.write(out, "delay-waiting");
 
-    for (name, title, recovery, by_head) in [
-        (
-            "delay-enacted",
-            "A proposal takes effect after its wait",
-            false,
-            false,
-        ),
-        (
-            "delay-enacted-by-head",
-            "The home's signed head records a proposal too",
-            false,
-            true,
-        ),
-        (
-            "recovery-enacted",
-            "Recovery has its own signers and its own wait",
-            true,
-            false,
-        ),
+    for (name, title, recovery) in [
+        ("delay-enacted", "A proposal takes effect after its wait", false),
+        ("recovery-enacted", "Recovery has its own signers and its own wait", true),
     ] {
-        let (mut c, home) = setup(title, wait);
+        let (mut c, home) = setup(title, DATED);
         let wanted = c.next(json!({"amend": key(&b)}));
-        let (operation, delay) = if recovery {
-            ("proposeRecovery", 200)
+        let (p, delay) = if recovery {
+            (c.propose("proposeRecovery", &wanted, sg![b], SENT), 200)
         } else {
-            ("propose", 100)
+            (c.propose("propose", &wanted, sg![a], SENT), 100)
         };
-        let p = if recovery {
-            c.propose(operation, &wanted, sg![b], SENT)
-        } else {
-            c.propose(operation, &wanted, sg![a], SENT)
-        };
-        if by_head {
-            for at in [SEEN + 20, SEEN] {
-                c.heads.push(envelope(
-                    &json!({"protocol": "colophon/head/5", "account": c.id(),
-                            "authority": {"seq": c.chain.envs.len(), "digest": sha(&body_of(&p))},
-                            "issued": ts(at), "by": home.id}),
-                    &home,
-                ));
-            }
-        } else {
-            c.receipts = vec![c.receipt(&home, &p, SEEN + 20), c.receipt(&home, &p, SEEN)];
-        }
+        c.receipts.push(c.receipt(&home, &p, SEEN));
         let due = SEEN + delay;
-        c.refuse(c.enact(&p, due - 1), "malformed");
+        for at in [due - 1, due + 1, due + 500] {
+            c.refuse(c.enact(&p, at), "malformed");
+        }
         let done = c.enact(&p, due);
         let by = if recovery { &a } else { &b };
-        c.refuse(
-            json!({"body": b64(&canonical(&with(&body_json(&done), json!({"by": by.id}))))}),
-            "malformed",
-        );
+        let edited = |fields: Value| json!({"body": b64(&canonical(&with(&body_json(&done), fields)))});
+        c.refuse(edited(json!({"by": by.id})), "malformed");
         c.refuse(
             with(&done, json!({"signature": b64(&a.sign(&body_of(&done)))})),
             "malformed",
         );
+        // The other form of the receipt's signature verifies too, and anyone can make it.
+        let high = form(&c.receipts[0], true);
+        c.refuse(edited(json!({"receipt": emb(&high)})), "malformed");
         c.installed(done, &wanted);
-        c.now = due;
+        // Nothing beside the entries: they are the whole history.
+        c.receipts.clear();
         c.write(out, name);
     }
 
-    type Prepare = fn(&mut Case, &Key, &Value);
-    let held: [(&str, &str, i64, Prepare); 5] = [
-        (
-            "delay-unrecorded",
-            "Nobody recorded the proposal",
-            86_400,
-            |_, _, _| {},
-        ),
-        (
-            "delay-recorded-by-another",
-            "A key that is not the ordering home recorded it",
-            86_400,
-            |c, _, p| {
-                let r = c.receipt(&B, p, SEEN);
-                c.receipts.push(r);
-            },
-        ),
-        (
-            "delay-recorded-too-late",
-            "The home recorded it after the window",
-            86_400,
+    type Prepare = fn(&Case, &Key, &Value) -> Value;
+    let held: [(&str, &str, i64, &str, Prepare); 7] = [
+        ("delay-recorded-by-another", "A key that is not the ordering home recorded it", 86_400, "malformed",
+            |c, _, p| c.enact_with(p, &c.receipt(&B, p, SEEN), SEEN + 100)),
+        ("delay-recorded-in-the-homes-name", "Another key signed the receipt in the home's name", 86_400, "badSignature",
             |c, home, p| {
-                let r = c.receipt(home, p, SENT + 301);
-                c.receipts.push(r);
-            },
-        ),
-        (
-            "delay-recorded-elsewhere",
-            "The home's receipt names another entry",
-            86_400,
-            |c, home, _| {
-                let first = c.chain.envs[0].clone();
-                let r = c.receipt(home, &first, SEEN);
-                c.receipts.push(r);
-            },
-        ),
-        (
-            "delay-not-yet",
-            "The wait is over only at a later clock",
-            SEEN + 99,
-            |c, home, p| {
-                let r = c.receipt(home, p, SEEN);
-                c.receipts.push(r);
-            },
-        ),
+                let theirs = envelope(&body_json(&c.receipt(home, p, SEEN)), &B);
+                c.enact_with(p, &theirs, SEEN + 100)
+            }),
+        ("delay-recorded-too-late", "The home recorded it after the window", 86_400, "malformed",
+            |c, home, p| c.enact_with(p, &c.receipt(home, p, SENT + 301), SENT + 401)),
+        ("delay-recorded-too-early", "The home recorded it before it was made", 86_400, "malformed",
+            |c, home, p| c.enact_with(p, &c.receipt(home, p, SENT - 1), SENT + 99)),
+        ("delay-recorded-elsewhere", "The home's receipt names another entry", 86_400, "malformed",
+            |c, home, p| c.enact_with(p, &c.receipt(home, &c.chain.envs[0], SEEN), SEEN + 100)),
+        ("delay-recorded-by-head", "The home's head covers it, and there is no receipt", 86_400, "malformed",
+            |c, home, p| c.enact_with(p, &c.head(home, SEEN), SEEN + 100)),
+        ("delay-not-yet", "The wait is over only at a later clock", SEEN + 99, "malformed",
+            |c, home, p| c.enact_with(p, &c.receipt(home, p, SEEN), SEEN + 100)),
     ];
-    for (name, title, now, prepare) in held {
-        let (mut c, home) = setup(
-            title,
-            "Without the ordering home's signed recording inside 300 s of the entry, or before its time, an enactment does nothing. Nobody signs one, so it stops nothing either: it is set aside until the recording is there and the clock has come to its date.",
-        );
+    for (name, title, now, code, prepare) in held {
+        let (mut c, home) = setup(title, DATED);
         let wanted = c.next(json!({"amend": key(&b)}));
         let p = c.propose("propose", &wanted, sg![a], SENT);
-        prepare(&mut c, &home, &p);
-        c.refuse(c.enact(&p, SEEN + 100), "malformed");
+        c.refuse(prepare(&c, &home, &p), code);
+        if name == "delay-recorded-by-head" {
+            c.heads.push(c.head(&home, SEEN));
+        }
         c.now = now;
         c.write(out, name);
     }
 
+    let (mut c, home) = setup("An enactment without the receipt", DATED);
+    let wanted = c.next(json!({"amend": key(&b)}));
+    let p = c.propose("propose", &wanted, sg![a], SENT);
+    // The receipt is there, beside the entries. That is not enough: another reader may not have it.
+    c.receipts.push(c.receipt(&home, &p, SEEN));
+    let mut body = body_json(&c.enact(&p, SEEN + 100));
+    body.as_object_mut().unwrap().remove("receipt");
+    c.refuse(json!({"body": b64(&canonical(&body))}), "malformed");
+    c.write(out, "delay-unrecorded");
+
     // Anyone can write an enactment, and hand it to a device.
-    let rule = "Nobody signs an enactment, so none can stop the library: one dated ahead is set aside until then, one beside a signed entry counts only where a home's head covers it, and of two the earlier stands.";
+    let rule = "Nobody signs an enactment, so none can stop the library: beside a signed entry it counts only where a home's head covers it.";
     let (mut c, home) = setup("A change is cancelled though an enactment dated a year ahead is there", rule);
     let wanted = c.next(json!({"amend": key(&b)}));
     let p = c.propose("propose", &wanted, sg![a], SENT);
@@ -1558,17 +1545,7 @@ fn delays(out: &mut Out) {
     c.waiting.clear();
     c.write(out, "enactment-a-year-ahead");
 
-    let (mut c, home) = setup("Two enactments of one change", rule);
-    let wanted = c.next(json!({"amend": key(&b)}));
-    let p = c.propose("propose", &wanted, sg![a], SENT);
-    c.receipts.push(c.receipt(&home, &p, SEEN));
-    c.unjudged.push(c.enact(&p, SEEN + 102));
-    c.unjudged.push(c.enact(&p, SEEN + 101));
-    let env = c.enact(&p, SEEN + 100);
-    c.installed(env, &wanted);
-    c.write(out, "enactment-twice");
-
-    let (mut c, home) = setup("An enactment beside a signed entry", rule);
+    let (mut c, home) = setup("An enactment beside a signed entry, and one after it", rule);
     let wanted = c.next(json!({"amend": key(&b)}));
     let p = c.propose("propose", &wanted, sg![a], SENT);
     c.receipts.push(c.receipt(&home, &p, SEEN));
@@ -1576,9 +1553,46 @@ fn delays(out: &mut Out) {
     let act = c.sign(&c.act("act", "publish", sg![a], SEEN + 110));
     c.receipts.push(c.receipt(&home, &act, SEEN + 111));
     c.accept(act);
-    let env = c.enact(&p, SEEN + 120);
+    // The wait was over before the act was made: the enactment has the act's time.
+    c.refuse(c.enact(&p, SEEN + 100), "malformed");
+    c.refuse(c.enact(&p, SEEN + 120), "malformed");
+    let env = c.enact(&p, SEEN + 110);
     c.installed(env, &wanted);
     c.write(out, "enactment-beside-a-signed-entry");
+
+    // A home that signed two receipts for one proposal, at different times.
+    for (name, title, act_at) in [
+        ("enactment-of-two-receipts", "A home recorded one change at two times", None),
+        ("enactment-of-two-receipts-later", "Two receipts, and an entry later than both waits", Some(SEEN + 200)),
+    ] {
+        let (mut c, home) = setup(
+            title,
+            "One change has one enactment at one place, for a home signs one receipt for it. A home that signs two, with different times, makes a second enactment possible: the earlier stands, and of two at one time the lower digest, whatever heads a reader holds. Such a home can so put another enactment in the place of one that stood, and what was built on that is no longer in the history.",
+        );
+        let wanted = c.next(json!({"amend": key(&b)}));
+        let p = c.propose("propose", &wanted, sg![a], SENT);
+        if let Some(at) = act_at {
+            let act = c.sign(&c.act("act", "publish", sg![a], at));
+            c.receipts.push(c.receipt(&home, &act, at));
+            c.accept(act);
+        }
+        let mut two: Vec<Value> = [SEEN, SEEN + 1]
+            .into_iter()
+            .map(|seen| c.enact_with(&p, &c.receipt(&home, &p, seen), act_at.unwrap_or(seen + 100)))
+            .collect();
+        two.sort_by_key(|e| (fstr(e, "issued"), sha(&body_of(e))));
+        let other = two.pop().unwrap();
+        c.installed(two.pop().unwrap(), &wanted);
+        // The home's head is over the other one.
+        c.heads.push(envelope(
+            &json!({"protocol": "colophon/head/5", "account": c.id(),
+                    "authority": {"seq": c.chain.envs.len(), "digest": sha(&body_of(&other))},
+                    "issued": ts(SEEN + 210), "by": home.id}),
+            &home,
+        ));
+        c.unjudged.push(other);
+        c.write(out, name);
+    }
 
     let (mut c, home) = setup(
         "The watcher cancels a waiting change",
@@ -1700,6 +1714,24 @@ fn acts(out: &mut Out) {
     let (mut c, _) = setup("An act nobody recorded");
     c.stops = Some((c.sign(&c.act("act", "note", sg![b], 120)), "held"));
     c.write(out, "act-unrecorded");
+
+    let mut c = Case::new(
+        "The home's head covers an act, and there is no receipt",
+        "Only the ordering home's receipt says when an act was recorded. A head does not: readers that hold different heads would judge the act at different times. So the receipt of an act belongs to the history and is kept and passed on with it. Without it the act waits.",
+        &a,
+    );
+    let home = c.home(&a, 10);
+    let l = c.next(json!({"defaultLevel": "use"}));
+    c.amend(&l, sg![a], 60);
+    let act = c.sign(&c.act("act", "note", sg![a], 120));
+    c.heads.push(envelope(
+        &json!({"protocol": "colophon/head/5", "account": c.id(),
+                "authority": {"seq": c.chain.envs.len() + 1, "digest": sha(&body_of(&act))},
+                "issued": ts(130), "by": home.id}),
+        &home,
+    ));
+    c.stops = Some((act, "held"));
+    c.write(out, "act-recorded-by-head");
 }
 
 /// The ID of an account from its founding law and nonce.
@@ -2144,7 +2176,7 @@ fn departures_while_waiting(out: &mut Out) {
         let env = c.sign(&c.leave(&app, "helper", 0, &[(&app, 0)], sg![b], 150));
         c.left(env, &app, "helper", 0);
 
-        let env = c.enact(&p, 300);
+        let env = c.enact(&p, 230);
         c.installed(env, &wanted);
         c.owned.insert(app.clone(), install(&founding, &replaced));
         let same = holder == key(&b);
@@ -2453,7 +2485,7 @@ fn approvers(out: &mut Out) {
     let env = lets_in(&c, &ci, asks(&c.id(), &late, &late_agree, reads(3_000)), 130);
     c.refuse(env, "badSignature");
     c.write(out, "leave-while-waiting");
-    let env = done.enact(&p, 350);
+    let env = done.enact(&p, 290);
     done.installed(env, &wanted);
     // Written anew by the change, at the revision it brings, and ended all the same.
     done.ended.push((me, id, 3));
@@ -2656,7 +2688,7 @@ fn fields(out: &mut Out, format: &Value) {
         }
         let sign = |c: &Case, edit: Box<dyn Fn(&mut Value)>| {
             if operation == "enact" {
-                let mut body = body_json(&c.enact(&proposal, 120));
+                let mut body = body_json(&c.enact(&proposal, 80));
                 edit(&mut body);
                 return json!({"body": b64(&canonical(&body))});
             }

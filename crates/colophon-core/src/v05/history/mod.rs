@@ -1446,16 +1446,20 @@ impl Folder<'_> {
                 1 => valid.pop(),
                 _ => match &st {
                     Some(s) => {
-                        let alone: Vec<bool> = valid
+                        let loose: Vec<bool> = valid
                             .iter()
-                            .map(|(e, next)| s.is_v1() && state::for_itself(s, e) && !self.followed(next))
+                            .map(|(e, next)| {
+                                s.is_v1()
+                                    && (state::for_itself(s, e) || e.is_enactment())
+                                    && !self.followed(next)
+                            })
                             .collect();
                         let ctx = state::Ctx {
                             heads: self.heads,
                             all: self.fork_entries.get_or_init(|| by_seq_all(self.by_seq)),
                             pending: self.pending,
                             now_ms,
-                            alone: &alone,
+                            loose: &loose,
                         };
                         let standing = state::resolve_conflict(s, &valid, &ctx).or_else(|| {
                             if s.is_v1() {

@@ -119,7 +119,7 @@ pub fn cases(out: &mut Out) {
     c.refuse(env, "malformed");
     let env = c.sign(&c.change("proposeRecovery", &waits, sg![B], 140));
     c.refuse(env, "malformed");
-    let env = c.enact(&p, 200);
+    let env = c.enact(&p, 190);
     c.refuse(env, "malformed");
     c.write(out, "combined-then-no-wait");
 

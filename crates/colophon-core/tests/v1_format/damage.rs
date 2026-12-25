@@ -1,6 +1,6 @@
 //! The signed cases with something in them changed at random and signed again, each with the
 //! core's answer. `scripts/fuzz-format.sh` asks the second reader the same.
-use super::cases::{everyone, records::drawn};
+use super::cases::{everyone, low, records::drawn};
 use super::kit::*;
 use super::{answer, envelopes, files, home};
 use colophon_core::v05::encoding::parse_date;
@@ -222,6 +222,19 @@ fn damaged(case: &Value, signers: &Signers, dice: &mut Dice) -> Option<Value> {
         let old = body_json(env);
         let mut body = old.clone();
         rename(&mut body, &names);
+        // The receipt an enactment carries names the proposal, which may have changed.
+        if let Some(receipt) = body["receipt"].as_str() {
+            let env: Value = serde_json::from_slice(&unb64(receipt)).unwrap();
+            let said = body_json(&env);
+            let mut receipt = said.clone();
+            rename(&mut receipt, &names);
+            if i == target && dice.one_in(2) {
+                change(&mut receipt, &others, dice);
+            }
+            if receipt != said {
+                body["receipt"] = json!(emb(&low(&signers.seal(&env, &receipt))));
+            }
+        }
         if i == target {
             damage(&mut body, &library, signers, &others, dice);
         }

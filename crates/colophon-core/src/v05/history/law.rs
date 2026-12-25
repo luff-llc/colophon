@@ -2,6 +2,7 @@
 //! Each voter signs the adoption statement. The ordinary authority envelope
 //! additionally authenticates the placement of the entry and its public descriptors.
 
+use super::envelope::embedded_bytes;
 use super::state::{self, HeadSet, Outcome, Pending, RECEIPT_WINDOW};
 use super::{keyring::Keyring, Entry, MemberRecord, Objects, Persisted, State};
 use crate::v05::calls::{HISTORY_READ, HOME_PURPOSES, HOME_WRITE};
@@ -9,7 +10,7 @@ use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
 use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::members::{AccessChange, AuthorityHeader};
-use crate::v05::signature::{AuthorityRule, PreparedKeys};
+use crate::v05::signature::{low_s, AuthorityRule, PreparedKeys, RawEnvelope};
 use crate::v05::terms::{Access, Terms, TermsKind};
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -305,14 +306,34 @@ pub fn signed_body_with(
 }
 
 /// Record a proposal after its delay. Its original signers and signed law are checked again.
-pub fn enact_body(state: &State, proposal: &str, issued_ms: i64) -> Result<Vec<u8>> {
+/// In a 1.0 library the entry carries the home's receipt for the proposal, the earliest of
+/// `receipts`, and that determines its `issued`: `issued_ms` says only whether it is time.
+pub fn enact_body(
+    state: &State,
+    receipts: &[Vec<u8>],
+    proposal: &str,
+    issued_ms: i64,
+) -> Result<Vec<u8>> {
     let entry = state.waiting_proposal(proposal)?;
-    law_body(
-        state,
-        json!({"operation":"enact", "proposal":proposal}),
-        &entry.by,
-        issued_ms,
-    )
+    let mut fields = json!({"operation":"enact", "proposal":proposal});
+    if !state.is_v1() {
+        return law_body(state, fields, &entry.by, issued_ms);
+    }
+    let home = state.constitution.proposal_homes.get(proposal);
+    let (received, receipt) = receipts
+        .iter()
+        .filter_map(|bytes| Some((state.law_receipt_time(&entry, home?, bytes).ok()?, bytes)))
+        .min()
+        .ok_or_else(|| malformed("the home's recording of this change is not here yet: sync first"))?;
+    let raw = RawEnvelope::parse_bounded(receipt, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true)?;
+    let receipt = canonical(&json!({
+        "body": STANDARD.encode(&raw.body),
+        "signature": STANDARD.encode(low_s(&raw.signature)?),
+    }))?;
+    fields["receipt"] = json!(STANDARD.encode(receipt));
+    let issued = state.enacted_at(&entry, received);
+    require(issued <= issued_ms, "enactment issued before the law delay ended")?;
+    law_body(state, fields, &entry.by, issued)
 }
 
 fn law_body(state: &State, mut fields: Value, by: &str, issued_ms: i64) -> Result<Vec<u8>> {
@@ -548,13 +569,14 @@ pub const OPERATIONS: &[(&str, &[&str], &[&str])] = &[
     ("act", VOTE, &[]),
     ("leave", VOTE, &["removed", "retained"]),
     ("settle", &["keys", "evidence", "statement", "kept"], &[]),
-    ("enact", &["proposal"], &[]),
+    ("enact", &["proposal", "receipt"], &[]),
 ];
 
 /// How much of the library's day may be used once an entry of each operation is in, in eighths.
 /// What more keys may do has less, so that no key can fill the day and hold off what is done
 /// against it: an end, then a proposal, then a change of law and the end of a wait. A
-/// cancellation has all of it while a change waits ([`IDLE_CANCEL`]).
+/// cancellation has all of it while a change waits ([`IDLE_CANCEL`]). An enactment is not
+/// counted: its proposal was, and at its one time it could not wait for a day with room.
 pub const DAY_EIGHTHS: &[(&str, u64)] = &[
     ("act", 4),
     ("admit", 4),
@@ -565,24 +587,25 @@ pub const DAY_EIGHTHS: &[(&str, u64)] = &[
     ("amend", 8),
     ("cancel", 8),
     ("settle", 8),
-    ("enact", 8),
 ];
 /// The same for a cancellation while nothing waits.
 pub const IDLE_CANCEL: u64 = 4;
 /// How much of the day may be used once a `renew` is in, in eighths.
 pub const RENEW: u64 = 4;
 
-/// Whether a law entry has the fields of its operation, before anything in them is read.
-fn check_operation(body: &Value) -> Result<()> {
+/// Whether a law entry has the fields of its operation, before anything in them is read. In a
+/// library from before 1.0 (not `v1`) an enactment carries no receipt.
+fn check_operation(body: &Value, v1: bool) -> Result<()> {
     const HEADER: &[&str] = &["protocol", "seq", "previous", "issued", "by", "kind", "revision", "operation"];
     let (_, required, optional) = OPERATIONS
         .iter()
         .find(|(name, ..)| body["operation"] == *name)
         .ok_or_else(|| malformed("unreadable law operation"))?;
-    for field in *required {
+    let required = if v1 || body["operation"] != "enact" { *required } else { &["proposal"] };
+    for field in required {
         require(body.get(field).is_some(), &format!("missing field: {field}"))?;
     }
-    let has = |field: &str| HEADER.iter().chain(*required).chain(*optional).any(|known| *known == field);
+    let has = |field: &str| HEADER.iter().chain(required).chain(*optional).any(|known| *known == field);
     let other = body.as_object().into_iter().flatten().find(|(field, _)| !has(field));
     require(other.is_none(), &format!("unexpected field in a law entry: {other:?}"))
 }
@@ -1595,7 +1618,7 @@ impl State {
 
     /// Every signed change of law still waiting out the law's delay: its ID, who signed it,
     /// when it was issued and its fields (`operation`, `members`, `removed`, `access`).
-    pub(crate) fn waiting_proposals(&self) -> Vec<(String, String, i64, Value)> {
+    pub fn waiting_proposals(&self) -> Vec<(String, String, i64, Value)> {
         self.constitution
             .proposals
             .iter()
@@ -1615,21 +1638,14 @@ impl State {
         heads: &HeadSet,
         drafted: impl Fn(&str) -> Option<i64>,
     ) -> Vec<(String, i64, i64)> {
-        let law = self.law_in_force();
         self.waiting_proposals()
             .into_iter()
-            .filter_map(|(id, _, issued, value)| {
+            .filter_map(|(id, _, issued, _)| {
                 let entry = self.waiting_proposal(&id).ok()?;
                 let home = self.constitution.proposal_homes.get(&id);
                 let signed = self.recording_time(&entry, home, pending, heads).ok();
                 let recorded = signed.into_iter().chain(drafted(&id)).min()?;
-                let delay = if value["operation"] == "proposeRecovery" {
-                    law.recovery_delay
-                } else {
-                    law.amend_delay
-                };
-                let delay = i64::try_from(delay).unwrap_or(i64::MAX).saturating_mul(1000);
-                Some((id, issued, recorded.saturating_add(delay)))
+                Some((id, issued, self.due(&entry, recorded)))
             })
             .collect()
     }
@@ -1701,6 +1717,32 @@ impl State {
         Ok(at)
     }
 
+    /// When a proposal the ordering home recorded at `received` has waited out its delay.
+    fn due(&self, proposal: &Entry, received: i64) -> i64 {
+        let law = self.law_in_force();
+        let recovery = proposal.env.value["operation"] == "proposeRecovery";
+        let delay = if recovery { law.recovery_delay } else { law.amend_delay };
+        received.saturating_add(i64::try_from(delay).unwrap_or(i64::MAX).saturating_mul(1000))
+    }
+
+    /// The one `issued` an enactment of it has here in a 1.0 library. Nobody signs an enactment,
+    /// so with a choice of times anyone could write a second one that stands before the first.
+    fn enacted_at(&self, proposal: &Entry, received: i64) -> i64 {
+        self.due(proposal, received).max(self.last_issued())
+    }
+
+    /// When the home that was held with the proposal recorded it, by the receipt its enactment
+    /// carries. The signature is the low one of its two forms: anyone can turn one into the
+    /// other, and the entry would have another digest.
+    fn carried_receipt_time(&self, proposal: &Entry, receipt: &[u8]) -> Result<i64> {
+        let home = self.constitution.proposal_homes.get(&proposal.env.digest);
+        let home = home.ok_or_else(|| malformed("no home orders the proposal"))?;
+        let received = self.law_receipt_time(proposal, home, receipt)?;
+        let raw = RawEnvelope::parse_bounded(receipt, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true)?;
+        require(low_s(&raw.signature)? == raw.signature, "the receipt's signature has a high s")?;
+        Ok(received)
+    }
+
     fn recording_time(
         &self,
         entry: &Entry,
@@ -1718,6 +1760,11 @@ impl State {
         let receipt = receipts
             .filter_map(|bytes| self.law_receipt_time(entry, home, bytes).ok())
             .min();
+        // Heads come and go, so in a 1.0 library they date nothing: readers that hold different
+        // ones would judge an act at different times.
+        if self.is_v1() {
+            return receipt.ok_or_else(held);
+        }
 
         // For an act, the candidate is the next entry and has not been applied. For enactment,
         // the proposal is already on the verified prefix and a later head can cover it too.
@@ -1801,7 +1848,7 @@ impl State {
     fn law_fields(&self, entry: &Entry) -> Result<(String, Obj)> {
         let (_, mut fields) = AuthorityHeader::split(entry.env.value.clone())?;
         if entry.is_v1() {
-            check_operation(&entry.env.value)?;
+            check_operation(&entry.env.value, self.is_v1())?;
         }
         let revision = fields.uint("revision")?;
         require(
@@ -1820,9 +1867,14 @@ impl State {
     ) -> std::result::Result<Self, Outcome> {
         let (operation, mut fields) = self.law_fields(entry)?;
         let enact = operation == "enact";
+        let mut receipt = None;
         let waiting;
         let (proposal, operation, mut fields) = if enact {
             waiting = self.waiting_proposal(&fields.digest("proposal")?)?;
+            if self.is_v1() {
+                let carried = fields.value("receipt")?;
+                receipt = Some(embedded_bytes(&carried, "receipt", bounds::RECEIPT_ENVELOPE)?);
+            }
             fields.finish_closed()?;
             require(
                 entry.env.primary.is_none() && entry.by == waiting.by,
@@ -2110,19 +2162,23 @@ impl State {
                 }
                 let now = amendment_model_time(now_ms);
                 let made_at = if enact {
-                    let home = self.constitution.proposal_homes.get(&proposal.env.digest);
-                    let received = self.recording_time(proposal, home, pending, heads)?;
-                    let delay = if recovery {
-                        current.recovery_delay
-                    } else {
-                        current.amend_delay
-                    };
                     // The model uses seconds. Enforce the signed clocks at full wire precision.
-                    let due = i128::from(received) + i128::from(delay) * 1000;
-                    require(
-                        i128::from(entry.issued) >= due,
-                        "enactment issued before the law delay ended",
-                    )?;
+                    let received = if let Some(receipt) = &receipt {
+                        let received = self.carried_receipt_time(proposal, receipt)?;
+                        require(
+                            entry.issued == self.enacted_at(proposal, received),
+                            "an enactment is issued when the wait ends, or with the entry before it if that is later",
+                        )?;
+                        received
+                    } else {
+                        let home = self.constitution.proposal_homes.get(&proposal.env.digest);
+                        let received = self.recording_time(proposal, home, pending, heads)?;
+                        require(
+                            entry.issued >= self.due(proposal, received),
+                            "enactment issued before the law delay ended",
+                        )?;
+                        received
+                    };
                     if now_ms < entry.issued {
                         return Err(Outcome::Held("law enactment is in the future".into()));
                     }
