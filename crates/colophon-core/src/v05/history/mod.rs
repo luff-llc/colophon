@@ -585,11 +585,10 @@ impl Persisted {
     ) -> Result<State, state::Outcome> {
         let recording = recording.map(|at| (entry.env.digest.clone(), at));
         let heads = state::HeadSet::default();
-        if entry.settles().is_none() {
-            let pending = state::Pending { recording, ..Default::default() };
-            return state::apply(s, entry, &pending, &heads, now_ms);
-        }
-        let held = self.objects().cloned().unwrap_or_default();
+        let pending = state::Pending { recording: recording.clone(), ..Default::default() };
+        // Before the history is read for it, it has to hold where it stands.
+        let next = state::apply(s, entry, &pending, &heads, now_ms)?;
+        let Some(held) = self.objects().filter(|_| entry.settles().is_some()) else { return Ok(next) };
         let mut by_seq: BTreeMap<u64, Vec<Result<Entry, Failure>>> = BTreeMap::new();
         for e in held.entries.iter().filter_map(|bytes| parse_entry(bytes).ok()) {
             by_seq.entry(e.seq).or_default().push(Ok(e));

@@ -765,6 +765,21 @@ impl HomeState {
         });
         Ok(())
     }
+    /// Ask for this home's signature under the receipt of an entry. An earlier request stands.
+    fn draft_law_receipt(&mut self, account: &str, entry: &str, now_ms: i64) -> Result<()> {
+        let draft = ReceiptToSign {
+            object: entry.to_owned(),
+            body: canonical(&json!({
+                "protocol": "colophon/receipt/5",
+                "account": account,
+                "object": entry,
+                "received": crate::v05::write::format_date(now_ms),
+                "by": self.home,
+            }))?,
+        };
+        self.drafts.entry(entry.to_owned()).or_insert(draft);
+        Ok(())
+    }
     fn store_law_receipt(&mut self, target: &str, bytes: &[u8]) -> Result<()> {
         if self
             .pending
@@ -2169,17 +2184,7 @@ fn admit_entry(
     if let Some(bytes) = receipt {
         next.store_law_receipt(&env.digest, &bytes)?;
     } else if local_recording {
-        let draft = ReceiptToSign {
-            object: env.digest.clone(),
-            body: canonical(&json!({
-                "protocol": "colophon/receipt/5",
-                "account": st.account.as_str(),
-                "object": env.digest,
-                "received": crate::v05::write::format_date(now_ms),
-                "by": next.home,
-            }))?,
-        };
-        next.drafts.entry(env.digest.clone()).or_insert(draft);
+        next.draft_law_receipt(st.account.as_str(), &env.digest, now_ms)?;
     }
     objects.pending = next.pending.iter().map(|p| p.envelope.clone()).collect();
     let checkpoint = match verdict
@@ -2384,6 +2389,27 @@ fn admit_candidate(
         .objects()
         .map(|o| o.heads.clone())
         .unwrap_or_default();
+    // A `settle` that turns on its recording is held for it, and the fork stands until it has one.
+    let recorded = || next.pending.iter().any(|p| p.kind == "receipt" && p.target == entry.env.digest);
+    if fork.is_some() && entry.settles().is_some() && !recorded() {
+        let before = state_found_by(persisted, entry, now_ms)?;
+        let records = |home: super::law::RecordingHome| home.id == next.home && home.records_at(now_ms);
+        if before.law_recording_home().is_some_and(records) && persisted.turns_on_recording(&before, entry, now_ms) {
+            persisted
+                .preview(&before, entry, Some(now_ms), now_ms)
+                .map_err(|outcome| step_failure(entry, &outcome))?;
+            if entry.issued > now_ms {
+                return Err(Refusal::Early);
+            }
+            if entry.issued < now_ms.saturating_sub(WINDOW) {
+                return Err(Refusal::Late);
+            }
+            next.draft_law_receipt(before.account.as_str(), &entry.env.digest, now_ms)?;
+            let objects = Objects { entries: vec![incoming.to_vec()], pending, ..Default::default() };
+            next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms));
+            return Ok(Vec::new());
+        }
+    }
     // Valid in its place: the entry's own branch, from the genesis, verifies through it.
     let mut chain = ancestry(held, parent);
     chain.push(incoming.to_vec());
