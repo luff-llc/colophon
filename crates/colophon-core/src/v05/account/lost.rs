@@ -13,7 +13,7 @@ use super::{Account, Identity};
 use crate::v05::history::home::verify_branch;
 use crate::v05::history::{parse_entry, Entry, Objects, State};
 use crate::v05::records::{EpochKeys, OperationHeader, Outcome, RecordAuthority};
-use crate::v05::{Failure, Result};
+use crate::v05::{suggest, Failure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -238,7 +238,7 @@ impl Account {
         let waiting = self.waiting_records(&histories, false);
         let (done, again) = self.to_write_again(&waiting, &histories);
         out.waiting = (waiting.len() - done) as u64;
-        // What is made here only to see that it can be is dropped.
+        // Made only to see that it can be, and dropped unsigned: it changes nothing here, and nobody is given it.
         out.again = self.next_again(again, [0; 32]).map_or(0, |(_, left)| left as u64);
         (!out.changes.is_empty() || out.waiting > 0).then_some(out)
     }
@@ -361,7 +361,7 @@ impl Account {
         let mut taken: BTreeSet<&str> = BTreeSet::new();
         let mut renamed: BTreeMap<String, String> = BTreeMap::new();
         // What was written again can come second too, and says the same under another key or seq. Two that say the
-        // same under one key and seq are two.
+        // same under one key and seq are two. Two made under different ones in the same millisecond count as one.
         let mut said: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut times: BTreeMap<(String, u64, usize), usize> = BTreeMap::new();
         // Files are sealed with the key that lost too, and what names one goes with it.
@@ -377,7 +377,7 @@ impl Account {
             let same = said.entry(says).or_default();
             *nth += 1;
             if let Some(id) = same.get(*nth - 1) {
-                renamed.insert(w.id.clone(), id.clone());
+                renamed.extend(ids(&w.id, &operation).into_iter().zip(ids(id, &operation)));
                 done += 1;
                 continue;
             }
@@ -394,7 +394,7 @@ impl Account {
             });
             if let Some((j, new)) = again.and_then(|j| Some((j, j.id.as_ref()?))) {
                 taken.insert(&j.path);
-                renamed.insert(w.id.clone(), new.clone());
+                renamed.extend(ids(&w.id, &operation).into_iter().zip(ids(new, &operation)));
                 same.push(new.clone());
                 done += 1;
                 continue;
@@ -405,7 +405,7 @@ impl Account {
                 out.push((w, operation));
                 continue;
             }
-            left.insert(w.id.clone());
+            left.extend(ids(&w.id, &operation));
             if file {
                 each_string(&mut operation["payload"], &mut |s| {
                     // A digest: the file's own, or a part's.
@@ -430,11 +430,12 @@ impl Account {
                 let (kind, payload) = (operation["kind"].as_str().unwrap_or_default(), operation["payload"].clone());
                 match self.prepare_record(&w.namespace, kind, payload, w.level, Some(w.created.1), seed) {
                     Ok(Ok(action)) => return Ok((Some(action), again.len() - at)),
-                    Ok(Err(_)) | Err(Failure::Refused(_) | Failure::Malformed(_)) => {}
+                    // Not this member's to write any more, or not as the records stand: it stays, and is still counted.
+                    Ok(Err(_)) | Err(Failure::Refused(_) | Failure::Rule(_) | Failure::Malformed(_)) => {}
                     Err(e) => failed = failed.or(Some(e)),
                 }
             }
-            passed.insert(w.id.clone());
+            passed.extend(ids(&w.id, operation));
         }
         failed.map_or(Ok((None, 0)), Err)
     }
@@ -453,6 +454,13 @@ impl Account {
 fn names_a_file(operation: &Value) -> bool {
     let of = |v: &Value| v["kind"].as_str().is_some_and(|k| k.starts_with("colophon.blob"));
     of(operation) || operation["payload"]["children"].as_array().is_some_and(|all| all.iter().any(of))
+}
+
+/// The IDs others may name `operation` by: its own, and those the records of a suggestion take effect under.
+fn ids(id: &str, operation: &Value) -> Vec<String> {
+    let made = operation["payload"]["children"].as_array().filter(|_| operation["kind"] == suggest::KIND);
+    let made = (0..made.map_or(0, Vec::len)).map(|at| suggest::child_id(id, at));
+    std::iter::once(id.to_owned()).chain(made).collect()
 }
 
 /// Whether `operation` names one of `ids`.

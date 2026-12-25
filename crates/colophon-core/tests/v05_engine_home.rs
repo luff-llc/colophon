@@ -15,6 +15,7 @@ use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Ste
 use colophon_core::v05::account::CameSecond;
 use colophon_core::v05::engine::Engine;
 use colophon_core::v05::records::Level;
+use colophon_core::v05::suggest;
 use colophon_core::v05::write::SignatureResult;
 use colophon_core::v05::write::records::NamespaceDeclaration;
 use serde_json::{json, Value};
@@ -702,6 +703,20 @@ fn what_waited_is_written_again_as_the_library_takes_it() {
     engine_write(&mut ours, &mut host, &two_src, "work", "request", json!({"id": "q", "text": "first"}));
     let first = id(&ours, "first");
     engine_write(&mut ours, &mut host, &two_src, "work", "request", json!({"id": "q", "text": "second", "basis": first}));
+    // A suggestion with an earlier date, the answer to it, and what was written over the record it made.
+    let seed = host.fresh();
+    let children = json!({"children": [{"kind": "request", "payload": {"id": "s", "text": "suggested"}}]});
+    let made = ours.account().begin_write_claimed("work", suggest::KIND, children, Level::Propose, Some(NOW - 500), seed);
+    engine_finish(&mut ours, &host, &two_src, made.unwrap().unwrap());
+    let asked_for = ours.account().records().iter().find_map(|r| {
+        let header = colophon_core::v05::records::OperationHeader::parse(&r.bytes).unwrap().0;
+        (header.level == Level::Propose).then_some(header.id)
+    });
+    let asked_for = asked_for.unwrap();
+    let yes = ours.account().begin_resolution("work", true, std::slice::from_ref(&asked_for), host.fresh()).unwrap();
+    engine_finish(&mut ours, &host, &two_src, yes);
+    let made = suggest::child_id(&asked_for, 0);
+    engine_write(&mut ours, &mut host, &two_src, "work", "request", json!({"id": "s", "text": "over it", "basis": made}));
     clean(&mut one, &one_src, &mut s, &host, NOW + 3_000);
     clean(&mut theirs, &one_src, &mut s, &host, NOW + 3_000);
     clean(&mut ours, &two_src, &mut s, &host, NOW + 4_000);
@@ -709,7 +724,7 @@ fn what_waited_is_written_again_as_the_library_takes_it() {
     let locked = member_engine(&s.f, &host, &two_src, &laptop, NOW + 4_000);
     assert_eq!(told(&locked).map(|t| t.1), Some(0));
     unlock(&mut ours, &host, &laptop);
-    assert_eq!(told(&ours), Some((4, 2)), "the record they wrote over, and what names it, stay");
+    assert_eq!(told(&ours), Some((7, 5)), "the record they wrote over, and what names it, stay");
 
     // The first is written again, under a key that comes second too.
     rekey(&mut two, &two_src, &mut host, NOW + 5_500);
@@ -718,14 +733,14 @@ fn what_waited_is_written_again_as_the_library_takes_it() {
     unlock(&mut ours, &host, &laptop);
     let again = ours.account().begin_write_again(host.fresh()).unwrap().unwrap();
     engine_finish(&mut ours, &host, &two_src, again);
-    assert_eq!(told(&ours), Some((3, 1)));
+    assert_eq!(told(&ours), Some((6, 4)));
     assert_ne!(id(&ours, "first"), first);
     rekey(&mut one, &one_src, &mut host, NOW + 5_000);
     clean(&mut one, &one_src, &mut s, &host, NOW + 7_000);
     clean(&mut ours, &two_src, &mut s, &host, NOW + 8_000);
     unlock(&mut ours, &host, &laptop);
-    assert_eq!(told(&ours), Some((4, 2)), "the first and its copy are one");
-    for left in [1, 0] {
+    assert_eq!(told(&ours), Some((7, 5)), "the first and its copy are one");
+    for left in [4, 3, 2, 1, 0] {
         let again = ours.account().begin_write_again(host.fresh()).unwrap().unwrap();
         engine_finish(&mut ours, &host, &two_src, again);
         assert_eq!(told(&ours), Some((2 + left, left)));
@@ -736,8 +751,13 @@ fn what_waited_is_written_again_as_the_library_takes_it() {
     unlock(&mut theirs, &host, &phone);
     for e in [&ours, &theirs] {
         let admitted = serde_json::to_value(e.view("work").unwrap()).unwrap()["value"]["admitted"].clone();
-        let texts: Vec<_> = admitted.as_array().unwrap().iter().map(|o| o["payload"]["text"].clone()).collect();
-        assert_eq!(texts, ["asked", "theirs", "first", "second"], "{admitted}");
+        let texts = admitted.as_array().unwrap().iter().map(|o| o["payload"]["text"].clone());
+        let texts: Vec<_> = texts.filter(|text| !text.is_null()).collect();
+        assert_eq!(texts, ["asked", "theirs", "first", "second", "over it"], "{admitted}");
+        let (suggested, over) = (&admitted[4], &admitted[5]);
+        let date = colophon_core::v05::encoding::parse_date(suggested["created"].as_str().unwrap());
+        assert_eq!((&suggested["kind"], date), (&json!(suggest::KIND), Some(NOW - 500)));
+        assert_eq!(over["payload"]["basis"], suggest::child_id(suggested["id"].as_str().unwrap(), 0));
         assert_eq!(admitted[3]["payload"]["basis"], id(e, "first"));
     }
 }
