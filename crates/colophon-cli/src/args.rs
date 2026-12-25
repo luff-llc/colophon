@@ -22,9 +22,10 @@ keeping a library (in its own --dir):
                       needs for its links to be checked elsewhere; --expires makes a test library
   address             the library's address, for another device to open it
   approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w|never]
-       [--service <audience> --purposes a,b] [--check <its check>] [--yes] [--dry-run]
+       [--service <audience> --purposes a,b [--no-sessions]] [--check <its check>] [--yes] [--dry-run]
                       let in the app, agent or device that printed <request>: never more than
-                      it asked; --read/--propose/--write give it less, --expires says when it
+                      it asked; --read/--propose/--write/--service give only what they name,
+                      --no-sessions keeps it from starting sessions there, --expires says when it
                       ends (an agent's or server's access ends after 30 days unless you say
                       another time, or never); with no terminal to ask on it needs --yes. <request> may be the ID
                       `requests` shows for a device waiting at the library's home:

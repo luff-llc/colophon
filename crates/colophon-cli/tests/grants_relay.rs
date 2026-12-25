@@ -129,6 +129,53 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     let e = give(reader["request"].as_str().unwrap(), &[]).unwrap_err();
     assert!(e.detail().contains("opens none"), "{e:?}");
 
+    // Whoever asks for a service and the library's records gets only what the owner names.
+    let both = |label: &str, root: &Path| {
+        run(root, p, &[
+            "request", "--account", &account, "--home", &home, "--label", label, "--read", "notes",
+            "--service", STAGING, "--purposes", "deploy",
+        ])["request"].as_str().unwrap().to_string()
+    };
+    let greedy = tmp.join("a5");
+    let line = both("Greedy", &greedy);
+    let given = run(&owner, p, &[&["approve", line.as_str(), "--yes"], &staging[..]].concat());
+    assert!(given["granted"]["records"].is_null(), "{given}");
+    assert_eq!(given["asked"]["records"][0]["namespace"], "notes", "{given}");
+    assert_eq!(given["notGiven"].as_array().unwrap().len(), 1, "{given}");
+    assert_eq!(run(&greedy, p, &["read", "notes"])["reason"], "notGranted");
+    // The lead, who opens none of the library, can now give the service such a request asks for.
+    let given = give(&both("Greedy too", &tmp.join("a6")), &staging).unwrap();
+    assert!(given["granted"]["records"].is_null(), "{given}");
+    // The service without its own short sessions, when the owner says so.
+    let line = ask("Alone", &tmp.join("a9"), STAGING, "deploy");
+    let given = run(&owner, p, &[&["approve", line.as_str(), "--yes", "--no-sessions"], &staging[..]].concat());
+    assert!(given["granted"]["depth"].is_null() && given["notGiven"].to_string().contains("sessions"), "{given}");
+    let kept = tmp.join("a9-session");
+    let kept = kept.to_str().unwrap();
+    let session = ["session", "start", "--service", STAGING, "--purposes", "deploy", "--for", "30m", "--out", kept];
+    let kept = refused(&tmp.join("a9"), p, &session);
+    assert!(kept.starts_with("notNarrower"), "{kept}");
+    // Named, both are given.
+    let line = both("Both", &tmp.join("a7"));
+    let given = run(&owner, p, &[&["approve", line.as_str(), "--yes", "--read", "notes"], &staging[..]].concat());
+    assert_eq!(given["notGiven"], serde_json::json!([]), "{given}");
+    run(&tmp.join("a7"), p, &["read", "notes"]);
+
+    // A request made for another library is refused before anyone is asked, whatever is named.
+    let other = run(&tmp.join("other"), p, &["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let other = other["account"].as_str().unwrap().to_string();
+    let elsewhere = run(&tmp.join("a8"), p, &[
+        "request", "--account", &other, "--home", &format!("{ORIGIN}/v1/libraries/{other}"), "--label", "Elsewhere",
+        "--read", "notes", "--service", STAGING, "--purposes", "deploy",
+    ])["request"].as_str().unwrap().to_string();
+    let before = run(&owner, p, &["members"])["members"].as_array().unwrap().len();
+    for more in [&["--dry-run"][..], &["--yes"], &[&staging[..], &["--yes"]].concat()] {
+        let said = refused(&owner, p, &[&["approve", elsewhere.as_str()], more].concat());
+        assert!(said.contains("another library"), "{more:?}: {said}");
+    }
+    assert_eq!(run(&owner, p, &["members"])["members"].as_array().unwrap().len(), before);
+    run(&tmp.join("other"), p, &["approve", &elsewhere, "--read", "notes", "--yes"]);
+
     // The deploy gate is a server the owner let in; it judges calls from the library's history.
     let gate_ask = run(&gate, p, &[
         "request", "--account", &account, "--home", &home, "--label", "Gate", "--role", "server", "--read", "notes",
@@ -177,7 +224,7 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     assert!(members.contains(STAGING), "members says what each may do: {members}");
     let last = run(&agent, p, &sign)["call"].as_str().unwrap().to_string();
     let removed = run(&owner, p, &["keys", "remove", "Lead agent", "--yes"]);
-    assert_eq!(removed["losesAccess"].as_array().unwrap().len(), 1, "{removed}");
+    assert_eq!(removed["losesAccess"].as_array().unwrap().len(), 2, "{removed}");
     let gone = check(&last, STAGING).unwrap_err();
     assert_eq!(gone.reason(), "revoked", "{gone:?}");
     assert!(try_run(&agent, p, &sign).is_err(), "the agent the lead let in is out");
