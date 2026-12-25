@@ -287,6 +287,10 @@ fn the_bounds_listed_are_the_bounds_read() {
     }
     assert_eq!(format()["founding"]["rateEighths"], shares);
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
+    use colophon_core::v05::suggest;
+    let suggestion = &format()["suggestion"];
+    assert_eq!(suggestion["kind"], suggest::KIND);
+    assert_eq!([&suggestion["most"], &suggestion["largest"], &suggestion["longestText"]], [suggest::MAX_CHILDREN, suggest::MAX_BYTES, suggest::MAX_TEXT]);
     let rule = &format()["rule"];
     assert_eq!(rule["format"], rules::RULE_FORMAT);
     assert_eq!(rule["documentBytes"], rules::MAX_DOCUMENT);
