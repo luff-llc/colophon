@@ -44,9 +44,11 @@ use super::history::law::Retained;
 use super::history::{verify_history, MemberRecord, Objects, Persisted, State, Stop};
 use super::ids::{is_key_id, AccountId};
 use super::signature::RawEnvelope;
+use super::suggest;
 use super::terms::{valid_namespace, Access};
 use super::vault::{EcdhOutput, SealedBox, VaultPublic, VaultSeed};
 use super::{bad_signature, malformed, require, Failure, Reason, Result, Unknown};
+use colophon_law::rules::Answer;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -399,6 +401,14 @@ pub fn admit_opened(
         .get("kind")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    // A suggestion of several records asks for the right to suggest each of them, and for no other.
+    if kind == suggest::KIND {
+        let each = plaintext["payload"]["children"].as_array().into_iter().flatten();
+        return each
+            .map(|child| admit_opened(child, entry, terms))
+            .find(|admission| *admission != Admission::Admitted)
+            .unwrap_or(Admission::Admitted);
+    }
     if entry
         .kinds
         .as_ref()
@@ -862,7 +872,7 @@ impl RecordAuthority {
                         continue;
                     };
                     for (rid, sb) in seals {
-                        if let Ok(sb) = serde_json::from_value::<SealedBox>(sb.clone()) {
+                        if let Ok(sb) = super::encoding::from_signed::<SealedBox>(sb) {
                             // Every one is kept: a later share repairs a bad one, and
                             // never takes the place of a good one.
                             let held = recipients.entry(rid.clone()).or_default();
@@ -1006,6 +1016,21 @@ impl RecordAuthority {
         };
         (changed_kinds && document(acked) != document(header.authority))
             || (restricted && admit_opened(&plaintext, grant, &member.terms) != Admission::Admitted)
+    }
+    /// Whether an opened record, or one an import batch carries, is of a kind whose document at
+    /// the authority it cites is written in a later language than this reader knows.
+    pub(crate) fn of_newer_kind(&self, namespace: &str, cited: u64, plaintext: &Value) -> bool {
+        let newer = |record: &Value| {
+            record["kind"]
+                .as_str()
+                .and_then(|kind| self.state.kind_at(namespace, kind, cited))
+                .is_some_and(|kind| !kind.readable())
+        };
+        newer(plaintext)
+            || ([crate::imports::BATCH_KIND, suggest::KIND].iter().any(|kind| plaintext["kind"] == *kind)
+                && plaintext["payload"]["children"]
+                    .as_array()
+                    .is_some_and(|children| children.iter().any(newer)))
     }
     /// Whether the verified prefix is writable. Unauthenticated suffix diagnostics do not
     /// block a write. A held entry is `unavailable` and a fork is `refused:fork`.
@@ -1537,6 +1562,8 @@ pub enum ProposalState {
         by: String,
         /// The accept's fold position `(clock, author, id)`: where the proposal is folded.
         at: (u64, String, String),
+        /// The authority entry the accept cites: it decides the accepter's standing.
+        authority: u64,
     },
     /// The first valid resolution is a `decline`.
     Declined {
@@ -1568,6 +1595,15 @@ pub struct ProposalStatus {
     /// Operation IDs of resolutions naming this proposal that are not valid (the resolver may
     /// not write the kind, or its clock does not exceed the proposal's).
     pub ignored: Vec<String>,
+}
+impl ProposalStatus {
+    /// Each record it would write, by kind and payload: those of a suggestion of several, or its own.
+    pub fn records(&self) -> Vec<(&str, &Value)> {
+        if self.kind == suggest::KIND {
+            return suggest::children(&self.payload).into_iter().map(|child| (child.kind, child.payload)).collect();
+        }
+        vec![(&self.kind, &self.payload)]
+    }
 }
 /// A resolution naming a proposal the reader lacks: held for it (§11.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1862,15 +1898,22 @@ fn judge_candidate(
     // For a continuing member the law checked at the cited interval applies. What a change
     // of law said is kept stays, also where that change left its grant and made it hold
     // nothing: with another holder, out of its reach, or at the level only owners have.
-    if interval == Some(Retained::Lost)
-        || (member.revoked_seq.is_none()
-            && interval.is_none()
-            && !(auth.state().member_granted_at(&hd.author, false, hd.created.1)
-                && auth
-                    .state()
-                    .law_allows_records_at(&hd.author, &hd.namespace, needed, hd.created.1)))
-    {
-        j.outcome = Outcome::Refused("notGranted");
+    let state = auth.state();
+    let allowed = if interval == Some(Retained::Lost) {
+        Answer::No
+    } else if member.revoked_seq.is_some() || interval.is_some() {
+        Answer::Yes
+    } else if state.member_granted_at(&hd.author, false, hd.created.1) {
+        state.law_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
+    } else {
+        Answer::No
+    };
+    if allowed != Answer::Yes {
+        // A record that turns on a rule this version cannot run is held alone.
+        j.outcome = match allowed {
+            Answer::Unknown => Outcome::NewerFormat,
+            _ => Outcome::Refused("notGranted"),
+        };
         return j;
     }
     let entry = member.record_entry_at(&hd.namespace, hd.authority);
@@ -1993,10 +2036,26 @@ fn judge_candidate(
                         {
                             j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
                         }
+                        Some(pt)
+                            if auth.state.is_v1()
+                                && pt["kind"] == suggest::KIND
+                                && (hd.level != Level::Propose
+                                    || suggest::read(&pt["payload"], auth.kinds(&hd.namespace).is_some()).is_err()) =>
+                        {
+                            j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
+                        }
                         Some(pt) => {
                             let scope = match entry {
                                 Some(e) => admit_opened(&pt, e, &member.terms),
                                 None => Admission::Refused(Reason::NotGranted),
+                            };
+                            let scope = match scope {
+                                Admission::Admitted
+                                    if auth.of_newer_kind(&hd.namespace, hd.authority, &pt) =>
+                                {
+                                    Admission::NewerFormat
+                                }
+                                scope => scope,
                             };
                             match scope {
                                 Admission::Refused(r) => {
@@ -3044,6 +3103,30 @@ pub(crate) fn judge_extend(
     Some(Extended { proposals_refolded })
 }
 
+/// Whether this answer to a proposal counts. Where only some may write a field it holds, only
+/// they settle it: a member picks its own clock, so anyone else's no could come before their yes.
+pub(crate) fn may_settle(
+    auth: &RecordAuthority,
+    p: &ProposalStatus,
+    resolver: &str,
+    accept: bool,
+    authority: u64,
+) -> bool {
+    let state = auth.state();
+    let by = super::kinds::Writer {
+        // Who may write it needs only a yes; a no is the answer of whoever gives it.
+        author: if accept { &p.proposer } else { resolver },
+        accepter: Some(resolver),
+        controller: state.member_is_controller_at(resolver, authority),
+        unsettled: false,
+    };
+    p.records().iter().all(|(kind, payload)| {
+        state
+            .kind_at(&p.namespace, kind, authority)
+            .is_none_or(|kind| kind.may_settle(payload, by))
+    })
+}
+
 /// The §11.6 fold over the admitted, authenticated records.
 fn fold_proposals(
     auth: &RecordAuthority,
@@ -3093,6 +3176,7 @@ fn fold_proposals(
         }
     }
     let mut held_res = Vec::new();
+    let mut withdrawn = BTreeSet::new();
     for r in &live {
         if r.level != Some(Level::Write) {
             continue;
@@ -3123,19 +3207,33 @@ fn fold_proposals(
             let may_write = auth.member(resolver).is_some_and(|m| {
                 m.record_entry_at(ns, r.authority).is_some_and(|e| {
                     e.access >= Access::Write
-                        && e.kinds.as_ref().is_none_or(|k| k.contains(&p.kind))
+                        && e.kinds.as_ref().is_none_or(|k| {
+                            p.records().iter().all(|(kind, _)| k.iter().any(|x| x == kind))
+                        })
                 })
             });
-            if !may_write || r.clock <= p.clock {
+            let settles = may_settle(auth, p, resolver, accept, r.authority);
+            // Its proposer may take it back, which holds until someone who may settles it, either way.
+            let takes_back = !settles
+                && !accept
+                && *resolver == p.proposer
+                && p.state == ProposalState::Pending;
+            if !may_write || !(settles || takes_back) || r.clock <= p.clock {
                 p.ignored.push(rid.clone());
                 continue;
             }
-            if p.state == ProposalState::Pending {
+            let this = (ns.clone(), p.id.clone());
+            let taken_back = withdrawn.remove(&this);
+            if takes_back {
+                withdrawn.insert(this);
+            }
+            if p.state == ProposalState::Pending || taken_back {
                 p.state = if accept {
                     ProposalState::Accepted {
                         resolution: rid.clone(),
                         by: resolver.clone(),
                         at: (r.clock, resolver.clone(), rid.clone()),
+                        authority: r.authority,
                     }
                 } else {
                     ProposalState::Declined {
@@ -3278,7 +3376,7 @@ impl Outcome {
                     .map_or_else(|| malformed(*r), |x| Failure::Refused(*x)),
             ),
             Self::Held(w) => Some(Failure::Unavailable(format!("held: {w}"))),
-            Self::NewerFormat => Some(Failure::NewerFormat("unknown condition operator".into())),
+            Self::NewerFormat => Some(Failure::NewerFormat("a condition or a kind this version does not know".into())),
             Self::Invalid(c) => Some(malformed(c.clone())),
         }
     }

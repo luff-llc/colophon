@@ -1,6 +1,7 @@
 //! Deterministic domain reducers and generated operation/query specifications.
 use crate::model::OperationView;
 use crate::v05::kinds::{KindState, Kinds};
+use crate::v05::suggest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
@@ -625,6 +626,30 @@ impl State {
         self.sidecar.blob_descriptor(digest)
     }
 
+    /// The published files' manifests, by the digest of the content.
+    pub(crate) fn blobs(&self) -> &std::collections::BTreeMap<String, crate::blobs::BlobManifest> {
+        self.sidecar.blobs()
+    }
+
+    pub(crate) fn blob_references(&self, digest: &str) -> usize {
+        self.sidecar.blob_references(digest)
+    }
+
+    /// The records as JSON text, with the historical alternatives nobody resolved. Not the
+    /// manifests, nor the evidence of an import: those say what a file is and where it came
+    /// from, not that something uses it.
+    pub(crate) fn records_json(&self) -> crate::Result<String> {
+        #[derive(Serialize)]
+        struct Shown<'a> {
+            projection: ProjectionOut<'a>,
+            alternatives: &'a std::collections::BTreeMap<String, Value>,
+        }
+        Ok(serde_json::to_string(&Shown {
+            projection: self.checkpoint_view()?.projection,
+            alternatives: self.sidecar.alternatives(),
+        })?)
+    }
+
     pub(crate) fn import_evidence(&self, key: &str) -> Option<&Value> {
         self.sidecar.evidence(key)
     }
@@ -746,6 +771,19 @@ impl State {
         kind: crate::v05::kinds::FoldContext<'_>,
     ) {
         let Some(context) = context else { return };
+        if op.kind == suggest::KIND && kind.group.is_some() {
+            if let ProjectionState::Kinds { state, invalid_operations } = &mut self.projection {
+                let rows = state.apply_group(op, kind, false);
+                let refused = rows.iter().position(|row| !row["refused"].is_null());
+                invalid_operations.extend(refused.map(|at| suggest::refusal(op, at, &rows[at])));
+            } else {
+                for (at, child) in suggest::children(&op.payload).into_iter().enumerate() {
+                    let view = suggest::view(op, &child, at);
+                    self.apply_with_context(&view, Some(context), Default::default());
+                }
+            }
+            return;
+        }
         // Blobs are the core's own operations in every namespace: their manifests are indexed
         // by the sidecar, which answers `blob` and `blobs`, also where kinds are declared.
         if matches!(

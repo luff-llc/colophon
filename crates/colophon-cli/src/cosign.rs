@@ -55,7 +55,8 @@ fn line(v: &Value) -> String {
 }
 
 fn digest(change: &Value) -> String {
-    colophon_law::evidence::digest(change.to_string().as_bytes())
+    // canonical, because the order a map keeps differs between builds, and two of them compare this
+    colophon_law::evidence::digest(colophon_law::evidence::canonical(change).as_bytes())
 }
 
 fn labels(account: &Account, ids: &[String]) -> Vec<String> {
@@ -427,6 +428,20 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// The engine for rules makes every map in a build keep its order, and the other owner's
+    /// computer may have been built without it.
+    #[test]
+    fn a_change_has_one_id_whatever_order_its_fields_are_kept_in() {
+        let mut other = serde_json::Map::new();
+        other.insert("levels".into(), json!({}));
+        other.insert("body".into(), json!("x"));
+        assert_eq!(digest(&json!({"body": "x", "levels": {}})), digest(&Value::Object(other)));
+        assert_eq!(
+            digest(&json!({"b": 1, "a": 2})),
+            colophon_law::evidence::digest(br#"{"a":2,"b":1}"#),
+        );
+    }
 
     fn ask(rest: &[&str]) -> CliResult<Asked> {
         asked(&rest.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())

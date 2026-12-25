@@ -38,14 +38,15 @@ extension DeviceLibraryFlow {
     }
 
     /// A request as the inbox keeps it, checked again here: signed by the key it names, a device's, for this library, and
-    /// not ended. Anything else is left out, whatever the home says.
+    /// not ended, and one whose words can be shown as they are. Anything else is left out, whatever the home says.
     nonisolated static func joinRequest(_ entry: HomeInbox.Entry, library: String?, now: Date) -> LibraryJoinRequest? {
         guard let library, let info = try? accountRequestInfo(raw: entry.request), info.member == entry.id, info.kind == .device,
-              OwnRequest.account(entry.request) == library, let ends = requestEnd(entry.request), ends > now else { return nil }
+              OwnRequest.account(entry.request) == library, let ends = requestEnd(entry.request), ends > now,
+              accountRequestIsPlain(request: entry.request) else { return nil }
         let asked = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: entry.request)
-        return LibraryJoinRequest(id: info.member, name: info.label, reads: asked.namespaces, changes: asked.writeNamespaces,
-                                  suggests: asked.proposeNamespaces, asked: entry.asked, ends: ends,
-                                  code: SessionWorker.base64url(entry.request))
+        return LibraryJoinRequest(id: info.member, name: accountShownName(name: info.label), reads: asked.namespaces, changes: asked.writeNamespaces,
+                                  suggests: asked.proposeNamespaces, services: asked.services, asksForMore: asked.asksForMore,
+                                  asked: entry.asked, ends: ends, code: SessionWorker.base64url(entry.request))
     }
 
     public func dontAllow(_ request: LibraryJoinRequest) async {
@@ -53,10 +54,20 @@ extension DeviceLibraryFlow {
             notice = LibraryNotice(kind: .cannotLetIn)
             return
         }
+        // Counts from now on, also while its check is being confirmed.
+        if let approval = pendingApproval, approval.asking.id == request.id { turnAway(approval.asking) }
+        let listed = waitingRequests.contains { $0.id == request.id }
+        await untilIdle()
+        // Allowed or turned away while this waited: that answer stands.
+        if listed, !waitingRequests.contains(where: { $0.id == request.id }) {
+            // The row can also have gone because the request ended or was answered elsewhere: its review ends too.
+            if let session, let approval = pendingApproval, approval.asking.id == request.id { await dropApproval(in: session) }
+            return
+        }
         await manage { session in
             if let approval = pendingApproval, approval.asking.id == request.id {
                 pendingApproval = nil
-                try? await session.abandonApproval(approval.scanned.pairing)
+                try? await session.abandonApproval(approval.pairing)
             }
             try await declineAtHome(request.id, in: session)
         }
@@ -111,7 +122,7 @@ extension DeviceLibraryFlow {
                     }
                     self.meeting = nil
                     anotherDevice = nil
-                    answeredMeeting = (meeting.id, meeting.place, answer.from, false)
+                    answeredMeeting = (meeting.id, meeting.place, accountShownName(name: answer.from), false)
                     // The same join as a typed address: what this device holds is set aside, and put back if it fails.
                     // It runs outside this watch: the screen that watches goes away as the join starts, and its task's
                     // cancellation would cancel the join's requests, which then read as "not online".
@@ -171,7 +182,7 @@ extension DeviceLibraryFlow {
         do {
             var meeting = try await HomeInbox.answerMeeting(id: id, account: account, home: home.address, from: app.deviceLabel,
                                                             place: place, transport: transport)
-            awaitingCodeFrom = meeting.label
+            awaitingCodeFrom = accountShownName(name: meeting.label)
             defer { awaitingCodeFrom = nil }
             while meeting.request == nil {
                 guard meeting.ends > settings.now() else { return nil }
@@ -180,7 +191,7 @@ extension DeviceLibraryFlow {
             }
             await HomeInbox.closeMeeting(id: id, place: place, transport: transport)
             guard let request = meeting.request, self.session === session, session.context == context else { return nil }
-            return await read(code: SessionWorker.base64url(request))
+            return await read(code: SessionWorker.base64url(request), from: .relayed)
         } catch is CancellationError {
             letInProblem = nil
             await HomeInbox.closeMeeting(id: id, place: place, transport: transport)
@@ -197,13 +208,12 @@ extension DeviceLibraryFlow {
         }
     }
 
-    public func read(code: String) async -> DeviceAsking? {
+    public func read(code: String, from source: CodeSource) async -> DeviceAsking? {
         guard allowsDeviceLibraryActions, !isWorking, let session else { return nil }
         isWorking = true
         letInProblem = .notARequest
         defer { isWorking = false }
-        if let pendingApproval { try? await session.abandonApproval(pendingApproval.scanned.pairing) }
-        pendingApproval = nil
+        await dropApproval(in: session)
         let context = session.context
         guard let envelope = Self.requestEnvelope(code) else { return nil }
         // Tell apart the codes people mix up, before the request is checked.
@@ -219,44 +229,159 @@ extension DeviceLibraryFlow {
             letInProblem = .ended(ends)
             return nil
         }
-        guard let scanned = try? await session.scanRequest(envelope), session.context == context else { return nil }
-        let request = scanned.request
-        let kind: DeviceAsking.Kind? = switch request.kind {
+        // Everything that can turn the request away is read first: reviewing one counts toward five an hour.
+        guard let info = try? accountRequestInfo(raw: envelope) else { return nil }
+        guard accountRequestIsPlain(request: envelope) else {
+            // One that isn't written the one way a request is has no check either: it stays "not a request".
+            if (try? accountRequestCheck(request: envelope)) != nil { letInProblem = .notPlain }
+            return nil
+        }
+        let kind: DeviceAsking.Kind? = switch info.kind {
         case .device: .device
         case .app: .app
         case .agent: .agent
         default: nil
         }
-        guard let kind, request.id != session.memberID else {
-            if request.id == session.memberID { letInProblem = .thisDevice }
-            try? await session.abandonApproval(scanned.pairing)
+        guard let kind, info.member != session.memberID else {
+            if info.member == session.memberID { letInProblem = .thisDevice }
             return nil
         }
-        letInProblem = nil
-        var asking = DeviceAsking(id: request.id, name: request.label, kind: kind, reads: request.namespaces,
+        let request = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: info.raw)
+        var asking = DeviceAsking(id: request.id, name: accountShownName(name: request.label), kind: kind, reads: request.namespaces,
                                   changes: request.writeNamespaces, suggests: request.proposeNamespaces,
                                   ends: request.requestedEnd)
         asking.services = request.services
+        asking.asksForMore = request.asksForMore
         if kind == .agent {
-            guard let records = try? request.readRecords() else {
-                try? await session.abandonApproval(scanned.pairing)
-                letInProblem = .notARequest
-                return nil
-            }
+            guard let records = try? request.readRecords() else { return nil }
             for record in records where record.access == "write" || record.access == "propose" {
-                guard let defaults = try? accountAgentDefaultKinds(namespace: record.namespace, access: record.access) else {
-                    try? await session.abandonApproval(scanned.pairing)
-                    letInProblem = .notARequest
-                    return nil
-                }
+                guard let defaults = try? accountAgentDefaultKinds(namespace: record.namespace, access: record.access) else { return nil }
                 let kinds = record.kinds ?? []
                 asking.operations.append(.init(namespace: record.namespace, suggests: record.access == "propose",
                                                usual: kinds.filter { defaults.contains($0) },
                                                extra: kinds.filter { !defaults.contains($0) }))
             }
         }
-        pendingApproval = (asking, scanned, context)
+        let began = settings.now()
+        do {
+            let reviewed: (request: AccessRequest, pairing: AccountPairing)
+            switch source {
+            case .camera:
+                let scanned = try await session.scanRequest(envelope)
+                reviewed = (scanned.request, scanned.pairing)
+            case .relayed:
+                let relayed = try await session.relayedRequest(envelope)
+                reviewed = (relayed.request, relayed.pairing)
+                asking.check = relayed.check
+                asking.comparesCheck = true
+            }
+            guard session.context == context, self.session === session else {
+                try? await session.abandonApproval(reviewed.pairing)
+                return nil
+            }
+            pendingApproval = (asking, reviewed.request, reviewed.pairing, context)
+            reviewStarted = began
+        } catch {
+            Self.trace(error)
+            if case AccountError.Refused(let code, _, _) = error {
+                if code == "pairing:busy" { letInProblem = .comparingAnother }
+                if code == "pairing:limit" { letInProblem = .tooManyTries }
+            }
+            return nil
+        }
+        letInProblem = nil
         return asking
+    }
+
+    /// Waits for what the flow is doing: a person's answer about a check is never dropped because the home is slow.
+    private func untilIdle() async {
+        while isWorking, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    /// The approval `asking` was read for, when it is still the one being reviewed.
+    private func approval(of asking: DeviceAsking, in session: ColophonSession) throws
+        -> (asking: DeviceAsking, request: AccessRequest, pairing: AccountPairing, context: UUID) {
+        guard let approval = pendingApproval, approval.asking.reviewID == asking.reviewID,
+              approval.asking.id == asking.id, approval.context == session.context else {
+            throw SessionError.destinationChanged
+        }
+        return approval
+    }
+
+    /// Gives up the review under way, before its library is locked or another request is read: a comparison that nobody can
+    /// finish any more would keep the next one waiting for ten minutes.
+    func dropApproval(in session: ColophonSession) async {
+        guard let approval = pendingApproval else { return }
+        pendingApproval = nil
+        try? await session.abandonApproval(approval.pairing)
+    }
+
+    /// Whether the review can still end in an approval: the core takes one for ten minutes after the request was read.
+    /// Later it is given up, and the notice says to read the request again.
+    private func isInTime(_ asking: DeviceAsking, in session: ColophonSession) async -> Bool {
+        guard settings.now().timeIntervalSince(reviewStarted) >= Self.reviewLasts else { return true }
+        await dropApproval(in: session)
+        notice = LibraryNotice(kind: .checkTooLate(name: asking.name))
+        return false
+    }
+    /// The core's `CONFIRMED_PAIRING_LIFETIME_MS`.
+    static let reviewLasts: TimeInterval = 10 * 60
+
+    public func confirmCheck(of asking: DeviceAsking) async -> DeviceAsking? {
+        var confirmed: DeviceAsking?
+        await untilIdle()
+        await manage { session in
+            var approval = try approval(of: asking, in: session)
+            guard turnedAway != asking.reviewID, await isInTime(asking, in: session) else { return }
+            if approval.asking.comparesCheck {
+                do { try await session.confirmPairing(approval.pairing) } catch {
+                    // The session holds it no more: it is read again.
+                    pendingApproval = nil
+                    throw error
+                }
+                guard pendingApproval?.asking.reviewID == asking.reviewID else { throw SessionError.destinationChanged }
+                approval.asking.comparesCheck = false
+                pendingApproval = approval
+            }
+            // They Don't Match or Don't Allow was chosen meanwhile: it ends the review as soon as this is done.
+            guard turnedAway != asking.reviewID else { return }
+            // What was read, not the caller's copy of it; only the services the screen allows and the end the person may
+            // have chosen are kept.
+            var shown = approval.asking
+            shown.comparesCheck = false
+            shown.allowedServices = asking.allowedServices
+            if let ends = asking.ends { shown.ends = ends }
+            confirmed = shown
+        }
+        return confirmed
+    }
+
+    /// Nothing lets the review of `asking` in from now on, also when a confirmation is under way. An older one changes
+    /// nothing for the review that took its place.
+    private func turnAway(_ asking: DeviceAsking) {
+        if pendingApproval?.asking.reviewID == asking.reviewID { turnedAway = asking.reviewID }
+    }
+
+    public func checkDoesNotMatch(of asking: DeviceAsking) async {
+        turnAway(asking)
+        await untilIdle()
+        await manage { session in
+            let approval = try approval(of: asking, in: session)
+            pendingApproval = nil
+            // The answer stands even when it can't be written down: nothing approves this request any more.
+            do { try await session.rejectPairing(approval.pairing) } catch { Self.trace(error) }
+            // Told at the home too, when it waits there. When that fails its row stays, for Don't Allow.
+            // Only this very request: the same device may have asked anew since.
+            let code = SessionWorker.base64url(approval.request.record)
+            do {
+                let call = try await session.inboxCall(method: "GET", path: "/requests")
+                let held = try await HomeInbox.list(base: call.home, authorization: call.authorization, transport: inboxTransport)
+                if held.contains(where: { $0.id == asking.id && SessionWorker.base64url($0.request) == code }) {
+                    try await declineAtHome(asking.id, in: session)
+                }
+            } catch { Self.trace(error) }
+            notice = LibraryNotice(kind: .checkDiffered(name: asking.name, kind: asking.kind))
+        }
     }
 
     /// The signed request a code carries: the envelope's JSON as another device's QR code shows it, or the same bytes as
@@ -272,8 +397,11 @@ extension DeviceLibraryFlow {
         return bytes
     }
 
-    /// Allows the request read by `read(code:)`. `asking.ends` may be earlier than the end the request asked for, never
+    /// Allows the request read by `read(code:from:)`, once its check was compared (`confirmCheck(of:)`) unless the camera
+    /// read it. `asking.ends` may be earlier than the end the request asked for, never
     /// later and never removed when it asked for one; the access then ends at that time (`terms.expires`).
+    /// Of the services it asks for, exactly `asking.allowedServices` are given: one the request doesn't hold is refused.
+    /// A notice says when the request got less than it asked for, or nothing.
     public func allow(_ asking: DeviceAsking) async {
         if let session, let due = await ownKeyWaits(in: session) {
             notice = LibraryNotice(kind: .waitsForKeyChange(due: due))
@@ -284,21 +412,42 @@ extension DeviceLibraryFlow {
             return
         }
         await manage { session in
-            guard let approval = pendingApproval, approval.asking.reviewID == asking.reviewID,
-                  approval.asking.id == asking.id, approval.context == session.context else {
-                throw SessionError.destinationChanged
+            let approval = try approval(of: asking, in: session)
+            guard turnedAway != asking.reviewID, await isInTime(asking, in: session) else { return }
+            // What the flow holds decides, never the caller's copy.
+            guard !approval.asking.comparesCheck else {
+                notice = LibraryNotice(kind: .checkNotCompared(name: asking.name))
+                return
             }
             if let asked = approval.asking.askedEnd, asking.ends.map({ $0 > asked }) ?? true { throw SessionError.invalidCommand }
-            pendingApproval = nil
+            // What the flow read decides what was asked, never the caller's copy; the caller says only what it showed.
+            var answered = approval.asking
+            answered.allowedServices = asking.allowedServices
+            if answered.reads.isEmpty, answered.allowedServices.isEmpty, !answered.services.isEmpty {
+                notice = LibraryNotice(kind: .noServiceAllowed(name: answered.name))
+                return
+            }
             let grant = asking.ends.map {
                 RecordGrantOptions(namespaces: nil, access: nil, expires: Self.termsDate($0), writeBudget: nil)
             }
-            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
+            // Refused before the review is spent, so the screen can still answer it.
+            _ = try SessionWorker.letInTerms(requestTerms: approval.request.termsJSON, services: answered.allowedServices, grant: grant)
+            // Looked at again: the person may have turned it away since.
+            guard turnedAway != asking.reviewID else { return }
+            pendingApproval = nil
+            try await session.letIn(approval.request, pairing: approval.pairing,
+                                    services: answered.allowedServices, grant: grant)
             waitingRequests.removeAll { $0.id == asking.id }
+            var sent = true
             if session.hasConfiguredHomes {
                 await session.syncNow()
                 // The other device reads its admission from the home: until the change is there, it keeps waiting.
-                if isOffline || !session.homeFaults.isEmpty { notice = LibraryNotice(kind: .letInNotSent(name: asking.name)) }
+                sent = !isOffline && session.homeFaults.isEmpty
+            }
+            if !answered.servicesLeftOut.isEmpty || answered.asksForMore {
+                notice = LibraryNotice(kind: .letInWithLess(name: asking.name, sent: sent))
+            } else if !sent {
+                notice = LibraryNotice(kind: .letInNotSent(name: asking.name))
             }
         }
     }
@@ -309,13 +458,14 @@ extension DeviceLibraryFlow {
     }
 
     public func refuse(_ asking: DeviceAsking) async {
+        turnAway(asking)
+        await untilIdle()
+        // Allowed or given up while this waited: there is nothing left to refuse, and what was said about it stands.
+        guard pendingApproval?.asking.reviewID == asking.reviewID else { return }
         await manage { session in
-            guard let approval = pendingApproval, approval.asking.reviewID == asking.reviewID,
-                  approval.asking.id == asking.id, approval.context == session.context else {
-                throw SessionError.destinationChanged
-            }
+            let approval = try approval(of: asking, in: session)
             pendingApproval = nil
-            try await session.abandonApproval(approval.scanned.pairing)
+            try await session.abandonApproval(approval.pairing)
             // A request that also waits at the home is declined there, so the asking device hears the answer.
             if waitingRequests.contains(where: { $0.id == asking.id }) { try? await declineAtHome(asking.id, in: session) }
         }

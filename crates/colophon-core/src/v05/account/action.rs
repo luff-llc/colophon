@@ -21,6 +21,7 @@ pub use law::{
 #[cfg(feature = "v5-writers")]
 mod v5;
 use crate::crypto::Entropy;
+use crate::v05::suggest;
 use crate::v05::calls::CallConfig;
 use crate::v05::descriptor::{Controller, MemberRule, Role};
 use crate::v05::encoding::bounds;
@@ -192,7 +193,8 @@ pub struct HomeCall {
     pub audience: String,
     /// The HTTP method, upper case.
     pub method: String,
-    /// The path and query relative to the base, exactly as it will be sent.
+    /// The path and query relative to the base, exactly as it will be sent; empty for the base
+    /// itself (`GET {base}`).
     pub path: String,
     /// The lowercase hex SHA-256 of the request body (of the empty string when none).
     pub body_sha256: String,
@@ -452,7 +454,7 @@ impl Account {
                 .collect();
             keys.sort();
             keys.dedup();
-            if keys.is_empty() || !st.permits_at(&keys, act, self.now_ms) {
+            if keys.is_empty() || !st.decides_at(&keys, act, self.now_ms)? {
                 return Err(Failure::BadSignature(
                     "no available signers meet the law".into(),
                 ));
@@ -743,7 +745,7 @@ impl Account {
                 return Ok(epochs);
             }
         }
-        if !may(st.renew_act(false, signers, at)) {
+        if !st.renew_act(false, signers, at).is_ok_and(may) {
             return Ok(None);
         }
         let room = st.room_today(by, at, true, 4);
@@ -1522,8 +1524,21 @@ impl Account {
             if namespace == crate::v05::names::NAMESPACE && kind == crate::v05::names::RECORD {
                 crate::v05::names::normalize_payload(&mut payload)?;
             }
+            // Versions from before 1.0 refuse such a write and go on showing the old value.
+            let clears = |p: &Value| p.as_object().is_some_and(|p| p.values().any(Value::is_null));
+            let brought = payload["children"].as_array().filter(|_| kind == crate::imports::BATCH_KIND);
+            require(
+                self.d.auth.state().is_v1()
+                    || !(clears(&payload) || brought.is_some_and(|all| all.iter().any(|c| clears(&c["payload"])))),
+                "a field can be taken away only in a 1.0 library: older apps would still show it",
+            )?;
+            if kind == suggest::KIND && namespace == crate::v05::names::NAMESPACE {
+                for child in payload["children"].as_array_mut().into_iter().flatten() {
+                    crate::v05::names::normalize_payload(&mut child["payload"])?;
+                }
+            }
             if !kind.starts_with("colophon.") {
-                self.d.check_kind_write(namespace, kind, &payload, &me)?;
+                self.d.check_kind_write(namespace, kind, &payload, &me, level)?;
             }
         } else if let Some(crate::domain::ProjectionState::Module(state)) = self
             .d
@@ -1535,11 +1550,22 @@ impl Account {
                 .check_write(kind, &payload)
                 .map_err(|error| malformed(error.0))?;
         }
+        if kind == suggest::KIND {
+            require(
+                self.d.auth.state().is_v1(),
+                "cannotGroup: suggestions of several records need a 1.0 library, because older apps would not show them",
+            )?;
+            require(level == Level::Propose, "only a suggestion holds several records")?;
+            for child in suggest::read(&payload, declared)? {
+                self.check_module_child(namespace, &child, &member.request.kind, declared)?;
+            }
+            self.d.check_suggestion(namespace, &payload, &me)?;
+        }
         if kind == "colophon.accept" {
             let targets =
                 crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))
                     .ok_or_else(|| malformed("invalid proposal targets"))?;
-            self.d.check_acceptance(namespace, &targets)?;
+            self.d.check_acceptance(namespace, &targets, &me)?;
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -1576,6 +1602,43 @@ impl Account {
             Work::Operation(Box::new(prepared)),
             steps,
         )))
+    }
+
+    /// What a module asks of an operation of its own before it is signed, asked of a suggestion's child.
+    fn check_module_child(
+        &self,
+        namespace: &str,
+        child: &suggest::Child<'_>,
+        member: &crate::v05::members::MemberKind,
+        declared: bool,
+    ) -> Result<()> {
+        require(
+            self.modules().role_allows(namespace, child.kind, super::derived::model_kind(member)),
+            "an authenticated app or device is required for this kind",
+        )?;
+        let Some(module) = self.modules().module(namespace).filter(|_| !declared) else { return Ok(()) };
+        let spec = module.operation_spec(child.kind).ok_or_else(|| malformed("the section has no such kind"))?;
+        require(
+            module.validate_input(&spec.input_schema, child.payload),
+            "the payload does not match the operation schema",
+        )
+    }
+
+    /// Suggest several records that stand or fall together: the payload of [`suggest::KIND`].
+    pub fn begin_suggest(
+        &self,
+        namespace: &str,
+        payload: Value,
+        seed: [u8; 32],
+    ) -> Result<std::result::Result<PendingAction, crate::model::Denial>> {
+        self.begin_write(namespace, suggest::KIND, payload, Level::Propose, seed)
+    }
+
+    /// What a yes to a waiting suggestion of several records would do now: a row for each child, in order, with `id`,
+    /// `kind`, `payload`, its record as it is just before (`before`, for an undo; a module gives none) and `skipped`.
+    /// Where a child can't be, its row is the last and says why in `refused`: `outdated` names what changed.
+    pub fn review_suggestion(&self, namespace: &str, id: &str) -> Result<Vec<Value>> {
+        self.d.review_suggestion(namespace, id, self.identity().id())
     }
 
     /// Propose a record (§11.6): admitted like a write, folded only if accepted.
@@ -1615,7 +1678,7 @@ impl Account {
             seed,
         )?;
         if accept {
-            self.d.check_acceptance(namespace, proposals)?;
+            self.d.check_acceptance(namespace, proposals, self.identity().id())?;
         }
         let steps = vec![prepared.step().clone()];
         Ok(self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps))
@@ -1823,8 +1886,8 @@ impl Account {
             "the method is an upper-case HTTP method",
         )?;
         require(
-            call.path.starts_with('/') && call.path.len() <= 4_096,
-            "the path starts with / and is at most 4,096 bytes",
+            (call.path.is_empty() || call.path.starts_with('/')) && call.path.len() <= 4_096,
+            "the path is empty (the base itself) or starts with /, and is at most 4,096 bytes",
         )?;
         require(
             crate::v05::encoding::is_lower_hex(&call.body_sha256, 64),

@@ -2364,6 +2364,61 @@ fn a_key_a_pending_removal_would_remove_is_suspended_by_a_signer_of_it() {
     let _ = seed;
 }
 
+/// Where a rule this version cannot run decides who may suspend a key or stop a removal, it is not
+/// told that nobody may.
+#[test]
+fn a_suspension_or_a_veto_that_turns_on_an_unknown_rule_needs_a_newer_reader() {
+    let kept: Value = serde_json::from_str(include_str!("before_v1/unknown-rule.json")).unwrap();
+    let text = |name: &str| kept[name].as_str().unwrap().to_owned();
+    let bytes = |name: &str| kept[name].as_array().unwrap().iter().map(|e| canonical(e).unwrap()).collect();
+    let objects = Objects { entries: bytes("entries"), pending: bytes("pending"), heads: bytes("heads") };
+    let open = |key: String| {
+        Account::open_with_modules(objects.clone(), vec![], None, Identity::Controller(key),
+            kept["now"].as_i64().unwrap(), &data_modules::registry()).unwrap()
+    };
+    let (device, passkey, waiting) = (text("device"), text("passkey"), text("transition"));
+
+    let suspend = open(device.clone()).begin_suspend(&text("removed"), &waiting, &device);
+    assert_eq!(suspend.unwrap_err().code(), "newerFormat");
+    let p = open(passkey.clone());
+    let veto = p.begin_veto(&waiting, &[passkey.clone()]);
+    assert_eq!(veto.unwrap_err().code(), "newerFormat");
+    // Nor is a person told that their keys won't do.
+    let signers = p.suggest_signers(&[passkey], colophon_core::v05::account::SignerChoice::Veto);
+    assert_eq!(signers.unwrap_err().code(), "newerFormat");
+}
+
+/// Apps from before 1.0 stop at a law that asks a rule, and at a link without a home's address.
+#[test]
+fn a_rule_or_a_link_older_apps_cannot_read_is_not_written_before_1_0() {
+    for old in [false, true] {
+        if old {
+            before_v1();
+        }
+        let mut f = create(&["notes"]);
+        let rule = json!({"format": "colophon/rule/1", "engine": "abacus/9", "beads": 100});
+        let digest = digest(&canonical(&rule).unwrap());
+        let (me, world) = f.account.law_world();
+        let mut law = colophon_law::file::law_json(world.law(&me).unwrap());
+        let either = json!({"atLeast": 1, "of": [{"key": f.d}, {"key": f.p}]});
+        law["sensitive"] = json!({"both": [either, {"rule": digest, "with": {}}]});
+        let law = colophon_law::file::parse_law(&law).unwrap();
+        let evidence = f
+            .account
+            .begin_law_evidence(LawChange::Amend(law), vec![], &[f.d.clone()])
+            .unwrap()
+            .with_rules([rule]);
+        let votes = f.host.vote(&evidence);
+        let made = f.account.begin_law(evidence, votes);
+        assert_eq!(made.as_ref().is_err_and(|e| e.to_string().contains("before 1.0")), old, "{:?}", made.err());
+        assert_eq!(made.is_ok(), !old);
+
+        let member = f.host.identity(40);
+        let link = f.account.begin_member_link_proof(f.account.id().as_str(), &member, "");
+        assert_eq!(link.is_ok(), !old);
+    }
+}
+
 #[test]
 fn the_stored_state_of_another_account_is_not_mixed_into_this_one() {
     let mut f1 = create(&["notes"]);
@@ -4453,6 +4508,32 @@ fn a_kind_namespace_offers_search_and_a_write_tool_per_kind_by_grant() {
         None,
     );
     assert_eq!(refused(wrong), "invalidPayload");
+    // Taking a field away is said by name. `null` is not: many clients send it for a field they
+    // were only told about.
+    let about = |w: &Account| {
+        let args = json!({"kind": "project", "id": id});
+        match w.query("reading.projects", "get", args).unwrap() {
+            colophon_core::model::Outcome::Success { value, .. } => value["value"]["about"].clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    for (input, refusal, left) in [
+        (json!({"id": id, "about": "Years"}), None, json!("Years")),
+        (json!({"id": id, "about": null}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "about": "Now", "clear-fields": ["about"]}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "clear-fields": ["name"]}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "clear-fields": []}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "name": "Tolstoy", "clear-fields": "about"}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "name": "Tolstoy", "clear-fields": ["about", 7]}), Some("invalidPayload"), json!("Years")),
+        (json!({"id": id, "clear-fields": ["about"]}), None, Value::Null),
+    ] {
+        let said = call_tool(&mut w, &mut f.host, "reading.projects__project", input.clone(), None);
+        match refusal {
+            Some(why) => assert_eq!(refused(said), why, "{input}"),
+            None => assert!(matches!(said, colophon_core::model::Outcome::Success { .. }), "{input}: {said:?}"),
+        }
+        assert_eq!(about(&w), left, "{input}");
+    }
     let found = call_tool(
         &mut w,
         &mut f.host,
@@ -4629,15 +4710,26 @@ fn kinds_v2_read(account: &Account) -> Value {
 }
 
 fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRecord {
+    let objects = f.account.objects().clone();
+    kinds_v2_sign_kind(f, &objects, member, "task", payload)
+}
+
+fn kinds_v2_sign_kind(
+    f: &mut Fixture,
+    objects: &Objects,
+    member: &str,
+    kind: &str,
+    payload: Value,
+) -> HeldRecord {
     let now = f.account.now_ms();
-    let auth = RecordAuthority::from_objects(f.account.objects(), now).unwrap();
+    let auth = RecordAuthority::from_objects(objects, now).unwrap();
     let request = auth.epoch_seal_request("work", 1, member).unwrap();
     let dh = f.host.ids[member].agree(&request.enc).unwrap();
     let mut keys = EpochKeys::new();
     keys.insert(auth.open_epoch("work", 1, member, &dh).unwrap())
         .unwrap();
     let prepared = prepare_operation(
-        f.account.objects(),
+        objects,
         f.account.records(),
         &keys,
         now,
@@ -4645,7 +4737,7 @@ fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRe
             namespace: "work",
             author: member,
             level: Level::Write,
-            kind: "task",
+            kind,
             payload,
             clock: None,
         },
@@ -4739,6 +4831,121 @@ fn kinds_v2_rules_refuse_and_fold_in_order() {
             .unwrap();
     }
     assert_eq!(kinds_v2_read(&reader), expected);
+}
+
+/// An app from before 1.0 refuses the whole entry and stops there, so the writer never makes it.
+#[test]
+fn kinds_older_apps_cannot_read_are_not_written_before_1_0() {
+    for old in [false, true] {
+        if old {
+            before_v1();
+        }
+        let mut f = create(&["notes"]);
+        let kind = |version: u64, extra: Value| {
+            let mut kind = json!({"name": "request", "version": version, "merge": "fields", "required": [],
+                "maxBytes": 400, "fields": {"text": {"type": "string"}, "basis": {"type": "id"}}});
+            kind.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            kind
+        };
+        let declare = |kind: Value| NamespaceDeclaration { namespace: "work".into(), kinds: vec![kind], members: vec![] };
+        let rules = [
+            json!({"basis": "basis"}),
+            json!({"basis": "basis", "basisFree": ["text"]}),
+            json!({"once": ["text"]}),
+            json!({"writers": {"text": ["maker"]}}),
+        ];
+        for rules in &rules {
+            let made = f.account.begin_add_namespaces(
+                &[declare(kind(2, json!({"rules": rules})))], &[f.d.clone()], f.host.fresh());
+            match made {
+                Err(e) => assert!(old && e.to_string().contains("before 1.0"), "{rules}: {e}"),
+                Ok(_) => assert!(!old, "{rules}"),
+            }
+        }
+        let plain = kind(2, json!({"rules": {"transitions": {"text": {"": ["a"]}}}}));
+        let action = f.account.begin_add_namespaces(&[declare(plain)], &[f.d.clone()], f.host.fresh()).unwrap();
+        run(&mut f.account, &f.host, action);
+        let mut wider = kind(3, json!({"rules": {"transitions": {"text": {"": ["a"]}}, "once": ["first"]}}));
+        wider["fields"]["first"] = json!({"type": "string"});
+        let update = f.account.begin_update_kind("work", wider, &[f.d.clone()]);
+        assert_eq!(update.as_ref().is_err_and(|e| e.to_string().contains("before 1.0")), old);
+        assert_eq!(update.is_ok(), !old);
+        let ann = f.host.identity(40);
+        admit(&mut f, &ann, "Ann", "device", ns_terms("work", "write"), ns_terms("work", "write"));
+        let session = member_session(&f, &ann);
+        let clear = session.begin_write(
+            "work", "request", json!({"id": "r", "basis": null}), Level::Write, f.host.fresh());
+        match clear {
+            Err(e) => assert!(old && e.to_string().contains("only in a 1.0 library"), "{e}"),
+            Ok(made) => assert!(!old && made.is_ok(), "{:?}", made.err()),
+        }
+        // A record another library brings is held to the same.
+        for (text, refused) in [(json!("a"), false), (Value::Null, old)] {
+            let batch = json!({"key": "k", "children": [{"key": "c", "kind": "request", "payload": {"id": "r", "text": text}}]});
+            let made = session.begin_write(
+                "work", colophon_core::imports::BATCH_KIND, batch, Level::Write, f.host.fresh());
+            assert_eq!(made.is_err_and(|e| e.to_string().contains("only in a 1.0 library")), refused);
+        }
+    }
+}
+
+#[test]
+fn one_of_two_agents_gets_a_request_in_any_arrival_order() {
+    let mut f = create(&["notes"]);
+    let request = json!({"name": "request", "version": 2, "merge": "fields", "required": ["text"], "maxBytes": 400,
+        "fields": {"text": {"type": "string"}, "state": {"type": "string"}, "basis": {"type": "id"}},
+        "rules": {"basis": "basis"}});
+    let declaration = NamespaceDeclaration { namespace: "work".into(), kinds: vec![request], members: vec![] };
+    let action = f.account.begin_add_namespaces(&[declaration], &[f.d.clone()], f.host.fresh()).unwrap();
+    run(&mut f.account, &f.host, action);
+    let agents: Vec<String> = [30, 31].map(|seed| f.host.identity(seed)).to_vec();
+    for agent in &agents {
+        admit(&mut f, agent, "Agent", "agent", ns_terms("work", "write"), ns_terms("work", "write"));
+    }
+    let sign = |f: &mut Fixture, member: &str, payload| {
+        let objects = f.account.objects().clone();
+        kinds_v2_sign_kind(f, &objects, member, "request", payload)
+    };
+    let rows = |a: &Account| match a.query("work", "invalidOperations", json!({})).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    let asked = sign(&mut f, &agents[0], json!({"id": "r", "text": "Buy milk", "state": "waiting"}));
+    kinds_v2_merge(&mut f, asked);
+    let basis = kinds_v2_read(&f.account)["records"]["request"][0]["updated"]["operation"].clone();
+    // Both saw it waiting. Neither has seen the other.
+    let taken: Vec<HeldRecord> = agents
+        .iter()
+        .map(|agent| sign(&mut f, agent, json!({"id": "r", "state": "working", "basis": basis})))
+        .collect();
+    // Before signing, an app that has seen the first is told.
+    kinds_v2_merge(&mut f, taken[0].clone());
+    let late = member_session(&f, &agents[1]).begin_write("work", "request",
+        json!({"id": "r", "state": "working", "basis": basis}), Level::Write, f.host.fresh());
+    assert!(matches!(late, Err(Failure::Refused(Reason::Outdated))), "{late:?}");
+    kinds_v2_merge(&mut f, taken[1].clone());
+
+    let (read, refused) = (kinds_v2_read(&f.account), rows(&f.account));
+    assert_eq!(read["invalid"], 1);
+    assert_eq!(refused.as_array().unwrap().len(), 1);
+    assert_eq!(refused[0]["reason"], json!({"code": "outdated", "detail": "basis: basis"}));
+    let winner = &read["records"]["request"][0]["updated"]["author"];
+    assert_ne!(winner, &refused[0]["author"]);
+    let records = f.account.records().to_vec();
+    assert_eq!(records.len(), 3);
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let mut reader = Account::open_with_modules(f.account.objects().clone(), vec![], None,
+            Identity::Member(agents[0].clone()), f.account.now_ms(), &data_modules::registry()).unwrap();
+        let secrets = f.host.answer_epochs(&agents[0], reader.begin_unlock_epochs());
+        reader.finish_unlock_epochs(secrets).unwrap();
+        for i in order {
+            let incoming = Incoming { records: vec![records[i].clone()], ..Default::default() };
+            reader.merge(incoming, f.account.now_ms()).unwrap();
+            // It can win only until the earlier one arrives.
+            kinds_v2_read(&reader);
+        }
+        assert_eq!((kinds_v2_read(&reader), rows(&reader)), (read.clone(), refused.clone()), "{order:?}");
+    }
 }
 
 #[test]
@@ -4905,6 +5112,82 @@ fn kind_update_adds_a_kind_the_namespace_does_not_declare_yet() {
         json!({"outcome": "pass"}),
         "{read}"
     );
+}
+
+#[test]
+fn a_kind_in_a_later_language_holds_only_its_own_records() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    kinds_v2_declare(&mut f, vec![]);
+    let member = f.host.identity(32);
+    let terms = ns_terms("work", "write");
+    admit(&mut f, &member, "Writer", "device", terms.clone(), terms);
+    let home_id = appoint_home(&mut f);
+    let home =
+        colophon_core::v05::history::home::HomeState::new(home_id, f.account.objects(), vec![], T0)
+            .unwrap();
+    let later = json!({"name": "tally", "version": 1, "language": 2, "merge": "counter"});
+    // This version writes no such document, and a home that can't judge it doesn't record it.
+    assert!(matches!(
+        f.account.begin_update_kind("work", later.clone(), &[f.d.clone()]),
+        Err(Failure::Malformed(_))
+    ));
+    let plain = json!({"name": "tally", "version": 1, "merge": "append", "maxBytes": 200,
+                       "required": ["n"], "fields": {"n": {"type": "integer"}}});
+    let update = f.account.begin_update_kind("work", plain, &[f.d.clone()]).unwrap();
+    let mut body: Value = serde_json::from_slice(update.steps()[0].body()).unwrap();
+    let sign = |f: &Fixture, body: &Value| {
+        let bytes = canonical(body).unwrap();
+        let signature = f.host.ids[&f.d].sign(&bytes);
+        canonical(&json!({"body": b64(&bytes), "signature": b64(&signature)})).unwrap()
+    };
+    // A later version, which can read the kind, writes a record of it.
+    let mut readable = f.account.objects().clone();
+    readable.entries.push(sign(&f, &body));
+    let tally = kinds_v2_sign_kind(&mut f, &readable, &member, "tally", json!({"n": 1}));
+    body["document"] = later;
+    let entry = sign(&f, &body);
+    let refused = colophon_core::v05::history::home::admit(
+        &home,
+        &entry,
+        &colophon_core::v05::write::format_date(T0),
+    );
+    assert!(
+        matches!(
+            refused.result,
+            Err(colophon_core::v05::history::home::Refusal::UnreadableEntry { .. })
+        ),
+        "{:?}",
+        refused.result
+    );
+    // A reader takes the entry and passes over that kind alone.
+    let now = f.account.now_ms();
+    f.account
+        .merge(
+            Incoming {
+                objects: Objects { entries: vec![entry], ..Default::default() },
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(f.account.declared_namespaces()[1]["kinds"][0]["name"], "tally");
+    kinds_v2_merge(&mut f, tally);
+    let task = kinds_v2_sign_anyway(&mut f, &member, json!({"id": "x", "status": "open"}));
+    kinds_v2_merge(&mut f, task);
+    let view = match f.account.view("work").unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    let held: Vec<_> = view.held.iter().map(|r| r.reason.as_str()).collect();
+    assert_eq!((held, view.refused.len()), (vec!["newerFormat"], 0));
+    let read = kinds_v2_read(&f.account);
+    assert_eq!(read["records"]["task"][0]["id"], "x", "{read}");
+    assert_eq!(read["invalid"], 0, "{read}");
+    let session = member_session(&f, &member);
+    assert!(session
+        .begin_write("work", "tally", json!({"n": 1}), Level::Write, f.host.fresh())
+        .is_err());
 }
 
 #[test]
@@ -5176,6 +5459,94 @@ fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
         kinds_v2_read(&project.account)["records"]["task"][0]["value"]["priority"],
         7
     );
+}
+
+/// An app that may write `library` sets no other app's link and no default. What it suggests counts
+/// once one of the owner's own devices accepts it, though the app, not the owner, wrote it.
+#[test]
+fn what_opens_a_library_is_the_owners_to_say() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let library = colophon_core::catalog::namespace("library").unwrap().declaration();
+    let action = f.account.begin_add_namespaces(&[library], &[f.d.clone()], f.host.fresh()).unwrap();
+    run(&mut f.account, &f.host, action);
+    let (app, phone, other) = (f.host.identity(30), f.host.identity(31), f.host.identity(32));
+    for (member, label) in [(&app, "App"), (&phone, "Phone"), (&other, "Other")] {
+        admit(&mut f, member, label, "device", ns_terms("library", "write"), ns_terms("library", "write"));
+    }
+    let registration = json!({"id": "app", "name": "App", "publisher": "P", "link": "app://{id}"});
+    let choice = json!({"id": "notes", "app": "app"});
+    let mut records = Vec::new();
+    let mut writer = member_session(&f, &app);
+    for (kind, payload) in [("app", &registration), ("default", &choice)] {
+        let own = writer.begin_write("library", kind, payload.clone(), Level::Write, f.host.fresh());
+        assert!(matches!(own, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{own:?}");
+        let ask = writer.begin_propose("library", kind, payload.clone(), f.host.fresh()).unwrap().unwrap();
+        records.extend(run(&mut writer, &f.host, ask).records);
+    }
+    let arrive = |account: &mut Account, records: &[HeldRecord]| {
+        let now = account.now_ms();
+        account.merge(Incoming { records: records.to_vec(), ..Default::default() }, now).unwrap();
+    };
+    let shown = |account: &Account| match account.query("library", "read", json!({})).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+
+    // The phone is not yet the owner's by the library's word, and neither is the app.
+    let asked: Vec<String> = writer.proposals("library").into_iter().map(|p| p.id).collect();
+    for member in [&app, &phone] {
+        let mut asker = member_session(&f, member);
+        arrive(&mut asker, &records);
+        let refused = asker.begin_resolution("library", true, &asked, f.host.fresh());
+        assert!(matches!(refused, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{refused:?}");
+    }
+
+    let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &phone, "https://home.example").unwrap();
+    let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
+    let link = f.account.begin_link_member(serde_json::from_slice(&proof).unwrap(), &[f.d.clone()]).unwrap();
+    run(&mut f.account, &f.host, link);
+    let mut owners = member_session(&f, &phone);
+    arrive(&mut owners, &records);
+    let yes = owners.begin_resolution("library", true, &asked, f.host.fresh()).unwrap();
+    records.extend(run(&mut owners, &f.host, yes).records);
+    let read = shown(&owners);
+    assert_eq!(read["invalid"], 0);
+    assert_eq!(read["records"]["default"][0]["value"], json!({"app": "app"}));
+    assert_eq!(read["records"]["app"][0]["value"]["link"], "app://{id}");
+    assert_eq!(read["records"]["app"][0]["updated"]["author"], json!(app));
+
+    // Only its proposer may take a suggestion back, and nobody else says no for the owner.
+    let mut early = member_session(&f, &other);
+    arrive(&mut early, &records[..2]);
+    let no = early.begin_resolution("library", false, &asked, f.host.fresh());
+    assert!(matches!(no, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{no:?}");
+    let mut early = member_session(&f, &app);
+    arrive(&mut early, &records[..2]);
+    let mine = early.begin_resolution("library", false, &asked, f.host.fresh()).unwrap();
+    let mine = run(&mut early, &f.host, mine).records;
+    assert!(early.proposals("library").iter().all(|p| p.state != "pending"));
+    // Whatever clock it wrote, it does not undo the owner's yes.
+    for order in [[&mine, &records], [&records, &mine]] {
+        let mut reader = member_session(&f, &app);
+        order.iter().for_each(|some| arrive(&mut reader, some));
+        assert_eq!(shown(&reader), read);
+    }
+
+    // Every reader says the same, however the records arrive.
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let mut reader = member_session(&f, &app);
+        for i in order {
+            arrive(&mut reader, &records[i..=i]);
+        }
+        assert_eq!(shown(&reader), read, "{order:?}");
+    }
+    // Its own record is still not its to change.
+    let mut writer = member_session(&f, &app);
+    arrive(&mut writer, &records);
+    let moved = json!({"id": "app", "link": "https://elsewhere.example/{id}"});
+    let own = writer.begin_write("library", "app", moved, Level::Write, f.host.fresh());
+    assert!(matches!(own, Err(Failure::Malformed(ref why)) if why.contains("writers: link")), "{own:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5890,6 +6261,18 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
         )
         .unwrap();
     run(&mut copy.account, &copy.host, action);
+    // Its homes take no more records now, so no change may put off the close.
+    let (me, world) = copy.account.law_world();
+    let mut slow = world.law(&me).unwrap().clone();
+    slow.amend_delay = 3_600;
+    let slow = copy
+        .account
+        .begin_law_evidence(LawChange::Amend(slow), vec![], std::slice::from_ref(&copy.d))
+        .unwrap();
+    let slow = copy.account.begin_law(slow.clone(), copy.host.vote(&slow)).unwrap();
+    let signed = copy.host.sign(slow.steps());
+    let slow = copy.account.finish(slow, signed);
+    assert!(matches!(slow, Err(Failure::Malformed(ref why)) if why.contains("successor")), "{slow:?}");
     let evidence = copy
         .account
         .begin_law_evidence(
@@ -6145,6 +6528,8 @@ impl Forger {
 #[test]
 fn a_member_that_fills_the_entry_with_chains_is_still_ended() {
     let (mut f, writer) = with_writer();
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
     let mut session = member_session(&f, &writer);
     let real = write_note(&mut session, &mut f.host, "b9", "Real").records;
     let header = real.iter().find(|r| r.path.starts_with("ops/")).unwrap();
@@ -6163,15 +6548,18 @@ fn a_member_that_fills_the_entry_with_chains_is_still_ended() {
     }
     let now = f.account.now_ms();
     f.account.merge(Incoming { objects: Objects::default(), records }, now).unwrap();
-    // By a change of law that takes its grant away.
+    // By a change of law that takes its grant away, and waits. When it is due it still compares
+    // equal to what this device holds.
     let (me, world) = f.account.law_world();
     let mut law = world.law(&me).unwrap().clone();
     law.grants.retain(|g| g.id != writer);
     let me = [f.d.clone()];
-    let evidence = f.account.begin_law_evidence(LawChange::Amend(law), vec![], &me).unwrap();
+    let evidence = f.account.begin_law_evidence(LawChange::Propose(law), vec![], &me).unwrap();
     assert!(evidence.left_out() > 0);
-    let proofs = f.host.vote(&evidence);
-    f.account.begin_law(evidence, proofs).unwrap();
+    sign_law(&mut f, evidence);
+    let proposal = record_head(&mut f, &home);
+    f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+    f.account.begin_law_enact(&proposal).unwrap();
 
     // And by the act that ends it.
     let evidence = f.account.begin_end_member(&writer, &me).unwrap();
@@ -7832,6 +8220,25 @@ fn a_joint_owners_key_is_not_removed_without_the_others_say() {
     assert!(refused.detail().contains("add another owner first"), "{refused:?}");
 }
 
+/// Nor where the owners also ask an installed rule: it can't stand in for the one who goes.
+#[test]
+fn a_joint_owner_is_not_removed_from_beside_an_installed_rule() {
+    use colophon_law::Validator::{self, Key};
+    let (mut f, id) = with_joint_owner(0);
+    let rule = json!({"format": "colophon/rule/1", "engine": "abacus/9", "beads": 100});
+    let mut law = colophon_law::file::law_json(&law_in_force(&f));
+    law["amend"] = json!({"both": [law["amend"], {"rule": digest(&canonical(&rule).unwrap()), "with": {}}]});
+    let law = colophon_law::file::parse_law(&law).unwrap();
+    assert_ne!(law.amend, Validator::both(Key(f.d.clone()), Key(id.clone())));
+    let both = [f.d.clone(), id.clone()];
+    let evidence = f.account.begin_law_evidence(LawChange::Amend(law), vec![], &both).unwrap().with_rules([rule]);
+    sign_law(&mut f, evidence);
+    for act in ["key.remove", "device.remove"] {
+        let refused = f.account.act_draft(act, &json!({"key": id})).map(drop).unwrap_err();
+        assert!(refused.detail().contains("nobody could change"), "{act}: {refused:?}");
+    }
+}
+
 /// Rules someone wrote themselves may do that, with a warning. A waiting one is not told as that key's removal.
 #[test]
 fn a_removal_that_leaves_nobody_to_change_the_rules_is_not_the_key_alone() {
@@ -8366,4 +8773,362 @@ fn a_request_fetched_from_a_home_lets_in_that_home_only() {
     let evidence = a.begin_acts_admitting(&appoint, by(&home), vec![], &me, seed).unwrap();
     sign_law(&mut f, evidence);
     assert_eq!(f.account.homes().len(), 1);
+}
+
+/// A kitchen where a grocery and the list item it came from share an ID, and `plan` follows versions.
+fn kitchen() -> NamespaceDeclaration {
+    let kind = |name: &str, fields: Value, rules: Value| {
+        let mut document = json!({"name": name, "version": 2, "merge": "fields", "maxBytes": 4096, "required": [], "fields": fields});
+        if !rules.is_null() {
+            document["rules"] = rules;
+        }
+        document
+    };
+    let text = json!({"type": "string", "max": 80});
+    NamespaceDeclaration {
+        namespace: "kitchen".into(),
+        kinds: vec![
+            kind("batch", json!({"location": text, "removed": text, "note": text}), Value::Null),
+            json!({"name": "event", "version": 2, "merge": "append", "maxBytes": 400, "required": ["what"], "fields": {"what": text}}),
+            kind("item", json!({"removed": text, "name": text}), Value::Null),
+            kind("plan", json!({"text": text, "seen": {"type": "id"}}), json!({"basis": "seen"})),
+            kind("recipe", json!({"text": text}), Value::Null),
+        ],
+        members: Vec::new(),
+    }
+}
+
+struct Kitchen {
+    f: Fixture,
+    phone: Account,
+    agent: Account,
+    records: Vec<HeldRecord>,
+    /// The section it suggests in.
+    space: &'static str,
+}
+
+impl Kitchen {
+    fn new() -> Self {
+        Self::with(kitchen())
+    }
+    fn with(kitchen: NamespaceDeclaration) -> Self {
+        let mut f = create(&["notes", "reading.books"]);
+        let action = f.account.begin_add_namespaces(&[kitchen], &[f.d.clone()], f.host.fresh()).unwrap();
+        run(&mut f.account, &f.host, action);
+        let terms = |access: &str| {
+            let entry = |n: &str| json!({"namespace": n, "access": access});
+            json!({"records": [entry("kitchen"), entry("reading.books")]})
+        };
+        let (phone, agent) = (f.host.identity(30), f.host.identity(31));
+        admit(&mut f, &phone, "Phone", "device", terms("write"), terms("write"));
+        admit(&mut f, &agent, "Agent", "agent", terms("propose"), terms("propose"));
+        let (phone, agent) = (member_session(&f, &phone), member_session(&f, &agent));
+        Self { f, phone, agent, records: Vec::new(), space: "kitchen" }
+    }
+    fn tell(account: &mut Account, records: &[HeldRecord]) {
+        let now = account.now_ms();
+        account.merge(Incoming { records: records.to_vec(), ..Default::default() }, now).unwrap();
+    }
+    fn write(&mut self, kind: &str, payload: Value) {
+        let made = write_as(&mut self.f, &mut self.phone, "kitchen", kind, payload);
+        Self::tell(&mut self.agent, &made);
+        self.records.extend(made);
+    }
+    fn try_suggest(&mut self, payload: Value) -> std::result::Result<String, Failure> {
+        let action = self.agent.begin_suggest(self.space, payload, self.f.host.fresh())?.unwrap();
+        let made = run(&mut self.agent, &self.f.host, action).records;
+        Self::tell(&mut self.phone, &made);
+        self.records.extend(made);
+        Ok(self.phone.proposals(self.space).into_iter().find(|p| p.state == "pending").unwrap().id)
+    }
+    fn suggest(&mut self, children: Value) -> String {
+        self.try_suggest(json!({"children": children})).unwrap()
+    }
+    fn answer(&mut self, accept: bool, id: &str) -> std::result::Result<(), Failure> {
+        let action = self.phone.begin_resolution(self.space, accept, &[id.to_owned()], self.f.host.fresh())?;
+        let made = run(&mut self.phone, &self.f.host, action).records;
+        Self::tell(&mut self.agent, &made);
+        self.records.extend(made);
+        Ok(())
+    }
+    fn read(&self) -> Value {
+        match self.phone.query("kitchen", "read", json!({})).unwrap() {
+            colophon_core::model::Outcome::Success { value, .. } => value["records"].clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+    fn values(&self, kind: &str) -> Vec<Value> {
+        self.read()[kind].as_array().unwrap().iter().map(|r| r["value"].clone()).collect()
+    }
+    /// Whoever hears of it all in another order ends with the same.
+    fn agree(&self) {
+        let now = self.phone.now_ms();
+        assert_order_independent(self.f.account.objects(), &self.records, now, &self.f.host, &self.f.d, true);
+        let mut late = member_session(&self.f, self.phone.identity().id());
+        for record in self.records.iter().rev() {
+            Self::tell(&mut late, std::slice::from_ref(record));
+        }
+        let read = |a: &Account| a.query("kitchen", "read", json!({})).unwrap();
+        assert_eq!(serde_json::to_value(read(&late)).unwrap(), serde_json::to_value(read(&self.phone)).unwrap());
+    }
+}
+
+fn put_away(id: &str) -> Value {
+    json!([
+        {"kind": "batch", "payload": {"id": id, "location": "fridge"}, "was": null},
+        {"kind": "item", "payload": {"id": id, "removed": "bought"}, "was": {"removed": null}},
+        {"kind": "event", "payload": {"what": "bought"}},
+    ])
+}
+
+#[test]
+fn a_suggestion_of_several_records_is_one_answer() {
+    let mut k = Kitchen::new();
+    k.write("item", json!({"id": "milk", "name": "Milk"}));
+    let from = json!({"pairing": "ab".repeat(16), "name": "Chat"});
+    let list = json!({"id": "cd".repeat(16), "title": "Trader Joe's"});
+    let id = k.try_suggest(json!({"from": from, "list": list, "children": put_away("milk")})).unwrap();
+    assert_eq!(k.phone.proposals("kitchen")[0].payload["from"], from);
+    let review = k.phone.review_suggestion("kitchen", &id).unwrap();
+    assert_eq!(review.len(), 3);
+    assert_eq!((&review[0]["before"], &review[1]["before"]["value"]), (&Value::Null, &json!({"name": "Milk"})));
+    assert!(k.values("batch").is_empty(), "nothing before the yes");
+    k.answer(true, &id).unwrap();
+    assert_eq!(k.values("batch"), [json!({"location": "fridge"})]);
+    assert_eq!(k.values("item"), [json!({"name": "Milk", "removed": "bought"})]);
+    assert_eq!(k.read()["event"][0]["id"], review[2]["id"]);
+    assert!(k.phone.review_suggestion("kitchen", &id).is_err(), "answered already");
+
+    // A second yes to the same thing makes nothing twice, and a no leaves nothing.
+    let again = k.try_suggest(json!({"children": put_away("milk")})).unwrap();
+    let review = k.phone.review_suggestion("kitchen", &again).unwrap();
+    assert_eq!(review.last().unwrap()["refused"], json!({"code": "outdated", "detail": "was: id"}));
+    assert_eq!(k.answer(true, &again).unwrap_err().code(), "refused:outdated");
+    k.answer(false, &again).unwrap();
+    assert_eq!(k.values("event").len(), 1);
+    k.agree();
+}
+
+/// What the records were is asked at the yes and never again: a correction made offline doesn't undo it.
+#[test]
+fn a_late_change_does_not_undo_an_accepted_suggestion() {
+    let mut k = Kitchen::new();
+    k.write("batch", json!({"id": "chicken", "location": "fridge"}));
+    let mut offline = member_session(&k.f, k.phone.identity().id());
+    Kitchen::tell(&mut offline, &k.records);
+    let id = k.suggest(json!([
+        {"kind": "batch", "payload": {"id": "chicken", "location": "freezer"}, "was": {"location": "fridge", "removed": null}},
+        {"kind": "event", "payload": {"what": "frozen"}},
+    ]));
+    k.write("batch", json!({"id": "chicken", "note": "half used"}));
+    k.answer(true, &id).unwrap();
+    // The tablet moved it while it had heard of nothing.
+    let tablet = k.f.host.identity(33);
+    admit(&mut k.f, &tablet, "Tablet", "device", ns_terms("kitchen", "write"), ns_terms("kitchen", "write"));
+    let mut tablet = member_session(&k.f, &tablet);
+    Kitchen::tell(&mut tablet, &k.records[..1]);
+    let late = write_as(&mut k.f, &mut tablet, "kitchen", "batch", json!({"id": "chicken", "location": "table"}));
+    k.phone = member_session(&k.f, k.phone.identity().id());
+    k.records.extend(late);
+    let all = k.records.clone();
+    Kitchen::tell(&mut k.phone, &all);
+    assert_eq!(k.values("batch"), [json!({"location": "freezer", "note": "half used"})]);
+    assert_eq!(k.values("event").len(), 1);
+    k.agree();
+}
+
+/// Two dinners bring the same recipe. Whichever is accepted first makes it, also between devices that were apart.
+#[test]
+fn a_record_that_is_there_already_is_skipped_by_every_reader() {
+    let mut k = Kitchen::new();
+    let dinner = |text: &str, day: &str| {
+        json!([
+            {"kind": "recipe", "payload": {"id": "soup", "text": text}, "ifThere": "skip"},
+            {"kind": "item", "payload": {"id": day, "name": "Leek"}},
+        ])
+    };
+    let monday = k.suggest(dinner("first", "monday"));
+    k.answer(true, &monday).unwrap();
+    k.write("recipe", json!({"id": "soup", "text": "with my changes"}));
+    let friday = k.suggest(dinner("second", "friday"));
+    let review = k.phone.review_suggestion("kitchen", &friday).unwrap();
+    assert_eq!((&review[0]["skipped"], &review[1]["skipped"]), (&json!(true), &json!(false)));
+    assert_eq!(review[0]["before"]["value"]["text"], "with my changes");
+    k.answer(true, &friday).unwrap();
+    assert_eq!(k.values("recipe"), [json!({"text": "with my changes"})]);
+    assert_eq!(k.values("item").len(), 2);
+    k.agree();
+    // Another library that takes it all over does not take what was skipped.
+    unlock_controller(&k.f.host, &mut k.f.account, &k.f.d);
+    Kitchen::tell(&mut k.f.account, &k.records);
+    let moved = k.f.account.admitted_operations().unwrap();
+    let moved = serde_json::to_value(&moved).unwrap();
+    let recipes = moved.as_array().unwrap().iter().filter(|op| op["kind"] == "recipe" && op["omission"].is_null());
+    assert_eq!(recipes.count(), 2, "the first dinner's and the change to it");
+}
+
+/// Where a kind's rules refuse one child, every reader leaves out the whole suggestion.
+#[test]
+fn one_child_that_breaks_a_rule_takes_the_others_with_it() {
+    let mut k = Kitchen::new();
+    let children = json!([
+        {"kind": "recipe", "payload": {"id": "soup", "text": "x"}},
+        {"kind": "event", "payload": {"what": "planned"}},
+        {"kind": "plan", "payload": {"id": "week", "text": "soup"}},
+    ]);
+    let first = k.suggest(children);
+    let tablet = k.f.host.identity(33);
+    admit(&mut k.f, &tablet, "Tablet", "device", ns_terms("kitchen", "write"), ns_terms("kitchen", "write"));
+    let mut apart = member_session(&k.f, &tablet);
+    Kitchen::tell(&mut apart, &k.records);
+    for name in ["a", "b", "c"] {
+        let made = write_as(&mut k.f, &mut apart, "kitchen", "item", json!({"id": name, "name": name}));
+        k.records.extend(made);
+    }
+    k.write("plan", json!({"id": "week", "text": "mine"}));
+    assert_eq!(k.answer(true, &first).unwrap_err().code(), "refused:outdated");
+    // A device that had not heard of it says yes.
+    let yes = apart.begin_resolution("kitchen", true, &[first], k.f.host.fresh()).unwrap();
+    let yes = run(&mut apart, &k.f.host, yes).records;
+    k.records.extend(yes);
+    k.phone = member_session(&k.f, k.phone.identity().id());
+    let all = k.records.clone();
+    Kitchen::tell(&mut k.phone, &all);
+    let read = k.read();
+    assert_eq!(read["plan"][0]["value"]["text"], "mine");
+    assert_eq!((&read["recipe"], &read["event"]), (&json!([]), &json!([])), "{read}");
+    let invalid = k.phone.query("kitchen", "invalidOperations", json!({})).unwrap();
+    let invalid = serde_json::to_value(invalid).unwrap()["value"][0].clone();
+    assert_eq!((&invalid["child"], &invalid["reason"]["code"]), (&json!(2), &json!("outdated")), "{invalid}");
+    k.agree();
+}
+
+#[test]
+fn a_suggestion_of_several_records_keeps_to_its_format_and_its_writer() {
+    let mut k = Kitchen::new();
+    let item = json!({"kind": "item", "payload": {"id": "a", "name": "A"}});
+    let with = |more: Value| {
+        let mut child = item.clone();
+        child.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"children": [child]})
+    };
+    let many: Vec<Value> = (0..65).map(|i| json!({"kind": "item", "payload": {"id": i.to_string(), "name": "A"}})).collect();
+    for (payload, why) in [
+        (json!({"children": []}), "1 to 64"),
+        (json!({"children": many}), "1 to 64"),
+        (json!({"children": [item], "note": "x"}), "note"),
+        (json!({"children": [item], "from": {"pairing": "me", "name": "Chat"}}), "pairing"),
+        (json!({"children": [item], "from": {"pairing": "ab".repeat(16), "name": "Ch\nat"}}), "a name"),
+        (json!({"children": [item], "list": {"id": "ab".repeat(16), "title": "x".repeat(81)}}), "a title"),
+        (json!({"children": [{"kind": "colophon.accept", "payload": {"proposals": []}}]}), "a child is"),
+        (with(json!({"with": 0})), "a child is"),
+        (with(json!({"was": {}})), "`was`"),
+        (with(json!({"ifThere": "replace"})), "ifThere"),
+        (with(json!({"was": null, "ifThere": "skip"})), "not both"),
+        (json!({"children": [{"kind": "nothing", "payload": {"id": "a"}}]}), "no such kind"),
+        (json!({"children": [item, {"kind": "event", "payload": {}}]}), "child 1"),
+    ] {
+        let refused = k.try_suggest(payload.clone()).expect_err(&payload.to_string());
+        assert!(refused.to_string().contains(why), "{why}: {refused}");
+    }
+    let own = k.phone.begin_write("kitchen", "colophon.suggest", json!({"children": [item]}), Level::Write, k.f.host.fresh());
+    assert!(own.is_err(), "it is only ever suggested");
+    // One that may suggest items alone suggests no recipe among them.
+    let narrow = k.f.host.identity(34);
+    let terms = json!({"records": [{"namespace": "kitchen", "access": "propose", "kinds": ["item"]}]});
+    admit(&mut k.f, &narrow, "Narrow", "agent", terms.clone(), terms);
+    let narrow = member_session(&k.f, &narrow);
+    let recipe = json!({"kind": "recipe", "payload": {"id": "r", "text": "x"}});
+    assert!(narrow.begin_suggest("kitchen", json!({"children": [item]}), k.f.host.fresh()).unwrap().is_ok());
+    let both = narrow.begin_suggest("kitchen", json!({"children": [item, recipe]}), k.f.host.fresh());
+    assert_eq!(both.unwrap_err().code(), "refused:outOfScope");
+
+    before_v1();
+    let mut plain = kitchen();
+    plain.kinds.retain(|kind| kind["name"] != "plan");
+    let mut old = Kitchen::with(plain);
+    let refused = old.agent.begin_suggest("kitchen", json!({"children": [item]}), old.f.host.fresh());
+    assert!(refused.unwrap_err().to_string().contains("cannotGroup"));
+}
+
+/// A module's section takes groups too: a book, its plan and a note share the book's ID and stand in order.
+#[test]
+fn a_book_comes_with_its_plan_and_its_note() {
+    let books = "reading.books";
+    let mut k = Kitchen::new();
+    k.space = books;
+    // What the group itself makes has no version to expect yet.
+    let ask = |status: &str, expect: Option<&str>| {
+        let mut plan = json!({"id": "emma", "status": status});
+        if let Some(expect) = expect {
+            plan["expect"] = json!(expect);
+        }
+        json!([
+            {"kind": "setPlan", "payload": plan},
+            {"kind": "addNote", "payload": {"id": format!("note-{status}"), "book": "emma", "text": "Why"}},
+        ])
+    };
+    // Without the book there is nothing to plan.
+    assert!(k.try_suggest(json!({"children": ask("reading", None)})).is_err());
+    let mut whole = vec![json!({"kind": "addBook", "payload": {"id": "emma", "title": "Emma", "creator": "Jane Austen"}})];
+    whole.extend(ask("reading", None).as_array().unwrap().clone());
+    let id = k.suggest(json!(whole));
+    k.answer(true, &id).unwrap();
+    let read = |k: &Kitchen| serde_json::to_value(k.phone.query(books, "read", json!({})).unwrap()).unwrap()["value"].clone();
+    let shelf = read(&k);
+    assert_eq!((&shelf["books"]["emma"]["readings"][0]["status"], &shelf["notes"]["note-reading"]["note"]["text"]), (&json!("reading"), &json!("Why")), "{shelf}");
+    assert!(shelf["conflicts"].as_object().unwrap().is_empty(), "{shelf}");
+    // A plan made from another version stops the whole of it.
+    let plan = colophon_core::v05::suggest::child_id(&id, 1);
+    let first = k.suggest(ask("finished", Some(&plan)));
+    let made = write_as(&mut k.f, &mut k.phone, books, "setPlan", json!({"id": "emma", "status": "abandoned", "expect": plan}));
+    k.records.extend(made);
+    let review = k.phone.review_suggestion(books, &first).unwrap();
+    assert_eq!((review.len(), &review[0]["refused"]["code"]), (1, &json!("outdated")), "{review:?}");
+    assert_eq!(k.answer(true, &first).unwrap_err().code(), "refused:outdated");
+    assert_eq!(read(&k)["notes"].as_object().unwrap().len(), 1);
+    let was = json!({"children": [{"kind": "setPlan", "payload": {"id": "emma", "status": "abandoned"}, "was": null}]});
+    assert!(k.try_suggest(was).unwrap_err().to_string().contains("compares versions itself"));
+}
+
+/// In a module's section a change that arrives late can leave part of an accepted suggestion out, the same part on
+/// every device.
+#[test]
+fn a_late_change_to_a_book_leaves_the_rest_of_a_suggestion_standing() {
+    let books = "reading.books";
+    let mut k = Kitchen::new();
+    k.space = books;
+    let made = write_as(&mut k.f, &mut k.phone, books, "addBook", json!({"id": "emma", "title": "Emma", "creator": "Jane Austen"}));
+    Kitchen::tell(&mut k.agent, &made);
+    let shelf = |device: &Account| serde_json::to_value(device.query(books, "read", json!({})).unwrap()).unwrap()["value"].clone();
+    let plan = shelf(&k.phone)["books"]["emma"]["heads"]["plan"].clone();
+    let tablet = k.f.host.identity(33);
+    let terms = ns_terms(books, "write");
+    admit(&mut k.f, &tablet, "Tablet", "device", terms.clone(), terms);
+    let mut tablet = member_session(&k.f, &tablet);
+    Kitchen::tell(&mut tablet, &made);
+    k.records.extend(made);
+    let id = k.suggest(json!([
+        {"kind": "setPlan", "payload": {"id": "emma", "status": "reading", "expect": plan}},
+        {"kind": "addNote", "payload": {"id": "why", "book": "emma", "text": "For June"}},
+    ]));
+    k.answer(true, &id).unwrap();
+    let late = write_as(&mut k.f, &mut tablet, books, "setPlan", json!({"id": "emma", "status": "finished", "expect": plan}));
+    k.records.extend(late);
+    let shelves = [false, true].map(|backwards| {
+        let mut device = member_session(&k.f, k.phone.identity().id());
+        let mut records = k.records.clone();
+        if backwards {
+            records.reverse();
+        }
+        for record in records {
+            Kitchen::tell(&mut device, &[record]);
+        }
+        shelf(&device)
+    });
+    assert_eq!(shelves[0], shelves[1]);
+    let shelf = &shelves[0];
+    assert_eq!(shelf["books"]["emma"]["readings"][0]["status"], "finished", "{shelf}");
+    assert_eq!(shelf["notes"]["why"]["note"]["text"], "For June", "{shelf}");
+    assert_eq!(shelf["conflicts"]["emma"].as_array().unwrap().len(), 1, "{shelf}");
 }

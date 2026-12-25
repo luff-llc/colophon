@@ -1323,7 +1323,7 @@ fn run_records(dir: &Path, case: &Value) -> Outcome {
             .map(|p| {
                 let state = match &p.state {
                     ProposalState::Pending => serde_json::json!("pending"),
-                    ProposalState::Accepted { resolution, by, at } => {
+                    ProposalState::Accepted { resolution, by, at, .. } => {
                         serde_json::json!({"accepted": {
                         "by": by, "resolution": resolution, "at": [at.0, at.1, at.2]}})
                     }

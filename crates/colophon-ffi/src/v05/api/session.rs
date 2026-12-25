@@ -77,6 +77,11 @@ impl AccountEngine {
             })
         })
     }
+    /// Whether this pass read the history `home` showed: its head was accepted and is covered here.
+    /// Ask when a pass is done, before the next one starts.
+    pub fn exchange_history_read(&self, home: String) -> Result<bool, AccountError> {
+        self.run(|e| Ok(e.exchange_history_read(&home)))
+    }
     /// Faults of the record source the host must show (it changed bytes it must never change).
     pub fn source_faults(&self) -> Result<Vec<SourceFault>, AccountError> {
         self.run(|e| {
@@ -247,6 +252,25 @@ impl AccountEngine {
         wipe(&mut entropy);
         r
     }
+    pub(crate) fn home_call_inner(
+        &self,
+        audience: String,
+        method: String,
+        path: String,
+        body: Vec<u8>,
+        key: Vec<u8>,
+        entropy: Vec<u8>,
+    ) -> R<AccountAction> {
+        let mut entropy = entropy;
+        let r = guard(|| {
+            let sd = seeds32(&entropy, 1)?;
+            self.ensure_live()?;
+            let p = self.run(|e| Ok(e.begin_home_call(&audience, &method, &path, &body, &key, sd[0])?))?;
+            Ok(AccountAction::ready(p, self.owner, ActionKind::Call))
+        });
+        wipe(&mut entropy);
+        r
+    }
 }
 #[cfg(feature = "native05")]
 #[uniffi::export]
@@ -265,6 +289,21 @@ impl AccountEngine {
     ) -> Result<Arc<AccountAction>, AccountError> {
         self.exchange_call_inner(home, ticket, key, entropy)
             .map(Arc::new)
+    }
+    /// Prepare the call for a request the host itself makes, outside a pass, to the home at base
+    /// URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)
+    /// and exactly `body`, signed by this session's own `key`. 32 bytes of entropy (the request
+    /// ID). `finish` judges it by the home's own rule and returns the envelope as `artifact`.
+    pub fn begin_home_call(
+        &self,
+        audience: String,
+        method: String,
+        path: String,
+        body: Vec<u8>,
+        key: Vec<u8>,
+        entropy: Vec<u8>,
+    ) -> Result<Arc<AccountAction>, AccountError> {
+        self.home_call_inner(audience, method, path, body, key, entropy).map(Arc::new)
     }
     /// Prepare a link (§12): `prior` the chain so far, `to_signing` the next key, `terms_json`
     /// the narrowed terms. No entropy. `finish` returns the link envelope as `artifact`.
@@ -309,6 +348,21 @@ impl AccountEngine {
         entropy: Vec<u8>,
     ) -> Result<AccountAction, AccountError> {
         self.exchange_call_inner(home, ticket, key, entropy)
+    }
+    /// Prepare the call for a request the host itself makes, outside a pass, to the home at base
+    /// URL `audience`: `method`, `path` (relative to the base, as sent; empty for the base itself)
+    /// and exactly `body`, signed by this session's own `key`. 32 bytes of entropy (the request
+    /// ID). `finish` judges it by the home's own rule and returns the envelope as `artifact`.
+    pub fn begin_home_call(
+        &self,
+        audience: String,
+        method: String,
+        path: String,
+        body: Vec<u8>,
+        key: Vec<u8>,
+        entropy: Vec<u8>,
+    ) -> Result<AccountAction, AccountError> {
+        self.home_call_inner(audience, method, path, body, key, entropy)
     }
     /// Prepare a link (§12). No entropy. `finish` returns the link envelope as `artifact`.
     pub fn begin_link(

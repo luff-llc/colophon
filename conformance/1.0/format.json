@@ -32,6 +32,7 @@
     "colophon/listening-import-occurrence/1": "derived",
     "colophon/meeting/1": "derived",
     "colophon/member.link/1": "signed",
+    "colophon/module/1": "local",
     "colophon/notes-import-run/1": "derived",
     "colophon/notes-import/1": "derived",
     "colophon/notes-prefix/1": "derived",
@@ -49,11 +50,14 @@
     "colophon/recovery/3": "derived",
     "colophon/request-check/1": "derived",
     "colophon/request/5": "signed",
+    "colophon/rule/1": "carried",
     "colophon/session-frame/6": "derived",
     "colophon/session-key/6": "derived",
     "colophon/session/5": "signed",
     "colophon/session/6": "signed",
+    "colophon/suggest-child/1": "derived",
     "colophon/transition/5": "signed",
+    "colophon/translation/1": "local",
     "colophon/vault-part/4": "derived",
     "colophon/vault-previous/5": "derived",
     "colophon/vault-slot/4": "derived",
@@ -107,7 +111,8 @@
           "links",
           "removed",
           "retained",
-          "proofs"
+          "proofs",
+          "rules"
         ]
       },
       "propose": {
@@ -125,7 +130,8 @@
           "links",
           "removed",
           "retained",
-          "proofs"
+          "proofs",
+          "rules"
         ]
       },
       "proposeRecovery": {
@@ -143,7 +149,8 @@
           "links",
           "removed",
           "retained",
-          "proofs"
+          "proofs",
+          "rules"
         ]
       },
       "admit": {
@@ -317,6 +324,7 @@
     "foundingNonce": 128,
     "retainedHeads": 16,
     "largestInteger": 9007199254740991,
+    "nesting": 64,
     "namespaces": 64,
     "foundingKeys": 64,
     "slots": 256
@@ -361,6 +369,7 @@
     "conformance/1.0/founding",
     "conformance/1.0/import",
     "conformance/1.0/law",
+    "conformance/1.0/records",
     "conformance/device",
     "crates/colophon-law/conformance"
   ],
@@ -395,6 +404,84 @@
     ],
     "check": "colophon/epoch-check/1",
     "info": "colophon/epoch/3"
+  },
+  "kind": {
+    "language": 1,
+    "required": [
+      "name",
+      "version",
+      "merge",
+      "fields",
+      "required",
+      "maxBytes"
+    ],
+    "optional": [
+      "language",
+      "rules"
+    ],
+    "rules": [
+      "transitions",
+      "requiredWhen",
+      "writers",
+      "basis",
+      "basisFree",
+      "once"
+    ],
+    "merge": [
+      "replace",
+      "fields",
+      "append"
+    ],
+    "types": [
+      "string",
+      "integer",
+      "boolean",
+      "bytes",
+      "timestamp",
+      "id",
+      "ref",
+      "list",
+      "json"
+    ],
+    "most": 64,
+    "largest": 16384,
+    "largestPayload": 262144
+  },
+  "suggestion": {
+    "kind": "colophon.suggest",
+    "childId": "colophon/suggest-child/1",
+    "most": 64,
+    "largest": 1048576,
+    "longestText": 80,
+    "required": ["children"],
+    "optional": ["from", "list"],
+    "child": { "required": ["kind", "payload"], "optional": ["was", "ifThere"] }
+  },
+  "rule": {
+    "required": [
+      "format",
+      "engine"
+    ],
+    "format": "colophon/rule/1",
+    "engines": {
+      "cedar/4": [
+        "format",
+        "engine",
+        "source"
+      ]
+    },
+    "documentBytes": 65536,
+    "mostInOneLaw": 64,
+    "asked": {
+      "amend": "law.amend",
+      "recovery": "law.recover",
+      "veto": "law.veto"
+    },
+    "answers": [
+      "yes",
+      "no",
+      "cannot tell"
+    ]
   },
   "requestCheck": {
     "label": "colophon/request-check/1",

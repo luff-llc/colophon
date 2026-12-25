@@ -8,13 +8,20 @@
 //!
 //! Required versus optional retention is the manifest's `required` hint (a synchronized
 //! eager-download hint): [`Engine::required_blob_fetches`] lists the chunks a device should
-//! fetch. Blob garbage collection is **out of scope** and is not done: 0.3 §7.2 lets a client
-//! remove a chunk only under confirmed custody or an explicit discard, and the relay has none.
+//! fetch.
+//!
+//! **Removing unused files.** A chunk may leave this device only if the device has loaded all it
+//! holds, nothing it knows uses the file, and every current home said in its latest pass that it
+//! holds the chunk. Any doubt means it stays. The host asks for a pass that checks
+//! ([`Engine::exchange_check_unused`]), then calls [`Engine::removable_blob_chunks`] under its
+//! store's exclusive lock. Homes keep their copies.
+use super::paths::{self, Kind};
 use super::{Engine, RecordSource};
 use crate::blobs::{BlobManifest, BlobRead, BlobVerifier, BlobWriter};
 use crate::model::{Denial, Outcome};
 use crate::v05::{malformed, require, Result};
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How much of a blob this device holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,7 +150,7 @@ impl<S: RecordSource> Engine<S> {
                         "Blob manifest is missing".into(),
                     )));
                 }
-                let m: BlobManifest = serde_json::from_value(value["manifest"].clone())
+                let m: BlobManifest = crate::v05::encoding::from_signed(&value["manifest"])
                     .map_err(|e| malformed(e.to_string()))?;
                 m.validate().map_err(|e| malformed(e.to_string()))?;
                 Ok(Outcome::success(m))
@@ -189,6 +196,46 @@ impl<S: RecordSource> Engine<S> {
         )
         .map_err(|e| malformed(e.to_string()))?;
         Ok(Outcome::success(bytes))
+    }
+
+    /// Seal one chunk of a published file again from its plaintext, for a device that has the
+    /// content but not (all of) its chunks: `(path, ciphertext)` to store, exactly as the
+    /// manifest names them. Bytes that are not that chunk are refused.
+    pub fn reseal_blob_chunk(
+        &self,
+        namespace: &str,
+        digest: &str,
+        index: usize,
+        plaintext: &[u8],
+    ) -> Result<Outcome<(String, Vec<u8>)>> {
+        let manifest = match self.blob_manifest(namespace, digest)? {
+            Outcome::Success { value, .. } => value,
+            Outcome::Failure { reason, detail, .. } => {
+                return Ok(Outcome::failure(denial(reason, detail)))
+            }
+        };
+        let account = self.account.id();
+        let Some(key) = self
+            .account
+            .epoch_keys()
+            .get(account, namespace, manifest.epoch)
+        else {
+            return Ok(Outcome::failure(denial(
+                "notReadable".into(),
+                "Historical blob key is unavailable".into(),
+            )));
+        };
+        Ok(Outcome::success(
+            crate::blobs::reseal_chunk(
+                key.expose(),
+                account.projection_id(),
+                namespace,
+                &manifest,
+                index,
+                plaintext,
+            )
+            .map_err(|e| malformed(e.to_string()))?,
+        ))
     }
 
     /// Read and authenticate one chunk through the source: missing, inaccessible and invalid
@@ -292,11 +339,73 @@ impl<S: RecordSource> Engine<S> {
         })
     }
 
+    /// The chunks nothing this device knows uses, each with the namespace, file and index that
+    /// name it. Empty while any local read is incomplete.
+    pub(super) fn unused_chunks(&self) -> BTreeMap<String, (String, String, usize)> {
+        let (mut unused, mut kept) = (BTreeMap::new(), BTreeSet::new());
+        if self.check_final_sync_reads().is_err() {
+            return unused;
+        }
+        for ns in self.account.record_authority().namespaces() {
+            if !super::in_scope(&self.options, ns) {
+                continue;
+            }
+            let used = self.account.files_in_use(ns);
+            for (digest, manifest) in self.account.published_files(ns) {
+                let free = used.as_ref().is_some_and(|used| !used.contains(digest));
+                for (index, chunk) in manifest.chunks.iter().enumerate() {
+                    if free {
+                        unused.insert(chunk.path.clone(), (ns.to_string(), digest.clone(), index));
+                    } else {
+                        kept.insert(chunk.path.clone());
+                    }
+                }
+            }
+        }
+        unused.retain(|path, _| !kept.contains(path));
+        unused
+    }
+
+    /// The chunks the host may delete now: the final answer, not a list to check further.
+    ///
+    /// Call it while holding the store's exclusive lock, after finishing any batch a crash left
+    /// half written; `held` is every path the store lists under that lock. Delete the paths
+    /// returned before letting the lock go. Nothing is read from the source, so the call cannot
+    /// wait for that lock.
+    ///
+    /// The answer is empty when the store holds a record this engine has not loaded (another
+    /// app wrote one) or lacks one it has: refresh, run another checking pass and ask again.
+    pub fn removable_blob_chunks(&mut self, held: &[String], now_ms: i64) -> Result<Vec<String>> {
+        self.check_ready()?;
+        self.account.refuse_if_stopped()?;
+        self.advance(now_ms)?;
+        let counted = |path: &&String| match paths::classify(path) {
+            Some(Kind::Op { namespace, .. }) => super::in_scope(&self.options, &namespace),
+            Some(Kind::Authority(_)) => true,
+            _ => false,
+        };
+        let stored: BTreeSet<&String> = held.iter().filter(counted).collect();
+        let loaded: BTreeSet<&String> = self.ix.have.keys().filter(counted).collect();
+        if stored != loaded {
+            return Ok(Vec::new());
+        }
+        let confirmed = self.confirmed_chunks();
+        let unused = self.unused_chunks();
+        let held: BTreeSet<&String> = held.iter().collect();
+        Ok(unused
+            .into_keys()
+            .filter(|path| confirmed.contains(path) && held.contains(path))
+            .collect())
+    }
+
     /// The chunk paths of every blob marked `required` that this device does not hold: what a
-    /// device should fetch from a home once the manifest is admitted (0.3 §7.2).
+    /// device should fetch from a home once the manifest is admitted (0.3 §7.2). A file nothing
+    /// uses any more is not fetched.
     pub fn required_blob_fetches(&self, namespace: &str) -> Result<Vec<String>> {
         self.check_ready()?;
         let mut missing = Vec::new();
+        // Worked out only when a required file without a reference lacks a chunk.
+        let mut in_use: Option<Option<BTreeSet<String>>> = None;
         let mut after: Option<String> = None;
         loop {
             let args = match &after {
@@ -313,6 +422,7 @@ impl<S: RecordSource> Engine<S> {
                     continue;
                 };
                 if let Outcome::Success { value: m, .. } = self.blob_manifest(namespace, d)? {
+                    let before = missing.len();
                     for c in &m.chunks {
                         if !matches!(
                             self.source
@@ -321,6 +431,13 @@ impl<S: RecordSource> Engine<S> {
                             BlobRead::Available(_)
                         ) {
                             missing.push(c.path.clone());
+                        }
+                    }
+                    if missing.len() > before && it["references"] == 0 {
+                        let used =
+                            in_use.get_or_insert_with(|| self.account.files_in_use(namespace));
+                        if used.as_ref().is_some_and(|used| !used.contains(d)) {
+                            missing.truncate(before);
                         }
                     }
                 }

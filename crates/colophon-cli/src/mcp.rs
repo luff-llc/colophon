@@ -262,7 +262,10 @@ impl MemberTools<'_> {
                         self.env.say(&format!("a suggestion was made, but not who made it: {e}"));
                     }
                 }
-                Called::Reply(r.value)
+                match r.value["ok"] == false {
+                    true => Called::Failed(r.value),
+                    false => Called::Reply(r.value),
+                }
             }
             Err(e) => Called::Failed(e.to_json()),
         }

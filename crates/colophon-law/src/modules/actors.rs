@@ -20,15 +20,13 @@ pub fn grant_id(kind: &str, who: &str) -> String {
 
 /// The founding law of an account the library owns: these keys use it, the library changes it.
 pub fn owned_law(owner: &str, keys: &[String]) -> Result<Law, Refused> {
-    if keys.is_empty() || keys.iter().any(String::is_empty) {
+    let mut runs_on = Validator::Nobody;
+    for id in keys {
+        runs_on = or(&runs_on, super::validators::key(id)?);
+    }
+    if runs_on == Validator::Nobody {
         return refuse("an owned account runs on at least one key");
     }
-    let runs_on = keys
-        .iter()
-        .skip(1)
-        .fold(Validator::Key(keys[0].clone()), |v, k| {
-            or(&v, Validator::Key(k.clone()))
-        });
     let mut law = Law::single(runs_on);
     law.amend = Validator::Account(owner.to_owned(), Level::Amend);
     Ok(law)

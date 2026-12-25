@@ -1,6 +1,8 @@
 //! Encrypted import publication, immutable evidence and historical alternatives.
 //! The enclosing ordinary operation supplies encryption, signature, admission and namespace scope.
 use super::{Account, LawEvidence, PendingAction, UnprovenKey};
+use crate::v05::encoding::from_signed;
+use crate::v05::suggest;
 use crate::v05::write::SignatureResult;
 use crate::{
     domain::{AuthorContext, DomainModule, ProjectionState},
@@ -136,7 +138,7 @@ impl Written {
         };
         // serde also reads a struct from a list, which no other reader of the format takes.
         ensure(value.is_object(), "Invalid import attribution")?;
-        let written: Self = serde_json::from_value(value.clone())?;
+        let written: Self = from_signed(value)?;
         ensure(
             crate::v05::encoding::is_lower_hex(&written.author, 32)
                 && written.label.len() <= 200
@@ -173,7 +175,7 @@ fn check_blob_operation(kind: &str, payload: &Value) -> Result<()> {
         "Invalid blob reference",
     )?;
     if kind == "colophon.blobPublish" {
-        serde_json::from_value::<crate::blobs::BlobManifest>(payload["manifest"].clone())?
+        from_signed::<crate::blobs::BlobManifest>(&payload["manifest"])?
             .validate()?;
     } else {
         ensure(
@@ -238,6 +240,16 @@ impl ImportState {
         self.blobs.get(digest).map(|manifest| &manifest.descriptor)
     }
 
+    pub(crate) fn blobs(&self) -> &BTreeMap<String, crate::blobs::BlobManifest> {
+        &self.blobs
+    }
+    pub(crate) fn blob_references(&self, digest: &str) -> usize {
+        self.references.get(digest).map_or(0, BTreeSet::len)
+    }
+    pub(crate) fn alternatives(&self) -> &BTreeMap<String, Value> {
+        &self.alternatives
+    }
+
     pub(crate) fn evidence(&self, key: &str) -> Option<&Value> {
         self.batches.get(key)?.get("evidence")
     }
@@ -288,7 +300,7 @@ impl ImportState {
             canonical(payload)?.len() <= MAX_BATCH_BYTES,
             "Import batch exceeds 1 MiB",
         )?;
-        let batch: ImportBatch = serde_json::from_value(payload.clone())?;
+        let batch: ImportBatch = from_signed(payload)?;
         ensure(
             !batch.key.is_empty() && batch.key.len() <= 8192,
             "Invalid import identity",
@@ -573,7 +585,7 @@ impl ImportState {
         if op.kind == "colophon.blobPublish" {
             ensure(!reference.is_empty(), "Invalid blob reference")?;
             let manifest: crate::blobs::BlobManifest =
-                serde_json::from_value(op.payload["manifest"].clone())?;
+                from_signed(&op.payload["manifest"])?;
             manifest.validate()?;
             let digest = manifest.descriptor.digest.clone();
             ensure(
@@ -704,7 +716,7 @@ impl ImportState {
                     .as_str()
                     .ok_or_else(|| Error("Missing digest".into()))?;
                 Ok(Some(
-                    json!({"manifest":self.blobs.get(key),"references":self.references.get(key).map_or(0,BTreeSet::len),"required":self.required.contains(key)}),
+                    json!({"manifest":self.blobs.get(key),"references":self.blob_references(key),"required":self.required.contains(key)}),
                 ))
             }
             "blobs" => {
@@ -738,7 +750,7 @@ impl ImportState {
                         "size": manifest.descriptor.size,
                         "mediaType": manifest.descriptor.media_type,
                         "chunks": manifest.chunks.len(),
-                        "references": self.references.get(digest).map_or(0, BTreeSet::len),
+                        "references": self.blob_references(digest),
                         "required": required,
                     }));
                 }
@@ -797,6 +809,8 @@ pub struct VerifiedOperation {
     pub(crate) omission: Option<&'static str>,
     pub(crate) written: Written,
     pub(crate) order: Option<(u64, String, String)>,
+    /// The accepted suggestion of several records this is a child of.
+    pub(crate) group: Option<String>,
 }
 
 /// Attribution used by the current importer and the legacy payload translators.
@@ -980,6 +994,13 @@ impl VerifiedOperation {
                 kind.point_links(&mut payload, |namespace, kind, id| {
                     revisions.item(namespace.unwrap_or(&self.namespace), kind, id)
                 });
+                // The write it was based on has another ID there.
+                if let Some(based) = kind.basis().and_then(|field| payload.get_mut(field)) {
+                    let id = based.as_str().and_then(|id| revisions.new_id(&self.namespace, id));
+                    if let Some(id) = id {
+                        *based = json!(id);
+                    }
+                }
             }
         } else if let (Some(module), Some(ids)) = (modules.module(&self.namespace), revisions.ids.get(&self.namespace)) {
             self.point_operations(module, revisions, &mut payload, &|id| ids.get(id));
@@ -1277,7 +1298,7 @@ impl CopyPlan {
             .filter(|op| op.kind == "colophon.blobPublish")
             .filter_map(|op| {
                 let descriptor: crate::blobs::BlobDescriptor =
-                    serde_json::from_value(op.payload["manifest"]["descriptor"].clone()).ok()?;
+                    from_signed(&op.payload["manifest"]["descriptor"]).ok()?;
                 seen.insert((op.namespace.clone(), descriptor.digest.clone()))
                     .then(|| (op.namespace.clone(), descriptor))
             })
@@ -1448,7 +1469,8 @@ impl Account {
                        digest: &str,
                        level,
                        clock,
-                       p: &Value|
+                       p: &Value,
+                       group: Option<usize>|
          -> TransferResult<()> {
             if !readable.contains(namespace) {
                 return Ok(());
@@ -1456,6 +1478,11 @@ impl Account {
             let kind = p["kind"]
                 .as_str()
                 .ok_or_else(|| malformed("missing kind"))?;
+            // Each record of an accepted suggestion moves by itself, under the ID it has here.
+            let (id, group) = match group {
+                Some(at) => (suggest::child_id(id, at), Some(id.to_owned())),
+                None => (id.to_owned(), None),
+            };
             let wire_version = p["v"]
                 .as_u64()
                 .ok_or_else(|| malformed("missing version"))?;
@@ -1472,7 +1499,7 @@ impl Account {
                 declared: self.d.auth.kinds(namespace).is_some(),
                 namespace: namespace.into(),
                 author_id: author.into(),
-                operation_id: id.into(),
+                operation_id: id,
                 signed_body_digest: digest.into(),
                 level,
                 clock,
@@ -1493,6 +1520,7 @@ impl Account {
                     }
                 },
                 order: None,
+                group,
             });
             Ok(())
         };
@@ -1519,7 +1547,17 @@ impl Account {
             if p["kind"] == super::take_back::KIND || self.d.removals.covers(&self.d.auth, r) {
                 continue;
             }
-            add(ns, author, id, digest, level, r.clock, p)?;
+            if p["kind"] == suggest::KIND && self.d.auth.state().is_v1() {
+                for (at, child) in suggest::children(&p["payload"]).into_iter().enumerate() {
+                    let mut own = json!({"kind": child.kind, "payload": child.payload});
+                    for field in ["v", "authority", "created"] {
+                        own[field] = p[field].clone();
+                    }
+                    add(ns, author, id, digest, level, r.clock, &own, Some(at))?;
+                }
+                continue;
+            }
+            add(ns, author, id, digest, level, r.clock, p, None)?;
         }
         for h in &self.d.live.heads {
             add(
@@ -1530,6 +1568,7 @@ impl Account {
                 Level::Write,
                 h.generation,
                 &h.plaintext,
+                None,
             )?;
         }
         let proposals: BTreeMap<_, _> = self
@@ -1544,12 +1583,12 @@ impl Account {
             {
                 op.omission = Some("proposal resolution accounted for with the proposal");
             } else if op.level == Level::Propose {
-                match proposals.get(&(op.namespace.as_str(), op.operation_id.as_str())) {
+                match proposals.get(&(op.namespace.as_str(), op.group.as_ref().unwrap_or(&op.operation_id).as_str())) {
                     // It counts from its acceptance, except under a version 1 kind document,
                     // which reads it where it was suggested (`kinds::KindState`).
                     Some(ProposalState::Accepted { at, .. }) => {
                         op.order = if op.declared {
-                            (op.version > 1).then(|| at.clone())
+                            (op.version > 1 || op.group.is_some()).then(|| at.clone())
                         } else {
                             // As `fold_item` places it.
                             Some((at.0, op.author_id.clone(), op.operation_id.clone()))
@@ -1565,21 +1604,25 @@ impl Account {
         // What the source refused to apply must not take effect under an importer's access.
         for ns in &readable {
             let Some(folded) = self.d.folded.get(*ns) else { continue };
-            let refused = folded.fold.state.refused();
+            let mut refused = folded.fold.state.refused();
+            if let ProjectionState::Kinds { state, .. } = &folded.fold.state.projection {
+                refused.extend(state.skipped().iter().cloned());
+            }
             if refused.is_empty() {
                 continue;
             }
             for op in out.iter_mut().filter(|op| op.namespace == **ns && op.omission.is_none()) {
-                if refused.contains(&op.operation_id) {
+                if refused.contains(&op.operation_id) || op.group.as_ref().is_some_and(|group| refused.contains(group)) {
                     op.omission = Some(REFUSED_AT_SOURCE);
                 }
             }
         }
         out.sort_by(|a, b| {
-            (&a.namespace, a.position(), &a.signed_body_digest).cmp(&(&b.namespace, b.position(), &b.signed_body_digest))
+            (&a.namespace, a.position(), &a.signed_body_digest, &a.operation_id)
+                .cmp(&(&b.namespace, b.position(), &b.signed_body_digest, &b.operation_id))
         });
         let mut seen = BTreeSet::new();
-        out.retain(|op| seen.insert((op.namespace.clone(), op.signed_body_digest.clone())));
+        out.retain(|op| seen.insert((op.namespace.clone(), op.signed_body_digest.clone(), op.operation_id.clone())));
         Ok(out)
     }
 
@@ -1843,7 +1886,7 @@ impl Account {
             op.level == Level::Write && op.version == 1,
             "unsupported import envelope version",
         )?;
-        let batch: ImportBatch = serde_json::from_value(op.payload.clone())
+        let batch: ImportBatch = from_signed(&op.payload)
             .map_err(|_| malformed("invalid source import"))?;
         // As it was signed: fields left out of it are not written back in.
         let bytes = crate::records::canonical(&op.payload).map_err(|e| malformed(e.to_string()))?;
@@ -2139,8 +2182,12 @@ impl Account {
             let before = count(state);
             state.apply_with_context(&view, Some(&context), crate::v05::kinds::FoldContext {
                 kind: self.d.auth.state().kind_at(&op.namespace, &op.kind, seq),
-                controller: is_display_name(&op.namespace, &op.kind),
+                // What the library took is taken again by an owner's device: an importer is linked as one
+                // wherever a kind asks for it.
+                controller: true,
+                accepter: None,
                 position: Some(&position),
+                ..Default::default()
             });
             if count(state) > before {
                 set_aside.insert(op.operation_id.clone());
@@ -3065,8 +3112,8 @@ impl Account {
             let child = &batch.children[0];
             let fold = &self.d.folded[ns].fold;
             if child.kind == "colophon.blobPublish" {
-                let Ok(descriptor) = serde_json::from_value::<crate::blobs::BlobDescriptor>(
-                    child.payload["manifest"]["descriptor"].clone(),
+                let Ok(descriptor) = from_signed::<crate::blobs::BlobDescriptor>(
+                    &child.payload["manifest"]["descriptor"],
                 ) else {
                     ImportReport::issue(
                         &mut report.operation_blockers,
@@ -3155,8 +3202,18 @@ impl Account {
                         );
                         continue;
                     };
+                    let fold = crate::v05::kinds::FoldContext {
+                        kind: Some(kind),
+                        controller,
+                        ..Default::default()
+                    };
                     if let Err(detail) =
-                        state.validate(kind, &projected.payload, &projected.author, controller)
+                        state.validate(
+                            kind,
+                            &projected.payload,
+                            fold.writer(&projected.author),
+                            Some(&fold.source(kind, &projected)),
+                        )
                     {
                         if mode == ImportMode::BringIn {
                             out.exclude(op);
@@ -3165,14 +3222,7 @@ impl Account {
                         }
                         continue;
                     }
-                    state.apply_version(
-                        &projected,
-                        crate::v05::kinds::FoldContext {
-                            kind: Some(kind),
-                            controller,
-                            position: None,
-                        },
-                    );
+                    state.apply_version(&projected, fold);
                 } else {
                     projection.apply_with_context(&projected, &context, false);
                 }

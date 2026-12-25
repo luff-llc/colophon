@@ -14,8 +14,8 @@
 //!
 //! Software keys are stored in mode-0600 files.
 use crate::args::{default_kinds, Ask};
+use crate::commands::{accepted, ok, publish_write, Reply};
 use colophon_core::v05::names::{check_label, shown};
-use crate::commands::{ok, publish_write, Reply};
 use crate::dir::{hex, list_members, lock, MemberDir, Replica};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, identity_of, sign_steps, Env, Session};
@@ -36,6 +36,7 @@ use colophon_core::v05::member_link::{verify_at_home, MemberLink};
 use colophon_core::v05::names;
 use colophon_core::v05::pairing::{check_of_request, request_check, scanned_request, FailureLimiter};
 use colophon_core::v05::slots::SlotPlan;
+use colophon_core::v05::suggest;
 use colophon_core::v05::terms::valid_namespace;
 use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::format_date;
@@ -243,6 +244,13 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             crate::tiers::cli(env, wanted, &o.positionals, o.yes())
         }
         "read" => read_namespace(env, wanted, rest),
+        "module" => {
+            let o = Opts::parse(rest, &["--into"], &[])?;
+            match o.positionals.as_slice() {
+                [read, file] if read == "read" => crate::module::read(file, o.get("--into")),
+                _ => Err(usage("module read <file> [--into <part>]")),
+            }
+        }
         "law" if changes_library(name, rest) => {
             let (owner, device) = dirs(env, wanted)?;
             let late = crate::cosign::LATE;
@@ -723,10 +731,14 @@ fn create(
         .filter(|r| r["kinds"].as_array().is_some_and(|k| !k.is_empty())
             && r["namespace"].as_str().is_some_and(|ns| spaces.iter().any(|s| s == ns)))
         .map(
-            |r| colophon_core::v05::write::records::NamespaceDeclaration {
-                namespace: r["namespace"].as_str().unwrap_or_default().to_owned(),
-                kinds: r["kinds"].as_array().cloned().unwrap_or_default(),
-                members: vec![],
+            |r| {
+                let namespace = r["namespace"].as_str().unwrap_or_default();
+                let had = r["kinds"].as_array().map(Vec::as_slice).unwrap_or_default();
+                colophon_core::v05::write::records::NamespaceDeclaration {
+                    namespace: namespace.to_owned(),
+                    kinds: colophon_core::catalog::caught_up(namespace, had),
+                    members: vec![],
+                }
             },
         )
         .collect();
@@ -846,10 +858,10 @@ fn create(
             appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
         }
         // These hold records only an owner's member may write, and so may a kind of the library's own.
-        let guarded = import.as_ref().is_some_and(|setup| setup.declarations.iter()
-            .flat_map(|row| row["kinds"].as_array().into_iter().flatten())
+        let guarded = declarations.iter()
+            .flat_map(|d| &d.kinds)
             .flat_map(|kind| kind["rules"]["writers"].as_object().into_iter().flatten())
-            .any(|(_, who)| who.as_array().is_some_and(|who| who.iter().any(|w| w == "controllers"))));
+            .any(|(_, who)| who.as_array().is_some_and(|who| who.iter().any(|w| w == "controllers")));
         if guarded || spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
             link_importer(&mut owner, member)?;
@@ -2364,7 +2376,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         _ => "a key",
     };
     let mut preview = format!(
-        "Its check: {check}\n\"{}\" ({kind}) asks to {}.",
+        "Its check: {check}\n“{}” ({kind}) asks to {}.",
         crate::words::name(&info.label),
         describe(&info.terms)
     );
@@ -2497,7 +2509,7 @@ pub(crate) fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]
                     .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
                 1 << 20,
             )?;
-            let mut kinds: Vec<Value> = match serde_json::from_str::<Value>(&text) {
+            let mut kinds: Vec<Value> = match crate::args::parse_json(&text) {
                 Ok(Value::Array(k)) if !k.is_empty() && k.iter().all(|d| d["name"].is_string()) => {
                     k
                 }
@@ -2729,7 +2741,7 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         return Err(usage("write <namespace> <kind> <json>"));
     };
     let payload: Value =
-        serde_json::from_str(payload).map_err(|_| usage("the payload is a JSON object"))?;
+        crate::args::parse_json(payload).map_err(|e| usage(format!("the payload is a JSON object: {e}")))?;
     let level = if o.has("--propose") {
         colophon_core::v05::records::Level::Propose
     } else {
@@ -2748,9 +2760,16 @@ fn write_record(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         Ok(a) => a,
         Err(d) => return Err(CliError::refused(&d.reason, &d.detail)),
     };
-    s.act(action)?;
-    let value = json!({"ok": true, "namespace": ns, "kind": kind});
-    let mut reply = publish_write(env, &mut s, value);
+    let stored = s.act(action)?;
+    // `…/<clock>-<operation>.json`
+    let name = stored.last().and_then(|(path, _)| path.strip_suffix(".json"));
+    let operation = name.and_then(|name| name.rsplit_once('-')).map_or("", |(_, id)| id);
+    let value = json!({"ok": true, "namespace": ns, "kind": kind, "operation": operation});
+    let reply = publish_write(env, &mut s, value);
+    let mut reply = accepted(env, &mut s, reply, ns, kind, operation);
+    if reply.value["ok"] == false {
+        return Ok(reply);
+    }
     let suffix = if reply.value["published"] == true {
         ""
     } else {
@@ -2956,8 +2975,8 @@ fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
         }
         [ns, query] | [ns, query, _] => {
             let args: Value = match o.positionals.get(2) {
-                Some(a) => serde_json::from_str(a)
-                    .map_err(|_| usage("the query's input is a JSON object"))?,
+                Some(a) => crate::args::parse_json(a)
+                    .map_err(|e| usage(format!("the query's input is a JSON object: {e}")))?,
                 None => json!({}),
             };
             serde_json::to_value(s.engine.query(ns, query, args)?)
@@ -2982,7 +3001,7 @@ fn sign(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply
         .get("--purpose")
         .ok_or_else(|| usage("sign needs --purpose"))?;
     let args: Value = match o.get("--args") {
-        Some(a) => serde_json::from_str(a).map_err(|_| usage("--args is a JSON object"))?,
+        Some(a) => crate::args::parse_json(a).map_err(|e| usage(format!("--args is a JSON object: {e}")))?,
         None => json!({}),
     };
     if !args.is_object() {
@@ -3330,7 +3349,7 @@ fn kinds_update(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             .map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?,
         1 << 20,
     )?;
-    let document: Value = match serde_json::from_str::<Value>(&text) {
+    let document: Value = match crate::args::parse_json(&text) {
         Ok(d @ Value::Object(_)) if d["name"].is_string() => d,
         _ => return Err(usage("the file holds one kind document, with a name")),
     };
@@ -3536,7 +3555,7 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
     // namespaces it read get a new key. What it wrote before stays.
     let me = [s.id().to_owned()];
     let account = s.engine.account();
-    let done = if crate::cosign::together(account) && account.keys_may("member.remove", &me) {
+    let done = if crate::cosign::together(account) && account.keys_may("member.remove", &me)? {
         // Owners decide together who comes in; each may end a member's access alone.
         let seen = account.head();
         let evidence = crate::law::send_last_positions(env, &mut s, Some(&seen), |s| {
@@ -4796,25 +4815,45 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         Some(n) => vec![n.to_string()],
         None => s.member.namespaces.clone(),
     };
-    let mut all = Vec::new();
-    for n in &spaces {
-        all.extend(s.engine.account().proposals(n));
+    let all: Vec<_> = spaces.iter().flat_map(|n| s.engine.account().proposals(n)).collect();
+    let mut value = crate::relay::with_chat_apps(env, &s.member.account, &all)?;
+    let mut lines = Vec::new();
+    for (p, v) in all.iter().zip(&mut value) {
+        let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
+        lines.push(format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default()));
+        if p.kind == suggest::KIND && p.state == "pending" {
+            let review = s.engine.account().review_suggestion(&p.namespace, &p.id)?;
+            lines.extend(suggestion_lines(&p.payload, &review));
+            v["review"] = json!(review);
+        }
     }
-    let value = crate::relay::with_chat_apps(env, &s.member.account, &all)?;
-    let lines: Vec<String> = all
-        .iter()
-        .zip(&value)
-        .map(|(p, v)| {
-            let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
-            format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default())
-        })
-        .collect();
     let text = if lines.is_empty() {
         "No proposals.".to_string()
     } else {
         lines.join("\n")
     };
     Ok(ok(json!({"ok": true, "proposals": value}), text))
+}
+
+/// A waiting suggestion of several records, as a person reads it before answering: its list, each record in order, and what stops it now. The suggester wrote every text in it.
+fn suggestion_lines(payload: &Value, review: &[Value]) -> Vec<String> {
+    let text = |v: &Value| crate::words::plain(&v.as_str().map_or_else(|| v.to_string(), str::to_owned)).replace(['\n', '\t'], " ");
+    let mut lines = Vec::new();
+    if let title @ Value::String(_) = &payload["list"]["title"] {
+        lines.push(format!("    list: {}", text(title)));
+    }
+    let children = payload["children"].as_array().into_iter().flatten();
+    for (at, child) in children.enumerate() {
+        let row = review.get(at).unwrap_or(&Value::Null);
+        let note = match (&row["refused"], row["skipped"] == true, row["before"].is_object()) {
+            (why, ..) if !why.is_null() => format!("  stops it all: {} {}", text(&why["code"]), text(&why["detail"])),
+            (_, true, _) => "  there already, left as it is".to_owned(),
+            (_, _, true) => format!("  was {}", text(&row["before"]["value"])),
+            _ => String::new(),
+        };
+        lines.push(format!("    {}. {}  {}{note}", at + 1, text(&child["kind"]), text(&child["payload"])));
+    }
+    lines
 }
 
 fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -> CliResult<Reply> {
