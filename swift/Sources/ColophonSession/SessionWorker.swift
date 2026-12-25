@@ -129,6 +129,8 @@ extension SessionJournalFile {
                   shownSeq: try held(.shownSeq, 0), shownTransitions: try held(.shownTransitions, []),
                   seenActivations: try held(.seenActivations, []), routes: try held(.routes, [:]),
                   signedChanges: try held(.signedChanges, [:]), answeredRemovals: try held(.answeredRemovals, []),
+                  refused: try file.decodeIfPresent([Refused].self, forKey: .refused),
+                  heldOff: try file.decodeIfPresent([HeldOff].self, forKey: .heldOff),
                   queued: try file.decodeIfPresent([UUID: QueuedNote].self, forKey: .queued) ?? [:],
                   ingress: try held(.ingress, [:]))
     }
