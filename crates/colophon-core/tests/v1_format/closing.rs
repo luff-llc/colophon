@@ -7,8 +7,8 @@ use super::*;
 use std::sync::LazyLock;
 
 /// Someone let in for a time.
-static GUEST: LazyLock<Key> = LazyLock::new(|| derived("v1/records/guest"));
-static GUEST_A: LazyLock<Key> = LazyLock::new(|| derived("v1/records/guest/agreement"));
+pub(super) static GUEST: LazyLock<Key> = LazyLock::new(|| derived("v1/records/guest"));
+pub(super) static GUEST_A: LazyLock<Key> = LazyLock::new(|| derived("v1/records/guest/agreement"));
 
 const OWNER: &str = "A member linked by a key that the law's sensitive or amend rule names is one of the owner's devices, and a record counts as from one if its author was one at the entry it cites. An entry after which that no longer holds for a member that stays, for the key left the law or the member is linked to someone else, closes it: retained has a row of level owner for each section the member's terms let it write or suggest in, after the rows of its write and propose there. The row names records by their digests, and heads that keep every record they reach back to. A record, an answer or a taking back that cites an earlier entry and isn't named is read as one by a member that is no owner's device. It isn't refused.";
 const CLOSED: &str = "A permission to write or suggest that a member loses while it stays is closed by the entry that takes it away: retained has a row for it, in the order of member, section and level, and the row names what is kept, by digests and by heads that keep every record they reach back to. A record that cites an earlier entry and isn't named is refused, and held while a header between a head and it may be missing. A chain is of one author in one section and of no live value: at a header of another it ends, and nothing is missing.";

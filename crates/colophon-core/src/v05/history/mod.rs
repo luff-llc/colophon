@@ -573,6 +573,50 @@ impl Persisted {
         }
         Some(verdict)
     }
+
+    /// The state after `entry` right after `s`, by the time in `recording` and no receipt of it. A
+    /// `settle` is judged by the law before the entry it keeps too.
+    fn preview(
+        &self,
+        s: &State,
+        entry: &Entry,
+        recording: Option<i64>,
+        now_ms: i64,
+    ) -> Result<State, state::Outcome> {
+        let recording = recording.map(|at| (entry.env.digest.clone(), at));
+        let heads = state::HeadSet::default();
+        if entry.settles().is_none() {
+            let pending = state::Pending { recording, ..Default::default() };
+            return state::apply(s, entry, &pending, &heads, now_ms);
+        }
+        let held = self.objects().cloned().unwrap_or_default();
+        let mut by_seq: BTreeMap<u64, Vec<Result<Entry, Failure>>> = BTreeMap::new();
+        for e in held.entries.iter().filter_map(|bytes| parse_entry(bytes).ok()) {
+            by_seq.entry(e.seq).or_default().push(Ok(e));
+        }
+        let mut pending = state::Pending::parse(&held.pending);
+        pending.carried(by_seq.values().flatten().flatten());
+        pending.receipts.remove(&entry.env.digest);
+        pending.recording = recording;
+        let folder = Folder {
+            libraries: &self.libraries,
+            prepared: s.prepared.clone(),
+            by_seq: &by_seq,
+            fork_entries: OnceCell::new(),
+            parse_failures: &BTreeMap::new(),
+            pending: &pending,
+            heads: &heads,
+            now_ms,
+            before: RefCell::default(),
+        };
+        folder.step(s, entry)
+    }
+
+    /// Whether `entry`, right after `s`, is valid or not by the time its ordering home records it.
+    fn turns_on_recording(&self, s: &State, entry: &Entry, now_ms: i64) -> bool {
+        let awaits = || matches!(self.preview(s, entry, None, now_ms), Err(state::Outcome::Held(_)));
+        state::turns_on_recording(s, entry, now_ms).unwrap_or(false) || (entry.settles().is_some() && awaits())
+    }
 }
 
 /// Head marks are local storage, so this is corruption detection: member IDs, seqs and digests of
@@ -1223,7 +1267,8 @@ impl Folder<'_> {
         let any = |r: &state::Recordings| [r.by.clone(), r.ahead.clone()].concat();
         recordings.ahead = both(&any(here), &any(there)).into_iter().filter(|r| !recordings.by.contains(r)).collect();
         let Some(first) = recordings.by.first() else {
-            return match (self.pending.recording.is_some(), recordings.ahead.is_empty()) {
+            let previewed = self.pending.recording.as_ref().is_some_and(|(digest, _)| *digest == e.env.digest);
+            return match (previewed, recordings.ahead.is_empty()) {
                 (true, _) => Ok(next),
                 (false, true) => Err(crate::v05::malformed("no one recording allows it under both laws").into()),
                 (false, false) => Err(state::Outcome::Held("the entry's recording is in the future".into())),

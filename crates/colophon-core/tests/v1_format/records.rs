@@ -3,6 +3,7 @@
 
 use super::bringing::{batch, library_of, MOVER, OTHER};
 use super::epochs::{check, epoch, epoch_key, plain, sealed, NS};
+use super::closing::{GUEST, GUEST_A};
 use super::*;
 use crate::damage::Dice;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -185,6 +186,28 @@ pub fn cases(out: &mut Out) {
     versions(out);
     a_second_epoch(out);
     nobody(out);
+    not_admitted(out);
+}
+
+fn not_admitted(out: &mut Out) {
+    const WHY: &str = "A record dated after the end of its writer's terms is expired. One that cites an entry not held here waits for it. Of two of one writer with one ID, the first in the order of the fold counts and the other is refused.";
+    let titled = |id: &str| text(&json!({"id": id, "title": id}));
+    let mut r = Records::new("Expired, from ahead, and an ID used twice", WHY, json!([card()]));
+    lets_in_until(&mut r.c, (&GUEST, &GUEST_A), "agent", "write", 95, json!({"expires": ts(150)}));
+    let held = r.c.chain.envs.len();
+    let named = r.add(&Draft { at: Some(150), ..draft(&GUEST, 1, "card", titled("in time")) }, "admitted");
+    r.add(&Draft { at: Some(151), ..draft(&GUEST, 2, "card", titled("late")) }, "refused:expired");
+    r.add(&Draft { authority: Some(held + 1), ..draft(&PHONE, 3, "card", titled("ahead")) }, "held:authorityBehind");
+    // The digest of the header decides between the two, and only `previous` differs.
+    let twice = [None, Some(sha(b"another record"))].map(|previous| Draft { previous, ..draft(&PHONE, 4, "card", titled("twice")) });
+    let digests = twice.each_ref().map(|d| sha(&body_of(&d.seal(&r.c).0)));
+    let first = usize::from(digests[1] < digests[0]);
+    let mut same = String::new();
+    for (i, d) in twice.iter().enumerate() {
+        same = r.add(d, if i == first { "admitted" } else { "refused:duplicateID" });
+    }
+    let shown = |id: &str, operation: &str| row(id, operation, json!({"title": id}));
+    r.done(out, "record-not-admitted", json!({"card": [shown("in time", &named), shown("twice", &same)]}), 0);
 }
 
 fn nobody(out: &mut Out) {

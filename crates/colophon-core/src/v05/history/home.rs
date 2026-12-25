@@ -1889,6 +1889,9 @@ fn admit_entry(
             && st.may_be_recorded_by(receipt)
     });
     let told = other.and_then(|receipt| {
+        if entry.recorded.as_ref().is_some_and(|named| st.also_recorded_by(named)) {
+            return Some(st.built_on(&entry, &HeadSet::default(), now_ms).ok()?.into_owned());
+        }
         let objects = Objects { pending: vec![receipt], ..Default::default() };
         let with = verify_history(&objects, persisted, now_ms).state.filter(|with| with.history() == st.history())?;
         Some(with.built_on(&entry, &HeadSet::default(), now_ms).ok()?.into_owned())
@@ -1990,7 +1993,7 @@ fn admit_entry(
         ..Default::default()
     };
     // One that is valid at no time is refused below, for its own reason.
-    let turns = state::turns_on_recording(st, &entry, now_ms).unwrap_or(false);
+    let turns = persisted.turns_on_recording(st, &entry, now_ms);
     let recorder = (turns || entry.needs_law_recording())
         .then(|| st.law_recording_home())
         .flatten();
@@ -2030,11 +2033,8 @@ fn admit_entry(
     let reuse = fast_append && receipt.is_none();
     let mut folded = None;
     let verdict = if preview {
-        let pending = Pending {
-            recording: Some((env.digest.clone(), now_ms)),
-            ..Default::default()
-        };
-        state::apply(st, &entry, &pending, &HeadSet::default(), now_ms)
+        persisted
+            .preview(st, &entry, Some(now_ms), now_ms)
             .map_err(|outcome| step_failure(&entry, &outcome))?;
         if reuse {
             // With no signed receipt or head, the actual fold stops at this entry.

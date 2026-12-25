@@ -706,7 +706,7 @@ fn the_core_answers_every_law_case() {
     let mut paths = Vec::new();
     files(&home().join("law"), &mut paths);
     let results = strings(&format()["results"]);
-    let mut seen = BTreeSet::new();
+    let (mut seen, mut verdicts) = (BTreeSet::new(), BTreeSet::new());
     let mut wrong = Vec::new();
     for path in &paths {
         let name = path.file_stem().unwrap().to_str().unwrap();
@@ -746,6 +746,7 @@ fn the_core_answers_every_law_case() {
             want["setAside"].as_object().unwrap().len() < 60,
             "{name}: split it"
         );
+        verdicts.extend(got["records"]["verdicts"].as_array().into_iter().flatten().map(|v| v.as_str().unwrap().to_owned()));
         seen.insert(want["result"].as_str().unwrap().to_owned());
         seen.extend(
             want["setAside"]
@@ -762,6 +763,7 @@ fn the_core_answers_every_law_case() {
         wrong.join("\n")
     );
     assert_eq!(seen, results, "every listed result has a case");
+    assert_eq!(verdicts, strings(&format()["recordResults"]), "every listed verdict on a record has a case");
 }
 
 /// A reader that kept what it made of a part of the history, and gets the rest later, ends where

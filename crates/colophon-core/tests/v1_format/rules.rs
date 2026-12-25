@@ -5,6 +5,9 @@
 
 use super::epochs::{epoch, fstr_of, library, made, plain, NS};
 use super::*;
+use colophon_core::v05::encoding::parse_date;
+use colophon_core::v05::history::home::{admit, HomeState};
+use colophon_core::v05::history::Objects;
 
 const CARRIED: &str = "A law names a rule by the SHA-256 of its document and the settings it is used under. The entry that first brings a law naming it, for the library or an account it owns, carries the document in rules, by that digest. rules holds nothing its laws do not name, and is left out when it would be empty. The history keeps every document it carried. A document is any JSON object that says its format and its engine as text, with whole numbers, in at most 65536 bytes. A law asks at most 64 rules, the same document under other settings being another.";
 const ASKED: &str = "A rule says yes or no to an act on an account at a time: when the library's home recorded the entry that turns on it, or for an enactment its own. It speaks beside the signers, never in their place unless the law says so. What it says of law.amend, law.recover and law.veto counts for a change of law, when it is proposed and again when it is enacted. Where it says no to an enactment at its time, the change may still take effect after a later entry, at the time of that one. A rule that fails says no.";
@@ -104,23 +107,30 @@ pub fn cases(out: &mut Out) {
 }
 
 /// A settle whose signers need no rule where it stands, and need one before the fork.
+/// A library whose law asked for the owner in office hours, until the change of law that is kept in
+/// a fork; and the fork's other side.
+fn an_owner_in_the_office(rule: &'static str) -> (Case, Case) {
+    let mut c = plain_library("A settle that a rule allowed before the fork", rule);
+    let l = c.next(json!({"amend": both(key(&*A), office())}));
+    let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
+    c.installed(env, &l);
+    for at in [OPEN, OPEN + 10, OPEN + 100, OPEN + 110, OPEN + 120] {
+        says(&mut c, "law.amend", at);
+    }
+    let mut other = c.clone();
+    let next = c.next(json!({"defaultLevel": "sensitive"}));
+    other.amend(&next, sg![A], OPEN + 10);
+    let next = c.next(json!({"amend": key(&*A)}));
+    c.amend(&next, sg![A], OPEN);
+    // From here on what the owner signed turned on the rule.
+    c.timed = vec![A.id.clone()];
+    (c, other)
+}
+
 fn settled_by_a_rule(out: &mut Out) {
     const LATER: &str = "A settle is judged by the law before the fork too, so it is recorded where that law asks a rule, whatever the law says where it stands. The entry after it carries the receipt that it was built on.";
     for (which, name) in [(0, "settle-by-a-rule-the-first-receipt"), (1, "settle-by-a-rule-another-receipt")] {
-        let mut c = plain_library("A settle that a rule allowed before the fork", LATER);
-        let l = c.next(json!({"amend": both(key(&*A), office())}));
-        let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
-        c.installed(env, &l);
-        for at in [OPEN, OPEN + 10, OPEN + 100, OPEN + 110, OPEN + 120] {
-            says(&mut c, "law.amend", at);
-        }
-        let mut other = c.clone();
-        let next = c.next(json!({"defaultLevel": "sensitive"}));
-        other.amend(&next, sg![A], OPEN + 10);
-        let next = c.next(json!({"amend": key(&*A)}));
-        c.amend(&next, sg![A], OPEN);
-        // From here on what the owner signed turned on the rule.
-        c.timed = vec![A.id.clone()];
+        let (mut c, other) = an_owner_in_the_office(LATER);
         let settle = c.sign(&c.settling(4, sg![A], OPEN + 100));
         let home = c.recorder.clone().unwrap();
         let receipts = [110, 120].map(|at| c.receipt(&home, &settle, OPEN + at));
@@ -133,6 +143,33 @@ fn settled_by_a_rule(out: &mut Out) {
         c.installed(env, &same);
         c.unjudged.push(other.chain.envs.last().unwrap().clone());
         c.write(out, name);
+    }
+}
+
+/// A home records a `settle` that only the law before the fork had a rule for, and not one that
+/// this law does not allow at that time.
+#[test]
+fn a_home_records_a_settle_by_the_law_before_the_fork() {
+    /// Five in the afternoon.
+    const CLOSED: i64 = 9 * 3_600;
+    let (mut c, _) = an_owner_in_the_office("");
+    let kept = c.receipt(c.recorder.as_ref().unwrap(), c.chain.envs.last().unwrap(), OPEN);
+    c.receipts.push(kept);
+    let bytes = |v: &Value| serde_json::to_vec(v).unwrap();
+    let held = Objects {
+        entries: c.chain.envs.iter().map(bytes).collect(),
+        pending: c.receipts.iter().map(bytes).collect(),
+        ..Objects::default()
+    };
+    let settle = bytes(&c.sign(&c.settling(4, sg![A], CLOSED - 10)));
+    let digest = sha(&body_of(&serde_json::from_slice(&settle).unwrap()));
+    let clock = |seconds: i64| parse_date(&ts(seconds)).unwrap();
+    let home = HomeState::new(derived("v1/home").id, &held, vec![], clock(CLOSED - 20)).unwrap();
+    for (now, recorded) in [(CLOSED - 5, true), (CLOSED + 5, false)] {
+        let taken = admit(&home, &settle, &ts(now));
+        assert_eq!(taken.result.is_ok(), recorded, "{:?}", taken.result);
+        let signs = taken.receipts.iter().any(|r| r.object == digest);
+        assert_eq!(signs, recorded);
     }
 }
 
