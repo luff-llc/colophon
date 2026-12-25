@@ -2188,12 +2188,22 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         /**
          * The request's terms narrowed by `grant` (`ServiceGrant`): each granted service names an audience the request asks
          * for with purposes it asks; `expires` is no later than a requested one; conditions are added to any the request
-         * carries. Without services it may not start sessions either (`depth`). Everything else is kept. A grant wider than the request, or one that leaves no `records`, `services` or
+         * carries. Without services it may not start sessions either (`depth`). Once a service or a namespace is named,
+         * only what is named is given; otherwise the rest is kept. A grant wider than the request, or one that leaves no `records`, `services` or
          * `serves`, is `InvalidCommand`.
          */
         fun narrowed(requestTerms: String, grant: ServiceGrant = ServiceGrant(services = emptyList())): String {
             val terms = LinkedHashMap(Json.obj(requestTerms) ?: throw SessionError.InvalidCommand())
-            grant.services?.let { granted ->
+            // Naming records and no service gives no service.
+            val services = grant.services ?: grant.records?.let { emptyList() }
+            if (grant.records != null || !services.isNullOrEmpty()) {
+                val named = grant.records.orEmpty().toSet()
+                val kept = (terms["records"] as? List<*>).orEmpty().filter { (it as? Map<*, *>)?.get("namespace") in named }
+                if (kept.size != named.size) throw SessionError.InvalidCommand()
+                if (kept.isEmpty()) terms.remove("records") else terms["records"] = kept
+                terms.remove("serves"); terms.remove("import")
+            }
+            services?.let { granted ->
                 val asked = requestedServices(requestTerms)
                 for (g in granted) {
                     val a = asked.firstOrNull { it.audience == g.audience }

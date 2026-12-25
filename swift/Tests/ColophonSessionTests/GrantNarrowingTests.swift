@@ -38,6 +38,23 @@ struct GrantNarrowingTests {
         #expect(try object(SessionWorker.narrowed(requestTerms: asked, grant: ServiceGrant())).keys.sorted() == ["depth", "records", "services"])
     }
 
+    @Test func namingAServiceGivesNoRecordsUnlessTheyAreNamedToo() throws {
+        let service = ServiceTerms(audience: "https://a.test", purposes: ["a.b"])
+        let asked = #"{"import":true,"records":[{"access":"write","namespace":"notes"},{"access":"read","namespace":"saved"}],"serves":["home"],"services":[{"audience":"https://a.test","purposes":["a.b","a.c"]}]}"#
+        func given(_ services: ServiceGrant, _ grant: RecordGrantOptions?) throws -> String {
+            try SessionWorker.approvalTerms(requestTerms: asked, services: services, grant: grant)
+        }
+        let one = ServiceGrant(services: [service])
+        let alone = #"{"services":[{"audience":"https://a.test","purposes":["a.b"]}]}"#
+        #expect(try given(one, nil) == alone)
+        // An end or a write budget names no records.
+        #expect(try object(given(one, RecordGrantOptions(namespaces: nil, access: nil, expires: "2027-01-01T00:00:00Z", writeBudget: 5))).keys.sorted() == ["expires", "services", "writes"])
+        #expect(try given(one, RecordGrantOptions(namespaces: ["notes"], access: nil, expires: nil, writeBudget: nil))
+            == #"{"records":[{"access":"write","namespace":"notes"}],"services":[{"audience":"https://a.test","purposes":["a.b"]}]}"#)
+        // The overload without services, and one that names none, give the records as asked.
+        #expect(try object(given(ServiceGrant(services: []), nil))["records"] as? [[String: Any]] != nil)
+    }
+
     @Test func lettingInGrantsRecordsAndTheirLimitsOnly() throws {
         let asked = #"{"depth":2,"expires":"2027-01-01T00:00:00Z","import":true,"records":[{"access":"read","namespace":"notes"}],"serves":["home"],"services":[{"audience":"https://a.test","purposes":["a.b"]}],"writes":5}"#
         #expect(try object(SessionWorker.letInTerms(requestTerms: asked, services: [], grant: nil)).keys.sorted() == ["expires", "records", "writes"])

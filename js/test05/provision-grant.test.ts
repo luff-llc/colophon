@@ -7,7 +7,7 @@
 // relay has no scheduler timer: its heads are published by its test hook (`RelayHome.tick`), never by waiting.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import {
-  init, MemoryMedium, narrowedTerms, ProvisionRefusal, WebCryptoKeyProvider, type AsyncKeyProvider, type HomeConfiguration,
+  init, MemoryMedium, narrowedTerms, ProvisionRefusal, WebCryptoKeyProvider, type AsyncKeyProvider, type HomeConfiguration, type ServiceGrant,
 } from '../src/session/index.js';
 import { terms } from '../src/session/worker.js';
 import { authorityOnly } from './journey.ts';
@@ -54,6 +54,19 @@ test('default approval withholds requested services', () => {
   // Without services it may not start sessions either.
   expect(JSON.parse(narrowedTerms(JSON.stringify({ depth: 1, records, services })))).toEqual({ records });
   expect(() => narrowedTerms(JSON.stringify({ services }))).toThrow();
+});
+
+test('naming a service gives no records, and naming records gives no service', () => {
+  const a = { access: 'write', kinds: ['note.put'], namespace: 'notes' }, b = { access: 'read', namespace: 'saved' };
+  const service = { audience: AUDIENCE, purposes: [PURPOSE] };
+  const asked = JSON.stringify({ expires: '2027-01-01T00:00:00Z', import: true, records: [a, b], serves: ['home'], services: [{ audience: AUDIENCE, purposes: [PURPOSE, RELEASE] }] });
+  const given = (grant: ServiceGrant): unknown => JSON.parse(narrowedTerms(asked, grant));
+  const expires = '2027-01-01T00:00:00Z';
+  expect(given({ services: [service] })).toEqual({ expires, services: [service] });
+  expect(given({ services: [service], records: ['notes'] })).toEqual({ expires, records: [a], services: [service] });
+  expect(given({ records: ['saved'] })).toEqual({ expires, records: [b] });
+  expect(() => given({ services: [service], records: ['other'] })).toThrow();
+  expect(() => given({ records: [] })).toThrow();
 });
 
 test('services in request terms, and a grant that narrows them', () => {

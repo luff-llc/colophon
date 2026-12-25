@@ -291,7 +291,9 @@ public struct ServiceTerms: Equatable, Hashable, Sendable {
 }
 
 /// What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3), beside
-/// `RecordGrantOptions`: `services` keeps entries for audiences the request names with purposes it asks (nil: as requested);
+/// `RecordGrantOptions`: `services` keeps entries for audiences the request names with purposes it asks (nil: as requested).
+/// Naming a service gives only what is named: the request's records come along only when the `RecordGrantOptions` given with
+/// it name `namespaces` or an `access`;
 /// `expires` (a §2.2 date) and `conditionsJSON` (a JSON array of §10.4 predicates) are added. A grant wider than the
 /// request is `SessionError.invalidCommand`, and nothing is signed.
 public struct ServiceGrant: Equatable, Sendable {

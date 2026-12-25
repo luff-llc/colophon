@@ -1112,7 +1112,10 @@ class DeviceLibraryFlow(
         }
         _letInProblem.value = null
         val asking = DeviceAsking(r.id, accountShownName(r.label), kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
-            request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)))
+            request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)),
+            services = r.services, asksForMore = terms.any { (key, value) -> key in withheldTerms && key != "services" &&
+                // Sessions sign only for services, so `depth` asks for nothing without them.
+                (key != "depth" || ((value as? Number)?.toInt() != 0 && r.services.isNotEmpty())) })
         pendingApproval = PendingApproval(asking, r, pairing)
         asking
     }
@@ -1153,7 +1156,9 @@ class DeviceLibraryFlow(
         asking.endsMs?.let { terms["expires"] = com.luff.colophon.accountFormatDate(it) }
         session.approve(approval.request, approval.pairing, Json.write(terms))
         // The other device reads its admission from the home: until the change is there, it keeps waiting.
-        if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.LetInNotSent(asking.name)
+        val sent = session.homes.isEmpty() || session.syncNow()
+        if (approval.asking.services.isNotEmpty() || approval.asking.asksForMore) _notice.value = LibraryFlowNotice.LetInWithLess(asking.name, sent)
+        else if (!sent) _notice.value = LibraryFlowNotice.LetInNotSent(asking.name)
         refreshDates(session)
     }
 

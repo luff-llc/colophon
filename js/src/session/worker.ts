@@ -2215,8 +2215,8 @@ export function servicesCover(services: readonly ServiceTerms[], audience: strin
 /**
  * The terms an approver grants for a request (its terms `requestTermsJson`), narrowed by `grant` (`ServiceGrant`): each
  * granted service names an audience the request asks for with purposes it asks; `expires` is no later than a requested
- * one; `conditions` are added to any the request carries. Everything else is kept as asked. A grant wider than the
- * request, or one that would leave no `records`, `services` or `serves`, is `invalidCommand`.
+ * one; `conditions` are added to any the request carries. Once a service or a namespace is named, only what is named is
+ * given; otherwise the rest is kept as asked. A grant wider than the request, or one that would leave no `records`, `services` or `serves`, is `invalidCommand`.
  */
 export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = { services: [] }): string {
   let terms: Record<string, unknown>;
@@ -2225,13 +2225,22 @@ export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = { 
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not an object');
     terms = { ...(parsed as Record<string, unknown>) };
   } catch { throw new SessionError('invalidCommand'); }
-  if (grant.services !== undefined) {
+  // Naming records and no service gives no service.
+  const services = grant.services ?? (grant.records !== undefined ? [] : undefined);
+  if (grant.records !== undefined || (services !== undefined && services.length > 0)) {
+    const named = new Set(grant.records ?? []);
+    const kept = (Array.isArray(terms.records) ? terms.records as { namespace?: unknown }[] : []).filter(r => named.delete(String(r.namespace)));
+    if (named.size > 0) throw new SessionError('invalidCommand');
+    if (kept.length > 0) terms.records = kept; else delete terms.records;
+    delete terms.serves; delete terms.import;
+  }
+  if (services !== undefined) {
     const asked = requestedServices(requestTermsJson);
-    for (const g of grant.services) {
+    for (const g of services) {
       const a = asked.find(x => x.audience === g.audience);
       if (!a || !purposesCover(a.purposes, g.purposes)) throw new SessionError('invalidCommand');
     }
-    if (grant.services.length > 0) terms.services = sortedServices(grant.services);
+    if (services.length > 0) terms.services = sortedServices(services);
     else { delete terms.services; delete terms.depth; } // without services it may not start sessions either
   }
   if (grant.expires !== undefined) {

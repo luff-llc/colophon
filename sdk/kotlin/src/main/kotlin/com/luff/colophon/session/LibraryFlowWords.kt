@@ -190,6 +190,8 @@ class LibraryFlowWords(
         LibraryFlowNotice.ChangeNotFinishedHere -> "$capitalThisDevice can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         is LibraryFlowNotice.AccessWaiting -> "The new access for ${kind.name} takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.LetInNotSent -> "${kind.name} was let in, but the change hasn’t reached your library’s home yet. It gets in once $thisDevice syncs."
+        is LibraryFlowNotice.LetInWithLess -> "“${kind.name}” was let in, but not with everything it asked for." +
+            if (kind.sent) "" else " It gets in once $thisDevice syncs."
         LibraryFlowNotice.CannotLetIn -> "Only a device that can change your library’s keys lets another device in. Use the device where you made your library, or its passkey."
         is LibraryFlowNotice.CompareCheckFirst -> "Not let in yet. First check that “${kind.name}” shows the same as $thisDevice."
         is LibraryFlowNotice.ChecksDiffered -> "“${kind.name}” wasn’t let in: the two devices didn’t show the same. Don’t let it in if it asks again this way. Scan the code on the other device with this camera instead. If it showed nothing to compare, " +
@@ -344,6 +346,8 @@ class LibraryFlowWords(
             DeviceAsking.Kind.APP -> "An app calling itself “${a.name}”"
             DeviceAsking.Kind.AGENT -> "An agent calling itself “${a.name}”"
         }
+        val notGiven = a.services.map { "It asks to sign for ${it.audience} (${if (it.purposes == listOf("*")) "all purposes" else it.purposes.joinToString(", ")}). It won’t get that." } +
+            listOfNotNull("It asks for more than can be given here, such as starting sessions of its own. It won’t get that.".takeIf { a.asksForMore })
         return Screen("Let this device in?", listOfNotNull(
             // First, and without the asker's own name: a name could hold a false check. The title leaves it out too.
             a.check?.takeIf { a.comparesCheck }?.let { "The device that is asking must show $it. Look at it there, and let it in only if it shows the same." },
@@ -351,6 +355,7 @@ class LibraryFlowWords(
             a.changes.takeIf { it.isNotEmpty() }?.let { "It could change ${it.joinToString(", ")}." },
             a.suggests.takeIf { it.isNotEmpty() }?.let { "It could suggest changes to ${it.joinToString(", ")}; you approve them." },
             readOnly(a.reads, a.changes, a.suggests).takeIf { it.isNotEmpty() }?.let { "It could read ${it.joinToString(", ")}." },
+            *notGiven.toTypedArray(),
             a.endsMs?.let { "Its access ends ${onDay(it, nowMs)}." } ?: "Its access has no end until you remove it.",
             "Only let it in if you just asked for this on your own device.",
             a.check?.takeIf { !a.comparesCheck }?.let { "If “${a.name}” asks, both devices show $it." },

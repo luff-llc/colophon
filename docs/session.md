@@ -331,6 +331,8 @@ for one of those. The services a device, app or agent holds are listed on its ro
 `ColophonSession.approve(_:pairing:grant:)` omits services. A custom approver can grant
 them with `approve(_:pairing:services:grant:)` and a `ServiceGrant`: the services granted (each an audience the request
 names, with purposes it asks; nil: as requested), `expires`, and `conditionsJSON` (a JSON array of §10.4 predicates).
+Naming a service gives only what is named: records come along only when the `RecordGrantOptions` name `namespaces` or an
+`access`.
 A grant wider than the request is `SessionError.invalidCommand`, and the pairing is not spent. The `RecordGrantOptions`
 given with it are checked against the request as signed first: an expiry later than a requested one, or a write budget
 larger than a requested one, is refused the same way (the core does not compare these with the request: the approver

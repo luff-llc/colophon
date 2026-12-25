@@ -143,11 +143,14 @@ data class ServiceTerms(val audience: String, val purposes: List<String>)
 
 /**
  * What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3): `services` keeps
- * entries for audiences the request names with purposes it asks (null: as requested); `expires` (a §2.2 date) and
- * `conditionsJson` (a JSON array of §10.4 predicates) are added. Everything else in the request is kept. A grant wider
- * than the request is `SessionError.InvalidCommand`, and nothing is signed.
+ * entries for audiences the request names with purposes it asks; `records` keeps the namespaces it lists, at the level the
+ * request asks. Naming either gives only what is named: a service alone gives no records, and records alone no service.
+ * With neither (or no service in `services`) the rest is as requested. `expires` (a §2.2 date) and `conditionsJson` (a
+ * JSON array of §10.4 predicates) are added. A grant wider than the request is `SessionError.InvalidCommand`, and nothing
+ * is signed.
  */
-data class ServiceGrant(val services: List<ServiceTerms>? = null, val expires: String? = null, val conditionsJson: String? = null)
+data class ServiceGrant(val services: List<ServiceTerms>? = null, val expires: String? = null, val conditionsJson: String? = null,
+                        val records: List<String>? = null)
 
 /**
  * A home's door refused a provisioning request (`ColophonSession.provisionRequest`): `status` is the HTTP status and

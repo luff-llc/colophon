@@ -78,6 +78,21 @@ class ProvisionGrantTest {
         assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(onlyServices) }
     }
 
+    @Test fun namingAServiceGivesNoRecordsAndNamingRecordsGivesNoService() {
+        val a = """{"access":"write","kinds":["note.put"],"namespace":"notes"}"""
+        val b = """{"access":"read","namespace":"saved"}"""
+        val given = """{"audience":"$audience","purposes":["$purpose"]}"""
+        val end = """"expires":"2027-01-01T00:00:00Z""" + "\""
+        val asked = """{$end,"import":true,"records":[$a,$b],"serves":["home"],"services":[{"audience":"$audience","purposes":["$purpose","$release"]}]}"""
+        val service = listOf(ServiceTerms(audience, listOf(purpose)))
+        fun narrowed(grant: ServiceGrant) = SessionWorker.narrowed(asked, grant)
+        assertEquals("{$end,\"services\":[$given]}", narrowed(ServiceGrant(service)))
+        assertEquals("{$end,\"records\":[$a],\"services\":[$given]}", narrowed(ServiceGrant(service, records = listOf("notes"))))
+        assertEquals("{$end,\"records\":[$b]}", narrowed(ServiceGrant(records = listOf("saved"))))
+        assertFailsWith<SessionError.InvalidCommand> { narrowed(ServiceGrant(service, records = listOf("other"))) }
+        assertFailsWith<SessionError.InvalidCommand> { narrowed(ServiceGrant(records = listOf())) }
+    }
+
     @Test fun servicesInRequestTermsAndAGrantThatNarrowsThem() {
         val services = listOf(ServiceTerms(audience, listOf(purpose, "home.read")))
         val asked = SessionWorker.terms(listOf(), setOf(AccessKind.READ), null, null, services)

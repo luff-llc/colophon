@@ -290,6 +290,21 @@ actor SessionWorker {
         guard terms["records"] != nil || terms["services"] != nil || terms["serves"] != nil, let out = canonicalJSON(terms) else { throw SessionError.invalidCommand }
         return out
     }
+    /// What an approval gives of a request (`ColophonSession.approve(_:pairing:services:grant:)`). Once `services` names a
+    /// service, the request's records are given only when `grant` names `namespaces` or an `access`, and importing or
+    /// serving the library never is.
+    nonisolated static func approvalTerms(requestTerms: String, services: ServiceGrant, grant: RecordGrantOptions?) throws -> String {
+        if let grant { try checkBounds(requestTerms: requestTerms, options: grant) }
+        var given = grant.map { narrowed(requestTerms: requestTerms, options: $0) } ?? requestTerms
+        if services.services?.isEmpty == false {
+            guard var terms = (try? JSONSerialization.jsonObject(with: Data(given.utf8))) as? [String: Any] else { throw SessionError.invalidCommand }
+            if grant?.namespaces == nil, grant?.access == nil { terms["records"] = nil }
+            terms["serves"] = nil; terms["import"] = nil
+            guard let text = canonicalJSON(terms) else { throw SessionError.invalidCommand }
+            given = text
+        }
+        return try narrowed(requestTerms: given, grant: services)
+    }
     /// What Let a Device In can give: what its screen says, and the limits a request puts on itself.
     nonisolated static let letInFields: Set<String> = ["records", "services", "expires", "writes", "conditions"]
     /// What Let a Device In grants: the request's records with their limits, and of its services exactly `services`, those

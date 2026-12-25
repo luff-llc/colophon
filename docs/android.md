@@ -122,7 +122,9 @@ A session may ask for **services** (spec §10.1) beside or instead of namespaces
 purposes))` in `SessionConfiguration`. Its member request then carries them (`records` too when `namespaces` is not
 empty; a rig that only signs calls passes `namespaces = listOf()`). Approval without an explicit grant omits services. An approver sees them as `AccessRequest.services` and
 grants them with `approve(request, pairing, ServiceGrant(...))`: the services granted (each an audience the request
-names, with purposes it asks; null: as requested), `expires`, and `conditionsJson` (a JSON array of §10.4 predicates).
+names, with purposes it asks), `records` (the namespaces granted, at the level asked), `expires`, and `conditionsJson` (a
+JSON array of §10.4 predicates). Naming a service or a namespace gives only what is named: a service alone gives no
+records. Naming neither leaves both as requested.
 A grant wider than the request is `SessionError.InvalidCommand`, and the pairing is not spent.
 
 `signCall(audience, purpose, argsJson)` returns a call (§12.2) signed by this device's member key, base64url, for

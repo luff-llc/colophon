@@ -330,7 +330,8 @@ A session may ask for **services** (spec §10.1) beside or instead of namespaces
 the configuration. Its member request then carries them (`records` too when `namespaces` is not empty; a rig that only
 signs calls passes `namespaces: []`). Approval without an explicit grant omits services. An approver sees them as `AccessRequest.services` and grants them by passing a
 `ServiceGrant` to `approve(request, pairing, grant)`: the services granted (each an audience the request names, with
-purposes it asks; absent: as requested), an `expires`, and `conditions`. A grant wider than the request is
+purposes it asks), `records` (the namespaces granted, at the level asked), an `expires`, and `conditions`. Naming a
+service or a namespace gives only what is named: a service alone gives no records. Naming neither leaves both as requested. A grant wider than the request is
 `SessionError('invalidCommand')` before anything is signed (`narrowedTerms` makes the terms, for a host that shows them).
 
 `signCall(audience, purpose, args)` returns a call (§12.2) signed by this device's member key, base64url, for
