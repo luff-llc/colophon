@@ -335,8 +335,8 @@ class LibraryFlowWords(
             DeviceAsking.Kind.APP -> "An app calling itself “${a.name}”"
             DeviceAsking.Kind.AGENT -> "An agent calling itself “${a.name}”"
         }
-        return Screen("Let “${a.name}” in?", listOfNotNull(
-            // First, and without the asker's own name: a name could hold a false check.
+        return Screen("Let this device in?", listOfNotNull(
+            // First, and without the asker's own name: a name could hold a false check. The title leaves it out too.
             a.check?.takeIf { a.comparesCheck }?.let { "The device that is asking must show $it. Look at it there, and let it in only if it shows the same." },
             "$what asks to use your library.",
             a.changes.takeIf { it.isNotEmpty() }?.let { "It could change ${it.joinToString(", ")}." },

@@ -1523,7 +1523,7 @@ fn an_agent_uses_its_tools_over_mcp() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["name"] == "reading.books__addBook")
+        .find(|t| t["name"] == "reading_books__addBook")
         .unwrap();
     assert_eq!(add["_meta"]["colophon/effect"], "propose");
     let suggest = |pairing: &str, propose, input| {

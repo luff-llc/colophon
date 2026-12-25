@@ -180,9 +180,14 @@ impl MemberTools<'_> {
         self.session.note_not_following(self.env);
         let mut tools = pairing_tools(&self.session.tools(), false, Some(std::slice::from_ref(&brief.namespace)));
         if allowed.propose || allowed.saves(&brief.namespace) {
-            tools.extend(crate::agent::tools(self.reach(Some(call))));
+            tools.extend(self.agent_for(call));
         }
         tools
+    }
+
+    /// The standing agent's tools under the names a chat app gets, as far as its pairing goes; none without an agent.
+    pub(crate) fn agent_for(&self, call: &GatewayCall) -> Vec<Spec> {
+        self.agent.as_ref().map(|b| crate::agent::chat_tools(b, self.reach(Some(call)))).unwrap_or_default()
     }
 
     /// [`MemberTools::dispatch`] for a chat app that waits until `end`: the home gets no longer than that.
@@ -210,7 +215,8 @@ impl MemberTools<'_> {
         let mut own = None;
         if let Some(brief) = &self.agent {
             let given = |(call, _): (&GatewayCall, _)| call.from.allowed.propose || call.from.allowed.saves(&brief.namespace);
-            if chat.is_none() || tool.starts_with("agent_") {
+            let of_agent = if chat.is_some() { crate::agent::from_chat_tool(brief, tool) } else { Some(tool) };
+            if let Some(tool) = of_agent {
                 if !chat.is_none_or(given) {
                     return Called::refused("outOfScope", "this chat app may not call that tool");
                 }

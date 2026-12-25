@@ -12,6 +12,8 @@ import com.luff.colophon.accountCheckLibraryExpiry
 import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountRequestCheck
 import com.luff.colophon.accountRequestInfo
+import com.luff.colophon.accountRequestIsPlain
+import com.luff.colophon.accountShownName
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -717,7 +719,7 @@ class DeviceLibraryFlow(
             canChangeKeys = canChange,
             libraryAddress = sessionState.libraryId?.let { id -> note?.home?.let { LibraryAddress(id, it).toString() } },
             devicesAsking = if (!canChange) listOf() else sessionState.requests.filter { it.kind == AccountMemberKind.DEVICE }
-                .map { LibraryDeviceRequest(it.id, AskersWords.name(it.label), P256.base64url(it.record)) },
+                .map { LibraryDeviceRequest(it.id, accountShownName(it.label), P256.base64url(it.record)) },
             testLibraryEndsMs = _testLibraryEndsMs.value,
             unsentItemsIfLeft = session?.let(::unsentItems),
             accessParts = app.namespaces,
@@ -904,8 +906,11 @@ class DeviceLibraryFlow(
         // Everything that would be refused later is refused here, before the person compares anything.
         val info = try { accountRequestInfo(envelope) } catch (_: AccountException) { return@withLock null }
         val terms = Json.obj(info.termsJson) ?: return@withLock null
-        // The name as it was signed: `info` has it already made plain.
-        if (!AskersWords.isPlain(requestBody(envelope)?.get("label")) || !AskersWords.isPlain(terms)) { _letInProblem.value = LetInProblem.HiddenCharacters; return@withLock null }
+        if (!accountRequestIsPlain(envelope)) {
+            // One that isn't written the one way a request is has no check either: it stays "not a request".
+            if (runCatching { accountRequestCheck(envelope) }.isSuccess) _letInProblem.value = LetInProblem.HiddenCharacters
+            return@withLock null
+        }
         if (!knowsTerms(terms)) { _letInProblem.value = LetInProblem.UnknownTerms; return@withLock null }
         // Let In gives records only, so a request for nothing but services has nothing to allow here.
         if ((terms["records"] as? List<*>).isNullOrEmpty()) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
@@ -935,7 +940,7 @@ class DeviceLibraryFlow(
             return@withLock null
         }
         _letInProblem.value = null
-        val asking = DeviceAsking(r.id, AskersWords.name(r.label), kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
+        val asking = DeviceAsking(r.id, accountShownName(r.label), kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
             request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)),
             needsNewVersion = needsNewVersion)
         pendingApproval = PendingApproval(asking, r, pairing)

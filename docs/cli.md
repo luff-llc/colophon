@@ -864,7 +864,7 @@ A person can also ask the agent in a chat outside the app. The agent then answer
 `agent_look` with `said`, their exact words, and the app shows them with who reported them
 (`heard`). The library can't check such a report, so it counts only where the person allows it:
 `agent mcp --save` for an agent on this computer, `mcp-approve --save <section>` for a chat app
-that comes through a relay. Without it, what the agent brings is only offered. Pressing a button
+that comes through a relay, where the tools carry the app's section (`garden__agent_look`). Without it, what the agent brings is only offered. Pressing a button
 on a card that shows one change is a yes to that change (`agent_take`), under the same permission.
 
 ### Ligature relay

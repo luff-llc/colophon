@@ -275,7 +275,7 @@ class LeavingBehindTest {
             rows = "[{\"signer\":\"member:$own\",\"app\":\"Tawny\",\"version\":\"1.0\",\"reads\":1,\"seq\":1,\"at\":${now()},\"behindSince\":${now() - 2 * hour}}]"
             ahead += hour
             repeat(40) { if (session.state.value.readers.isEmpty()) { session.syncNow(); delay(100) } }
-            assertEquals(setOf("3; Taupe/1.4"), sent.toSet())
+            assertEquals(setOf("4; Taupe/1.4"), sent.toSet())
             val device = flow.facts(session.state.value).devices.single()
             assertIs<LibraryFollowing.Stopped>(device.following)
             assertEquals("Tawny", device.followingApp)

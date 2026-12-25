@@ -16,6 +16,7 @@ use colophon_cli::state::{KeyFile, MemberFile};
 use colophon_cli::transport::{HttpRequest, Transport};
 use colophon_core::v05::account::request_info;
 use colophon_core::v05::engine::exchange::{Method, Request, Response};
+use colophon_core::v05::readers::READS;
 use colophon_core::v05::write::format_date;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -36,9 +37,9 @@ struct World {
     withholds: bool,
     down: bool,
     /// What the home says it reads, in every answer; none for a home from before it said so.
-    reads: Option<&'static str>,
+    reads: Option<String>,
     /// The same of a home the library doesn't have yet, and what was sent there.
-    other: Option<&'static str>,
+    other: Option<String>,
     sent: Vec<String>,
     /// What callers said of themselves in `Colophon-Reads`.
     named: Vec<String>,
@@ -55,7 +56,7 @@ impl Transport for SimTransport {
         let says = |reads: Option<&str>| reads.map(|r| ("Colophon-Reads".to_owned(), r.to_owned()));
         if req.url.starts_with(OTHER) {
             w.sent.push(format!("{:?} {}", req.method, req.url));
-            return Ok(Response { status: 404, headers: says(w.other).into_iter().collect(), body: Vec::new() });
+            return Ok(Response { status: 404, headers: says(w.other.as_deref()).into_iter().collect(), body: Vec::new() });
         }
         let path = req.url.strip_prefix(BASE).unwrap();
         if let (Some(rows), "/readers") = (&w.readers, path) {
@@ -77,7 +78,7 @@ impl Transport for SimTransport {
         if let Some(entry) = kept {
             w.sim.entries.insert(newest, entry);
         }
-        response.headers.extend(says(w.reads));
+        response.headers.extend(says(w.reads.as_deref()));
         Ok(response)
     }
 }
@@ -124,7 +125,7 @@ impl Rig {
         .store(&dir)
         .unwrap();
         let world = World { f, sim, readers: None, withholds: false, down: false, named: Vec::new(),
-            reads: Some("3"), other: None, sent: Vec::new() };
+            reads: Some(READS.to_string()), other: None, sent: Vec::new() };
         Self {
             world: Rc::new(RefCell::new(world)),
             clock: Rc::new(Cell::new(now)),
@@ -222,7 +223,7 @@ fn a_change_some_cannot_read_lists_them_and_waits_for_a_yes() {
     assert_eq!(seen["seen"][0]["version"], "1.0", "{seen}");
     assert_eq!(seen["seen"][0]["follows"], "current");
     assert!(line.contains("last seen ") && line.contains("(Reader 1.0)"), "{line}");
-    assert!(rig.world.borrow().named.iter().any(|n| n.starts_with("3; colophon CLI/")));
+    assert!(rig.world.borrow().named.iter().any(|n| n.starts_with(&format!("{READS}; colophon CLI/"))));
 
     // A link is one of the entries a version from before 1.0 can't read.
     let account = rig.world.borrow().f.account.id().as_str().to_owned();
@@ -273,7 +274,7 @@ fn a_change_the_home_cannot_read_waits_for_its_update() {
     before_v1();
     let rig = Rig::new();
     let helper = rig.joined();
-    rig.world.borrow_mut().reads = Some("1");
+    rig.world.borrow_mut().reads = Some("1".into());
     let account = rig.world.borrow().f.account.id().as_str().to_owned();
     let proof = rig.ok(&["--as", "owner", "members", "link", &helper, "--project", &account]);
     let proof = proof.value["proof"].as_str().unwrap().to_owned();
@@ -286,7 +287,7 @@ fn a_change_the_home_cannot_read_waits_for_its_update() {
     rig.ok(&["--as", "owner", "sync"]);
     assert_eq!(rig.head(), head, "nothing was kept to be sent later");
     // The answer is a hint: everything else goes on, and the updated home takes the change.
-    rig.world.borrow_mut().reads = Some("3");
+    rig.world.borrow_mut().reads = Some(READS.to_string());
     rig.ok(&["--as", "owner", "sync"]);
     rig.ok(&link);
     assert_eq!(rig.head(), head + 1);
@@ -297,9 +298,10 @@ fn an_old_home_gets_no_library() {
     let rig = Rig::new();
     let head = rig.head();
     let empty = rig.root.join("new");
-    let answers = |says: Option<&'static str>| {
+    let enough = format!("{READS}; colophon-home/1.0");
+    let answers = |says: Option<&str>| {
         let w = &mut *rig.world.borrow_mut();
-        (w.other, w.sent) = (says, Vec::new());
+        (w.other, w.sent) = (says.map(str::to_owned), Vec::new());
     };
     for says in [None, Some("2")] {
         answers(says);
@@ -313,7 +315,7 @@ fn an_old_home_gets_no_library() {
         assert!(sent.len() == 2 && sent.iter().all(|r| r.starts_with("Get ") && r.ends_with("/head")), "{sent:?}");
     }
     // One that reads enough is asked for a place next, though it has none.
-    answers(Some("3; colophon-home/1.0"));
+    answers(Some(&enough));
     let added = rig.cli(&["--as", "owner", "home", "add", OTHER]).unwrap_err();
     assert_ne!(added.reason(), "homeNeedsUpdate", "{added}");
     assert!(rig.world.borrow().sent[1].ends_with("/v1/provision"));
