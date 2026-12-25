@@ -446,12 +446,17 @@ actor SessionWorker {
     private func heldOff(_ engine: ColophonEngine) async throws -> [SessionJournalFile.HeldOff] {
         guard let all = journal.heldOff, !all.isEmpty else { return [] }
         let head = try await engine.run { try $0.headDigest() }
-        let now = now
+        let now = self.now
         return all.filter { $0.head == head && $0.until > now && $0.until <= now.addingTimeInterval(HomeLimits.holdOff) }
+    }
+    /// The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays.
+    private func toldHeldOff(_ engine: ColophonEngine) async throws -> String? {
+        let settling = now.addingTimeInterval(HomeLimits.holdOff - HomeLimits.forkSettles)
+        return try await heldOff(engine).first { $0.code != "fork" || $0.until <= settling }?.code
     }
     private func holdOff(_ what: String, on engine: ColophonEngine, code: String) async throws {
         let head = try await engine.run { try $0.headDigest() }
-        journal.heldOff = (journal.heldOff ?? []).filter { $0.head == head && $0.what != what }
+        journal.heldOff = Array((journal.heldOff ?? []).filter { $0.head == head && $0.what != what }.suffix(31))
             + [SessionJournalFile.HeldOff(what: what, head: head, until: now.addingTimeInterval(HomeLimits.holdOff), code: code)]
         try saveJournal()
     }
@@ -1065,7 +1070,7 @@ actor SessionWorker {
         return SessionNotices(notices: Notices(pending: pending, activations: raw.activations.filter { !journal.seenActivations.contains($0.seq) }, owed: raw.owed,
                                                controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome, cameSecond: raw.cameSecond),
                               waiting: waiting, mayCancelWaiting: ownerMayVeto, madeAfterAll: made,
-                              heldOff: try await heldOff(engine).first { $0.code != "fork" }?.code)
+                              heldOff: try await toldHeldOff(engine))
     }
     /// Marks one activation seen, and nothing else: a pending transition is never dismissed by it (it stays until it is
     /// vetoed, activates or is dead). `shownSeq` moves up only over activations that are all seen, so an activation the

@@ -86,11 +86,11 @@ test('access that ran out leaves a new key owed, and the next sync of the owner 
 }, 60_000);
 
 test('a home that refuses the key the library owes gets it once, not with every sync', async () => {
-  let refusing = false, sent = 0;
+  let refusing = false, sent = 0, status = 422;
   const { owner, relay, clock, settle, later } = await library({ through: home => ({ send: async (request, signal) => {
     if (!refusing || request.method !== 'POST' || !request.url.endsWith('/authority')) return home.send(request, signal);
     sent++;
-    return { status: 422, headers: [], body: new TextEncoder().encode('{"result":"malformed"}') };
+    return { status, headers: [], body: new TextEncoder().encode('{"result":"malformed"}') };
   } }) });
   const guest = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes', 'tasks'],
     homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
@@ -108,6 +108,15 @@ test('a home that refuses the key the library owes gets it once, not with every 
     later(86_500_000);
     for (let n = 0; n < 2; n++) await settle(owner);
     equal(sent, 2, 'and once more a day later');
+    later(86_500_000);
+    status = 409;
+    for (let n = 0; n < 2; n++) await settle(owner);
+    equal(sent, 3, 'another device came first, says the home');
+    equal(owner.session.notices.heldOff, undefined, 'the next sync settles that');
+    later(3_700_000);
+    await settle(owner);
+    equal(sent, 3);
+    equal(owner.session.notices.heldOff, 'fork', 'but it stays');
     refusing = false;
     const notes = owner.session.worker as unknown as { journal: { refused: unknown[] } };
     equal(notes.journal.refused.length, 0, 'nobody asked for it, so nobody is told that it was made');

@@ -11,7 +11,7 @@ beforeAll(async () => { await init(); });
 afterAll(async () => { await host.stopAll(); });
 
 test('a change the home refuses is not kept', async () => {
-  let next: 'refused' | 'taken and refused' | 'taken and lost' | undefined;
+  let next: 'refused' | 'not now' | 'taken and refused' | 'taken and lost' | undefined;
   let now = Date.parse('2026-11-20T09:00:00Z');
   const relay = await RelayHome.make(host, `https://home.test/v1/accounts/first-${crypto.randomUUID().slice(0, 8)}`, () => now);
   const real = relay.transport();
@@ -19,6 +19,7 @@ test('a change the home refuses is not kept', async () => {
     const upload = request.method === 'POST' && request.url.endsWith('/authority') ? next : undefined;
     if (!upload) return real.send(request, signal);
     next = undefined;
+    if (upload === 'not now') return { status: 403, headers: [{ name: 'Retry-After', value: '5' }], body: new TextEncoder().encode('{"result":"refused:conflict"}') };
     if (upload !== 'refused') equal((await real.send(request, signal)).status, 200, 'the home took it');
     if (upload === 'taken and lost') throw new HomeTransportError('offline', 'connection lost');
     return { status: 422, headers: [], body: new TextEncoder().encode('{"result":"malformed"}') };
@@ -52,6 +53,16 @@ test('a change the home refuses is not kept', async () => {
     await refused('one');
     expect(history()).toEqual(before);
     await add('one');
+    await settled();
+
+    // The home is asked again when it said, and the wait reads as it does where a sync is told to wait.
+    next = 'not now';
+    const error = await add('waits').then(() => undefined, (e: unknown) => e);
+    equal((error as ChangeRefused).refusal, 'refused:conflict');
+    equal(await session.syncNow(), false);
+    equal(session.state.syncState.kind, 'offline');
+    expect(session.homeIssues).toEqual([{ home: relay.id, problem: { kind: 'remoteCallRefused', code: 'refused:conflict', retryAfterSeconds: 5 } }]);
+    now += 5_001;
     await settled();
 
     next = 'taken and lost';

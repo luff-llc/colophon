@@ -53,6 +53,8 @@ object HomeLimits {
     const val OFFER_TIME_MS = 15_000L
     /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */
     const val HOLD_OFF_MS = 86_400_000L
+    /** How long a refusal because another device's change came first is given to settle before the person is told. */
+    const val FORK_SETTLES_MS = 3_600_000L
 
     /**
      * `https`, or `http` to a loopback address when `allowingLoopbackHttp` (tests): `localhost`, a literal IPv4 address

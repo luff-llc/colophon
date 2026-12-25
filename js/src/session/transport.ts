@@ -35,6 +35,8 @@ export const HomeLimits = {
   offerTimeMs: 15_000,
   /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */
   holdOffMs: 86_400_000,
+  /** How long a refusal because another device's change came first is given to settle before the person is told. */
+  forkSettlesMs: 3_600_000,
   /** The longest one request may take, from the first byte sent to the last byte read. */
   requestTimeMs: 60_000,
 

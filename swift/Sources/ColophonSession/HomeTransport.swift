@@ -46,6 +46,8 @@ public enum HomeLimits {
     public static let offerTime: Duration = .seconds(15)
     /// How long what this device does by itself is not done again after the homes refused it, if the library stays as it is.
     public static let holdOff: TimeInterval = 86_400
+    /// How long a refusal because another device's change came first is given to settle before the person is told.
+    public static let forkSettles: TimeInterval = 3_600
 
     /// Whether `endpoint` may be a home: `https`, or `http` to a loopback address when `allowingLoopbackHTTP` (tests and a
     /// home on this machine during development): `localhost`, a literal `127.0.0.0/8` address (four decimal octets) or

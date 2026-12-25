@@ -209,10 +209,15 @@ export class SessionWorker {
     } catch (error) { owner.discard(); throw error; } // It holds what is not stored.
   }
   /** What this device does by itself that the homes refused on this head. They would refuse it again with every sync. */
-  private heldOff(engine: ColophonEngine): { what: string; code: string }[] {
+  private heldOff(engine: ColophonEngine): { what: string; until: number; code: string }[] {
     if (this.journal.heldOff.length === 0) return [];
     const head = engine.run(e => e.head_digest()), now = this.nowMs;
     return this.journal.heldOff.filter(h => h.head === head && h.until > now && h.until <= now + HomeLimits.holdOffMs);
+  }
+  /** The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays. */
+  private toldHeldOff(engine: ColophonEngine): string | undefined {
+    const settling = this.nowMs + HomeLimits.holdOffMs - HomeLimits.forkSettlesMs;
+    return this.heldOff(engine).find(h => h.code !== 'fork' || h.until <= settling)?.code;
   }
   private async holdOff(what: string, engine: ColophonEngine, { refusal: code }: ChangeRefused): Promise<void> {
     const head = engine.run(e => e.head_digest());
@@ -473,7 +478,7 @@ export class SessionWorker {
     const activations = raw.activations.filter(a => !this.journal.seenActivations.has(a.seq));
     const waiting = waitingChanges(engine);
     const made = this.journal.refused.filter(r => engine.run(e => e.refused_stands(new glue.RefusedChange(r.seq, r.digest))));
-    return noticesFrom({ ...raw, pending, activations }, waiting, made.map(r => r.digest), this.heldOff(engine).find(h => h.code !== 'fork')?.code);
+    return noticesFrom({ ...raw, pending, activations }, waiting, made.map(r => r.digest), this.toldHeldOff(engine));
   }
 
   /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */

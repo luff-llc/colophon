@@ -352,10 +352,10 @@ pub struct HeldOff {
     pub until_ms: i64,
 }
 
-/// What [`hold_off`] kept, if anything.
+/// What [`hold_off`] kept, if anything. A damaged note is none: it only saves a request.
 pub fn held_off(dir: &MemberDir) -> CliResult<Option<HeldOff>> {
     let Some(bytes) = dir.open(false)?.read(HELD_OFF_FILE, 1 << 16)? else { return Ok(None) };
-    serde_json::from_slice(&bytes).map(Some).map_err(|_| CliError::local("held-off.json is damaged"))
+    Ok(serde_json::from_slice(&bytes).ok())
 }
 
 /// Replace it.

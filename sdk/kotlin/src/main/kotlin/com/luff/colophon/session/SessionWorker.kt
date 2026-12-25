@@ -224,7 +224,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     val home = homes.firstOrNull { it.id == request.home }?.let(::transportFor)?.takeIf { it.isAllowed && pending(request.home) == null }
                     val left = (end - System.nanoTime()) / 1_000_000
                     // However it fails, the home may have it.
-                    val answer = if (home == null || left <= 0) null else try { withTimeoutOrNull(left) { home.transport.send(request) } } catch (_: Exception) { null }
+                    val answer = if (home == null || left <= 0) null else try { withTimeoutOrNull(left) { home.transport.send(request) } }
+                        catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
                     val refusal = answer?.let { HomeRefusal.of(it.status.toInt(), it.headers, it.body) }
                     refusal?.retryAfterSeconds?.let { wait ->
                         val problem = refusal.code?.takeIf { it.startsWith("refused:") }?.let { HomeProblem.RemoteCallRefused(it, wait) } ?: HomeProblem.HomeUnavailable(wait)
@@ -251,6 +252,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val head = engine.run { it.headDigest() }
         val now = nowMs
         return journal.heldOff.filter { it.head == head && it.until in now + 1..now + HomeLimits.HOLD_OFF_MS }
+    }
+    /** The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays. */
+    private suspend fun toldHeldOff(engine: ColophonEngine): String? {
+        val settling = nowMs + HomeLimits.HOLD_OFF_MS - HomeLimits.FORK_SETTLES_MS
+        return heldOff(engine).firstOrNull { it.code != "fork" || it.until <= settling }?.code
     }
     private suspend fun holdOff(what: String, engine: ColophonEngine, refused: SessionError.ChangeRefused) {
         val head = engine.run { it.headDigest() }
@@ -487,7 +493,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val pending = raw.pending.map { p -> p.copy(vetoable = ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs?.let { now <= it } ?: false)) }
         val activations = raw.activations.filter { it.seq !in journal.seenActivations }
         return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome, raw.cameSecond), engine.run(::waitingChanges),
-            engine.run { e -> journal.refused.filter(e::refusedStands) }.map { it.digest }, heldOff(engine).firstOrNull { it.code != "fork" }?.code)
+            engine.run { e -> journal.refused.filter(e::refusedStands) }.map { it.digest }, toldHeldOff(engine))
     }
 
     /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
