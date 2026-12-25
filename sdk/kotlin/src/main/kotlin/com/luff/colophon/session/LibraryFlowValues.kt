@@ -174,31 +174,6 @@ data class LibraryWaitingChange(
     }
 }
 
-/**
- * Text that whoever signed a request chose, before it stands on a screen beside the check. The same rule as the
- * core's (`crates/colophon-core/src/v05/names.rs`), which pairing applies itself.
- */
-internal object AskersWords {
-    private fun draws(c: Char) = c.isISOControl() || c == '\u061c' || c == '\u200e' || c == '\u200f' ||
-        c in '\u2028'..'\u202e' || c in '\u2066'..'\u2069'
-
-    /** Whether every text in [value], names of fields included, is one plain line. */
-    fun isPlain(value: Any?): Boolean = when (value) {
-        is String -> value.none(::draws)
-        is Map<*, *> -> value.all { (name, v) -> isPlain(name) && isPlain(v) }
-        is Iterable<*> -> value.all(::isPlain)
-        else -> true
-    }
-
-    /** A name as shown between quotes: one line, at most 60 characters, and no curly quote that would end it early. */
-    fun name(label: String): String {
-        val line = label.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
-            .map { if (draws(it)) '\ufffd' else if (it == '“' || it == '”') '"' else it }.joinToString("")
-        if (line.codePointCount(0, line.length) <= 60) return line
-        return line.substring(0, line.offsetByCodePoints(0, 59)) + "…"
-    }
-}
-
 /** A request another device showed, read and checked, for the person to allow or refuse. */
 data class DeviceAsking(
     val id: String,
