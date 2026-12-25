@@ -194,7 +194,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                     "This library {} into {name}. Anything written here and not sent before that is only on this computer.",
                     if frozen { "was closed" } else { "is closing" },
                 )
-            } else if !(synced.faults.is_empty() && synced.warnings.is_empty()) {
+            } else if synced.deferred || !synced.faults.is_empty() {
                 // What it was is said above.
                 "Synced, but not everything went through. `colophon sync` tries again.".to_string()
             } else if synced.changed.is_empty() {

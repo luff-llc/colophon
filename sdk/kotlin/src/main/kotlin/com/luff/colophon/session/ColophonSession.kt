@@ -699,9 +699,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** Tries now what the homes refused of this device's own work for the library (`notices.heldOff`), for a person who doesn't want to wait. */
     suspend fun retryHeldOff() = facade {
         try {
-            apply(worker.retryHeldOff())
+            apply(worker.retryHeldOff() ?: return@facade)
             requestSync()
-            steps.trySend { it.fire(dueJob, JobTrigger.TIME) }
+            steps.trySend { it.fire(dueJob, JobTrigger.FOREGROUND) }
         } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
     }
     /**

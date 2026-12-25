@@ -117,6 +117,9 @@ test('a home that refuses the key the library owes gets it once, not with every 
     for (let n = 0; n < 2; n++) await settle(owner);
     equal(sent, 4, 'another device came first, says the home');
     equal(owner.session.notices.heldOff, undefined, 'the next sync settles that');
+    equal(await owner.session.worker.retryHeldOff(), undefined, 'so there is nothing to try');
+    for (let n = 0; n < 2; n++) await settle(owner);
+    equal(sent, 4, 'and it is kept, untold');
     later(3_700_000);
     await settle(owner);
     equal(sent, 4, 'not sent again');
@@ -383,8 +386,9 @@ test('a passkey that stays confirms the new lock, and only when the person finis
 }, 60_000);
 
 test('a due change that the home refuses is sent once, and again when the person asks', async () => {
-  let refusing = false, sent = 0;
+  let refusing = false, sent = 0, requests = 0;
   const { owner, settle, later } = await library({ through: home => ({ send: async (request, signal) => {
+    requests++;
     if (!refusing || request.method !== 'POST' || !request.url.endsWith('/authority')) return home.send(request, signal);
     sent++;
     return { status: 422, headers: [], body: new TextEncoder().encode('{"result":"malformed"}') };
@@ -408,6 +412,13 @@ test('a due change that the home refuses is sent once, and again when the person
     await owner.session.refresh();
     equal(owner.session.notices.waiting.length, 0, 'the person asked, so it is in force');
     equal(owner.session.notices.heldOff, undefined, 'nothing is held off');
+    // With nothing to try, asking starts nothing.
+    const { scheduler, dueJob } = owner.session;
+    const { syncJob } = owner.session as unknown as { syncJob: typeof dueJob };
+    scheduler.resume(syncJob); scheduler.resume(dueJob);
+    const before = requests;
+    for (let n = 0; n < 3; n++) await owner.session.retryHeldOff();
+    expect([syncJob.state, dueJob.state, requests]).toEqual(['idle', 'idle', before]);
   } finally { owner.close(); }
 }, 60_000);
 

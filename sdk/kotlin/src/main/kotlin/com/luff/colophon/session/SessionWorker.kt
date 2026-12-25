@@ -260,9 +260,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         return journal.heldOff.filter { it.head == head && it.until in now + 1..now + HomeLimits.HOLD_OFF_MS }
     }
     /** The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays. */
-    private suspend fun toldHeldOff(engine: ColophonEngine): String? {
+    private suspend fun toldHeldOff(engine: ColophonEngine): String? = heldOffToTell(engine).firstOrNull()?.code
+    private suspend fun heldOffToTell(engine: ColophonEngine): List<SessionJournal.HeldOff> {
         val settling = nowMs + HomeLimits.HOLD_OFF_MS - HomeLimits.FORK_SETTLES_MS
-        return heldOff(engine).firstOrNull { it.code != "fork" || it.until <= settling }?.code
+        return heldOff(engine).filter { it.code != "fork" || it.until <= settling }
     }
     private suspend fun holdOff(what: String, engine: ColophonEngine, refused: SessionError.ChangeRefused) {
         val head = engine.run { it.headDigest() }
@@ -569,11 +570,16 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         build()
     }
 
-    /** The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it. */
-    suspend fun retryHeldOff(): SessionSnapshot = gated {
-        if (engine == null) return@gated snapshot(lastPhase)
+    /**
+     * The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it. What the
+     * person isn't told of stays, such as a `fork` that the next sync settles. `null` where there is nothing to try.
+     */
+    suspend fun retryHeldOff(): SessionSnapshot? = gated {
+        val engine = engine ?: return@gated null
         loadJournal()
-        journal.heldOff = listOf()
+        val told = heldOffToTell(engine).map { it.what }.toSet()
+        if (told.isEmpty()) return@gated null
+        journal.heldOff = journal.heldOff.filter { it.what !in told }
         saveJournal()
         build()
     }

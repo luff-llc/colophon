@@ -510,9 +510,10 @@ actor SessionWorker {
         return all.filter { $0.head == head && $0.until > now && $0.until <= now.addingTimeInterval(HomeLimits.holdOff) }
     }
     /// The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays.
-    private func toldHeldOff(_ engine: ColophonEngine) async throws -> String? {
+    private func toldHeldOff(_ engine: ColophonEngine) async throws -> String? { try await heldOffToTell(engine).first?.code }
+    private func heldOffToTell(_ engine: ColophonEngine) async throws -> [SessionJournalFile.HeldOff] {
         let settling = now.addingTimeInterval(HomeLimits.holdOff - HomeLimits.forkSettles)
-        return try await heldOff(engine).first { $0.code != "fork" || $0.until <= settling }?.code
+        return try await heldOff(engine).filter { $0.code != "fork" || $0.until <= settling }
     }
     private func holdOff(_ what: String, on engine: ColophonEngine, code: String) async throws {
         let head = try await engine.run { try $0.headDigest() }
@@ -1207,11 +1208,14 @@ actor SessionWorker {
     }
 
     /// The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it.
-    func retryHeldOff() async throws -> SessionSnapshot {
+    /// What the person isn't told of stays, such as a `fork` that the next sync settles. `nil` where there is nothing to try.
+    func retryHeldOff() async throws -> SessionSnapshot? {
         try await gated {
-            guard engine != nil else { return snapshot(phase: lastPhase) }
+            guard let engine else { return nil }
             try loadJournal()
-            journal.heldOff = nil
+            let told = Set(try await heldOffToTell(engine).map(\.what))
+            guard !told.isEmpty else { return nil }
+            journal.heldOff = journal.heldOff?.filter { !told.contains($0.what) }
             try saveJournal()
             return try await build()
         }

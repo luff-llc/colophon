@@ -937,10 +937,13 @@ import Observation
     /// Tries now what the homes refused of this device's own work for the library (`notices.heldOff`), for a person who
     /// doesn't want to wait.
     public func retryHeldOff() async {
-        do { apply(try await worker.retryHeldOff()) } catch { lastError = error.localizedDescription; return }
+        do {
+            guard let snapshot = try await worker.retryHeldOff() else { return }
+            apply(snapshot)
+        } catch { lastError = error.localizedDescription; return }
         requestSync()
         let job = dueJob
-        schedule { await $0.fire(job, .time) }
+        schedule { await $0.fire(job, .foreground) }
     }
     /// Writes again, with its date, what this device wrote after a change that came second and the library can't take
     /// (`cameSecond.again`). Only when the person asks. Files stay.

@@ -630,7 +630,11 @@ export class ColophonSession {
   }
   /** Tries now what the homes refused of this device's own work for the library (`notices.heldOff`), for a person who doesn't want to wait. */
   async retryHeldOff(): Promise<void> {
-    try { this.apply(await this.worker.retryHeldOff()); } catch (error) { this.set({ lastError: describe(error) }); return; }
+    try {
+      const snapshot = await this.worker.retryHeldOff();
+      if (!snapshot) return;
+      this.apply(snapshot);
+    } catch (error) { this.set({ lastError: describe(error) }); return; }
     this.requestSync();
     this.scheduler.run(this.dueJob, 'foreground');
   }

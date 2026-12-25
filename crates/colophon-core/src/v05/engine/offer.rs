@@ -118,7 +118,13 @@ impl<S: RecordSource> Engine<S> {
     pub fn refused_stands(&self, change: &RefusedChange) -> Option<LostChange> {
         let branch = self.account.branch_digests();
         let at = change.seq.checked_sub(1).and_then(|at| usize::try_from(at).ok())?;
-        (branch.get(at)? == &change.digest).then(|| self.account.change_told(&change.digest))?
+        (branch.get(at)? == &change.digest).then(|| {
+            self.account.change_told(&change.digest).unwrap_or_else(|| LostChange {
+                id: change.digest.clone(),
+                event: "entry".into(),
+                text: "This device doesn't hold what it was.".into(),
+            })
+        })
     }
 }
 

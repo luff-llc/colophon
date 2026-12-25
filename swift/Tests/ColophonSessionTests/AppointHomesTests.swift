@@ -457,6 +457,61 @@ import ColophonSavedKit
         #expect(try await reader.session.view(namespace: "notes").range(of: Data("Earlier notebook".utf8)) != nil, "the reader opens what was written before")
     }
 
+    /// A home that refuses changes of the library while it is told to, and counts what it is asked.
+    private final class Refusing: HomeTransport, @unchecked Sendable {
+        private let inner: any HomeTransport, lock = NSLock()
+        private var on = false, refusals = 0, asked = 0
+        init(_ inner: any HomeTransport) { self.inner = inner }
+        func refuse(_ on: Bool) { lock.withLock { self.on = on } }
+        var refused: Int { lock.withLock { refusals } }
+        var requests: Int { lock.withLock { asked } }
+        func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            let refuses = lock.withLock {
+                asked += 1
+                let refuses = on && request.method == .post && request.url.hasSuffix("/authority")
+                if refuses { refusals += 1 }
+                return refuses
+            }
+            return refuses ? HttpAnswer(status: 422, headers: [], body: Data(#"{"result":"malformed"}"#.utf8)) : try await inner.send(request)
+        }
+    }
+
+    /// A due change that the home refuses is sent once, and again when the person asks. With nothing to try, asking sends nothing.
+    @Test func aDueChangeTheHomeRefusesIsTriedWhenThePersonAsks() async throws {
+        let clock = TestClock(Self.t0)
+        let relay = RelayHome(base: "https://appoint.test/v1/accounts/swift-due-refused", clock: { clock.now })
+        defer { relay.stop() }
+        let once = Once(), home = Refusing(relay.transport())
+        let configuration = HomeConfiguration(endpoint: URL(string: relay.base + "/")!, label: "Relay home", request: { account in
+            try once.run { try relay.start(account: account) }
+            return try relay.memberRequest(account: account)
+        }, transport: home)
+        let first = Device(homes: [configuration], createWithoutHome: false, clock: { clock.date })
+        await first.session.create()
+        first.session.stopSync()
+        try #require(first.session.phase == .ready, "\(describe(first))")
+        try await settle(first, relay, clock)
+        try await makeChangesWait(first.session, owner: first.owner)
+        try await first.session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve])
+        first.session.stopSync()
+        try await settle(first, relay, clock)
+        clock.advance(3_700_000)
+        home.refuse(true)
+        for _ in 0..<3 { _ = try await first.session.worker.recordDue() }
+        #expect(home.refused == 1, "signed and sent once")
+        await first.session.refresh()
+        #expect(first.session.notices.heldOff == "malformed")
+        home.refuse(false)
+        #expect(try await first.session.worker.recordDue().notices.waiting.count == 1, "and not tried by itself")
+        await first.session.retryHeldOff()
+        #expect(first.session.notices.heldOff == nil)
+        #expect(try await first.session.worker.recordDue().notices.waiting.isEmpty, "the person asked, so it is in force")
+        let before = home.requests
+        #expect(try await first.session.worker.retryHeldOff() == nil, "nothing is left to try")
+        for _ in 0..<3 { await first.session.retryHeldOff() }
+        #expect(home.requests == before, "so nothing is sent")
+    }
+
     /// (5e) A removal that waited takes effect by itself when it takes nothing back. While it would, it stays waiting: the
     /// background tries it once for what this device holds, and the person's own try is an answer, not a fault.
     @Test(arguments: [false, true]) func aRemovalThatWaitedTakesNothingBack(wroteLate: Bool) async throws {

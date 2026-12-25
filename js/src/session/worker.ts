@@ -220,9 +220,10 @@ export class SessionWorker {
     return this.journal.heldOff.filter(h => h.head === head && h.until > now && h.until <= now + HomeLimits.holdOffMs);
   }
   /** The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays. */
-  private toldHeldOff(engine: ColophonEngine): string | undefined {
+  private toldHeldOff(engine: ColophonEngine): string | undefined { return this.heldOffToTell(engine)[0]?.code; }
+  private heldOffToTell(engine: ColophonEngine): { what: string; code: string }[] {
     const settling = this.nowMs + HomeLimits.holdOffMs - HomeLimits.forkSettlesMs;
-    return this.heldOff(engine).find(h => h.code !== 'fork' || h.until <= settling)?.code;
+    return this.heldOff(engine).filter(h => h.code !== 'fork' || h.until <= settling);
   }
   private async holdOff(what: string, engine: ColophonEngine, { refusal: code }: ChangeRefused): Promise<void> {
     const head = engine.run(e => e.head_digest());
@@ -539,12 +540,17 @@ export class SessionWorker {
     });
   }
 
-  /** The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it. */
-  retryHeldOff(): Promise<SessionSnapshot> {
+  /**
+   * The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it. What the
+   * person isn't told of stays, such as a `fork` that the next sync settles. `undefined` where there is nothing to try.
+   */
+  retryHeldOff(): Promise<SessionSnapshot | undefined> {
     return this.gated(async () => {
-      if (!this.engine) return this.snapshot(this.lastPhase);
+      if (!this.engine) return undefined;
       await this.loadJournal();
-      this.journal.heldOff = [];
+      const told = new Set(this.heldOffToTell(this.engine).map(h => h.what));
+      if (told.size === 0) return undefined;
+      this.journal.heldOff = this.journal.heldOff.filter(h => !told.has(h.what));
       await this.saveJournal();
       return this.build();
     });

@@ -2157,6 +2157,9 @@ impl Account {
             "namespace.add" | "namespace.add.v2" => {
                 let declared = v["namespaces"].as_array().map(Vec::as_slice).unwrap_or_default();
                 let named: Vec<String> = declared.iter().filter_map(|n| n["namespace"].as_str().map(shown)).collect();
+                if named.is_empty() {
+                    return ("entry", format!("{who} recorded a {kind} entry."));
+                }
                 ("entry", format!("{who} set up {} in the library.", named.join(" and ")))
             }
             other => ("entry", format!("{who} recorded a {other} entry.")),
