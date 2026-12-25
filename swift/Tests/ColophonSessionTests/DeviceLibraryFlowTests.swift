@@ -1610,6 +1610,38 @@ import ColophonHosts
         await other.session?.lock()
     }
 
+    /// The home takes another device's change just before this one's own: the sign-in reads the library again.
+    @Test func signingInWithAPasskeyGoesOnWhenTheLibraryChangesMeanwhile() async throws {
+        let fixture = try Fixture()
+        let hosted = FlowHome()
+        let passkey = TestPasskey(rp: "example.org")
+        let ceremonies = FlowPasskey(passkey: passkey, handle: nil, admission: hosted)
+        let flow = fixture.flow(fixture.app("First", transport: hosted), named: "First", ceremonies: ceremonies,
+                                homeRequest: { account, address in try await hosted.request(account: account, address: address) })
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        await flow.addPasskey()
+        try #require(await session.syncNow())
+        session.stopSync()
+        let keys = session.libraryKeys.count
+
+        await hosted.beforeNextChange { @MainActor in
+            do {
+                try await session.addController(SoftwareKeys(), label: "Added meanwhile")
+                _ = await session.syncNow()
+            } catch { Issue.record(error) }
+        }
+        let next = fixture.flow(fixture.app("Next", items: MemoryKeychainItems(), transport: hosted), named: "Next",
+                                ceremonies: FlowPasskey(passkey: passkey, handle: await ceremonies.handle))
+        await next.signInWithPasskey()
+        #expect(next.state == .open(.welcomedBack(itemsOnTheirWay: nil)), "\(String(describing: next.lastFailure))")
+        #expect(next.session?.libraryID == account)
+        #expect(next.session?.libraryKeys.count == keys + 1)
+        await next.session?.lock()
+        await session.lock()
+    }
+
     @Test func addsAPasskeyToASilentLibraryAndSignsInOnAFreshDevice() async throws {
         let fixture = try Fixture()
         let hosted = FlowHome()
@@ -3759,7 +3791,15 @@ import ColophonHosts
         private var lostClose: String?
         func loseCloseAnswer(at address: URL) { lostClose = address.appendingPathComponent("authority").absoluteString }
 
+        /// Runs once, before the home answers the next change of the library.
+        private var beforeChange: (@Sendable () async -> Void)?
+        func beforeNextChange(_ run: @escaping @Sendable () async -> Void) { beforeChange = run }
+
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            if request.method == .post, request.url.hasSuffix("/authority"), let run = beforeChange {
+                beforeChange = nil
+                await run()
+            }
             if request.method == .put, let blockedUploads, request.url.hasPrefix(blockedUploads + "/records/ops/") {
                 throw HomeTransportError.offline("")
             }

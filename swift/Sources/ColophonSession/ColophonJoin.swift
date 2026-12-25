@@ -449,11 +449,12 @@ public struct ColophonJoin: Sendable {
         for pass in 1...Self.attempts {
             await session.syncNow()
             var readback: Readback?
-            // Pulls start after the staged grant. One competing entry appears as a fork,
-            // two can skip the first and stall. Either signal needs independent proof.
+            // Pulls start after the staged grant. Where another entry came first, the session goes on from that
+            // one and the grant did not happen; two can skip the first and stall. Either signal needs independent proof.
+            let now = staged == nil ? nil : try? await session.acceptedAuthorityHead()
             if let sole, let parent, let staged, staged.sequence == parent.sequence + 1,
                session.homes == homes, sole.endpoints.contains(where: { Self.trimmed($0) == base }),
-               session.homeFaults.contains(where: {
+               now?.digest != staged.digest || session.homeFaults.contains(where: {
                    $0.home == sole.id && $0.fault.home == sole.id &&
                    ($0.fault.kind == .fork || ($0.fault.kind == .noProgress && $0.fault.feed == "authority"))
                }) {
