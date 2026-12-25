@@ -27,7 +27,8 @@ final class SimHome: HomeTransport, @unchecked Sendable {
     /// Whether reading records and the change feed needs a call.
     var requireCalls = false
     /// What it says it reads to a caller outside the library (`LibraryReads.require`); nil: a home from before the header.
-    /// The library's own exchanges aren't told, so to them it is a home that keeps no list of who follows.
+    /// The library's own exchanges aren't told, so to them it is a home that keeps no list of who follows, except while it
+    /// holds nothing: what it has taken doesn't show yet what it reads, and a pass may stop there before it takes any.
     var reads: String? = accountReadsHeader(app: "", version: "")
     /// Every call that was refused, with its reason, and every call accepted.
     private(set) var refusedCalls: [String] = []
@@ -102,7 +103,8 @@ final class SimHome: HomeTransport, @unchecked Sendable {
 
     func send(_ request: HttpRequest) async throws -> HttpAnswer {
         let given = try answered(request)
-        guard request.home.isEmpty, let reads else { return given }
+        let holdsNothing = given.status == 404 && request.url == base + "/head"
+        guard request.home.isEmpty || holdsNothing, let reads else { return given }
         return HttpAnswer(status: given.status, headers: given.headers + [Header(name: LibraryReads.header, value: reads)], body: given.body)
     }
     private func answered(_ request: HttpRequest) throws -> HttpAnswer {
