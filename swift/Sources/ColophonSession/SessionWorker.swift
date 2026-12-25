@@ -831,31 +831,58 @@ actor SessionWorker {
         _ = try? await gated { try await storeForNextOpen(screen: screen) }
     }
     typealias OpeningScreenSource = @Sendable () async -> OpeningScreen?
-    /// Keeps the app's first rows beside the state just stored, when they were read at exactly its revisions. Otherwise
+    /// Stores the state and, right after it, the app's first rows when they were read at exactly its revisions. Otherwise
     /// the ones kept before name another state, and the next open doesn't show them.
-    private func keepScreen(_ source: OpeningScreenSource?, beside state: SavedState, of engine: ColophonEngine, account: String) async {
-        guard let source, let member = memberID, !locked else { return }
+    ///
+    /// The app is asked for its rows before anything is stored: that takes up to half a second on a large library, and an
+    /// app ended in between was left with a new state and no rows for it. Ended there now, the state and the rows of the
+    /// save before still belong together. The state never waits long for a picture (`screenWait`): a busy main thread, or an
+    /// app about to be suspended, stores it without the rows.
+    private func store(_ state: SavedState, screen source: OpeningScreenSource?, of engine: ColophonEngine, account: String) async throws {
         let start = ContinuousClock.now
+        let sealed = await sealedScreen(source, for: state, of: engine, account: account, since: start)
+        try await cache.save(SavedFile.stored(state), libraryID: account)
+        guard let sealed else { return }
+        do { try await cache.saveScreen(sealed, libraryID: account); OpenTiming.note("screen.keep", since: start, detail: "kept") }
+        catch { OpenTiming.note("screen.keep", since: start, detail: "failed") }
+    }
+    static let screenWait: Duration = .seconds(1)
+    /// In a task of its own: a session calls off its waiting save when a newer one is due, and the state is stored all the
+    /// same. A stream read in a task called off ends at once, and the state would be left without its rows.
+    private static func screen(from source: @escaping OpeningScreenSource) async -> OpeningScreen? {
+        await Task {
+            let (answers, answer) = AsyncStream.makeStream(of: OpeningScreen?.self)
+            Task { answer.yield(await source()); answer.finish() }
+            let timer = Task { try? await Task.sleep(for: screenWait); answer.yield(nil); answer.finish() }
+            defer { timer.cancel() }
+            for await first in answers { return first }
+            return nil
+        }.value
+    }
+    private func sealedScreen(_ source: OpeningScreenSource?, for state: SavedState, of engine: ColophonEngine, account: String,
+                              since start: ContinuousClock.Instant) async -> Data? {
+        guard let source, let member = memberID, !locked else { return nil }
         // Logged either way: an opening without its rows is explained by the line of the save before it.
-        guard let screen = await source(), !screen.revisions.isEmpty else { return OpenTiming.note("screen.keep", since: start, detail: "none offered") }
-        guard let held = try? await engine.run({ try $0.revisions() }) else { return }
+        guard let screen = await Self.screen(from: source), !screen.revisions.isEmpty else {
+            OpenTiming.note("screen.keep", since: start, detail: ContinuousClock.now - start < Self.screenWait ? "none offered" : "late")
+            return nil
+        }
+        guard let held = try? await engine.run({ try $0.revisions() }) else { return nil }
         let now = Dictionary(held.map { ($0.namespace, $0.revision) }, uniquingKeysWith: { _, last in last })
         guard screen.revisions.allSatisfy({ now[$0.key] == $0.value }) else {
-            return OpenTiming.note("screen.keep", since: start, detail: "behind: " + screen.revisions.map { "\($0.key) \($0.value) of \(now[$0.key] ?? 0)" }.sorted().joined(separator: ", "))
+            OpenTiming.note("screen.keep", since: start, detail: "behind: " + screen.revisions.map { "\($0.key) \($0.value) of \(now[$0.key] ?? 0)" }.sorted().joined(separator: ", "))
+            return nil
         }
-        guard let key = try? configuration.deviceSecrets.key(for: account),
-              let sealed = try? OpeningScreenSeal.seal(screen.bytes, for: .init(library: account, member: member,
-                  scope: configuration.openedNamespaces, checkpoint: state.checkpoint), key: key) else { return }
-        try? await cache.saveScreen(sealed, libraryID: account)
-        OpenTiming.note("screen.keep", since: start, detail: "kept")
+        guard let key = try? configuration.deviceSecrets.key(for: account) else { return nil }
+        return try? OpeningScreenSeal.seal(screen.bytes, for: .init(library: account, member: member,
+            scope: configuration.openedNamespaces, checkpoint: state.checkpoint), key: key)
     }
     /// Inside the gate.
     private func storeForNextOpen(screen: OpeningScreenSource? = nil) async throws {
         // Still deferred, nothing was loaded or written since the saved folds: they are what the next open needs.
         guard let engine, let account = accountID, phaseIsReady, !loadDeferred else { return }
         let state = try await engine.run { engine in try withEntropy(32) { try engine.saveForNextOpen(nonceSeed: $0) } }
-        try await cache.save(SavedFile.stored(state), libraryID: account)
-        await keepScreen(screen, beside: state, of: engine, account: account)
+        try await store(state, screen: screen, of: engine, account: account)
         lastSavedMark = nil
     }
     func saveCheckpoint(screen: OpeningScreenSource? = nil) async throws {
@@ -897,8 +924,7 @@ actor SessionWorker {
             if case .integrity = error { await discard(engine) }
             throw error
         }
-        try await cache.save(SavedFile.stored(state), libraryID: account)
-        await keepScreen(screen, beside: state, of: engine, account: account)
+        try await store(state, screen: screen, of: engine, account: account)
         lastSavedMark = (ObjectIdentifier(engine), account, mark)
     }
 

@@ -44,6 +44,7 @@
 - **A finished bring-in no longer looks like a second launch.** The earlier library stays open and readable while the last records are copied, and the kept library takes its place in one step. `DeviceLibraryFlow.continuedLibrary` names the library the open one continues, so an app can keep its place. Changes made meanwhile wait in the outbox and go into the kept library.
 - **An app can add to a collection it doesn't open (Swift).** `DeviceLibraryFlow.add(_:allowing:)` opens the collection for one change and closes it again, so an episode or article can suggest a book without the app reading every book at launch. It widens this device's access only after the person agrees.
 - **An earlier build's bring-in choice survives an update (Swift).** `DeviceLibraryFlow` reads the choice older builds kept beside the library, so the question isn't asked again. A bring-in permission that ended can be asked for again instead of failing with "the libraries changed", and its past end date is no longer shown.
+- **An app's first rows show at more openings (Swift).** The rows kept for the next opening are stored together with the saved state, so an app ended during a save keeps the ones before. An app whose earlier library sits beside the kept one shows them too, once a saved answer says which library opens.
 
 ## 0.7.0 (10 December 2026)
 

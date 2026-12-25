@@ -51,7 +51,9 @@ import os
     /// The app's first rows as this device last saved them (`LibraryFlowSettings.openingScreen`), from the moment the
     /// launch decides to open that library until the app dismisses them (`dismissOpeningScreen`). Nil when anything else
     /// decides what shows: another library, a wait for iCloud, a removal, a notice. A picture: never the library's state.
-    public private(set) var openingScreen: Data?
+    public private(set) var openingScreen: Data? { didSet { if openingScreen == nil { openingScreenOf = nil } } }
+    /// The library whose kept rows are shown, or still being read. Whatever takes the rows away also stops a late read.
+    @ObservationIgnored private(set) var openingScreenOf: String?
     /// The app shows the library itself now.
     public func dismissOpeningScreen() { openingScreen = nil }
     #if DEBUG
@@ -2398,6 +2400,7 @@ import os
         }
         // The library they chose may be the one that can't be read: the same stop, saying so.
         let chosen = decisions(pair)?.side ?? .earlier
+        showOpeningScreen(answered: pair)
         let opened = try await readingChoice(in: chosen, of: pair, known: true) { () -> (kept: Bool, resumed: Bool) in
             if try await self.reopenKept(pair) { return (true, false) }
             return (false, try await self.resumeJourney(pair))
@@ -2512,6 +2515,7 @@ import os
             // The earlier library's own history says it closed into the kept one, so that is the one to open. Any other
             // failure (a full disk, a damaged copy) never picks the library they didn't choose: the launch stops and says so.
             recordFailure(error)
+            openingScreen = nil
             try await showKept(pair.kept)
             asideLibraries = pair
             setJourney(pair, working: .kept, step: Self.restoredStep(record))
@@ -3093,7 +3097,9 @@ import os
                 openedNow = true
                 return .created(library: library)
             case .openLibrary(let library, let owner, let syncBrieflyMs, let switchingFrom):
-                if switchingFrom == nil { showOpeningScreen(of: library) }
+                // A launch into a library a saved answer chose shows its rows already (`showOpeningScreen(answered:)`).
+                if switchingFrom != nil || (openingScreenOf != library && launchSelected != nil) { openingScreen = nil }
+                else if launchSelected == nil { showOpeningScreen(of: library, in: app, selected: library) }
                 return try await openLibrary(library, owner: owner, syncBrieflyMs: syncBrieflyMs, switchingFrom: switchingFrom,
                                              listing: switchingFrom == nil ? listing : nil)
             case .finishNote(let library):
@@ -3142,29 +3148,59 @@ import os
 
     /// Reads the first rows kept beside this library's saved state, beside the open. Only for the app's own launch of the
     /// library its device note names, and only while nothing else is on the screen.
-    private func showOpeningScreen(of library: String) {
+    private func showOpeningScreen(of library: String, in app: DeviceApp, selected: String) {
+        showOpeningScreen(of: library) { await Self.keptScreen(of: library, in: app, selected: selected) }
+    }
+    private func showOpeningScreen(of library: String, read: @escaping @Sendable () async -> Data?) {
         openingScreen = nil
-        guard settings.openingScreen != nil, launchSelected == nil, pendingOpened == nil, state == .starting, notice == nil,
+        guard settings.openingScreen != nil, pendingOpened == nil, state == .starting, notice == nil,
               downloading == nil, journey == nil, session == nil else { return }
-        let app = app
+        openingScreenOf = library
         Task { [weak self] in
-            let read = await Task.detached(priority: .userInitiated) { await Self.keptScreen(of: library, in: app) }.value
-            guard let self, let read, self.session == nil, self.state == .starting, self.notice == nil, self.downloading == nil,
-                  self.app.privateContainer == app.privateContainer else { return }
-            self.openingScreen = read
+            let rows = await Task.detached(priority: .userInitiated) { await read() }.value
+            guard let self, let rows, self.openingScreenOf == library, self.session == nil, self.state == .starting else { return }
+            self.openingScreen = rows
         }
     }
-    nonisolated static func keptScreen(of library: String, in app: DeviceApp) async -> Data? {
-        await OpenTiming.measure("launch.screen") {
-            guard let note = try? app.keychain.account(), note.account == library, (try? app.keychain.hasMemberKey()) == true,
-                  let member = try? await KeyCustody.keyID(of: app.keychain.keys),
-                  let kept = try? await CheckpointCache(privateContainer: app.privateContainer)
-                      .loadScreen(libraryID: library, maximumBytes: OpeningScreen.maximumBytes + 1024),
-                  let key = try? app.keychain.secrets.key(for: library) else { return nil }
-            let scope = app.configuration(home: nil).openedNamespaces
-            return OpeningScreenSeal.open(kept.sealed, for: .init(library: library, member: member, scope: scope,
-                                                                  checkpoint: kept.checkpointEnd), key: key)
+    /// The app's records belong to its earlier library while the device keeps another. Only the person's own saved answer
+    /// names the one to show: with none, or one that still waits to be confirmed, nothing is shown before it opens.
+    private func showOpeningScreen(answered pair: LibraryPair) {
+        guard let answer = decisions(pair), answer.choice != nil else { return }
+        if answer.broughtIn || answer.side == .kept {
+            guard let kept = try? keptApp(pair.kept) else { return }
+            showOpeningScreen(of: pair.kept, in: kept, selected: pair.kept)
+        } else if let adopted = adoptedEarlier, adopted.account == pair.source {
+            // The app's own session of it opens with that session's key, not the device's.
+            let library = pair.source, configuration = adopted.session.worker.configuration
+            showOpeningScreen(of: library) { await Self.keptScreen(of: library, as: configuration) }
+        } else {
+            showOpeningScreen(of: pair.source, in: originalApp, selected: pair.kept)
         }
+    }
+    /// `selected`: the library this device's note must name, when it isn't `library` itself (an earlier library's app).
+    nonisolated static func keptScreen(of library: String, in app: DeviceApp, selected: String? = nil) async -> Data? {
+        // Never by asking a missing key for its id: that would make one.
+        guard let note = try? app.keychain.account(), note.account == selected ?? library,
+              (try? app.keychain.hasMemberKey()) == true else { return nil }
+        return await keptScreen(of: library, as: app.configuration(home: nil))
+    }
+    /// The rows `configuration`'s own session kept for this library, or nil. The log says why there are none.
+    nonisolated static func keptScreen(of library: String, as configuration: SessionConfiguration) async -> Data? {
+        let start = ContinuousClock.now
+        guard let kept = try? await CheckpointCache(privateContainer: configuration.privateContainer)
+            .loadScreen(libraryID: library, maximumBytes: OpeningScreen.maximumBytes + 1024) else {
+            OpenTiming.note("launch.screen", since: start, detail: "none kept")
+            return nil
+        }
+        guard let member = try? await KeyCustody.keyID(of: configuration.keys),
+              let key = try? configuration.deviceSecrets.key(for: library),
+              let rows = OpeningScreenSeal.open(kept.sealed, for: .init(library: library, member: member,
+                  scope: configuration.openedNamespaces, checkpoint: kept.checkpointEnd), key: key) else {
+            OpenTiming.note("launch.screen", since: start, detail: "refused: kept with another saving")
+            return nil
+        }
+        OpenTiming.note("launch.screen", since: start, detail: "found")
+        return rows
     }
 
     /// The system passkey sheet, once and quietly. It never stops the app opening: whatever happens, the machine makes

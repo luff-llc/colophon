@@ -173,6 +173,67 @@ import ColophonKitStorage
         _ = flow
     }
 
+    /// The app can end while it is asked for its rows (half a second on a large library): nothing is stored yet then, so
+    /// the state and the rows of the save before still belong together.
+    @Test func anAppEndedWhileAskedForItsRowsKeepsTheOnesBefore() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let (app, _, session, library) = try await kept(fixture)
+        defer { session.stopSync() }
+        let next = Data("the next rows".utf8), seen = Seen()
+        #expect(try await until {
+            await session.saveForNextOpen()
+            let revisions = current(session).revisions
+            await session.worker.saveForNextOpen(screen: {
+                await seen.see(await DeviceLibraryFlow.keptScreen(of: library, in: app))
+                return OpeningScreen(bytes: next, revisions: revisions)
+            })
+            guard await seen.last == rows else { return false }
+            return await DeviceLibraryFlow.keptScreen(of: library, in: app) == next
+        })
+    }
+    /// A session calls off its waiting save when a newer one is due. The one under way still stores the state, so it
+    /// stores the rows too: without them the next open would have none.
+    @Test func aSaveCalledOffStillKeepsItsRows() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let (app, _, session, library) = try await kept(fixture)
+        defer { session.stopSync() }
+        let next = Data("the next rows".utf8), worker = session.worker
+        #expect(try await until {
+            let revisions = current(session).revisions
+            let (asked, ask) = AsyncStream.makeStream(of: Void.self), (calledOff, callOff) = AsyncStream.makeStream(of: Void.self)
+            let save = Task {
+                await worker.saveForNextOpen(screen: {
+                    ask.finish()
+                    for await _ in calledOff {}
+                    return OpeningScreen(bytes: next, revisions: revisions)
+                })
+            }
+            for await _ in asked {}
+            save.cancel(); callOff.finish()
+            await save.value
+            return await DeviceLibraryFlow.keptScreen(of: library, in: app) == next
+        })
+    }
+    /// The state is what matters: rows that don't come in time never hold it back.
+    @Test func rowsThatComeLateDoNotHoldTheStateBack() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let (app, _, session, library) = try await kept(fixture)
+        defer { session.stopSync() }
+        let header = app.privateContainer.appendingPathComponent("Checkpoints/\(library)/checkpoint")
+        let before = try Data(contentsOf: header), revisions = current(session).revisions, started = ContinuousClock.now
+        await session.worker.saveForNextOpen(screen: {
+            try? await Task.sleep(for: .seconds(60))
+            return OpeningScreen(bytes: Data("late".utf8), revisions: revisions)
+        })
+        #expect(ContinuousClock.now - started < .seconds(20))
+        #expect(try Data(contentsOf: header) != before)
+        #expect(await DeviceLibraryFlow.keptScreen(of: library, in: app) != Data("late".utf8))
+    }
+    private actor Seen {
+        private(set) var last: Data?
+        func see(_ rows: Data?) { last = rows }
+    }
+
     /// Every way a library leaves this device locks its session first (moving, leaving, a removal).
     @Test func aLockedLibraryKeepsNoRows() async throws {
         let fixture = try DeviceLibraryFlowTests.Fixture()
