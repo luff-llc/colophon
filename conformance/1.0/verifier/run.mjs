@@ -2,7 +2,7 @@
 //   node conformance/1.0/verifier/run.mjs
 //   node conformance/1.0/verifier/run.mjs FILE    # cases another program made, one on each line
 import { EPOCH, openEpoch } from "./epochs.mjs";
-import { KIND, fold, kindAnswer } from "./kinds.mjs";
+import { KIND, SUGGESTION, fold, foldGroups, kindAnswer, suggestionAnswer } from "./kinds.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
 import { answer, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RULE, sha, verify, POLICY, RATE, EIGHTHS, founds } from "./history.mjs";
@@ -171,6 +171,7 @@ for (const [name, { required, optional }] of Object.entries(operations))
 expectSame("the operations listed", Object.keys(OPERATIONS).sort(), Object.keys(operations).sort());
 expectSame("what is said of rules", RULE, json("../format.json").rule);
 expectSame("the fields of a kind listed", KIND, json("../format.json").kind);
+expectSame("what a suggestion may hold", SUGGESTION, json("../format.json").suggestion);
 expectSame("the fields of an epoch listed", EPOCH, json("../format.json").epoch);
 expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");
@@ -193,11 +194,13 @@ for (const { library, signing, check } of values) {
 }
 
 // ---- records and the rules of their kind --------------------------------------------------------
-const { documents, folds } = json("../records/kinds.json");
+const { documents, folds, suggestions, groups } = json("../records/kinds.json");
 for (const c of documents) expectSame(`kind: ${c.why}`, kindAnswer(c.document), c.expect);
 for (const c of folds) expectSame(`fold: ${c.why}`, fold(c.kind, c.operations), { records: c.records, refused: c.refused });
-if (documents.length === 0 || folds.length === 0) wrong.push("no kind or no fold was found");
-console.log(`records: ${documents.length} kinds, ${folds.length} folds`);
+for (const c of suggestions) expectSame(`suggestion: ${c.why}`, suggestionAnswer(c.payload, c.declared), c.expect);
+for (const c of groups) expectSame(`group: ${c.why}`, foldGroups(c.kinds, c.operations), { records: c.records, refused: c.refused });
+if ([documents, folds, suggestions, groups].some((all) => all.length === 0)) wrong.push("no kind, fold or suggestion was found");
+console.log(`records: ${documents.length} kinds, ${folds.length} folds, ${suggestions.length} suggestions, ${groups.length} groups`);
 
 // ---- imported records --------------------------------------------------------------------------
 const imported = json("../import/written.json").cases;

@@ -1465,6 +1465,12 @@ impl AccountEngine {
         // Proposals are judged from the records.
         self.run(|e| write_json!(e.account().proposals(&namespace)))
     }
+    /// What a yes to a waiting suggestion of several records (`colophon.suggest`) would do now (JSON array): a row
+    /// for each record in order, with `id`, `kind`, `payload`, `before` (the record as it is, for an undo) and
+    /// `skipped`. Where one can't be, its row is the last and says why in `refused`; a yes is then refused too.
+    pub fn review_suggestion_json(&self, namespace: String, id: String) -> Result<String, AccountError> {
+        self.run(|e| write_json!(e.account().review_suggestion(&namespace, &id)?))
+    }
     /// The tools this session can call (JSON array).
     pub fn tools_json(&self) -> Result<String, AccountError> {
         self.acct(|a| write_json!(a.tools()))

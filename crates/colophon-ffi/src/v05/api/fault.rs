@@ -246,6 +246,7 @@ impl From<Failure> for AccountError {
                 reason: r.as_str().into(),
                 detail,
             },
+            Failure::Rule(_) => Self::Refused { code, reason: "rule".into(), detail },
         }
     }
 }
@@ -259,7 +260,7 @@ impl From<colophon_core::Error> for AccountError {
 }
 
 /// Every §19 refusal reason, for the shared-names test.
-pub const REFUSAL_REASONS: [&str; 20] = [
+pub const REFUSAL_REASONS: [&str; 21] = [
     "audience",
     "window",
     "replay",
@@ -280,6 +281,7 @@ pub const REFUSAL_REASONS: [&str; 20] = [
     "caveatedLive",
     "vaultLocked",
     "outdated",
+    "rule",
 ];
 
 /// A foreign exception that is not an `AccountError` (a Swift or Kotlin callback that threw

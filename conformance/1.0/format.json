@@ -55,6 +55,7 @@
     "colophon/session-key/6": "derived",
     "colophon/session/5": "signed",
     "colophon/session/6": "signed",
+    "colophon/suggest-child/1": "derived",
     "colophon/transition/5": "signed",
     "colophon/translation/1": "local",
     "colophon/vault-part/4": "derived",
@@ -311,7 +312,8 @@
     "held",
     "malformed",
     "badSignature",
-    "newerFormat"
+    "newerFormat",
+    "refused:notGranted"
   ],
   "bounds": {
     "authorityBody": 1048576,
@@ -368,6 +370,7 @@
     "conformance/1.0/founding",
     "conformance/1.0/import",
     "conformance/1.0/law",
+    "conformance/1.0/records",
     "conformance/device",
     "crates/colophon-law/conformance"
   ],
@@ -444,6 +447,16 @@
     "most": 64,
     "largest": 16384,
     "largestPayload": 262144
+  },
+  "suggestion": {
+    "kind": "colophon.suggest",
+    "childId": "colophon/suggest-child/1",
+    "most": 64,
+    "largest": 1048576,
+    "longestText": 80,
+    "required": ["children"],
+    "optional": ["from", "list"],
+    "child": { "required": ["kind", "payload"], "optional": ["was", "ifThere"] }
   },
   "rule": {
     "required": [

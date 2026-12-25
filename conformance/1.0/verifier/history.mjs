@@ -12,7 +12,7 @@ import {
   readStatement, same, seenHolds, speaks, spokenFor, visible, RULES,
 } from "./law.mjs";
 import { isNamed, isNamespace, readEpoch } from "./epochs.mjs";
-import { ACCESS, HOST, RP, covered, date, isAudience, readTerms, rising } from "./terms.mjs";
+import { ACCESS, HOST, RP, covered, date, isAddress, isAudience, readTerms, rising } from "./terms.mjs";
 import { readDeclaration } from "./kinds.mjs";
 
 const ROLES = ["approve", "control", "recover", "sign"];
@@ -667,6 +667,25 @@ function takesNoWriting(s, next, libraries, at) {
   return next;
 }
 
+/** `library.combined`: the library that keeps this one's records from here on. */
+function combine(s, e, world) {
+  const { body: b } = e;
+  const signers = signersOf(s, e);
+  decided(opens(s, world, world, signers, "amend", e.issued), "the law's amend level signs it");
+  need(!s.combined, "the library has named one");
+  need(s.law.amendDelay === 0, "a library whose changes wait names none");
+  closed(b, [...HEADER, "into", "address", "at", ...(Object.hasOwn(b, "label") ? ["label"] : [])]);
+  need(DIGEST.test(b.into) && b.into !== s.library, "another library");
+  need(isAddress(b.address), "address");
+  need(date(b.at) === e.issued, "at is the entry's own time");
+  need(!Object.hasOwn(b, "label") || sized(b.label, 200), "label");
+  return { ...s, combined: b.into };
+}
+/** A library that named another one and gave itself the law under which nobody may do anything. */
+const ENDED = readLaw({ use: "nobody", sensitive: "nobody", amend: "nobody", defaultLevel: "use", levels: {}, grants: [], revision: 0,
+  amendDelay: 0, veto: "nobody", recovery: "nobody", recoveryDelay: 0, version: 1 });
+const isClosed = (s) => Boolean(s.combined) && same({ ...s.law, revision: 0 }, ENDED);
+
 /** `renew` without an end: more shares for a member. */
 function renew(s, e, world) {
   if (!s.adopted) throw new NotRead(`${e.body.kind} before the first law entry`);
@@ -709,7 +728,7 @@ function readAsked(b) {
   if (b.service !== undefined) {
     need(isObject(b.service), "service");
     const ends = b.service.endpoints;
-    need(rising(ends, 8) && ends.every((x) => x.startsWith("https://") && Buffer.byteLength(x) <= 512), "endpoints rise");
+    need(rising(ends, 8) && ends.every(isAddress), "endpoints rise");
   }
   const known = terms.unknown.length === 0 &&
     Object.keys(b.service ?? {}).every((f) => f === "endpoints") && Object.keys(b.member).length === 2 &&
@@ -1040,6 +1059,7 @@ function applyLaw(s, e, evidence, now) {
   need(statement.amend === sha(canonical(b.law)), "the statement names another law");
   decided(opens(s, world, seen, signers, recovery ? "recovery" : "amend", e.issued), "may not change the law");
   if (later ?? unread) throw later ?? unread;
+  need(!s.combined || b.law.amendDelay === 0, "a library that named the one that keeps its records closes at once");
   s = { ...s, rules: carriedRules(s, b.rules, [b.law, ...Object.values(owned)]) };
   const links = readLinks(s, b.links);
   const carried = { keys, brought, points, owned, admitted, removed, links, signed: source.body.seq, entry: e };
@@ -1086,9 +1106,9 @@ function applyTogether(s, e, statement, world, evidence, now) {
     // A member's own key is enough: the law's directory need not have it.
     const theirs = [...s.members.values()].map((m) =>
       [m.id, { key: { form: "raw", signing: m.point.toString("base64") } }]);
+    const removed = readRemoved(b.removed);
     const signers = votes(e, new Map([...theirs, ...s.keys]));
     if (b.retained !== undefined) throw new NotRead("record access");
-    const removed = readRemoved(b.removed);
     allHere();
     allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, true), "domain or seen");
     const g = own(seen, target)?.grants.find((g) => g.id === leave.grant && g.since === leave.since);
@@ -1286,10 +1306,12 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
 function apply(s, e, evidence, now) {
   need(e.body.protocol === MARKER, "marker");
   need(e.issued >= s.issued, "issued before the entry it follows");
+  need(!isClosed(s), "nothing follows the end of a library that named another one", "refused:notGranted");
   let next;
   if (e.body.kind === "law") next = applyLaw(s, e, evidence, now);
   else if (["namespace.add", "rekey"].includes(e.body.kind)) next = makeEpochs(s, e, worldOf(s, evidence.libraries));
   else if (e.body.kind === "renew") next = renew(s, e, worldOf(s, evidence.libraries));
+  else if (e.body.kind === "library.combined") next = combine(s, e, worldOf(s, evidence.libraries));
   else if (RETIRED.includes(e.body.kind)) need(false, "a kind a 1.0 library does not have");
   else if (KINDS.includes(e.body.kind)) throw new NotRead(`entry kind ${e.body.kind}`);
   else {

@@ -2,6 +2,7 @@
 //! The enclosing ordinary operation supplies encryption, signature, admission and namespace scope.
 use super::{Account, LawEvidence, PendingAction, UnprovenKey};
 use crate::v05::encoding::from_signed;
+use crate::v05::suggest;
 use crate::v05::write::SignatureResult;
 use crate::{
     domain::{AuthorContext, DomainModule, ProjectionState},
@@ -808,6 +809,8 @@ pub struct VerifiedOperation {
     pub(crate) omission: Option<&'static str>,
     pub(crate) written: Written,
     pub(crate) order: Option<(u64, String, String)>,
+    /// The accepted suggestion of several records this is a child of.
+    pub(crate) group: Option<String>,
 }
 
 /// Attribution used by the current importer and the legacy payload translators.
@@ -1466,7 +1469,8 @@ impl Account {
                        digest: &str,
                        level,
                        clock,
-                       p: &Value|
+                       p: &Value,
+                       group: Option<usize>|
          -> TransferResult<()> {
             if !readable.contains(namespace) {
                 return Ok(());
@@ -1474,6 +1478,11 @@ impl Account {
             let kind = p["kind"]
                 .as_str()
                 .ok_or_else(|| malformed("missing kind"))?;
+            // Each record of an accepted suggestion moves by itself, under the ID it has here.
+            let (id, group) = match group {
+                Some(at) => (suggest::child_id(id, at), Some(id.to_owned())),
+                None => (id.to_owned(), None),
+            };
             let wire_version = p["v"]
                 .as_u64()
                 .ok_or_else(|| malformed("missing version"))?;
@@ -1490,7 +1499,7 @@ impl Account {
                 declared: self.d.auth.kinds(namespace).is_some(),
                 namespace: namespace.into(),
                 author_id: author.into(),
-                operation_id: id.into(),
+                operation_id: id,
                 signed_body_digest: digest.into(),
                 level,
                 clock,
@@ -1511,6 +1520,7 @@ impl Account {
                     }
                 },
                 order: None,
+                group,
             });
             Ok(())
         };
@@ -1537,7 +1547,17 @@ impl Account {
             if p["kind"] == super::take_back::KIND || self.d.removals.covers(&self.d.auth, r) {
                 continue;
             }
-            add(ns, author, id, digest, level, r.clock, p)?;
+            if p["kind"] == suggest::KIND && self.d.auth.state().is_v1() {
+                for (at, child) in suggest::children(&p["payload"]).into_iter().enumerate() {
+                    let mut own = json!({"kind": child.kind, "payload": child.payload});
+                    for field in ["v", "authority", "created"] {
+                        own[field] = p[field].clone();
+                    }
+                    add(ns, author, id, digest, level, r.clock, &own, Some(at))?;
+                }
+                continue;
+            }
+            add(ns, author, id, digest, level, r.clock, p, None)?;
         }
         for h in &self.d.live.heads {
             add(
@@ -1548,6 +1568,7 @@ impl Account {
                 Level::Write,
                 h.generation,
                 &h.plaintext,
+                None,
             )?;
         }
         let proposals: BTreeMap<_, _> = self
@@ -1562,12 +1583,12 @@ impl Account {
             {
                 op.omission = Some("proposal resolution accounted for with the proposal");
             } else if op.level == Level::Propose {
-                match proposals.get(&(op.namespace.as_str(), op.operation_id.as_str())) {
+                match proposals.get(&(op.namespace.as_str(), op.group.as_ref().unwrap_or(&op.operation_id).as_str())) {
                     // It counts from its acceptance, except under a version 1 kind document,
                     // which reads it where it was suggested (`kinds::KindState`).
                     Some(ProposalState::Accepted { at, .. }) => {
                         op.order = if op.declared {
-                            (op.version > 1).then(|| at.clone())
+                            (op.version > 1 || op.group.is_some()).then(|| at.clone())
                         } else {
                             // As `fold_item` places it.
                             Some((at.0, op.author_id.clone(), op.operation_id.clone()))
@@ -1583,21 +1604,25 @@ impl Account {
         // What the source refused to apply must not take effect under an importer's access.
         for ns in &readable {
             let Some(folded) = self.d.folded.get(*ns) else { continue };
-            let refused = folded.fold.state.refused();
+            let mut refused = folded.fold.state.refused();
+            if let ProjectionState::Kinds { state, .. } = &folded.fold.state.projection {
+                refused.extend(state.skipped().iter().cloned());
+            }
             if refused.is_empty() {
                 continue;
             }
             for op in out.iter_mut().filter(|op| op.namespace == **ns && op.omission.is_none()) {
-                if refused.contains(&op.operation_id) {
+                if refused.contains(&op.operation_id) || op.group.as_ref().is_some_and(|group| refused.contains(group)) {
                     op.omission = Some(REFUSED_AT_SOURCE);
                 }
             }
         }
         out.sort_by(|a, b| {
-            (&a.namespace, a.position(), &a.signed_body_digest).cmp(&(&b.namespace, b.position(), &b.signed_body_digest))
+            (&a.namespace, a.position(), &a.signed_body_digest, &a.operation_id)
+                .cmp(&(&b.namespace, b.position(), &b.signed_body_digest, &b.operation_id))
         });
         let mut seen = BTreeSet::new();
-        out.retain(|op| seen.insert((op.namespace.clone(), op.signed_body_digest.clone())));
+        out.retain(|op| seen.insert((op.namespace.clone(), op.signed_body_digest.clone(), op.operation_id.clone())));
         Ok(out)
     }
 
@@ -2162,6 +2187,7 @@ impl Account {
                 controller: true,
                 accepter: None,
                 position: Some(&position),
+                ..Default::default()
             });
             if count(state) > before {
                 set_aside.insert(op.operation_id.clone());
@@ -3179,8 +3205,7 @@ impl Account {
                     let fold = crate::v05::kinds::FoldContext {
                         kind: Some(kind),
                         controller,
-                        accepter: None,
-                        position: None,
+                        ..Default::default()
                     };
                     if let Err(detail) =
                         state.validate(

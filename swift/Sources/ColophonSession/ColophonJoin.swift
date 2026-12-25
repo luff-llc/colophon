@@ -444,16 +444,23 @@ public struct ColophonJoin: Sendable {
         let homes = session.homes
         let sole = passkey != nil && homes.count == 1 ? homes.first : nil
         let parent = sole == nil ? nil : try? await session.acceptedAuthorityHead()
-        try await session.approveOwnRequest(expected: request)
-        let staged = sole == nil ? nil : try? await session.acceptedAuthorityHead()
+        // A home that took another change first refuses the grant, and then nothing of it is kept here.
+        var refused: (any Error)?
+        do { try await session.approveOwnRequest(expected: request) }
+        catch let error as SessionError {
+            guard case .changeRefused = error, parent != nil else { throw error }
+            refused = error
+        }
+        let staged = sole == nil || refused != nil ? nil : try? await session.acceptedAuthorityHead()
         for pass in 1...Self.attempts {
             await session.syncNow()
             var readback: Readback?
-            // Pulls start after the staged grant. One competing entry appears as a fork,
-            // two can skip the first and stall. Either signal needs independent proof.
-            if let sole, let parent, let staged, staged.sequence == parent.sequence + 1,
+            // Pulls start after the staged grant. Where another entry came first, the session goes on from that
+            // one and the grant did not happen; two can skip the first and stall. Any signal needs independent proof.
+            let now = staged == nil ? nil : try? await session.acceptedAuthorityHead()
+            if let sole, let parent, refused != nil || staged?.sequence == parent.sequence + 1,
                session.homes == homes, sole.endpoints.contains(where: { Self.trimmed($0) == base }),
-               session.homeFaults.contains(where: {
+               refused != nil || now?.digest != staged?.digest || session.homeFaults.contains(where: {
                    $0.home == sole.id && $0.fault.home == sole.id &&
                    ($0.fault.kind == .fork || ($0.fault.kind == .noProgress && $0.fault.feed == "authority"))
                }) {
@@ -464,8 +471,8 @@ public struct ColophonJoin: Sendable {
                 return (session, accepted)
             }
         }
-        throw JoinError.rejected(code: "unavailable",
-                                 detail: "this device could not confirm its membership with the home")
+        throw refused ?? JoinError.rejected(code: "unavailable",
+                                            detail: "this device could not confirm its membership with the home")
     }
 
     /// The files of an accepted history, stored where they are missing; one already stored must hold the same bytes.

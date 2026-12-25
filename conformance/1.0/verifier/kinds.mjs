@@ -1,4 +1,5 @@
 // The kind documents a namespace is declared with: what a record of each kind may hold.
+import { createHash } from "node:crypto";
 import { canonical, closed, need } from "./law.mjs";
 import { isNamespace } from "./epochs.mjs";
 import { accepts, fits } from "../../translation/reader.mjs";
@@ -124,34 +125,105 @@ function broken(kind, { author, accepter, controller, payload }, record) {
   return undefined;
 }
 
+/** Write one operation of a kind into the records of that kind, or say why it is refused. */
+function write(kind, op, records) {
+  const append = kind.merge === "append";
+  const { id, ...value } = op.payload;
+  const record = append ? undefined : records.get(id);
+  const why = fits(kind, id, append ? op.payload : value) ? broken(kind, op, record) : "payload";
+  if (why) return why;
+  if (append) records.set(op.id, { id: op.id, operation: op.id, value });
+  else {
+    const whole = { ...(kind.merge === "fields" ? record?.value : {}), ...value };
+    for (const [name, v] of Object.entries(value)) if (v === null) delete whole[name];
+    records.set(id, { id, operation: op.id, maker: record?.maker ?? op.author, value: whole });
+  }
+  return undefined;
+}
+/** The records that hold all their kind requires, as anyone reads them: by ID, and appended ones as they fold. */
+const shown = (kind, records) => [...records.values()]
+  .filter((r) => kind.required.every((name) => Object.hasOwn(r.value, name)))
+  .map(({ id, operation, value }) => ({ id, operation, value })).sort((a, b) => (kind.merge === "append" ? 0 : a.id < b.id ? -1 : 1));
+
 /** The records that operations of one kind leave, given in the order they fold, and why others were refused. */
 export function fold(kind, operations) {
-  const records = new Map();
-  const refused = {};
+  const [records, refused] = [new Map(), {}];
   for (const op of operations) {
-    const append = kind.merge === "append";
-    const { id, ...value } = op.payload;
-    const record = append ? undefined : records.get(id);
-    const why = fits(kind, id, append ? op.payload : value) ? broken(kind, op, record) : "payload";
+    const why = write(kind, op, records);
     if (why) refused[op.id] = why;
-    else if (append) records.set(op.id, { id: op.id, operation: op.id, value });
-    else records.set(id, { id, operation: op.id, maker: record?.maker ?? op.author, value: { ...(kind.merge === "fields" ? record?.value : {}), ...value } });
-    if (!why && !append) for (const [name, v] of Object.entries(value)) if (v === null) delete records.get(id).value[name];
   }
-  const whole = [...records.values()].filter((r) => kind.required.every((name) => Object.hasOwn(r.value, name)));
-  const shown = whole.map(({ id, operation, value }) => ({ id, operation, value }));
-  return { records: shown.sort((a, b) => (a.id < b.id ? -1 : 1)), refused };
+  return { records: shown(kind, records), refused };
 }
 
-/** Whether one kind document can be read: `ok`, `newerFormat` or `malformed`. */
-export function kindAnswer(document) {
+/** What a suggestion of several records may hold. */
+export const SUGGESTION = {
+  kind: "colophon.suggest", childId: "colophon/suggest-child/1", most: 64, largest: 1048576, longestText: 80,
+  required: ["children"], optional: ["from", "list"],
+  child: { required: ["kind", "payload"], optional: ["was", "ifThere"] },
+};
+/** The ID a child takes effect under. */
+export const childId = (suggestion, at) => createHash("sha256").update(`${SUGGESTION.childId}\n${suggestion}`).digest("hex")
+  .slice(0, 30) + at.toString(16).padStart(2, "0");
+
+/** Read a suggestion made in a section with declared kinds, or in one whose module compares versions itself. */
+function readSuggestion(payload, declared) {
+  const isName = (v) => isText(v) && v !== "" && [...v].length <= SUGGESTION.longestText && !/\p{Cc}/u.test(v);
+  const isKeyId = (v) => isText(v) && /^[0-9a-f]{32}$/.test(v);
+  closed(payload, SUGGESTION.required, SUGGESTION.optional);
+  const { from, list, children } = payload;
+  if (from !== undefined) need(isKeyId(closed(from, ["pairing", "name"]).pairing) && isName(from.name), "who it is from");
+  if (list !== undefined) need(isKeyId(closed(list, ["id"], ["title"]).id) && (list.title === undefined || isName(list.title)), "a list");
+  need(Array.isArray(children) && children.length >= 1 && children.length <= SUGGESTION.most, "how many children");
+  for (const child of children) {
+    closed(child, SUGGESTION.child.required, declared ? SUGGESTION.child.optional : []);
+    need(isText(child.kind) && /^[A-Za-z0-9._-]{1,128}$/.test(child.kind) && !child.kind.startsWith("colophon."), "a child's kind");
+    need(isObject(child.payload), "a child's payload");
+    const { was = null, ifThere } = child;
+    need(was === null || (isObject(was) && Object.keys(was).length > 0 &&
+      Object.keys(was).every((name) => /^[A-Za-z0-9_]{1,64}$/.test(name) && name !== "id")), "what a record was");
+    need(ifThere === undefined || (ifThere === "skip" && !Object.hasOwn(child, "was")), "what to do if it is there");
+  }
+  need(Buffer.byteLength(canonical(payload)) <= SUGGESTION.largest, "a suggestion's size");
+}
+/** Whether a suggestion keeps to its format: `ok` or `malformed`. */
+export const suggestionAnswer = (payload, declared) => told(() => readSuggestion(payload, declared) ?? true);
+
+/** The records that writes and accepted suggestions leave in a section of several kinds. A suggestion takes
+ *  effect whole or not at all. `was` is for the device that says yes: no reader refuses anything over it. */
+export function foldGroups(kinds, operations) {
+  const of = Object.fromEntries(kinds.map((kind) => [kind.name, kind]));
+  let records = new Map(kinds.map((kind) => [kind.name, new Map()]));
+  const refused = {};
+  for (const op of operations) {
+    const group = op.kind === SUGGESTION.kind;
+    const writes = group ? op.payload.children.map((child, at) => ({ ...op, ...child, id: childId(op.id, at) })) : [op];
+    const next = new Map([...records].map(([name, all]) => [name, new Map(all)]));
+    const at = writes.findIndex((one) => {
+      const kind = Object.hasOwn(of, one.kind) ? of[one.kind] : undefined;
+      // An appended item is a record of its own: none was there before it.
+      const lone = kind?.merge === "append" && (Object.hasOwn(one, "was") || Object.hasOwn(one, "ifThere"));
+      if (kind && !lone && one.ifThere === "skip" && next.get(kind.name).has(one.payload.id)) return false;
+      const why = !kind ? "unknownKind" : lone ? "payload" : write(kind, one, next.get(kind.name));
+      if (why) refused[op.id] = group ? { child: writes.indexOf(one), why } : why;
+      return why !== undefined;
+    });
+    if (at < 0) records = next;
+  }
+  return { records: Object.fromEntries(kinds.map((kind) => [kind.name, shown(kind, records.get(kind.name))])), refused };
+}
+
+/** What reading something came to: `ok`, `newerFormat` or `malformed`. */
+function told(read) {
   try {
-    return readKind(document) ? "ok" : "newerFormat";
+    return read() ? "ok" : "newerFormat";
   } catch (error) {
     if (error.code === undefined) throw error;
     return error.code;
   }
 }
+
+/** Whether one kind document can be read. */
+export const kindAnswer = (document) => told(() => readKind(document));
 
 /** Read a namespace's declaration. Gives whether every kind in it can be read. */
 export function readDeclaration(value) {

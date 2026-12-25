@@ -2,6 +2,7 @@
 //!
 //! Nothing here calls the verifier or the law crate. The expected law after each accepted entry
 //! is computed by [`install`] below, from the rule alone.
+mod combined;
 mod ending;
 mod epochs;
 mod founding;
@@ -421,8 +422,12 @@ impl Case {
     }
     /// A home that orders the library's entries: a member with its place in the law.
     fn home(&mut self, owner: &Key, at: i64) -> Key {
+        self.home_by(&[owner], at)
+    }
+    /// The same, where several change the law together.
+    fn home_by(&mut self, owners: &[&dyn Signer], at: i64) -> Key {
         let (home, law, item) = self.homed(&self.law, json!({"serves": ["home"]}));
-        let mut e = self.change("amend", &law, &[owner], at);
+        let mut e = self.change("amend", &law, owners, at);
         e.fields["members"] = json!([item]);
         let env = self.sign(&e);
         self.installed(env, &law);
@@ -431,6 +436,11 @@ impl Case {
     }
     /// The library's home, `law` with its two grants, and its item with these terms.
     fn homed(&self, law: &Value, terms: Value) -> (Key, Value, Value) {
+        let address = format!("https://home.example/v1/accounts/{}", self.id());
+        self.homed_at(law, terms, json!([address]))
+    }
+    /// The same, for a home at these addresses.
+    fn homed_at(&self, law: &Value, terms: Value, endpoints: Value) -> (Key, Value, Value) {
         let (home, agree) = (derived("v1/home"), derived("v1/home/agreement"));
         let request = request(
             &self.id(),
@@ -439,7 +449,7 @@ impl Case {
             "server",
             terms.clone(),
             "Home",
-            Some(json!({"endpoints": [format!("https://home.example/v1/accounts/{}", self.id())]})),
+            Some(json!({"endpoints": endpoints})),
         );
         let mut law = law.clone();
         let grants = law["grants"].as_array_mut().unwrap();
@@ -549,6 +559,7 @@ pub fn build(format: &Value) -> Out {
     joint_acts(&mut out);
     departures(&mut out);
     departures_while_waiting(&mut out);
+    combined::cases(&mut out);
     ending::cases(&mut out);
     epochs::cases(&mut out);
     founding::cases(&mut out);

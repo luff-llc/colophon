@@ -1159,6 +1159,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_reseal_blob_chunk(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_review_suggestion_json(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_revision(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_revisions(
@@ -1861,6 +1863,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_required_blob_fetches(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_reseal_blob_chunk(`ptr`: Long,`namespace`: RustBuffer.ByValue,`digest`: RustBuffer.ByValue,`index`: Long,`plaintext`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_review_suggestion_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_revision(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
@@ -3040,6 +3044,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_reseal_blob_chunk() and 0xFFFF) != 61503) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_review_suggestion_json() and 0xFFFF) != 39135) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_revision() and 0xFFFF) != 44890) {
@@ -5837,6 +5844,13 @@ public interface AccountEngineInterface {
     fun `resealBlobChunk`(`namespace`: kotlin.String, `digest`: kotlin.String, `index`: kotlin.ULong, `plaintext`: kotlin.ByteArray): BlobChunk
     
     /**
+     * What a yes to a waiting suggestion of several records (`colophon.suggest`) would do now (JSON array): a row
+     * for each record in order, with `id`, `kind`, `payload`, `before` (the record as it is, for an undo) and
+     * `skipped`. Where one can't be, its row is the last and says why in `refused`; a yes is then refused too.
+     */
+    fun `reviewSuggestionJson`(`namespace`: kotlin.String, `id`: kotlin.String): kotlin.String
+    
+    /**
      * The revision of a namespace's fold.
      */
     fun `revision`(`namespace`: kotlin.String): kotlin.ULong
@@ -8283,6 +8297,27 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`digest`),
         FfiConverterULong.lower(`index`),
         FfiConverterByteArray.lower(`plaintext`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * What a yes to a waiting suggestion of several records (`colophon.suggest`) would do now (JSON array): a row
+     * for each record in order, with `id`, `kind`, `payload`, `before` (the record as it is, for an undo) and
+     * `skipped`. Where one can't be, its row is the last and says why in `refused`; a yes is then refused too.
+     */
+    @Throws(AccountException::class)override fun `reviewSuggestionJson`(`namespace`: kotlin.String, `id`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_review_suggestion_json(
+        it,
+        
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`id`),_status)
 }
     }
     )

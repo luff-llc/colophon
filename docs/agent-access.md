@@ -302,7 +302,7 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   A request ID counts once for each chat app: asking again with the same one and the same input is safe after
   a lost answer. It counts only if the program passes it on: the chat app's own is in `params._meta["colophon/requestId"]`.
 - `colophon proposals` names the chat app behind a suggestion (`chatApp`: the pairing's `id`, and what the app `callsItself`) where the server's
-  member is kept in the same Colophon folder. The records don't say it, so a phone or another computer doesn't know.
+  member is kept in the same Colophon folder, or where the suggestion says it itself (`from` in a `colophon.suggest`), then on every device.
 - A message has 25 seconds from when it came. If the program hasn't answered by then, the chat app gets the reason `timedOut`, the
   program gets `{"method": "notifications/cancelled", "params": {"requestId": 7, "reason": "…"}}`, its late answer
   is dropped and a `colophon/call` for that message gets an `error`. Stop working on it: the next message comes
