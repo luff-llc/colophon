@@ -10,8 +10,12 @@
 //! moved is refused by the verifier and leaves the account as it was.
 use super::{Account, Changes, Incoming};
 
+mod home_request;
+pub use home_request::HomeRequestFetched;
 mod law;
+use law::Admitted;
 pub use law::{
+    admitted_request, Admission, LawStatement,
     new_key_statement, proven_key, read_offered_key, LawChange, LawEvidence, UnprovenKey,
 };
 #[cfg(feature = "v5-writers")]
@@ -63,6 +67,10 @@ pub struct ActionInfo {
     pub heads: Vec<(String, String)>,
     /// What the action is, for display.
     pub name: String,
+}
+
+fn member_add(request: &[u8], terms: Value) -> Value {
+    json!({"request": crate::v05::encoding::encode_base64(request), "terms": terms})
 }
 
 /// Which rule a set of signers is chosen for (see [`Account::suggest_signers`]).
@@ -527,8 +535,8 @@ impl Account {
         pairing: ConfirmedPairing,
     ) -> Result<LawEvidence> {
         self.require_writable()?;
-        self.spend_pairing(request, pairing)?;
-        self.approve_evidence(request, terms, signers, Some(seed))
+        let admitted = Admitted::By(vec![Admission::Paired(pairing)]);
+        self.admit_evidence("member.add", &member_add(request, terms), signers, Some(seed), admitted)
     }
 
     /// The statement [`Account::begin_approve`]'s signers sign, before the pairing is spent and
@@ -538,24 +546,8 @@ impl Account {
         request: &[u8],
         terms: Value,
         signers: &[String],
-    ) -> Result<LawEvidence> {
-        self.approve_evidence(request, terms, signers, None)
-    }
-
-    fn approve_evidence(
-        &self,
-        request: &[u8],
-        terms: Value,
-        signers: &[String],
-        seed: Option<[u8; 32]>,
-    ) -> Result<LawEvidence> {
-        let request = crate::v05::encoding::encode_base64(request);
-        self.begin_admit(
-            "member.add",
-            &json!({"request": request, "terms": terms}),
-            signers,
-            seed,
-        )
+    ) -> Result<LawStatement> {
+        self.admit_statement("member.add", &member_add(request, terms), signers)
     }
 
     /// Spend a confirmed pairing on the request `request` (§9.1): the request must parse and
@@ -563,12 +555,13 @@ impl Account {
     /// `member.signing`, within its lifetime.
     fn spend_pairing(&self, request: &[u8], pairing: ConfirmedPairing) -> Result<()> {
         let req = Request::parse(request, true)?;
+        crate::v05::names::check_label(&req.label)?;
         pairing.spend_for_grant(self.d.auth.account(), &req.signing, self.now_ms)
     }
 
     /// The time an entry made now is given: never before the last entry's, which another device
     /// may have dated a little ahead of this clock.
-    pub(super) fn issue_ms(&self) -> i64 {
+    pub fn issue_ms(&self) -> i64 {
         self.now_ms.max(self.d.auth.state().last_issued_ms())
     }
 

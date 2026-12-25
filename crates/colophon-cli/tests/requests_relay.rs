@@ -22,6 +22,7 @@ use colophon_core::v05::encoding::encode_base64url;
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::write::calls::{finish_request, prepare_request, RequestSpec};
 use colophon_core::v05::write::format_date;
+use base64::Engine as _;
 use serde_json::Value;
 use std::path::Path;
 
@@ -50,7 +51,8 @@ fn status(port: u16, account: &str, id: &str) -> Value {
     serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
 }
 
-/// A device's request signed by a new key, under any name at all.
+/// A device's request signed by a new key, under any name at all: the library makes none with a name that
+/// draws, so the name goes in by hand, as a home that forges one would do it.
 fn request_named(account: &str, label: &str) -> Vec<u8> {
     let identity = identity_of(&KeyFile::generate().unwrap()).unwrap();
     let public = identity.public();
@@ -58,7 +60,7 @@ fn request_named(account: &str, label: &str) -> Vec<u8> {
         account: &AccountId::parse(account).unwrap(),
         signing: &public.signing,
         agreement: &public.agreement,
-        label,
+        label: "plain",
         kind: "device",
         terms: serde_json::json!({"records": [{"namespace": "reading.books", "access": "write"}]}),
         created: &format_date(now_ms()),
@@ -68,7 +70,16 @@ fn request_named(account: &str, label: &str) -> Vec<u8> {
     })
     .unwrap();
     let signed = sign_steps(&identity, std::slice::from_ref(prepared.step())).unwrap();
-    finish_request(&prepared, &signed[0]).unwrap()
+    let request = String::from_utf8(finish_request(&prepared, &signed[0]).unwrap()).unwrap();
+    let body = prepared.step().body();
+    let named = String::from_utf8(body.to_vec()).unwrap().replace("\"plain\"", &serde_json::json!(label).to_string());
+    let named = named.as_bytes();
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let forged = request
+        .replace(&b64(body), &b64(named))
+        .replace(&b64(&signed[0].signature), &b64(&identity.sign(named)));
+    assert!(!forged.contains(&b64(body)) && !forged.contains(&b64(&signed[0].signature)), "{request}");
+    forged.into_bytes()
 }
 
 fn now_ms() -> i64 {

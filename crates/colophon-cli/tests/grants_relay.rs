@@ -74,14 +74,20 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     let asked = run(&lead, p, &["keys", "request", &address, "--label", "Lead agent", "--approver"]);
     let line = asked["request"].as_str().unwrap();
     assert!(refused(&owner, p, &["keys", "add", line, "--yes"]).contains("Say how far"));
-    let added = run(
-        &owner,
-        p,
-        &["keys", "add", line, "--service", STAGING, "--purposes", "deploy", "--expires", "7d", "--longest", "2d", "--yes"],
-    );
-    assert_eq!(added["approver"], true, "{added}");
+    // Its limits can be set again: the library knows the key by then.
+    for longest in ["3d", "2d"] {
+        let limits = ["--service", STAGING, "--purposes", "deploy", "--expires", "7d", "--longest", longest, "--yes"];
+        let added = run(&owner, p, &[&["keys", "add", line][..], &limits].concat());
+        assert_eq!(added["approver"], true, "{added}");
+    }
     let keys = run(&owner, p, &["keys"]).to_string();
     assert!(keys.contains("Lead agent") && keys.contains(STAGING), "{keys}");
+    // A name that fits a key of each kind says so instead of picking one.
+    let desk = tmp.join("desk");
+    let desk = run(&desk, p, &["keys", "request", &address, "--label", "Lead agent"]);
+    run(&owner, p, &["keys", "add", desk["request"].as_str().unwrap(), "--yes"]);
+    assert!(refused(&owner, p, &["keys", "remove", "Lead agent", "--yes"]).contains("several keys"));
+    run(&owner, p, &["keys", "remove", desk["key"].as_str().unwrap(), "--yes"]);
 
     // An agent asks for both places; the lead can give it staging, for two days at most.
     let ask = |label: &str, root: &Path, service: &str, purposes: &str| {
@@ -168,7 +174,8 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     let members = run(&owner, p, &["members"]).to_string();
     assert!(members.contains(STAGING), "members says what each may do: {members}");
     let last = run(&agent, p, &sign)["call"].as_str().unwrap().to_string();
-    run(&owner, p, &["keys", "remove", "Lead agent", "--yes"]);
+    let removed = run(&owner, p, &["keys", "remove", "Lead agent", "--yes"]);
+    assert_eq!(removed["losesAccess"].as_array().unwrap().len(), 1, "{removed}");
     let gone = check(&last, STAGING).unwrap_err();
     assert_eq!(gone.reason(), "revoked", "{gone:?}");
     assert!(try_run(&agent, p, &sign).is_err(), "the agent the lead let in is out");
@@ -317,6 +324,19 @@ fn two_owners_decide_together() {
     std::fs::write(&draft, law.to_string()).unwrap();
     let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
     both(&line(&half, "cosign"), &one, &two);
+    // A change that touches nothing anyone may do today is still shown: who may change the rules, and the waits.
+    let keys = run(&one, p, &["keys"]);
+    let first = keys["keys"].as_array().unwrap().iter().find(|k| k["label"] != "Robin").unwrap()["key"].clone();
+    let mut alone = run(&one, p, &["law", "show"])["law"].clone();
+    alone["amend"] = serde_json::json!({"key": first});
+    alone["amendDelay"] = 9.into();
+    alone["veto"] = serde_json::json!({"key": first});
+    std::fs::write(&draft, alone.to_string()).unwrap();
+    let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
+    let shown = run(&two, p, &["cosign", &line(&half, "cosign"), "--dry-run"])["shows"]["rules"].to_string();
+    for rule in ["who may change the rules", "who may cancel a waiting change", "a change of the rules waits"] {
+        assert!(shown.contains(rule), "{shown}");
+    }
     let gone = run(&two, p, &["revoke", "Agent one"]);
     assert_eq!(gone["sharedGrants"], serde_json::json!(["hands"]), "{gone}");
     let out = serde_json::json!({"key": id("Agent one")}).to_string();

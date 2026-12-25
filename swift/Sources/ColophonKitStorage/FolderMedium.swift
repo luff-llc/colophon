@@ -485,6 +485,14 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         }
     }
 
+    /// The clock of a live slot's value: a slot never goes back to a lower one. Nil for bytes that are no live value.
+    static func liveClock(_ bytes: Data) -> UInt64? {
+        struct Envelope: Decodable { let body: Data }
+        struct Body: Decodable { let clock: UInt64 }
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: bytes) else { return nil }
+        return try? JSONDecoder().decode(Body.self, from: envelope.body).clock
+    }
+
     private func publish(_ writes: [MediumWrite], root: DirectoryHandle, journal: DirectoryHandle) throws {
         // Nothing is staged until no write conflicts.
         // A path written twice keeps its last bytes, at the position of its last write. Superseded slots are
@@ -501,7 +509,11 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                 previous = try readPacked(root, [item.path], packs: packed)[item.path]
             }
             if previous == item.bytes { continue }
-            if previous != nil, !RecordPaths.isReplaceable(item.path) { throw StorageError.conflict(item.path) }
+            if let previous {
+                guard RecordPaths.isReplaceable(item.path) else { throw StorageError.conflict(item.path) }
+                // Another app sharing the folder may have saved a newer position since this one was read.
+                if item.path.hasPrefix("state/"), let held = Self.liveClock(previous), let new = Self.liveClock(item.bytes), held > new { continue }
+            }
             if let index = slot[item.path] { slots[index] = nil }
             slot[item.path] = slots.count
             slots.append((item.path, item.bytes, RecordPaths.isReplaceable(item.path))); pending[item.path] = item.bytes

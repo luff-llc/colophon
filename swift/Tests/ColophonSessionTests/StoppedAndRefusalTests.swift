@@ -332,6 +332,8 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         // The approved owner sees the same refusal as received.
         _ = await first.session.syncNow()
         #expect(first.session.homeIssues.contains { $0.problem == .remoteCallRefused(code: "refused:revoked") }, "\(first.session.homeIssues)")
+        // The other session shares the folder: a refresh its write asked for ends first.
+        await first.session.flushExternalChanges()
         #expect(first.session.phase == .ready)
         // A delayed challenge carries no verdict about the joining member.
         home.answer = { _ in HttpAnswer(status: 401, headers: [Header(name: "Retry-After", value: "120")],

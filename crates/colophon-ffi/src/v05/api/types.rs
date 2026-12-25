@@ -468,6 +468,8 @@ record! {
         pub session: u64,
         /// The controllers that signed the entry that granted it (empty for a recording entry).
         pub granted_by: Vec<String>,
+        /// The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
+        pub last_ms: Option<i64>,
     }
 }
 record! {
@@ -560,6 +562,8 @@ record! {
         pub namespace: String,
         pub epoch: u64,
         pub provisional: bool,
+        /// This device holds the epoch's key, and so can pass it on.
+        pub held: bool,
     }
 }
 record! {

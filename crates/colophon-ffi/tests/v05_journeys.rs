@@ -1587,6 +1587,28 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
     let begin = |e: &Arc<AccountEngine>, host: &mut Host, raw: &Vec<u8>| {
         approve(e, host, raw, &terms, &d, NOW)
     };
+    // The general calls of the law let nobody in, whatever they are told. A statement signs nothing.
+    let raw64 = colophon_core::v05::encoding::encode_base64(&r.raw);
+    let args = json!({"request": raw64, "terms": terms});
+    for change in [
+        json!({"operation": "do", "act": "member.add", "args": args}),
+        json!({"operation": "do", "acts": [{"act": "member.add", "args": args}]}),
+        json!({"operation": "do", "act": "home.add", "args": args}),
+        json!({"operation": "recover", "acts": [{"act": "member.add", "args": args}]}),
+    ] {
+        let plain =
+            engine.begin_law(change.to_string(), vec![], vec![d.clone()], vec![], host.fresh(32));
+        assert_eq!(plain.err().unwrap().code(), "refused:outOfScope", "{change}");
+        let homes = vec!["https://home.example".to_owned()];
+        let by_home = engine.begin_law_with_homes(
+            change.to_string(), homes, vec![], vec![d.clone()], vec![], host.fresh(32),
+        );
+        assert_eq!(by_home.err().unwrap().code(), "malformed", "{change}");
+    }
+    let change = json!({"operation": "do", "act": "member.add", "args": args}).to_string();
+    let statement = engine.law_statement(change, vec![], vec![d.clone()]).unwrap();
+    let same = engine.approve_statement(r.raw.clone(), terms.to_string(), vec![d.clone()]).unwrap();
+    assert_eq!(statement, same);
     // Wrong entropy length is a typed bound error, before anything is built.
     assert!(matches!(
         engine.begin_approve(

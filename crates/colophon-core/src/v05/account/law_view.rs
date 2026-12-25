@@ -3,7 +3,7 @@
 use super::Account;
 use colophon_law::file::law_json;
 use colophon_law::show::{mermaid, validator_text, Names};
-use colophon_law::{law_keys, preview_all, warnings, Law, Level, Warning, World};
+use colophon_law::{law_keys, preview_all, warnings, Grant, Law, Level, Validator, Warning, World};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -43,7 +43,7 @@ impl Account {
     fn law_parts(&self) -> crate::v05::Result<(String, World, Law, Labels)> {
         let (me, world) = self.law_world();
         let names = Labels {
-            keys: self.key_labels(),
+            keys: self.key_names(),
             me: me.clone(),
         };
         let law = world
@@ -116,13 +116,21 @@ impl Account {
         )
     }
 
+    /// `world` once `draft` is in force with the accounts it founds. A law still writes the grants that ended without a
+    /// change of it (someone an owner put out, or who left): installed again as they were they stay ended, so nobody
+    /// is told that they come back.
+    fn world_after(&self, world: &World, draft: &Law, founded: &BTreeMap<String, Law>) -> World {
+        let mut after = world.clone();
+        after.accounts.extend(self.d.auth.state().preview_law(draft, founded).world().accounts);
+        after
+    }
+
     /// What a draft would newly allow and refuse for every key, what adopting it needs, and its
     /// warnings: `{"changes", "adoptionNeeds", "warnings"}`.
     pub fn law_preview(&self, draft: &Law) -> crate::v05::Result<LawView> {
         let (me, world, law, n) = self.law_parts()?;
-        let mut after = world.clone();
-        after.accounts.insert(me.clone(), draft.clone());
-        let mut view = preview(&world, &after, &law, draft, &me, &n);
+        let after = self.world_after(&world, draft, &BTreeMap::new());
+        let mut view = preview(&world, &after, &law, &after.accounts[&me], &me, &n);
         view.value["endsWriting"] = self.ends_writing(draft, &BTreeMap::new());
         Ok(view)
     }
@@ -136,10 +144,8 @@ impl Account {
             return Ok(ok(json!({"cancels": true}), "Calls off every change that is waiting.\n".into()));
         };
         let (me, world, law, n) = self.law_parts()?;
-        let mut after = world.clone();
-        after.accounts.extend(evidence.founded().clone());
-        after.accounts.insert(me.clone(), draft.clone());
-        let mut view = preview(&world, &after, &law, draft, &me, &n);
+        let after = self.world_after(&world, draft, evidence.founded());
+        let mut view = preview(&world, &after, &law, &after.accounts[&me], &me, &n);
         view.value["endsWriting"] = self.ends_writing(draft, evidence.founded());
         view.value["endsReading"] = json!(self.law_change_ends_reading(evidence));
         Ok(view)
@@ -159,11 +165,9 @@ impl Account {
         let (me, world, law, n) = self.law_parts()?;
         let built = self.build_acts(acts, None)?;
         let created = &built.carried.accounts;
-        let mut after = world.clone();
         let writing = self.ends_writing(&built.law, created);
-        after.accounts.extend(created.clone());
-        after.accounts.insert(me.clone(), built.law.clone());
-        let mut view = preview(&world, &after, &law, &built.law, &me, &n);
+        let after = self.world_after(&world, &built.law, created);
+        let mut view = preview(&world, &after, &law, &after.accounts[&me], &me, &n);
         // The namespaces a reader leaves: the host starts a new key there once the act is in.
         // Whether the law holds the act for its delay: nothing follows it until it is enacted.
         // Use the same membership decision as begin_act. A host must collect the
@@ -243,6 +247,141 @@ fn check(after: &World, me: &str, n: &Labels) -> LawView {
     ok(json!({"warnings": found}), text)
 }
 
+/// A length of time in the largest unit that says it exactly.
+fn wait_text(seconds: u64) -> String {
+    let (count, unit) = match seconds {
+        0 => return "no wait".into(),
+        s if s % 86_400 == 0 => (s / 86_400, "day"),
+        s if s % 3_600 == 0 => (s / 3_600, "hour"),
+        s if s % 60 == 0 => (s / 60, "minute"),
+        s => (s, "second"),
+    };
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
+}
+
+fn list_text(names: &[String]) -> String {
+    if names.is_empty() { "none".into() } else { names.join(", ") }
+}
+
+fn grant_text(g: &Grant, n: &Labels) -> String {
+    // Every field but the revision it dates from: a new one doesn't compile until it is said here.
+    let Grant { id, holder, acts, pass_on, expires, reach, since: _, cap, budget } = g;
+    let mut text = format!(
+        "{} may {}, up to the {} level",
+        validator_text(holder, n),
+        if acts.is_empty() { "do nothing".into() } else { acts.join(", ") },
+        reach.name()
+    );
+    if *pass_on {
+        text.push_str(", and may pass it on");
+    }
+    match expires {
+        Some(at) => text.push_str(&format!(
+            ", until {}",
+            crate::v05::write::format_date(i64::try_from(at.saturating_mul(1000)).unwrap_or(i64::MAX))
+        )),
+        None => text.push_str(", with no end"),
+    }
+    if let Some(cap) = cap {
+        // An approver's is how long the access it hands out may last.
+        let most = if id.starts_with(&colophon_law::modules::approvers::approver_id("")) { wait_text(*cap) } else { cap.to_string() };
+        text.push_str(&format!(", at most {most} at a time"));
+    }
+    if let Some(budget) = budget {
+        text.push_str(&format!(", at most {budget} in all"));
+    }
+    text
+}
+
+/// Each rule of an account that differs, as `<rule>: <before> becomes <after>`. An account the
+/// library did not know has every rule said.
+fn rules_changed(before: Option<&Law>, after: &Law, n: &Labels) -> Vec<String> {
+    // Every field but the count of changes: a new one doesn't compile until it is said here.
+    let Law {
+        use_,
+        sensitive,
+        amend,
+        default_level,
+        levels,
+        grants,
+        revision: _,
+        amend_delay,
+        veto,
+        recovery,
+        recovery_delay,
+        prove_new_keys,
+    } = after;
+    // Where the words of two rules come out the same, keys are said by their ids.
+    let bare = Labels { keys: BTreeMap::new(), me: n.me.clone() };
+    let mut out = Vec::new();
+    let mut say = |rule: &str, was: Option<String>, is: String| match was {
+        Some(was) if was == is => {}
+        Some(was) => out.push(format!("{rule}: {was} becomes {is}")),
+        None => out.push(format!("{rule}: {is}")),
+    };
+    let mut who = |rule: &str, was: Option<&Validator>, is: &Validator| {
+        if was == Some(is) {
+            return;
+        }
+        let said = |n: &Labels| (was.map(|v| validator_text(v, n)), validator_text(is, n));
+        let (mut was_text, mut is_text) = said(n);
+        if was_text.as_ref() == Some(&is_text) {
+            (was_text, is_text) = said(&bare);
+        }
+        say(rule, was_text, is_text);
+    };
+    who("who may use it", before.map(|l| &l.use_), use_);
+    who("who may do sensitive things", before.map(|l| &l.sensitive), sensitive);
+    who("who may change the rules", before.map(|l| &l.amend), amend);
+    who("who may cancel a waiting change, beside those who may change the rules", before.map(|l| &l.veto), veto);
+    who("who may recover it", before.map(|l| &l.recovery), recovery);
+    say("a change of the rules waits", before.map(|l| wait_text(l.amend_delay)), wait_text(*amend_delay));
+    say("a recovery waits", before.map(|l| wait_text(l.recovery_delay)), wait_text(*recovery_delay));
+    let proves = |yes: bool| if yes { "yes" } else { "no" }.to_owned();
+    say("a new key must prove it is held", before.map(|l| proves(l.prove_new_keys)), proves(*prove_new_keys));
+    let level = |l: Level| format!("the {} level", l.name());
+    say("an act no rule names needs", before.map(|l| level(l.default_level)), level(*default_level));
+    let mut acts: Vec<&String> = levels.keys().chain(before.into_iter().flat_map(|l| l.levels.keys())).collect();
+    acts.sort();
+    acts.dedup();
+    for act in acts {
+        // An act with no level of its own can be handed out with the whole service it is part of,
+        // so losing one says something even where the level comes out the same.
+        let at = |l: &Law| match l.levels.get(act) {
+            Some(own) => level(*own),
+            None => format!("no level of its own ({})", level(l.default_level)),
+        };
+        if before.map(|l| l.levels.get(act)) != Some(levels.get(act)) {
+            say(&format!("\"{act}\" needs"), before.map(at), at(after));
+        }
+    }
+    let old: &[Grant] = before.map_or(&[], |l| &l.grants);
+    let ungrant = |g: &Grant| Grant { since: 0, ..g.clone() };
+    for g in grants {
+        match old.iter().find(|o| o.id == g.id) {
+            Some(o) if ungrant(o) == ungrant(g) => {}
+            Some(o) => {
+                let (was, is) = (grant_text(o, n), grant_text(g, n));
+                let n = if was == is { &bare } else { n };
+                out.push(format!("grant {}: {} becomes {}", g.id, grant_text(o, n), grant_text(g, n)));
+            }
+            None => out.push(format!("new grant {}: {}", g.id, grant_text(g, n))),
+        }
+    }
+    // The first home that may order changes is the main one.
+    let main = |l: &Law| colophon_law::modules::places::ordering(l).map(|h| n.key(h)).collect::<Vec<_>>();
+    if let Some(l) = before {
+        let (was, is) = (main(l), main(after));
+        if was != is {
+            out.push(format!("the homes that order changes, main one first: {} becomes {}", list_text(&was), list_text(&is)));
+        }
+    }
+    for o in old.iter().filter(|o| !grants.iter().any(|g| g.id == o.id)) {
+        out.push(format!("grant {} ends: {}", o.id, grant_text(o, n)));
+    }
+    out
+}
+
 fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &Labels) -> LawView {
     let mut acts = law.named_acts();
     for a in draft.named_acts() {
@@ -275,6 +414,15 @@ fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &
             changes.push(json!({"key": k, "label": n.key(k), "account": account, "allowed": allowed, "refused": refused}));
         }
     }
+    // Who may do what today is not all a change can do: every rule that differs is named, so
+    // nobody signs one the lines above can't show.
+    let mut rules = Vec::new();
+    for (account, next) in &after.accounts {
+        for rule in rules_changed(before.accounts.get(account), next, n) {
+            text.push_str(&format!("{}: {rule}\n", n.account(account)));
+            rules.push(json!({"account": account, "rule": rule}));
+        }
+    }
     let asks = validator_text(&law.amend, n);
     text.push_str(&format!("Adopting it needs {asks}."));
     let warned: Vec<String> = warnings(after, me)
@@ -285,7 +433,95 @@ fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &
         text.push_str(&format!("\nWarning: {w}"));
     }
     ok(
-        json!({"changes": changes, "adoptionNeeds": asks, "warnings": warned}),
+        json!({"changes": changes, "rules": rules, "adoptionNeeds": asks, "warnings": warned}),
         text,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: &str) -> Validator {
+        Validator::Key(k.into())
+    }
+
+    /// Each rule changed by itself is said, and what is left out here is no rule: a co-signer signs
+    /// what these words say.
+    #[test]
+    fn every_rule_a_change_makes_different_is_named() {
+        let twins = BTreeMap::from([("b".to_owned(), "Ben".to_owned()), ("b2".into(), "Ben".into())]);
+        assert_eq!(super::super::read::distinct(twins)["b2"], "Ben (b2)");
+        let names = Labels {
+            keys: BTreeMap::from([("a".into(), "Ada".into()), ("b".into(), "Ben".into()), ("b2".into(), "Ben".into())]),
+            me: "lib".into(),
+        };
+        let grant = Grant {
+            id: "g".into(),
+            holder: key("a"),
+            acts: vec!["read".into()],
+            pass_on: false,
+            expires: None,
+            reach: Level::Use,
+            since: 0,
+            cap: None,
+            budget: None,
+        };
+        let mut law = Law::single(Validator::both(key("a"), key("b")));
+        law.grants = vec![grant.clone()];
+        law.levels.insert("shop#pay".into(), Level::Use);
+        type Edit = fn(&mut Law);
+        let edits: [(&str, Edit); 22] = [
+            ("who may use it: both(Ada, Ben) becomes Ada", |l| l.use_ = key("a")),
+            ("who may do sensitive things: both(Ada, Ben) becomes Ada", |l| l.sensitive = key("a")),
+            ("who may change the rules: both(Ada, Ben) becomes Ada", |l| l.amend = key("a")),
+            ("who may cancel a waiting change, beside those who may change the rules: nobody becomes Ada", |l| l.veto = key("a")),
+            ("who may recover it: nobody becomes Ada", |l| l.recovery = key("a")),
+            ("a change of the rules waits: no wait becomes 1 day", |l| l.amend_delay = 86_400),
+            ("a recovery waits: no wait becomes 90 seconds", |l| l.recovery_delay = 90),
+            ("a new key must prove it is held: yes becomes no", |l| l.prove_new_keys = false),
+            ("an act no rule names needs: the use level becomes the amend level", |l| l.default_level = Level::Amend),
+            ("\"wipe\" needs: no level of its own (the use level) becomes the sensitive level", |l| {
+                l.levels.insert("wipe".into(), Level::Sensitive);
+            }),
+            ("\"shop#pay\" needs: the use level becomes no level of its own (the use level)", |l| l.levels.clear()),
+            ("grant g: Ada may read, up to the use level, with no end becomes Ben may", |l| l.grants[0].holder = key("b")),
+            ("may read, write", |l| l.grants[0].acts.push("write".into())),
+            ("may pass it on", |l| l.grants[0].pass_on = true),
+            ("until 1970-01-02T00:00:00Z", |l| l.grants[0].expires = Some(86_400)),
+            ("up to the sensitive level", |l| l.grants[0].reach = Level::Sensitive),
+            ("at most 5 at a time", |l| l.grants[0].cap = Some(5)),
+            ("at most 7 in all", |l| l.grants[0].budget = Some(7)),
+            ("grant g ends", |l| l.grants.clear()),
+            ("new grant h: Ada may read", |l| {
+                let mut h = l.grants[0].clone();
+                h.id = "h".into();
+                l.grants.push(h);
+            }),
+            // Two keys of one name: the change is still said, with the key's own id.
+            ("who may change the rules: both(a, b) becomes both(a, b2)", |l| {
+                l.amend = Validator::both(key("a"), key("b2"));
+            }),
+            ("grant g:", |l| l.grants[0].expires = Some(u64::MAX)),
+        ];
+        for (words, edit) in edits {
+            let mut after = law.clone();
+            edit(&mut after);
+            after.revision += 1;
+            let said = rules_changed(Some(&law), &after, &names);
+            assert_eq!(said.len(), 1, "{words}: {said:?}");
+            assert!(said[0].contains(words), "{words}: {said:?}");
+        }
+        let (mut two, mut turned) = (law.clone(), law.clone());
+        two.grants = ["home:a", "home:b"]
+            .map(|id| Grant { id: id.into(), acts: vec!["home.carry".into(), "home.order".into()], ..grant.clone() })
+            .to_vec();
+        turned.grants = two.grants.iter().rev().cloned().collect();
+        let said = rules_changed(Some(&two), &turned, &names);
+        assert_eq!(said, ["the homes that order changes, main one first: Ada, Ben becomes Ben, Ada"]);
+        let mut same = law.clone();
+        same.revision += 1;
+        assert_eq!(rules_changed(Some(&law), &same, &names), Vec::<String>::new());
+        assert!(rules_changed(None, &law, &names).len() > 8, "every rule of a new account is said");
+    }
 }
