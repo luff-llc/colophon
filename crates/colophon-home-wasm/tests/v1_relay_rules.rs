@@ -249,7 +249,7 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     let mut objects = objects;
     objects.entries.push(entry.clone());
     let read = colophon_core::v05::history::verify_history(&objects, &Default::default(), at);
-    assert_eq!(read.code(), "held", "{:?}", read.stop);
+    assert_eq!((read.code().as_str(), read.stopped), ("held", None), "{:?}", read.stop);
     relay.set_clock(at);
     let entry: Value = serde_json::from_slice(&entry).unwrap();
     let (status, answer) = relay.post(
@@ -258,7 +258,6 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     );
     assert_eq!((status, &answer["result"]), (422, &json!("newerFormat")), "{answer}");
     assert_eq!(answer["why"], authority::RULE_NOT_RUN);
-    assert_eq!(read.stopped, Some(history.authority_seq() + 1));
     let mut law = law_of(&owner.engine);
     grant(&mut law, "app:")["holder"] = app_holder;
     owner.amend(&host, &law, vec![], &[], at);

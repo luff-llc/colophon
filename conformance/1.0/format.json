@@ -553,7 +553,7 @@
     "clockAhead": 1024,
     "largest": 16777216
   },
-  "recordNumbers": "Every number in a record is a double, written as JavaScript writes it (RFC 8785, 3.2.2.3). A field of the type integer holds a whole number within `largestInteger`.",
+  "recordNumbers": "Every number in a record is a double, written as JavaScript writes it (RFC 8785, 3.2.2.3). The names in an object are in the order of their code points, which RFC 8785 sorts otherwise. A field of the type integer holds a whole number within `largestInteger`.",
   "rule": {
     "required": [
       "format",

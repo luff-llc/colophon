@@ -743,7 +743,10 @@ mod tests {
         for bad in [".", "..", "a..b", ".a", "a.", "_a", "a._b"] {
             assert!(!valid_namespace(bad) && !valid_kind(bad), "{bad}");
         }
-        assert!(valid_namespace("0a.b_") && valid_kind("Note-1.b") && !valid_kind("-a"));
+        for bad in ["a__b", "a_", "a_.b"] {
+            assert!(!valid_namespace(bad), "{bad}");
+        }
+        assert!(valid_namespace("0a.b_c") && valid_kind("Note-1.b") && !valid_kind("-a"));
     }
 
     #[test]
