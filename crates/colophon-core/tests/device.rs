@@ -492,8 +492,11 @@ fn the_reason_vectors_match_the_core() {
         return;
     }
     let held = std::fs::read_to_string(&path).expect("conformance/device/reasons.json exists");
+    // As values: the order of fields in the text depends on what else is in the build.
+    let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("json");
     assert_eq!(
-        held, text,
+        read(&held),
+        read(&text),
         "reasons changed: run with UPDATE_VECTORS=1 and give every platform words for them"
     );
 }

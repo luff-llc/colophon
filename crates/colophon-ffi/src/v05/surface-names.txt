@@ -32,6 +32,7 @@ AccountEngine.begin_blob
 AccountEngine.begin_call
 AccountEngine.begin_end_my_sessions
 AccountEngine.begin_end_sessions
+AccountEngine.begin_home_call
 AccountEngine.begin_import
 AccountEngine.begin_law
 AccountEngine.begin_law_enact
@@ -76,6 +77,8 @@ AccountEngine.copy_run
 AccountEngine.exchange_abort
 AccountEngine.exchange_answer
 AccountEngine.exchange_begin_call
+AccountEngine.exchange_check_unused
+AccountEngine.exchange_history_read
 AccountEngine.exchange_homes
 AccountEngine.exchange_next
 AccountEngine.exchange_provide_call
@@ -137,9 +140,11 @@ AccountEngine.record_due
 AccountEngine.record_verdict
 AccountEngine.refresh
 AccountEngine.rejudged
+AccountEngine.removable_blob_chunks
 AccountEngine.removal_follow_up
 AccountEngine.renewal_scope_json
 AccountEngine.required_blob_fetches
+AccountEngine.reseal_blob_chunk
 AccountEngine.restore_tool_ledger
 AccountEngine.revision
 AccountEngine.revisions
@@ -260,6 +265,7 @@ NowPlayingCore.state_json
 NowPlayingCore.stream
 NowPlayingCore.tick
 NowPlayingCore.update
+PairingFailureLimiter.end_live
 PairingFailureLimiter.fresh
 PairingFailureLimiter.generation
 PairingFailureLimiter.is_live
@@ -582,6 +588,8 @@ fn:account_reads_header
 fn:account_reads_of
 fn:account_request_check
 fn:account_request_info
+fn:account_request_is_plain
+fn:account_shown_name
 fn:account_vault_public
 fn:account_verify_at_head
 fn:account_verify_history

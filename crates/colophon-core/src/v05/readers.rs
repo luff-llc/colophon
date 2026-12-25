@@ -15,6 +15,7 @@
 use super::account::{Account, Identity, MemberInfo};
 use super::history::{law, parse_entry, CombinedLibrary};
 use crate::model::MemberKind;
+use crate::v05::encoding::decode_base64;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,8 +23,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// What this build reads. 0 is 0.7.0, and what every build that doesn't say counts as: it reads the
 /// history of a library made before 1.0 and its law. 1 is the development builds after it, which
 /// say nothing either but show by the entries they followed that they read the fields law entries
-/// gained since. 2 reads the 1.0 marker, and 3 its endings and its changes several accounts make.
-pub const READS: u32 = 3;
+/// gained since. 2 reads the 1.0 marker, and 3 its endings and its changes several accounts make. 4 reads kinds
+/// with the rules `basis`, `basisFree`, `once` and `maker` or in a later language, laws that ask a
+/// rule, and links that name no home. 5 is kept for suggestions of several records
+/// (`colophon.suggest`): they are records, so it is their writer that has to ask for it.
+pub const READS: u32 = 4;
 /// What a reader of the packed storage format says at least: every build that says anything reads it.
 pub const PACKS: u32 = 2;
 /// The request header a build says this in: `<reads>; <app>/<version>`, or `<reads>` alone. A home
@@ -54,6 +58,10 @@ pub fn needs(body: &Value) -> u32 {
     const SINCE_0_7: [&str; 5] = ["accounts", "members", "access", "removed", "retained"];
     const SINCE_1_0: [&str; 3] = ["links", "founded", "proofs"];
     let carries = |fields: &[&str]| fields.iter().any(|f| body.get(f).is_some());
+    // A kind that 3 refuses, and the entry with it. The least any entry asks that brings one.
+    if declares_since_4(body) {
+        return 4;
+    }
     let marker = body["protocol"].as_str().unwrap_or_default();
     match body["kind"].as_str().unwrap_or_default() {
         "law" => match body["operation"].as_str().unwrap_or_default() {
@@ -67,6 +75,11 @@ pub fn needs(body: &Value) -> u32 {
                     let votes = body["evidence"].as_object();
                     votes.is_some_and(|v| v.values().any(Value::is_object))
                 };
+                // A library links its own member without a home's address.
+                let links_without_home = || {
+                    let proofs = body["links"].as_array();
+                    proofs.is_some_and(|p| p.iter().any(|proof| signed_home(proof).as_deref() == Some("")))
+                };
                 // More for a member already in was wider record access and nothing else before 1.0.
                 let later_end = || {
                     let given = body["access"].as_array();
@@ -74,7 +87,9 @@ pub fn needs(body: &Value) -> u32 {
                         items.iter().any(|i| i.get("expires").is_some() || i.get("records").is_none())
                     })
                 };
-                if carries(&SINCE_1_0) || body["law"].get("proveNewKeys").is_some() || later_end() {
+                if carries(&["rules"]) || links_without_home() {
+                    4
+                } else if carries(&SINCE_1_0) || body["law"].get("proveNewKeys").is_some() || later_end() {
                     2
                 } else {
                     u32::from(carries(&SINCE_0_7) || passkey_vote())
@@ -89,6 +104,28 @@ pub fn needs(body: &Value) -> u32 {
         }
         _ => READS + 1,
     }
+}
+
+/// Whether an entry (`namespace.add`, `kind.update`) brings a kind that reads differently since 4:
+/// one with a rule that is new there, or in a language that is not the first.
+fn declares_since_4(body: &Value) -> bool {
+    let newer = |kind: &Value| {
+        let rules = &kind["rules"];
+        kind.get("language").is_some()
+            || ["basis", "basisFree", "once"].iter().any(|r| rules.get(r).is_some())
+            || rules["writers"].as_object().is_some_and(|fields| {
+                fields.values().filter_map(Value::as_array).flatten().any(|w| w == "maker")
+            })
+    };
+    let added = body["namespaces"].as_array().into_iter().flatten();
+    newer(&body["document"]) || added.filter_map(|n| n["kinds"].as_array()).flatten().any(newer)
+}
+
+/// The home a member's link names; empty when it names none.
+fn signed_home(proof: &Value) -> Option<String> {
+    let body = decode_base64(proof["body"].as_str()?, 1 << 16).ok()?;
+    let body: Value = serde_json::from_slice(&body).ok()?;
+    body["home"].as_str().map(str::to_owned)
 }
 
 /// What the library asks of a reader who meets it for the first time: a home about to keep it, or
@@ -626,6 +663,44 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_with_a_rule_since_4_asks_for_it_wherever_it_is_brought() {
+        let kind = |more: Value| {
+            let mut kind = json!({"name": "request", "version": 1, "merge": "fields", "maxBytes": 400,
+                "required": [], "fields": {"text": {"type": "string"}, "seen": {"type": "id"}},
+                "rules": {"writers": {"text": ["controllers"]}}});
+            for (k, v) in more.as_object().into_iter().flatten() {
+                kind[k] = v.clone();
+            }
+            kind
+        };
+        let asked = |kind: &Value| {
+            let plain = json!({"name": "a", "kinds": [{"name": "plain", "version": 1}]});
+            let brought = [
+                json!({"kind": "kind.update", "namespace": "work", "document": kind}),
+                json!({"kind": "namespace.add", "namespaces": [plain.clone(), {"name": "b", "kinds": [kind]}]}),
+                json!({"kind": "namespace.add.v2", "namespaces": [plain, {"name": "b", "kinds": [kind]}]}),
+            ];
+            brought.map(|mut entry| {
+                entry["protocol"] = json!(law::PROTOCOL);
+                needs(&entry)
+            })
+        };
+        assert_eq!(asked(&kind(json!({}))), [2, 2, 2]);
+        for newer in [
+            json!({"rules": {"basis": "seen"}}),
+            json!({"rules": {"basisFree": ["text"]}}),
+            json!({"rules": {"once": ["text"]}}),
+            json!({"rules": {"writers": {"seen": ["any"], "text": ["controllers", "maker"]}}}),
+            json!({"language": 2}),
+        ] {
+            assert_eq!(asked(&kind(newer.clone())), [4, 4, 4], "{newer}");
+        }
+        // A field may have such a name, and a type without kinds asks nothing.
+        assert_eq!(asked(&kind(json!({"fields": {"basis": {"type": "id"}, "once": {"type": "id"}}}))), [2, 2, 2]);
+        assert_eq!(needs(&json!({"kind": "namespace.add", "namespaces": [{"name": "a"}]})), 0);
+    }
+
+    #[test]
     fn a_law_entry_0_7_0_refuses_asks_for_more() {
         let law = |more: Value| {
             let mut body = json!({"protocol": law::PROTOCOL, "kind": "law", "operation": "amend",
@@ -644,6 +719,13 @@ mod tests {
         }
         assert_eq!(law(json!({"law": {"use": "x", "proveNewKeys": false}})), 2);
         assert_eq!(law(json!({"evidence": {"key": {"signature": "c2ln"}}})), 1);
+        assert_eq!(law(json!({"rules": []})), 4);
+        let link = |home: &str| {
+            let body = crate::v05::encoding::encode_base64(json!({"home": home}).to_string().as_bytes());
+            json!({"links": [{"body": body}]})
+        };
+        assert_eq!(law(link("https://home.example/a")), 2);
+        assert_eq!(law(link("")), 4);
         // Wider access is as old as `access`; a later end, alone or beside it, is not.
         let wider = json!({"member": "a", "records": [], "shares": []});
         let longer = json!({"member": "a", "expires": "2027-01-01T00:00:00.000Z", "shares": []});

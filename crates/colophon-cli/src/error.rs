@@ -178,7 +178,7 @@ impl CliError {
         match self {
             Self::Usage(d) | Self::Local(d) => d,
             Self::HeadAhead => {
-                "The library's home has changes this computer can't check yet. Sync again in a moment."
+                "The library's home has changes this computer can't check yet. Sync again in a moment, and update this app if that doesn't help."
             }
             Self::Refused { detail, .. }
             | Self::Standing { detail, .. }

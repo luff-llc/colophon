@@ -235,7 +235,7 @@ impl Session {
         }
         // New keys come first: a day holds only so many entries. A removal does not wait for them, and an
         // owner's next sync makes what the library does not take now.
-        let mut rekeyed = !ends.is_empty() && self.engine.account().keys_may("rekey", signers);
+        let mut rekeyed = !ends.is_empty() && self.engine.account().keys_may("rekey", signers).unwrap_or(false);
         if rekeyed {
             for part in self.engine.account().rekey_parts(&ends) {
                 let rekey = self.engine.account().begin_rekey(&part, signers, fresh()?);
@@ -692,7 +692,7 @@ pub fn write(
 
 /// The arguments of a named act: one JSON object.
 fn read_args(text: &str) -> CliResult<serde_json::Value> {
-    serde_json::from_str(text)
+    crate::args::parse_json(text)
         .map_err(|e| CliError::local(format!("the act's arguments are one JSON object: {e}")))
 }
 

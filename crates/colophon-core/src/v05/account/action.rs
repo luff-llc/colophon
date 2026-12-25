@@ -194,7 +194,8 @@ pub struct HomeCall {
     pub audience: String,
     /// The HTTP method, upper case.
     pub method: String,
-    /// The path and query relative to the base, exactly as it will be sent.
+    /// The path and query relative to the base, exactly as it will be sent; empty for the base
+    /// itself (`GET {base}`).
     pub path: String,
     /// The lowercase hex SHA-256 of the request body (of the empty string when none).
     pub body_sha256: String,
@@ -483,7 +484,7 @@ impl Account {
                 .collect();
             keys.sort();
             keys.dedup();
-            if keys.is_empty() || !st.permits_at(&keys, act, self.now_ms) {
+            if keys.is_empty() || !st.decides_at(&keys, act, self.now_ms)? {
                 return Err(Failure::BadSignature(
                     "no available signers meet the law".into(),
                 ));
@@ -774,7 +775,7 @@ impl Account {
                 return Ok(epochs);
             }
         }
-        if !may(st.renew_act(false, signers, at)) {
+        if !st.renew_act(false, signers, at).is_ok_and(may) {
             return Ok(None);
         }
         let room = st.room_today(by, at, true, 4);
@@ -1554,8 +1555,16 @@ impl Account {
             if namespace == crate::v05::names::NAMESPACE && kind == crate::v05::names::RECORD {
                 crate::v05::names::normalize_payload(&mut payload)?;
             }
+            // Versions from before 1.0 refuse such a write and go on showing the old value.
+            let clears = |p: &Value| p.as_object().is_some_and(|p| p.values().any(Value::is_null));
+            let brought = payload["children"].as_array().filter(|_| kind == crate::imports::BATCH_KIND);
+            require(
+                self.d.auth.state().is_v1()
+                    || !(clears(&payload) || brought.is_some_and(|all| all.iter().any(|c| clears(&c["payload"])))),
+                "a field can be taken away only in a 1.0 library: older apps would still show it",
+            )?;
             if !kind.starts_with("colophon.") {
-                self.d.check_kind_write(namespace, kind, &payload, &me)?;
+                self.d.check_kind_write(namespace, kind, &payload, &me, level)?;
             }
         } else if let Some(crate::domain::ProjectionState::Module(state)) = self
             .d
@@ -1571,7 +1580,7 @@ impl Account {
             let targets =
                 crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))
                     .ok_or_else(|| malformed("invalid proposal targets"))?;
-            self.d.check_acceptance(namespace, &targets)?;
+            self.d.check_acceptance(namespace, &targets, &me)?;
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -1647,7 +1656,7 @@ impl Account {
             seed,
         )?;
         if accept {
-            self.d.check_acceptance(namespace, proposals)?;
+            self.d.check_acceptance(namespace, proposals, self.identity().id())?;
         }
         let steps = vec![prepared.step().clone()];
         Ok(self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps))
@@ -1855,8 +1864,8 @@ impl Account {
             "the method is an upper-case HTTP method",
         )?;
         require(
-            call.path.starts_with('/') && call.path.len() <= 4_096,
-            "the path starts with / and is at most 4,096 bytes",
+            (call.path.is_empty() || call.path.starts_with('/')) && call.path.len() <= 4_096,
+            "the path is empty (the base itself) or starts with /, and is at most 4,096 bytes",
         )?;
         require(
             crate::v05::encoding::is_lower_hex(&call.body_sha256, 64),

@@ -17,7 +17,8 @@ use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Result};
 use colophon_law::modules::{grants, named, places};
 use colophon_law::signed::Signable;
-use colophon_law::{model, Law};
+use colophon_law::rules::Answer;
+use colophon_law::Law;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -152,6 +153,14 @@ struct Kept {
 const CLOCKS_APART_MS: i64 = 10 * 60 * 1_000;
 
 impl LawEvidence {
+    /// The change with the documents of the rules its laws name, for those the library does not
+    /// have yet. One the laws do not name is left out.
+    #[must_use]
+    pub fn with_rules(mut self, documents: impl IntoIterator<Item = Value>) -> Self {
+        self.carried.rules.extend(documents);
+        self
+    }
+
     fn law_bytes(&self) -> usize {
         law_bytes(self.change.law(), &self.carried.accounts)
     }
@@ -731,7 +740,7 @@ impl Account {
         // An owner who decides with others starts the change, and they complete it.
         let shares = !st.permits_at(signers, act, self.now_ms)
             && amend.keys().iter().any(|key| signers.contains(key));
-        if shares || model::speaks(&st.world(), signers, amend) {
+        if shares || st.speaks_at(signers, authority::LAW_AMEND, self.now_ms) == Answer::Yes {
             let acts = [(act.to_owned(), args.clone())];
             return self.acts_evidence(&acts, Vec::new(), signers, seed, false, admitted);
         }
@@ -754,7 +763,7 @@ impl Account {
     /// decide together each may. All this device holds of its writing is kept.
     pub fn begin_end_member(&self, member: &str, signers: &[String]) -> Result<LawEvidence> {
         require(
-            self.keys_may(authority::MEMBER_REMOVE, signers),
+            self.keys_may(authority::MEMBER_REMOVE, signers)?,
             "these keys may not end a member alone",
         )?;
         let kept = self.kept_of(&self.d.auth.state().ended_with(member)?, 0)?;
@@ -1054,14 +1063,15 @@ impl Account {
         let whom = |rows: &[Value]| -> std::collections::BTreeSet<String> {
             rows.iter().map(|r| json!([r["member"], r["namespace"], r["level"]]).to_string()).collect()
         };
-        let keys = |rows: &[Value]| -> std::collections::BTreeSet<String> {
+        // In one order of fields: the entry and the draft may list a key's in different ones.
+        let keys = |rows: &[Value]| -> std::collections::BTreeSet<Option<Vec<u8>>> {
             rows.iter()
                 .map(|k| {
                     let mut k = k.clone();
                     if let Some(fields) = k.as_object_mut() {
                         fields.remove("proof");
                     }
-                    k.to_string()
+                    crate::v05::encoding::canonical(&k).ok()
                 })
                 .collect()
         };

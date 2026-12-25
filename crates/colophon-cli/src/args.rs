@@ -123,6 +123,9 @@ keeping a library (in its own --dir):
                       from where a part's pages can be opened: this computer (every part starts
                       there), your Tailscale network, a tunnel after signing in, or by anyone.
                       It changes no one's access; reaching further asks first
+  module read <file> [--into <part>]
+                      what a module's document brings, and whether a library would take all of
+                      it; needs no library. --into puts one that fits any part into that part
   rename <id> <name>  a display name change; undo it by renaming again
   say <text> [--to <key>]   a short message in notes (anyone who reads notes reads it)
   inbox [--since <cursor>] [--watch]
@@ -590,7 +593,7 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "upgrade" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
-        | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
+        | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "module"
         | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "tier" | "say" | "inbox" | "requests"
         | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
         | "mcp-status" | "agent" => Command::Ext {
@@ -790,12 +793,17 @@ pub fn read_input(input: &Input) -> CliResult<Value> {
             read_limited(f, MAX_INPUT)?
         }
     };
-    let v: Value = serde_json::from_str(&text)
-        .map_err(|e| CliError::Usage(format!("the input is not JSON: {e}")))?;
+    let v = parse_json(&text).map_err(|e| CliError::Usage(format!("the input is not JSON: {e}")))?;
     if !v.is_object() {
         return Err(CliError::Usage("the input is a JSON object".into()));
     }
     Ok(v)
+}
+
+/// JSON as a person or program hands it over. A name given twice in one object is refused: most
+/// parsers keep the last without a word, and what gets signed is then not what was read.
+pub(crate) fn parse_json(text: &str) -> Result<Value, String> {
+    colophon_core::v05::encoding::strict_parse(text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// The most input text read: the core's bound on a call's canonical input, with room for the
@@ -1072,6 +1080,8 @@ mod tests {
         assert_eq!(read_input(&Input::Empty).unwrap(), json!({}));
         assert!(read_input(&Input::Inline("[1]".into())).is_err());
         assert!(read_input(&Input::Inline("{".into())).is_err());
+        let twice = read_input(&Input::Inline(r#"{"a":{"per":60,"per":2}}"#.into()));
+        assert!(matches!(twice, Err(CliError::Usage(_))), "{twice:?}");
         assert_eq!(
             read_input(&Input::Inline("{\"a\":1}".into())).unwrap(),
             json!({"a": 1})

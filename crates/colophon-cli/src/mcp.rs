@@ -284,7 +284,10 @@ impl MemberTools<'_> {
                 if let Some(behind) = behind {
                     r.value["notFollowing"] = behind;
                 }
-                Called::Reply(r.value)
+                match r.value["ok"] == false {
+                    true => Called::Failed(r.value),
+                    false => Called::Reply(r.value),
+                }
             }
             Err(e) if e.reason() == "newerFormat" => Called::Failed(self.session.not_following().unwrap_or(e).to_json()),
             Err(e) => Called::Failed(e.to_json()),

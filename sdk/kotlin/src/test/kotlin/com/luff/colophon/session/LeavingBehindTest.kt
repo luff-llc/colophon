@@ -153,7 +153,7 @@ class LeavingBehindTest {
             assertEquals(SessionPhase.NoLibrary, device.session.phase)
             assertEquals("Study", device.session.refusedHome?.home)
             assertEquals(0 to 0, asked to device.medium.listing().size)
-            says = "3"
+            says = "4"
             device.session.retry()
             assertNull(device.session.refusedHome)
             assertEquals(1, asked, "an updated home is asked for its request")
@@ -254,7 +254,7 @@ class LeavingBehindTest {
             assertEquals(LibraryFlowNotice.HomeNeedsUpdate("Test home"), flow.notice.value)
             assertEquals(0 to 0, asked to registered)
             assertEquals(1, session.libraryKeys.size)
-            homeSays = "3"
+            homeSays = "4"
 
             // The change waits for the person; "Not now" drops it; asked again and allowed, the same change runs.
             flow.addPasskey()

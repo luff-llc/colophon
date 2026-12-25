@@ -1,0 +1,16 @@
+[
+  {
+    "name": "translation",
+    "version": 2,
+    "merge": "replace",
+    "maxBytes": 70000,
+    "required": ["document"],
+    "fields": {
+      "document": { "type": "json", "max": 65536 },
+      "removed": { "type": "boolean" },
+      "module": { "type": "string", "max": 256 },
+      "brought": { "type": "string", "max": 64 }
+    },
+    "rules": { "writers": { "document": ["controllers"] } }
+  }
+]

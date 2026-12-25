@@ -226,8 +226,8 @@ data class LibraryWaitingChange(
 }
 
 /**
- * Text that whoever signed a request chose, before it stands on a screen beside the check. The same rule as the command
- * line's (`crates/colophon-cli/src/words.rs`).
+ * Text that whoever signed a request chose, before it stands on a screen beside the check. The same rule as the
+ * core's (`crates/colophon-core/src/v05/names.rs`), which pairing applies itself.
  */
 internal object AskersWords {
     private fun draws(c: Char) = c.isISOControl() || c == '\u061c' || c == '\u200e' || c == '\u200f' ||

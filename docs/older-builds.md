@@ -14,6 +14,9 @@ In the same change that adds the entry:
 A debug build stops with an assertion when it folds an entry whose `needs` is above `READS`, so a new kind or operation that
 was not added here fails the first test that writes one. A new field of an old entry is not caught: that one is yours.
 
+A record isn't an entry, so `needs` never sees it. A new kind of record that older builds would show wrongly takes a level too,
+and its writer asks for it (`PendingAction::needs`, and `library_needs` for a library that holds one).
+
 For a new storage format, give it a number as `PACKS` has, and write it only when `devices_read` answers true for that number.
 
 What follows by itself:

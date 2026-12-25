@@ -74,10 +74,10 @@ import Testing
     @Test func theScreenWarnsAndStillLetsIn() async throws {
         let words = LibraryFlowWords(appName: "Tawny", collection: "library", items: "articles", device: "iPhone")
         let flow = PreviewLibraryFlow()
-        let fine = try #require(await flow.read(code: "preview-request"))
+        let fine = try #require(await flow.read(code: "preview-request", from: .camera))
         #expect(words.appAge(fine) == nil)
         flow.appAge = .tooOld
-        let old = try #require(await flow.read(code: "preview-request"))
+        let old = try #require(await flow.read(code: "preview-request", from: .camera))
         #expect(words.appAge(old) == "The app on “Sam’s iPad” is too old for your library. It won’t open your library until it’s updated.")
         #expect(!flow.wasAllowed(old))
         await flow.allow(old)

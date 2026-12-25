@@ -132,6 +132,17 @@ impl PairingFailureLimiter {
     pub fn is_live(&self, now_ms: i64) -> Result<bool, AccountError> {
         guard(|| Ok(self.l.lock()?.is_live(now_ms)))
     }
+    /// End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+    /// it was closed). It stays counted, like any session that ended without a confirmation.
+    pub fn end_live(&self, now_ms: i64) -> Result<(), AccountError> {
+        guard(|| {
+            let mut ledger = self.l.lock()?;
+            if ledger.is_live(now_ms) {
+                ledger.record_failure(now_ms);
+            }
+            Ok(())
+        })
+    }
 }
 #[cfg(feature = "native05")]
 #[uniffi::export]
@@ -754,6 +765,22 @@ pub fn account_reads_of(header: String) -> u32 {
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn account_reads_header(app: String, version: String) -> String {
     colophon_core::v05::readers::header_value(&app, &version)
+}
+
+/// Whether a membership request can be read and every text in it is one plain line, as it was
+/// signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_request_is_plain(request: Vec<u8>) -> bool {
+    colophon_core::v05::pairing::request_is_plain(&request)
+}
+
+/// A name someone else chose, such as a request's label, for a sentence that quotes it: one line of
+/// at most 60 characters, with double curly quotes made straight.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_shown_name(name: String) -> String {
+    colophon_core::v05::names::shown_name(&name)
 }
 
 /// What a joining device shows beside its own membership request, for the person to compare with

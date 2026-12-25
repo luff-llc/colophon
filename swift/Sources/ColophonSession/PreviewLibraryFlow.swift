@@ -246,8 +246,10 @@ import Observation
     public func askAnotherDevice() async {
         calls.append("askAnotherDevice")
         let approvers: [String] = if case .newDeviceWaiting(let names) = journey { names } else { ["Sam’s iPad"] }
-        state = .waiting(WaitingForDevice(code: "https://id.example/join#preview-request-0123456789abcdef", link: URL(string: "https://id.example/join#preview"),
-                                          approvers: approvers, canUsePasskey: passkeyHere))
+        var waiting = WaitingForDevice(code: "https://id.example/join#preview-request-0123456789abcdef", link: URL(string: "https://id.example/join#preview"),
+                                       approvers: approvers, canUsePasskey: passkeyHere)
+        waiting.check = Self.sampleCheck
+        state = .waiting(waiting)
     }
 
     /// The other device scanned the code and allowed this one.
@@ -264,22 +266,53 @@ import Observation
         if case .waiting = state { state = .open(.created) }
     }
 
-    public func read(code: String) async -> DeviceAsking? {
+    public func read(code: String, from source: CodeSource) async -> DeviceAsking? {
         calls.append("read")
         guard code.contains("preview-request") else { return nil }
-        return sampleAsking()
+        return asking(from: source)
     }
-
-    private func sampleAsking() -> DeviceAsking {
-        var asking = DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+    private func asking(from source: CodeSource) -> DeviceAsking {
+        var asking = DeviceAsking(id: Self.sampleRequestID, name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
         asking.appAge = appAge
+        if source == .relayed { asking.check = Self.sampleCheck }
+        asking.comparesCheck = source == .relayed
+        reviewed = asking.reviewID
+        unconfirmed = asking.comparesCheck
         return asking
     }
+    /// A sample of the check both devices show.
+    public static let sampleCheck = "K7QF 9M2T XC4D"
+    /// The request under review, the last one read; nil once its check differed. An older copy counts for nothing.
+    private var reviewed: UUID?
+    private var unconfirmed = false
 
+    public func confirmCheck(of asking: DeviceAsking) async -> DeviceAsking? {
+        calls.append("confirmCheckOf")
+        guard reviewed == asking.reviewID else { return nil }
+        unconfirmed = false
+        var asking = asking
+        asking.comparesCheck = false
+        return asking
+    }
+    public func checkDoesNotMatch(of asking: DeviceAsking) async {
+        calls.append("checkDoesNotMatchOf")
+        guard reviewed == asking.reviewID else { return }
+        reviewed = nil
+        waitingRequests.removeAll { $0.id == asking.id }
+        notice = LibraryNotice(kind: .checkDiffered(name: asking.name, kind: asking.kind))
+    }
     public func allow(_ asking: DeviceAsking) async {
         calls.append("allow")
+        guard reviewed == asking.reviewID, !unconfirmed else {
+            notice = LibraryNotice(kind: .checkNotCompared(name: asking.name))
+            return
+        }
         allowed = asking.id
-        await work { devices.append(LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())) }
+        await work {
+            var device = LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())
+            device.services = asking.allowedServices
+            devices.append(device)
+        }
     }
     public func wasAllowed(_ asking: DeviceAsking) -> Bool { allowed == asking.id }
     public func continueLeavingBehind() async { calls.append("continueLeavingBehind"); leavingBehind = nil }
@@ -296,15 +329,16 @@ import Observation
             return nil
         }
         letInProblem = nil
-        return sampleAsking()
+        return asking(from: .relayed)
     }
     public func stopAskingAnotherDevice() async {
         calls.append("stopAskingAnotherDevice")
         anotherDevice = nil
     }
+    private static let sampleRequestID = "0123456789abcdef0123456789abcdef"
     /// A sample of a device waiting at the home, asked an hour ago.
     public static func sampleJoinRequest(now: Date = Date()) -> LibraryJoinRequest {
-        LibraryJoinRequest(id: "0123456789abcdef0123456789abcdef", name: "Sam’s iPad", reads: ["reading.books", "reading.notes"],
+        LibraryJoinRequest(id: sampleRequestID, name: "Sam’s iPad", reads: ["reading.books", "reading.notes"],
                            changes: ["reading.books"], asked: now.addingTimeInterval(-3600), ends: now.addingTimeInterval(7 * day - 3600),
                            code: "preview-request")
     }

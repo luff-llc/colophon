@@ -11,6 +11,7 @@ import { webcrypto } from 'node:crypto';
 import path from 'node:path';
 import { ProvisionTable, TABLE_FILE, checkPrivateListen, clientAddressConfig, parsePrivateListen, provisionConfig } from './provision.js';
 import { corsOrigins, newToken, startRelay } from './relay.js';
+import { pushConfig } from './push.js';
 import { streamOptions } from './stream.js';
 
 /** A test hook: wait at `point` the first time it is reached, until `file` exists. */
@@ -81,6 +82,14 @@ function loadConfig(argv, env) {
   provisionConfig(config.provision);
   clientAddressConfig(config.clientAddress);
   streamOptions(config.stream);
+  // Push notices: `push.apns` in the config file names the signing key's file, never the key.
+  let push;
+  if (config.push !== undefined) {
+    const { keyFile, ...apns } = config.push?.apns ?? {};
+    if (typeof keyFile !== 'string' || apns.key !== undefined) throw new Error('push.apns needs keyFile, the path of the .p8 signing key');
+    push = { ...config.push, apns: { ...apns, key: readFileSync(keyFile, 'utf8') } };
+    pushConfig(push);
+  }
   // The private listener: provisioning and the operator API, on an address only the operator's
   // own network reaches (COLOPHON_PRIVATE_LISTEN=host:port, or privateListen in the config file).
   // A Unix socket (unix:/path) is preferred; a host must be loopback or private unless
@@ -96,6 +105,7 @@ function loadConfig(argv, env) {
     provision: config.provision,
     clientAddress: config.clientAddress,
     stream: config.stream,
+    push,
     metrics: env.COLOPHON_METRICS_TOKEN_SHA256 ? { tokenSha256: env.COLOPHON_METRICS_TOKEN_SHA256.trim().toLowerCase() } : config.metrics,
     // Test hooks with the trace: the relay kills itself at the named point, or waits there (the
     // first time it is reached) until the file COLOPHON_RELAY_RESUME_FILE exists.
@@ -105,9 +115,11 @@ function loadConfig(argv, env) {
     // The test clock: a reading taken while a test rewrites the file can be empty; read again
     // rather than take 0 (which would put every entry in the future).
     clock: clockFile ? () => {
-      for (let i = 0; i < 1000; i += 1) {
+      for (let i = 0; i < 2000; i += 1) {
         const v = Number(readFileSync(clockFile, 'utf8').trim());
         if (Number.isFinite(v) && v > 0) return v;
+        // On a busy machine the test that emptied the file may not run again for a while.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
       }
       throw new Error('the test clock file holds no time');
     } : undefined,

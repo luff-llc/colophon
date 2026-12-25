@@ -20,6 +20,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { appendLines, readLogRows, replayRow, writeAll } from './files.js';
 import { isPublicPeerAddress, kindsAdmit } from './provision.js';
+import { PushQueue } from './push.js';
 import { Readers } from './readers.js';
 import { HomeStream } from './stream.js';
 
@@ -326,7 +327,7 @@ export class HomeSlot {
    * URL accounts name as this home's endpoint, also the call audience), `account` (the account ID
    * the operator provisioned the slot for), `clock`, `resolve` (maps another home's endpoint to
    * the URL to reach it), `deps` (the relay's HttpError, send, readBody, clampInt), `limits`,
-   * `stream` (HomeStream options) and `scheduled` (whether the relay's scheduler ticks).
+   * `sender` (the relay's PushSender, when it has a push key), `stream` (HomeStream options) and `scheduled` (whether the relay's scheduler ticks).
    */
   constructor(o) {
     Object.assign(this, o);
@@ -397,6 +398,10 @@ export class HomeSlot {
     this.noticeCommit = await this.readOptionalJson(NOTICE_COMMIT);
     await this.flushNotices();
     this.noticeSeq = await this.lastNoticeSeq();
+    if (this.sender) {
+      this.push = new PushQueue(this, this.sender);
+      await this.push.open();
+    }
     // Any entry of that name is a suspension: a damaged one never reopens the slot to writes.
     const suspension = await fsp.lstat(this.file(SUSPENSION_FILE)).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
     if (suspension && !suspension.isFile()) throw new Error(`Home slot ${this.slot.name}: ${this.file(SUSPENSION_FILE)} is not a regular file`);
@@ -428,7 +433,7 @@ export class HomeSlot {
       try { return await fsp.lstat(this.file(name)); }
       catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
     };
-    for (const name of ['replay.log', 'alive.json', 'forward.json', 'routes.json', 'notices.jsonl', NOTICE_COMMIT]) if (await stat(name)) return true;
+    for (const name of ['replay.log', 'alive.json', 'forward.json', 'routes.json', 'notices.jsonl', 'push.json', NOTICE_COMMIT]) if (await stat(name)) return true;
     const log = await stat('log.jsonl');
     if (log && (!log.isFile() || log.size > 0)) return true;
     const records = await stat('records');
@@ -596,6 +601,30 @@ export class HomeSlot {
     }
     await fsp.unlink(this.file(NOTICE_COMMIT));
     this.noticeCommit = null;
+    this.push?.wake();
+  }
+
+  /** The notices in the queue file numbered after `after`, in order. A last line with no end is an
+   * append still under way: it is read once whole. */
+  async queuedNotices(after) {
+    let text;
+    try { text = await fsp.readFile(this.file('notices.jsonl'), 'utf8'); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    // A damaged line holds up none of the others.
+    const read = (line) => { try { return JSON.parse(line); } catch { return null; } };
+    return text.split('\n').slice(0, -1).map(read).filter((notice) => notice?.seq > after);
+  }
+
+  /** Forget a push route whose device no longer has that address, unless it was registered again
+   * since (`route` is what the push was sent by). */
+  async dropRoute(id, route) {
+    await this.lock(async () => {
+      if (this.routes.get(id) !== route) return;
+      const routes = new Map(this.routes);
+      routes.delete(id);
+      await this.saveRoutes(routes);
+      this.routes = routes;
+      this.stream.route(id, 'delete');
+    });
   }
 
   publishNotices(notices) {
@@ -1461,6 +1490,7 @@ export class HomeSlot {
   trace(what) { if (this.tracing) writeSync(2, `trace ${what}\n`); }
 
   async tickOnce() {
+    this.push?.run(); // never waited for: a push service delays nothing else
     await this.lock(async () => {
       await this.keepLease();
       await this.settle();
@@ -1580,7 +1610,7 @@ export class HomeSlot {
     return this.stopping ? AbortSignal.any([limit, this.stopping.signal]) : limit;
   }
 
-  /** At shutdown: no new forwarding pass, and the running ones stop waiting on other homes. */
+  /** At shutdown or release: no new forwarding pass or push, and the running ones stop waiting. */
   stop() {
     this.stopping ??= new AbortController();
     if (!this.stopping.signal.aborted) this.stopping.abort(new Error('the relay is closing'));
@@ -1596,6 +1626,7 @@ export class HomeSlot {
     this.stop();
     await this.forwarding;
     await Promise.allSettled([...(this.passes?.values() ?? [])]);
+    await this.push?.running;
     await this.saving;
     await this.lock(async () => {});
     await this.replayLock?.(async () => {});
@@ -1629,8 +1660,9 @@ export class HomeSlot {
     if (a.receipts?.length) {
       await this.lock(async () => {
         const back = this.wasm.call({ op: 'post_pending', state: this.state, now: this.clock(), body: b64(Buffer.from(JSON.stringify({ objects: a.receipts.slice(0, 16) }))) });
-        await this.commit(back.state);
+        await this.commit(back.state, back.notify);
         await this.materialize(back.store);
+        this.publishNotices(back.notify);
       });
     }
     if (!a.delivered) this.note(`offer ${peerId}`, `home ${peerId} did not take a forwarded object yet (${a.why}); it will be offered again`);

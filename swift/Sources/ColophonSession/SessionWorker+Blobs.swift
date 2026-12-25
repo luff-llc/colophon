@@ -70,6 +70,14 @@ extension SessionWorker {
         try storage().write([MediumWrite(path: chunk.path, bytes: chunk.bytes)])
     }
 
+    /// Seals one chunk of a published file again, byte for byte as its manifest names it, and stores it if it isn't here.
+    func restoreBlobChunk(namespace: String, digest: String, index: Int, plaintext: Data) async throws {
+        let chunk = try await requireEngine().run {
+            try $0.resealBlobChunk(namespace: namespace, digest: digest, index: UInt64(index), plaintext: plaintext)
+        }
+        try storeBlobChunk(chunk)
+    }
+
     private func blobManifestLocked(_ engine: ColophonEngine, namespace: String, digest: String) async throws -> BlobManifestInfo {
         let text = try await engine.run { try $0.blobManifestJson(namespace: namespace, digest: digest) }
         guard let info = Self.parseManifest(text) else { throw BlobError.unpublished }

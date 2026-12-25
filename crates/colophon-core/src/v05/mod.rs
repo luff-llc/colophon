@@ -80,6 +80,8 @@ pub enum Reason {
     /// §7.1, §7.2, §19: a slot's secret is wrong or missing, or an opened seed does not
     /// derive the keyring's vault.
     VaultLocked,
+    /// The record has changed since the write was decided on (a kind's `basis`): read it again.
+    Outdated,
 }
 impl Reason {
     /// The reason's protocol spelling, without the `refused:` prefix.
@@ -104,6 +106,7 @@ impl Reason {
             Self::InvalidPayload => "invalidPayload",
             Self::CaveatedLive => "caveatedLive",
             Self::VaultLocked => "vaultLocked",
+            Self::Outdated => "outdated",
         }
     }
 }
