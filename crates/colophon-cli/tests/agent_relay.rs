@@ -321,10 +321,9 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
         let suggests = Allowed::suggesting();
         assert_eq!(agents(chat(&suggests, "list", json!({}))), ["garden__agent_look", "garden__agent_answer"]);
         // The agent's tools are this app's and no other's, whatever name is called.
-        for other in ["notes__agent_look", "library__agent_look", "garden__notes__agent_look", "garden__agent_other"] {
+        for other in ["notes__agent_look", "library__agent_look", "garden__notes__agent_look", "garden__agent_other", "plain:agent_look"] {
             assert_eq!(chat(&suggests, other, json!({}))["reason"], "outOfScope", "{other}");
         }
-        assert_eq!(chat(&suggests, "plain:agent_look", json!({}))["ok"], true, "the name before");
         for tool in ["agent_next", "agent_give_up", "agent_take"] {
             assert_eq!(chat(&suggests, tool, json!({"job": id, "change": "x.0"}))["reason"], "outOfScope");
         }

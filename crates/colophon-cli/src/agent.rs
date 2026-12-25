@@ -640,13 +640,10 @@ pub(crate) fn chat_tools(brief: &Brief, reach: Reach) -> Vec<Spec> {
     own.iter().map(|t| Spec { name: named(&t.name), description: told(&t.description), ..t.clone() }).collect()
 }
 
-/// The agent's own name for a tool that a chat app calls; None for one that isn't the agent's, or is another section's.
+/// The agent's own name for a tool that a chat app calls; None for one that isn't the agent's, or names
+/// another section or none: a relay counts a tool by its section.
 pub(crate) fn from_chat_tool<'t>(brief: &Brief, tool: &'t str) -> Option<&'t str> {
-    let name = match tool.split_once("__") {
-        Some((section, name)) if section == brief.namespace => name,
-        Some(_) => return None,
-        None => tool,
-    };
+    let (_, name) = tool.split_once("__").filter(|(section, _)| *section == brief.namespace)?;
     matches!(name, "agent_next" | "agent_look" | "agent_answer" | "agent_give_up" | "agent_take").then_some(name)
 }
 
