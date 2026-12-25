@@ -162,7 +162,7 @@ struct WaitingChangesToldTests {
                        WaitingChange(id: "access", by: "k", issuedMs: 0, dueMs: 7_000_000, admits: [.init(id: "m", label: "Phone")]),
                        WaitingChange(id: "mine", by: "k", issuedMs: 0, dueMs: 7_000_000, homes: true)]
         let notices = Notices(pending: [pending("p1", vetoable: true), pending("p2", vetoable: false, fullSet: true)], activations: [], owed: [],
-                              controllersWithoutSlot: [], vaultRetiring: false, noHome: false)
+                              controllersWithoutSlot: [], vaultRetiring: false, noHome: false, cameSecond: nil)
         func date(_ seconds: Double) -> String { Date(timeIntervalSince1970: seconds).formatted(date: .abbreviated, time: .shortened) }
         let all = GateModel.waitingNotifications(SessionNotices(notices: notices, waiting: changes, mayCancelWaiting: true, madeHere: ["mine"]))
         let words = Dictionary(uniqueKeysWithValues: all.map { ($0.change, $0) })
@@ -173,7 +173,7 @@ struct WaitingChangesToldTests {
         let unrecorded = Pending(digest: "p3", by: "k", signers: [], issuedMs: 0, anchorSeq: 1, firstSeenSeq: nil, dueMs: nil, vetoDeadlineMs: nil,
                                  fullSet: nil, components: ["controllers"], removes: [], adds: ["k2"], vetoes: [], vetoable: false)
         #expect(GateModel.waitingNotifications(SessionNotices(notices: Notices(pending: [unrecorded], activations: [], owed: [], controllersWithoutSlot: [],
-                                                                               vaultRetiring: false, noHome: false))).isEmpty, "told of once it has a time")
+                                                                               vaultRetiring: false, noHome: false, cameSecond: nil))).isEmpty, "told of once it has a time")
         let ours = GateModel.waitingNotifications(SessionNotices(notices: notices, waiting: changes), mine: ["k2", "k3"])
         #expect(ours.filter { ["p1", "key"].contains($0.change) }.allSatisfy { $0.title == "Your new key is waiting" }, "the card's own title")
         // Only a change of keys is called one.
@@ -182,7 +182,7 @@ struct WaitingChangesToldTests {
             let change = Pending(digest: "p4", by: "k", signers: [], issuedMs: 0, anchorSeq: 1, firstSeenSeq: 1, dueMs: 1, vetoDeadlineMs: nil,
                                  fullSet: nil, components: components, removes: [], adds: [], vetoes: [], vetoable: false)
             #expect(GateModel.waitingNotifications(SessionNotices(notices: Notices(pending: [change], activations: [], owed: [], controllersWithoutSlot: [],
-                                                                                   vaultRetiring: false, noHome: false))).map(\.title) == [title])
+                                                                                   vaultRetiring: false, noHome: false, cameSecond: nil))).map(\.title) == [title])
         }
         for change in words.values { #expect(!["Laptop", "Tablet", "Phone"].contains { (change.title + change.body).contains($0) }) }
     }

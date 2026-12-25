@@ -312,6 +312,9 @@ pub struct StateFile {
     /// The newest change `colophon changes` has shown (spec §17.5's marker).
     #[serde(default)]
     pub shown_seq: u64,
+    /// The changes that came second the person has answered (`Account::answer_came_second`).
+    #[serde(default)]
+    pub answered_second: std::collections::BTreeSet<String>,
 }
 
 /// Read the state file; none yet is an empty state.

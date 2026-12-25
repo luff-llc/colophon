@@ -14,7 +14,9 @@ use colophon_core::v05::account::{
     CallResult, Changes, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
 use colophon_core::v05::engine::exchange::{Fault, Method, Step};
-use colophon_core::v05::engine::{Engine, EngineOptions};
+use colophon_core::v05::encoding::bounds::AUTHORITY_BODY;
+use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
+use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::account::ListGroup;
 use colophon_core::v05::readers::any_in_use;
@@ -274,6 +276,59 @@ pub(crate) const MCP_APP: &str = "colophon MCP server";
 /// How often a server that can't follow the library repeats that on standard error.
 const SAY_BEHIND_MS: i64 = 3_600_000;
 
+/// Changes of the library made by its key on this computer hold for its devices here at once, sent or not: one
+/// writes nothing for someone the person has just removed. An entry is taken only where it goes on from one the device
+/// has, since the key's folder can be behind, or on a change that came second.
+fn take_own_changes(dir: &MemberDir, replica: &Replica) -> CliResult<()> {
+    let seq = |path: &str| match paths::classify(path) {
+        Some(paths::Kind::Authority(seq)) => Some(seq),
+        _ => None,
+    };
+    let entry = |bytes: &[u8]| {
+        let envelope = AuthEnvelope::parse(bytes, AUTHORITY_BODY, 2 * AUTHORITY_BODY, false).ok()?;
+        Some((envelope.digest, envelope.value["previous"].as_str().map(String::from)))
+    };
+    let read = |from: &Replica, path: &str| from.read(path).map_err(|e| CliError::local(e.0));
+    let here = replica.listing()?;
+    let last = here.iter().filter_map(|p| seq(p)).max().unwrap_or(0);
+    for owner in crate::dir::list_members(&dir.root)? {
+        if owner.account != dir.account || !MemberFile::load(&owner).is_ok_and(|m| m.controller && m.joined) {
+            continue;
+        }
+        let theirs = Replica::snapshot(&owner)?;
+        let listing = theirs.listing()?;
+        let mut newer: Vec<(u64, &String)> = listing.iter().filter_map(|p| Some((seq(p)?, p))).collect();
+        newer.retain(|(at, _)| *at > last);
+        if newer.is_empty() {
+            continue;
+        }
+        newer.sort();
+        let mut joins = BTreeSet::new();
+        for path in here.iter().filter(|p| seq(p) == Some(last)) {
+            joins.extend(entry(&read(replica, path)?).map(|(digest, _)| digest));
+        }
+        let mut stores = Vec::new();
+        for (_, path) in newer {
+            let bytes = read(&theirs, path)?;
+            if let Some((digest, Some(previous))) = entry(&bytes) {
+                if joins.contains(&previous) {
+                    joins.insert(digest);
+                    stores.push((path.clone(), bytes));
+                }
+            }
+        }
+        if !stores.is_empty() {
+            // What a change waited on, and which homes recorded it, are files beside it.
+            let beside = |p: &&String| matches!(paths::classify(p), Some(paths::Kind::Pending | paths::Kind::Receipt));
+            for path in listing.iter().filter(beside).filter(|p| here.binary_search(p).is_err()) {
+                stores.push((path.clone(), read(&theirs, path)?));
+            }
+            return replica.store_together(&stores);
+        }
+    }
+    Ok(())
+}
+
 /// The engine over a member's replica, unlocked for the parts its file names.
 fn open_engine(
     replica: &Replica,
@@ -296,6 +351,7 @@ fn open_engine(
     let mut engine =
         Engine::open_owned(replica.clone(), replica.listing()?, me, options, saved, now)?;
     engine.set_app(app, env!("CARGO_PKG_VERSION"));
+    engine.answer_came_second(state.answered_second.iter().cloned());
     if member.controller {
         // A limited approver lets others in and opens nothing itself.
         if crate::second_key::approver_grant(engine.account(), &member.member).is_some() {
@@ -346,6 +402,9 @@ impl Session {
         } else {
             Replica::snapshot(&dir)?
         };
+        if persist && !member.controller {
+            take_own_changes(&dir, &replica)?;
+        }
         let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, APP, env.now())?;
         // The ledger is restored after the records are loaded, so a reservation whose record
         // the replica holds is settled at once.
@@ -979,21 +1038,34 @@ impl Session {
     /// what is due (`Account::begin_upkeep`) and publishes that too, except in a command that
     /// only reads ([`Reading`]), which says once that it is due.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
+        let before = self.came_second();
         let mut out = self.exchange(env)?;
         // Access given since this member joined: open those parts too, and read them.
         if out.stopped.is_none() && self.open_new_parts(env)? {
             out = self.exchange(env)?;
         }
-        if !self.member.controller || out.stopped.is_some() || !out.faults.is_empty() {
-            return Ok(out);
+        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() {
+            self.keep_up(env, &mut out)?;
         }
+        // Said on the sync that took the other device's change. `colophon changes` tells it until it is seen.
+        let second = self.came_second();
+        if second != before {
+            if let Some(words) = crate::changes::second_words(self, &second) {
+                env.say(&words);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Do what is due and publish it, or in a command that only reads say once that it is due.
+    fn keep_up(&mut self, env: &mut Env, out: &mut Synced) -> CliResult<()> {
         if Reading::active() {
             let me = [self.id().to_owned()];
             if !self.said_upkeep && matches!(self.engine.account().begin_upkeep(&me, fresh()?), Ok(Some(_))) {
                 self.said_upkeep = true;
                 env.say("The library's keys need renewing. `colophon sync` does that; this command only reads.");
             }
-            return Ok(out);
+            return Ok(());
         }
         let (done, said) = self.upkeep()?;
         for line in &said {
@@ -1006,7 +1078,12 @@ impl Session {
             out.faults.extend(after.faults);
             out.warnings.extend(after.warnings);
         }
-        Ok(out)
+        Ok(())
+    }
+
+    pub(crate) fn came_second(&self) -> colophon_core::v05::account::CameSecond {
+        let told = self.engine.notices(0, &Default::default(), &[]);
+        told.came_second.unwrap_or_default()
     }
 
     /// A sync's failure, said as [`Session::not_following`] when the engine got no further with

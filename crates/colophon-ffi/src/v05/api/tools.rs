@@ -251,7 +251,7 @@ pub(crate) struct ListState {
 /// The group being made: its place in the list and its suggestion's ID.
 enum Group {
     None,
-    Begun(usize, String, PendingAction),
+    Begun(usize, String, Box<PendingAction>),
     Finished(usize, String),
 }
 
@@ -266,7 +266,7 @@ impl ListState {
         let Some(at) = list.groups.iter().position(|g| g.proposal.is_none()) else { return Ok(Vec::new()) };
         let (id, action) = engine.begin_group(&list.groups[at], seed)?.map_err(|d| AccountError::denied(&d.reason, &d.detail))?;
         let steps = cv::steps(action.steps());
-        self.group = Group::Begun(at, id, action);
+        self.group = Group::Begun(at, id, Box::new(action));
         Ok(steps)
     }
 
@@ -275,7 +275,7 @@ impl ListState {
         match std::mem::replace(&mut self.group, Group::None) {
             Group::Begun(at, id, action) => {
                 self.group = Group::Finished(at, id);
-                Ok(action)
+                Ok(*action)
             }
             other => {
                 self.group = other;

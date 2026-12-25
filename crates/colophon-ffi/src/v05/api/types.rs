@@ -567,6 +567,32 @@ record! {
     }
 }
 record! {
+    /// One change of the library made here that did not happen.
+    pub struct LostChange {
+        pub id: String,
+        /// What it was, as the library's story names it (`revoked`, `granted`, `law`).
+        pub event: String,
+        /// The same in words, with names.
+        pub text: String,
+    }
+}
+record! {
+    /// What came of changes made here that lost to another device's. The person makes a change again if they still
+    /// want it.
+    pub struct CameSecond {
+        /// The changes that did not happen and the person has not answered, oldest first.
+        pub changes: Vec<LostChange>,
+        /// The members and keys whose reading these changes ended, and who read on.
+        pub still_in: Vec<String>,
+        /// How many records written since are on this device only, for the sections those read. None goes out until the person
+        /// ends that reading again, or answers with `answer_came_second`.
+        pub held: u64,
+        /// How many records this device wrote under a change that came second and that the library can't take. No
+        /// other device reads them, and this one doesn't show them.
+        pub waiting: u64,
+    }
+}
+record! {
     /// What the person must be shown (§17.5).
     pub struct Notices {
         pub pending: Vec<Pending>,
@@ -575,6 +601,7 @@ record! {
         pub controllers_without_slot: Vec<String>,
         pub vault_retiring: bool,
         pub no_home: bool,
+        pub came_second: Option<CameSecond>,
     }
 }
 record! {

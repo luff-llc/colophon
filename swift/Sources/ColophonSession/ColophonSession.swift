@@ -966,6 +966,11 @@ import Observation
     public func acknowledgeActivation(seq: UInt64) async {
         do { apply(try await worker.acknowledgeActivation(seq: seq)) } catch { lastError = error.localizedDescription }
     }
+    /// Records that the person was told of these changes that came second (`notices.cameSecond`, by ID). Who they would
+    /// have ended may stay, so what was held back for that goes out.
+    public func answerCameSecond(_ changes: [String]) async {
+        do { apply(try await worker.answerCameSecond(changes)); requestSync() } catch { lastError = error.localizedDescription }
+    }
     /// How many homes hold a verified receipt for a transition, out of how many the account names.
     public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }
 

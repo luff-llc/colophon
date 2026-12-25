@@ -40,6 +40,17 @@ enum NoticeWords {
     /// Shown while more than one change waits: calling one off calls them all off.
     static let stopsAll = "\(LibraryFlowWords.StopChange.button) stops every change that is waiting, not only this one."
 
+    static let cameSecond = "A change you made didn’t happen"
+    static let cameSecondWhy = "Another of your devices changed the library first. Make your change again if you still want it."
+    static let writingWaits = "Some of what you wrote here is waiting"
+    static func held(_ count: UInt64) -> String {
+        "What you write on this device stays here until you remove them again or let them stay."
+            + (count == 0 ? "" : count == 1 ? " 1 thing is waiting." : " \(count) things are waiting.")
+    }
+    static func waits(_ count: UInt64) -> String {
+        (count == 1 ? "1 thing" : "\(count) things") + " you wrote on this device after a change that didn’t happen can’t reach your other devices yet. Nothing is deleted."
+    }
+
     // Why a notice's button didn't finish (`LibraryActionModel`), never the error's own text.
     static let offline = "Couldn’t reach your home, so nothing was sent. Try again when this device is online."
     static let needsKey = "Only a device that can change your library’s keys can do this, such as the one that made it."

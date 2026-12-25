@@ -555,7 +555,9 @@ impl MemSource {
     pub fn put(&self, path: &str, bytes: Vec<u8>) {
         let mut i = self.inner.lock().unwrap();
         *i.versions.entry(path.to_string()).or_default() += 1;
-        i.files.insert(path.to_string(), bytes);
+        let old = i.files.insert(path.to_string(), bytes);
+        // An entry is written once, as on any device's storage.
+        assert!(old.is_none_or(|old| !path.starts_with("authority/") || old == i.files[path]), "{path}");
     }
     pub fn get(&self, path: &str) -> Option<Vec<u8>> {
         self.inner.lock().unwrap().files.get(path).cloned()
@@ -669,6 +671,7 @@ pub fn shuffled<T: Clone>(items: &[T], mut seed: u64) -> Vec<T> {
 // A simulated home: the relay's wire (0.3 §8, 0.5 §14) over `history::home` admission.
 
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
+use colophon_core::v05::readers;
 use colophon_core::v05::engine::Engine as AccountEngine;
 use colophon_core::v05::history::home::{
     admit as home_admit, admit_pending_batch, HomeState, ServingInterval,
@@ -702,6 +705,8 @@ pub struct SimHome {
     /// Answer 401 to every request a real home guards (§13.4, §14) that carries no
     /// `Authorization: Colophon` call. The call itself is not judged here.
     pub require_calls: bool,
+    /// Says that it reads what this version writes, as a home of this version does.
+    pub up_to_date: bool,
     /// Serve the 0.6 stream: `POST /stream/ticket` and [`SimHome::stream_connect`]. Off, the
     /// ticket route answers 404, as a 0.5 home does.
     pub stream: bool,
@@ -777,6 +782,7 @@ impl SimHome {
             batch: true,
             batch_budget: 4 * 1024 * 1024,
             require_calls: false,
+            up_to_date: false,
             stream: true,
             tickets: BTreeMap::new(),
             minted: 0,
@@ -973,6 +979,15 @@ impl SimConn {
 }
 impl Wire for SimHome {
     fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+        let mut answer = self.answer(host, req, now_ms);
+        if self.up_to_date {
+            answer.headers.push((readers::HEADER.into(), readers::READS.to_string()));
+        }
+        answer
+    }
+}
+impl SimHome {
+    fn answer(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
         let rest = req
             .url
             .strip_prefix(&self.base)

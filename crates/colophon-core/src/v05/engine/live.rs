@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 pub struct PendingLive {
     step: SigningStep,
     body: Vec<u8>,
+    /// The entry it was prepared on.
+    on: Option<String>,
     state_path: String,
     history_path: String,
     /// The predecessor's retained copy, `(ops path, exact bytes)`, when this write continues a
@@ -353,6 +355,7 @@ impl<S: RecordSource> Engine<S> {
         Ok(Ok(PendingLive {
             step,
             body,
+            on: self.account.branch_digests().last().cloned(),
             history_path: format!("history/{author}/{namespace}/{generation:012}-{id}.json"),
             state_path,
             retain,
@@ -374,6 +377,7 @@ impl<S: RecordSource> Engine<S> {
         if self.account.is_closing() {
             return Err(crate::v05::Failure::Refused(crate::v05::Reason::NotGranted));
         }
+        self.account.refuse_if_replaced(pending.on.as_ref())?;
         require(
             signature.assertion.is_none() && signature.signature.len() == 64,
             "a live header is signed raw",

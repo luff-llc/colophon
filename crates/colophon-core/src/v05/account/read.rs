@@ -301,6 +301,8 @@ pub struct Notices {
     pub vault_retiring: bool,
     /// The account has no home: no witness of time or order (§13.1).
     pub no_home: bool,
+    /// Changes made here that lost to another device's, and what this member wrote since.
+    pub came_second: Option<super::CameSecond>,
     /// Semantic warning codes for the law in force.
     pub law_warnings: Vec<String>,
 }
@@ -595,8 +597,9 @@ impl Account {
     /// ([`Account::begin_upkeep`]): now, or the start of its next turn. The owners' devices take
     /// turns by the clock, each for [`UPKEEP_TURN_MS`]. Devices that hold the same entries so never
     /// record the same thing at once, and one that is gone, or can't, costs the others only its
-    /// turns. No order repeats, so a device that syncs every ten minutes, or every hour, meets its
-    /// turn too.
+    /// turns. Turns are drawn, not dealt in order, so a device that syncs at a fixed interval meets
+    /// its turn sooner or later, with no bound: one of two that syncs every ten minutes waits about
+    /// 25 minutes on average, and past two hours about once in 500 times.
     ///
     /// Only a key that changes the library and asks nobody has turns: `None` for a passkey and a
     /// recovery kit. Nor does one that can't open the library alone, unless none can.
@@ -1450,6 +1453,7 @@ impl Account {
                 .collect(),
             vault_retiring: st.vault_retiring(),
             no_home: st.current_homes().is_empty(),
+            came_second: self.came_second(),
             law_warnings: st
                 .law_warning_codes()
                 .into_iter()
@@ -2081,23 +2085,75 @@ impl Account {
         (event, format!("{who} {}{asked}.", text.join(", ")))
     }
 
+    fn label_of(&self, id: &str) -> String {
+        let st = self.d.auth.state();
+        st.signer_directory()
+            .get(id)
+            .map(|c| shown(c.label()))
+            .or_else(|| {
+                st.members()
+                    .iter()
+                    .find(|m| m.request.member_id() == id)
+                    .map(|m| shown(&m.request.label))
+            })
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    /// One authority entry in the story: what it did, as a code and in words.
+    pub(super) fn entry_line(&self, v: &Value) -> (&'static str, String) {
+        let label_of = |id: &str| self.label_of(id);
+        let who = label_of(v["by"].as_str().unwrap_or_default());
+        let kind = v["kind"].as_str().unwrap_or("unknown");
+        let subject = v["member"].as_str();
+        match kind {
+            "genesis" => (
+                "created",
+                format!("{who} created this account. Its namespaces are sealed with keys only its members hold."),
+            ),
+            "rekey" => ("rekeyed", format!("{who} introduced new namespace keys.")),
+            "grant" => {
+                let granted = v
+                    .get("request")
+                    .and_then(Value::as_str)
+                    .and_then(|r| decode_base64(r, bounds::REQUEST_BODY * 2).ok())
+                    .and_then(|r| crate::v05::members::Request::parse(&r, true).ok());
+                match granted {
+                    Some(r) => (
+                        "granted",
+                        format!(
+                            "{who} let {} {}.",
+                            shown(&r.label),
+                            english_access(r.terms.records().unwrap_or_default())
+                        ),
+                    ),
+                    None => ("granted", format!("{who} admitted a member.")),
+                }
+            }
+            "widen" => ("widened", format!("{who} gave a key access to more of the library.")),
+            "renew" => ("renewed", format!("{who} extended a member's access.")),
+            "revoke" => (
+                "revoked",
+                format!(
+                    "{who} ended {}'s access.",
+                    subject.map(label_of).unwrap_or_default()
+                ),
+            ),
+            "law" => self.law_line(v, &who, &label_of),
+            "endSessions" => ("sessionsEnded", format!("{who} ended a member's sessions.")),
+            "keyring" => ("keyring", format!("{who} changed the keyring.")),
+            "vault" => ("vault", format!("{who} rotated the vault.")),
+            "suspend" => ("suspended", format!("{who} suspended a key while a change is pending.")),
+            "activate" => ("activated", format!("A pending change proposed by {who} took effect.")),
+            "vetoed" => ("vetoed", format!("A pending change proposed by {who} was vetoed.")),
+            "final" => ("final", "An activation became final.".to_string()),
+            other => ("entry", format!("{who} recorded a {other} entry.")),
+        }
+    }
+
     /// The plain-language story: authority entries in order, then what each member wrote,
     /// with held and refused records marked.
     pub fn ledger(&self) -> Vec<LedgerEntry> {
-        let st = self.d.auth.state();
-        let label_of = |id: &str| -> String {
-            st.signer_directory()
-                .get(id)
-                .map(|c| shown(c.label()))
-                .or_else(|| {
-                    st.members()
-                        .iter()
-                        .find(|m| m.request.member_id() == id)
-                        .map(|m| shown(&m.request.label))
-                })
-                .unwrap_or_else(|| id.to_string())
-        };
-        let kinds = entry_kinds(&self.objects, &self.d.verdict.branch);
+        let label_of = |id: &str| self.label_of(id);
         let mut by_digest: BTreeMap<String, AuthEnvelope> = BTreeMap::new();
         for b in &self.objects.entries {
             if let Ok(e) = AuthEnvelope::parse(
@@ -2126,51 +2182,8 @@ impl Account {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            let kind = kinds.get(d).map(String::as_str).unwrap_or("unknown");
             let subject = v.get("member").and_then(Value::as_str).map(str::to_string);
-            let (event, text) = match kind {
-                "genesis" => (
-                    "created",
-                    format!("{who} created this account. Its namespaces are sealed with keys only its members hold."),
-                ),
-                "rekey" => ("rekeyed", format!("{who} introduced new namespace keys.")),
-                "grant" => {
-                    let granted = v
-                        .get("request")
-                        .and_then(Value::as_str)
-                        .and_then(|r| decode_base64(r, bounds::REQUEST_BODY * 2).ok())
-                        .and_then(|r| crate::v05::members::Request::parse(&r, true).ok());
-                    match granted {
-                        Some(r) => (
-                            "granted",
-                            format!(
-                                "{who} let {} {}.",
-                                shown(&r.label),
-                                english_access(r.terms.records().unwrap_or_default())
-                            ),
-                        ),
-                        None => ("granted", format!("{who} admitted a member.")),
-                    }
-                }
-                "widen" => ("widened", format!("{who} gave a key access to more of the library.")),
-                "renew" => ("renewed", format!("{who} extended a member's access.")),
-                "revoke" => (
-                    "revoked",
-                    format!(
-                        "{who} ended {}'s access.",
-                        subject.as_deref().map(label_of).unwrap_or_default()
-                    ),
-                ),
-                "law" => self.law_line(v, &who, &label_of),
-                "endSessions" => ("sessionsEnded", format!("{who} ended a member's sessions.")),
-                "keyring" => ("keyring", format!("{who} changed the keyring.")),
-                "vault" => ("vault", format!("{who} rotated the vault.")),
-                "suspend" => ("suspended", format!("{who} suspended a key while a change is pending.")),
-                "activate" => ("activated", format!("A pending change proposed by {who} took effect.")),
-                "vetoed" => ("vetoed", format!("A pending change proposed by {who} was vetoed.")),
-                "final" => ("final", "An activation became final.".to_string()),
-                other => ("entry", format!("{who} recorded a {other} entry.")),
-            };
+            let (event, text) = self.entry_line(v);
             lines.push((
                 (seq, 0, String::new()),
                 LedgerEntry {

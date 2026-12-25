@@ -953,6 +953,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_advance(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_answer_came_second(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_apply_live(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_apply_paths(
@@ -1670,6 +1672,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_advance(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_answer_came_second(`ptr`: Long,`changes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_apply_live(`ptr`: Long,`candidates`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_apply_paths(`ptr`: Long,`paths`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2767,6 +2771,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_advance() and 0xFFFF) != 25292) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_answer_came_second() and 0xFFFF) != 63905) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_apply_live() and 0xFFFF) != 17019) {
@@ -5332,6 +5339,12 @@ public interface AccountEngineInterface {
     fun `advance`(`nowMs`: kotlin.Long): Changes
     
     /**
+     * The changes that came second (`Notices.came_second`) the person has answered, by ID: they were told, and who a
+     * change would have ended may stay. The host keeps the IDs and gives all of them before the first exchange.
+     */
+    fun `answerCameSecond`(`changes`: List<kotlin.String>)
+    
+    /**
      * Hold live candidates the host fetched (`path`, `bytes`).
      */
     fun `applyLive`(`candidates`: List<Store>): Changes
@@ -6376,6 +6389,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     }
     )
     }
+    
+
+    
+    /**
+     * The changes that came second (`Notices.came_second`) the person has answered, by ID: they were told, and who a
+     * change would have ended may stay. The host keeps the IDs and gives all of them before the first exchange.
+     */
+    @Throws(AccountException::class)override fun `answerCameSecond`(`changes`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_answer_came_second(
+        it,
+        
+        FfiConverterSequenceString.lower(`changes`),_status)
+}
+    }
+    
     
 
     
@@ -17140,6 +17171,72 @@ public object FfiConverterTypeCallTarget: FfiConverterRustBuffer<CallTarget> {
 
 
 /**
+ * What came of changes made here that lost to another device's. The person makes a change again if they still
+ * want it.
+ */
+data class CameSecond (
+    /**
+     * The changes that did not happen and the person has not answered, oldest first.
+     */
+    val `changes`: List<LostChange>
+    , 
+    /**
+     * The members and keys whose reading these changes ended, and who read on.
+     */
+    val `stillIn`: List<kotlin.String>
+    , 
+    /**
+     * How many records written since are on this device only, for the sections those read. None goes out until the person
+     * ends that reading again, or answers with `answer_came_second`.
+     */
+    val `held`: kotlin.ULong
+    , 
+    /**
+     * How many records this device wrote under a change that came second and that the library can't take. No
+     * other device reads them, and this one doesn't show them.
+     */
+    val `waiting`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCameSecond: FfiConverterRustBuffer<CameSecond> {
+    override fun read(buf: ByteBuffer): CameSecond {
+        return CameSecond(
+            FfiConverterSequenceTypeLostChange.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CameSecond) = (
+            FfiConverterSequenceTypeLostChange.allocationSize(value.`changes`) +
+            FfiConverterSequenceString.allocationSize(value.`stillIn`) +
+            FfiConverterULong.allocationSize(value.`held`) +
+            FfiConverterULong.allocationSize(value.`waiting`)
+    )
+
+    override fun write(value: CameSecond, buf: ByteBuffer) {
+            FfiConverterSequenceTypeLostChange.write(value.`changes`, buf)
+            FfiConverterSequenceString.write(value.`stillIn`, buf)
+            FfiConverterULong.write(value.`held`, buf)
+            FfiConverterULong.write(value.`waiting`, buf)
+    }
+}
+
+
+
+/**
  * What a call changed in the account.
  */
 data class Changes (
@@ -19192,6 +19289,58 @@ public object FfiConverterTypeLiveWritten: FfiConverterRustBuffer<LiveWritten> {
 
 
 /**
+ * One change of the library made here that did not happen.
+ */
+data class LostChange (
+    val `id`: kotlin.String
+    , 
+    /**
+     * What it was, as the library's story names it (`revoked`, `granted`, `law`).
+     */
+    val `event`: kotlin.String
+    , 
+    /**
+     * The same in words, with names.
+     */
+    val `text`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLostChange: FfiConverterRustBuffer<LostChange> {
+    override fun read(buf: ByteBuffer): LostChange {
+        return LostChange(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LostChange) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`event`) +
+            FfiConverterString.allocationSize(value.`text`)
+    )
+
+    override fun write(value: LostChange, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`event`, buf)
+            FfiConverterString.write(value.`text`, buf)
+    }
+}
+
+
+
+/**
  * A namespace whose fold changed, with its new revision.
  */
 data class NamespaceRevision (
@@ -19247,6 +19396,8 @@ data class Notices (
     val `vaultRetiring`: kotlin.Boolean
     , 
     val `noHome`: kotlin.Boolean
+    , 
+    val `cameSecond`: CameSecond?
     
 ){
     
@@ -19269,6 +19420,7 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterSequenceString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeCameSecond.read(buf),
         )
     }
 
@@ -19278,7 +19430,8 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterSequenceTypeOwed.allocationSize(value.`owed`) +
             FfiConverterSequenceString.allocationSize(value.`controllersWithoutSlot`) +
             FfiConverterBoolean.allocationSize(value.`vaultRetiring`) +
-            FfiConverterBoolean.allocationSize(value.`noHome`)
+            FfiConverterBoolean.allocationSize(value.`noHome`) +
+            FfiConverterOptionalTypeCameSecond.allocationSize(value.`cameSecond`)
     )
 
     override fun write(value: Notices, buf: ByteBuffer) {
@@ -19288,6 +19441,7 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterSequenceString.write(value.`controllersWithoutSlot`, buf)
             FfiConverterBoolean.write(value.`vaultRetiring`, buf)
             FfiConverterBoolean.write(value.`noHome`, buf)
+            FfiConverterOptionalTypeCameSecond.write(value.`cameSecond`, buf)
     }
 }
 
@@ -25515,6 +25669,38 @@ public object FfiConverterOptionalTypeCallNeed: FfiConverterRustBuffer<CallNeed?
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeCameSecond: FfiConverterRustBuffer<CameSecond?> {
+    override fun read(buf: ByteBuffer): CameSecond? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCameSecond.read(buf)
+    }
+
+    override fun allocationSize(value: CameSecond?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCameSecond.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CameSecond?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCameSecond.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeController: FfiConverterRustBuffer<Controller?> {
     override fun read(buf: ByteBuffer): Controller? {
         if (buf.get().toInt() == 0) {
@@ -26617,6 +26803,34 @@ public object FfiConverterSequenceTypeLiveVerdict: FfiConverterRustBuffer<List<L
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeLiveVerdict.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeLostChange: FfiConverterRustBuffer<List<LostChange>> {
+    override fun read(buf: ByteBuffer): List<LostChange> {
+        val len = buf.getInt()
+        return List<LostChange>(len) {
+            FfiConverterTypeLostChange.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LostChange>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLostChange.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LostChange>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLostChange.write(it, buf)
         }
     }
 }

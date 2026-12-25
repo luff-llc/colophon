@@ -89,6 +89,7 @@ keeping a library (in its own --dir):
   changes [--keep]    what is waiting to change in the library (new keys, homes, access) and
                       when each takes effect, and what changed that no key here signed
   changes refuse <id> say no to a waiting change of keys or homes, before its deadline
+  changes let-stay    whoever a change that did not happen would have ended may stay in the library
   purchases           what the library's purchases cover, which app bought each, until when,
                       and whether it is live or ended (no receipt is printed)
   conflicts           what was changed on two devices at once and kept aside (a book's

@@ -364,6 +364,9 @@ fn a_computer_that_cannot_follow_says_so_and_still_reads_its_copy() {
         .find(|m| m["member"] == "helper").unwrap()["memberId"].as_str().unwrap().to_owned();
     let proof = rig.ok(&["--as", "owner", "members", "link", &helper, "--project", &account]);
     rig.ok(&["--as", "owner", "members", "link", &helper, "--proof", proof.value["proof"].as_str().unwrap()]);
+    // Made on another computer: a key's own change holds at once for its devices here.
+    let owner = MemberDir::new(&rig.root, &account, "owner").unwrap().path;
+    std::fs::remove_dir_all(owner).unwrap();
     rig.world.borrow_mut().withholds = true;
     let since = rig.clock.get();
     let e = rig.cli(&["--as", "helper", "sync"]).unwrap_err();
