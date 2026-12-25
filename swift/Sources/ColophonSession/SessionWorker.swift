@@ -345,17 +345,19 @@ actor SessionWorker {
     static let packBatch = 1_000
     func packRecords() async {
         looseWrites = 0
-        // Only once every version in use on the library's devices reads packed records: the folder may be shared with one
-        // that doesn't. The saved state is this app's own, so it is still compacted.
-        guard let open = engine, (try? await open.run({ try $0.mayPack() })) == true else { return await compactIfWanted() }
+        guard let open = engine else { return }
+        // Loose records are packed only once every version in use on the library's devices reads packed records: the folder
+        // may be shared with one that doesn't. Packs already here are merged either way, which shuts out nobody else, and
+        // the saved state is this app's own.
+        let mayPack = (try? await open.run { try $0.mayPack() }) == true
         // In short batches, off the worker: packing never changes what the engine reads (a record keeps its bytes; only
         // its version token moves), so it needs the folder's own lock, not this worker's gate. Run through the gate, the
         // batches held every worker step behind them (a load waited 4.9 s at 40,000). Each batch holds the folder's lock
         // briefly; a busy folder (another process writing) is tried again a few times before the job gives up.
         guard let folder = try? storage() as? FolderMedium,
               let (all, merges) = try? await Task.detached(priority: .background, operation: {
-                  (try folder.packablePaths(), folder.hasPacksToMerge())
-              }).value, all.count >= 256 || merges else { return }
+                  try (mayPack ? folder.packablePaths() : [], folder.hasPacksToMerge())
+              }).value, all.count >= 256 || merges else { return await compactIfWanted() }
         // One walk for the whole job: each run walked 40,000 loose files again, most of its time.
         var next = all.count >= 256 ? all.startIndex : all.endIndex
         var busy = 0

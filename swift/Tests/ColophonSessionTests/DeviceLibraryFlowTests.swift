@@ -2549,7 +2549,16 @@ import ColophonHosts
         // substitute a new proposal for the one the person saw.
         let original = try await session.suggestions(in: "library")
         let registration = try #require(original.first { $0.kind == "app" })
-        try await session.resolve([registration], accept: false, observed: session.observedRevision)
+        // The answer first marks this device as the owner's, and with no home that takes an entry older versions can't read.
+        // The apps here never said which version they are, so they are named, and nothing changes until the person agrees.
+        var left: [LibraryLeftBehind] = []
+        do {
+            try await session.resolve([registration], accept: false, observed: session.observedRevision)
+            Issue.record("Left apps behind without a word")
+        } catch SessionError.leavesBehind(let who) { left = who }
+        #expect(Set(left.map(\.name)) == ["Book helper", "Claude Code", "Bluebird"])
+        #expect(try await session.suggestions(in: "library").count == 2)
+        try await session.resolve([registration], accept: false, observed: session.observedRevision, leaveBehind: left)
         // Preserve the original pair even when the player sends a replacement registration.
         let selection = try #require(original.first { $0.kind == "default" })
         #expect(try await session.worker.suggestionOutcome(

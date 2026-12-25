@@ -320,8 +320,15 @@ import Observation
     /// `claimed`, when given, is the operation's signed `created` instead of now: an app importing old data (a
     /// note written years ago) keeps each item's original date, which rows such as a note's `created` show.
     /// Order stays logical; only that date changes. A claimed date later than now is `SessionError.invalidCommand`.
-    @discardableResult public func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil) async throws -> WriteReceipt {
-        try await perform(command, observed: observed, claimed: claimed, queued: nil)
+    ///
+    /// The first write of which apps open a library may change the library's rules, to mark this device as its owner's.
+    /// `SessionError.leavesBehind` then names the devices that couldn't follow the library after it: once the person agreed
+    /// to leave them, call it again with those as `leaveBehind`.
+    @discardableResult public func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil,
+                                           leaveBehind: [LibraryLeftBehind] = []) async throws -> WriteReceipt {
+        try await LeavingBehindWord.given(leaveBehind) {
+            try await perform(command, observed: observed, claimed: claimed, queued: nil)
+        }
     }
     /// `queued`: the ID of a change that waits in the outbox, so a later attempt finds it stored (`storedChanges`).
     func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil, queued: UUID?) async throws -> WriteReceipt {
@@ -576,15 +583,19 @@ import Observation
     }
     /// Accepts or declines `suggestions` (all in one namespace) with this member's write access. Accepting folds each as the
     /// suggester's own change; declining leaves it unfolded. Either way it no longer waits.
-    public func resolve(_ suggestions: [Suggestion], accept: Bool, observed: ObservedRevision) async throws {
+    /// `leaveBehind`: as for `perform(_:observed:claimed:leaveBehind:)`, when they are about which apps open the library.
+    public func resolve(_ suggestions: [Suggestion], accept: Bool, observed: ObservedRevision,
+                        leaveBehind: [LibraryLeftBehind] = []) async throws {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         guard let namespace = suggestions.first?.namespace, suggestions.allSatisfy({ $0.namespace == namespace }) else {
             throw SessionError.invalidCommand
         }
         do {
-            let snapshot = try await worker.resolve(namespace: namespace, proposals: suggestions.map(\.id), accept: accept,
-                                                    observed: observed.revision, namespaces: observed.namespaces)
+            let snapshot = try await LeavingBehindWord.given(leaveBehind) {
+                try await worker.resolve(namespace: namespace, proposals: suggestions.map(\.id), accept: accept,
+                                         observed: observed.revision, namespaces: observed.namespaces)
+            }
             publishAfterWrite(snapshot, lease: observed.context)
             suggestionUpdates &+= 1
         } catch let refusal as SessionRefusal {

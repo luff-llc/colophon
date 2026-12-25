@@ -414,7 +414,8 @@ JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its act
   `stuck` keeps calling and gets no further, and `needsUpdate` met a change its version can't read.
 * `cannotFollowSince()`: since when this app itself gets no further. Say so after an hour (the reason `cannotFollow`): everything
   on the device still works, and a newer version usually helps. A home that can't be reached never sets it.
-* `mayPack()`: whether every device in use reads the packed storage format. Write that format only when it is true.
+* `mayPack()`: whether every device in use reads the packed storage format. Write that format only when it is true. Packs
+  a folder already holds may be merged either way.
 
 The reason `appAccessEnded` is for an app that may no longer use its own part of a library that is still open on the device:
 someone took its access away, or it ran out. A device that holds a key can give it back.
@@ -433,6 +434,10 @@ A browser sends the header only to a home that sent it first: an older home does
 
 In JavaScript the session does the asking: a change throws `LeavesBehindError` with `who`, and the same call with
 `{ leaveBehind: error.who }` goes ahead; `HomeNeedsUpdateError` names the `home`.
+
+In Swift, `perform` and `resolve` can throw `SessionError.leavesBehind` too: the first write or answer about which apps open a
+library marks this device as its owner's, and with no home that is an entry older versions can't read. Show who, and call again
+with them as `leaveBehind`. `DeviceLibraryFlow` asks this by itself.
 
 These are a home's word, used to tell people and to ask them. They never decide who has access, and
 "needs an update" is a hint: no app stops, locks, forgets or replaces a library because of one. How to add something older
