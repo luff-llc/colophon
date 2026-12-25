@@ -152,8 +152,11 @@ it signs against its grant: another service or purpose, an end past its own, no 
 than `--longest` at a time is refused. Without `--expires` it gives the most it may, up to 30
 days. It opens none of the library, so it can't give anyone the library's records. `colophon keys`
 shows its limits and how many are in through it; their number is not limited, only what each may do
-and for how long. `colophon keys remove 'Lead agent'` ends it and everyone it let in; adding it
-again with other limits does the same. `--unlimited` gives a key the right to let anyone in to anything.
+and for how long. `colophon keys remove 'Lead agent'` ends it and everyone in through it,
+and names them first; adding it again with other limits does the same. Someone you renewed yourself since is in on your
+word, and stays. If you wrote your own rules and these limits would fill in a level they leave out, of
+`member.add`, `member.access` or something another grant gives, they are refused: set that level first. So are limits for
+a purpose your rules keep from approvers. `--unlimited` gives a key the right to let anyone in to anything.
 
 ## Check a call before acting on it
 
@@ -212,6 +215,7 @@ the library changed in between, make it again. It is refused too when someone wh
 wrote meanwhile: make it again to keep that, or add `--drop-late-writes` to complete it without.
 For a change that ends someone's access or writing, `cosign <answer>` first syncs this computer's
 own device, so its latest edits count too.
+Complete it within five minutes: it carries the date of the first signature, and a home takes no change that is older.
 
 A change that lists many records can make a line longer than a command's argument may be (128 KiB
 on Linux). Save the line in a file and give `-` to read it from standard input:
@@ -242,7 +246,8 @@ A phone or tablet that was let in can open the library but not change its keys. 
    itself as a key when it syncs, so an agent or script finishes this in one run (`--yes`).
 4. The key works at once, unless the library's law makes such changes wait (see "Changes that
    wait"). Then the reply says the date (`dueAt` with `--json`): run the same command again after
-   it to let the phone open the library on its own.
+   it, which finishes the change if nothing did yet and lets the phone open the library on its own.
+   While it waits, asking again with other limits is refused: call the change off first.
 
 `colophon keys` lists every key: its name, whether it is a device key or a passkey or security key,
 when it was added, whether it can change the library's keys, and the date a waiting change takes
@@ -273,9 +278,10 @@ Enactment first syncs the owner replica to find the recorded proposal. If
 the signed proposal ends writing, the CLI asks to sync this device again
 (`--yes` for scripts). Pause playback first. A new playback position or other
 new work in the affected permissions requires cancelling, syncing and proposing
-again. To go ahead without that work, exactly as the change was signed, run
-`law enact <proposal> --drop-late-writes`: someone being removed can't hold the
-change off by writing. Edits still offline elsewhere stay excluded even if access returns.
+again, or `law enact <proposal> --drop-late-writes`, which takes the change as it was signed:
+where it ends someone's writing, work it doesn't list can be left out, even work written before it was signed that
+arrived later. It asks first. The same goes for a change that would put
+out someone let in since it was signed, or take back some of what someone was given since: `changes` names them. Edits still offline elsewhere stay excluded even if access returns.
 
 A single change can name up to 15,405 record digests. The whole authority body
 must also fit in 1 MiB. Narrow fewer permissions at once if the change is too
@@ -482,10 +488,11 @@ when you make it: `colophon create --home "$HOME_ORIGIN" --expires 1d
 waits an hour instead of three days. `--recovery-delay` needs `--expires`, and
 the shortest is 1h, the least a library with a home may have.
 
-The local MCP tools are `combine_bring_in`, `combine_take_back` and
-`combine_close`. Pass `from` and use the member serving the tool as the
-kept key. Repeat with both `yes: true` and the returned `review` to apply.
-Scoped agent and relay connections do not offer these tools.
+The local MCP tools are `combine_bring_in` and `combine_take_back`. Closing a
+library is for good, so only a person does it, with `colophon combine
+--close`. Pass `from` and use the member serving the tool as the kept key.
+Repeat with both `yes: true` and the returned `review` to apply. Scoped agent
+and relay connections do not offer these tools.
 
 ### Move a whole library into a new one
 

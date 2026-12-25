@@ -1,6 +1,7 @@
 package com.luff.colophon.session
 
 import com.luff.colophon.AccessKind
+import com.luff.colophon.AccountException
 import com.luff.colophon.AccountMember
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountPairing
@@ -57,11 +58,18 @@ sealed class SessionFailure {
         }
 }
 
-sealed class SessionError(message: String) : Exception(message) {
+sealed class SessionError(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class NotReady(message: String = "The library is not ready. Restore access and retry.") : SessionError(message)
     class StaleRevision : SessionError("The library changed while this action was open. Review the current values and try again.")
     class DestinationChanged : SessionError("The selected library or member changed. Start this action again.")
-    class InvalidCommand(message: String = "This command is invalid.") : SessionError(message)
+    /** Refused before anything was signed; the session stays as it was. [cause] is the core's own refusal, when it was the core that refused. */
+    open class InvalidCommand(message: String = "This command is invalid.", cause: Throwable? = null) : SessionError(message, cause) {
+        /** The core refused it, not a rule of the session's own. Coroutines may copy an exception around its original. */
+        internal val byCore: Boolean get() = generateSequence(cause) { it.cause }.any { it is AccountException }
+    }
+    /** The change that waited stays waiting (`enactChange`): made now, it would take back what someone wrote, or put out someone let in since. */
+    class WouldTakeBack(cause: Throwable? = null) : InvalidCommand(
+        "This change would take back what someone wrote while it waited, or put out someone let in since. Call it off and make it again to keep that.", cause)
     /** The account would be created without a home and the host did not opt out (spec §18). */
     class NoHome : SessionError("This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it.")
     /** A step needs the owner controller and this configuration holds none the account's keyring names. */
@@ -246,7 +254,9 @@ data class WaitingChange(
     /** The key that signed it. */
     val by: String,
     val issuedMs: Long,
-    /** The earliest it can take effect. The delay counts from the home's recording, so it may be a little later. */
+    /** A home recorded it, which is what its delay counts from: [dueMs] is exact. Before that it is the earliest it can be. */
+    val recorded: Boolean,
+    /** When it can take effect. */
     val dueMs: Long,
     /** A recovery: it waits the recovery delay. */
     val recovery: Boolean,
@@ -254,12 +264,20 @@ data class WaitingChange(
     val admits: List<Key>,
     /** The members whose access it ends. */
     val removes: List<String>,
+    /** It ends someone's writing, as far as this device can tell now. What they wrote since it was signed is not taken back unasked (`enactChange`). */
+    val endsWriting: Boolean,
     /** The members it gives more. */
     val widens: List<String>,
     /** The library's own keys it adds. */
     val addsKeys: List<Key>,
+    /** Those of [addsKeys] that may change the library's rules; the others only let someone in. */
+    val addsOwners: List<String>,
+    /** Those of [addsKeys] that may let others in only within limits of their own. */
+    val addsLimited: List<String>,
     /** The library's own keys it removes. */
     val dropsKeys: List<String>,
+    /** It takes that one key out and does nothing beside it: removing the key again finishes it (`removeLibraryKey`). */
+    val removesKeyOnly: Boolean,
     /** It changes which homes keep the library, or which one orders it. */
     val homes: Boolean,
     /** The addresses of the homes it lets in. */
@@ -272,8 +290,8 @@ data class WaitingChange(
         fun list(json: String): List<WaitingChange> = (Json.parse(json) as List<Map<String, Any?>>).map { m ->
             fun texts(name: String) = m[name] as List<String>
             fun keys(name: String) = (m[name] as List<List<String>>).map { (id, label) -> Key(id, label) }
-            WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), (m["due_ms"] as Number).toLong(),
-                m["recovery"] as Boolean, keys("admits"), texts("removes"), texts("widens"), keys("adds_keys"), texts("drops_keys"),
+            WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), m["recorded"] as Boolean, (m["due_ms"] as Number).toLong(),
+                m["recovery"] as Boolean, keys("admits"), texts("removes"), m["ends_writing"] as Boolean, texts("widens"), keys("adds_keys"), texts("adds_owners"), texts("adds_limited"), texts("drops_keys"), m["removes_key_only"] as Boolean,
                 m["homes"] as Boolean, texts("home_endpoints"))
         }
     }

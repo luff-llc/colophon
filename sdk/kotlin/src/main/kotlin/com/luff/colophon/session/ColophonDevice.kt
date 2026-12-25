@@ -236,7 +236,7 @@ object ColophonDevice {
             val opened = restore(app, app.configuration(note, owner(found)), note)
             try {
                 opened.approveOwnRequest()
-                if (opened.phase != SessionPhase.Ready) throw SessionError.NotReady()
+                if (opened.phase != SessionPhase.Ready && opened.phase != SessionPhase.Refreshing) throw SessionError.NotReady()
             } catch (e: Exception) { opened.shutdown(); throw e }
             opened
         }
@@ -273,7 +273,9 @@ object ColophonDevice {
         try {
             session.create(expires)
             val account = session.libraryId
-            if (session.phase != SessionPhase.Ready || account == null) throw SessionError.NotReady()
+            // The first sync may already be refreshing it.
+            val made = session.phase == SessionPhase.Ready || session.phase == SessionPhase.Refreshing
+            if (!made || account == null) throw SessionError.NotReady()
             if (app.notes.read() != null) throw SessionError.DestinationChanged()
             val passkey = if (owner.form == com.luff.colophon.SignForm.WEBAUTHN) KeyCustody.keyId(owner) else null
             val endpoint = if (expires == null) home?.endpoint else {

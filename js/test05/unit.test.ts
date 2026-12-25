@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   attachPageLifecycle, FetchHomeTransport, gateContent, glue, HomeLimits, HomeTransportError, init, KeyCustody, KeyCustodyError, MemoryDeviceSecrets, MemoryMedium,
   ColophonSession, MemoryPrivateStore, PasskeyProvider, plain, putBlob, requestCheck, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
-  type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RequestInfo, type UnlockInput,
+  type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RecordMedium, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
 import { libraryAddress, parseAddress } from '../src/session/address.js';
@@ -194,6 +194,20 @@ describe('stores are all or none', () => {
     await medium.write([{ path: 'ops/b.json', bytes: bytes('other') }, { path: 'state/x.json', bytes: bytes('x1') }]);
     await medium.write([{ path: 'state/x.json', bytes: bytes('x2') }]);
     expect(new TextDecoder().decode(medium.read('state/x.json'))).toBe('x2');
+  });
+
+  test('a slot never goes back to an older position', async () => {
+    const at = (clock: number): Uint8Array => bytes(JSON.stringify({ body: btoa(JSON.stringify({ clock })), signature: '' }));
+    const root = temporary();
+    const memory = new MemoryMedium();
+    for (const [one, other] of [[memory, memory], [new FileMedium(root), new FileMedium(root)]] as const) {
+      const write = (medium: RecordMedium, clock: number) => medium.write([{ path: 'state/x.json', bytes: at(clock) }, { path: `ops/${clock}.json`, bytes: bytes('a') }]);
+      await write(one, 5); await write(other, 9); await write(one, 7);
+      expect(one.read('state/x.json')).toEqual(at(9));
+      expect(one.read('ops/7.json')).toEqual(bytes('a'));
+      await write(one, 10);
+      expect(other.read('state/x.json')).toEqual(at(10));
+    }
   });
 
   test('a file batch interrupted at any step is whole or absent after the next open', async () => {
@@ -465,10 +479,10 @@ describe('a session without a home', () => {
     await device.session.create();
     const worker = device.session.worker;
     const asked: (boolean | undefined)[] = [];
-    worker.enactChange = (_id, withoutLateWrites) => { asked.push(withoutLateWrites); return worker.currentSnapshot(); };
+    worker.enactChange = (_id, _keeping, _signal, asSigned) => { asked.push(asSigned); return worker.currentSnapshot(); };
     await device.session.enactChange('change');
-    await device.session.enactChange('change', { withoutLateWrites: true });
-    expect(asked).toEqual([undefined, true]);
+    await device.session.enactChange('change', [], true);
+    expect(asked).toEqual([false, true]);
     device.close();
   });
 
@@ -496,18 +510,16 @@ describe('a session without a home', () => {
       await synced();
 
       await add('First');
-      expect((await session.worker.recordDue()).notices.waiting.length).toBe(1);
       offline = true;
       expect(await session.syncNow()).toBe(false);
       expect((await session.worker.recordDue()).notices.waiting.length).toBe(1);
       offline = false;
-      await synced();
       expect((await session.worker.recordDue()).notices.waiting.length).toBe(0);
       await synced();
 
       const second = await add('Second');
       offline = true;
-      await expect(session.enactChange(second)).rejects.toMatchObject({ code: 'notReady' });
+      await expect(session.enactChange(second)).rejects.toThrow('no network');
       expect(session.notices.waiting.length).toBe(1);
       offline = false;
       await session.enactChange(second);
@@ -516,7 +528,7 @@ describe('a session without a home', () => {
 
       const third = await add('Third');
       offline = true;
-      await session.enactChange(third, { withoutLateWrites: true });
+      await session.enactChange(third, [], true);
       expect(session.notices.waiting.length).toBe(0);
     } finally { device.close(); }
   }, 60_000);

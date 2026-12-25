@@ -15,6 +15,7 @@ use crate::state::MemberFile;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use colophon_core::v05::account::{Account, LawChange, LawEvidence};
+use colophon_core::v05::member_link::MemberLink;
 use colophon_core::v05::records::HeldRecord;
 use colophon_core::v05::write::SignatureResult;
 use colophon_law::modules::validators;
@@ -102,19 +103,50 @@ pub fn ask(s: &Session, evidence: &LawEvidence, signature: &[u8]) -> CliResult<C
     })
 }
 
+/// The parts of what a member is given that [`crate::join::asks_text`] doesn't say: the kinds
+/// it may write, that it is a home, how far it may hand on. A part this version has no words
+/// for is shown as it is written.
+fn more_text(terms: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in terms["records"].as_array().into_iter().flatten() {
+        let ns = entry["namespace"].as_str().unwrap_or("?");
+        if let Some(kinds) = entry["kinds"].as_array() {
+            let kinds: Vec<_> = kinds.iter().map(|k| k.as_str().unwrap_or("?")).collect();
+            out.push(format!("In {ns} it may only write: {}.", if kinds.is_empty() { "nothing".into() } else { kinds.join(", ") }));
+        }
+    }
+    let rest = |v: &Value, said: &[&str]| -> Vec<String> {
+        v.as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| !said.contains(&k.as_str()))
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect()
+    };
+    for (k, said) in [("records", ["namespace", "access", "kinds"].as_slice()), ("services", &["audience"])] {
+        for entry in terms[k].as_array().into_iter().flatten() {
+            let name = entry["namespace"].as_str().or(entry["audience"].as_str()).unwrap_or("?");
+            out.extend(rest(entry, said).into_iter().map(|t| format!("For {name}, {t}.")));
+        }
+    }
+    out.extend(rest(terms, &["records", "services", "expires"]).into_iter().map(|t| format!("With {t}.")));
+    out
+}
+
 /// What the change does, in words, from this computer's own reading of it.
 fn words(s: &Session, evidence: &LawEvidence) -> CliResult<(Value, String)> {
     let account = s.engine.account();
     let mut view = account.law_change_preview(evidence)?;
-    let names = account.key_labels();
+    let names = account.key_names();
     let name = |id: &Value| {
         let id = id.as_str().unwrap_or("?");
         names.get(id).cloned().unwrap_or_else(|| id.to_owned())
     };
     let carried = evidence.carried_json()?;
     let mut said = Vec::new();
-    for k in evidence.keys() {
-        said.push(format!("Brings in the key \"{}\".", k["label"].as_str().unwrap_or("?")));
+    // The rules below name a key by its id until it is in.
+    for (id, label) in evidence.new_keys()? {
+        said.push(format!("Brings in the key \"{label}\" ({id})."));
     }
     for m in carried["members"].as_array().into_iter().flatten() {
         let asked = m["label"].as_str().unwrap_or("?");
@@ -122,13 +154,31 @@ fn words(s: &Session, evidence: &LawEvidence) -> CliResult<(Value, String)> {
             Some(at) => format!("until {at}"),
             None => "with no end".into(),
         };
-        said.push(format!("Lets \"{asked}\" in, {end}: {}.", crate::join::asks_text(&m["terms"])));
+        let id = m["member"].as_str().unwrap_or("?");
+        said.push(format!("Lets \"{asked}\" ({id}) in, {end}: {}.", crate::join::asks_text(&m["terms"])));
+        said.extend(more_text(&m["terms"]));
     }
     for a in carried["access"].as_array().into_iter().flatten() {
+        let who = name(&a["member"]);
+        if a["records"].is_array() {
+            let more = json!({"records": a["records"]});
+            said.push(format!("Gives \"{who}\" more: {}.", crate::join::asks_text(&more)));
+            said.extend(more_text(&more));
+        }
+        if let Some(end) = a.get("expires") {
+            said.push(match end.as_str() {
+                Some(end) => format!("Lets \"{who}\" stay until {end}."),
+                None => format!("Lets \"{who}\" stay with no end."),
+            });
+        }
+    }
+    for proof in carried["links"].as_array().into_iter().flatten() {
+        let link = MemberLink::parse(proof)?;
         said.push(format!(
-            "Gives \"{}\" more: {}.",
-            name(&a["member"]),
-            crate::join::asks_text(&json!({"records": a["records"]}))
+            "Says that \"{}\" is the person of library {}, on {}.",
+            name(&json!(link.member)),
+            link.person.as_str(),
+            link.home
         ));
     }
     for r in carried["removed"].as_array().into_iter().flatten() {
@@ -221,7 +271,7 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         Some(v) => v,
     };
     if v["cosign"] == json!(1) {
-        answer(env, &s, &v, yes, dry)
+        answer(env, &mut s, &v, yes, dry)
     } else if v["cosigned"] == json!(1) && !dry {
         complete(env, &mut s, device, &v, drop_late)
     } else {
@@ -236,8 +286,23 @@ fn signature(v: &Value) -> CliResult<Vec<u8>> {
         .ok_or_else(|| usage("that line has no whole signature: copy it again"))
 }
 
+/// How old a change may be when it is signed: a home refuses an entry dated five minutes back, and it has to get there.
+const IN_TIME_MS: i64 = 5 * 60_000 - 10_000;
+
+/// Both owners sign the date the first gave the change, so it can't be moved: too old, it would be signed for nothing.
+fn in_time(env: &Env, change: &Value) -> CliResult<()> {
+    match change["issued"].as_i64() {
+        Some(issued) if env.now().saturating_sub(issued) <= IN_TIME_MS => Ok(()),
+        _ => Err(CliError::refused(
+            "expired",
+            "that change was made more than five minutes ago, and a home takes none that old. Nothing was signed: make it \
+             again, and complete it within five minutes",
+        )),
+    }
+}
+
 /// The other owner's half: read the change here, show it, and sign it.
-fn answer(env: &mut Env, s: &Session, v: &Value, yes: bool, dry: bool) -> CliResult<Reply> {
+fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> CliResult<Reply> {
     let account = s.engine.account();
     let evidence = account.law_change_from(&v["change"], s.id())?;
     if !account.law_votes_suffice(evidence.change(), evidence.signers()) {
@@ -247,6 +312,9 @@ fn answer(env: &mut Env, s: &Session, v: &Value, yes: bool, dry: bool) -> CliRes
     let evidence = evidence.as_made();
     let (shows, text) = words(s, &evidence)?;
     let by = labels(account, &evidence.signers()[..1]).remove(0);
+    if !dry {
+        in_time(env, &v["change"])?;
+    }
     // The first signature is checked before the change is shown as theirs.
     let mine = s.sign_raw(&evidence.statement_bytes());
     let action = account.begin_law(evidence, vec![raw(&signature(&v["signature"])?), raw(&mine)])?;
@@ -254,7 +322,8 @@ fn answer(env: &mut Env, s: &Session, v: &Value, yes: bool, dry: bool) -> CliRes
     if dry {
         return Ok(ok(json!({"ok": true, "dryRun": true, "by": by, "shows": shows}), "Nothing signed.".into()));
     }
-    crate::owner::agree(env, yes, "Sign it? [y/N] ", "nothing signed")?;
+    crate::owner::agree(env, s, yes, "Sign it? [y/N] ", "nothing signed")?;
+    in_time(env, &v["change"])?;
     let body = action
         .steps()
         .iter()
@@ -297,6 +366,7 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
             "no change made here waits for that answer: it was completed already, or belongs to another computer",
         ));
     };
+    in_time(env, &row["change"])?;
     // Its lock is held until the change is published, so that no edit slips in between.
     let writer = if narrows(&row["change"]) { synced_device(env, s, device)? } else { None };
     let me = s.id().to_owned();

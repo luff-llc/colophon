@@ -13,6 +13,7 @@ use colophon_core::v05::encoding::{decode_base64, encode_base64url};
 use colophon_core::v05::engine::exchange::{Method, Response};
 use colophon_core::v05::ids::is_key_id;
 use colophon_core::v05::inbox::INBOX_REQUEST_BYTES;
+use colophon_core::v05::members::Request;
 use colophon_core::v05::pairing::check_of_request;
 use serde_json::{json, Value};
 
@@ -23,8 +24,11 @@ const HELP: &str = "colophon requests                 the devices waiting to be 
 /// What a request says, for a person to read before letting it in. Whoever signed it chose its
 /// words, so one that holds more than plain lines is refused: it could draw a false answer.
 pub(crate) fn read(raw: &[u8]) -> CliResult<AccessRequest> {
-    let info = request_info(raw).map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?;
-    if !crate::words::is_plain(&json!([info.label, info.terms])) {
+    let malformed = |e| CliError::refused("malformed", &format!("that request: {e}"));
+    let info = request_info(raw).map_err(malformed)?;
+    // The name as it was signed: `info` has it already made plain.
+    let signed = Request::parse(raw, false).map_err(malformed)?;
+    if !crate::words::is_plain(&json!([signed.label, info.terms])) {
         return Err(CliError::refused(
             "malformed",
             "that request's own words hold characters that change what a terminal shows, which no app of ours \
