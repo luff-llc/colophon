@@ -1191,12 +1191,10 @@ function applyLaw(s, e, evidence, now) {
   }
   if (operation === "admit") {
     need(b.keys.length === 0, "letting a member in brings no keys");
-    if (unread) {
-      decided(permitted(s, seen, signers, s.library, statement.act, e.asked), "not permitted");
-      throw unread;
-    }
-    need(statement.act === "member.add", "the act that lets members in");
+    need(["member.add", "member.access"].includes(statement.act), "an act that lets members in");
     decided(permitted(s, seen, signers, s.library, statement.act, e.asked), "not permitted");
+    if (unread) throw unread;
+    need(statement.act === "member.add", "member.access brings nobody in");
     need(admitted.length > 0, "whom it lets in");
     need(admitted.every((m) => !m.home), "a home comes in by a change of law");
     const waiting = new Set([...s.proposals.values()].flatMap((p) => p.points));

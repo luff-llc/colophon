@@ -2714,6 +2714,10 @@ impl State {
             }
             _ => return Err(malformed("only member.add and member.access admit")),
         }
+        if self.is_v1() {
+            // Whether their grants can join the law is known now: nothing waits for a home to record what never can.
+            next.clone().update_law_after(self, entry.issued)?;
+        }
         Ok(next)
     }
 

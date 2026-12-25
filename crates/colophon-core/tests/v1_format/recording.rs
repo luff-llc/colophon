@@ -103,6 +103,13 @@ pub fn cases(out: &mut Out) {
     c.admitted(env, &late);
     c.write(out, "recorded-admission");
 
+    // Under a law that waits its grant comes by a change of law, so this waits for no recording.
+    let (mut c, _) = setup("A member let in where its grant can't join the law", true);
+    let slow = c.next(json!({"amendDelay": 100}));
+    c.amend(&slow, sg![A], 100);
+    c.refuse(lets_in(&c, 500), "malformed");
+    c.write(out, "recorded-admission-under-a-wait");
+
     // The other kinds of entry, and one of a later version.
     let (mut c, home) = setup("Every kind of entry is judged when it was recorded", true);
     let home = home.unwrap();
