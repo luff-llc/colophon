@@ -2,6 +2,7 @@
 
 ## 0.8.0 (unreleased)
 
+- **An earlier version of an app opens the library again after a newer one used it** (Swift). The session's own file on the device had lost a field that earlier versions refuse to go without, so an app put back to an earlier version never opened its library. The file has the field again, and a file that lacks one is read.
 - **A change signed by an earlier version keeps waiting after an update** (Swift). A bring-in's permission, or a key being added or removed, that was signed before libraries had a law of their own still shows with its date. The bring-in asked for approval again before.
 - **No device is left behind without a word.** An app says how much of a library's history it can read, and its home keeps the last word of each key and app (`GET /readers`, for the library's keys and devices). A change that a current device or agent couldn't read is refused until a person was shown who that is and went ahead; what an app writes by itself is left out instead. A device that stopped following shows as such to the library's owner, and the app on it can say since when. The packed storage format is written only once every device in use reads it. Homes must run this version first. ([older builds](docs/older-builds.md))
 - **Two new reasons** in the shared list: `cannotFollow` (everything on the device still works; update the app) and `appAccessEnded` (this app may no longer use its own part of a library that is still open).
