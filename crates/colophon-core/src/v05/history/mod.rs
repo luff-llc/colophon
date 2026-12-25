@@ -842,8 +842,9 @@ fn entry_of_any_version(env: AuthEnvelope, bytes: &[u8]) -> Result<(String, Entr
 }
 
 /// Whether one of `entries`, which a home serves as part of the history, follows the verified history and is
-/// signed by keys of this library, yet `verdict` refused it. The home took what this version can't read: a later
-/// version may. An entry nobody signed, or a signature that does not verify, says nothing of the sort.
+/// signed by keys of this library, yet `verdict` could not read it. The home took it, so a later version may read it.
+/// An entry nobody signed, a signature that does not verify, or one by a key that may not make it says nothing of
+/// the sort.
 pub(crate) fn serves_unreadable(verdict: &Verdict, entries: &[Vec<u8>]) -> bool {
     use crate::v05::encoding::bounds::AUTHORITY_BODY;
     let Some(state) = verdict.state.as_ref().filter(|s| !s.combined_frozen()) else {
@@ -856,7 +857,10 @@ pub(crate) fn serves_unreadable(verdict: &Verdict, entries: &[Vec<u8>]) -> bool 
                 e.seq == verdict.branch.len() as u64 + 1
                     && e.previous.as_ref() == verdict.branch.last()
                     && (parse_entry(bytes).is_err()
-                        || verdict.set_aside.contains_key(&crate::v05::encoding::digest(bytes)))
+                        || matches!(
+                            verdict.set_aside.get(&crate::v05::encoding::digest(bytes)),
+                            Some(Failure::Malformed(_) | Failure::NewerFormat(_))
+                        ))
                     && state::signed_by_known_keys(state, &e)
             })
     })
