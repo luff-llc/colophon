@@ -290,6 +290,11 @@ fn a_library_has_two_owners_on_two_computers() {
     let first = keys["keys"].as_array().unwrap().iter().find(|k| k["label"] != "Second owner").unwrap();
     run(&two, p, &["keys", "remove", first["key"].as_str().unwrap(), "--yes"]);
     assert!(refused(&one, p, &["keys", "remove", "Second owner", "--yes"]).len() > 1);
+    // The first computer goes on as a device: each command that only reads does, time after time.
+    for command in ["keys", "members", "changes", "members"] {
+        run(&one, p, &[command]);
+    }
+    assert!(run(&one, p, &["read", "notes"]).to_string().contains("from the second"));
 }
 
 #[test]
@@ -506,4 +511,286 @@ fn a_computer_whose_change_came_second_goes_on() {
         run(owner, p, &["sync"]);
     }
     assert_eq!(run(&one, p, &["read", "notes"]).to_string().matches("still here").count(), 2);
+}
+
+/// A home that takes no change of the library, or takes another computer's first.
+enum Instead {
+    Refuse,
+    Overtake(PathBuf, u16),
+}
+struct AtChange(Box<dyn Transport>, Option<Instead>);
+impl Transport for AtChange {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            match self.1.take() {
+                Some(Instead::Refuse) => {
+                    let body = br#"{"result":"malformed"}"#.to_vec();
+                    return Ok(Response { status: 422, headers: vec![], body });
+                }
+                Some(Instead::Overtake(other, port)) => {
+                    run(&other, port, &["revoke", "Agent two"]);
+                }
+                None => {}
+            }
+        }
+        self.0.send(req)
+    }
+}
+
+/// A change the home doesn't take is not made here either, so the next one goes on from what the home has. Before, the
+/// computer kept it, and the home refused all that followed.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_change_the_home_refuses_is_not_kept() {
+    let (relay, tmp, account) = library("refused");
+    let p = relay.port;
+    let (one, two) = (tmp.join("owner"), tmp.join("second"));
+    let asked = run(&two, p, &["keys", "request", &format!("{account} {ORIGIN}"), "--label", "Second owner"]);
+    run(&one, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
+    run(&two, p, &["members"]);
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    for label in ["Agent one", "Agent two"] {
+        let asked = run(&tmp.join(label), p, &[
+            "request", "--account", &account, "--home", &home, "--label", label, "--read", "notes",
+        ]);
+        run(&one, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    }
+    let revision = |root: &Path| run(root, p, &["law", "show"])["revision"].clone();
+    let before = revision(&one);
+    let revoke = args::parse(&strs(&["revoke", "Agent one"])).unwrap();
+    for (instead, words) in [
+        (Instead::Refuse, "This computer didn't keep it either"),
+        (Instead::Overtake(two.clone(), p), "Another device changed the library"),
+    ] {
+        let mut env = env(&one, p);
+        env.transport = Box::new(AtChange(env.transport, Some(instead)));
+        let refused = colophon_cli::commands::run(&mut env, &revoke).map(|r| r.value).unwrap_err();
+        assert!(refused.detail().contains(words), "{refused:?}");
+        assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_ok());
+        if words.starts_with("This") {
+            assert_eq!(revision(&one), before);
+        }
+    }
+    assert!(run(&one, p, &["changes"])["cameSecond"].is_null());
+    run(&one, p, &["revoke", "Agent one"]);
+    for agent in ["Agent one", "Agent two"] {
+        assert!(try_run(&tmp.join(agent), p, &["read", "notes"]).is_err());
+    }
+    run(&two, p, &["say", "still here"]);
+    assert!(run(&one, p, &["read", "notes"]).to_string().contains("still here"));
+}
+
+const SECOND: &str = "https://home-s.example";
+
+/// What becomes of the next upload of a change to a home.
+enum Upload {
+    /// The home takes it, and its answer is lost.
+    Lost,
+    /// The home answers this and takes nothing.
+    Answers(u16, &'static str),
+    /// The home takes it, and then answers this.
+    TakesAndAnswers(u16, &'static str),
+}
+struct TwoHomes([(Box<dyn Transport>, Option<Upload>); 2]);
+impl Transport for TwoHomes {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        let (home, next) = &mut self.0[usize::from(req.url.starts_with(SECOND))];
+        if req.method != Method::Post || !req.url.ends_with("/authority") {
+            return home.send(req);
+        }
+        let answers = |status, result: &str| {
+            Ok(Response { status, headers: vec![], body: format!(r#"{{"result":"{result}"}}"#).into_bytes() })
+        };
+        match next.take() {
+            None => home.send(req),
+            Some(Upload::Lost) => home.send(req).and(Err("the answer was lost".into())),
+            Some(Upload::Answers(status, result)) => answers(status, result),
+            Some(Upload::TakesAndAnswers(status, result)) => home.send(req).and_then(|_| answers(status, result)),
+        }
+    }
+}
+
+/// One home's refusal is not the end of a change that another home may have. What a home refused and had all the same
+/// is told when it comes back.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_change_one_home_refuses_and_another_may_have_is_kept() {
+    let (first, tmp, account) = library("two-homes");
+    let second = relay_support::start_at(&tmp.join("relay-2"), SECOND, None);
+    let owner = tmp.join("owner");
+    let act = |root: &Path, uploads: [Option<Upload>; 2], words: &[&str]| {
+        let said = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let home = |origin, port: u16| colophon_cli::transport::local_home(origin, port.try_into().unwrap());
+        let mut e = env(root, first.port);
+        let [one, two] = uploads;
+        e.transport = Box::new(TwoHomes([(home(ORIGIN, first.port), one), (home(SECOND, second.port), two)]));
+        let to = said.clone();
+        e.diag = Box::new(move |line| to.borrow_mut().push_str(line));
+        let done = colophon_cli::commands::run(&mut e, &args::parse(&strs(words)).unwrap()).map(|r| r.value);
+        let said = said.borrow().clone();
+        (done, said)
+    };
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let let_in = |label: &str| {
+        let ask = ["request", "--account", &account, "--home", &home, "--label", label, "--read", "notes"];
+        let asked = act(&tmp.join(label), [None, None], &ask).0.unwrap();
+        act(&owner, [None, None], &["approve", asked["request"].as_str().unwrap(), "--yes"]).0.unwrap();
+    };
+    let reads = |label: &str| act(&tmp.join(label), [None, None], &["read", "notes"]).0.is_ok();
+
+    // One home, which may take the change a little later: it is kept, and the sync after it sends it.
+    for label in ["One", "Two", "Three"] {
+        let_in(label);
+    }
+    act(&owner, [Some(Upload::Answers(403, "refused:window")), None], &["revoke", "One"]).0.unwrap();
+    assert!(!reads("One"));
+
+    // A member that ends its sessions changes the library too: refused, it isn't kept, and the next try goes on.
+    let two = tmp.join("Two");
+    let end = ["session", "end"];
+    let refused = act(&two, [Some(Upload::Answers(422, "malformed")), None], &end).0.unwrap_err();
+    assert!(refused.detail().contains("This computer didn't keep it either"), "{refused:?}");
+    act(&two, [None, None], &end).0.unwrap();
+
+    // A home that has what it says it refused. Its head shows it for a change of more than one entry.
+    let takes = || [Some(Upload::TakesAndAnswers(422, "malformed")), None];
+    act(&owner, takes(), &["revoke", "Two"]).0.unwrap();
+    assert!(!reads("Two"));
+    // For one entry it is told once, when the change comes back.
+    let add = ["namespace", "add", "reading.saved"];
+    let refused = act(&owner, takes(), &add).0.unwrap_err();
+    assert!(refused.detail().contains("This computer didn't keep it either"), "{refused:?}");
+    assert!(act(&owner, [None, None], &["sync"]).1.contains("was made after all"));
+    assert!(!act(&owner, [None, None], &["sync"]).1.contains("was made after all"));
+
+    // Two homes. Where both answer that they didn't take it, it is not kept.
+    act(&owner, [None, None], &["home", "add", SECOND]).0.unwrap();
+    let refuses = || Some(Upload::Answers(422, "malformed"));
+    let refused = act(&owner, [refuses(), None], &["revoke", "Three"]).0.unwrap_err();
+    assert!(refused.detail().contains("This computer didn't keep it either"), "{refused:?}");
+    assert!(reads("Three"));
+
+    // The first has the change and its answer is lost, and the other refuses it. (These two can't reach one another, so
+    // the second doesn't get what the first took, and the command says that it isn't at every home yet.)
+    let kept = act(&owner, [Some(Upload::Lost), refuses()], &["revoke", "Three"]).0.unwrap_err();
+    assert!(kept.detail().contains("Saved locally"), "{kept:?}");
+    assert!(!reads("Three"));
+}
+
+/// Loses every request.
+struct Offline;
+impl Transport for Offline {
+    fn send(&mut self, _: &HttpRequest) -> Result<Response, String> {
+        Err("no connection".into())
+    }
+}
+
+/// What one folder on a computer has of the library's changes is checked before another folder there takes it: a change
+/// that isn't signed right and one that lost to another are not taken, and a folder that can't be read stops nothing.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_key_takes_only_what_stands_from_another_folder_here() {
+    let (relay, tmp, account) = library("folders");
+    let p = relay.port;
+    let one = tmp.join("owner");
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let ask = ["request", "--account", &account, "--home", &home, "--label", "Agent", "--read", "notes"];
+    let asked = run(&tmp.join("agent"), p, &ask);
+    run(&one, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    for key in ["owner", "device"] {
+        run(&one, p, &["--as", key, "sync"]);
+    }
+    let copy = |from: &Path, to: &Path| {
+        assert!(std::process::Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
+    };
+    let changes = |root: &Path, key: &str| root.join(&account).join(key).join("replica/authority");
+    let listed = |dir: &Path| -> std::collections::BTreeMap<String, Vec<u8>> {
+        let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap());
+        files.map(|f| (f.file_name().into_string().unwrap(), std::fs::read(f.path()).unwrap())).collect()
+    };
+    let old = tmp.join("old");
+    copy(&one, &old);
+    let known = listed(&changes(&old, "owner"));
+
+    // A change of two entries signed on a copy that never gets out, and then one here of one entry that the home has.
+    let lost = tmp.join("lost");
+    copy(&one, &lost);
+    let mut cut = env(&lost, p);
+    cut.transport = Box::new(CutAtChange(cut.transport));
+    let argv = args::parse(&strs(&["revoke", "Agent"])).unwrap();
+    assert!(colophon_cli::commands::run(&mut cut, &argv).is_err());
+    let losing: Vec<_> = listed(&changes(&lost, "owner")).into_iter().filter(|(f, _)| !known.contains_key(f)).collect();
+    run(&one, p, &["access", "Agent", "--expires", "20d", "--yes"]);
+    run(&one, p, &["--as", "device", "sync"]);
+    let standing: Vec<_> = listed(&changes(&one, "owner")).into_iter().filter(|(f, _)| !known.contains_key(f)).collect();
+    assert!(losing.len() > standing.len() && !standing.is_empty());
+
+    // Open the library's key with no home to ask: what it has then came from the folders here.
+    let opened = |root: &Path| {
+        let said = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let mut e = env(root, p);
+        e.transport = Box::new(Offline);
+        let to = said.clone();
+        e.diag = Box::new(move |line| to.borrow_mut().push_str(line));
+        let argv = args::parse(&strs(&["--as", "owner", "sync"])).unwrap();
+        let error = colophon_cli::commands::run(&mut e, &argv).map(|r| r.value).unwrap_err();
+        assert!(matches!(error, CliError::Transport { .. }), "{error:?}");
+        let said = said.borrow().clone();
+        (listed(&changes(root, "owner")), said)
+    };
+    let plant = |root: &Path, files: &[(String, Vec<u8>)]| {
+        use std::os::unix::fs::PermissionsExt;
+        for (file, bytes) in files {
+            let path = changes(root, "device").join(file);
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    };
+    let planted = |name: &str, files: &[(String, Vec<u8>)]| {
+        let root = tmp.join(name);
+        copy(&old, &root);
+        plant(&root, files);
+        root
+    };
+
+    // What stands is taken.
+    let good = planted("good", &standing);
+    let quiet = |root: &Path| {
+        let (has, said) = opened(root);
+        assert!(!said.contains("Skipping"), "{said}");
+        has
+    };
+    assert_eq!(quiet(&good).len(), known.len() + standing.len());
+
+    // With another signature it is not, and the key takes the change from the home after that.
+    let forged: Vec<_> = standing
+        .iter()
+        .map(|(file, bytes)| {
+            let mut entry: Value = serde_json::from_slice(bytes).unwrap();
+            let other: Value = serde_json::from_slice(&losing[0].1).unwrap();
+            assert_ne!(entry["signature"], other["signature"]);
+            entry["signature"] = other["signature"].clone();
+            (file.clone(), entry.to_string().into_bytes())
+        })
+        .collect();
+    let bad = planted("bad", &forged);
+    assert_eq!(quiet(&bad), known);
+    run(&bad, p, &["--as", "owner", "sync"]);
+    assert_eq!(listed(&changes(&bad, "owner")).len(), known.len() + standing.len());
+
+    // Where this key has the change that stands, a longer history that lost to it is not taken.
+    let here = tmp.join("here");
+    copy(&one, &here);
+    let before = listed(&changes(&here, "owner"));
+    plant(&here, &losing);
+    assert_eq!(quiet(&here), before);
+    run(&here, p, &["--as", "owner", "sync"]);
+    assert!(try_run(&tmp.join("agent"), p, &["read", "notes"]).is_ok());
+
+    // A folder that can't be read is said and passed over.
+    let broken = planted("broken", &[]);
+    std::os::unix::fs::symlink("/nowhere", changes(&broken, "device").join("00000099.json")).unwrap();
+    let (has, said) = opened(&broken);
+    assert_eq!(has, known);
+    assert!(said.contains("Skipping what \"device\""), "{said}");
 }

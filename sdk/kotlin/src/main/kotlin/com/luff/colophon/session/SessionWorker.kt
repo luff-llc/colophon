@@ -211,7 +211,64 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
     private suspend fun persist(written: Written, on: ColophonEngine? = null) = persist(written.stores, on)
     /** Persists a finish's stores in the same uncancellable step as the finish (`ColophonEngine.execute`). */
-    private fun persistOn(on: ColophonEngine?): suspend (Written) -> Unit = { persist(it, on) }
+    private fun persistOn(owner: ColophonEngine?): suspend (Written) -> Unit = { if (owner == null) persist(it) else keep(it.stores, owner) }
+    /**
+     * Persists what the owner's key signed, once the homes were offered the changes of the library in it (spec §17.5
+     * "Homes first"): every later change goes on from the one before, so one that is kept and that no home takes would
+     * stop them all. Where they refuse it, nothing they refused is kept and the owner's engine, which holds it, ends.
+     * [automatic]: nobody asked for it, so nobody is told that it was made after all.
+     */
+    private suspend fun keep(stores: List<Store>, owner: ColophonEngine, automatic: Boolean = false) {
+        try {
+            val known = engine?.run { it.homesHold() }.orEmpty()
+            val homes = owner.run { it.homes() }
+            val end = System.nanoTime() + HomeLimits.OFFER_TIME_MS * 1_000_000
+            val waits = HashMap<String, Retry>()
+            val result = owner.run { it.offerChange(stores, known) }.use { offer ->
+                while (true) {
+                    val request = offer.next() ?: break
+                    val home = homes.firstOrNull { it.id == request.home }?.let(::transportFor)?.takeIf { it.isAllowed && pending(request.home) == null }
+                    val left = (end - System.nanoTime()) / 1_000_000
+                    // However it fails, the home may have it.
+                    val answer = if (home == null || left <= 0) null else try { withTimeoutOrNull(left) { home.transport.send(request) } }
+                        catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
+                    val refusal = answer?.let { HomeRefusal.of(it.status.toInt(), it.headers, it.body) }
+                    refusal?.retryAfterSeconds?.let { wait ->
+                        val problem = refusal.code?.takeIf { it.startsWith("refused:") }?.let { HomeProblem.RemoteCallRefused(it, wait) } ?: HomeProblem.HomeUnavailable(wait)
+                        waits[request.home] = Retry(nowMs + wait * 1000L, HomeIssue(request.home, problem))
+                    }
+                    offer.answered(answer)
+                }
+                offer.end()
+            }
+            val refused = result.refused ?: return persist(result.stores, owner)
+            retry.putAll(waits)
+            if (!automatic) {
+                // Noted before anything else: only this tells what to say if one of them comes back.
+                journal.refused = (journal.refused + result.dropped).takeLast(64)
+                saveJournal()
+            }
+            persist(result.stores, owner)
+            throw SessionError.ChangeRefused(refused)
+        } catch (e: Throwable) { owner.discard(); throw e } // It holds what is not stored.
+    }
+    /** What this device does by itself that the homes refused on this head. They would refuse it again with every sync. */
+    private suspend fun heldOff(engine: ColophonEngine): List<SessionJournal.HeldOff> {
+        if (journal.heldOff.isEmpty()) return listOf()
+        val head = engine.run { it.headDigest() }
+        val now = nowMs
+        return journal.heldOff.filter { it.head == head && it.until in now + 1..now + HomeLimits.HOLD_OFF_MS }
+    }
+    /** The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays. */
+    private suspend fun toldHeldOff(engine: ColophonEngine): String? {
+        val settling = nowMs + HomeLimits.HOLD_OFF_MS - HomeLimits.FORK_SETTLES_MS
+        return heldOff(engine).firstOrNull { it.code != "fork" || it.until <= settling }?.code
+    }
+    private suspend fun holdOff(what: String, engine: ColophonEngine, refused: SessionError.ChangeRefused) {
+        val head = engine.run { it.headDigest() }
+        journal.heldOff = journal.heldOff.filter { it.head == head && it.what != what } + SessionJournal.HeldOff(what, head, nowMs + HomeLimits.HOLD_OFF_MS, refused.code)
+        saveJournal()
+    }
 
     // Opening
 
@@ -476,7 +533,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val now = nowMs
         val pending = raw.pending.map { p -> p.copy(vetoable = ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs?.let { now <= it } ?: false)) }
         val activations = raw.activations.filter { it.seq !in journal.seenActivations }
-        return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome, raw.cameSecond), engine.run(::waitingChanges))
+        return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome, raw.cameSecond), engine.run(::waitingChanges),
+            engine.run { e -> journal.refused.filter(e::refusedStands) }.map { it.digest }, toldHeldOff(engine))
     }
 
     /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
@@ -506,8 +564,27 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (engine == null) return@gated snapshot(lastPhase)
         loadJournal()
         journal.shownTransitions = (journal.shownTransitions + changes).distinct()
+        journal.refused = journal.refused.filter { it.digest !in changes }
         saveJournal()
         build()
+    }
+
+    /** Writes again what this device wrote after a change that came second, and the library can't take. Whether anything was. */
+    suspend fun writeAgain(): Pair<Boolean, SessionSnapshot> = gated {
+        unlockIfPossible()
+        val engine = engine; val custody = memberCustody
+        if (engine == null || custody == null || locked) throw SessionError.NotReady()
+        var made = false
+        // Each round leaves fewer waiting. One that doesn't is the last.
+        var before = ULong.MAX_VALUE
+        while (true) {
+            val told = engine.run { it.notices(0uL, emptyList(), emptyList()).cameSecond } ?: break
+            if (told.again == 0uL || told.waiting >= before) break
+            before = told.waiting
+            engine.executeIfAny(custody, persistOn(null)) { e -> withEntropy(32) { e.beginWriteAgain(it) } } ?: break
+            made = true
+        }
+        made to build()
     }
 
     // Host duties (§17.5)
@@ -872,9 +949,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         // The device's own engine says whether anything is due, so the owner's is opened only then.
         val due = try { engine.run { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) }?.use { true } ?: false } }
         catch (_: AccountException.Refused) { false } catch (_: AccountException.Malformed) { false }
-        if (!due || !engine.run { it.upkeepFallsTo(ownerId) }) return@gated false
+        if (!due || !engine.run { it.upkeepFallsTo(ownerId) } || heldOff(engine).any { it.what == "upkeep" }) return@gated false
         var made = false
-        withOwner { owner, custody, id -> upkeep(owner, custody, id) { persist(it, owner); made = true } }
+        try { withOwner { owner, custody, id -> upkeep(owner, custody, id) { keep(it.stores, owner, automatic = true); made = true } } }
+        catch (refused: SessionError.ChangeRefused) { holdOff("upkeep", engine, refused) }
         made
     }
     /** This device's owner key, if it opens the library alone and asks nobody. */
@@ -899,7 +977,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val ownerId = silentOwner(engine) ?: return null
         val due = due(engine, ownerId) { false }.filter { it.id !in tried }.ifEmpty { return null }
         val held = heldNow(engine)
-        return due.firstOrNull { notHere[it.id] != held }?.id
+        val off = heldOff(engine).map { it.what }
+        return due.firstOrNull { it.id !in off && notHere[it.id] != held }?.id
     }
     /**
      * What a refusal to put a change in force was judged by: the library's head, how much this device holds, and which
@@ -911,12 +990,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
     /** The due changes this key could not put in force, and [heldNow] when it tried. */
     private val notHere = HashMap<String, String>()
-    @JvmSynthetic internal suspend fun enact(id: String, owner: ColophonEngine, custody: KeyCustody, ownerId: String, asSigned: Boolean = false, check: () -> Unit = {}) {
+    @JvmSynthetic internal suspend fun enact(id: String, owner: ColophonEngine, custody: KeyCustody, ownerId: String, asSigned: Boolean = false, automatic: Boolean = false, check: () -> Unit = {}) {
         val stores = settled(owner, custody, ownerId) {
             owner.execute(custody) { if (asSigned) refusable { it.beginLawEnactAsSigned(id, ByteArray(0)) } else beginEnact(it, id) }
         }
         check()
-        store(stores, owner)
+        store(stores, owner, automatic)
     }
     /** Starts putting [id] in force. A refusal that taking it as signed would not meet is about what it would take back. */
     private fun beginEnact(engine: AccountEngine, id: String): AccountAction = try {
@@ -944,9 +1023,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             .flatten().filter { it in passkeys }
     }
     /** Writes what one owner operation made, all or none. A caller cancelled before this leaves nothing. */
-    @JvmSynthetic internal suspend fun store(stores: List<Store>, owner: ColophonEngine) {
+    @JvmSynthetic internal suspend fun store(stores: List<Store>, owner: ColophonEngine, automatic: Boolean = false) {
         currentCoroutineContext().ensureActive()
-        withContext(NonCancellable) { persist(stores, owner) }
+        withContext(NonCancellable) { keep(stores, owner, automatic) }
     }
     /**
      * Puts a waiting change of law in force once its delay has passed (`notices.waiting`), with what it leaves owed.
@@ -955,13 +1034,13 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * meanwhile, or whose access changes by itself, wrote. Then it is refused. [asSigned] leaves that out instead, and is
      * the way when a home is gone for good.
      */
-    suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf(), asSigned: Boolean = false): SessionSnapshot = onLane {
+    suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf(), asSigned: Boolean = false, automatic: Boolean = false): SessionSnapshot = onLane {
         val review = gated {
             reconcile()
             val device = engine ?: throw SessionError.NotReady()
             Closing(device, device.run { it.headDigest() }, if (asSigned) null else device.run { it.exchangeHomes() })
         }
-        withFinalSync(review, KeyCustody.of(keeping)) { owner, custody, ownerId, check -> enact(id, owner, custody, ownerId, asSigned, check) }
+        withFinalSync(review, KeyCustody.of(keeping)) { owner, custody, ownerId, check -> enact(id, owner, custody, ownerId, asSigned, automatic, check) }
     }
     /** Calls off every waiting change of law, signed by the owner key. */
     suspend fun cancelChanges(): SessionSnapshot = gated {
@@ -2099,9 +2178,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         while (next != null) {
             val id = next
             tried.add(id)
-            try { enactChange(id) } catch (_: SessionError.NotReady) {
+            try { enactChange(id, automatic = true) } catch (_: SessionError.NotReady) {
                 // A home could not be heard, or the library moved on meanwhile: it stays waiting for the next time.
             } catch (_: HomeTransportException.Offline) {
+            } catch (refused: SessionError.ChangeRefused) {
+                gated { engine?.let { holdOff(id, it, refused) } }
             } catch (_: SessionError.StaleRevision) {
             } catch (refused: Exception) {
                 if (refused !is AccountException && refused !is SessionError.InvalidCommand) throw refused

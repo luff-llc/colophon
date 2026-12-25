@@ -240,13 +240,15 @@ pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<
     }
     let mut ended = Vec::new();
     let mut skip = |env: &mut Env, name: &str, session: Option<Session>, error: &CliError| {
-        env.say(&format!("Skipping a source key ({name}): {}", error.detail()));
+        let words = format!("Skipping a source key ({name}): {}", error.detail());
         match (error, session) {
-            (CliError::Standing { reason, .. }, Some(session)) => ended.push((session, reason.clone())),
+            // Said at the end, where it stays so.
+            (CliError::Standing { reason, .. }, Some(session)) => return ended.push((session, reason.clone(), words)),
             // It was never let in, so it has written nothing.
             (CliError::Standing { .. }, None) => {}
             _ => left_out.push(name.to_owned()),
         }
+        env.say(&words);
     };
     let mut source = Vec::new();
     for dir in dirs {
@@ -292,8 +294,26 @@ pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<
         // before it is behind, and the next preview would not match this one.
         let newest = source.iter().map(|s| s.engine.account().head().0).max();
         sync(env, &mut source, &|session| Some(session.engine.account().head().0) != newest);
+        // The home tells a close to members alone, and refuses the library's own key. A member here has it now, and
+        // the key takes it from there.
+        if source.iter().any(|s| s.engine.account().is_combined_frozen()) {
+            for (session, why, words) in std::mem::take(&mut ended) {
+                let dir = session.dir.clone();
+                if !session.member.controller {
+                    ended.push((session, why, words));
+                    continue;
+                }
+                drop(session);
+                source.push(crate::join::open(env, dir)?);
+            }
+        }
     }
-    Ok(Sources { keys: source, left_out, ended })
+    let mut refused = Vec::new();
+    for (session, why, words) in ended {
+        env.say(&words);
+        refused.push((session, why));
+    }
+    Ok(Sources { keys: source, left_out, ended: refused })
 }
 
 /// The other copies of a key's library kept here, as they are, and the names of those that can't be read whole.

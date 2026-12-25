@@ -258,9 +258,13 @@ export interface SessionNotices {
   vaultRetiring: boolean;
   /** Changes made on this device that lost to another device's, and what it wrote under them. */
   cameSecond?: CameSecond;
+  /** Changes the homes refused (`ChangeRefused`) that were made after all, by ID. Nobody should make them again. Answered as `cameSecond` is. */
+  madeAfterAll: string[];
+  /** The code with which the homes refused what this device does for the library by itself. It tries again a day later, or when the library changes. */
+  heldOff?: string;
 }
-export const emptyNotices: SessionNotices = { pending: [], waiting: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false };
-export const noticesFrom = (n: Notices, waiting: WaitingChange[]): SessionNotices => ({ pending: n.pending, waiting, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring, ...(n.cameSecond ? { cameSecond: n.cameSecond } : {}) });
+export const emptyNotices: SessionNotices = { madeAfterAll: [], pending: [], waiting: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false };
+export const noticesFrom = (n: Notices, waiting: WaitingChange[], madeAfterAll: string[], heldOff?: string): SessionNotices => ({ madeAfterAll, ...(heldOff !== undefined ? { heldOff } : {}), pending: n.pending, waiting, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring, ...(n.cameSecond ? { cameSecond: n.cameSecond } : {}) });
 
 export interface RouteState { home: string; label: string; registered: boolean; detail: string }
 /** The outcome of submitting a veto to every current home (§17.5). */

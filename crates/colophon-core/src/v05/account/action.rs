@@ -1547,7 +1547,7 @@ impl Account {
         )
     }
 
-    fn prepare_record(
+    pub(super) fn prepare_record(
         &self,
         namespace: &str,
         kind: &str,

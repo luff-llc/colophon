@@ -130,7 +130,7 @@ public enum LibraryTools {
         switch error {
         case let error as ColophonError: error.reason ?? "unavailable"
         case SessionError.notReady: "unavailable"
-        case SessionError.staleRevision, SessionError.destinationChanged: "conflict"
+        case SessionError.staleRevision, SessionError.destinationChanged, SessionError.changeRefused: "conflict"
         case SessionError.invalidCommand(_): "invalidPayload"
         default: "unavailable"
         }

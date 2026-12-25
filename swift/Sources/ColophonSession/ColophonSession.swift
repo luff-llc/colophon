@@ -935,6 +935,11 @@ import Observation
     public func answerCameSecond(_ changes: [String]) async {
         do { apply(try await worker.answerCameSecond(changes)); requestSync() } catch { lastError = error.localizedDescription }
     }
+    /// Writes again, with its date, what this device wrote after a change that came second and the library can't take
+    /// (`cameSecond.again`). Only when the person asks. Files stay.
+    public func writeAgain() async throws {
+        do { let again = try await worker.writeAgain(); apply(again.snapshot); if again.made { requestSync() } } catch { handleCommandError(error); throw error }
+    }
     /// How many homes hold a verified receipt for a transition, out of how many the account names.
     public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }
 
@@ -1491,6 +1496,10 @@ import Observation
         case is ColophonError, is StorageError, is SessionKeyFailure, is KeyCustodyError:
             commandFailureRevision &+= 1
             fail(error)
+        case SessionError.changeRefused:
+            // The homes have something this device doesn't, so it catches up before the person makes the change again.
+            lastError = error.localizedDescription
+            requestSync()
         default: lastError = error.localizedDescription
         }
     }

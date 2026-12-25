@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.RefusedChange
 import com.luff.colophon.SavedPart
 import com.luff.colophon.SavedState
 import java.io.File
@@ -67,15 +68,25 @@ internal class SessionJournal(
     var routes: Map<String, Boolean> = mapOf(),
     /** Removal follow-ups the person answered, by activation seq. */
     var answeredRemovals: Set<ULong> = setOf(),
+    /** Changes signed here that no home took, the newest: a note for telling the person when one stands after all. */
+    var refused: List<RefusedChange> = listOf(),
+    /** What this device does by itself and the homes refused. */
+    var heldOff: List<HeldOff> = listOf(),
     /** This host made the library. */
     var madeHere: Boolean = false,
     /** The library was made here and its set-up (its homes, this device's member) is not finished: the next create goes on with it. */
     var setupPending: Boolean = false,
 ) {
+    /** [what] (`upkeep`, or a due change's ID) is not done again on [head] before [until]. */
+    data class HeldOff(val what: String, val head: String, val until: Long, val code: String)
+
+
     fun encode(): ByteArray = Json.write(mapOf(
         "account" to account, "left" to left, "shownSeq" to shownSeq.toString(), "shownTransitions" to shownTransitions,
         "seenActivations" to seenActivations.map { it.toString() }, "routes" to routes,
         "answeredRemovals" to answeredRemovals.map { it.toString() },
+        "refused" to refused.map { mapOf("seq" to it.seq.toString(), "digest" to it.digest) },
+        "heldOff" to heldOff.map { mapOf("what" to it.what, "head" to it.head, "until" to it.until.toString(), "code" to it.code) },
         "madeHere" to madeHere, "setupPending" to setupPending,
     )).toByteArray(Charsets.UTF_8)
 
@@ -91,6 +102,15 @@ internal class SessionJournal(
                 seenActivations = (m.list("seenActivations") ?: listOf()).mapNotNull { (it as? String)?.toULongOrNull() }.toSet(),
                 routes = (m.obj("routes") ?: mapOf()).mapNotNull { (k, v) -> (v as? Boolean)?.let { k to it } }.toMap(),
                 answeredRemovals = (m.list("answeredRemovals") ?: listOf()).mapNotNull { (it as? String)?.toULongOrNull() }.toSet(),
+                refused = (m.list("refused") ?: listOf()).mapNotNull { r ->
+                    val change = r as? Map<String, Any?> ?: return@mapNotNull null
+                    RefusedChange(change.string("seq")?.toULongOrNull() ?: return@mapNotNull null, change.string("digest") ?: return@mapNotNull null)
+                },
+                heldOff = (m.list("heldOff") ?: listOf()).mapNotNull { r ->
+                    val held = r as? Map<String, Any?> ?: return@mapNotNull null
+                    HeldOff(held.string("what") ?: return@mapNotNull null, held.string("head") ?: return@mapNotNull null,
+                        held.string("until")?.toLongOrNull() ?: return@mapNotNull null, held.string("code") ?: return@mapNotNull null)
+                },
                 madeHere = m["madeHere"] as? Boolean ?: false,
                 setupPending = m["setupPending"] as? Boolean ?: false,
             )

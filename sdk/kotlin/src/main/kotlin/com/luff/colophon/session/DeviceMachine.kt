@@ -284,7 +284,7 @@ internal class DeviceMachine {
             is StorageException, is java.nio.file.FileSystemException, is java.io.FileNotFoundException, is java.io.EOFException ->
                 if (isFull(error)) Fault.DeviceFull else Fault.StorageUnavailable
             is java.io.IOException -> if (isFull(error)) Fault.DeviceFull else Fault.Offline
-            is SessionError.DestinationChanged, is SessionError.StaleRevision -> Fault.LibraryChanged
+            is SessionError.DestinationChanged, is SessionError.StaleRevision, is SessionError.ChangeRefused -> Fault.LibraryChanged
             else -> Fault.Unexpected(error::class.qualifiedName ?: error::class.java.name)
         }
 

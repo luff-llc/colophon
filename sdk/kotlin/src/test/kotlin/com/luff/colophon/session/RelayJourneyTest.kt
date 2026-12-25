@@ -34,7 +34,7 @@ import kotlin.test.fail
 class RelayJourneyTest {
     private fun base(n: Int) = "https://home-$n.test/v1/accounts/kotlin"
 
-    private fun homes(count: Int, answer: (HttpRequest) -> HttpAnswer?): Pair<List<RelayHome>, List<HomeConfiguration>> {
+    private fun homes(count: Int, answer: suspend (HttpRequest) -> HttpAnswer?): Pair<List<RelayHome>, List<HomeConfiguration>> {
         val relays = (0 until count).map { RelayHome(base(it)) }
         val configs = relays.map { relay ->
             val transport = relay.transport()
@@ -256,7 +256,7 @@ class RelayJourneyTest {
 
     /**
      * Two owners' devices change the library at once, and the home has the second one's change first. The first takes it on
-     * its next sync. The person is told that the access they ended goes on, and how much they wrote since waits.
+     * its next sync. The person is told that the access they ended goes on, and how much they wrote since waits, and has it written again.
      */
     @Test fun aChangeThatCameSecondIsToldWhereBothMadeAKey() = cameSecond { second, other, _ -> second.session.revoke(other) }
     @Test fun aChangeThatCameSecondIsToldWhereOnlyItMadeAKey() = cameSecond { second, _, asking -> approveByScan(asking.session, second.session) }
@@ -311,15 +311,74 @@ class RelayJourneyTest {
             assertEquals(1, admitted(third.session), "the one still in reads nothing written since")
             first.session.answerCameSecond(told.changes.map { it.id })
             val left = first.session.state.value.notices.cameSecond ?: fail("what waits is still told")
-            assertEquals(listOf(0, 0, 2), listOf(left.changes.size, left.stillIn.size, left.waiting.toInt()))
+            assertEquals(listOf(0, 0, 2, 2), listOf(left.changes.size, left.stillIn.size, left.waiting.toInt(), left.again.toInt()))
+            first.session.writeAgain()
+            assertEquals(null, first.session.state.value.notices.cameSecond, "all of it was written again")
+            first.session.writeAgain()
             note(first.session, "after")
             assertTrue(settle(first), first.describe())
             assertTrue(settle(second), second.describe())
-            assertEquals(listOf(2, 2), listOf(first, second).map { admitted(it.session) }, "both read what stands")
+            assertEquals(listOf(4, 4), listOf(first, second).map { admitted(it.session) }, "both read all of it, once")
             first.session.revoke(one)
             assertTrue(settle(first), first.describe())
             assertTrue(settle(second), second.describe())
             assertTrue(second.session.state.value.members.all { it.id != one || it.revokedAt != null })
+        } finally {
+            devices.forEach { it.close() }
+            relays.forEach { it.stop() }
+        }
+    }
+
+    /** What becomes of one upload of a change of the library. */
+    private enum class Upload { REFUSED, TAKEN_AND_REFUSED, TAKEN_AND_LOST }
+
+    /**
+     * A change goes to the home before the device keeps it. One that the home refuses is not kept, so the next goes on from
+     * what the home has; one whose answer is lost is; and one the home had after all is told when it comes back.
+     */
+    @Test fun aChangeTheHomeRefusesIsNotKept() = runBlocking<Unit> {
+        var next: Upload? = null
+        lateinit var relay: RelayHome
+        val (relays, configs) = homes(1) { r ->
+            val upload = next?.takeIf { r.method == HttpMethod.POST && r.url.endsWith("/authority") } ?: return@homes null
+            next = null
+            if (upload != Upload.REFUSED) assertEquals(200u, relay.transport().send(r).status)
+            if (upload == Upload.TAKEN_AND_LOST) throw HomeTransportException.Offline("connection lost")
+            HttpAnswer(422u, listOf(), "{\"result\":\"malformed\"}".toByteArray())
+        }
+        relay = relays.single()
+        val devices = ArrayList<Device>()
+        try {
+            val first = Device(homes = configs, createWithoutHome = false).also { devices.add(it) }
+            first.session.create()
+            first.session.stopSync()
+            assertTrue(settle(first), first.describe())
+            val session = first.session
+            fun history() = first.medium.snapshot().keys.filter { it.startsWith("authority/") }.toSet()
+            suspend fun add(agent: String) = session.performAct("agent.add",
+                """{"name":"$agent","holder":{"key":"k-$agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}""")
+
+            val before = history()
+            next = Upload.REFUSED
+            assertEquals("malformed", assertFailsWith<SessionError.ChangeRefused> { add("one") }.code)
+            assertEquals(null, next)
+            assertEquals(before, history())
+            add("one")
+            assertTrue(settle(first), first.describe())
+
+            next = Upload.TAKEN_AND_LOST
+            add("two")
+            assertTrue(settle(first), first.describe())
+
+            val then = history()
+            next = Upload.TAKEN_AND_REFUSED
+            assertFailsWith<SessionError.ChangeRefused> { add("three") }
+            assertEquals(then, history())
+            assertTrue(settle(first), first.describe())
+            val told = session.state.value.notices.madeAfterAll
+            assertEquals(1, told.size, first.describe())
+            session.answerCameSecond(told)
+            assertEquals(listOf(), session.state.value.notices.madeAfterAll)
         } finally {
             devices.forEach { it.close() }
             relays.forEach { it.stop() }

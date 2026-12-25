@@ -96,6 +96,13 @@ struct SessionJournalFile: Codable, Sendable {
     var routes: [String: Bool] = [:]
     /// Removal follow-ups the person answered (removed or kept), by activation seq.
     var answeredRemovals: Set<UInt64> = []
+    /// Changes signed here that no home took, the newest: a note for telling the person when one stands after all.
+    var refused: [Refused]?
+    struct Refused: Codable, Sendable { let seq: UInt64; let digest: String }
+    /// What this device does by itself and the homes refused.
+    var heldOff: [HeldOff]?
+    /// `what` (`upkeep`, a due change's ID, or an app's sections) is not done again on `head` before `until`.
+    struct HeldOff: Codable, Sendable { let what: String; let head: String; let until: Date; let code: String }
     /// Queued changes (ingress envelopes and the outbox's), by ID, with the operation last signed for each. It is noted
     /// before the operation is stored: whether it was is the folder's to say (`stored`).
     var queued: [UUID: QueuedNote]? = [:]
@@ -415,6 +422,85 @@ actor SessionWorker {
     private func persist(_ written: Written, on target: ColophonEngine? = nil) async throws {
         if let engine = target ?? engine { observeAuthorityChanges(written.changes, from: engine) }
         try await persist(written.stores, on: target)
+    }
+
+    /// Persists what the owner's key signed, once the homes were offered the changes of the library in it (spec §17.5
+    /// "Homes first"): every later change goes on from the one before, so one that is kept and that no home takes would
+    /// stop them all. Where they refuse it, nothing they refused is kept and the owner's engine, which holds it, ends.
+    /// `automatic`: nobody asked for it, so nobody is told that it was made after all.
+    private func keep(_ stores: [Store], on owner: ColophonEngine, automatic: Bool = false) async throws {
+        if let held = staging, held.owner === owner { staging?.stores += stores; return }
+        do {
+            let known = try await engine?.run { try $0.homesHold() } ?? []
+            let homes = try await owner.run { try $0.homes() }
+            let offer = try await owner.run { try $0.offerChange(stores: stores, known: known) }
+            let end = ContinuousClock.now + HomeLimits.offerTime
+            var waits: [(issue: HomeIssue, seconds: Int)] = []
+            while let request = try offer.next() {
+                var answer: HttpAnswer?
+                if let home = homes.first(where: { $0.id == request.home }), !waiting(for: home.id),
+                   let target = transport(for: home), target.isAllowed, ContinuousClock.now < end {
+                    let transport = target.transport
+                    // What is signed is settled now, whoever stops waiting for it.
+                    answer = await Task { await Self.answer(to: request, over: transport, before: end) }.value
+                }
+                if let answer, let refusal = HomeRefusal(status: answer.status, headers: answer.headers, body: answer.body),
+                   let seconds = refusal.retryAfterSeconds {
+                    let problem: HomeProblem
+                    if let code = refusal.code, code.hasPrefix("refused:") {
+                        problem = .remoteCallRefused(code: code, retryAfterSeconds: seconds)
+                    } else {
+                        problem = .homeUnavailable(retryAfterSeconds: seconds)
+                    }
+                    waits.append((HomeIssue(home: request.home, problem: problem), seconds))
+                }
+                try offer.answered(answer: answer)
+            }
+            let result = try offer.end()
+            guard let refused = result.refused else { return try await persist(result.stores, on: owner) }
+            for wait in waits { pause(wait.issue, seconds: wait.seconds) }
+            if !automatic {
+                // Noted before anything else: only this tells what to say if one of them comes back.
+                let dropped = result.dropped.map { SessionJournalFile.Refused(seq: $0.seq, digest: $0.digest) }
+                journal.refused = Array(((journal.refused ?? []) + dropped).suffix(64))
+                try saveJournal()
+            }
+            try await persist(result.stores, on: owner)
+            throw SessionError.changeRefused(refused)
+        } catch {
+            await owner.discard() // It holds what is not stored.
+            throw error
+        }
+    }
+    private func keep(_ written: Written, on owner: ColophonEngine, automatic: Bool = false) async throws {
+        observeAuthorityChanges(written.changes, from: owner)
+        try await keep(written.stores, on: owner, automatic: automatic)
+    }
+    /// What this device does by itself that the homes refused on this head. They would refuse it again with every sync.
+    private func heldOff(_ engine: ColophonEngine) async throws -> [SessionJournalFile.HeldOff] {
+        guard let all = journal.heldOff, !all.isEmpty else { return [] }
+        let head = try await engine.run { try $0.headDigest() }
+        let now = self.now
+        return all.filter { $0.head == head && $0.until > now && $0.until <= now.addingTimeInterval(HomeLimits.holdOff) }
+    }
+    /// The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays.
+    private func toldHeldOff(_ engine: ColophonEngine) async throws -> String? {
+        let settling = now.addingTimeInterval(HomeLimits.holdOff - HomeLimits.forkSettles)
+        return try await heldOff(engine).first { $0.code != "fork" || $0.until <= settling }?.code
+    }
+    private func holdOff(_ what: String, on engine: ColophonEngine, code: String) async throws {
+        let head = try await engine.run { try $0.headDigest() }
+        journal.heldOff = Array((journal.heldOff ?? []).filter { $0.head == head && $0.what != what }.suffix(31))
+            + [SessionJournalFile.HeldOff(what: what, head: head, until: now.addingTimeInterval(HomeLimits.holdOff), code: code)]
+        try saveJournal()
+    }
+    private nonisolated static func answer(to request: HttpRequest, over transport: any HomeTransport, before end: ContinuousClock.Instant) async -> HttpAnswer? {
+        await withTaskGroup(of: HttpAnswer?.self) { group in
+            group.addTask { try? await transport.send(request) }
+            group.addTask { try? await Task.sleep(until: end, clock: .continuous); return nil }
+            defer { group.cancelAll() }
+            return await group.next() ?? nil
+        }
     }
 
     /// Call under the session gate as soon as a selected engine mutation returns. The flag is
@@ -1043,9 +1129,14 @@ actor SessionWorker {
             change.admits.isEmpty || !change.admits.allSatisfy { own.contains($0.id) } || !change.addsKeys.isEmpty || !change.dropsKeys.isEmpty || change.homes
                 || !change.widens.isEmpty || !change.removes.isEmpty
         }
+        let refused = journal.refused ?? []
+        let made = try await engine.run { account in
+            try refused.filter { try account.refusedStands(change: RefusedChange(seq: $0.seq, digest: $0.digest)) }.map(\.digest)
+        }
         return SessionNotices(notices: Notices(pending: pending, activations: raw.activations.filter { !journal.seenActivations.contains($0.seq) }, owed: raw.owed,
                                                controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome, cameSecond: raw.cameSecond),
-                              waiting: waiting, mayCancelWaiting: ownerMayVeto, madeHere: waiting.isEmpty ? [] : changesMadeHere())
+                              waiting: waiting, mayCancelWaiting: ownerMayVeto, madeAfterAll: made,
+                              heldOff: try await toldHeldOff(engine), madeHere: waiting.isEmpty ? [] : changesMadeHere())
     }
     /// Marks one activation seen, and nothing else: a pending transition is never dismissed by it (it stays until it is
     /// vetoed, activates or is dead). `shownSeq` moves up only over activations that are all seen, so an activation the
@@ -1083,8 +1174,30 @@ actor SessionWorker {
             guard engine != nil else { return snapshot(phase: lastPhase) }
             try loadJournal()
             journal.shownTransitions += changes.filter { !journal.shownTransitions.contains($0) }
+            journal.refused?.removeAll { changes.contains($0.digest) }
             try saveJournal()
             return try await build()
+        }
+    }
+
+    /// Writes again what this device wrote after a change that came second, and the library can't take. Whether anything was.
+    func writeAgain() async throws -> (made: Bool, snapshot: SessionSnapshot) {
+        try await gated {
+            try await unlockIfPossible()
+            guard let engine, let custody = memberCustody, !locked, !combining else { throw SessionError.notReady }
+            var made = false
+            // Each round leaves fewer waiting. One that doesn't is the last.
+            var before = UInt64.max
+            while let told = try await engine.run({ try $0.notices(shownSeq: 0, shownTransitions: [], localKeys: []) }).cameSecond,
+                  told.again > 0, told.waiting < before {
+                before = told.waiting
+                guard let written = try await engine.executeIfAny(custody: custody, { account in
+                    try withEntropy(32) { try account.beginWriteAgain(entropy: $0) }
+                }) else { break }
+                try await persist(written, on: engine)
+                made = true
+            }
+            return (made, try await build())
         }
     }
 
@@ -1687,7 +1800,7 @@ actor SessionWorker {
                 throw SessionError.destinationChanged
             }
             guard !locked, owner.account == accountID else { throw SessionError.destinationChanged }
-            try await persist(stores, on: owner)
+            try await keep(stores, on: owner)
         }
     }
 
@@ -1860,7 +1973,7 @@ actor SessionWorker {
     private func shareCombineAccess(with id: String, using owner: CombineSigningSession) async throws {
         let engine = owner.engine
         guard try await engine.run({ try $0.owedShares().contains(where: { $0.member == id && !$0.provisional }) }) else { return }
-        try await upkeep(engine, custody: owner.custody, ownerID: owner.keyID) { try await persist($0, on: engine) }
+        try await upkeep(engine, custody: owner.custody, ownerID: owner.keyID) { try await keep($0, on: engine) }
     }
 
     private static func combineBatches(_ json: String) throws -> [(space: String, json: String)] {
@@ -2162,7 +2275,7 @@ actor SessionWorker {
                 try withEntropy(32) { try engine.beginApprove(request: raw, termsJson: terms, signers: [ownerID], evidence: [vote], pairing: pairing, entropy: $0) }
             }
         }
-        try await persist(written, on: owner)
+        try await keep(written, on: owner)
     }
     /// One change of law (`lawStatement`'s JSON) by the owner key: it signs the statement, then the entry. Not persisted.
     /// `homes`: the address each home it lets in was asked at, in the order of its acts.
@@ -2191,7 +2304,7 @@ actor SessionWorker {
     /// Named acts (their `{act, args}`) that stand or fall together, persisted with what they leave owed.
     private func doActs(_ acts: [[String: Any]], homes: [String] = [], owner: ColophonEngine, custody: KeyCustody, ownerID: String) async throws {
         guard let change = Self.canonicalJSON(["operation": "do", "acts": acts]) else { throw SessionError.invalidCommand }
-        try await persist(try await settled(owner, custody: custody, ownerID: ownerID) {
+        try await keep(try await settled(owner, custody: custody, ownerID: ownerID) {
             try await byLaw(change, homes: homes, owner: owner, custody: custody, ownerID: ownerID)
         }, on: owner)
     }
@@ -2279,14 +2392,17 @@ actor SessionWorker {
                     try withEntropy(32) { try account.beginUpkeep(signers: [ownerID], entropy: $0) } != nil
                 }
             } catch ColophonError.malformed, ColophonError.refused { return false }
-            guard due, try await engine.run({ try $0.upkeepFallsTo(key: ownerID) }) else { return false }
+            guard due, try await engine.run({ try $0.upkeepFallsTo(key: ownerID) }),
+                  try await !heldOff(engine).contains(where: { $0.what == "upkeep" }) else { return false }
             var made = false
-            try await withOwner { owner, custody, id in
-                try await upkeepForNow(owner, custody: custody, ownerID: id) {
-                    try await persist($0, on: owner)
-                    made = true
+            do {
+                try await withOwner { owner, custody, id in
+                    try await upkeepForNow(owner, custody: custody, ownerID: id) {
+                        try await keep($0, on: owner, automatic: true)
+                        made = true
+                    }
                 }
-            }
+            } catch SessionError.changeRefused(let code) { try await holdOff("upkeep", on: engine, code: code) }
             return made
         }
     }
@@ -2304,7 +2420,7 @@ actor SessionWorker {
     /// It takes in what every home holds first, whatever the change looks like from here: it may take back what someone let
     /// in meanwhile, or whose access changes by itself, wrote. Then it is refused. `asSigned` leaves that out instead, and
     /// is the way when a home is gone for good.
-    func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = [], asSigned: Bool = false) async throws -> SessionSnapshot {
+    func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = [], asSigned: Bool = false, automatic: Bool = false) async throws -> SessionSnapshot {
         let retained = try await KeyCustody(keys)
         let review = try await gated { () -> FinalSync? in
             guard !combining, !locked else { throw SessionError.notReady }
@@ -2319,28 +2435,28 @@ actor SessionWorker {
             return try await gated {
                 guard !combining, !locked else { throw SessionError.notReady }
                 try await withOwner { owner, custody, ownerID in
-                    try await enact(id, owner: owner, custody: custody.keeping(retained), ownerID: ownerID, asSigned: asSigned)
+                    try await enact(id, owner: owner, custody: custody.keeping(retained), ownerID: ownerID, asSigned: asSigned, automatic: automatic)
                 }
                 return try await reconcile()
             }
         }
-        return try await withClosingLibrary { try await self.finishEnact(id, review: review, keeping: retained) }
+        return try await withClosingLibrary { try await self.finishEnact(id, review: review, keeping: retained, automatic: automatic) }
     }
-    private func finishEnact(_ id: String, review: FinalSync, keeping retained: KeyCustody) async throws -> SessionSnapshot {
+    private func finishEnact(_ id: String, review: FinalSync, keeping retained: KeyCustody, automatic: Bool) async throws -> SessionSnapshot {
         try await withFinalSync(review) { owner, custody, ownerID, inputs in
-            try await enact(id, owner: owner, custody: custody.keeping(retained), ownerID: ownerID, inputs: inputs)
+            try await enact(id, owner: owner, custody: custody.keeping(retained), ownerID: ownerID, automatic: automatic, inputs: inputs)
         } then: { signer, signed in
             do { return try await reconciled(signer.engine, at: signed) }
             catch { throw SessionError.publicationUncertain }
         }
     }
-    private func enact(_ id: String, owner: ColophonEngine, custody: KeyCustody, ownerID: String, asSigned: Bool = false,
+    private func enact(_ id: String, owner: ColophonEngine, custody: KeyCustody, ownerID: String, asSigned: Bool = false, automatic: Bool = false,
                        inputs: Set<MediumEntry>? = nil) async throws {
         let stores = try await settled(owner, custody: custody, ownerID: ownerID) {
             try await owner.execute(custody: custody) { try Self.beginEnact($0, id, asSigned: asSigned) }
         }
         if let inputs { try checkInputs(inputs) }
-        try await persist(stores, on: owner)
+        try await keep(stores, on: owner, automatic: automatic)
     }
     /// Starts putting `id` in force. A refusal that taking it as signed would not meet is about what it would take back.
     private nonisolated static func beginEnact(_ engine: AccountEngine, _ id: String, asSigned: Bool) throws -> AccountAction {
@@ -2363,7 +2479,7 @@ actor SessionWorker {
         try await gated {
             if engine == nil { _ = try await reconcile() }
             try await withOwner { owner, custody, ownerID in
-                try await persist(try await byLaw(#"{"operation":"cancel"}"#, owner: owner, custody: custody, ownerID: ownerID), on: owner)
+                try await keep(try await byLaw(#"{"operation":"cancel"}"#, owner: owner, custody: custody, ownerID: ownerID), on: owner)
             }
             return try await reconcile()
         }
@@ -2375,7 +2491,8 @@ actor SessionWorker {
         let due = try await due(engine, ownerID: ownerID, holds: { _ in false }).filter { !tried.contains($0.id) }
         guard !due.isEmpty else { return nil }
         let held = try await heldNow(engine)
-        return due.first { notHere[$0.id] != held }?.id
+        let off = try await heldOff(engine).map(\.what)
+        return due.first { !off.contains($0.id) && notHere[$0.id] != held }?.id
     }
     /// What a refusal to put a change in force was judged by: the library's head, how much this device holds, and which
     /// changes take something from someone, which can end by the clock alone.
@@ -2551,7 +2668,7 @@ actor SessionWorker {
                 try await byLaw(change, owner: owner, custody: custody, ownerID: ownerID)
             }
         try checkInputs()
-        try await persist(stores, on: owner)
+        try await keep(stores, on: owner)
     }
     private struct FinalSync: Sendable {
         let device: ColophonEngine
@@ -2798,7 +2915,11 @@ actor SessionWorker {
             let devices = ColophonSession.deviceNamespace
             let declarations = try Self.declarationsJSON(missing)
             let records = try Self.writeRecordsJSON(unreachable)
-            try await withOwner { owner, custody, ownerID in
+            // An app asks for its sections each time it opens. What the home refused is not signed again each time.
+            let asked = "\(declarations) \(records) \(withoutDecisions.joined(separator: " "))"
+            let what = "sections " + Self.base64url(Data(SHA256.hash(data: Data(asked.utf8))))
+            if let held = try await heldOff(engine).first(where: { $0.what == what }) { throw SessionError.changeRefused(held.code) }
+            do { try await withOwner { owner, custody, ownerID in
                 // A different app can update the shared library between the device read and the owner open.
                 guard try await verifiedHead(engine) == verifiedHead(owner),
                       try await catalogPlan(catalog, on: owner) == plan else { throw SessionError.staleRevision }
@@ -2809,7 +2930,7 @@ actor SessionWorker {
                     let written = try await owner.execute(custody: custody) { engine in
                         try withEntropy(32) { try engine.beginAddNamespaces(declarationsJson: declarations, signers: signers, entropy: $0) }
                     }
-                    try await persist(written, on: owner)
+                    try await keep(written, on: owner)
                 }
                 if !unreachable.isEmpty {
                     // More access for a member already in is a change of law that carries its new terms.
@@ -2835,9 +2956,11 @@ actor SessionWorker {
                     // published since wins, and this one saves nothing.
                     try publishStagedDeviceAuthority(staged)
                 }
-                // With a home: saved here and sent by the next sync. (Sending from the owner engine before saving left
-                // the session's exchange without progress, mini run f; a race between two devices stays open.)
-                try await persist(staged, on: owner)
+                // With a home: offered to it, then saved here.
+                try await keep(staged, on: owner, automatic: reviewedMember == nil)
+            } } catch SessionError.changeRefused(let code) {
+                if reviewedMember == nil { try await holdOff(what, on: engine, code: code) }
+                throw SessionError.changeRefused(code)
             }
             return try await reconcile()
         }
@@ -2958,7 +3081,7 @@ actor SessionWorker {
             let digest = try await withOwner { owner, custody, ownerID in
                 let signers = try await signers(owner, ownerID: ownerID, need: .veto)
                 let written = try await owner.execute(custody: custody) { try $0.beginVeto(transition: transition, signers: signers, entropy: Data()) }
-                try await persist(written, on: owner)
+                try await keep(written, on: owner)
                 guard let digest = Self.objectDigest(in: written.stores, prefix: "vetoes/") else {
                     throw SessionError.invalidCommand("The signed veto has no object ID.")
                 }
@@ -3008,7 +3131,7 @@ actor SessionWorker {
                     let written = try await owner.execute(custody: custody) {
                         engine in try withEntropy(32) { try engine.beginAddSlot(signer: ownerID, plan: SlotPlan(controllers: [ownerID], label: label), entropy: $0) }
                     }
-                    try await persist(written, on: owner)
+                    try await keep(written, on: owner)
                 }
                 await owner.lock()
             } catch { await owner.lock(); throw error }
@@ -3140,7 +3263,7 @@ actor SessionWorker {
                    !(try await owner.run { try $0.slots() }).contains(where: { $0.controllers.map(\.id) == [addedID] }) {
                     let written = try await controllerSlot(addedID, label: adding.spec.label, owner: owner,
                                                            custody: custody, ownerID: ownerID, possessionPRF: possessionPRF)
-                    try await persist(written, on: owner)
+                    try await keep(written, on: owner)
                 }
                 try reached(.slotted)
                 return .done
@@ -4459,10 +4582,12 @@ actor SessionWorker {
         }
         while let id = next {
             tried.insert(id)
-            do { _ = try await enactChange(id) } catch let refused where Self.staysWaiting(refused) {
+            do { _ = try await enactChange(id, automatic: true) } catch let refused where Self.staysWaiting(refused) {
                 // It can't be made as signed, or not by this key alone. It is tried again once this device holds more.
                 if let engine { notHere[id] = try await gated { try await heldNow(engine) } }
                 NSLog("[colophon] a due change of the library's rules did not take effect: %@", String(reflecting: refused))
+            } catch SessionError.changeRefused(let code) {
+                try await gated { if let engine { try await holdOff(id, on: engine, code: code) } }
             } catch SessionError.syncRequired, SessionError.staleRevision, SessionError.notReady, SessionError.destinationChanged, HomeTransportError.offline {
                 // A home could not be heard, or the library moved on meanwhile: it stays waiting for the next time.
             }

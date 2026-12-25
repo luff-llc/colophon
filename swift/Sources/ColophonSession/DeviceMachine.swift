@@ -373,7 +373,7 @@ extension DeviceMachine {
             return .storageUnavailable
         case StorageError.downloading:
             return .storageUnavailable
-        case SessionError.destinationChanged, SessionError.staleRevision:
+        case SessionError.destinationChanged, SessionError.staleRevision, SessionError.changeRefused:
             return .libraryChanged
         case let refused as HomeProvisioning.Refused:
             switch refused.reason {

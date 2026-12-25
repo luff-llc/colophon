@@ -696,6 +696,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun answerCameSecond(changes: List<String>) = facade {
         try { apply(worker.answerCameSecond(changes)); requestSync() } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
     }
+    /**
+     * Writes again, with its date, what this device wrote after a change that came second and the library can't take
+     * (`cameSecond.again`). Only when the person asks. Files stay.
+     */
+    suspend fun writeAgain() = facade {
+        try { val (made, snapshot) = worker.writeAgain(); apply(snapshot); if (made) requestSync() }
+        catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
+    }
     /** How many homes hold a verified receipt for a transition, out of how many the account names. */
     suspend fun receipts(obj: String): Pair<Int, Int> = worker.receipts(obj).let { it.first to it.second }
 
@@ -920,6 +928,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             // A refused command does not decide the phase: the engine's access check does, on the next refresh.
             is AccountException.Denied -> { set { copy(lastError = e.message) }; refusalRefresh = scope.launch { refresh(false) } }
             is AccountException, is StorageException, is SessionKeyFailure, is KeyCustodyException -> { commandFailureRevision++; fail(e) }
+            // The homes have something this device doesn't, so it catches up before the person makes the change again.
+            is SessionError.ChangeRefused -> { set { copy(lastError = e.message) }; requestSync() }
             else -> set { copy(lastError = e.message) }
         }
     }
