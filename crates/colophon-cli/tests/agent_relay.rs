@@ -901,12 +901,17 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     assert_eq!(cancelled["params"]["requestId"].as_u64().unwrap() + 1, who["id"].as_u64().unwrap(), "nothing came between");
 
     // A list the time doesn't suffice for: what was made is said and stays, and the same request makes the rest.
-    let long = json!({"list": {"requestId": "l2", "groups": (0..64).map(|n| json!({"calls": [{"tool": "garden__chore", "input": {"title": format!("Bed {n}")}}]})).collect::<Vec<_>>()}});
-    let part = got(send(&mut quick, &library, "a", true, STANDS, tool("ask", long.clone())).unwrap());
+    // How far it comes depends on the computer, so the time grows until the program hears of it before its own is over.
+    let long = |id: u64| json!({"list": {"requestId": format!("l{id}"), "groups": (0..64).map(|n| json!({"calls": [{"tool": "garden__chore", "input": {"title": format!("Bed {n}")}}]})).collect::<Vec<_>>()}});
+    let (id, part) = [1_500, 3_000, 6_000].into_iter().find_map(|ms| {
+        let mut brief = Through::waiting(&program, Duration::from_millis(ms));
+        let said = got(send(&mut brief, &library, "a", true, STANDS, tool("ask", long(ms))).unwrap());
+        (said["reason"] != "timedOut").then_some((ms, said))
+    }).unwrap();
     let made = |v: &Value| v["groups"].as_array().unwrap().iter().filter(|g| g["proposal"].is_string()).count();
     assert_eq!((&part["ok"], &part["reason"], &part["published"]), (&json!(false), &json!("unfinished"), &json!(false)), "{part}");
     assert!((1..64).contains(&made(&part)), "{part}");
-    let whole = got(ask("a", true, STANDS, long));
+    let whole = got(ask("a", true, STANDS, long(id)));
     assert_eq!((&whole["ok"], &whole["published"], made(&whole)), (&json!(true), &json!(true), 64), "{whole}");
     assert_eq!(whole["groups"][0], part["groups"][0]);
 
