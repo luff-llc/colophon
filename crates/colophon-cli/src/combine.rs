@@ -631,7 +631,8 @@ fn close_aside(
     if !keys.already_closed {
         if keys.reason.is_none() {
             said.push_str("Closing can't be undone. From its first step on, this library takes no more changes on any device, \
-                once all its homes run this version. ");
+                once all its homes run this version. Update them first: an older home goes on taking changes that the \
+                kept library never gets, and this command can't tell. ");
         }
         said.push_str(&format!("The records stay in {}.",
             into.engine.account().library_label().unwrap_or_else(|| into.dir.account.clone())));

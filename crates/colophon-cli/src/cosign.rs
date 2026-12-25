@@ -210,6 +210,8 @@ struct Asked {
     yes: bool,
     dry: bool,
     drop_late: bool,
+    /// Call off a change made here.
+    call_off: bool,
     /// What the line says; none lists what waits.
     line: Option<Value>,
 }
@@ -228,14 +230,16 @@ fn read_line(given: &str) -> CliResult<Value> {
     serde_json::from_slice(&raw).map_err(|_| not_a_line())
 }
 
-/// `[<line> | -] [--yes | --dry-run] [--drop-late-writes]`.
+/// `[<line> | -] [--yes | --dry-run | --call-off] [--drop-late-writes]`.
 fn asked(rest: &[String]) -> CliResult<Asked> {
     let (flags, lines): (Vec<&str>, Vec<&str>) =
         rest.iter().map(String::as_str).partition(|a| a.starts_with('-') && *a != "-");
     let has = |flag: &str| flags.contains(&flag);
-    let (yes, dry, drop_late) = (has("--yes") || has("-y"), has("--dry-run"), has(LATE));
-    if flags.iter().any(|a| !["--yes", "-y", "--dry-run", LATE].contains(a)) || (yes && dry) {
-        return Err(usage("cosign [<line> | -] [--yes | --dry-run] [--drop-late-writes]"));
+    let (yes, dry, drop_late, call_off) = (has("--yes") || has("-y"), has("--dry-run"), has(LATE), has("--call-off"));
+    if flags.iter().any(|a| !["--yes", "-y", "--dry-run", "--call-off", LATE].contains(a))
+        || [yes, dry, call_off].iter().filter(|on| **on).count() > 1
+    {
+        return Err(usage("cosign [<line> | -] [--yes | --dry-run | --call-off] [--drop-late-writes]"));
     }
     let line = match lines.as_slice() {
         [] => None,
@@ -245,12 +249,15 @@ fn asked(rest: &[String]) -> CliResult<Asked> {
     if drop_late && line.as_ref().is_none_or(|v| v["cosigned"] != json!(1)) {
         return Err(usage(format!("{LATE} goes with the other owner's answer, which completes a change")));
     }
-    Ok(Asked { yes, dry, drop_late, line })
+    if call_off && line.as_ref().is_none_or(|v| v["cosign"] != json!(1)) {
+        return Err(usage("--call-off goes with the line of a change that asks for a signature"));
+    }
+    Ok(Asked { yes, dry, drop_late, call_off, line })
 }
 
-/// `cosign [<line> | -] [--yes | --dry-run] [--drop-late-writes]`.
+/// `cosign [<line> | -] [--yes | --dry-run | --call-off] [--drop-late-writes]`.
 pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
-    let Asked { yes, dry, drop_late, line } = asked(rest)?;
+    let Asked { yes, dry, drop_late, call_off, line } = asked(rest)?;
     let (owner, device) = crate::owner::dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync_required(env)?;
@@ -271,13 +278,31 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         }
         Some(v) => v,
     };
-    if v["cosign"] == json!(1) {
+    if call_off {
+        forget(&s, &v)
+    } else if v["cosign"] == json!(1) {
         answer(env, &mut s, &v, yes, dry)
     } else if v["cosigned"] == json!(1) && !dry {
         complete(env, &mut s, device, &v, drop_late)
     } else {
         Err(not_a_line())
     }
+}
+
+/// `cosign <line> --call-off`: a change made here stops waiting. An answer to it completes nothing then.
+fn forget(s: &Session, v: &Value) -> CliResult<Reply> {
+    let id = json!(digest(&v["change"]));
+    let mut rows = kept(s)?;
+    let before = rows.len();
+    rows.retain(|r| r["id"] != id);
+    if rows.len() == before {
+        return Err(usage(
+            "that change doesn't wait on this computer: only the one that made it can call it off. To say no to another \
+             owner's change, don't sign it, and tell them",
+        ));
+    }
+    keep(s, rows)?;
+    Ok(ok(json!({"ok": true, "calledOff": id}), "Called off: it no longer waits here. Nothing changed.".into()))
 }
 
 fn signature(v: &Value) -> CliResult<Vec<u8>> {
@@ -458,7 +483,8 @@ mod tests {
         }
         assert!(ask(&[]).unwrap().line.is_none());
         assert_eq!(ask(&[&change, "--yes"]).unwrap().line.unwrap()["cosign"], 1);
-        for rest in [vec!["--what"], vec!["--yes", "--dry-run"], vec!["no line"], vec![change.as_str(), answer.as_str()]] {
+        assert!(ask(&[&change, "--call-off"]).unwrap().call_off);
+        for rest in [vec!["--call-off"], vec![answer.as_str(), "--call-off"], vec![change.as_str(), "--call-off", "--yes"], vec!["--what"], vec!["--yes", "--dry-run"], vec!["no line"], vec![change.as_str(), answer.as_str()]] {
             assert_eq!(ask(&rest).err().unwrap().reason(), "usage");
         }
     }
