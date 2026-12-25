@@ -973,6 +973,19 @@ impl State {
             .collect()
     }
 
+    /// Whether `m` reads `namespace` at `at_ms`: any `records` entry for it, in force and settled.
+    pub(crate) fn member_reads_at(&self, m: &MemberRecord, namespace: &str, at_ms: i64) -> bool {
+        let id = m.request.member_id();
+        m.terms
+            .records()
+            .is_some_and(|r| r.iter().any(|e| e.namespace == namespace))
+            && self.member_granted_at(&id, false, at_ms)
+            && self.law_allows_records_at(&id, namespace, Access::Read, at_ms)
+            && m.revoked_seq.is_none()
+            && m.provisional.is_none()
+            && m.expires_ms.is_none_or(|e| at_ms <= e)
+    }
+
     /// Whether the law lets member `id` use `namespace` with `need` at `at_ms`, over and above
     /// its terms. A key an owned account (an app or a machine) runs on acts only as that
     /// account: within what the library granted the account, for as long as it does. Any

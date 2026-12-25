@@ -1259,6 +1259,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func advance(nowMs: Int64) throws  -> Changes
     
     /**
+     * The changes that came second (`Notices.came_second`) the person has answered, by ID: they were told, and who a
+     * change would have ended may stay. The host keeps the IDs and gives all of them before the first exchange.
+     */
+    func answerCameSecond(changes: [String]) throws 
+    
+    /**
      * Hold live candidates the host fetched (`path`, `bytes`).
      */
     func applyLive(candidates: [Store]) throws  -> Changes
@@ -2154,6 +2160,19 @@ open func advance(nowMs: Int64)throws  -> Changes  {
         FfiConverterInt64.lower(nowMs),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * The changes that came second (`Notices.came_second`) the person has answered, by ID: they were told, and who a
+     * change would have ended may stay. The host keeps the IDs and gives all of them before the first exchange.
+     */
+open func answerCameSecond(changes: [String])throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_answer_came_second(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(changes),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -9320,6 +9339,100 @@ public func FfiConverterTypeCallTarget_lower(_ value: CallTarget) -> RustBuffer 
 
 
 /**
+ * What came of changes made here that lost to another device's. The person makes a change again if they still
+ * want it.
+ */
+public struct CameSecond: Equatable, Hashable {
+    /**
+     * The changes that did not happen and the person has not answered, oldest first.
+     */
+    public let changes: [LostChange]
+    /**
+     * The members and keys whose reading these changes ended, and who read on.
+     */
+    public let stillIn: [String]
+    /**
+     * How many records written since are on this device only, for the sections those read. None goes out until the person
+     * ends that reading again, or answers with `answer_came_second`.
+     */
+    public let held: UInt64
+    /**
+     * How many records this device wrote under a change that came second and that the library can't take. No
+     * other device reads them, and this one doesn't show them.
+     */
+    public let waiting: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The changes that did not happen and the person has not answered, oldest first.
+         */changes: [LostChange], 
+        /**
+         * The members and keys whose reading these changes ended, and who read on.
+         */stillIn: [String], 
+        /**
+         * How many records written since are on this device only, for the sections those read. None goes out until the person
+         * ends that reading again, or answers with `answer_came_second`.
+         */held: UInt64, 
+        /**
+         * How many records this device wrote under a change that came second and that the library can't take. No
+         * other device reads them, and this one doesn't show them.
+         */waiting: UInt64) {
+        self.changes = changes
+        self.stillIn = stillIn
+        self.held = held
+        self.waiting = waiting
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CameSecond: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCameSecond: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CameSecond {
+        return
+            try CameSecond(
+                changes: FfiConverterSequenceTypeLostChange.read(from: &buf), 
+                stillIn: FfiConverterSequenceString.read(from: &buf), 
+                held: FfiConverterUInt64.read(from: &buf), 
+                waiting: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CameSecond, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeLostChange.write(value.changes, into: &buf)
+        FfiConverterSequenceString.write(value.stillIn, into: &buf)
+        FfiConverterUInt64.write(value.held, into: &buf)
+        FfiConverterUInt64.write(value.waiting, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCameSecond_lift(_ buf: RustBuffer) throws -> CameSecond {
+    return try FfiConverterTypeCameSecond.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCameSecond_lower(_ value: CameSecond) -> RustBuffer {
+    return FfiConverterTypeCameSecond.lower(value)
+}
+
+
+/**
  * What a call changed in the account.
  */
 public struct Changes: Equatable, Hashable {
@@ -11824,6 +11937,79 @@ public func FfiConverterTypeLiveWritten_lower(_ value: LiveWritten) -> RustBuffe
 
 
 /**
+ * One change of the library made here that did not happen.
+ */
+public struct LostChange: Equatable, Hashable {
+    public let id: String
+    /**
+     * What it was, as the library's story names it (`revoked`, `granted`, `law`).
+     */
+    public let event: String
+    /**
+     * The same in words, with names.
+     */
+    public let text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, 
+        /**
+         * What it was, as the library's story names it (`revoked`, `granted`, `law`).
+         */event: String, 
+        /**
+         * The same in words, with names.
+         */text: String) {
+        self.id = id
+        self.event = event
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LostChange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLostChange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LostChange {
+        return
+            try LostChange(
+                id: FfiConverterString.read(from: &buf), 
+                event: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LostChange, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.event, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLostChange_lift(_ buf: RustBuffer) throws -> LostChange {
+    return try FfiConverterTypeLostChange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLostChange_lower(_ value: LostChange) -> RustBuffer {
+    return FfiConverterTypeLostChange.lower(value)
+}
+
+
+/**
  * A namespace whose fold changed, with its new revision.
  */
 public struct NamespaceRevision: Equatable, Hashable {
@@ -11890,16 +12076,18 @@ public struct Notices: Equatable, Hashable {
     public let controllersWithoutSlot: [String]
     public let vaultRetiring: Bool
     public let noHome: Bool
+    public let cameSecond: CameSecond?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(pending: [Pending], activations: [SeenActivation], owed: [Owed], controllersWithoutSlot: [String], vaultRetiring: Bool, noHome: Bool) {
+    public init(pending: [Pending], activations: [SeenActivation], owed: [Owed], controllersWithoutSlot: [String], vaultRetiring: Bool, noHome: Bool, cameSecond: CameSecond?) {
         self.pending = pending
         self.activations = activations
         self.owed = owed
         self.controllersWithoutSlot = controllersWithoutSlot
         self.vaultRetiring = vaultRetiring
         self.noHome = noHome
+        self.cameSecond = cameSecond
     }
 
     
@@ -11923,7 +12111,8 @@ public struct FfiConverterTypeNotices: FfiConverterRustBuffer {
                 owed: FfiConverterSequenceTypeOwed.read(from: &buf), 
                 controllersWithoutSlot: FfiConverterSequenceString.read(from: &buf), 
                 vaultRetiring: FfiConverterBool.read(from: &buf), 
-                noHome: FfiConverterBool.read(from: &buf)
+                noHome: FfiConverterBool.read(from: &buf), 
+                cameSecond: FfiConverterOptionTypeCameSecond.read(from: &buf)
         )
     }
 
@@ -11934,6 +12123,7 @@ public struct FfiConverterTypeNotices: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.controllersWithoutSlot, into: &buf)
         FfiConverterBool.write(value.vaultRetiring, into: &buf)
         FfiConverterBool.write(value.noHome, into: &buf)
+        FfiConverterOptionTypeCameSecond.write(value.cameSecond, into: &buf)
     }
 }
 
@@ -21071,6 +21261,30 @@ fileprivate struct FfiConverterOptionTypeCallNeed: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeCameSecond: FfiConverterRustBuffer {
+    typealias SwiftType = CameSecond?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCameSecond.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCameSecond.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeController: FfiConverterRustBuffer {
     typealias SwiftType = Controller?
 
@@ -22001,6 +22215,31 @@ fileprivate struct FfiConverterSequenceTypeLiveVerdict: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeLiveVerdict.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLostChange: FfiConverterRustBuffer {
+    typealias SwiftType = [LostChange]
+
+    public static func write(_ value: [LostChange], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLostChange.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LostChange] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LostChange]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLostChange.read(from: &buf))
         }
         return seq
     }
@@ -23575,6 +23814,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_advance() != 25292) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_answer_came_second() != 63905) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_apply_live() != 17019) {

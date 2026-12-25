@@ -544,6 +544,13 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun acknowledgeActivation(seq: ULong) = facade {
         try { apply(worker.acknowledgeActivation(seq)) } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
     }
+    /**
+     * Records that the person was told of these changes that came second (`notices.cameSecond.changes`, by ID). Who they
+     * would have ended may stay, so what was held back for that goes out.
+     */
+    suspend fun answerCameSecond(changes: List<String>) = facade {
+        try { apply(worker.answerCameSecond(changes)); requestSync() } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
+    }
     /** How many homes hold a verified receipt for a transition, out of how many the account names. */
     suspend fun receipts(obj: String): Pair<Int, Int> = worker.receipts(obj).let { it.first to it.second }
 

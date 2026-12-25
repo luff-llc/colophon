@@ -752,7 +752,14 @@ impl<S: RecordSource> Engine<S> {
             // judge the same however a medium stores them (a record moved into a pack keeps its memo).
             let mut folds = Vec::new();
             restored = b.index.into_iter().map(|i| (i.path.clone(), i)).collect();
-            if let Some(sv) = saved.take() {
+            // Saved under a history that lost to another device's entry: what it opened and folded may be of keys that
+            // are no longer the library's.
+            let at = usize::try_from(b.head.0).ok().and_then(|seq| seq.checked_sub(1));
+            let stands = at.and_then(|at| account.branch_digests().get(at)) == Some(&b.head.1);
+            if !stands {
+                mode = OpenMode::Invalidated("another device's change stands, so records open cold".into());
+            }
+            if let Some(sv) = saved.take().filter(|_| stands) {
                 // Only the parts the header names, each exactly as it was sealed: a file missing, changed or left
                 // over from another saved state opens what it covered cold, once (the next save writes it again).
                 for name in b.parts.keys().filter(|n| !sv.parts.contains_key(*n)) {
@@ -1511,6 +1518,23 @@ impl<S: RecordSource> Engine<S> {
     pub fn account(&self) -> &Account {
         &self.account
     }
+    /// [`Account::notices`], with only the held records no home is known to have.
+    pub fn notices(&self, shown_seq: u64, shown_transitions: &BTreeSet<String>, local_keys: &[String]) -> crate::v05::account::Notices {
+        let mut out = self.account.notices(shown_seq, shown_transitions, local_keys);
+        if let Some(second) = &mut out.came_second {
+            let here = |p: &&str| match paths::classify(p) {
+                Some(paths::Kind::Op { namespace, .. }) => in_scope(&self.options, &namespace) && !self.exchange.at_a_home(p),
+                _ => false,
+            };
+            second.held = self.account.held_paths().into_iter().filter(here).count() as u64;
+        }
+        out
+    }
+
+    /// See [`Account::answer_came_second`].
+    pub fn answer_came_second(&mut self, changes: impl IntoIterator<Item = String>) {
+        self.account.answer_came_second(changes);
+    }
     /// The account ID.
     pub fn id(&self) -> &crate::v05::ids::AccountId {
         self.account.id()
@@ -1842,11 +1866,25 @@ impl<S: RecordSource> Engine<S> {
         self.written_with_retained(f, retained)
     }
 
+    /// Where an entry is stored: at its seq, or beside the entry that lost to it there. The same body in another
+    /// envelope is at its seq already.
+    fn entry_path(&self, seq: u64, digest: &str, bytes: &[u8]) -> String {
+        let path = format!("authority/{seq:08}.json");
+        let taken = self.ix.have.get(&path).is_some_and(|have| have.sha != sha(bytes))
+            && self.account.lost_entry_at(seq);
+        if taken { paths::beside_path(seq, digest) } else { path }
+    }
+
     /// The stores of a finished action, held as read (they are not read again), and the
     /// result in the shape a write returns.
     fn written_of(&mut self, f: crate::v05::account::Finished) -> Written {
         self.note_local_intake(Default::default(), &f.changes);
-        let paths = f.record_paths();
+        let mut paths = f.record_paths();
+        for ((seq, bytes), path) in f.entries.iter().zip(&mut paths) {
+            if let Ok(entry) = crate::v05::history::parse_entry(bytes) {
+                *path = self.entry_path(*seq, &entry.env.digest, bytes);
+            }
+        }
         let mut bytes: Vec<Vec<u8>> = Vec::new();
         bytes.extend(f.entries.iter().map(|(_, b)| b.clone()));
         bytes.extend(f.pending.iter().cloned());

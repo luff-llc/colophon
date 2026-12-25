@@ -1734,7 +1734,7 @@ fn home_request_with(
                     .path
                     .strip_prefix("/release?generation=")
                     .is_some_and(|generation| super::encoding::is_lower_hex(generation, 32)),
-            combined_history: req.method == "GET"
+            history_read: req.method == "GET"
                 && req.path.split('?').next() == Some("/authority"),
             membership: false,
         },
@@ -1816,7 +1816,8 @@ struct Mode<'a> {
     /// The record paths a batch read serves ([`verify_home_batch`]): the conditions of the
     /// member's and every link's terms must also hold for the `args` a single `GET` of each.
     batch_paths: &'a [String],
-    combined_history: bool,
+    /// A `GET` of the library's history (`/authority`).
+    history_read: bool,
     release_copy: bool,
     /// A membership proof ([`verify_membership_call_parsed`]).
     membership: bool,
@@ -1903,7 +1904,7 @@ fn verify_parsed(
     let combined = view
         .state
         .as_deref()
-        .filter(|state| mode.combined_history && state.combined_frozen());
+        .filter(|state| mode.history_read && state.combined_frozen());
     let closed_release = view
         .state
         .as_deref()
@@ -1938,7 +1939,21 @@ fn verify_parsed(
             false,
         )
     } else {
-        evaluate(view, cfg.now_ms, mode.signer)?
+        match evaluate(view, cfg.now_ms, mode.signer) {
+            // The home's head stands on another entry than ours. Only its history says which of
+            // the two stands (§8.6), so the signer may still ask that home for it.
+            Err(Failure::Refused(Reason::Fork))
+                if mode.signer
+                    && !v.vouched_fork
+                    && mode.history_read
+                    && call.links.is_empty()
+                    && cfg.home_endpoints.iter().any(|e| e == &call.audience) =>
+            {
+                let policy = view.policy_at(held).cloned().ok_or_else(|| malformed("missing policy"))?;
+                (held, policy, false)
+            }
+            judged => judged?,
+        }
     };
     require_refused(
         within(call.created_ms, cfg.now_ms, secs(policy.call_window())),

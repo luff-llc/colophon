@@ -20,6 +20,7 @@ AccountCreation.take_result
 AccountEngine.accept_seed_transfer
 AccountEngine.access
 AccountEngine.advance
+AccountEngine.answer_came_second
 AccountEngine.apply_live
 AccountEngine.apply_paths
 AccountEngine.approve_statement
@@ -695,6 +696,11 @@ record:CallTarget.audiences
 record:CallTarget.call_origins
 record:CallTarget.controller_purposes
 record:CallTarget.home_endpoints
+record:CameSecond
+record:CameSecond.changes
+record:CameSecond.held
+record:CameSecond.still_in
+record:CameSecond.waiting
 record:Changes
 record:Changes.authority_from_seq
 record:Changes.authority_to_seq
@@ -892,9 +898,14 @@ record:LiveWritten
 record:LiveWritten.changes
 record:LiveWritten.replaces
 record:LiveWritten.stores
+record:LostChange
+record:LostChange.event
+record:LostChange.id
+record:LostChange.text
 record:NamespaceRevision
 record:Notices
 record:Notices.activations
+record:Notices.came_second
 record:Notices.controllers_without_slot
 record:Notices.no_home
 record:Notices.owed

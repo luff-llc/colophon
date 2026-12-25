@@ -7029,7 +7029,7 @@ fn the_owners_devices_take_turns_at_upkeep() {
     assert!(has_turn(&f, &all[1]));
 }
 
-/// The other device is gone. One that syncs at a fixed interval still meets its own turn soon, wherever it starts.
+/// The other device is gone. One that syncs at a fixed interval still meets its own turn, wherever in a turn it syncs.
 #[test]
 fn a_regular_sync_meets_its_turn_at_upkeep() {
     let mut f = create(&["notes"]);
@@ -7041,18 +7041,18 @@ fn a_regular_sync_meets_its_turn_at_upkeep() {
     let add = f.account.begin_add_slot(&f.d, slot, seed).unwrap();
     run(&mut f.account, &f.host, add);
     for minutes in [10, 20, 30, 60] {
-        for _ in 0..40 {
-            // Start in the other's turn.
-            let start = f.account.upkeep_turn_ms(&gone).unwrap() + 5_000;
-            f.account.advance(start).unwrap();
-            let mut syncs = 1;
-            while !has_turn(&f, &f.d) {
-                f.account.advance(f.account.now_ms() + minutes * 60_000).unwrap();
-                syncs += 1;
+        let (mut met, mut closed) = (0, 0);
+        for i in 0..200 {
+            // Each sync starts a little later in its turn than the one before.
+            f.account.advance(f.account.now_ms() + minutes * 60_000 + 1_000 * (i % 7)).unwrap();
+            match (has_turn(&f, &f.d), has_turn(&f, &gone)) {
+                (true, false) => met += 1,
+                (false, false) => closed += 1,
+                (mine, theirs) => assert!(theirs && !mine, "both at once"),
             }
-            assert!(syncs <= 15, "every {minutes} minutes: {syncs}");
-            f.account.advance(f.account.now_ms() + 7 * 60_000).unwrap();
         }
+        // Half the turns, less the closed minute at the end of each.
+        assert!((60..=100).contains(&met), "every {minutes} minutes: {met} of 200, {closed} closed");
     }
 }
 

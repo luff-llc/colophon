@@ -395,6 +395,7 @@ export class SessionWorker {
     return ids;
   }
   private rawNotices(engine: ColophonEngine, keys: string[]): Notices {
+    engine.run(e => e.answer_came_second([...this.journal.shownTransitions]));
     return plain<Notices>(engine.run(e => e.notices(this.journal.shownSeq, [...this.journal.shownTransitions], keys)));
   }
 
@@ -432,6 +433,17 @@ export class SessionWorker {
       }
       this.journal.shownSeq = floor;
       this.journal.seenActivations = new Set([...this.journal.seenActivations].filter(s => s > floor));
+      await this.saveJournal();
+      return this.build();
+    });
+  }
+
+  /** The person was told of these changes that came second, and lets who they would have ended stay. */
+  answerCameSecond(changes: string[]): Promise<SessionSnapshot> {
+    return this.gated(async () => {
+      if (!this.engine) return this.snapshot(this.lastPhase);
+      await this.loadJournal();
+      this.journal.shownTransitions = [...new Set([...this.journal.shownTransitions, ...changes])];
       await this.saveJournal();
       return this.build();
     });
@@ -805,6 +817,7 @@ export class SessionWorker {
     try { owner = this.tracked(this.openOwnerEngine(account, ownerId, key)); } finally { key.close(); }
     try {
       if (!plain<Controller[]>(owner.run(e => e.controllers())).some(c => c.id === ownerId)) throw new SessionError('ownerRequired');
+      owner.run(e => e.answer_came_second([...this.journal.shownTransitions]));
       await this.unlockOwner(owner, custody, ownerId, waiting);
       return await body(owner, custody, ownerId, waiting);
     } finally {

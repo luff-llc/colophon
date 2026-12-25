@@ -1417,7 +1417,16 @@ impl AccountEngine {
         list_len(&shown_transitions, "shown transitions")?;
         let shown: std::collections::BTreeSet<String> = shown_transitions.into_iter().collect();
         let keys = names(local_keys, "local keys")?;
-        self.acct(|a| Ok(cv::notices(&a.notices(shown_seq, &shown, &keys))))
+        self.run_early(|e| Ok(cv::notices(&e.notices(shown_seq, &shown, &keys))))
+    }
+    /// The changes that came second (`Notices.came_second`) the person has answered, by ID: they were told, and who a
+    /// change would have ended may stay. The host keeps the IDs and gives all of them before the first exchange.
+    pub fn answer_came_second(&self, changes: Vec<String>) -> Result<(), AccountError> {
+        let changes = names(changes, "changes")?;
+        self.run_early(|e| {
+            e.answer_came_second(changes);
+            Ok(())
+        })
     }
     /// Open proposals of a namespace (JSON array).
     pub fn proposals_json(&self, namespace: String) -> Result<String, AccountError> {

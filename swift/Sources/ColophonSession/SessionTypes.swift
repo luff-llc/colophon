@@ -471,7 +471,9 @@ public struct SessionNotices: Equatable, Sendable {
     /// The account names no home: warn (spec §18, guide §5). Without a home there is no witness of time or order.
     public var noHome: Bool { notices.noHome }
     public var owed: [Owed] { notices.owed }
-    public static let empty = SessionNotices(notices: Notices(pending: [], activations: [], owed: [], controllersWithoutSlot: [], vaultRetiring: false, noHome: false))
+    /// Changes made on this device that lost to another device's, and what it wrote under them.
+    public var cameSecond: CameSecond? { notices.cameSecond }
+    public static let empty = SessionNotices(notices: Notices(pending: [], activations: [], owed: [], controllersWithoutSlot: [], vaultRetiring: false, noHome: false, cameSecond: nil))
 }
 
 extension SessionError: LocalizedError {

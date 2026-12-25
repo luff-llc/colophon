@@ -331,7 +331,7 @@ impl Persisted {
         let high_water = previous
             .high_water
             .clone()
-            .filter(|(seq, _)| *seq >= verdict.branch.len() as u64)
+            .filter(|(seq, _)| verdict.rollback && *seq >= verdict.branch.len() as u64)
             .or_else(|| {
                 verdict
                     .branch
@@ -932,6 +932,23 @@ fn finish_verdict(verdict: &mut Verdict, st: Option<State>, persisted: &Persiste
     verdict.stopped = stopped_at(&verdict.stop);
 }
 
+/// Whether `digest` is a held entry that lost a conflict the verdict settled, or follows one.
+fn lost_conflict(
+    by_seq: &BTreeMap<u64, Vec<Result<Entry, Failure>>>,
+    conflicts: &[(u64, String, Vec<String>)],
+    digest: &str,
+) -> bool {
+    let held = |digest: &str| by_seq.values().flatten().flatten().find(|e| e.env.digest == digest);
+    let mut at = held(digest);
+    while let Some(entry) = at {
+        if conflicts.iter().any(|(seq, _, losers)| *seq == entry.seq && losers.contains(&entry.env.digest)) {
+            return true;
+        }
+        at = entry.previous.as_deref().and_then(held);
+    }
+    false
+}
+
 /// The verifier: every held object parsed and the history folded, resuming from the checkpoint
 /// where that is safe. Also says whether it resumed the checkpoint's state.
 fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Verdict, bool) {
@@ -1069,6 +1086,11 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         verdict.set_aside.extend(unread);
     }
     finish_verdict(&mut verdict, st, persisted);
+    // The highest entry seen before is still held and lost a conflict (§8.6): nothing was taken back.
+    if verdict.rollback {
+        let highest = persisted.high_water.as_ref();
+        verdict.rollback = !highest.is_some_and(|(_, digest)| lost_conflict(&by_seq, &verdict.conflicts, digest));
+    }
     if verdict.stopped.is_none() {
         verdict.required_version = None;
     }

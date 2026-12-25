@@ -445,6 +445,13 @@ impl Derived {
             }
         }
         let cache = prior.map_or_else(Default::default, |p| p.cache.clone());
+        if prior.is_some_and(|p| !verdict.branch.starts_with(&p.verdict.branch)) {
+            // What was opened with a key of an entry that lost is not open under the one that stands.
+            cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .forget_opened();
+        }
         let print = auth_print(&verdict, &auth);
         let judgement = {
             let mut c = cache

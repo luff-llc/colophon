@@ -25,7 +25,7 @@
 //! to [`Engine::exchange_provide_call`].
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
-use crate::v05::account::{Changes, Identity, Incoming};
+use crate::v05::account::{Changes, HeldRecords, Identity, Incoming};
 use crate::v05::calls::{home_record_writes, member_allows_home_write, HOME_WRITE};
 use crate::v05::encoding::{canonical, encode_base64url};
 use crate::v05::history::{entry_format_version, parse_entry, Claim, Objects, Principal};
@@ -311,6 +311,8 @@ enum Tag {
         base: String,
     },
     PullAuthority,
+    /// The home's side of a split: its entries from one both sides hold ([`Split`]).
+    PullSplit,
     PushAuthority {
         last: u64,
     },
@@ -395,6 +397,9 @@ struct Home {
     advertised_version: Option<String>,
     deferred_authority: Option<DeferredAuthority>,
     authority_refused: bool,
+    /// The home took another history of the library in this pass (409). What stands isn't known here until the
+    /// next, so nothing citing an entry the home has not acknowledged goes before that.
+    authority_conflict: bool,
     /// The request being answered.
     inflight: Option<(u64, Tag)>,
     /// Cursor resets this pass.
@@ -409,6 +414,8 @@ struct Home {
     /// This pass's head, when it names an entry the account does not hold yet: judged again once
     /// the authority pull is complete (§13.3: the history is fetched further if needed).
     ahead: Option<Vec<u8>>,
+    /// This pass's look at the side of a split the home holds.
+    split: Option<Split>,
     /// The seq this pass's head covers, when the account accepted it (it is on our branch).
     head_seq: Option<u64>,
     /// The request in flight, and whether it carried a call (for the 401 retry).
@@ -461,6 +468,7 @@ impl Default for Home {
             advertised_version: None,
             deferred_authority: None,
             authority_refused: false,
+            authority_conflict: false,
             inflight: None,
             stalls: 0,
             halted: false,
@@ -468,6 +476,7 @@ impl Default for Home {
             awaiting: None,
             provided: None,
             ahead: None,
+            split: None,
             head_seq: None,
             last_item: None,
             carried_call: false,
@@ -490,6 +499,20 @@ impl Default for Home {
         }
     }
 }
+
+/// Two devices changed the library on one tip, and the home's head stands on the other entry than ours.
+/// Its entries are read from the last one both hold and judged together with the head, which decides.
+#[derive(Debug)]
+struct Split {
+    /// The home's head, as served.
+    head: Vec<u8>,
+    /// The entries are read from after this seq.
+    after: u64,
+    /// The home's entries after it, in order.
+    entries: Vec<Vec<u8>>,
+}
+/// The most entries read of a home's side of a split.
+const MAX_SPLIT_ENTRIES: usize = 4_096;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct DeferredAuthority {
@@ -598,6 +621,12 @@ pub struct State {
     recordings: Recordings,
     /// Homes that have receipted an object: object digest to home IDs. Local memory only.
     receipted: BTreeMap<String, BTreeSet<String>>,
+}
+impl State {
+    /// Whether a home is known to have the file at `path`.
+    pub(super) fn at_a_home(&self, path: &str) -> bool {
+        self.homes.values().any(|h| h.remote.contains_key(path))
+    }
 }
 
 fn is_public(tag: &Tag) -> bool {
@@ -823,9 +852,11 @@ impl<S: RecordSource> Engine<S> {
                 // warnings must not be attached to a later upload.
                 h.notes.clear();
                 h.ahead = None;
+                h.split = None;
                 h.head_seq = None;
                 h.refreshed_for_call = false;
                 h.authority_refused = false;
+                h.authority_conflict = false;
                 h.pass_pages = 0;
                 h.pass_entries = 0;
                 h.pass_seen.clear();
@@ -873,6 +904,7 @@ impl<S: RecordSource> Engine<S> {
             h.phase = Phase::Head;
             h.refreshed_for_call = false;
             h.ahead = None;
+            h.split = None;
             h.halted = false;
             h.stalls = 0;
             h.verified_live.clear();
@@ -1316,8 +1348,10 @@ impl<S: RecordSource> Engine<S> {
         } else {
             self.refused_authority_prefix(home)
         };
-        let chunks = if blobs {
-            self.admitted_chunk_paths()?
+        // What waits for the person's answer to a change that came second.
+        let held = self.account.held_records();
+        let chunks = if blobs && !self.home_mut(home).authority_conflict {
+            self.admitted_chunk_paths(&held)?
         } else {
             BTreeSet::new()
         };
@@ -1354,7 +1388,11 @@ impl<S: RecordSource> Engine<S> {
                     .verdict_of(&p, &bytes)
                     .is_some_and(|c| !super::is_not_a_record(&c))
             };
-            if !ok || (!blobs && self.record_waits_for_authority(home, &bytes, prefix.as_ref())) {
+            if !ok
+                || (!blobs
+                    && (self.record_waits_for_authority(home, &bytes, prefix.as_ref())
+                        || held.holds(&bytes)))
+            {
                 continue;
             }
             let tag = match digest {
@@ -1401,12 +1439,9 @@ impl<S: RecordSource> Engine<S> {
         let h = &self.exchange.homes[home];
         (h.authority_refused || h.deferred_authority.is_some())
             && OperationHeader::parse(bytes).is_ok_and(|(header, _)| {
-                self.account.record_authority().needs_authority(
-                    &header,
-                    self.account.epoch_keys(),
-                    h.acked,
-                    prefix,
-                )
+                let auth = self.account.record_authority();
+                (h.authority_conflict && header.authority > h.acked)
+                    || auth.needs_authority(&header, self.account.epoch_keys(), h.acked, prefix)
             })
     }
 
@@ -1439,10 +1474,10 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// The chunk paths the admitted blob manifests of the open namespaces name.
-    fn admitted_chunk_paths(&self) -> Result<BTreeSet<String>> {
+    fn admitted_chunk_paths(&self, held: &HeldRecords) -> Result<BTreeSet<String>> {
         let mut out = BTreeSet::new();
         for ns in self.account.record_authority().namespaces().to_vec() {
-            if !super::in_scope(&self.options, &ns) || !self.account.is_namespace_open(&ns) {
+            if !super::in_scope(&self.options, &ns) || !self.account.is_namespace_open(&ns) || held.section(&ns) {
                 continue;
             }
             let mut after = String::new();
@@ -1634,10 +1669,12 @@ impl<S: RecordSource> Engine<S> {
             .map(|h| (h.path.clone(), h.bytes.clone(), h.generation))
             .collect();
         let prefix = self.refused_authority_prefix(home);
+        let held = self.account.held_records();
         for (p, bytes, generation) in mine {
             let http_path = format!("/records/{p}");
             if !self.can_push_path(endpoint, &http_path)
                 || self.record_waits_for_authority(home, &bytes, prefix.as_ref())
+                || held.holds(&bytes)
             {
                 continue;
             }
@@ -1781,10 +1818,13 @@ impl<S: RecordSource> Engine<S> {
         let Some(last) = branch.len().checked_sub(1) else {
             return;
         };
-        if self
-            .ix
-            .have
-            .contains_key(&format!("authority/{:08}.json", last + 1))
+        // Where an entry lost to another, a path says only that some entry of its seq is stored.
+        let some_lost = self.account.objects().entries.len() > branch.len();
+        if !some_lost
+            && self
+                .ix
+                .have
+                .contains_key(&format!("authority/{:08}.json", last + 1))
         {
             return;
         }
@@ -1808,10 +1848,12 @@ impl<S: RecordSource> Engine<S> {
             .iter()
             .enumerate()
             .filter_map(|(i, d)| {
-                let path = format!("authority/{:08}.json", i + 1);
-                (!self.ix.have.contains_key(&path))
-                    .then(|| held.get(d).map(|b| (path, b.clone())))
-                    .flatten()
+                if !some_lost && self.ix.have.contains_key(&format!("authority/{:08}.json", i + 1)) {
+                    return None;
+                }
+                let bytes = held.get(d)?;
+                let path = self.entry_path(i as u64 + 1, d, bytes);
+                (!self.ix.have.contains_key(&path)).then(|| (path, bytes.clone()))
             })
             .collect();
         for (path, bytes) in missing {
@@ -1936,6 +1978,7 @@ impl<S: RecordSource> Engine<S> {
             }
             Tag::PeerHead { .. } => {}
             Tag::PullAuthority => self.on_pull_authority(home, &response, &mut report)?,
+            Tag::PullSplit => self.on_pull_split(home, &response, &mut report)?,
             Tag::PushAuthority { last } => {
                 self.on_push_authority(home, last, &response, &mut report)?
             }
@@ -2259,7 +2302,7 @@ impl<S: RecordSource> Engine<S> {
                 // serves (§13.3: not wrong, but not to be hidden).
                 report.faults.push(Fault::HeadAhead { home: home.into() });
             } else {
-                self.home_mut(home).ahead = Some(body);
+                self.home_mut(home).ahead = Some(body.clone());
             }
         }
         if report.faults.len() == before {
@@ -2275,6 +2318,13 @@ impl<S: RecordSource> Engine<S> {
                 h.acked = h.acked.max(s.min(verified));
                 h.head_seq = Some(s);
             }
+        } else if report.faults[before..] == [Fault::Fork { home: home.into() }]
+            && self.home_mut(home).split.is_none()
+        {
+            // The home may hold the entry that stands where we hold one that lost: ask before
+            // calling it a fork.
+            report.faults.truncate(before);
+            self.read_split(home, body);
         } else if !report.faults[before..]
             .iter()
             .all(|f| matches!(f, Fault::HeadAhead { .. }))
@@ -2282,6 +2332,119 @@ impl<S: RecordSource> Engine<S> {
             self.halt(home);
         }
         Ok(())
+    }
+
+    /// Read the home's side of a split before anything else of this pass: `head` stands on it.
+    fn read_split(&mut self, home: &str, head: Vec<u8>) {
+        let h = self.home_mut(home);
+        h.queue.clear();
+        h.split = Some(Split {
+            head,
+            after: h.acked,
+            entries: Vec::new(),
+        });
+        self.plan_pull_split(home);
+    }
+
+    fn plan_pull_split(&mut self, home: &str) {
+        let Some(split) = &self.home_mut(home).split else {
+            return;
+        };
+        let after = split.after + split.entries.len() as u64;
+        self.enqueue(
+            home,
+            Tag::PullSplit,
+            Method::Get,
+            format!("/authority?after={after}&limit={PAGE}"),
+            vec![],
+            vec![],
+        );
+    }
+
+    /// The home's side of a split. Once all of it is read, the history verifier chooses with the
+    /// home's head beside it (§8.6); what it doesn't choose stays a fork.
+    fn on_pull_split(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
+        let fork = Fault::Fork { home: home.into() };
+        let page = (r.status == 200)
+            .then(|| body_json(r).ok())
+            .flatten()
+            .and_then(|v| Some((authority_entries(&v).ok()?, v["more"].as_bool().unwrap_or(false))));
+        let Some((page, more)) = page else {
+            report.faults.push(fork);
+            self.halt(home);
+            return Ok(());
+        };
+        let Some(mut split) = self.home_mut(home).split.take() else {
+            return Ok(());
+        };
+        let branch = self.account.branch_digests();
+        if split.entries.is_empty() {
+            let joins = page.first().and_then(|e| parse_entry(e).ok()).is_some_and(|e| {
+                e.seq == split.after + 1
+                    && (e.seq == 1 || branch.get(split.after as usize - 1) == e.previous.as_ref())
+            });
+            if !joins && !page.is_empty() && split.after > 0 {
+                // It split earlier than what the home was known to hold.
+                split.after = split.after.saturating_sub(PAGE as u64);
+                self.home_mut(home).split = Some(split);
+                self.plan_pull_split(home);
+                return Ok(());
+            }
+        }
+        let none_new = page.is_empty();
+        split.entries.extend(page);
+        if more && !none_new && split.entries.len() < MAX_SPLIT_ENTRIES {
+            self.home_mut(home).split = Some(split);
+            self.plan_pull_split(home);
+            return Ok(());
+        }
+        let was = branch.to_vec();
+        let entries = split.entries;
+        self.home_mut(home).split = Some(Split {
+            head: Vec::new(),
+            after: split.after,
+            entries: Vec::new(),
+        });
+        self.merge_objects(
+            Objects {
+                entries: entries.clone(),
+                heads: vec![split.head.clone()],
+                ..Default::default()
+            },
+            report,
+            home,
+        )?;
+        let now = self.account.branch_digests().to_vec();
+        if now.iter().zip(&was).all(|(a, b)| a == b) {
+            // Ours stands, or nothing could be chosen: `merge_objects` said so of the head.
+            if !report.faults.contains(&fork) {
+                report.faults.push(fork);
+            }
+            self.halt(home);
+            return Ok(());
+        }
+        // Ours stays where it is, and what stands is kept beside it with the head that decided, so
+        // nothing is lost however the save ends and whoever opens these files comes to the same.
+        for e in &entries {
+            let Ok(entry) = parse_entry(e) else { continue };
+            let i = usize::try_from(entry.seq).unwrap_or(usize::MAX);
+            if i == 0 || now.get(i - 1) != Some(&entry.env.digest) || was.get(i - 1) == now.get(i - 1) {
+                continue;
+            }
+            let path = self.entry_path(entry.seq, &entry.env.digest, e);
+            self.store_intake_file(path, e.clone(), report);
+        }
+        let head_path = format!("{}/{home}.json", paths::HEADS);
+        self.ix.listing.insert(head_path.clone());
+        self.ix.have.insert(
+            head_path.clone(),
+            Have {
+                sha: super::sha(&split.head),
+                version: None,
+            },
+        );
+        report.store.push((head_path, split.head.clone()));
+        self.judge_head(home, split.head, true, report)
     }
 
     // Each home may serve only its own displaced recording. Advancing
@@ -2445,6 +2608,18 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
+        // The home went on from another entry than our last one, so its history split from ours.
+        let (tip, digest) = self.account.head();
+        let splits = entries.first().and_then(|e| parse_entry(e).ok()).is_some_and(|e| {
+            e.seq == tip + 1 && e.previous.is_some_and(|previous| previous != digest)
+        });
+        let h = self.home_mut(home);
+        if splits && h.split.is_none() {
+            if let Some(head) = h.ahead.take() {
+                self.read_split(home, head);
+                return Ok(());
+            }
+        }
         let mut page = Objects {
             entries,
             pending: receipts,
@@ -2475,7 +2650,7 @@ impl<S: RecordSource> Engine<S> {
                 continue;
             };
             if let Some(i) = branch.iter().position(|d| *d == env.digest) {
-                let path = format!("authority/{:08}.json", i + 1);
+                let path = self.entry_path(i as u64 + 1, &env.digest, e);
                 if !self.ix.have.contains_key(&path) {
                     self.ix.have.insert(
                         path.clone(),
@@ -2553,6 +2728,7 @@ impl<S: RecordSource> Engine<S> {
             h.queue
                 .retain(|(tag, ..)| !matches!(tag, Tag::PushAuthority { .. }));
             h.authority_refused = true;
+            h.authority_conflict = r.status == 409;
         }
         match r.status {
             200 => {

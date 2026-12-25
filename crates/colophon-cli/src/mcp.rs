@@ -279,7 +279,7 @@ impl LocalTools<'_> {
         let answer = match tool {
             "library_status" => Ok(status_of(env, session)),
             "library_changes" => crate::changes::local_keys(env, &session.dir.account)
-                .map(|keys| crate::changes::report(session, &keys, session.state.shown_seq).0.detailed()),
+                .map(|keys| crate::changes::report(session, &keys).0.detailed()),
             "library_homes" => Ok(crate::owner::homes_report(session, None).detailed()),
             "library_requests" => crate::requests::report(env, session).map(Report::detailed),
             "library_purchases" => crate::purchases::report(session).map(Report::detailed),

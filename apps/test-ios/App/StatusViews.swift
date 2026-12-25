@@ -134,6 +134,9 @@ struct StatusView: View {
             row("Home issues", session.homeIssues.map { "\($0.home.prefix(8)): \(AppModel.describe($0.problem))" }.joined(separator: "\n").ifEmpty("none"))
             row("Held / refused notes", "\(model.heldAndRefused.held) / \(model.heldAndRefused.refused)")
             if session.notices.noHome { Text("This account has no home.").foregroundStyle(.red) }
+            if let second = session.notices.cameSecond {
+                Text("Changes made here that came second: \(second.changes.count). Records waiting: \(second.held + second.waiting).").foregroundStyle(.red)
+            }
             if session.duties.soleDevice { Text("This account has one control key: no other key could cancel a stolen device’s change.").font(.caption) }
         }
         Section("Pending changes") {

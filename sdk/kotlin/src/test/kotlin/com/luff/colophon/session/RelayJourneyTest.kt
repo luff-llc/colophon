@@ -4,6 +4,7 @@ import com.luff.colophon.ControllerRole
 import com.luff.colophon.ExchangeFaultKind
 import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
+import com.luff.colophon.HttpMethod
 import com.luff.colophon.HttpRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -252,4 +253,76 @@ class RelayJourneyTest {
     @Test(timeout = 600_000) fun twoDevicesAndARealHomeWithTheHistoryForMembers() = journey(HistoryAccess.MEMBERS, 1)
     @Test(timeout = 600_000) fun twoDevicesAndARealHomeWithAPublicHistory() = journey(HistoryAccess.EVERYONE, 1)
     @Test(timeout = 600_000) fun twoDevicesAndTwoRealHomesAtQuorumTwo() = journey(HistoryAccess.MEMBERS, 2)
+
+    /**
+     * Two owners' devices change the library at once, and the home has the second one's change first. The first takes it on
+     * its next sync. The person is told that the access they ended goes on, and how much they wrote since waits.
+     */
+    @Test fun aChangeThatCameSecondIsToldWhereBothMadeAKey() = cameSecond { second, other, _ -> second.session.revoke(other) }
+    @Test fun aChangeThatCameSecondIsToldWhereOnlyItMadeAKey() = cameSecond { second, _, asking -> approveByScan(asking.session, second.session) }
+
+    private fun cameSecond(theirs: suspend (second: Device, other: String, asking: Device) -> Unit) = runBlocking<Unit> {
+        var cut = false
+        val (relays, configs) = homes(1) { r ->
+            if (cut && r.method == HttpMethod.POST) throw HomeTransportException.Offline("connection lost")
+            null
+        }
+        val devices = ArrayList<Device>()
+        try {
+            val secondOwner = SoftwareKeys()
+            val first = Device(homes = configs, createWithoutHome = false,
+                additional = listOf(AdditionalController(secondOwner, "Second owner key"))).also { devices.add(it) }
+            first.session.create()
+            first.session.stopSync()
+            withTimeoutOrNull(10_000) { first.session.state.first { it.phase == SessionPhase.Ready } } ?: fail(first.describe())
+            note(first.session, "before")
+            assertTrue(settle(first), first.describe())
+            suspend fun ask(owner: SoftwareKeys): Device {
+                val device = Device(medium = MemoryMedium(first.medium.snapshot().filterKeys { it.startsWith("authority/") }), owner = owner,
+                    homes = joining(relays), createWithoutHome = false).also { devices.add(it) }
+                device.session.restore()
+                device.session.stopSync()
+                return device
+            }
+            suspend fun join(owner: SoftwareKeys): Device {
+                val device = ask(owner)
+                approveByScan(device.session, first.session)
+                assertTrue(settle(first), first.describe())
+                untilApproved(device)
+                assertTrue(settle(device), device.describe())
+                return device
+            }
+            val (second, third, fourth) = listOf(join(secondOwner), join(SoftwareKeys()), join(SoftwareKeys()))
+            assertTrue(settle(second), second.describe())
+            val (one, other) = listOf(third, fourth).map { it.session.memberId ?: fail("a joined device has an ID") }
+
+            val asking = ask(SoftwareKeys())
+            cut = true
+            first.session.revoke(one)
+            note(first.session, "under the first key"); note(first.session, "and another")
+            theirs(second, other, asking)
+            assertTrue(settle(second), second.describe())
+            cut = false
+
+            assertTrue(settle(first), first.describe())
+            val told = first.session.state.value.notices.cameSecond ?: fail("nothing told: ${first.describe()}")
+            assertEquals(listOf(1, 2), listOf(told.changes.size, told.waiting.toInt()))
+            assertEquals(listOf(one), told.stillIn)
+            assertEquals(1, admitted(third.session), "the one still in reads nothing written since")
+            first.session.answerCameSecond(told.changes.map { it.id })
+            val left = first.session.state.value.notices.cameSecond ?: fail("what waits is still told")
+            assertEquals(listOf(0, 0, 2), listOf(left.changes.size, left.stillIn.size, left.waiting.toInt()))
+            note(first.session, "after")
+            assertTrue(settle(first), first.describe())
+            assertTrue(settle(second), second.describe())
+            assertEquals(listOf(2, 2), listOf(first, second).map { admitted(it.session) }, "both read what stands")
+            first.session.revoke(one)
+            assertTrue(settle(first), first.describe())
+            assertTrue(settle(second), second.describe())
+            assertTrue(second.session.state.value.members.all { it.id != one || it.revokedAt != null })
+        } finally {
+            devices.forEach { it.close() }
+            relays.forEach { it.stop() }
+        }
+    }
 }

@@ -451,6 +451,13 @@ export class ColophonSession {
   async acknowledgeActivation(seq: bigint): Promise<void> {
     try { this.apply(await this.worker.acknowledgeActivation(seq)); } catch (error) { this.set({ lastError: describe(error) }); }
   }
+  /**
+   * Records that the person was told of these changes that came second (`notices.cameSecond.changes`, by ID). Who they
+   * would have ended may stay, so what was held back for that goes out.
+   */
+  async answerCameSecond(changes: string[]): Promise<void> {
+    try { this.apply(await this.worker.answerCameSecond(changes)); this.requestSync(); } catch (error) { this.set({ lastError: describe(error) }); }
+  }
   /** How many homes hold a verified receipt for a transition, out of how many the account names. */
   receipts(object: string): { receipted: number; homes: number } { return this.worker.receipts(object); }
 

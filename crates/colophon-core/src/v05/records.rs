@@ -1152,19 +1152,7 @@ impl RecordAuthority {
         );
         for m in self.state.members() {
             let id = m.request.member_id();
-            let reads = m
-                .terms
-                .records()
-                .is_some_and(|r| r.iter().any(|e| e.namespace == namespace));
-            if reads
-                && self.state.member_granted_at(&id, false, at_ms)
-                && self
-                    .state
-                    .law_allows_records_at(&id, namespace, Access::Read, at_ms)
-                && m.revoked_seq.is_none()
-                && m.provisional.is_none()
-                && m.expires_ms.is_none_or(|e| at_ms <= e)
-                && exclude != Some(id.as_str())
+            if self.state.member_reads_at(m, namespace, at_ms) && exclude != Some(id.as_str())
             {
                 out.insert(
                     id.clone(),
@@ -2239,6 +2227,11 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 impl JudgeCache {
+    /// Forget what was opened, and the walk made over it: another key may be the epoch's now.
+    pub(crate) fn forget_opened(&mut self) {
+        self.wipe_plaintext();
+        self.last = None;
+    }
     /// Overwrite the opened plaintexts the cache remembers, and forget them.
     pub(crate) fn wipe_plaintext(&mut self) {
         for v in self.opened.values_mut().flatten() {

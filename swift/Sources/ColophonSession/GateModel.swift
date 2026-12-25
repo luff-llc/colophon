@@ -4,6 +4,7 @@ import Foundation
 public enum GateAction: Hashable, Sendable {
     case veto(String)
     case acknowledgeActivation(UInt64)
+    case answerCameSecond([String])
     case cancelChanges
     case removeFollowUp(UInt64)
     case keepFollowUp(UInt64)
@@ -88,6 +89,19 @@ public enum GateModel {
                 : NoticeWords.libraryChangeWaiting
             cards.append(NoticeCard(id: "library.notice.waiting.\(change.id.prefix(8))", title: title, lines: lines, controls: controls))
         }
+        if let second = notices.cameSecond {
+            let changed = !second.changes.isEmpty, stays = !second.stillIn.isEmpty
+            var lines = second.changes.map(\.text)
+            if stays {
+                lines.append(LibraryFlowWords.andList(second.stillIn.map { name($0) }) + (second.stillIn.count == 1 ? " is" : " are") + " still in your library.")
+                lines.append(NoticeWords.held(second.held))
+            }
+            if changed { lines.append(NoticeWords.cameSecondWhy) }
+            if second.waiting > 0 { lines.append(NoticeWords.waits(second.waiting)) }
+            let answer = GateControl(.answerCameSecond(second.changes.map(\.id)), stays ? "Let Them Stay" : "I’ve Seen This", "library.notice.cameSecond.answer")
+            cards.append(NoticeCard(id: "library.notice.cameSecond", title: changed ? NoticeWords.cameSecond : NoticeWords.writingWaits, lines: lines,
+                                    controls: changed ? [answer] : []))
+        }
         for removal in duties.removals {
             var lines = ["A key you removed (" + LibraryFlowWords.andList(removal.removed.map { name($0) })
                          + ") let others in while its removal was waiting."]
@@ -120,6 +134,7 @@ public enum GateModel {
         switch action {
         case .veto(let digest): await model.run { try await session.veto(digest) }
         case .acknowledgeActivation(let seq): await model.run { await session.acknowledgeActivation(seq: seq) }
+        case .answerCameSecond(let changes): await model.run { await session.answerCameSecond(changes) }
         case .cancelChanges: await model.run { try await session.cancelChanges() }
         case .removeFollowUp(let seq): await model.run { try await session.removeFollowUp(seq: seq) }
         case .keepFollowUp(let seq): await model.run { try await session.keepFollowUp(seq: seq) }

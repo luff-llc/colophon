@@ -522,6 +522,11 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountengine_access(uint64_t ptr, Rust
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_advance(uint64_t ptr, int64_t now_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_ANSWER_CAME_SECOND
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_ANSWER_CAME_SECOND
+void uniffi_colophon_ffi_fn_method_accountengine_answer_came_second(uint64_t ptr, RustBuffer changes, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_APPLY_LIVE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_APPLY_LIVE
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_apply_live(uint64_t ptr, RustBuffer candidates, RustCallStatus *_Nonnull out_status
@@ -2969,6 +2974,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_access(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_ADVANCE
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_ADVANCE
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_advance(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_ANSWER_CAME_SECOND
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_ANSWER_CAME_SECOND
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_answer_came_second(void
     
 );
 #endif
