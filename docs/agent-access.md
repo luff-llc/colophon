@@ -264,8 +264,10 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
 
 - Colophon keeps it running, and sends one `initialize`, `notifications/initialized` and one `tools/list` of its
   own at each start. After that it passes on `tools/list` and `tools/call` only, one at a time, under message IDs
-  of its own. It answers each chat app's `initialize` and `ping` itself. Answers pass unchanged, `_meta`
-  included, except for the tools left out below.
+  of its own. It answers each chat app's `initialize` and `ping` itself, and gives the program's `instructions`
+  (the first 8,000 characters) as the app's own words, to those that may use one of its tools. Answers pass unchanged, `_meta` included, except for the
+  tools left out below.
+- A chat app reaches it at the relay's plain `/mcp`, not at an app's own address (`/<app>/mcp`): the server names no app.
 - Each message says who asks in `params._meta["colophon/caller"]`:
   `{"pairing": "…", "name": "Chat", "allowed": {"propose": true}}`. Keep state (an undo list, say) under
   `pairing`, never `name`, which the chat app chose. `propose` is true where that chat app may suggest and the
@@ -273,7 +275,7 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   `colophon`: give it every tool, in one page. Refuse a message with no caller: it didn't come through here.
   Other `colophon/…` keys of a chat app are dropped, except `colophon/requestId`.
 - A tool's name is `section__tool`: the section in small letters and digits and the app's own (`kitchen__add_to_list`), the tool in
-  letters, digits, `_` and `-`. Other names, and the shared sections (`library`, `notes`, `reading`, …), are left
+  letters, digits and `_`, each beginning with a small letter, 64 characters in all. Relays and chat apps take no others. Other names, and the shared sections (`library`, `notes`, `reading`, …), are left
   out, with a line in the terminal. A relay goes by the section when it checks payment.
 - A person says yes to the program and the tools it has then: `mcp-approve` shows both and asks. A tool that appears
   later, or a pairing approved before the server ran with `--through`, waits for
@@ -285,16 +287,24 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   `{"ok": true, "tool", "result", …}`, or `{"ok": false, "reason", "detail"}` for a refusal. A request that isn't of this shape, or
   names another message, gets a JSON-RPC `error`. Every one is answered. Reads are answered; a write is kept as a suggestion of that
   chat app where it may suggest, and refused elsewhere. Nothing is written at once, even when the key could.
-  A request ID counts once for each chat app.
+  A request ID counts once for each chat app: asking again with the same one and the same input is safe after
+  a lost answer. It counts only if the program passes it on: the chat app's own is in `params._meta["colophon/requestId"]`.
+- `colophon proposals` names the chat app behind a suggestion (`chatApp`: the pairing's `id`, and what the app `callsItself`) where the server's
+  member is kept in the same Colophon folder, or where the suggestion says it itself (`from` in a `colophon.suggest`), then on every device.
 - A message has 25 seconds from when it came. If the program hasn't answered by then, the chat app gets the reason `timedOut`, the
   program gets `{"method": "notifications/cancelled", "params": {"requestId": 7, "reason": "…"}}`, its late answer
   is dropped and a `colophon/call` for that message gets an `error`. Stop working on it: the next message comes
   at once. A message still in line after 20 seconds is refused as `busy` and never passed on; so is
-  one that comes while 16 others, or 4 MiB, wait. Colophon never repeats a call.
-- A program that stops, or is late twice in a row, is started again after a pause that doubles up to a minute.
+  one that comes while 16 others, or 4 MiB, wait. Colophon never repeats a call. A home that doesn't answer holds
+  up nobody else's refusal: a `colophon/call` that waits for it gives up two seconds before the message's end, with
+  `{"ok": false, …}`, so that the program can still say so.
+- A program that stops, or is late twice in a row though the library took less than half of the time, is started again after a pause that doubles up to a minute.
   When the server ends, however it ends, the program's input is closed and what is left of its process group is
   killed two seconds later. The command
   has to stay in the foreground, and needs `/bin/sh`, so this doesn't work on Windows.
+
+The sign-in needs a relay that says `"signIn": 1` in its `entitlement` frame. With one that doesn't, the server says in
+the terminal that the relay may be older and that new chat apps may stop at signing in.
 
 The program runs as the same user as Colophon. It is given no key and no `COLOPHON_…` variable, but nothing here
 keeps it from other files, and Colophon can't check what it does outside the library. Its standard error goes to the

@@ -4815,34 +4815,32 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         Some(n) => vec![n.to_string()],
         None => s.member.namespaces.clone(),
     };
-    let (mut all, mut lines) = (Vec::new(), Vec::new());
-    for p in spaces.iter().flat_map(|n| s.engine.account().proposals(n)) {
-        lines.push(format!("{}  {}  {}  {}", p.id, p.namespace, p.kind, p.state));
-        let mut row = serde_json::to_value(&p).map_err(|e| CliError::local(e.to_string()))?;
+    let all: Vec<_> = spaces.iter().flat_map(|n| s.engine.account().proposals(n)).collect();
+    let mut value = crate::relay::with_chat_apps(env, &s.member.account, &all)?;
+    let mut lines = Vec::new();
+    for (p, v) in all.iter().zip(&mut value) {
+        let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
+        lines.push(format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default()));
         if p.kind == suggest::KIND && p.state == "pending" {
             let review = s.engine.account().review_suggestion(&p.namespace, &p.id)?;
             lines.extend(suggestion_lines(&p.payload, &review));
-            row["review"] = json!(review);
+            v["review"] = json!(review);
         }
-        all.push(row);
     }
     let text = if lines.is_empty() {
         "No proposals.".to_string()
     } else {
         lines.join("\n")
     };
-    Ok(ok(json!({"ok": true, "proposals": all}), text))
+    Ok(ok(json!({"ok": true, "proposals": value}), text))
 }
 
-/// A waiting suggestion of several records, as a person reads it before answering: whom it says it is from, its
-/// list, each record in order, and what stops it now. The suggester wrote every text in it.
+/// A waiting suggestion of several records, as a person reads it before answering: its list, each record in order, and what stops it now. The suggester wrote every text in it.
 fn suggestion_lines(payload: &Value, review: &[Value]) -> Vec<String> {
     let text = |v: &Value| crate::words::plain(&v.as_str().map_or_else(|| v.to_string(), str::to_owned)).replace(['\n', '\t'], " ");
     let mut lines = Vec::new();
-    for (what, v) in [("says it is from", &payload["from"]["name"]), ("list", &payload["list"]["title"])] {
-        if !v.is_null() {
-            lines.push(format!("    {what}: {}", text(v)));
-        }
+    if let title @ Value::String(_) = &payload["list"]["title"] {
+        lines.push(format!("    list: {}", text(title)));
     }
     let children = payload["children"].as_array().into_iter().flatten();
     for (at, child) in children.enumerate() {

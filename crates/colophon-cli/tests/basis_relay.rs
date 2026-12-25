@@ -269,10 +269,11 @@ fn an_agent_suggests_several_records_and_the_owner_answers_once() {
     };
     let (said, rows) = waiting();
     assert_eq!(rows.len(), 2, "{said}");
-    for line in ["says it is from: Chat", "list: Cooked dinner", r#"1. item  {"id":"eggs","left":4}  was {"left":6,"name":"Eggs"}"#, "2. item  "] {
+    assert_eq!(rows[0]["chatApp"], json!({"id": "ab".repeat(16), "callsItself": "Chat"}));
+    for line in [r#"from a chat app that calls itself "Chat" (abab"#, "list: Cooked dinner", r#"1. item  {"id":"eggs","left":4}  was {"left":6,"name":"Eggs"}"#, "2. item  "] {
         assert!(said.contains(line), "{line}: {said}");
     }
-    assert_eq!(said.lines().count(), 10, "{said}");
+    assert_eq!(said.lines().count(), 8, "{said}");
     let id = |left: i64| {
         let of = |r: &&Value| r["payload"]["children"][0]["payload"]["left"] == left;
         rows.iter().find(of).unwrap()["id"].as_str().unwrap().to_owned()
