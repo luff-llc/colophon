@@ -23,6 +23,10 @@
       "signature": "kL3NTmfZB0hsB6d1NHFdZuTXQ27pXxvMbvfVFMbl/q0oYjTbOk8TwOKn7UiaN/5bI+F4VRLzUTo7eFsWtA3afQ=="
     },
     {
+      "body": "eyJhZGRyZXNzIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUvdjEvbGlicmFyaWVzL2tlcHQiLCJhdCI6IjIwMjYtMTEtMTFUMDg6MDI6MDBaIiwiYnkiOiIxZWE3NDYzNjY4NDAyMWMyZDc4Y2ZiZDk5ZDJmMDExYiIsImludG8iOiJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMjowMFoiLCJraW5kIjoibGlicmFyeS5jb21iaW5lZCIsInByZXZpb3VzIjoiNmEzOWZiZGM1MzlkYjEyZWMyNWRlYmVhNjVlYWUyMDAxYWMwOWFkZmE1YTRiOTdmNWMxYTk2OTA0NzdkNTllZCIsInByb3RvY29sIjoiY29sb3Bob24vYXV0aG9yaXR5LzYiLCJzZXEiOjN9",
+      "signature": "sgcfiWkbyhRiKwMdAeF0ZBzeqJ4G9qW4hQDE9Cymif40VkULJ60mQFCUp+Ub1JC/bVyStu3ePSIQiEklZL32hg=="
+    },
+    {
       "body": "eyJhZGRyZXNzIjoiaHR0cHM6Ly9ob21lLmV4YW1wbGUvdjEvbGlicmFyaWVzL2tlcHQiLCJhdCI6IjIwMjYtMTEtMTFUMDg6MDI6MTBaIiwiYnkiOiJiNjA5ZTBmZDI1YWMyYWVmYzE5MzE1NjU4MWUxMTJjYiIsImludG8iOiJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiIiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMjoxMFoiLCJraW5kIjoibGlicmFyeS5jb21iaW5lZCIsInByZXZpb3VzIjoiMjIxYjljMjEzOWI3YzkyZTc0MmQ5MDIyZjdhYmU5ZDlhMGJjZGYxNTg5YjFjZWYyMzZjZjliOGMzODZjMzcxZiIsInByb3RvY29sIjoiY29sb3Bob24vYXV0aG9yaXR5LzYiLCJzZXEiOjR9",
       "cosignatures": [
         {
@@ -123,6 +127,7 @@
     "owned": {},
     "result": "ok",
     "setAside": {
+      "ec01ec4ddd7cc86a540d587c1cf947d29099472392d0e85772a82483c59757e6": "badSignature",
       "ee1dbc61bb6bc85740c4159815fd9829e4206b271f209f5ad6585c0d27dc9c0b": "badSignature",
       "f1c410a93a8921c59f4e5b5b61cc249afae6858f78056fa39152b9b32453dabd": "malformed"
     },
