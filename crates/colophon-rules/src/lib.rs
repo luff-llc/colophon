@@ -14,8 +14,8 @@
 //! would drop a `forbid` unseen.
 //!
 //! There is no answer, and this engine cannot tell, for a source that does not read, one that uses
-//! what is not in [`FUNCTIONS`] or a word of [`NOT_HERE`], and a source, settings or a name past a
-//! limit. A later version may read more, so a no here could be a yes there. Cedar refuses what it
+//! what is not in [`FUNCTIONS`] or a word of [`NOT_HERE`], one with another character outside its
+//! texts than those of ASCII ([`is_ours`]), and a source, settings or a name past a limit. A later version may read more, so a no here could be a yes there. Cedar refuses what it
 //! does not know while reading, never later. `conformance/cedar-4.json` holds the answers that must
 //! stay as they are when the Cedar release this crate is pinned to changes.
 //!
@@ -84,9 +84,14 @@ pub struct Question<'a> {
     pub at: u64,
 }
 
-/// Is this source within the limits, and of the part of Cedar a rule may use? A run of ASCII letters, digits and `_` is one token, a text in
-/// quotes is one, and so is any other character that is not ASCII white space. Comments are not
-/// counted. ASCII, because which other characters are letters changes between releases of Unicode.
+/// Is this source within the limits, and of the part of Cedar a rule may use? A run of ASCII
+/// letters, digits and `_` is one token, a text in quotes is one, and so is any other character
+/// that is not white space. Comments are not counted.
+///
+/// This reads the source beside Cedar, so the two must see the same tokens in it. Outside a text
+/// in quotes it holds the printable characters of ASCII and as white space a blank, a tab, `\n` and
+/// `\r`, nothing else: Cedar passes over every blank of Unicode, and which characters are letters
+/// changes between releases of Unicode. A comment ends with its line, at `\n` or `\r`.
 fn is_ours(source: &str) -> Result<(), String> {
     if source.len() > MAX_SOURCE {
         return Err(format!("a rule takes at most {MAX_SOURCE} bytes"));
@@ -96,15 +101,23 @@ fn is_ours(source: &str) -> Result<(), String> {
     // The word just before, if the last token was one.
     let mut word = String::new();
     while let Some(c) = rest.next() {
-        let before = if c.is_ascii_whitespace() || c == '/' && rest.peek() == Some(&'/') {
+        let white = matches!(c, ' ' | '\t' | '\n' | '\r');
+        if !white && !c.is_ascii_graphic() {
+            return Err(format!("a rule has {c:?} only in a text"));
+        }
+        let before = if white || c == '/' && rest.peek() == Some(&'/') {
             String::new()
         } else {
             std::mem::take(&mut word)
         };
         match c {
-            c if c.is_ascii_whitespace() => continue,
+            _ if white => continue,
             '/' if rest.peek() == Some(&'/') => {
-                while rest.next_if(|c| *c != '\n').is_some() {}
+                while let Some(c) = rest.next_if(|c| !matches!(c, '\n' | '\r')) {
+                    if c != '\t' && c != ' ' && !c.is_ascii_graphic() {
+                        return Err(format!("a rule has {c:?} only in a text"));
+                    }
+                }
                 continue;
             }
             '"' => {

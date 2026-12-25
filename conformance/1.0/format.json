@@ -591,6 +591,30 @@
           "settings"
         ]
       },
+      "forms": {
+        "a policy that allows, over anyone, any act and any account": "permit(principal, action, resource)",
+        "a policy that forbids": "forbid(principal, action, resource)",
+        "one account, act or thing in a policy's head": "action == Action::\"notes.write\"",
+        "what is in another, in its head": "principal in Account::\"a1\"",
+        "an act among some, in its head": "action in [Action::\"notes.read\", Action::\"notes.write\"]",
+        "any number of conditions": "when { true } unless { false } when { true }",
+        "a choice": "if (1 < 2) then (true) else (false)",
+        "and, or and not": "!(false && 1) && (true || 1)",
+        "equal or not, between any two values": "1 != \"1\" && !(true == 1)",
+        "order, of numbers, dates or lengths of time": "1 < 2 && 2 <= 2 && 3 > 2 && 3 >= 3",
+        "sums of whole numbers of 64 bits": "1 + 2 * 3 - 4 == 3 && -1 < 0",
+        "in, for one or a set": "principal in [Account::\"a2\", Account::\"a1\"]",
+        "a name with its kind, of any kind": "Some::Kind::\"x\" in Some::Kind::\"x\"",
+        "a set, without order or doubles": "[1, 2] == [2, 1, 1]",
+        "a record": "{a: 1, \"b c\": {d: 2}}",
+        "a field, by its name or a text": "{a: 1}[\"a\"] == {a: 1}.a",
+        "has a field, or one within another": "{a: {b: 1}} has a.b && {\"b c\": 1} has \"b c\"",
+        "a text and its escapes": "\"\\x41\\u{42}\\t\\n\\r\\0\\\\\\\"\\'\" != \"AB\"",
+        "a comment, to the end of its line": "// so"
+      },
+      "formsRule": "All there is in a rule, each with an example, beside the functions. Every example is in a rule of `cases` that says yes.",
+      "characters": "Outside a text in quotes a rule holds the printable characters of ASCII, and as white space a blank, a tab, a line feed and a carriage return. A comment holds the same, and ends at a line feed or a carriage return. A text holds any character. A rule with another character has no answer.",
+      "tokenRule": "A run of ASCII letters, digits and _ is one token, a text in quotes is one, and so is any other character that is not white space. Comments are not counted.",
       "functions": [
         "contains",
         "containsAll",
@@ -617,6 +641,7 @@
       "tokens": 512,
       "depth": 16,
       "settingsBytes": 4096,
+      "settingsBytesOf": "the settings in the canonical form",
       "nameBytes": 1024,
       "cannotTell": "A source that does not read, calls anything else, holds what is not here, or is past a limit; settings with null, a number that is not whole or past a limit; a longer name; a time past the year 9999; and more rules than mostAsked that could turn one answer.",
       "cases": "crates/colophon-rules/conformance/cedar-4.json"

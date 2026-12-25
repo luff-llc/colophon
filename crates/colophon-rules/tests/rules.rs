@@ -128,6 +128,15 @@ fn the_format_lists_what_a_rule_may_use() {
     let listed = &format["ruleEngines"]["cedar/4"];
     assert_eq!(listed["functions"], json!(FUNCTIONS));
     assert_eq!(listed["notHere"], json!(NOT_HERE));
+    // Each form that is listed is in a rule that says yes.
+    let cases: Value = serde_json::from_str(include_str!("../conformance/cedar-4.json")).expect("cases");
+    let yes = |c: &&Value| c["says"] == "yes";
+    let sources: Vec<&str> =
+        cases["cases"].as_array().expect("cases").iter().filter(yes).filter_map(|c| c["source"].as_str()).collect();
+    for (form, example) in listed["forms"].as_object().expect("forms") {
+        let example = example.as_str().expect("an example");
+        assert!(sources.iter().any(|source| source.contains(example)), "{form}: {example}");
+    }
     let limits = [
         ("sourceBytes", MAX_SOURCE),
         ("tokens", MAX_TOKENS),
@@ -138,7 +147,6 @@ fn the_format_lists_what_a_rule_may_use() {
     for (name, limit) in limits {
         assert_eq!(listed[name], json!(limit), "{name}");
     }
-    let cases: Value = serde_json::from_str(include_str!("../conformance/cedar-4.json")).expect("cases");
     assert_eq!(listed["cedar"], cases["cedar"]);
     assert!(include_str!("../Cargo.toml").contains(&format!("\"={}\"", cases["cedar"].as_str().expect("text"))));
 }

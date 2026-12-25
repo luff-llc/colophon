@@ -65,6 +65,7 @@ fn history_extension(f: &Fixture, member: &str, count: usize) -> Vec<(Vec<u8>, i
                     protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
                     seq: seq + (i as u64) + 1,
                     previous: Some(previous.clone()),
+                    recorded: None,
                     issued: format_date(issued),
                     by: f.d.clone(),
                 })
