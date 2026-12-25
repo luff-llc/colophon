@@ -226,8 +226,10 @@ data class HomeIssue(val home: String, val problem: HomeProblem)
 
 /** A fault a home raised that the engine did not follow, for the person (or the log) to see. */
 data class HomeFault(val home: String, val fault: ExchangeFault) {
-    /** The home has entries of the library's history that this version can't read. The engine sends that home nothing until it can. */
-    internal val cannotReadHistory: Boolean get() = fault.kind == ExchangeFaultKind.NO_PROGRESS && fault.feed == "authority"
+    /** The home's history has more, and the engine could take none of it. It sends that home nothing until it can. */
+    internal val stopsAtHistory: Boolean get() = fault.kind == ExchangeFaultKind.NO_PROGRESS && fault.feed == "authority"
+    /** It stops there because this version can't read an entry that the library's own keys signed: an update may. */
+    internal val cannotReadHistory: Boolean get() = stopsAtHistory && fault.code == "newerFormat"
 }
 
 sealed class HomeSyncState {

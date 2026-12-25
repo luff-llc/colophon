@@ -421,7 +421,7 @@ fn a_withholding_home_is_a_stall_not_progress_and_an_honest_one_then_catches_up(
     let (f, seen) = w.pass('l', Mode::Withhold, NOW + 2_000);
     assert!(
         f.iter()
-            .any(|x| matches!(x, Fault::NoProgress { feed, .. } if feed == "authority")),
+            .any(|x| matches!(x, Fault::NoProgress { feed, code: None, .. } if feed == "authority")),
         "{f:?}"
     );
     assert_eq!(state_of(&w.laptop), behind, "nothing moved");
@@ -435,6 +435,68 @@ fn a_withholding_home_is_a_stall_not_progress_and_an_honest_one_then_catches_up(
     assert!(state_of(&w.laptop).0 > behind.0);
 }
 
+type Edit = fn(&mut Value);
+/// The entry the home holds next after the laptop's, as an owner on a later version could write it: `edit` changes
+/// the body, and the same keys sign it again.
+fn rewritten(w: &mut World, sign: bool, edit: Edit) -> (u64, String, String) {
+    w.authority_grows();
+    let behind = state_of(&w.laptop);
+    let seq = behind.0 + 1;
+    w.s.sim.entries.retain(|s, _| *s <= seq);
+    let mut entry: Value = serde_json::from_slice(&w.s.sim.entries[&seq]).unwrap();
+    let was = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+    let mut body: Value = serde_json::from_slice(&was).unwrap();
+    let by = body["by"].as_str().unwrap().to_owned();
+    edit(&mut body);
+    let body = canonical(&body).unwrap();
+    entry["body"] = json!(b64(&body));
+    if sign {
+        let old = b64(&w.host.ids[&by].sign(&was));
+        assert_eq!(entry["signature"], json!(old), "one signature over the body: {entry}");
+        entry["signature"] = json!(b64(&w.host.ids[&by].sign(&body)));
+    }
+    w.s.sim.entries.insert(seq, canonical(&entry).unwrap());
+    behind
+}
+fn stall(w: &World, code: Option<&str>) -> Fault {
+    Fault::NoProgress {
+        home: w.s.home.clone(),
+        feed: "authority".into(),
+        code: code.map(str::to_owned),
+    }
+}
+
+#[test]
+fn an_entry_the_owner_signed_and_this_version_refuses_asks_for_an_update_at_every_pass() {
+    let edits: [(&str, Edit); 4] = [
+        ("a field it does not know", |b| b["later"] = json!(true)),
+        ("an operation it does not know", |b| b["operation"] = json!("later")),
+        ("a marker it does not know", |b| b["protocol"] = json!("colophon/authority/99")),
+        ("a known field in another form", |b| b["access"] = json!([{"later": 1}])),
+    ];
+    for (what, edit) in edits {
+        let mut w = world();
+        let behind = rewritten(&mut w, true, edit);
+        for pass in 1..=3 {
+            let (f, seen) = w.pass('l', Mode::Honest, NOW + 2_000 * pass);
+            assert_eq!(f, [stall(&w, Some("newerFormat"))], "{what}, pass {pass}");
+            assert!(seen.iter().all(|r| r.method == Method::Get), "{what}: nothing is sent");
+            assert_eq!(state_of(&w.laptop), behind, "{what}: verified state does not move");
+        }
+    }
+}
+
+#[test]
+fn an_entry_nobody_vouches_for_never_asks_for_an_update() {
+    let mut w = world();
+    rewritten(&mut w, false, |b| b["later"] = json!(true));
+    for pass in 1..=3 {
+        let (f, _) = w.pass('l', Mode::Honest, NOW + 2_000 * pass);
+        assert!(!f.is_empty(), "pass {pass}");
+        assert!(!f.contains(&stall(&w, Some("newerFormat"))), "pass {pass}: {f:?}");
+    }
+}
+
 #[test]
 fn a_replaying_home_cannot_move_the_cursor_or_the_state() {
     let mut w = world();
@@ -442,7 +504,7 @@ fn a_replaying_home_cannot_move_the_cursor_or_the_state() {
     let behind = state_of(&w.laptop);
     let (f, seen) = w.pass('l', Mode::Replay, NOW + 2_000);
     assert!(
-        f.iter().any(|x| matches!(x, Fault::NoProgress { .. })),
+        f.iter().any(|x| matches!(x, Fault::NoProgress { code: None, .. })),
         "{f:?}"
     );
     assert_eq!(state_of(&w.laptop), behind);

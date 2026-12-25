@@ -3902,7 +3902,7 @@ actor SessionWorker {
         var deferred = false
         var failed: Bool {
             // Nothing was sent, so the pass is no sync.
-            faults.contains(where: \.cannotReadHistory) || issues.contains { issue in
+            faults.contains(where: \.stopsAtHistory) || issues.contains { issue in
                 switch issue.problem {
                 case .stillWaiting, .responseTooLarge, .tooManySteps, .insecureEndpoint, .callNotBound: true
                 default: false

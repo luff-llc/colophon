@@ -76,10 +76,10 @@ class HomeProblemError extends Error {
 interface FinalReview { device: ColophonEngine; head: string; homes: Set<string> }
 interface OwnerSweep { engine: ColophonEngine; custody: KeyCustody; id: string; settled: Set<string> }
 
-/** The home has entries of the library's history that this version can't read. The engine sends that home nothing until it can. */
-export function cannotReadHistory(fault: ExchangeFault): boolean {
-  return fault.kind === glue.ExchangeFaultKind.NoProgress && fault.feed === 'authority';
-}
+/** The home's history has more, and the engine could take none of it. It sends that home nothing until it can. */
+const stopsAtHistory = (fault: ExchangeFault): boolean => fault.kind === glue.ExchangeFaultKind.NoProgress && fault.feed === 'authority';
+/** It stops there because this version can't read an entry that the library's own keys signed: an update may. */
+export const cannotReadHistory = (fault: ExchangeFault): boolean => stopsAtHistory(fault) && fault.code === 'newerFormat';
 
 export interface ExchangeResult {
   passes: number; faults: HomeFault[]; issues: HomeIssue[]; changed: boolean; unauthorized: boolean;
@@ -1706,7 +1706,7 @@ export class SessionWorker {
               }
               result.faults.push({ home: destination === home.id ? fault.home : destination, fault });
               if (fault.kind === glue.ExchangeFaultKind.Unauthorized) result.unauthorized = true;
-              if (cannotReadHistory(fault)) result.failed = true; // Nothing was sent, so the pass is no sync.
+              if (stopsAtHistory(fault)) result.failed = true; // Nothing was sent, so the pass is no sync.
               if (fault.kind === glue.ExchangeFaultKind.More) followUp = true;
             }
             if (report.store.length > 0 || report.changes.reorganized || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {

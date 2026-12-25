@@ -2822,22 +2822,26 @@ const KINDS: [&str; 18] = [
     "namespace.add.v2", "kind.update", "member.link", "keyring", "vault", "activate", "vetoed", "final", "suspend",
 ];
 
+/// Whether keys this library knows signed the entry, every signature of it. Says nothing of what they may do.
+pub(super) fn signed_by_known_keys(s: &State, e: &Entry) -> bool {
+    e.env.primary.is_some()
+        && e.env.primary.iter().chain(&e.env.cosignatures).all(|sig| {
+            s.signer_directory().get(&sig.signer).is_some_and(|c| {
+                let rule = s.immediate_signature_rule(&e.kind);
+                let assertion = sig.assertion_bytes();
+                verify_authority_signature_with(c, &e.env.body, &sig.signature, assertion, rule, Some(&s.prepared))
+                    .is_ok_and(|checked| checked == Checked::Verified)
+            })
+        })
+}
+
 /// Whether an entry is of a kind this version does not have, and by signers the law lets make it,
 /// so that a later version may have read it. In a 1.0 library nothing else asks for a newer one:
 /// the marker says which fields the known kinds have.
 pub(super) fn permits_unknown_kind(s: &State, e: &Entry) -> bool {
-    let signed = |sig: &SigItem| {
-        s.signer_directory().get(&sig.signer).is_some_and(|c| {
-            let rule = s.immediate_signature_rule(&e.kind);
-            let assertion = sig.assertion_bytes();
-            verify_authority_signature_with(c, &e.env.body, &sig.signature, assertion, rule, Some(&s.prepared))
-                .is_ok_and(|checked| checked == Checked::Verified)
-        })
-    };
     !KINDS.contains(&e.kind.as_str())
         && e.kind != CombinedLibrary::KIND
-        && e.env.primary.is_some()
-        && e.env.primary.iter().chain(&e.env.cosignatures).all(signed)
+        && signed_by_known_keys(s, e)
         && s.permits_at(&e.env.signer_ids(), &e.kind, e.issued)
 }
 

@@ -1669,7 +1669,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 }
                                 val named = HomeFault(if (peerHead) destination else fault.home, fault)
                                 result.faults.add(named)
-                                if (named.cannotReadHistory) result.failed = true // Nothing was sent, so the pass is no sync.
+                                if (named.stopsAtHistory) result.failed = true // Nothing was sent, so the pass is no sync.
                                 if (fault.kind == ExchangeFaultKind.UNAUTHORIZED) result.unauthorized = true
                             }
                             if (report.store.isNotEmpty() || report.changes.reorganized || report.changes.authorityToSeq != report.changes.authorityFromSeq || report.changes.namespaces.isNotEmpty()) {

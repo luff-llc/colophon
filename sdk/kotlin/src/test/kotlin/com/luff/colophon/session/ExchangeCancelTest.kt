@@ -9,14 +9,20 @@ import com.luff.colophon.HttpMethod
 import com.luff.colophon.RequestSpec
 import com.luff.colophon.Signature
 import com.luff.colophon.accountFormatDate
+import com.luff.colophon.accountKeyId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Test
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.Collections
+import java.util.UUID
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -87,28 +93,57 @@ class ExchangeCancelTest {
         }
     }
 
-    /** Nothing is sent to a home whose history this version can't read. The pass was called a complete sync before. */
-    @Test(timeout = 60_000) fun aSyncThatStopsAtHistoryThisVersionCannotReadIsNoSync() = runBlocking<Unit> {
-        val endpoint = "https://newer-home.test/v1/accounts/n/"
-        val homeKeys = SoftwareKeys()
-        val home = HomeConfiguration(endpoint, request = { account ->
-            val p = homeKeys.publicKeys()
-            val spec = RequestSpec(account, p.signing, p.agreement, "Fake home", AccountMemberKind.SERVER, "{\"serves\":[\"home\"]}",
-                accountFormatDate(System.currentTimeMillis() - 5_000), null, null, listOf(endpoint))
-            AccountRequest.prepare(spec).use { r -> r.finish(Signature(homeKeys.sign(r.step().body), null, null)).raw }
-        }, transport = HomeTransport { request ->
-            if (request.url.contains("/authority")) HttpAnswer(200u, listOf(), "{\"entries\":[],\"receipts\":[],\"more\":true}".toByteArray())
-            else HttpAnswer(404u, listOf(), ByteArray(0))
+    /** Nothing is sent to a home whose history the engine can't take. The pass was called a complete sync before. Only an entry of a later version asks for an update. */
+    @Test(timeout = 60_000) fun aSyncThatStopsAtHistoryItCannotTakeIsNoSync() = runBlocking<Unit> {
+        val relay = RelayHome("https://later.test/v1/accounts/kotlin-${UUID.randomUUID().toString().take(8)}")
+        var page: String? = null
+        val real = relay.transport()
+        val home = HomeConfiguration("${relay.base}/", request = { account -> relay.start(account); relay.memberRequest(account) }, transport = HomeTransport { request ->
+            val served = page
+            when {
+                served != null && request.url.endsWith("/head") -> HttpAnswer(404u, listOf(), ByteArray(0))
+                served != null && request.url.contains("/authority?") -> HttpAnswer(200u, listOf(), served.toByteArray())
+                else -> real.send(request)
+            }
         })
         val d = Device(homes = listOf(home), createWithoutHome = false)
+        suspend fun synced(): Boolean = d.session.syncNow() && d.session.homeIssues.isEmpty() && d.session.homeFaults.isEmpty()
+        suspend fun settle() { repeat(40) { if (synced()) return; delay(100) }; error(d.describe()) }
         try {
             d.session.create()
             d.session.stopSync()
+            settle()
             assertEquals(SessionPhase.Ready, d.session.phase, d.describe())
-            assertFalse(d.session.syncNow(), "nothing was sent, so this is no sync")
-            assertTrue(d.session.homeFaults.any { it.cannotReadHistory }, "named: ${d.describe()}")
-            assertEquals(HomeSyncState.Error(HomeWords.CANNOT_READ), d.session.state.value.syncState)
-            assertEquals(null, d.session.state.value.lastSyncedMs)
-        } finally { d.close() }
+            val last = assertNotNull(d.session.state.value.lastSyncedMs)
+            delay(5)
+            for ((served, error) in listOf(
+                """{"entries":[],"receipts":[],"more":true}""" to "A home exchange could not finish.",
+                """{"entries":[${laterEntry(d)}],"receipts":[],"more":false}""" to HomeWords.CANNOT_READ)) {
+                page = served
+                assertFalse(d.session.syncNow(), "nothing was sent, so this is no sync")
+                assertTrue(d.session.homeFaults.any { it.stopsAtHistory }, d.describe())
+                assertEquals(HomeSyncState.Error(error), d.session.state.value.syncState)
+                assertEquals(last, d.session.state.value.lastSyncedMs, "the last sync stays when it was")
+            }
+            page = null
+            settle()
+            assertTrue(assertNotNull(d.session.state.value.lastSyncedMs) > last)
+        } finally { d.close(); relay.stop() }
+    }
+
+    /** The entry after the device's own last one, as the owner's key signs it on a later version. */
+    private suspend fun laterEntry(device: Device): String {
+        val path = device.medium.listing().map { it.path }.filter { it.startsWith("authority/") }.max()
+        val envelope = assertNotNull(Json.obj(device.medium.read(path).toString(Charsets.UTF_8)))
+        val bytes = Base64.getDecoder().decode(assertNotNull(envelope.string("body")))
+        val last = assertNotNull(Json.obj(bytes.toString(Charsets.UTF_8)))
+        val seq = path.removePrefix("authority/").take(8).toInt()
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val owner = accountKeyId(device.owner.publicKeys().signing)
+        val account = last.string("account")?.let { "\"account\":\"$it\"," }.orEmpty()
+        val body = ("{$account\"by\":\"$owner\",\"issued\":\"${accountFormatDate(System.currentTimeMillis())}\",\"kind\":\"law\",\"operation\":\"later\"," +
+            "\"previous\":\"$digest\",\"protocol\":\"${last.string("protocol")}\",\"seq\":${seq + 1}}").toByteArray()
+        val b64 = Base64.getEncoder()
+        return "{\"body\":\"${b64.encodeToString(body)}\",\"signature\":\"${b64.encodeToString(device.owner.sign(body))}\"}"
     }
 }

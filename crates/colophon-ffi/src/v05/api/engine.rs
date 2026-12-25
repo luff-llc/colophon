@@ -136,11 +136,12 @@ pub(crate) fn fault_of(f: &Fault) -> ExchangeFault {
         Fault::ForeignAccount { home } => {
             (o.kind, o.home) = (ExchangeFaultKind::ForeignAccount, home.clone())
         }
-        Fault::NoProgress { home, feed } => {
-            (o.kind, o.home, o.feed) = (
+        Fault::NoProgress { home, feed, code } => {
+            (o.kind, o.home, o.feed, o.code) = (
                 ExchangeFaultKind::NoProgress,
                 home.clone(),
                 Some(feed.clone()),
+                code.clone(),
             )
         }
         Fault::Mismatch { home, path } => {

@@ -918,23 +918,21 @@ describe('bounded sync', () => {
 });
 
 describe('a cancelled or broken pass never leaves the engine waiting', () => {
-  type Mode = 'pass' | 'hang' | 'hangDeaf' | 'abortAfter' | 'offline' | 'newerHistory';
+  type Mode = 'pass' | 'hang' | 'hangDeaf' | 'abortAfter' | 'offline' | 'moreHistory';
   /** One device with the real relay as its home, and a switch on its transport. */
-  async function withHome(exchangeTimeMs?: number): Promise<{ device: Device; mode: { value: Mode }; stop: AbortController[] }> {
+  async function withHome(exchangeTimeMs?: number): Promise<{ device: Device; mode: { value: Mode }; stop: AbortController[]; served: { history: string } }> {
     const relay = await RelayHome.make(host, `https://home.test/v1/accounts/unit-${crypto.randomUUID().slice(0, 8)}`);
     const inner = relay.transport();
     const mode = { value: 'pass' as Mode };
+    const served = { history: '' };
     const stop: AbortController[] = [];
     const transport: HomeTransport = {
       send: async (request, signal) => {
         if (mode.value === 'offline') throw new HomeTransportError('offline', 'no network');
         if (mode.value === 'hang') return new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(new HomeTransportError('offline', 'aborted'))); });
         if (mode.value === 'hangDeaf') return new Promise(() => {});
-        // The home's history has more, and neither its head nor its entries are something this device can use.
-        if (mode.value === 'newerHistory' && request.url.endsWith('/head')) return { status: 404, headers: [], body: new Uint8Array() };
-        if (mode.value === 'newerHistory' && request.url.includes('/authority?')) {
-          return { status: 200, headers: [], body: new TextEncoder().encode('{"entries":[],"receipts":[],"more":true}') };
-        }
+        if (mode.value === 'moreHistory' && request.url.endsWith('/head')) return { status: 404, headers: [], body: new Uint8Array() };
+        if (mode.value === 'moreHistory' && request.url.includes('/authority?')) return { status: 200, headers: [], body: new TextEncoder().encode(served.history) };
         const answer = await inner.send(request, signal);
         // The caller is cancelled after the home answered and before the engine is given the answer.
         if (mode.value === 'abortAfter') stop.at(-1)?.abort();
@@ -945,7 +943,19 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
     const device = await Device.make({ homes, exchangeTimeMs });
     await device.session.create();
     device.session.stopSync();
-    return { device, mode, stop };
+    return { device, mode, stop, served };
+  }
+  /** The entry after the device's own last one, as the owner's key signs it on a later version. */
+  async function laterEntry(device: Device): Promise<{ body: string; signature: string }> {
+    const b64 = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes));
+    const path = device.medium.listing().map(e => e.path).filter(p => p.startsWith('authority/')).sort().at(-1)!;
+    const last = JSON.parse(new TextDecoder().decode(device.medium.read(path)!)) as { body: string };
+    const bytes = Uint8Array.from(atob(last.body), c => c.charCodeAt(0));
+    const { protocol, account, seq } = JSON.parse(new TextDecoder().decode(bytes)) as { protocol: string; account?: string; seq: number };
+    const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
+    const body = new TextEncoder().encode(JSON.stringify({ ...(account === undefined ? {} : { account }), by: await keyIdOf(device.owner), issued: new Date().toISOString().slice(0, 19) + 'Z',
+      kind: 'law', operation: 'later', previous: digest, protocol, seq: seq + 1 }));
+    return { body: b64(body), signature: b64(await device.owner.sign(body)) };
   }
   const settled = async (device: Device): Promise<boolean> => {
     for (let n = 0; n < 40; n++) {
@@ -994,19 +1004,25 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
     }
   }, 120_000);
 
-  // Nothing is sent to a home whose history this version can't read. The pass was called a complete sync before. The Swift
+  // Nothing is sent to a home whose history the engine can't take. The pass was called a complete sync before. The Swift
   // and Kotlin sessions have the same test.
-  test('a sync that stops at history this version cannot read is no sync, and the change goes out once it can', async () => {
-    const { device, mode } = await withHome();
+  test('a sync that stops at history it cannot take is no sync, and only an entry of a later version asks for an update', async () => {
+    const { device, mode, served } = await withHome();
     expect(await settled(device)).toBe(true);
     const last = device.session.state.lastSyncedMs;
     await sleep(5);
-    mode.value = 'newerHistory';
+    mode.value = 'moreHistory';
     await note(device.session, 'held here');
-    expect(await device.session.syncNow()).toBe(false);
-    expect(device.session.homeFaults.map(f => [f.fault.kind, f.fault.feed])).toEqual([[glue.ExchangeFaultKind.NoProgress, 'authority']]);
-    expect(device.session.state.syncState).toEqual({ kind: 'error', reason: HomeWords.cannotRead });
-    expect(device.session.state.lastSyncedMs).toBe(last!);
+    for (const [entries, more, reason] of [
+      [[], true, 'A home exchange could not finish.'],
+      [[await laterEntry(device)], false, HomeWords.cannotRead],
+    ] as const) {
+      served.history = JSON.stringify({ entries, receipts: [], more });
+      expect(await device.session.syncNow()).toBe(false);
+      expect(device.session.homeFaults.map(f => [f.fault.kind, f.fault.feed])).toEqual([[glue.ExchangeFaultKind.NoProgress, 'authority']]);
+      expect(device.session.state.syncState).toEqual({ kind: 'error', reason });
+      expect(device.session.state.lastSyncedMs).toBe(last!);
+    }
     mode.value = 'pass';
     expect(await settled(device)).toBe(true);
     expect(device.session.state.lastSyncedMs).toBeGreaterThan(last!);

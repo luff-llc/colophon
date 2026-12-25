@@ -237,8 +237,10 @@ public typealias RelaySyncState = HomeSyncState
 public struct HomeFault: Equatable, Sendable {
     public let home: String
     public let fault: ExchangeFault
-    /// The home has entries of the library's history that this version can't read. The engine sends that home nothing until it can.
-    var cannotReadHistory: Bool { fault.kind == .noProgress && fault.feed == "authority" }
+    /// The home's history has more, and the engine could take none of it. It sends that home nothing until it can.
+    var stopsAtHistory: Bool { fault.kind == .noProgress && fault.feed == "authority" }
+    /// It stops there because this version can't read an entry that the library's own keys signed: an update may.
+    var cannotReadHistory: Bool { stopsAtHistory && fault.code == "newerFormat" }
 }
 
 /// Words a host may show for a home's state.

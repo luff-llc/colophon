@@ -690,7 +690,8 @@ record! {
 }
 record! {
     /// A fault of a home. Which fields are set depends on `kind`: `path` (Mismatch, Conflict,
-    /// Race), `feed` (NoProgress, More), `code` (BadObject, Refused), `what` (Refused), `why`
+    /// Race), `feed` (NoProgress, More), `code` (BadObject, Refused, and NoProgress when an entry signed by the library's own
+    /// keys can't be read: `newerFormat`), `what` (Refused), `why`
     /// (Malformed), `purpose` and `audience` (Unauthorized), `endpoints` (Redirect), `status`
     /// (Status).
     pub struct ExchangeFault {
