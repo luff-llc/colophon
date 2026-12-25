@@ -109,6 +109,17 @@ impl MemberRecord {
         }
         self.terms.replace_records(records);
     }
+    /// Whether it was let in, or given more or longer, by an entry after `seq`.
+    pub(super) fn given_since(&self, seq: u64) -> bool {
+        self.granted_seq > seq
+            || self.renewals.iter().any(|(at, _)| *at > seq)
+            || self.record_widens.iter().any(|(at, ..)| *at > seq)
+    }
+    /// The end its terms had at entry `seq`.
+    pub(super) fn expires_ms_at(&self, seq: u64) -> Option<i64> {
+        let renewed = self.renewals.iter().rev().find(|(at, _)| *at <= seq);
+        renewed.map(|(_, end)| *end).or_else(|| self.terms.expires_ms())
+    }
     /// The record grant in force at the authority sequence cited by a record.
     pub(crate) fn record_entry_at(
         &self,

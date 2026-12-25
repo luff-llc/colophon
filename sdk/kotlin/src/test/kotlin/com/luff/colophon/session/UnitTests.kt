@@ -115,6 +115,42 @@ class MediumTest {
         }
     }
 
+    /** Two apps share the store: one that heard an older position from a home doesn't write it over a newer one. */
+    @Test fun aSlotNeverGoesBackToAnOlderPosition() {
+        fun at(clock: Int): ByteArray {
+            val body = java.util.Base64.getEncoder().encodeToString("""{"clock":$clock}""".toByteArray())
+            return """{"body":"$body","signature":""}""".toByteArray()
+        }
+        for (m in both()) {
+            val other = if (m is FolderMedium) FolderMedium(m.root) else m
+            m.write(listOf(MediumWrite("state/x.json", at(5))))
+            other.write(listOf(MediumWrite("state/x.json", at(9))))
+            m.write(listOf(MediumWrite("state/x.json", at(7)), MediumWrite("ops/a.json", byteArrayOf(1))))
+            assertContentEquals(at(9), m.read("state/x.json"))
+            assertContentEquals(byteArrayOf(1), m.read("ops/a.json"), "the rest of the save is written")
+            m.write(listOf(MediumWrite("state/x.json", at(10))))
+            assertContentEquals(at(10), other.read("state/x.json"))
+            m.write(listOf(MediumWrite("state/x.json", at(12)), MediumWrite("state/x.json", at(11))))
+            assertContentEquals(at(12), m.read("state/x.json"), "nor within one save")
+            if (m is FolderMedium) {
+                // A save that was left unfinished is completed after another session saved a newer position.
+                m.fault = { if (it.startsWith("move:")) throw java.io.IOException("stopped") }
+                assertFailsWith<StorageException.Unavailable> { m.write(listOf(MediumWrite("state/x.json", at(13)))) }
+                m.fault = null
+                java.nio.file.Files.write(File(m.root, "state/x.json").toPath(), at(14))
+                assertContentEquals(at(14), m.read("state/x.json"))
+                // The same where the position itself was in place already and the rest was not.
+                m.fault = { if (it == "move:ops/z.json") throw java.io.IOException("stopped") }
+                assertFailsWith<StorageException.Unavailable> { m.write(listOf(MediumWrite("state/x.json", at(15)), MediumWrite("ops/z.json", byteArrayOf(2)))) }
+                m.fault = null
+                java.nio.file.Files.write(File(m.root, "state/x.json").toPath(), at(16))
+                assertContentEquals(byteArrayOf(2), m.read("ops/z.json"))
+                assertContentEquals(at(16), m.read("state/x.json"))
+            }
+            if (m is FolderMedium) m.root.deleteRecursively()
+        }
+    }
+
     @Test fun folderFinishesACommittedBatchAndDiscardsAnUncommittedOne() {
         val root = Files.createTempDirectory("colophon-kotlin-folder-").toFile()
         try {

@@ -4,7 +4,7 @@
 use crate::commands::{ok, publish_write, Reply};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
-use crate::owner::{agree, dirs, effective_scope, held, link_importer, namespace_add};
+use crate::owner::{ask, dirs, effective_scope, held, link_importer, namespace_add};
 use crate::words::part;
 use colophon_core::tier::{self, Tier};
 use colophon_core::v05::member_link::MemberLink;
@@ -222,8 +222,8 @@ fn set(
     }
     // Bringing a part nearer is always safe. Reaching further, and marking the device, is asked.
     match (to > from, links) {
-        (true, _) => agree(env, yes, "Let it be opened from further away?", "nothing changed")?,
-        (false, true) => agree(env, yes, "Mark this device as yours and set it?", "nothing changed")?,
+        (true, _) => ask(env, yes, "Let it be opened from further away?", "nothing changed")?,
+        (false, true) => ask(env, yes, "Mark this device as yours and set it?", "nothing changed")?,
         (false, false) => {}
     }
 

@@ -22,6 +22,9 @@ use colophon_core::v05::Failure;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
+/// Files an action makes: the path and the bytes of each.
+type Stores = Vec<(String, Vec<u8>)>;
+
 /// Steps one exchange pass may take with a home.
 const MAX_STEPS: usize = 20_000;
 /// Passes in one sync: repeated while a pass moves something.
@@ -113,10 +116,10 @@ impl Env {
                     .map_or(0, |d| d.as_millis() as i64)
             }),
             sleep: Box::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
-            diag: Box::new(|line| eprintln!("{line}")),
+            diag: Box::new(|line| eprintln!("{}", crate::words::plain(line))),
             confirm: (interactive && terminal).then(|| -> Confirm {
                 Box::new(|question| {
-                    eprint!("{question}");
+                    eprint!("{}", crate::words::plain(question));
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).is_ok()
                         && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
@@ -124,7 +127,7 @@ impl Env {
             }),
             answer: terminal.then(|| -> Answer {
                 Box::new(|prompt| {
-                    eprint!("{prompt}");
+                    eprint!("{}", crate::words::plain(prompt));
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).ok()?;
                     let line = line.trim().to_string();
@@ -479,7 +482,7 @@ impl Session {
     }
 
     pub(crate) fn commit_actions(&mut self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
-        self.replica.store(stores)?;
+        self.replica.store_together(stores)?;
         self.persist()
     }
 
@@ -824,8 +827,8 @@ impl Session {
     }
 
     /// Catch up with every current home of the account and publish what this member holds
-    /// that the home does not. Honours a home's `Retry-After`. A key of the library then does
-    /// what is due (`Account::begin_upkeep`) and publishes that too.
+    /// that the home does not. Honours a home's `Retry-After`. The key of the library that made its
+    /// latest change then does what is due (`Account::begin_upkeep`) and publishes that too.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
         let mut out = self.exchange(env)?;
         // Access given since this member joined: open those parts too, and read them.
@@ -845,6 +848,20 @@ impl Session {
     /// waits for a later sync and does not fail this one.
     fn upkeep(&mut self, env: &mut Env) -> CliResult<bool> {
         let me = [self.id().to_owned()];
+        // The owners' devices take turns, so that two never record the same thing at once.
+        let account = self.engine.account();
+        let turn = account.upkeep_turn_ms(&me[0]);
+        if turn != Some(account.now_ms()) {
+            if matches!(account.begin_upkeep(&me, fresh()?), Ok(Some(_))) {
+                let own = turn.map_or(String::new(), |at| {
+                    format!(" This computer's next turn starts at {}.", colophon_core::v05::write::format_date(at))
+                });
+                env.say(&format!(
+                    "The library still owes new keys. Its owners' devices take turns to make them after they sync.{own}"
+                ));
+            }
+            return Ok(false);
+        }
         let mut done = false;
         while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?).transpose() {
             if let Some(refused) = self.act_or_later(action)? {
@@ -861,22 +878,31 @@ impl Session {
 
     /// Do an action that may as well be done later. The answer is why the library refused it,
     /// and then nothing changed. Any other error, as a failed write, is an error here too.
-    pub(crate) fn act_or_later(
+    fn act_or_later(&mut self, action: Result<PendingAction, Failure>) -> CliResult<Option<CliError>> {
+        match self.stage_or_later(action)? {
+            Ok(stores) => self.commit_actions(&stores).map(|()| None),
+            Err(refused) => Ok(Some(refused)),
+        }
+    }
+
+    /// [`Session::stage_action`], or why the library refused it for now, and then nothing changed.
+    pub(crate) fn stage_or_later(
         &mut self,
         action: Result<PendingAction, Failure>,
-    ) -> CliResult<Option<CliError>> {
+    ) -> CliResult<Result<Stores, CliError>> {
         let action = match action {
             Ok(action) => action,
-            Err(refused) => return Ok(Some(refused.into())),
+            Err(refused) => return Ok(Err(refused.into())),
         };
         let signatures = sign_steps(&self.identity, action.steps())?;
-        let written = match self.engine.finish_write(action, signatures) {
-            Ok(written) => written,
-            Err(refused) => return Ok(Some(refused.into())),
+        let mut stores = match self.engine.finish_write(action, signatures) {
+            Ok(written) => written.stores,
+            Err(refused) => return Ok(Err(refused.into())),
         };
-        self.replica.store(&written.stores)?;
-        self.act_due()?;
-        Ok(None)
+        for written in self.engine.record_due()? {
+            stores.extend(written.stores);
+        }
+        Ok(Ok(stores))
     }
 
     /// Open the parts of the library this key may use that it did not open yet: a member's from

@@ -35,6 +35,7 @@ AccountEngine.begin_import
 AccountEngine.begin_law
 AccountEngine.begin_law_enact
 AccountEngine.begin_law_enact_as_signed
+AccountEngine.begin_law_with_homes
 AccountEngine.begin_link
 AccountEngine.begin_live_write
 AccountEngine.begin_member_link_proof
@@ -96,6 +97,7 @@ AccountEngine.is_unlocked
 AccountEngine.latest_epoch
 AccountEngine.law_check_json
 AccountEngine.law_graph_json
+AccountEngine.law_last_positions
 AccountEngine.law_preview_json
 AccountEngine.law_show_json
 AccountEngine.law_statement
@@ -153,6 +155,7 @@ AccountEngine.tool_ledger
 AccountEngine.tools_json
 AccountEngine.transfer_seed
 AccountEngine.unlock_epochs_before_load
+AccountEngine.upkeep_falls_to
 AccountEngine.verdict_of
 AccountEngine.verify_batch
 AccountEngine.version_paths
@@ -638,6 +641,7 @@ record:AccountMember.id
 record:AccountMember.kind
 record:AccountMember.kind_raw
 record:AccountMember.label
+record:AccountMember.last_ms
 record:AccountMember.provisional
 record:AccountMember.revoked_at
 record:AccountMember.session
@@ -950,6 +954,7 @@ record:NowPlayingStep.request
 record:OpenInfo
 record:Owed
 record:Owed.epoch
+record:Owed.held
 record:Owed.member
 record:Owed.namespace
 record:Owed.provisional

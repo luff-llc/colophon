@@ -19,6 +19,7 @@
 //! and renamed into place, and the directory is synchronised; the key file is linked into place
 //! so an existing key is never replaced.
 use crate::error::{CliError, CliResult};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use std::collections::BTreeMap;
@@ -27,6 +28,9 @@ use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// Paths in the replica, each with its bytes.
+type Stores = Vec<(String, Vec<u8>)>;
 
 /// The members' root: `COLOPHON_HOME`, else `~/.colophon`.
 pub fn default_root() -> CliResult<PathBuf> {
@@ -713,6 +717,11 @@ fn replaceable(path: &str) -> bool {
     path.starts_with("state/") || path.starts_with("heads/") || path.starts_with("records/heads/")
 }
 
+/// The stores of one decision while they are being written, in the replica's own directory.
+/// Hidden, so never a store path.
+const TOGETHER: &str = ".together";
+const MAX_TOGETHER: u64 = 1 << 30;
+
 /// Files in memory, by store path.
 type Files = BTreeMap<String, Vec<u8>>;
 
@@ -721,6 +730,8 @@ type Files = BTreeMap<String, Vec<u8>>;
 #[derive(Debug, Clone)]
 pub struct Replica {
     dir: Arc<Dir>,
+    /// What an unfinished save still has to write, for a reader that may not write.
+    unfinished: Arc<BTreeMap<String, Vec<u8>>>,
     /// What a trial wrote: kept in memory over the files, and gone with it.
     trial: Option<Arc<Mutex<Files>>>,
 }
@@ -728,21 +739,29 @@ pub struct Replica {
 impl Replica {
     /// The replica of `member`, created if absent.
     pub fn open(member: &MemberDir) -> CliResult<Self> {
-        Ok(Self {
+        let replica = Self {
             dir: Arc::new(member.open(true)?.sub("replica", true)?),
+            unfinished: Arc::default(),
             trial: None,
-        })
+        };
+        replica.finish_together()?;
+        Ok(replica)
     }
     pub(crate) fn snapshot(member: &MemberDir) -> CliResult<Self> {
-        Ok(Self {
+        let mut replica = Self {
             dir: Arc::new(member.open(false)?.sub("replica", false)?),
+            unfinished: Arc::default(),
             trial: None,
-        })
+        };
+        if let Some(stores) = replica.unfinished_save()? {
+            replica.unfinished = Arc::new(stores.into_iter().collect());
+        }
+        Ok(replica)
     }
 
     /// The same files, where nothing that is stored from now on reaches the disk.
     pub(crate) fn trial(&self) -> Self {
-        Self { dir: self.dir.clone(), trial: Some(Arc::default()) }
+        Self { trial: Some(Arc::default()), ..self.clone() }
     }
 
     fn trial_files(&self) -> Option<std::sync::MutexGuard<'_, Files>> {
@@ -753,6 +772,7 @@ impl Replica {
     pub fn listing(&self) -> CliResult<Vec<String>> {
         let mut out = Vec::new();
         walk(&self.dir, "", &mut out)?;
+        out.extend(self.unfinished.keys().cloned());
         if let Some(files) = self.trial_files() {
             out.extend(files.keys().cloned());
         }
@@ -777,6 +797,9 @@ impl Replica {
         if let Some(bytes) = self.trial_files().and_then(|files| files.get(path).cloned()) {
             return Ok(Some(bytes));
         }
+        if let Some(bytes) = self.unfinished.get(path) {
+            return Ok(Some(bytes.clone()));
+        }
         let (d, file) = match self.parent_of(path, false) {
             Ok(x) => x,
             Err(_) if !valid_store_path(path) => {
@@ -786,22 +809,63 @@ impl Replica {
         };
         d.read(&file, colophon_core::v05::engine::MAX_RECORD as u64)
     }
+    /// Store what one decision wrote, all or nothing: what a stopped process or a full disk
+    /// leaves out is written when the replica is next opened.
+    pub fn store_together(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
+        if stores.len() < 2 || self.trial.is_some() {
+            return self.store(stores);
+        }
+        let mut batch: BTreeMap<&str, &[u8]> = BTreeMap::new();
+        for (path, bytes) in stores {
+            self.missing_at(path, bytes)?;
+            if batch.insert(path, bytes).is_some_and(|old| old != bytes && !replaceable(path)) {
+                return Err(CliError::local(format!("two different records for the immutable path {path}")));
+            }
+        }
+        let list: Vec<_> = stores.iter().map(|(p, b)| (p, STANDARD.encode(b))).collect();
+        let list = serde_json::to_vec(&list).map_err(|e| CliError::local(e.to_string()))?;
+        self.dir.write_atomic(TOGETHER, &list)?;
+        self.finish_together()
+    }
+    fn unfinished_save(&self) -> CliResult<Option<Stores>> {
+        let Some(list) = self.dir.read(TOGETHER, MAX_TOGETHER)? else {
+            return Ok(None);
+        };
+        let bad = || CliError::local("the replica's unfinished save can't be read");
+        let list: Vec<(String, String)> = serde_json::from_slice(&list).map_err(|_| bad())?;
+        list.into_iter()
+            .map(|(path, bytes)| Ok((path, STANDARD.decode(bytes).map_err(|_| bad())?)))
+            .collect::<CliResult<Vec<_>>>()
+            .map(Some)
+    }
+    fn finish_together(&self) -> CliResult<()> {
+        let Some(stores) = self.unfinished_save()? else {
+            return Ok(());
+        };
+        self.store(&stores)?;
+        let left = self.dir.unstage(TOGETHER);
+        if left.is_empty() {
+            self.dir.sync()
+        } else {
+            Err(CliError::local(left.trim_start_matches("; ").to_string()))
+        }
+    }
+    /// Whether `path` still has to be written; other bytes at an immutable path are refused.
+    fn missing_at(&self, path: &str, bytes: &[u8]) -> CliResult<bool> {
+        let old = self.read_path(path)?;
+        if old.is_some() && old.as_deref() != Some(bytes) && !replaceable(path) {
+            return Err(CliError::local(format!(
+                "the replica holds other bytes at the immutable path {path}"
+            )));
+        }
+        Ok(old.as_deref() != Some(bytes))
+    }
     /// Store verified bytes at their paths, each all or nothing. An immutable path that holds
     /// other bytes is refused, never replaced.
     pub fn store(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
         for (path, bytes) in stores {
-            if !valid_store_path(path) {
-                return Err(CliError::local(format!("not a store path: {path}")));
-            }
-            if let Some(old) = self.read_path(path)? {
-                if &old == bytes {
-                    continue;
-                }
-                if !replaceable(path) {
-                    return Err(CliError::local(format!(
-                        "the replica holds other bytes at the immutable path {path}"
-                    )));
-                }
+            if !self.missing_at(path, bytes)? {
+                continue;
             }
             if let Some(mut files) = self.trial_files() {
                 files.insert(path.clone(), bytes.clone());
@@ -1003,6 +1067,35 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "{left:?}");
         assert!(d.path.join("key.json").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_save_that_stopped_halfway_is_finished_when_the_replica_opens() {
+        let root = scratch("together");
+        let m = MemberDir::new(&root, ACCT, "m").unwrap();
+        let entry = |n: u8| (format!("authority/0000000{n}.json"), vec![n]);
+        let r = Replica::open(&m).unwrap();
+        // The second write meets a full disk, or the process ends before it.
+        r.store(&[entry(1)]).unwrap();
+        let list = [1, 2].map(|n| (entry(n).0, STANDARD.encode(entry(n).1)));
+        r.dir.write_atomic(TOGETHER, &serde_json::to_vec(&list).unwrap()).unwrap();
+        assert_eq!(r.listing().unwrap(), [entry(1).0]);
+        // One that only reads sees the save whole and leaves it to be finished.
+        let read = Replica::snapshot(&m).unwrap();
+        assert_eq!(read.listing().unwrap(), [entry(1).0, entry(2).0]);
+        assert_eq!(read.read_path(&entry(2).0).unwrap(), Some(entry(2).1));
+        assert_eq!(r.listing().unwrap(), [entry(1).0]);
+        let r = Replica::open(&m).unwrap();
+        assert_eq!(r.listing().unwrap(), [entry(1).0, entry(2).0]);
+        assert_eq!(r.dir.read(TOGETHER, 64).unwrap(), None);
+        // A decision that can't be stored whole leaves nothing.
+        let other = (entry(2).0, b"other".to_vec());
+        assert!(r.store_together(&[entry(3), other]).is_err());
+        assert!(r.store_together(&[entry(3), (entry(3).0, b"other".to_vec())]).is_err());
+        assert_eq!(r.listing().unwrap(), [entry(1).0, entry(2).0]);
+        r.store_together(&[entry(2), entry(3)]).unwrap();
+        assert_eq!(r.listing().unwrap().len(), 3);
         std::fs::remove_dir_all(root).unwrap();
     }
 

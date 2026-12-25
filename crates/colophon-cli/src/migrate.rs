@@ -503,7 +503,7 @@ fn migrate_owner(
         &mut owner,
         &account,
         home,
-        &format!("{label}'s device"),
+        &crate::second_key::device_name(&label),
         &spaces,
         DEVICE,
         None,

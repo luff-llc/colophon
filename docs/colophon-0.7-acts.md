@@ -57,14 +57,14 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | `owner.add` | Another person's key joins the owners, who decide together from then on: sensitive acts and amendments need each owner. Each still reads, and a grant of their own, `owners.upkeep:<key>`, leaves each alone to seal keys to those the law lets read, change the lock after a key left, and end a member's sessions. Either calls off a waiting change, a recovery included. Refused for a key that has a place in the law already, and while an older grant lets one owner let others in alone | yes, by `owner.remove`, which needs every owner too | "Own this library with Robin" |
 | `owner.remove` | Takes an owner's key out. If it was their last, the others decide without them | yes, by adding it again | "Robin leaves" |
 | `device.add` | Adds the device's key to the library's validators, and to the law of each app account on that device. Where owners decide together, `beside` names the owner's key it stands in for (also for `passkey.add` and `securityKey.add`); without it the act is refused, since the new key would decide alone | yes, by `device.remove`; what it read stays read | "Let this device in" |
-| `member.add` | Admits a key that asked to join: one entry carries the grant that says the key belongs, its signed request, the terms it is given and the existing epochs sealed to it. `colophon approve` does this | yes, by `device.remove`; what it read stays read | "Let this app or agent in" |
+| `member.add` | Admits a key that asked to join: one entry carries the grant that says the key belongs, its signed request, the terms it is given and the existing epochs sealed to it. It takes a pairing confirmed for exactly that request, which `begin_approve` spends; `colophon approve` does this | yes, by `device.remove`; what it read stays read | "Let this app or agent in" |
 | `member.access` | Gives a member already in more to read, suggest or write: the entry carries its new record terms and the existing epochs of what it newly reads, and a hold (`member.limit`) lets up for what it gives. `colophon access` does this | yes, by `member.limit` | "Let this app read your notes too" |
 | `member.limit` | Holds a member already in to less than its terms: its grant lists the most it may read, suggest or write in each namespace (`scope`), and with `expires` its membership ends then. Its terms are unchanged. A namespace it stops reading gets a new epoch; writing it loses is closed with the records the owner approved after a final sync. Refused for a key of an app's own account (`app.access` changes that). `colophon access --read/--none/--until` does this | yes, by `member.limit` or `member.access` again | "Let this agent only read your books" |
 | `member.link` | Says whose a member already in is: the entry carries the `proof` that person's own library key signed. It gives no access | yes, by `device.remove` | "This is Robin's phone" |
 | `device.remove` | Removes the key everywhere it speaks. Starts a new epoch for every namespace it could read | yes, by adding it again | "Remove this device" |
 | `passkey.add` | Adds a passkey as a key in the amend validator. Where it alone can change the rules it also opens the library on a new device | yes | "Add a passkey" |
 | `securityKey.add` | Adds a security key as a key in the amend validator | yes | "Add a security key" |
-| `key.remove` | Removes a passkey or security key. Refuses to retire the vault without a surviving slot that can rotate it | yes | "Remove this key" |
+| `key.remove` | Removes a passkey or security key. Refuses to retire the vault without a surviving slot that can rotate it, and to leave nobody who can change the rules: an owner who decides with others goes with `owner.remove` | yes | "Remove this key" |
 | `app.add` | Creates an app account owned by the library (its amend validator is the library), whose law names this device's key, and grants it record acts | yes, by `app.remove` | "Let Sepia use your books" |
 | `app.access` | Changes the record acts an app's grant lists | yes | "Change what Sepia can use" |
 | `app.remove` | Drops the app account's grant. New epoch for what it could read | yes | "Remove Sepia's access" |
@@ -74,7 +74,7 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | `exit.end` | Drops that grant | yes | "Stop ChatGPT's access" |
 | `machine.add` | Creates an account owned by the library whose law names only the machine's key, granted `machines.read` and `machines.write`. Not `device.add`, which would let it read every namespace | yes, by `machine.remove` | "Let your Mac mini report to your library" |
 | `machine.remove` | Drops that account's grant | yes, by adding it again | "Remove your Mac mini" |
-| `home.add` | Grants the home's key `home.carry`: it may hold and pass on the library's sealed data. A grant, so it needs nothing new in the model | yes | "Add a home" |
+| `home.add` | Grants the home's key `home.carry`: it may hold and pass on the library's sealed data. A grant, so it needs nothing new in the model. A new home comes in by the request it answered with at the address the owner gave (`begin_law_with_homes`, `colophon home add`) | yes | "Add a home" |
 | `home.main` | Moves `home.order` to this home: the one that orders changes and stamps receipts. One home holds it | yes | "Use this home first" |
 | `home.remove` | Drops a home | yes, by adding it again | "Remove this home" |
 | `recovery.set` | Sets the recovery validator and its delay | yes | "Set up recovery" |
@@ -132,6 +132,12 @@ change before deciding whether any further action is needed.
 ### Removing a key with a vault slot
 
 Check the held status first. A proposal leaves the current slots and access in force.
+When its delay is over the device that signed it puts it in force with the new vault and
+epochs in one save. If a passkey or security key must confirm its new slot, nothing happens
+in the background: the person removes the key again (`removeKey` of the library
+screen's model, on Swift and Kotlin) and confirms. That finishes a change that does nothing else
+(`removes_key_only`); one that does more, and any change on JavaScript, is finished by its ID
+(`enactChange` with `keeping`). CLI: `colophon law enact <id>`.
 For an immediate removal, the signed history drops every slot that used the departing
 key, including combined slots. Older signatures still need the original key descriptor.
 The remaining owner rotates the vault and starts fresh epochs for all declared namespaces.

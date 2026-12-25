@@ -711,10 +711,10 @@ import Observation
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
-        let observed = namespaceRevisions[namespace, default: 0]
+        let observed = namespaceRevisions[namespace]
         do {
             let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
-            guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
+            guard context == lease, hasUsableContent, namespaceRevisions[namespace] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
             if context == lease { handleReadError(error) }
@@ -732,7 +732,9 @@ import Observation
         let observed = observedRevision
         do {
             let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
-            guard context == lease, hasUsableContent else { throw SessionError.staleRevision }
+            // A namespace taken away while the query ran is no earlier state to show: it is no longer this member's to read.
+            let taken = observed.namespaces[namespace] != nil && namespaceRevisions[namespace] == nil && phase == .ready
+            guard context == lease, hasUsableContent, !taken else { throw SessionError.staleRevision }
             return (bytes, observed)
         } catch {
             if context == lease { handleReadError(error) }
@@ -746,11 +748,11 @@ import Observation
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
-        let observed = namespaceRevisions[namespace, default: 0]
+        let observed = namespaceRevisions[namespace]
         do {
             let bytes = try await worker.view(namespace: namespace)
             if let afterViewForTests { await afterViewForTests() }
-            guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
+            guard context == lease, hasUsableContent, namespaceRevisions[namespace] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
             if context == lease { handleCommandError(error) }
@@ -802,8 +804,8 @@ import Observation
     /// law the owner signs with the new key's own proof. It takes effect at once: the new key then builds its own slot, so
     /// it unlocks alone, and this session starts syncing with the homes (no relaunch; pass the same homes in
     /// `SessionConfiguration.homes` on the next launch). Where the library's law makes changes wait it answers
-    /// `.pending(changes:)`; this session then keeps the request in memory (never the key's secrets, which stay with its
-    /// provider) and finishes it after a sync pass once the change is due. A key whose change was called off drops it.
+    /// `.pending(changes:)`. A device key then gets its slot with the change, when that takes effect. A passkey is asked only
+    /// when the person is there: call this again once the change is due.
     ///
     /// Idempotent: called again after a crash or a `.pending`, it finishes what the account shows is not done, and never
     /// adds the key or lets in a home twice. A home's `request` is called only while no current or waiting home names its
@@ -818,41 +820,13 @@ import Observation
             let d = try await adding.key.keyDescriptor()
             added = (ControllerSpec(key: d, label: adding.label, roles: adding.roles, verification: d.form == .webauthn, holder: nil, audiences: []), adding.key)
         }
-        // One of these that is due takes effect in this call, once this device knows what others wrote meanwhile.
-        if (try? await worker.dueChangeAwaitsSync()) == true { await syncNow() }
         let outcome: HomesAppointment
         do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added); outcome = o; apply(snapshot) }
         catch { handleCommandError(error); throw error }
         if !homes.isEmpty, !homesConfigured { homesConfigured = true; syncState = .idle }
         startSyncLoop()
-        if let added, let id = try? KeyCustody.keyID(of: added.spec) {
-            if case .pending = outcome { waitingSlots[id] = WaitingSlot(key: added.key, spec: added.spec) }
-            else { waitingSlots[id] = nil }
-        }
         if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         return outcome
-    }
-    /// A key `appointHomes` added whose own slot waits for the key to be current. In memory only: a relaunch drops it.
-    private struct WaitingSlot { let key: any AsyncKeyProvider; let spec: ControllerSpec }
-    @ObservationIgnored private var waitingSlots: [String: WaitingSlot] = [:]
-    /// After a sync pass: one attempt for each waiting key that is now current with no slot of its own (step 3 of
-    /// `appointHomes`, which signs nothing twice). A failure keeps the request for the next pass, with the error shown.
-    private func finishWaitingSlots() async {
-        guard !waitingSlots.isEmpty, phase == .ready else { return }
-        for (id, waiting) in waitingSlots {
-            do {
-                switch try await worker.addedKey(id) {
-                case .waiting: continue
-                case .slotted, .gone: waitingSlots[id] = nil
-                case .current:
-                    let (outcome, snapshot) = try await worker.appointHomes([], adding: (waiting.spec, waiting.key))
-                    apply(snapshot)
-                    if outcome == .done { waitingSlots[id] = nil }
-                }
-            } catch {
-                lastError = error.localizedDescription
-            }
-        }
     }
     /// The existing device's half of "add a device": after both screens showed the same digits, seals the
     /// vault seed to the new device. See `AccountPairing`.
@@ -891,13 +865,13 @@ import Observation
         }
         await submitUntilReceipted(digest, kind: .veto, vetoOf: transition)
     }
-    /// Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by itself.
-    /// It is refused when someone who loses access by it wrote since it was signed, so it syncs first, and is refused
-    /// (`syncRequired`) where it can't. `withoutLateWrites` goes ahead without that, so that they can't hold it off by writing.
-    public func enactChange(_ id: String, withoutLateWrites: Bool = false) async throws {
+    /// Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by itself,
+    /// unless the change removes a key and `keeping`, the library's other passkeys, must confirm their new lock.
+    /// It syncs with every home first, and is refused if it would take back what someone wrote while it waited, or access given to someone since.
+    /// Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
+    public func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = [], asSigned: Bool = false) async throws {
         await restore()
-        if !withoutLateWrites, homesConfigured, await !syncNow() { throw SessionError.syncRequired }
-        do { apply(try await worker.enactChange(id, withoutLateWrites: withoutLateWrites)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.enactChange(id, keeping: keys, asSigned: asSigned)) } catch { handleCommandError(error); throw error }
         await syncNow()
     }
     /// Calls off every waiting change of law.
@@ -1081,7 +1055,6 @@ import Observation
             guard let self, !Task.isCancelled else { return false }
             let ok = await self.runSync()
             await self.packAfterSync()
-            await self.finishWaitingSlots()
             return ok
         }
         syncChain = task
@@ -1127,7 +1100,9 @@ import Observation
             if phase != .ready { await refresh() }
             else if result.changed || result.owesRefresh { await refresh(coalescing: true) }
             else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot) }
-            return !result.unauthorized && !result.failed && !offline
+            let ok = !result.unauthorized && !result.failed && !offline
+            if ok, result.faults.isEmpty, result.issues.isEmpty { await keepUp(lease, generation) }
+            return ok
         } catch SessionError.notReady {
             if canPublish(lease, generation) { syncState = stateBeforeExchange }
             return false
@@ -1151,6 +1126,18 @@ import Observation
             syncState = .error(reason: error.localizedDescription)
             await refreshOwed()
             return false
+        }
+    }
+    /// The library's own keys a day's limit or an end of access left owed. They are not what this sync was for, so a
+    /// failure doesn't fail it.
+    private func keepUp(_ lease: UUID, _ generation: UInt64) async {
+        guard phase == .ready, canPublish(lease, generation) else { return }
+        do {
+            guard try await worker.keepUp() else { return }
+            await refresh()
+            requestSync()
+        } catch {
+            if canPublish(lease, generation) { lastError = error.localizedDescription }
         }
     }
     /// An exchange that failed after a folder hint was answered during it: the refresh that hint skipped runs now.
@@ -1244,10 +1231,14 @@ import Observation
     func duePass() async -> JobNext {
         guard dueOn, !suspended else { return .idle }
         if phase == .ready {
-            // A change of law that is due waits until this device knows what others wrote in the meantime.
-            if (try? await worker.dueChangeAwaitsSync()) == true { await syncNow() }
             let lease = context, generation = lockGeneration
-            if let snapshot = try? await worker.recordDue(), canPublish(lease, generation) { apply(snapshot) }
+            do {
+                let snapshot = try await worker.recordDue()
+                if canPublish(lease, generation) { apply(snapshot) }
+            } catch {
+                // It is tried again; the person can see why it has not happened yet.
+                if canPublish(lease, generation) { lastError = error.localizedDescription }
+            }
         }
         return nextDue()
     }

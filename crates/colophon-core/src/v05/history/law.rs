@@ -1028,6 +1028,88 @@ impl State {
             .collect()
     }
 
+    /// The members let in while the change `id` waited, whom it would end: whoever signed it could not know of them.
+    pub(crate) fn newcomers_ended(&self, id: &str, now_ms: i64) -> Result<Vec<String>> {
+        let signed = self.waiting_proposal(id)?.seq;
+        let mut ended = self.ended_by_waiting(id, now_ms)?;
+        ended.retain(|id| self.latest_member(id).is_some_and(|m| m.granted_seq > signed));
+        Ok(ended)
+    }
+
+    /// The members let in, or given more, while the change `id` waited, from whom it would take some of that: all of it,
+    /// its last days or a part of the library. Whoever signed it could not know. A member who was in by then and whom
+    /// it ends is not named, whatever they were given since: they were meant to go.
+    pub(crate) fn newer_access_cut(&self, id: &str, now_ms: i64) -> Result<Vec<String>> {
+        let signed = self.waiting_proposal(id)?.seq;
+        let since: Vec<&MemberRecord> = self
+            .members
+            .iter()
+            .filter(|m| m.revoked_seq.is_none() && m.home == state::HomeStatus::NotHome && m.given_since(signed))
+            .collect();
+        if since.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (law, effects) = self.proposed_law(id)?;
+        let next = self.preview_law(&law, &effects.accounts);
+        let carried = next.standing_law().into_owned();
+        // Access only changes by itself where something ends, so the last moment before each end, and one after them
+        // all, stand for every moment from now on.
+        let laws = [self.world(), next.world()];
+        let ends = laws.iter().flat_map(|w| w.accounts.values()).flat_map(|law| &law.grants);
+        let ends: BTreeSet<i64> = ends.filter_map(|g| g.expires).map(last_ms).collect();
+        let cut = since.into_iter().filter(|m| {
+            let id = m.request.member_id();
+            let was_in = m.granted_seq <= signed;
+            if was_in && !carries_member(&carried, &id) {
+                return false;
+            }
+            let until = m.expires_ms_at(signed);
+            let mut times: BTreeSet<i64> = ends.iter().copied().chain(m.expires_ms).chain(until).collect();
+            times.retain(|at| *at >= now_ms);
+            times.insert(times.last().map_or(now_ms, |last| last.saturating_add(1)));
+            times.into_iter().any(|at| {
+                if m.expires_ms.is_some_and(|end| at > end) {
+                    return false;
+                }
+                let had = was_in && until.is_none_or(|end| at <= end);
+                let taken = |delegate: bool| {
+                    self.member_has_law_grant_at(&id, delegate, at)
+                        && !had
+                        && !next.member_has_law_grant_at(&id, delegate, at)
+                };
+                taken(false)
+                    || taken(true)
+                    || m.terms.records().unwrap_or_default().iter().any(|entry| {
+                        let then = m.record_entry_at(&entry.namespace, signed).filter(|_| had);
+                        [Access::Read, Access::Propose, Access::Write].into_iter().any(|need| {
+                            let lets = |state: &Self| {
+                                state.member_has_law_grant_at(&id, false, at)
+                                    && state.law_allows_records_at(&id, &entry.namespace, need, at)
+                            };
+                            let known = then.is_some_and(|then| {
+                                then.access >= need && (need == Access::Read || then.kinds == entry.kinds)
+                            });
+                            entry.access >= need && !known && lets(self) && !lets(&next)
+                        })
+                    })
+            })
+        });
+        Ok(cut.map(|m| m.request.member_id()).collect())
+    }
+
+    /// The members the waiting change `id` ends if it takes effect at `now_ms`. One whose time is up loses nothing.
+    pub(crate) fn ended_by_waiting(&self, id: &str, now_ms: i64) -> Result<Vec<String>> {
+        let (law, effects) = self.proposed_law(id)?;
+        let mut ended = self.members_ended(&law, &effects.accounts);
+        ended.retain(|id| {
+            self.member_granted_at(id, false, now_ms)
+                && self
+                    .latest_member(id)
+                    .is_some_and(|m| m.expires_ms.is_none_or(|end| now_ms <= end))
+        });
+        Ok(ended)
+    }
+
     /// `removed` says what is kept of the writing of each member a change ends. One it left out
     /// would lose everything it wrote. A library from before 1.0 may hold such an entry.
     fn check_removed(&self, removed: &[String], ended: &[String]) -> Result<()> {
@@ -1115,9 +1197,46 @@ impl State {
         )
     }
 
+    /// Whether the library's own keys, all of them together, may change its rules.
+    fn own_keys_may_amend(&self) -> bool {
+        let law = self.law_in_force();
+        let own: Vec<String> =
+            [&law.use_, &law.sensitive, &law.amend, &law.recovery].into_iter().flat_map(Validator::keys).collect();
+        model::speaks(&self.world(), &own, &law.amend)
+    }
+
+    /// A named act never leaves rules that the library's own keys can no longer change. A law someone wrote themselves
+    /// may: the drafting tools warn of it.
+    pub(crate) fn check_still_changeable(
+        &self,
+        acts: &[(String, Value)],
+        law: &Law,
+        founded: &BTreeMap<String, Law>,
+    ) -> Result<()> {
+        let now = self.law_in_force();
+        if (law.amend == now.amend && law.amend.accounts().is_empty())
+            || !self.own_keys_may_amend()
+            || self.preview_law(law, founded).own_keys_may_amend()
+        {
+            return Ok(());
+        }
+        // An owner who decides with others is taken out by the act that keeps the others' say.
+        let leaves = acts.iter().any(|(act, args)| {
+            matches!(act.as_str(), "key.remove" | "device.remove")
+                && args["key"]
+                    .as_str()
+                    .is_some_and(|key| colophon_law::modules::validators::owner_remove(now, key).is_ok())
+        });
+        Err(malformed(if leaves {
+            "nobody could change this library's rules any more: its owners decide together. Take an owner out with owner.remove, which leaves the others their say"
+        } else {
+            "nobody could change this library's rules any more: add another owner first"
+        }))
+    }
+
     // Preview the same account and grant changes that installation makes, including
     // keys shared by an account being removed and one that stays.
-    fn preview_law(&self, law: &Law, founded: &BTreeMap<String, Law>) -> Self {
+    pub(crate) fn preview_law(&self, law: &Law, founded: &BTreeMap<String, Law>) -> Self {
         let mut next = self.clone();
         next.constitution.law = LawFile(self.law_in_force().install(law));
         next.constitution.directory = Some(self.signer_directory().clone());
@@ -1408,6 +1527,20 @@ impl State {
             .filter_map(|(id, bytes)| {
                 let e = super::parse_entry(bytes).ok()?;
                 Some((id.clone(), e.by.clone(), e.issued, e.env.value))
+            })
+            .collect()
+    }
+
+    /// When the ordering home recorded each waiting change, of those `objects` hold a recording of.
+    pub(crate) fn proposals_recorded(&self, objects: &super::Objects) -> BTreeMap<String, i64> {
+        let pending = Pending::parse(&objects.pending);
+        let heads = HeadSet::parse(&objects.heads);
+        let homes = self.constitution.proposal_homes.iter();
+        homes
+            .filter_map(|(id, home)| {
+                let proposal = self.waiting_proposal(id).ok()?;
+                let at = self.recording_time(&proposal, Some(home), &pending, &heads).ok()?;
+                Some((id.clone(), at))
             })
             .collect()
     }
@@ -2038,6 +2171,69 @@ impl State {
             })
             .collect::<Result<Vec<_>>>()?;
         self.preview_law(law, &BTreeMap::new()).check_wait_has_home(&brought)
+    }
+
+    /// A change that waits is only worth signing if it can take effect: a home has to record it,
+    /// and what it gives must not be over by then, by the member's terms or by the law.
+    pub(crate) fn check_can_come_due(
+        &self,
+        next: &Law,
+        carried: &Carried,
+        recovery: bool,
+        issued_ms: i64,
+    ) -> Result<()> {
+        if !self.is_v1() {
+            return Ok(());
+        }
+        let home = self.law_recording_home();
+        require(
+            home.is_some_and(|home| home.expires_ms.is_none_or(|end| end > issued_ms)),
+            "a change can wait only while a home records it: add a home first",
+        )?;
+        let law = self.law_in_force();
+        let delay = if recovery { law.recovery_delay } else { law.amend_delay };
+        // The wait counts from the recording, which may come this much later.
+        let due = i64::try_from(delay.saturating_mul(1000)).map_or(i64::MAX, |delay| {
+            issued_ms.saturating_add(RECEIPT_WINDOW).saturating_add(delay)
+        });
+        // The end the member's terms will have, for each member given anything.
+        let mut ends: BTreeMap<String, Option<i64>> = BTreeMap::new();
+        for id in self.members_let_up(next) {
+            let member = self.members.iter().rev().find(|m| m.request.member_id() == id);
+            ends.insert(id, member.and_then(|m| m.expires_ms));
+        }
+        for item in &carried.access {
+            let Some(id) = item["member"].as_str() else { continue };
+            let member = self.members.iter().rev().find(|m| m.request.member_id() == id);
+            let end = match item["expires"].as_str() {
+                Some(end) => Some(crate::v05::encoding::date(end, "expires")?),
+                None => member.and_then(|m| m.expires_ms),
+            };
+            ends.insert(id.to_owned(), end);
+        }
+        for item in &carried.members {
+            let terms = Terms::parse(item["terms"].clone(), TermsKind::Member)?;
+            ends.insert(embedded_request(item)?.member_id(), terms.expires_ms());
+        }
+        // An end the change itself sets, longer or shorter: what is written between it and the
+        // change's own moment would be taken back.
+        let now = self.law_in_force();
+        let set = next.grants.iter().filter(|g| {
+            !now.grants.iter().any(|old| old.id == g.id && old.expires == g.expires)
+        });
+        require(
+            set.filter_map(|g| g.expires).all(|end| last_ms(end) > due),
+            "that access ends before the change can take effect: choose a later end",
+        )?;
+        for (id, terms) in ends {
+            let grant = colophon_law::modules::grants::member_grant(next, &id);
+            let granted = grant.and_then(|g| g.expires).map(last_ms);
+            require(
+                terms.into_iter().chain(granted).all(|end| end > due),
+                "that access ends before the change can take effect: choose a later end",
+            )?;
+        }
+        Ok(())
     }
 
     /// A wait counts from when the ordering home recorded the change. With no home, or once that
