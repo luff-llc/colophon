@@ -420,7 +420,7 @@ an account is resolved only by obtaining the history and checking the prefix.
 {"account":"<64 hex>","hints":["https://home.example/v1/accounts/<64 hex>"]}
 ```
 
-- `hints` is optional: 1–8 `https://` URLs of at most 512 bytes. Never signed, never digested.
+- `hints` is optional: 1–8 `https://` addresses in the audience grammar (§10.1). Never signed, never digested.
 - A hint is untrusted; what it returns is checked under §8, or dropped.
 - A reader fetching a hint sends no cookie, credential, call or account secret; bounds size,
   time and redirects (at most 5); and on a server refuses loopback, private, link-local,
@@ -1199,7 +1199,7 @@ with the result shown, and an entry that fails changes nothing. Every recording 
 | `terms` | Terms asked for (§10). MUST NOT contain `import`. |
 | `custody` | Optional: `hardware`, `platform`, `software` or `custodial`. Display. |
 | `operator` | Optional, 1–200 bytes: who runs the key. Required when `custody` is `custodial`. |
-| `service` | Present iff `terms.serves` is present: 1–8 distinct sorted `https://` endpoints of at most 512 bytes. Discovery data only. |
+| `service` | Present iff `terms.serves` is present: 1–8 distinct sorted `https://` endpoints in the audience grammar (§10.1). Discovery data only. |
 
 Signed `raw` by `member.signing`, stored at `requests/<memberID>.json`, immutable. Before
 approval, the requesting device and the approving device MUST pair under §7.3 with `E` =

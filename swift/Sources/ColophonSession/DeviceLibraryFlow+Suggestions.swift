@@ -32,46 +32,101 @@ extension DeviceLibraryFlow {
 
     public func decline(_ suggestion: LibrarySuggestion) async { await resolve(suggestion, accept: false) }
 
+    public func answer(_ suggestions: [LibrarySuggestion], accept: Bool) async -> [LibrarySuggestion.ID: SuggestionAnswer] {
+        var answers: [LibrarySuggestion.ID: SuggestionAnswer] = [:]
+        await manage { session in
+            let context = session.context
+            var signed: [LibrarySuggestion] = []
+            // An app's registration is answered with the row that offers the app as a default.
+            let twins = Set(suggestions.compactMap(\.registrationID))
+            for suggestion in suggestions where !twins.contains(suggestion.id) && answers[suggestion.id] == nil
+                && !signed.contains(where: { $0.id == suggestion.id }) {
+                guard self.session === session, session.context == context else { break }
+                do {
+                    // Each is read again: an answer before it may have changed what it is about.
+                    if !accept || suggestion.canAccept, try await sign(suggestion, accept: accept, in: session) {
+                        signed.append(suggestion)
+                    } else {
+                        answers[suggestion.id] = .notAnswered(nil)
+                    }
+                } catch {
+                    answers[suggestion.id] = .notAnswered(failed(error))
+                }
+            }
+            guard !signed.isEmpty else { return }
+            for suggestion in signed { answers[suggestion.id] = .unconfirmed }
+            for (id, answer) in await confirmed(signed, accept: accept, in: session, context: context) ?? [:] {
+                answers[id] = answer
+            }
+        }
+        for suggestion in suggestions {
+            guard let twin = suggestion.registrationID, suggestions.contains(where: { $0.id == twin }) else { continue }
+            answers[twin] = answers[suggestion.id]
+        }
+        return answers
+    }
+
     private func resolve(_ suggestion: LibrarySuggestion, accept: Bool) async {
         await manage { session in
-            let observed = session.observedRevision
-            let waiting = try await session.suggestions(in: suggestion.namespace)
-            let current = await Self.review(waiting, session: session)
-            guard current.contains(suggestion), self.session === session else { throw SessionError.destinationChanged }
-            if accept, !suggestion.canAccept { throw SessionError.notReady }
-            let selected = waiting.filter { $0.id == suggestion.id || $0.id == suggestion.registrationID }
-            try await session.resolve(selected, accept: accept, observed: observed)
-            guard self.session === session, observed.context == session.context else { return }
-            // Both acceptance and decline remove a pending row. Another writer’s earlier
-            // decision can win on exchange, even though our own choice was saved locally.
-            let hosted = session.hasConfiguredHomes
-            let synced = hosted ? await session.syncNow() : true
-            guard self.session === session, observed.context == session.context else { return }
+            let context = session.context
+            guard try await sign(suggestion, accept: accept, in: session) else { throw SessionError.destinationChanged }
+            switch await confirmed([suggestion], accept: accept, in: session, context: context)?[suggestion.id] {
+            case .differs(let accepted): self.notice = LibraryNotice(kind: .suggestionChanged(accepted: accepted))
+            case .split(let details): self.notice = LibraryNotice(kind: .appChoiceSplit(detailsAccepted: details))
+            case .unconfirmed: self.notice = LibraryNotice(kind: .suggestionUnconfirmed)
+            case .settled, .notAnswered, nil: break
+            }
+        }
+    }
+
+    /// Signs the person's answer, if the suggestion still waits and is what they were shown.
+    private func sign(_ suggestion: LibrarySuggestion, accept: Bool, in session: ColophonSession) async throws -> Bool {
+        let observed = session.observedRevision
+        let waiting = try await session.suggestions(in: suggestion.namespace)
+        let current = await Self.review(waiting, session: session)
+        guard current.contains(suggestion), self.session === session else { return false }
+        if accept, !suggestion.canAccept { throw SessionError.notReady }
+        let selected = waiting.filter { $0.id == suggestion.id || $0.id == suggestion.registrationID }
+        try await session.resolve(selected, accept: accept, observed: observed)
+        return true
+    }
+
+    /// Syncs once and reads what the library holds for each signed answer. Both acceptance and decline remove a pending
+    /// row. Another writer’s earlier decision can win on exchange, even though our own choice was saved locally.
+    /// `nil` when another library is open by then.
+    private func confirmed(_ signed: [LibrarySuggestion], accept: Bool, in session: ColophonSession,
+                           context: UUID) async -> [LibrarySuggestion.ID: SuggestionAnswer]? {
+        guard self.session === session, session.context == context else { return nil }
+        let hosted = session.hasConfiguredHomes
+        let synced = hosted ? await session.syncNow() : true
+        var answers: [LibrarySuggestion.ID: SuggestionAnswer] = [:]
+        for suggestion in signed {
+            guard self.session === session, session.context == context else { return nil }
             let revision = session.observedRevision
             let outcome = try? await session.worker.suggestionOutcome(
                 namespace: suggestion.namespace, id: suggestion.id,
                 registrationID: suggestion.registrationID, accept: accept)
-            guard self.session === session, observed.context == session.context else { return }
+            guard self.session === session, session.context == context else { return nil }
             // A refresh can run while we read. Only this collection and its authority
             // affect the decision, just as when authorizing the write.
             let after = session.observedRevision
             let unchanged = revision.namespaces.isEmpty ? revision.revision == after.revision
                 : [suggestion.namespace, "colophon.authority"].allSatisfy { revision.namespaces[$0] == after.namespaces[$0] }
             guard unchanged, session.hasUsableContent, session.phase == .ready || session.phase == .refreshing else {
-                self.notice = LibraryNotice(kind: .suggestionUnconfirmed)
-                return
+                answers[suggestion.id] = .unconfirmed
+                continue
             }
             let confirmed = !hosted || (synced && session.settledSyncState == .idle
                 && session.homeIssues.isEmpty && session.homeFaults.isEmpty)
-            switch outcome {
-            case .differs? where confirmed || suggestion.registrationID == nil:
-                self.notice = LibraryNotice(kind: .suggestionChanged(accepted: !accept))
-            case .split(let details)? where confirmed:
-                self.notice = LibraryNotice(kind: .appChoiceSplit(detailsAccepted: details))
-            case .matches? where confirmed: break
-            default: self.notice = LibraryNotice(kind: .suggestionUnconfirmed)
+            let answer: SuggestionAnswer = switch outcome {
+            case .differs? where confirmed || suggestion.registrationID == nil: .differs(accepted: !accept)
+            case .split(let details)? where confirmed: .split(detailsAccepted: details)
+            case .matches? where confirmed: .settled
+            default: .unconfirmed
             }
+            answers[suggestion.id] = answer
         }
+        return answers
     }
 
     /// A player can suggest its description and its selection separately. Show one

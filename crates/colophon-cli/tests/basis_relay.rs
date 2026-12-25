@@ -53,8 +53,8 @@ fn two_agents_race_for_a_request_and_the_loser_is_told() {
     let text = json!({"type": "string", "max": 40});
     std::fs::write(&kinds, json!([{
         "name": "request", "version": 2, "merge": "fields", "maxBytes": 400, "required": ["text"],
-        "fields": {"text": text, "taker": text, "basis": {"type": "id"}, "removed": {"type": "boolean"}},
-        "rules": {"basis": "basis", "basisFree": ["removed"]},
+        "fields": {"text": text, "taker": text, "basis": {"type": "id"}, "removed": {"type": "boolean"}, "note": text},
+        "rules": {"basis": "basis", "basisFree": ["removed", "note"], "once": ["note"]},
     }]).to_string()).unwrap();
     // Whatever is signed is what was read: a name given twice is refused wherever JSON is handed over.
     let twice = tmp.join("twice.json");
@@ -224,5 +224,103 @@ fn two_agents_race_for_a_request_and_the_loser_is_told() {
         let cancelled = write(&owner, &id, json!({"removed": true})).unwrap();
         assert_eq!(cancelled.value["ok"], true, "{}", cancelled.value);
         assert!(shown(&owner, &id).to_string().contains("\"removed\":true"));
+    }
+
+    // The first agent's change was signed earlier and arrives after the second one's was published. The second agent has
+    // written since, so its change stands after the first one's and doesn't count.
+    let put = |root: &Path, fields: Value| run(root, p, &["write", "work", "request", &fields.to_string()]);
+    for (i, reason) in ["outdated", "rule"].into_iter().enumerate() {
+        let made = put(&owner, json!({"id": format!("w{i}"), "text": "Milk"}));
+        for agent in &agents {
+            run(agent, p, &["sync"]);
+        }
+        let change = |by: &str| match reason {
+            "rule" => json!({"id": format!("w{i}"), "note": by}),
+            _ => json!({"id": format!("w{i}"), "taker": by, "basis": made["operation"]}),
+        };
+        let first = change("one").to_string();
+        run(&agents[0], p, &["call", "work__request", "--no-sync", "--input", &first]);
+        put(&agents[1], json!({"id": format!("own{i}"), "text": "Tea"}));
+
+        let mut host = env(&agents[1], p);
+        let other = agents[0].clone();
+        host.sleep = Box::new(move |_| {
+            run(&other, p, &["sync"]);
+        });
+        let second = change("two").to_string();
+        let argv = args::parse(&strs(&["call", "work__request", "--input", &second])).unwrap();
+        let late = colophon_cli::commands::run(&mut host, &argv).unwrap();
+        let said = (&late.value["ok"], &late.value["published"], &late.value["reason"], late.exit);
+        assert_eq!(said, (&json!(false), &json!(true), &json!(reason), 2), "{}", late.value);
+
+        // Whoever has seen the other change is told before anything is signed.
+        let again = change("again").to_string();
+        let known = try_run(&agents[1], p, &["write", "work", "request", &again]).unwrap_err();
+        assert_eq!(known.reason(), reason, "{known:?}");
+        assert!(known.detail().contains(' '), "{known:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn an_agent_suggests_several_records_and_the_owner_answers_once() {
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-suggest-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let (p, owner, agent) = (relay.port, tmp.join("owner"), tmp.join("agent"));
+    let made = run(&owner, p, &["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let account = made["account"].as_str().unwrap().to_string();
+    let kinds = tmp.join("kinds.json");
+    let text = json!({"type": "string", "max": 40});
+    std::fs::write(&kinds, json!([{
+        "name": "item", "version": 1, "merge": "fields", "maxBytes": 400, "required": ["name"],
+        "fields": {"name": text, "left": {"type": "integer"}},
+    }]).to_string()).unwrap();
+    run(&owner, p, &["namespace", "add", "kitchen", "--kinds", kinds.to_str().unwrap()]);
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let asked = run(&agent, p, &["request", "--account", &account, "--home", &home, "--label", "Agent", "--propose", "kitchen"]);
+    run(&owner, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    run(&agent, p, &["sync"]);
+    run(&owner, p, &["write", "kitchen", "item", r#"{"id":"eggs","name":"Eggs","left":6}"#]);
+    run(&agent, p, &["sync"]);
+
+    let suggest = |left: i64, new: &str| {
+        let payload = json!({
+            "from": {"pairing": "ab".repeat(16), "name": "Chat"}, "list": {"id": "cd".repeat(16), "title": "Cooked dinner"},
+            "children": [
+                {"kind": "item", "payload": {"id": "eggs", "left": left}, "was": {"left": 6}},
+                {"kind": "item", "payload": {"id": new, "name": "Two\nlines"}, "ifThere": "skip"},
+            ]});
+        run(&agent, p, &["write", "kitchen", "colophon.suggest", &payload.to_string(), "--propose"]);
+    };
+    suggest(4, "rice");
+    suggest(5, "salt");
+    let waiting = || {
+        let said = try_run(&owner, p, &["proposals", "--namespace", "kitchen"]).unwrap();
+        let rows = said.value["proposals"].as_array().unwrap().clone();
+        (said.text.unwrap(), rows.into_iter().filter(|r| r["state"] == "pending").collect::<Vec<_>>())
+    };
+    let (said, rows) = waiting();
+    assert_eq!(rows.len(), 2, "{said}");
+    assert_eq!(rows[0]["chatApp"], json!({"id": "ab".repeat(16), "callsItself": "Chat"}));
+    for line in [r#"from a chat app that calls itself "Chat" (abab"#, "list: Cooked dinner", r#"1. item  {"id":"eggs","left":4}  was {"left":6,"name":"Eggs"}"#, "2. item  "] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert_eq!(said.lines().count(), 8, "{said}");
+    let id = |left: i64| {
+        let of = |r: &&Value| r["payload"]["children"][0]["payload"]["left"] == left;
+        rows.iter().find(of).unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    run(&owner, p, &["accept", "--namespace", "kitchen", &id(4)]);
+    let (said, rows) = waiting();
+    assert!(rows.len() == 1 && said.contains("stops it all: outdated was: left"), "{said}");
+    let late = try_run(&owner, p, &["accept", "--namespace", "kitchen", &id(5)]).unwrap_err();
+    assert_eq!(late.reason(), "outdated", "{late:?}");
+    run(&agent, p, &["sync"]);
+    for (id, value) in [("eggs", json!({"name": "Eggs", "left": 4})), ("rice", json!({"name": "Two\nlines"}))] {
+        let input = json!({"kind": "item", "id": id}).to_string();
+        let got = run(&agent, p, &["query", "kitchen__get", "--input", &input]);
+        assert_eq!(got["result"]["value"]["value"], value, "{got}");
     }
 }

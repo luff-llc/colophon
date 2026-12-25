@@ -40,6 +40,12 @@ pub fn valid_audience(s: &str) -> bool {
     s.strip_prefix("urn:").is_some_and(|r| !r.is_empty())
 }
 
+/// The address of a home: an `https://` audience, because its signed calls name it. People are
+/// shown it, and this grammar has nothing in it that they can't see or could take for another letter.
+pub(crate) fn valid_address(s: &str) -> bool {
+    s.starts_with("https://") && valid_audience(s)
+}
+
 /// Record access (`write` ⊃ `propose` ⊃ `read`).
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,

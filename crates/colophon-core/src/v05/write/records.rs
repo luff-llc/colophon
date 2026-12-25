@@ -1631,14 +1631,14 @@ pub fn prepare_resolution(
                     && e.access >= Access::Write
                     && e.kinds
                         .as_ref()
-                        .is_none_or(|k| k.iter().any(|x| x == &p.kind))
+                        .is_none_or(|k| p.records().iter().all(|(kind, _)| k.iter().any(|x| x == kind)))
             })
         });
         require_ok(may, Failure::Refused(Reason::NotGranted))?;
-        require(
+        require_ok(
             (!accept && p.proposer == author)
                 || may_settle(&auth, p, author, accept, auth.authority_seq()),
-            "writers: this member may not answer a proposal for what others write",
+            Failure::Rule("writers: this member may not answer a proposal for what others write".into()),
         )?;
         highest_named = highest_named.max(p.clock);
     }
