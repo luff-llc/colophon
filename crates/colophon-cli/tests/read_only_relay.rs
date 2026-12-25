@@ -13,19 +13,54 @@
 #![allow(clippy::unwrap_used)]
 
 mod relay_support;
-use relay_support::{env, start, strs, ORIGIN, TOKEN};
+use relay_support::{start_at, strs, ORIGIN, TOKEN};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
 use colophon_cli::host::Env;
 use colophon_cli::transport::{HttpRequest, Transport};
+use colophon_core::v05::account::UPKEEP_TURN_MS;
 use colophon_core::v05::engine::exchange::{Method, Response};
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+thread_local! {
+    /// The time for every command here and, through a file, for the home.
+    static NOW: Cell<i64> = const { Cell::new(0) };
+    static CLOCK: RefCell<PathBuf> = RefCell::default();
+}
+
+/// Set the time to `ms`.
+fn set_clock(ms: i64) {
+    NOW.set(ms);
+    // Replaced whole, because the home reads it while it changes.
+    let clock = CLOCK.with_borrow(Clone::clone);
+    let next = clock.with_extension("next");
+    std::fs::write(&next, ms.to_string()).unwrap();
+    std::fs::rename(next, &clock).unwrap();
+}
+
+fn env(root: &Path, port: u16) -> Env {
+    let mut env = relay_support::env(root, port);
+    env.clock = Box::new(|| NOW.get());
+    let inner = std::mem::replace(&mut env.transport, Box::new(Nowhere));
+    env.transport = Box::new(Ticking(inner));
+    env
+}
+
+/// Each request takes a second of that time, so that the home's limits see it pass.
+struct Ticking(Box<dyn Transport>);
+
+impl Transport for Ticking {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        set_clock(NOW.get() + 1_000);
+        self.0.send(req)
+    }
+}
 
 fn run_in(env: &mut Env, argv: &[&str]) -> CliResult<Value> {
     for _ in 0..10 {
@@ -33,7 +68,7 @@ fn run_in(env: &mut Env, argv: &[&str]) -> CliResult<Value> {
             Err(CliError::Transport {
                 retry_after: Some(s),
                 ..
-            }) => std::thread::sleep(std::time::Duration::from_secs(s)),
+            }) => set_clock(NOW.get() + 1_000 * i64::try_from(s).unwrap()),
             r => {
                 let r = r?;
                 assert_eq!(r.exit, 0, "{argv:?}: {}", r.value);
@@ -123,7 +158,10 @@ fn recorded(root: &Path, port: u16) -> (Env, Rc<RefCell<Vec<String>>>) {
 fn a_command_that_reads_leaves_the_library_as_it_is() {
     let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
     let tmp = std::env::temp_dir().join(format!("colophon-read-only-{tag}"));
-    let relay = start(&tmp.join("relay"));
+    std::fs::create_dir_all(&tmp).unwrap();
+    CLOCK.set(tmp.join("clock"));
+    set_clock(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as i64);
+    let relay = start_at(&tmp.join("relay"), ORIGIN, Some(&tmp.join("clock")));
     let p = relay.port;
     let (owner, second, agent, tablet) =
         (tmp.join("owner"), tmp.join("second"), tmp.join("agent"), tmp.join("tablet"));
@@ -150,7 +188,7 @@ fn a_command_that_reads_leaves_the_library_as_it_is() {
     let line = asked["request"].as_str().unwrap();
     run(&owner, p, &["approve", line, "--read", "reading.books", "--expires", "1m", "--yes"]).unwrap();
     run(&owner, p, &["sync"]).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(65));
+    set_clock(NOW.get() + 65_000);
     // A device waiting to be let in.
     let waits = ask(&tablet, "Tablet", "device", "--write");
     let waits = waits["memberId"].as_str().unwrap();
@@ -216,8 +254,16 @@ fn a_command_that_reads_leaves_the_library_as_it_is() {
     assert!(refused.detail().contains("`colophon sync`"), "{refused}");
     assert_eq!(head(&mut there), at);
 
-    // Sync does what is due, says so, and only once.
-    let synced = run_in(&mut here, &["--as", &as_owner, "sync"]).unwrap();
+    // Sync does what is due, says so, and only once. The two keys take turns at it by the clock.
+    let mut synced = run_in(&mut here, &["--as", &as_owner, "sync"]).unwrap();
+    for _ in 0..40 {
+        if !synced["upkeep"].to_string().contains("next turn starts at") {
+            break;
+        }
+        assert_eq!(head(&mut here), at, "not its turn: {synced}");
+        set_clock((NOW.get() / UPKEEP_TURN_MS + 1) * UPKEEP_TURN_MS);
+        synced = run_in(&mut here, &["--as", &as_owner, "sync"]).unwrap();
+    }
     assert_eq!(
         synced["upkeep"][0], "Renewed the books key: 1 member whose access ended no longer reads new books.",
         "{synced}"
