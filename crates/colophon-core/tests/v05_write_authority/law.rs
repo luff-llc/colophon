@@ -843,7 +843,7 @@ fn a_signed_act_uses_the_law_and_clock_at_the_home() {
         holder: Validator::Key(f.b.id.clone()),
         acts: vec!["everyday".into()],
         pass_on: false,
-        expires: Some(((old.last_issued_ms() + SEC) / SEC) as u64),
+        expires: Some(((old.last_issued_ms() + 90 * SEC) / SEC) as u64),
         since: 0,
         reach: Level::Use,
         cap: None,
@@ -862,7 +862,7 @@ fn a_signed_act_uses_the_law_and_clock_at_the_home() {
     let sensitive = statement("sensitive");
     adopt(&mut chain, &allowed, &[], &[&f.a]);
     let current = chain.state();
-    let at = current.last_issued_ms() + SEC;
+    let at = current.last_issued_ms() + 90 * SEC;
     let home = home::HomeState::new(h.id.clone(), &chain.objects, vec![], at).unwrap();
     let act = |st: &State, statement| vote(st, authority::Change::Act, statement, &[], &f.b);
     let admit = |home: &home::HomeState, st, statement| {
@@ -878,6 +878,14 @@ fn a_signed_act_uses_the_law_and_clock_at_the_home() {
         committed.verified_history(at).unwrap().1.branch.last(),
         Some(&object)
     );
+    // A device may be a minute behind the home that recorded the act.
+    let mut held = chain.objects.clone();
+    held.entries.push(act(&current, &everyday));
+    held.pending.push(receipt.clone());
+    for (behind, counts) in [(60 * SEC, true), (60 * SEC + 1, false)] {
+        let read = verify_history(&held, &Persisted::default(), at - behind);
+        assert_eq!(read.branch.last() == Some(&object), counts, "{behind} ms behind: {:?}", read.stop);
+    }
     assert!(admit(&home, &current, &sensitive).result.is_err());
     assert!(
         home::admit(&home, &act(&current, &everyday), &format_date(at + SEC))

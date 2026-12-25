@@ -1949,7 +1949,7 @@ impl State {
             Some((digest, at)) if digest == &entry.env.digest => *at,
             _ => self.recording_time(entry, self.law_recording_home().as_ref(), pending, heads)?,
         };
-        if received > now_ms {
+        if received > now_ms.saturating_add(state::LEAD) {
             return Err(Outcome::Held("the entry's recording is in the future".into()));
         }
         Ok(received)

@@ -89,7 +89,8 @@ pub fn cases(out: &mut Out) {
     let (mut c, home) = setup("An entry recorded more than a minute ahead of this clock", true);
     c.now = 530;
     let env = ends(&c, sg![K1], 580);
-    c.receipts.push(c.receipt(home.as_ref().unwrap(), &env, 591));
+    let ahead = ts(590).replace('Z', ".001Z");
+    c.receipts.push(c.received(home.as_ref().unwrap(), &env, &ahead));
     c.stops = Some((env, held));
     c.write(out, "recorded-further-ahead");
 

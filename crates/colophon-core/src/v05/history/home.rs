@@ -2425,9 +2425,9 @@ fn admit_candidate(
             if slots.values().any(|digest| digest == &side.env.digest) {
                 continue;
             }
-            let homes = st.current_homes().into_iter().map(|m| m.request.member_id().to_string());
+            let homes = before.current_homes().into_iter().map(|m| m.request.member_id().to_string());
             let mut free = homes.filter(|home| !slots.contains_key(home));
-            if let Some(home) = free.find(|h| state::covered_by_home_head(st, &head_set, &refs, side, h, &receipts)) {
+            if let Some(home) = free.find(|h| state::covered_by_home_head(before, &head_set, &refs, side, h, &receipts)) {
                 slots.insert(home, side.env.digest.clone());
             }
         }

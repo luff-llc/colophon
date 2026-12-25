@@ -146,8 +146,8 @@
   "now": "2026-11-11T08:08:50Z",
   "receipts": [
     {
-      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiI3MGFhOWU3OWQ5YTczOGVjMjZkNDM3NjM1Y2Y3OGZmMzg2YjgyMGI1MjA0MDBhMTg5NTVmNDZjYzRkOTNiNmE4IiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMDg6MDk6NTFaIn0=",
-      "signature": "TxZpJqCI33yDdwzzqGOXqyuS34RF+N5Y5cJQftJDyhhFtplqiDrH38bocOzqI9FtcmKXyx90ooWr/CgsAt7XsA=="
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMGFhMzkwOTlmYjEyYTUzYmQxNGUyNDIxZTk5YzQ3NjEiLCJvYmplY3QiOiI3MGFhOWU3OWQ5YTczOGVjMjZkNDM3NjM1Y2Y3OGZmMzg2YjgyMGI1MjA0MDBhMTg5NTVmNDZjYzRkOTNiNmE4IiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMDg6MDk6NTAuMDAxWiJ9",
+      "signature": "i8D749t/5pKqTIOI/ST4LlSNYryu/EmtvYYAI/JyRaMR+mZEQVmPv9zcg35ec3VD3UxL3TBu25BE38xPvyNkUQ=="
     }
   ],
   "rule": "What the law allows an entry's signers without a grant that has an end, and without a rule, it allows whenever they sign, and nobody need have recorded it. Any other entry must be allowed at the time it was issued, every rule taken to say yes, and again at the time the ordering home recorded it, as an act is: the date its signer wrote proves nothing. Until there is a receipt from within 300 seconds of its date it is held, and so it is in a library without a home.",

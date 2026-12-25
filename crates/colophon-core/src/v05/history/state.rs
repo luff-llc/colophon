@@ -22,6 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const SEC: i64 = 1_000;
+/// How far ahead of this clock an entry or its home's recording may be dated (`clockLeadSeconds`).
+pub(super) const LEAD: i64 = 60 * SEC;
 const DAY: i64 = 86_400 * SEC;
 pub(super) const RECEIPT_WINDOW: i64 = 300 * SEC;
 
@@ -1478,7 +1480,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
     {
         return Err(bad_signature("genesis: possession proof missing").into());
     }
-    if e.issued > now_ms.saturating_add(60 * SEC) {
+    if e.issued > now_ms.saturating_add(LEAD) {
         return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
     // Step 4: unknown content.
@@ -3089,7 +3091,7 @@ fn check_issued<T>(s: &State, e: &Entry, result: Step<T>, now_ms: i64) -> Step<T
         }
         Err(_) => false,
     };
-    if stands && e.issued > now_ms.saturating_add(60 * SEC) {
+    if stands && e.issued > now_ms.saturating_add(LEAD) {
         return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
     result
@@ -3134,8 +3136,7 @@ pub(super) fn judged<T>(
     let (mut allowed, mut refused, mut recordings) = (None, None, Recordings::default());
     for (at, receipt) in recorded {
         match judge(Asked::At(at)) {
-            // The home's clock and this one are never the same, as with who signs an entry.
-            Ok(judged) if at <= now_ms.saturating_add(60 * SEC) => {
+            Ok(judged) if at <= now_ms.saturating_add(LEAD) => {
                 allowed.get_or_insert(judged);
                 recordings.by.push(receipt);
             }
@@ -4962,7 +4963,7 @@ pub(crate) fn release_time(s: Option<&State>, e: &Entry) -> i64 {
     if e.is_enactment() {
         return e.issued;
     }
-    let ahead = e.issued.saturating_sub(60 * SEC);
+    let ahead = e.issued.saturating_sub(LEAD);
     match (s, e.kind.as_str()) {
         (Some(s), "activate") => ahead.min(due_and_object(s, e).0),
         _ => ahead,
