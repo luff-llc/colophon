@@ -811,6 +811,60 @@
    "account": "a1",
    "at": 1798083600,
    "says": "unknown"
+  },
+  {
+   "name": "`is` right after a number",
+   "source": "permit(principal, action, resource) when { true || 1is Foo };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "`like` right after a number",
+   "source": "permit(principal, action, resource) when { true || 1like \"*\" };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "`in` right after a number",
+   "source": "permit(principal, action, resource) when { 1in [1] };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "`else` right after a number",
+   "source": "permit(principal, action, resource) when { if true then 1else 2 == 1 };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "a number with a letter in it",
+   "source": "permit(principal, action, resource) when { true || 0x10 == 16 };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
+  },
+  {
+   "name": "a number with a line in it",
+   "source": "permit(principal, action, resource) when { true || 1_000 == 1000 };",
+   "settings": {},
+   "act": "notes.write",
+   "account": "a1",
+   "at": 1798083600,
+   "says": "unknown"
   }
  ]
 }

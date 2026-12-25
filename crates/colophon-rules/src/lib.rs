@@ -85,7 +85,7 @@ pub struct Question<'a> {
 }
 
 /// Is this source within the limits, and of the part of Cedar a rule may use? A run of ASCII
-/// letters, digits and `_` is one token, a text in quotes is one, and so is any other character
+/// letters, digits and `_` is one token, and holds digits only if it starts with one; a text in quotes is one, and so is any other character
 /// that is not white space. Comments are not counted.
 ///
 /// This reads the source beside Cedar, so the two must see the same tokens in it. Outside a text
@@ -146,6 +146,10 @@ fn is_ours(source: &str) -> Result<(), String> {
                 word.push(c);
                 while let Some(c) = rest.next_if(|c| c.is_ascii_alphanumeric() || *c == '_') {
                     word.push(c);
+                }
+                // Cedar ends a number where its digits end, so to it `1is` is two words.
+                if c.is_ascii_digit() && !word.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(format!("a rule has no `{word}`: a word starts with a letter or `_`"));
                 }
                 if NOT_HERE.contains(&word.as_str()) {
                     return Err(format!("a rule has no `{word}`"));
