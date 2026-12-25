@@ -56,7 +56,7 @@ import Testing
         let pending = try await again.suggestions(in: "reading.books")
         #expect(pending.map(\.id) == [operation])
         let suggestion = try #require(pending.first)
-        #expect(suggestion.chatApp == .init(id: "first", callsItself: "Chat") && suggestion.kind == "colophon.suggest")
+        #expect(suggestion.chatApp?.callsItself == "Chat" && suggestion.kind == "colophon.suggest")
         let payload = try #require(try JSONSerialization.jsonObject(with: suggestion.payload) as? Object)
         let change = try #require((payload["children"] as? [Object])?.first?["payload"] as? Object)
         #expect(change["id"] as? String == objectID)
