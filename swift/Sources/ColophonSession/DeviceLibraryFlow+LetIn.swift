@@ -451,15 +451,14 @@ extension DeviceLibraryFlow {
                 try await session.letIn(approval.request, pairing: approval.pairing,
                                         services: answered.allowedServices, grant: grant)
             } catch let error where SessionWorker.leavesOut(error) {
-                // The review is spent whatever the answer. The very same request, whose check was settled, is read again, so
-                // the change can run again when the person goes ahead, or once a home is updated.
-                let began = settings.now()
-                if turnedAway != asking.reviewID, let again = try? await session.scanRequest(approval.request.record) {
+                // The review is spent whatever the answer. The very same request, whose check was settled, is paired again, so
+                // the change can run again when the person goes ahead, or once a home is updated. `reviewStarted` stays: the
+                // ten minutes count from when the person was shown the request, not from this.
+                if turnedAway != asking.reviewID, let again = try? await pairAgain(approval, in: session) {
                     if turnedAway != asking.reviewID, pendingApproval == nil, session.context == approval.context {
-                        pendingApproval = (approval.asking, again.request, again.pairing, approval.context)
-                        reviewStarted = began
+                        pendingApproval = (approval.asking, approval.request, again, approval.context)
                     } else {
-                        try? await session.abandonApproval(again.pairing)
+                        try? await session.abandonApproval(again)
                     }
                 }
                 throw error
@@ -478,6 +477,20 @@ extension DeviceLibraryFlow {
                 notice = LibraryNotice(kind: .letInNotSent(name: asking.name))
             }
         }
+    }
+
+    /// A new pairing for the bytes this flow kept, in the way they came: read by the camera, or with the check the person
+    /// said both devices show.
+    private func pairAgain(_ approval: (asking: DeviceAsking, request: AccessRequest, pairing: AccountPairing, context: UUID),
+                           in session: ColophonSession) async throws -> AccountPairing {
+        guard let check = approval.asking.check else { return try await session.scanRequest(approval.request.record).pairing }
+        let again = try await session.relayedRequest(approval.request.record)
+        guard again.check == check, !approval.asking.comparesCheck else {
+            try? await session.abandonApproval(again.pairing)
+            throw SessionError.destinationChanged
+        }
+        try await session.confirmPairing(again.pairing)
+        return again.pairing
     }
 
     public func wasAllowed(_ asking: DeviceAsking) -> Bool { allowedReview == asking.reviewID }

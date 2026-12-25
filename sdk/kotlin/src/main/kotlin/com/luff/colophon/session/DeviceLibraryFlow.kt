@@ -205,7 +205,8 @@ class DeviceLibraryFlow(
     private val _letInProblem = MutableStateFlow<LetInProblem?>(null)
     val letInProblem: StateFlow<LetInProblem?> = _letInProblem.asStateFlow()
     private var pendingApproval: PendingApproval? = null
-    private class PendingApproval(val asking: DeviceAsking, val request: AccessRequest, val pairing: AccountPairing)
+    /** [readAtMs]: when [read] was asked for it. A person's answer counts for ten minutes from then ([REVIEW_MS]). */
+    private class PendingApproval(val asking: DeviceAsking, val request: AccessRequest, val pairing: AccountPairing, val readAtMs: Long)
     /** The core's device machine: every launch decision is its (`colophon_core::device`); this flow performs and shows. */
     private val machine = DeviceMachine()
     /** The libraries other apps here are in, from the last launch's facts: what Needs Passkey and Choose Library name. */
@@ -915,6 +916,7 @@ class DeviceLibraryFlow(
         // Let In gives records only, so a request for nothing but services has nothing to allow here.
         if ((terms["records"] as? List<*>).isNullOrEmpty()) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
         val needsNewVersion = session.needsNewVersion()
+        val readAtMs = settings.now()
         val r: AccessRequest
         val pairing: AccountPairing
         val check: String
@@ -943,7 +945,7 @@ class DeviceLibraryFlow(
         val asking = DeviceAsking(r.id, accountShownName(r.label), kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
             request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)),
             needsNewVersion = needsNewVersion)
-        pendingApproval = PendingApproval(asking, r, pairing)
+        pendingApproval = PendingApproval(asking, r, pairing, readAtMs)
         asking
     }
 
@@ -976,6 +978,12 @@ class DeviceLibraryFlow(
         if (!facts(session.state.value).canChangeKeys) { _notice.value = LibraryFlowNotice.CannotLetIn; return@act }
         val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
         if (approval.pairing.stage() == PairingStage.CODE) { _notice.value = LibraryFlowNotice.CompareCheckFirst(asking.name); return@act }
+        // The core counts from the pairing, which is a later one after the question below.
+        if (settings.now() - approval.readAtMs > REVIEW_MS) {
+            pendingApproval = null
+            runCatching { session.abandonApproval(approval.pairing) }
+            throw SessionError.DestinationChanged()
+        }
         val asked = approval.asking.askedEndMs
         if (asked != null && (asking.endsMs == null || asking.endsMs > asked)) throw SessionError.InvalidCommand()
         pendingApproval = null
@@ -984,13 +992,24 @@ class DeviceLibraryFlow(
         try {
             session.approve(approval.request, approval.pairing, Json.write(terms))
         } catch (e: SessionError.LeavesBehind) {
-            // The pairing is spent. The same request pairs again, for when the person goes ahead: they compared it already.
-            pendingApproval = PendingApproval(approval.asking, approval.request, session.scanRequest(approval.request.record).pairing)
+            // The pairing is spent. The very same request pairs again, for when the person goes ahead: they compared it already.
+            runCatching { pairAgain(session, approval) }.getOrNull()?.let {
+                pendingApproval = PendingApproval(approval.asking, approval.request, it, approval.readAtMs)
+            }
             throw e
         }
         // The other device reads its admission from the home: until the change is there, it keeps waiting.
         if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.LetInNotSent(asking.name)
         refreshDates(session)
+    }
+
+    /** A new pairing for the bytes this flow kept, in the way they came: read by the camera, or with the check the person confirmed. */
+    private suspend fun pairAgain(session: ColophonSession, approval: PendingApproval): AccountPairing {
+        if (!approval.asking.comparesCheck) return session.scanRequest(approval.request.record).pairing
+        val again = session.relayedRequest(approval.request.record)
+        if (again.check != approval.asking.check) { session.abandonApproval(again.pairing); throw SessionError.DestinationChanged() }
+        session.confirmPairing(again.pairing)
+        return again.pairing
     }
 
     /**
@@ -1282,6 +1301,8 @@ class DeviceLibraryFlow(
          * keep (`JOIN_REQUEST_LIFETIME_MS`). The waiting screen shows when its request ends.
          */
         const val REQUEST_LIFETIME_MS: Long = 7 * 86_400_000L
+        /** How long a person's answer about a request counts, from when it was read. The core's `CONFIRMED_PAIRING_LIFETIME_MS`. */
+        const val REVIEW_MS: Long = 10 * 60_000L
         /** How long this app may get no further before a person is told (the core's `STUCK_MS`): a home between two steps passes. */
         const val CANNOT_FOLLOW_MS: Long = 3_600_000L
         /** The protocol's last date (9999-12-31T23:59:59Z): an end there is no end. */
