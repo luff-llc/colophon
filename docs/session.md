@@ -393,6 +393,62 @@ can show on a locked screen. For this an app asks for the permission for notific
 `Library.backgroundRefresh()` from a `BGAppRefreshTask`. iOS decides when that runs, so nothing here promises that the person
 hears of a change before it takes effect. Two apps on one device share nothing about this: each tells of the same change once.
 
+### Devices that can't follow
+
+A newer app can write a change to the library that an older one can't read. The engine knows what its home has noted of who
+follows the library, and gives an app these (the same names in Swift and Kotlin, and in
+JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its action):
+
+* `setApp(app, version)`: call it once after the engine opens, so the home can name this app to the library's other devices.
+* `leftBehindJson(action)`: whom an action would leave behind. Ask it before finishing anything a person started, and show the
+  names. One whose `follows` is true (`stillFollows` in Swift and Kotlin) gets everything else and only won't show what this change
+  writes: say that, and never that it stops. When the person goes ahead, call the action's `leaveBehind()` and finish. Without it the engine refuses with
+  `unavailable` and `leavesBehind: …` for whoever was here in the last 30 days. Someone silent for longer is in the list but
+  doesn't cause the refusal, so the refusal is no substitute for asking.
+* What an app writes by itself is left out when somebody would be left behind, and so is a waiting change that came due: it stays
+  in `notices.waiting` for `enactChange`, and the next sync looks again. Never call `leaveBehind()` for it.
+* `homeBehind(action)`: the name of a home that can't read what an action writes. Finishing is refused with `unavailable` and
+  `homeNeedsUpdate: …`, and nobody's choice passes that. Say that this home needs an update first, name it, and write nothing.
+* `libraryNeeds()`: the number a home about to hold the library, or a device about to be let in, has to read.
+* `readersJson()`: each device, key and app a home has noted, with its version, its last call and how it stands. `current` has read
+  everything. `away` has not been here since the last change, which is no problem: say when it was last seen and don't warn.
+  `stuck` keeps calling and gets no further, and `needsUpdate` met a change its version can't read.
+* `cannotFollowSince()`: since when this app itself gets no further. Say so after an hour (the reason `cannotFollow`): everything
+  on the device still works, and a newer version usually helps. A home that can't be reached never sets it.
+* `mayPack()`: whether every device in use reads the packed storage format. Write that format only when it is true. Packs
+  a folder already holds may be merged either way.
+
+The reason `appAccessEnded` is for an app that may no longer use its own part of a library that is still open on the device:
+someone took its access away, or it ran out. A device that holds a key can give it back.
+
+Before a library is made at a home, or a home is added to one, ask it with a plain `GET` of `head` under the library's address there,
+without credentials. A home says what it reads in the `Colophon-Reads` header of every answer, 404 included; `accountReadsOf` gives
+the number, and a missing header is 0. A new library needs `accountReadsOf(accountReadsHeader(app, version))`, one that exists
+`libraryNeeds()`. A home that reads less needs an update first, and nothing is made, asked or signed there. One that doesn't
+answer is treated as any home that can't be reached. The JavaScript session asks each home it was given a `request` for.
+
+An app that asks to be let in through a home sends `accountReadsHeader(app, version)` as `Colophon-Reads` with its request, and the
+home gives the number back beside it (`reads`). Where `libraryNeeds()` is above 0 and the app reads less, tell the owner before they
+approve that it won't open this library until it is updated. Where nothing is known, ask them to make sure that it is up to date.
+A signed read of the history before the session opens carries it too, or the home would list the app as one that never said.
+A browser sends the header only to a home that sent it first: an older home doesn't allow it, and the browser would refuse the request.
+
+In JavaScript the session does the asking: a change throws `LeavesBehindError` with `who`, and the same call with
+`{ leaveBehind: error.who }` goes ahead; `HomeNeedsUpdateError` names the `home`.
+
+In Swift, `perform` and `resolve` can throw `SessionError.leavesBehind` too, before anything changes:
+
+* The first write or answer about which apps open a library marks this device as its owner's, and with no home that is an entry
+  older versions can't read.
+* The first yes to a suggestion of several records (`colophon.suggest`) in a section. Older versions go on following the library,
+  but they show it as if nobody had said yes. Only those that can open that section are named.
+
+Show who, and call again with them as `leaveBehind`. `DeviceLibraryFlow` asks this by itself for the suggestions it lists.
+
+These are a home's word, used to tell people and to ask them. They never decide who has access, and
+"needs an update" is a hint: no app stops, locks, forgets or replaces a library because of one. How to add something older
+builds can't read is in [older-builds.md](older-builds.md).
+
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
 
 ### Pushes of waiting changes

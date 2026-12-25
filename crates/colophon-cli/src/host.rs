@@ -19,13 +19,16 @@ use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
 use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::account::ListGroup;
+use colophon_core::v05::readers::any_in_use;
 use colophon_core::v05::suggest::ChatApp;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
 use colophon_core::v05::Failure;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// Files an action makes: the path and the bytes of each.
 type Stores = Vec<(String, Vec<u8>)>;
@@ -64,8 +67,9 @@ pub fn fresh() -> CliResult<[u8; 32]> {
     Ok(b)
 }
 
-/// Asks the person a yes-or-no question and returns the answer.
-pub type Confirm = Box<dyn FnMut(&str) -> bool>;
+/// Asks the person a yes-or-no question and returns the answer. Shared: a change deep in a
+/// command asks too, when it would leave someone behind.
+pub type Confirm = Rc<RefCell<dyn FnMut(&str) -> bool>>;
 
 /// Asks the person for one line (pasted from another device) and returns it; none when there
 /// is no terminal or nothing was given.
@@ -123,12 +127,12 @@ impl Env {
             sleep: Box::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
             diag: Box::new(|line| eprintln!("{}", crate::words::plain(line))),
             confirm: (interactive && terminal).then(|| -> Confirm {
-                Box::new(|question| {
+                Rc::new(RefCell::new(|question: &str| {
                     eprint!("{}", crate::words::plain(question));
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).is_ok()
                         && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
-                })
+                }))
             }),
             answer: terminal.then(|| -> Answer {
                 Box::new(|prompt| {
@@ -167,6 +171,40 @@ pub fn identity_of(key: &KeyFile) -> CliResult<SoftwareIdentity> {
     .map_err(|e| CliError::local(format!("the member key is unusable: {e:?}")))
 }
 
+thread_local! {
+    static READING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, this thread runs a command that only reads: a sync catches up (and sends
+/// what an earlier command already saved here) without upkeep, no change to the library is
+/// signed, and a key that was just let in is not taken up. `sync` does those.
+pub struct Reading(bool);
+
+impl Reading {
+    /// Only read on this thread when `on`; the earlier state comes back when it drops.
+    pub fn begin(on: bool) -> Self {
+        Reading(READING.with(|r| r.replace(on)))
+    }
+    /// Whether this thread only reads.
+    pub fn active() -> bool {
+        READING.with(|r| r.get())
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.with(|r| r.set(self.0));
+    }
+}
+
+/// Nothing that changes the library is signed by a command that only reads.
+fn refuse_unless_writing() -> CliResult<()> {
+    if Reading::active() {
+        return Err(CliError::local("this command only reads the library"));
+    }
+    Ok(())
+}
+
 /// Sign steps that the member key must sign, raw. A step for any other signer, or one that
 /// needs a passkey assertion, is refused: this host holds no other key.
 pub fn sign_steps(id: &SoftwareIdentity, steps: &[SigningStep]) -> CliResult<Vec<SignatureResult>> {
@@ -202,6 +240,8 @@ pub struct Synced {
     pub warnings: Vec<String>,
     /// The local stop's update message, when this account cannot run an exchange.
     pub stopped: Option<String>,
+    /// What upkeep did, or left out, in words.
+    pub upkeep: Vec<String>,
     /// The first of those that means the sync did not do its work: a sync with one fails.
     pub failure: Option<CliError>,
 }
@@ -221,7 +261,20 @@ pub struct Session {
     seal_nonce: [u8; 32],
     /// None in a trial, which the session it was made from outlives.
     lock: Option<MemberLock>,
+    /// What this program calls itself to a home that keeps readers.
+    app: &'static str,
+    /// When this session last said on standard error that it can't follow the library.
+    said_behind_ms: Option<i64>,
+    /// Upkeep that is due was named already.
+    said_upkeep: bool,
 }
+
+/// The name of this program run as a command, and as an MCP server.
+pub(crate) const APP: &str = "colophon CLI";
+/// See [`APP`]: it stays open, so a home sees it apart from the command that comes and goes.
+pub(crate) const MCP_APP: &str = "colophon MCP server";
+/// How often a server that can't follow the library repeats that on standard error.
+const SAY_BEHIND_MS: i64 = 3_600_000;
 
 /// Changes of the library made by its key on this computer hold for its devices here at once, sent or not: one
 /// writes nothing for someone the person has just removed. An entry is taken only where it goes on from one the device
@@ -283,6 +336,7 @@ fn open_engine(
     identity: &SoftwareIdentity,
     seal: [u8; 32],
     state: &StateFile,
+    app: &str,
     now: i64,
 ) -> CliResult<Engine<Replica>> {
     let mut options = EngineOptions::new(&member.account, seal);
@@ -296,6 +350,7 @@ fn open_engine(
     };
     let mut engine =
         Engine::open_owned(replica.clone(), replica.listing()?, me, options, saved, now)?;
+    engine.set_app(app, env!("CARGO_PKG_VERSION"));
     engine.answer_came_second(state.answered_second.iter().cloned());
     if member.controller {
         // A limited approver lets others in and opens nothing itself.
@@ -350,7 +405,7 @@ impl Session {
         if persist && !member.controller {
             take_own_changes(&dir, &replica)?;
         }
-        let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, env.now())?;
+        let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, APP, env.now())?;
         // The ledger is restored after the records are loaded, so a reservation whose record
         // the replica holds is settled at once.
         let settled = engine.restore_tool_ledger(state.ledger.clone())?;
@@ -363,6 +418,9 @@ impl Session {
             identity,
             seal_nonce: fresh()?,
             lock: Some(held),
+            app: APP,
+            said_behind_ms: None,
+            said_upkeep: false,
         };
         if persist && !settled.is_empty() {
             s.commit_ledger()?;
@@ -375,7 +433,7 @@ impl Session {
         let key = KeyFile::load(&self.dir)?;
         let replica = self.replica.trial();
         let identity = identity_of(&key)?;
-        let engine = open_engine(&replica, &self.member, &identity, *key.seal, &self.state, env.now())?;
+        let engine = open_engine(&replica, &self.member, &identity, *key.seal, &self.state, self.app, env.now())?;
         Ok(Self {
             dir: self.dir.clone(),
             member: self.member.clone(),
@@ -385,7 +443,21 @@ impl Session {
             identity,
             seal_nonce: fresh()?,
             lock: None,
+            app: self.app,
+            said_behind_ms: None,
+            said_upkeep: false,
         })
+    }
+
+    /// What this program calls itself to homes that keep readers.
+    pub(crate) fn app(&self) -> &'static str {
+        self.app
+    }
+
+    /// Call this program `app` to homes that keep readers.
+    pub(crate) fn name_app(&mut self, app: &'static str) {
+        self.app = app;
+        self.engine.set_app(app, env!("CARGO_PKG_VERSION"));
     }
 
     /// This member's ID.
@@ -416,6 +488,11 @@ impl Session {
             apply_law_end(self.engine.account(), info);
         }
         self.state.standing = standing_json(&standing);
+        self.state.not_following_ms = if self.engine.stopped().is_some() {
+            self.state.not_following_ms.or(Some(now))
+        } else {
+            self.engine.cannot_follow().map(|c| c.since_ms)
+        };
         state::commit(&self.dir, &self.state)
     }
 
@@ -563,6 +640,7 @@ impl Session {
             self.commit_ledger()?;
         }
         at(CallStep::Reserved)?;
+        refuse_unless_writing()?;
         let signatures = sign_steps(&self.identity, pending.steps())?;
         let (written, result) = self.engine.finish_tool_call(pending, signatures)?;
         at(CallStep::Signed)?;
@@ -612,6 +690,7 @@ impl Session {
         action: PendingAction,
         others: &[(String, Vec<u8>)],
     ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        refuse_unless_writing()?;
         let me = self.identity.id();
         let signatures = action
             .steps()
@@ -644,20 +723,36 @@ impl Session {
     /// Prepare signed stores in this session without making a partial change durable.
     /// Drop the session on any failure before committing the batch.
     pub(crate) fn stage_action(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+        refuse_unless_writing()?;
         let signatures = sign_steps(&self.identity, action.steps())?;
         self.finish_action(action, signatures)
     }
 
     fn finish_action(
         &mut self,
-        action: PendingAction,
+        mut action: PendingAction,
         signatures: Vec<SignatureResult>,
     ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        // Signed in memory only so far: a no here leaves nothing behind.
+        self.homes_read(&action)?;
+        let left = self.engine.left_behind(&action);
+        if !left.is_empty() {
+            crate::behind::settle(&left)?;
+            action.leave_behind();
+        }
         let mut stores = self.engine.finish_write(action, signatures)?.stores;
         for written in self.engine.record_due()? {
             stores.extend(written.stores);
         }
         Ok(stores)
+    }
+
+    /// Refuse a change one of the library's homes can't read: no choice of a person's passes that.
+    pub(crate) fn homes_read(&self, action: &PendingAction) -> CliResult<()> {
+        match self.engine.home_behind(action) {
+            Some(home) => Err(crate::behind::home_needs_update(home.endpoints.first().unwrap_or(&home.label))),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn publish_imports(
@@ -735,12 +830,16 @@ impl Session {
         self.identity.sign(bytes).to_vec()
     }
 
-    /// Sign and persist an action that returns an envelope, such as a proof or service call.
+    /// Sign and persist an action that returns an envelope, such as a proof or service call. A
+    /// command that only reads may still sign a call that reads (the requests waiting at a home),
+    /// but keeps nothing.
     pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        self.persist()?;
+        if !Reading::active() {
+            self.replica.store(&written.stores)?;
+            self.persist()?;
+        }
         written
             .artifact
             .ok_or_else(|| CliError::local("the action returned no envelope"))
@@ -884,11 +983,11 @@ impl Session {
     /// A stopped replica can still serve local reads, but cannot confirm publication.
     /// A warning about one deferred entry does not stop the rest of the exchange.
     pub(crate) fn sync_active(&mut self, env: &mut Env) -> CliResult<Synced> {
-        let synced = self.sync(env)?;
-        if let Some(detail) = &synced.stopped {
-            return Err(CliError::refused("newerFormat", detail));
+        let synced = self.sync(env).map_err(|e| self.why_behind(e))?;
+        match self.not_following() {
+            Some(stopped) if synced.stopped.is_some() => Err(stopped),
+            _ => Ok(synced),
         }
-        Ok(synced)
     }
 
     /// Sync after a write here, and say so when it can't go: a closing library takes no more changes.
@@ -935,8 +1034,9 @@ impl Session {
     }
 
     /// Catch up with every current home of the account and publish what this member holds
-    /// that the home does not. Honours a home's `Retry-After`. The key of the library that made its
-    /// latest change then does what is due (`Account::begin_upkeep`) and publishes that too.
+    /// that the home does not. Honours a home's `Retry-After`. A key of the library then does
+    /// what is due (`Account::begin_upkeep`) and publishes that too, except in a command that
+    /// only reads ([`Reading`]), which says once that it is due.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
         let before = self.came_second();
         let mut out = self.exchange(env)?;
@@ -944,11 +1044,8 @@ impl Session {
         if out.stopped.is_none() && self.open_new_parts(env)? {
             out = self.exchange(env)?;
         }
-        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() && self.upkeep(env)? {
-            let after = self.exchange(env)?;
-            out.stopped = after.stopped;
-            out.faults.extend(after.faults);
-            out.warnings.extend(after.warnings);
+        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() {
+            self.keep_up(env, &mut out)?;
         }
         // Said on the sync that took the other device's change. `colophon changes` tells it until it is seen.
         let second = self.came_second();
@@ -960,41 +1057,170 @@ impl Session {
         Ok(out)
     }
 
+    /// Do what is due and publish it, or in a command that only reads say once that it is due.
+    fn keep_up(&mut self, env: &mut Env, out: &mut Synced) -> CliResult<()> {
+        if Reading::active() {
+            let me = [self.id().to_owned()];
+            if !self.said_upkeep && matches!(self.engine.account().begin_upkeep(&me, fresh()?), Ok(Some(_))) {
+                self.said_upkeep = true;
+                env.say("The library's keys need renewing. `colophon sync` does that; this command only reads.");
+            }
+            return Ok(());
+        }
+        let (done, said) = self.upkeep()?;
+        for line in &said {
+            env.say(line);
+        }
+        out.upkeep = said;
+        if done {
+            let after = self.exchange(env)?;
+            out.stopped = after.stopped;
+            out.faults.extend(after.faults);
+            out.warnings.extend(after.warnings);
+        }
+        Ok(())
+    }
+
     pub(crate) fn came_second(&self) -> colophon_core::v05::account::CameSecond {
         let told = self.engine.notices(0, &Default::default(), &[]);
         told.came_second.unwrap_or_default()
     }
 
-    /// Whether anything was done. What the library refuses for now, as past the day's limit,
-    /// waits for a later sync and does not fail this one.
-    fn upkeep(&mut self, env: &mut Env) -> CliResult<bool> {
+    /// A sync's failure, said as [`Session::not_following`] when the engine got no further with
+    /// what the home has. Any other failure, a home that wasn't reached above all, stays as it is.
+    pub(crate) fn why_behind(&self, e: CliError) -> CliError {
+        match e {
+            CliError::HeadAhead => self.not_following().unwrap_or(e),
+            e => e,
+        }
+    }
+
+    /// Why this computer reads an old copy, when a newer version wrote something to the library
+    /// that this one can't read. None while it follows, and for a home that merely wasn't reached.
+    pub fn not_following(&self) -> Option<CliError> {
+        let stopped = self.engine.stopped().is_some();
+        if !stopped && self.engine.cannot_follow().is_none() {
+            return None;
+        }
+        let since = self.state.not_following_ms;
+        let as_of = self.state.last_sync_ms;
+        let words = crate::words::not_following(since, as_of);
+        let update = self.engine.status().detail.filter(|_| stopped);
+        Some(CliError::CannotFollow {
+            reason: if stopped { "newerFormat" } else { "cannotFollow" },
+            detail: update.map_or(words.clone(), |update| format!("{update} {words}")),
+            since,
+            as_of,
+        })
+    }
+
+    /// [`Session::not_following`] for a server's answer, said on standard error too: when it is
+    /// first seen, and then once an hour while it lasts.
+    pub(crate) fn note_not_following(&mut self, env: &mut Env) -> Option<Value> {
+        let Some(e) = self.not_following() else {
+            self.said_behind_ms = None;
+            return None;
+        };
+        let now = env.now();
+        if self.said_behind_ms.is_none_or(|at| now.saturating_sub(at) >= SAY_BEHIND_MS) {
+            self.said_behind_ms = Some(now);
+            env.say(&format!("colophon mcp: {}", e.detail()));
+        }
+        let mut v = e.to_json();
+        if let Some(o) = v.as_object_mut() {
+            o.remove("ok");
+        }
+        Some(v)
+    }
+
+    /// Do what is due: whether anything was, and what in words. What the library refuses for now,
+    /// as past the day's limit, waits for a later sync and does not fail this one. So does what
+    /// would leave someone behind, or what a home can't read: nobody asked for it just now.
+    fn upkeep(&mut self) -> CliResult<(bool, Vec<String>)> {
+        let _unasked = crate::behind::Consent::never();
         let me = [self.id().to_owned()];
         // The owners' devices take turns, so that two never record the same thing at once.
         let account = self.engine.account();
         let turn = account.upkeep_turn_ms(&me[0]);
         if turn != Some(account.now_ms()) {
+            let mut said = Vec::new();
             if matches!(account.begin_upkeep(&me, fresh()?), Ok(Some(_))) {
                 let own = turn.map_or(String::new(), |at| {
                     format!(" This computer's next turn starts at {}.", colophon_core::v05::write::format_date(at))
                 });
-                env.say(&format!(
+                said.push(format!(
                     "The library still owes new keys. Its owners' devices take turns to make them after they sync.{own}"
                 ));
             }
-            return Ok(false);
+            return Ok((false, said));
         }
-        let mut done = false;
+        let before = self.keys_due();
+        let (mut done, mut waits) = (false, None);
         while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?).transpose() {
             if let Some(refused) = self.act_or_later(action)? {
-                env.say(&format!(
-                    "Some of the library's new keys wait for a later sync. {}",
-                    refused.detail()
-                ));
+                waits = Some(format!("Some of the library's new keys wait for a later sync. {}", refused.detail()));
                 break;
             }
             done = true;
         }
-        Ok(done)
+        let mut said = if done { self.renewed_since(before) } else { Vec::new() };
+        said.extend(waits);
+        Ok((done, said))
+    }
+
+    /// The parts that need a new key, and the keys members should have and don't.
+    fn keys_due(&self) -> (BTreeSet<String>, BTreeSet<(String, String, u64)>) {
+        let account = self.engine.account();
+        let owed = account.owed_shares().into_iter().map(|o| (o.member, o.namespace, o.epoch));
+        (account.namespaces_to_rekey().into_iter().collect(), owed.collect())
+    }
+
+    /// What was done of the work that was due `before`, in words.
+    fn renewed_since(&self, before: (BTreeSet<String>, BTreeSet<(String, String, u64)>)) -> Vec<String> {
+        let after = self.keys_due();
+        let renewed: Vec<String> = before.0.difference(&after.0).cloned().collect();
+        let given: Vec<_> = before.1.difference(&after.1).collect();
+        let mut said = Vec::new();
+        if !renewed.is_empty() {
+            said.push(self.renewed_words(&renewed));
+        }
+        if !given.is_empty() {
+            said.push(self.shared_words(&given));
+        }
+        said
+    }
+
+    /// "renewed the books key: 1 member whose access ended no longer reads new books".
+    fn renewed_words(&self, namespaces: &[String]) -> String {
+        let now = self.engine.account().now_ms();
+        let mut ended = 0;
+        for mut m in self.engine.members() {
+            apply_law_end(self.engine.account(), &mut m);
+            let over = m.member.revoked_at.is_some() || m.expires_ms.is_some_and(|end| end < now);
+            let read = m.member.grant.as_ref().is_some_and(|g| g.namespaces.iter().any(|n| namespaces.contains(n)));
+            ended += usize::from(over && read);
+        }
+        let parts = crate::words::parts(namespaces);
+        // With several, some may have been shut out by an earlier renewal: no number then.
+        let who = if ended == 1 { "1 member whose access ended" } else { "whoever's access ended" };
+        format!("Renewed the {parts} key: {who} no longer reads new {parts}.")
+    }
+
+    /// "Gave "Phone" the books key it was missing."
+    fn shared_words(&self, given: &[&(String, String, u64)]) -> String {
+        let members = self.engine.members();
+        let ids: BTreeSet<&String> = given.iter().map(|(id, _, _)| id).collect();
+        let names: Vec<String> = ids
+            .into_iter()
+            .filter_map(|id| members.iter().find(|m| m.member.id == *id))
+            .map(|m| format!("\"{}\"", m.member.label))
+            .collect();
+        let parts: BTreeSet<&String> = given.iter().map(|(_, ns, _)| ns).collect();
+        format!(
+            "Gave {} the {} key it was missing.",
+            crate::words::and_list(&names),
+            crate::words::parts(&parts.into_iter().collect::<Vec<_>>())
+        )
     }
 
     /// Do an action that may as well be done later. The answer is why the library refused it,
@@ -1007,14 +1233,26 @@ impl Session {
     }
 
     /// [`Session::stage_action`], or why the library refused it for now, and then nothing changed.
+    /// Nobody is asked here: what would leave someone behind waits, unless a person already said
+    /// yes to that in this command. One silent for long holds nothing up, as the engine judges it.
     pub(crate) fn stage_or_later(
         &mut self,
         action: Result<PendingAction, Failure>,
     ) -> CliResult<Result<Stores, CliError>> {
-        let action = match action {
+        let mut action = match action {
             Ok(action) => action,
             Err(refused) => return Ok(Err(refused.into())),
         };
+        refuse_unless_writing()?;
+        if let Err(refused) = self.homes_read(&action) {
+            return Ok(Err(refused));
+        }
+        let left = self.engine.left_behind(&action);
+        if crate::behind::agreed(&left) {
+            action.leave_behind();
+        } else if any_in_use(&left, self.engine.listed_readers().as_ref(), self.engine.account().now_ms()) {
+            return Ok(Err(CliError::LeavesBehind { detail: crate::behind::text(&left), left }));
+        }
         let signatures = sign_steps(&self.identity, action.steps())?;
         let mut stores = match self.engine.finish_write(action, signatures) {
             Ok(written) => written.stores,
@@ -1061,7 +1299,7 @@ impl Session {
         self.persist()?;
         let seal = KeyFile::load(&self.dir)?.seal;
         let mut engine =
-            open_engine(&self.replica, &member, &self.identity, *seal, &self.state, env.now())?;
+            open_engine(&self.replica, &member, &self.identity, *seal, &self.state, self.app, env.now())?;
         engine.restore_tool_ledger(self.state.ledger.clone())?;
         // Kept only once they open, so a part that does not is tried again next time.
         member.store(&self.dir)?;
@@ -1473,6 +1711,8 @@ fn failure_of(f: &Fault) -> Option<CliError> {
             "The library's home already holds something else in the same place.",
         ),
         Fault::HeadAhead { .. } => Some(CliError::HeadAhead),
+        // The home has more of the library's history and this engine gets no further with it.
+        Fault::NoProgress { feed, .. } if feed == "authority" => Some(CliError::HeadAhead),
         Fault::Redirect { .. } => refused(
             "unavailable",
             "The library's home sent this computer somewhere else, which it doesn't follow.",

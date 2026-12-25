@@ -1,11 +1,11 @@
-import { throwIfAborted } from './errors.js';
+import { HomeNeedsUpdateError, LeavesBehindError, throwIfAborted, type LeftBehind } from './errors.js';
 import { closeAll } from './secrets.js';
 import { descriptorView, toEpochAnswers, toPrfAnswers, toSignatures, toUnlockSecrets, type HostEpochAnswer, type HostUnlockSecret, type KeyCustody } from './keys.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
 import type { SavedStateData } from './private.js';
 import type { AccountDenial, Changes, KeyDescriptor, PrfRequest, SigningStep, Written } from './records.js';
 import { SecretBytes } from './secrets.js';
-import { glue, makeFault, plain, type AccountAction, type AccountEngine } from './wasm.js';
+import { glue, isAccountFault, makeFault, plain, type AccountAction, type AccountEngine } from './wasm.js';
 
 export type Identity = { kind: 'member' | 'controller'; id: string };
 const identityRecord = (i: Identity): glue.AccountIdentity =>
@@ -33,6 +33,13 @@ export const denialReason = (d: AccountDenial): string => d.reasonRaw ?? wire[d.
  */
 export class ColophonEngine {
   private engine: AccountEngine | undefined;
+  /**
+   * The device's own engine, for an owner engine: only it has talked to the homes, so only it knows which versions the
+   * library's devices use. Undefined: this engine judges its own writes.
+   */
+  follower: ColophonEngine | undefined;
+  /** Who the person was shown and chose to leave behind, for the one operation this engine was opened for. */
+  chosen: readonly LeftBehind[] = [];
   private constructor(readonly account: string, readonly identity: Identity, engine: AccountEngine) { this.engine = engine; }
 
   /** Opens the engine over `medium`. See `AccountEngine.open` for the arguments. The device key is lent for the call. */
@@ -100,15 +107,45 @@ export class ColophonEngine {
         const answers = await custody.answer(requests, signal);
         try { this.run(e => e.provide_prf(action, toPrfAnswers(answers))); } finally { closeAll(answers); }
       }
+      // Asked before any signature, so a change the person turns down costs no prompt and changes nothing.
+      this.judge(action);
       const signatures = await custody.sign(plain<SigningStep[]>(action.steps()), signal);
       throwIfAborted(signal);
-      const written = plain<Written>(this.run(e => e.finish(action, toSignatures(signatures))));
+      let written: Written;
+      try { written = plain<Written>(this.run(e => e.finish(action, toSignatures(signatures)))); } catch (error) { throw refusedForReaders(error); }
       if (then) await then(written);
       return written;
     } finally {
       try { action.free(); } catch { /* consumed */ }
     }
   }
+
+  /** Refuses a write that would leave someone behind, unless the person chose it: so what an app writes by itself is left out. */
+  private judge(action: AccountAction): void {
+    const own = this.follower;
+    const judge = own && !own.isLocked ? own : this;
+    const home = judge.homeBehind(action);
+    if (home !== undefined) throw new HomeNeedsUpdateError(home);
+    const left = judge.leftBehind(action);
+    if (left.some(l => !this.chosen.some(c => c.id === l.id))) throw new LeavesBehindError(left);
+    // With nobody left behind, this only answers for an owner engine, which has no home's word and would refuse.
+    if (left.length > 0 || judge !== this) action.leave_behind();
+  }
+  private homeBehind(action: AccountAction): string | undefined { return this.run(e => e.home_behind(action)) ?? undefined; }
+  private leftBehind(action: AccountAction): LeftBehind[] { return JSON.parse(this.run(e => e.left_behind_json(action))) as LeftBehind[]; }
+  /** Whether a write of the app's own waits: a home, or someone who reads the library now, couldn't read it. */
+  waits(action: AccountAction): boolean { return this.homeBehind(action) !== undefined || this.leftBehind(action).length > 0; }
+}
+
+/**
+ * The core's own word when it knows more than the engine that was asked first, as an owner engine that has just talked to
+ * the homes does. Nothing was changed, and the library is as it was.
+ */
+function refusedForReaders(error: unknown): unknown {
+  if (!isAccountFault(error) || error.kind !== 'Unavailable') return error;
+  const home = /^homeNeedsUpdate: (.*) can't read this change until it is updated$/s.exec(error.detail)?.[1];
+  if (home !== undefined) return new HomeNeedsUpdateError(home, { cause: error });
+  return error.detail.startsWith('leavesBehind: ') ? new LeavesBehindError([], { cause: error }) : error;
 }
 
 export { descriptorView };

@@ -42,6 +42,12 @@ import Observation
     private(set) var memberServices: [String: [ServiceTerms]] = [:]
     private(set) var libraryKeys: [Controller] = []
     private(set) var libraryOwnerSlots: [Set<String>] = []
+    /// Who follows the library, as its homes noted; empty until one has said.
+    private(set) var followers: [LibraryFollower] = []
+    /// Since when this app has got no further though a home has more of the library. It may pass by itself.
+    private(set) var cannotFollowSince: Date?
+    /// Set while this app can't use its own collections though the device is in the library.
+    private(set) var ownAccess: OwnAccess?
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
     public private(set) var context = UUID()
@@ -276,9 +282,13 @@ import Observation
         await create(expires: nil)
     }
 
+    /// Why the last `create` stopped before it made anything.
+    @ObservationIgnored private(set) var refusedCreate: SessionError?
+
     func create(expires: LibraryExpirySpec?) async {
         await restore()
         guard phase == .noLibrary else { return }
+        refusedCreate = nil
         retryCreate = true
         retryExpiry = expires
         phase = .creating
@@ -290,8 +300,13 @@ import Observation
             if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         } catch {
             if lease == context {
-                if case SessionError.noHome = error { retryCreate = false; lastError = error.localizedDescription; phase = .noLibrary }
-                else { fail(error) }
+                switch error {
+                case SessionError.noHome, SessionError.homeNeedsUpdate:
+                    // Nothing was made: this device has no library yet, as before.
+                    retryCreate = false; lastError = error.localizedDescription; phase = .noLibrary
+                    refusedCreate = error as? SessionError
+                default: fail(error)
+                }
             }
         }
     }
@@ -305,8 +320,15 @@ import Observation
     /// `claimed`, when given, is the operation's signed `created` instead of now: an app importing old data (a
     /// note written years ago) keeps each item's original date, which rows such as a note's `created` show.
     /// Order stays logical; only that date changes. A claimed date later than now is `SessionError.invalidCommand`.
-    @discardableResult public func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil) async throws -> WriteReceipt {
-        try await perform(command, observed: observed, claimed: claimed, queued: nil)
+    ///
+    /// The first write of which apps open a library may change the library's rules, to mark this device as its owner's.
+    /// `SessionError.leavesBehind` then names the devices that couldn't follow the library after it: once the person agreed
+    /// to leave them, call it again with those as `leaveBehind`.
+    @discardableResult public func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil,
+                                           leaveBehind: [LibraryLeftBehind] = []) async throws -> WriteReceipt {
+        try await LeavingBehindWord.given(leaveBehind) {
+            try await perform(command, observed: observed, claimed: claimed, queued: nil)
+        }
     }
     /// `queued`: the ID of a change that waits in the outbox, so a later attempt finds it stored (`storedChanges`).
     func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil, queued: UUID?) async throws -> WriteReceipt {
@@ -585,15 +607,22 @@ import Observation
     }
     /// Accepts or declines `suggestions` (all in one namespace) with this member's write access. Accepting folds each as the
     /// suggester's own change; declining leaves it unfolded. Either way it no longer waits.
-    public func resolve(_ suggestions: [Suggestion], accept: Bool, observed: ObservedRevision) async throws {
+    ///
+    /// `SessionError.leavesBehind` names who couldn't follow the library after the answer (`perform(_:observed:claimed:leaveBehind:)`),
+    /// or who has a version that wouldn't show what it wrote: the first yes to a suggestion of several records in a section.
+    /// Once the person agreed to leave them, call it again with those as `leaveBehind`.
+    public func resolve(_ suggestions: [Suggestion], accept: Bool, observed: ObservedRevision,
+                        leaveBehind: [LibraryLeftBehind] = []) async throws {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         guard let namespace = suggestions.first?.namespace, suggestions.allSatisfy({ $0.namespace == namespace }) else {
             throw SessionError.invalidCommand
         }
         do {
-            let snapshot = try await worker.resolve(namespace: namespace, proposals: suggestions.map(\.id), accept: accept,
-                                                    observed: observed.revision, namespaces: observed.namespaces)
+            let snapshot = try await LeavingBehindWord.given(leaveBehind) {
+                try await worker.resolve(namespace: namespace, proposals: suggestions.map(\.id), accept: accept,
+                                         observed: observed.revision, namespaces: observed.namespaces)
+            }
             publishAfterWrite(snapshot, lease: observed.context)
             suggestionUpdates &+= 1
         } catch let refusal as SessionRefusal {
@@ -914,9 +943,16 @@ import Observation
     /// unless the change removes a key and `keeping`, the library's other passkeys, must confirm their new lock.
     /// It syncs with every home first, and is refused if it would take back what someone wrote while it waited, or access given to someone since.
     /// Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
-    public func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = [], asSigned: Bool = false) async throws {
+    /// `SessionError.leavesBehind` names the devices that couldn't follow the library after it: once the person agreed to
+    /// leave them, call it again with those as `leaveBehind`. It asks again when another one turned up meanwhile.
+    public func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = [], asSigned: Bool = false,
+                            leaveBehind: [LibraryLeftBehind] = []) async throws {
         await restore()
-        do { apply(try await worker.enactChange(id, keeping: keys, asSigned: asSigned)) } catch { handleCommandError(error); throw error }
+        do {
+            apply(try await LeavingBehindWord.given(leaveBehind) {
+                try await worker.enactChange(id, keeping: keys, asSigned: asSigned)
+            })
+        } catch { handleCommandError(error); throw error }
         await syncNow()
     }
     /// Calls off every waiting change of law.
@@ -1443,6 +1479,10 @@ import Observation
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         memberServices = snapshot.memberServices
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
+        if followers != snapshot.followers { followers = snapshot.followers }
+        let cannotFollow = snapshot.cannotFollowSinceMs.map(DeviceLibraryFlow.date)
+        if cannotFollowSince != cannotFollow { cannotFollowSince = cannotFollow }
+        if ownAccess != snapshot.ownAccess { ownAccess = snapshot.ownAccess }
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
         usable = !lost
         if !lost { scheduleCheckpoint() }
@@ -1464,7 +1504,7 @@ import Observation
         }
     }
     private func invalidateContext() {
-        context = UUID(); usable = false; members = []; memberServices = [:]; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
+        context = UUID(); usable = false; members = []; memberServices = [:]; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; followers = []; cannotFollowSince = nil; ownAccess = nil; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
     }
     /// A read the engine refused as malformed is the caller's mistake (an argument outside the query's
@@ -1485,6 +1525,10 @@ import Observation
                 guard let self, canPublish(lease, generation) else { return }
                 await refresh()
             }
+        // Nothing failed: the change waits for the person's word.
+        case SessionError.leavesBehind: break
+        // Nothing was made, and the library is as it was: only that home has to be updated.
+        case SessionError.homeNeedsUpdate: lastError = error.localizedDescription
         case ColophonError.refused(_, "rule", _), ColophonError.refused(_, "outdated", _):
             // The kind's rules don't take this change. Nothing was signed, and nothing is wrong with the library.
             lastError = error.localizedDescription

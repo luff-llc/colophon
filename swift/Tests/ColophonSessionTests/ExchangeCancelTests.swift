@@ -23,7 +23,7 @@ import Testing
                 return false
             }
             if hang { try await Task.sleep(for: .seconds(3600)) }
-            return HttpAnswer(status: 503, headers: [], body: Data())
+            return HttpAnswer(status: 503, headers: [Header(name: LibraryReads.header, value: accountReadsHeader(app: "", version: ""))], body: Data())
         }
     }
 

@@ -16,7 +16,7 @@ export class StorageError extends Error {
 /** What a write says when this reader is stopped for the library: reads go on, writes need a newer Colophon. */
 export const UPDATE_TO_WRITE = 'Update to a newer Colophon to keep writing to this library. What this device holds stays readable.';
 
-export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'cancelled';
+export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'cancelled' | 'leavesBehind' | 'homeNeedsUpdate';
 const sessionMessages: Record<SessionErrorCode, string> = {
   notReady: 'The library is not ready. Restore access and retry.',
   staleRevision: 'The library changed while this action was open. Review the current values and try again.',
@@ -27,9 +27,32 @@ const sessionMessages: Record<SessionErrorCode, string> = {
   noOwnerController: 'No passkey or security key that can change this library is on this device.',
   insecureHome: 'A home must be reached over HTTPS. This one is not, so it was not used.',
   cancelled: 'Cancelled. Nothing changed.',
+  leavesBehind: 'Some devices couldn’t follow your library after this change. Nothing changed.',
+  homeNeedsUpdate: 'This home needs an update first. Nothing changed.',
 };
 export class SessionError extends Error {
   constructor(readonly code: SessionErrorCode, options?: ErrorOptions & { message?: string }) { super(options?.message ?? sessionMessages[code], options); this.name = 'SessionError'; }
+}
+
+/** Who a change would leave behind: a device, app, agent or key whose version couldn't read the library after it. */
+export interface LeftBehind { id: string; label: string; /** Empty when it did not say. */ app: string; version: string; lastMs: number | null; /** It goes on following the library, and only doesn’t show what this change writes. */ follows?: boolean }
+/**
+ * `who` reads the library now and couldn't read it after this change. Nothing was signed or changed. Show them to the
+ * person, and make the same call again with `{ leaveBehind: error.who }` when they go ahead
+ * (`approve` needs a new pairing for it: each is used once).
+ */
+export class LeavesBehindError extends SessionError {
+  constructor(readonly who: readonly LeftBehind[], options?: ErrorOptions) { super('leavesBehind', options); this.name = 'LeavesBehindError'; }
+}
+
+/**
+ * `home` (its name) can't read this change, or the library it was about to hold. Nothing was signed or changed, and no
+ * choice passes this: whoever runs that home updates it first. Everything on this device goes on working.
+ */
+export class HomeNeedsUpdateError extends SessionError {
+  constructor(readonly home: string, options?: ErrorOptions) {
+    super('homeNeedsUpdate', { ...options, message: `This home needs an update first: ${home}. Nothing changed.` }); this.name = 'HomeNeedsUpdateError';
+  }
 }
 
 export type HomeTransportReason = 'offline' | 'invalidRequest' | 'responseTooLarge' | 'insecureEndpoint' | 'redirected' | 'timeout';

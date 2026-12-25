@@ -20,6 +20,12 @@
 //!   call, and publishes after a write. Only active devices and controllers outside chat
 //!   can reuse a recent catch-up for reads. A home's `Retry-After` is honoured as
 //!   it is for `call`: a call made while the home asked us to wait is refused `rateLimited`.
+//! - **An old copy.** When a newer version wrote something to the library that this one can't
+//!   read, reads still answer from the copy here with `notFollowing` in the value (since when,
+//!   as of when, how to update), other calls fail with the same words, and standard error says
+//!   it when it is first seen and once an hour after. A home that wasn't reached is not that.
+//! - **Leaving someone behind.** No call goes ahead with a change some members' versions can't
+//!   read: it fails `leavesBehind` with the list, and a person makes the change with the CLI.
 //! - **One writer.** The member's lock is taken when the server starts and held until it ends:
 //!   on end of input, the session is dropped and the lock released. Killed, the lock is released
 //!   with the process; every file is replaced whole, so nothing is left half written.
@@ -40,7 +46,7 @@ use crate::commands::{call_tool, publish_write, Report};
 use crate::dir::{select_member, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::state::MemberFile;
-use crate::host::{Env, Session};
+use crate::host::{Env, Reading, Session, MCP_APP};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::gateway::mcp::{list_tools, pairing_tools};
 use colophon_core::gateway::{GatewayCall, Paired};
@@ -136,11 +142,13 @@ impl Surface for MemberTools<'_> {
         if self.agent.is_some() {
             return crate::agent::tools(self.reach(None));
         }
+        let _reading = Reading::begin(true);
         if let Err(e) = self.session.sync(self.env) {
             self.env.say(&format!(
                 "listing the tools from this machine's copy; the sync failed: {e}"
             ));
         }
+        self.session.note_not_following(self.env);
         self.session.tools()
     }
 
@@ -171,9 +179,11 @@ impl MemberTools<'_> {
             }
             return tools;
         };
+        let _reading = Reading::begin(true);
         if let Err(e) = self.session.sync(self.env) {
             self.env.say(&format!("listing the tools from this machine's copy; the sync failed: {e}"));
         }
+        self.session.note_not_following(self.env);
         let mut tools = pairing_tools(&self.session.tools(), false, Some(std::slice::from_ref(&brief.namespace)));
         if allowed.propose || allowed.saves(&brief.namespace) {
             tools.extend(self.agent_for(call));
@@ -214,7 +224,14 @@ impl MemberTools<'_> {
     }
 
     fn suggest_now(&mut self, end: Option<Instant>, asked: &Value, from: &Paired, namespaces: Option<&[String]>) -> CliResult<Called> {
-        self.session.sync(self.env)?;
+        let caught_up = {
+            let _reading = Reading::begin(true);
+            self.session.sync(self.env)
+        };
+        if let Err(e) = caught_up {
+            self.session.note_not_following(self.env);
+            return Err(self.session.why_behind(e));
+        }
         self.synced_ms = Some(self.env.now());
         let offered = pairing_tools(&self.session.tools(), true, namespaces);
         let mut in_time = || end.is_none_or(|end| Instant::now() < end);
@@ -271,13 +288,25 @@ impl MemberTools<'_> {
         let now = self.env.now();
         // A delegated reader must see a removal published since its previous call.
         // Keep the short window for bulk reads on a person's own device.
-        let fresh = effect == Some(Effect::Read)
+        let reads = effect == Some(Effect::Read);
+        let fresh = reads
             && chat.is_none()
             && self.synced_ms.is_some_and(|at| now >= at && now - at < READ_SYNC_MS)
             && is_active_device_or_controller(&self.session, now);
         if !fresh {
-            if let Err(e) = self.session.sync(self.env) {
-                return Called::Failed(e.to_json());
+            let caught_up = {
+                let _reading = Reading::begin(true);
+                self.session.sync(self.env).map_err(|e| self.session.why_behind(e))
+            };
+            match caught_up {
+                // A newer version wrote something this one can't read: the copy here still answers
+                // reads, and says how old it is.
+                Err(CliError::CannotFollow { .. }) if reads => {}
+                Err(e) => {
+                    self.session.note_not_following(self.env);
+                    return Called::Failed(e.to_json());
+                }
+                Ok(_) => {}
             }
             self.synced_ms = Some(now);
             if chat.is_some() && offered(&self.session).is_none() {
@@ -285,18 +314,25 @@ impl MemberTools<'_> {
             }
         }
         let from = chat.map(|(call, _)| chat_app(&call.from));
-        match call_tool(self.env, &mut self.session, tool, input, request_id, true, from.as_ref()) {
-            Ok(r) => {
+        let _reading = Reading::begin(reads);
+        let called = call_tool(self.env, &mut self.session, tool, input, request_id, true, from.as_ref());
+        let behind = self.session.note_not_following(self.env);
+        match called {
+            Ok(mut r) => {
                 if let (Some((call, _)), Some(id)) = (chat, r.value["result"]["proposal"].as_str()) {
                     if let Err(e) = crate::relay::note_suggestion(&self.session.dir.path, id, &call.from) {
                         self.env.say(&format!("a suggestion was made, but not who made it: {e}"));
                     }
+                }
+                if let Some(behind) = behind {
+                    r.value["notFollowing"] = behind;
                 }
                 match r.value["ok"] == false {
                     true => Called::Failed(r.value),
                     false => Called::Reply(r.value),
                 }
             }
+            Err(e) if e.reason() == "newerFormat" => Called::Failed(self.session.not_following().unwrap_or(e).to_json()),
             Err(e) => Called::Failed(e.to_json()),
         }
     }
@@ -387,14 +423,18 @@ impl LocalTools<'_> {
         if !LIBRARY_TOOLS.iter().any(|(n, _)| *n == tool) {
             return None;
         }
+        let _reading = Reading::begin(true);
         let fault = if tool == "library_conflicts" {
-            if let Err(e) = session.sync_required(env) {
-                return Some(Called::Failed(e.to_json()));
-            }
-            None
+            session.sync_required(env).err()
         } else {
             session.sync(env).err()
         };
+        // A copy that can't follow any more is still served, marked with its date.
+        let behind = session.note_not_following(env);
+        let fault = fault.filter(|_| behind.is_none());
+        if let (Some(e), "library_conflicts") = (&fault, tool) {
+            return Some(Called::Failed(e.to_json()));
+        }
         if fault.is_none() {
             *synced_ms = Some(env.now());
         }
@@ -420,6 +460,9 @@ impl LocalTools<'_> {
         };
         if let Some(e) = fault {
             value["syncFault"] = e.to_json();
+        }
+        if let Some(behind) = behind {
+            value["notFollowing"] = behind;
         }
         Some(Called::Reply(value))
     }
@@ -488,8 +531,10 @@ impl<'a> Gate<'a> {
     fn try_open(&mut self) -> Option<&mut LocalTools<'a>> {
         if self.open.is_none() {
             let env = self.env.take()?;
+            let _reading = Reading::begin(true);
             match crate::join::open(env, self.dir.clone()) {
-                Ok(session) => {
+                Ok(mut session) => {
+                    session.name_app(MCP_APP);
                     env.say(&format!(
                         "colophon mcp: `{}` is let in; serving its tools",
                         session.member.name
@@ -512,6 +557,9 @@ fn waiting_json(env: &Env, dir: &MemberDir, e: &CliError) -> Value {
     let mut v = e.to_json();
     if let Ok(m) = MemberFile::load(dir) {
         if !m.joined {
+            if e.reason() == crate::second_key::LET_IN {
+                return v;
+            }
             if let Ok(raw) = m.request_bytes() {
                 v["request"] = Value::String(colophon_core::v05::encoding::encode_base64url(&raw));
             }

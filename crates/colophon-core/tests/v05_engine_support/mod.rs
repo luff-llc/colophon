@@ -671,6 +671,7 @@ pub fn shuffled<T: Clone>(items: &[T], mut seed: u64) -> Vec<T> {
 // A simulated home: the relay's wire (0.3 §8, 0.5 §14) over `history::home` admission.
 
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
+use colophon_core::v05::readers;
 use colophon_core::v05::engine::Engine as AccountEngine;
 use colophon_core::v05::history::home::{
     admit as home_admit, admit_pending_batch, HomeState, ServingInterval,
@@ -704,6 +705,8 @@ pub struct SimHome {
     /// Answer 401 to every request a real home guards (§13.4, §14) that carries no
     /// `Authorization: Colophon` call. The call itself is not judged here.
     pub require_calls: bool,
+    /// Says that it reads what this version writes, as a home of this version does.
+    pub up_to_date: bool,
     /// Serve the 0.6 stream: `POST /stream/ticket` and [`SimHome::stream_connect`]. Off, the
     /// ticket route answers 404, as a 0.5 home does.
     pub stream: bool,
@@ -779,6 +782,7 @@ impl SimHome {
             batch: true,
             batch_budget: 4 * 1024 * 1024,
             require_calls: false,
+            up_to_date: false,
             stream: true,
             tickets: BTreeMap::new(),
             minted: 0,
@@ -975,6 +979,15 @@ impl SimConn {
 }
 impl Wire for SimHome {
     fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+        let mut answer = self.answer(host, req, now_ms);
+        if self.up_to_date {
+            answer.headers.push((readers::HEADER.into(), readers::READS.to_string()));
+        }
+        answer
+    }
+}
+impl SimHome {
+    fn answer(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
         let rest = req
             .url
             .strip_prefix(&self.base)
@@ -1405,7 +1418,9 @@ pub fn engine_finish(
     src: &MemSource,
     action: impl Signed,
 ) -> colophon_core::v05::engine::Written {
-    let action = action.action(e.account(), host);
+    let mut action = action.action(e.account(), host);
+    // Whom a change leaves behind has tests of its own (`v05_engine_readers`).
+    action.leave_behind();
     let sigs = host.sign(action.steps());
     let w = e.finish_write(action, sigs).unwrap();
     src.publish_stores(&w.stores);

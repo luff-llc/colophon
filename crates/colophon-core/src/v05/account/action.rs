@@ -135,6 +135,10 @@ pub struct PendingAction {
     /// The entry it was prepared on.
     on: Option<String>,
     info: ActionInfo,
+    /// A person chose to leave behind whoever can't read this change (`super::super::readers`).
+    pub(crate) leaves_behind: bool,
+    /// The section in which this accepts the first suggestion of several records.
+    pub(crate) first_group_in: Option<String>,
     stage: Stage,
 }
 enum Stage {
@@ -323,6 +327,34 @@ impl PendingAction {
     pub fn account(&self) -> &AccountId {
         &self.account
     }
+    /// What the history entries this action writes ask of their readers (`readers::needs`): 0
+    /// for a record or a call, and while PRF assertions are still needed.
+    pub fn needs(&self) -> u32 {
+        let asked = self.entries_to_sign().map(|b| crate::v05::readers::needs(&b));
+        asked.max().unwrap_or(0)
+    }
+    /// Whether an entry this action writes removes `member`.
+    pub(crate) fn removes(&self, member: &str) -> bool {
+        self.entries_to_sign().any(|b| {
+            let mut removed = b["removed"].as_array().into_iter().flatten();
+            removed.any(|r| r == member || r["member"] == member)
+                || (b["kind"] == "revoke" && b["member"] == member)
+        })
+    }
+    fn entries_to_sign(&self) -> impl Iterator<Item = Value> + '_ {
+        self.steps()
+            .iter()
+            .filter_map(|s| serde_json::from_slice::<Value>(s.body()).ok())
+            .filter(|b| {
+                b["protocol"] == crate::v05::history::law::PROTOCOL
+                    || b["protocol"] == crate::v05::history::BEFORE_V1
+            })
+    }
+    /// Finish this action even though some members can't read what it writes. Only for a person
+    /// who was shown them (`Engine::left_behind`).
+    pub fn leave_behind(&mut self) {
+        self.leaves_behind = true;
+    }
 }
 
 /// What a finished action produced: the bytes to store and publish, and what changed.
@@ -411,6 +443,8 @@ impl Account {
     fn pending_for(&self, name: &str, work: Work, steps: Vec<SigningStep>) -> PendingAction {
         PendingAction {
             retained: Vec::new(),
+            leaves_behind: false,
+            first_group_in: None,
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
@@ -1042,6 +1076,8 @@ impl Account {
         };
         let action = PendingAction {
             retained: Vec::new(),
+            leaves_behind: false,
+            first_group_in: None,
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
@@ -1573,11 +1609,13 @@ impl Account {
             }
             self.d.check_suggestion(namespace, &payload, &me)?;
         }
+        let mut first_group = false;
         if kind == "colophon.accept" {
             let targets =
                 crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))
                     .ok_or_else(|| malformed("invalid proposal targets"))?;
             self.d.check_acceptance(namespace, &targets, &me)?;
+            first_group = self.d.first_group(namespace, &targets);
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -1609,11 +1647,9 @@ impl Account {
             },
         )?;
         let steps = vec![prepared.step().clone()];
-        Ok(Ok(self.pending_for(
-            "write",
-            Work::Operation(Box::new(prepared)),
-            steps,
-        )))
+        let mut action = self.pending_for("write", Work::Operation(Box::new(prepared)), steps);
+        action.first_group_in = first_group.then(|| namespace.to_owned());
+        Ok(Ok(action))
     }
 
     /// What a module asks of an operation of its own before it is signed, asked of a suggestion's child.
@@ -1651,6 +1687,12 @@ impl Account {
     /// Where a child can't be, its row is the last and says why in `refused`: `outdated` names what changed.
     pub fn review_suggestion(&self, namespace: &str, id: &str) -> Result<Vec<Value>> {
         self.d.review_suggestion(namespace, id, self.identity().id())
+    }
+
+    /// Whether a version of `member` that doesn't show accepted suggestions of several records would show `namespace`
+    /// wrongly. `noted`: a home knows its version, so what the member did before says nothing more.
+    pub(crate) fn may_miss_groups(&self, namespace: &str, member: &str, noted: bool) -> bool {
+        self.d.reads_section(namespace, member) && (noted || !self.d.makes_groups(member))
     }
 
     /// Propose a record (§11.6): admitted like a write, folded only if accepted.
@@ -1693,7 +1735,9 @@ impl Account {
             self.d.check_acceptance(namespace, proposals, self.identity().id())?;
         }
         let steps = vec![prepared.step().clone()];
-        Ok(self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps))
+        let mut action = self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps);
+        action.first_group_in = (accept && self.d.first_group(namespace, proposals)).then(|| namespace.to_owned());
+        Ok(action)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1972,7 +2016,7 @@ impl Account {
             "the action is for another account",
         )?;
         self.refuse_stale(&action)?;
-        let PendingAction { retained, account, info, stage, on } = action;
+        let PendingAction { retained, account, info, leaves_behind, first_group_in, stage, on } = action;
         let Stage::Sign(mut stage) = stage else {
             return Err(malformed("the PRF assertions have not been provided"));
         };
@@ -1982,7 +2026,7 @@ impl Account {
         self.check_keeps(stage.keeps.as_ref())?;
         stage.work = Work::Signed(batch.finish(signatures)?, records);
         stage.steps.clear();
-        Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage), on })
+        Ok(PendingAction { retained, account, info, leaves_behind, first_group_in, stage: Stage::Sign(stage), on })
     }
 
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,

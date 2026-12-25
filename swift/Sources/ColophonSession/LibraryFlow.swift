@@ -80,6 +80,8 @@ public enum LibraryRefusal: Sendable, Equatable {
     case notPaidFor
     /// The access that paid for the home ended: the library can be read there but not changed.
     case accessEnded
+    /// The library has changes this version of the app can't read; they arrive after an update.
+    case updateNeeded
     /// Another refusal.
     case other
 
@@ -271,6 +273,10 @@ public struct LibraryJoinRequest: Sendable, Equatable, Identifiable {
     public var ends: Date
     /// Its request as one line, for `read(code:from:)` with `.relayed`.
     public var code: String
+    /// Whether the asking app is new enough for this library; its words are `LibraryFlowWords.appAge(_:)`.
+    public var appAge: LibraryAppAge = .fine
+    /// What the asking app said it reads.
+    var appReads: UInt32?
     public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], services: [ServiceTerms] = [],
                 asksForMore: Bool = false, asked: Date, ends: Date, code: String) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes; self.suggests = suggests
@@ -364,6 +370,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case homeAddressInvalid
         /// The home did not accept the setup code, or answered nothing usable.
         case homeRefused
+        /// The home called `name` is too old for this library, or for the change: it has to be updated first. Nothing
+        /// changed. `name` is empty when it isn't known.
+        case homeNeedsUpdate(name: String)
         /// The main home, or the only home, cannot be removed; make another home the main one first.
         case homeCannotRemove
         /// What was typed is not a library address (`<library ID> <home>`).
@@ -470,6 +479,10 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     public var services: [ServiceTerms]? = []
     /// When its access ends, if it was let in for a while.
     public var ends: Date?
+    /// How it keeps up with the library: the worst of its apps. Nil while no home has said.
+    public var following: LibraryFollowing?
+    /// The app `following` is about, when it said its name.
+    public var followingApp: String?
     public init(id: String, name: String, isThisDevice: Bool, added: Date?, lastSeen: Date?) {
         self.id = id; self.name = name; self.isThisDevice = isThisDevice; self.added = added; self.lastSeen = lastSeen
     }
@@ -489,6 +502,11 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var ends: Date?
     /// Its access ended (`ends` passed): it stays listed so it can be given access again.
     public var hasEnded = false
+    /// When a home last saw it. Nil while none has.
+    public var lastSeen: Date?
+    /// How it keeps up with the library, and the app that is about: as `LibraryDevice` has them.
+    public var following: LibraryFollowing?
+    public var followingApp: String?
     var account: String?
     public internal(set) var isAgent = false
     var grantSequence: UInt64?
@@ -659,6 +677,9 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
         let extra: [String]
     }
     var operations: [OperationScope] = []
+    /// Whether the asking app is new enough for this library, to say before the person allows it. It stops nothing: `allow`
+    /// works all the same. Its words are `LibraryFlowWords.appAge(_:)`.
+    public var appAge: LibraryAppAge = .fine
     /// The services it asks to sign for.
     public var services: [ServiceTerms]
     /// The services Allow gives it. None until the screen sets this to those of `services` it shows the person, each with the
@@ -747,7 +768,8 @@ public enum SuggestionAnswer: Sendable, Equatable {
     /// Saved on this device. The library’s decision couldn’t be confirmed yet.
     case unconfirmed
     /// Nothing was signed. With no notice, it can’t be accepted here, is gone, or is no longer
-    /// what the person was shown: read the suggestions again.
+    /// what the person was shown: read the suggestions again. While `LibraryFlow.leavingBehind`
+    /// asks, a yes there answers it.
     case notAnswered(LibraryNotice?)
 }
 
@@ -765,6 +787,19 @@ public enum SuggestionAnswer: Sendable, Equatable {
     var isOffline: Bool { get }
     /// How the open library's sync stands, with when it last synced.
     var syncStatus: LibrarySyncStatus { get }
+    /// A change the person started that waits for their word, because some devices couldn't follow the library after it.
+    /// Nothing changed yet.
+    var leavingBehind: LibraryLeavingBehind? { get }
+    /// The person said go ahead: runs that change again.
+    func continueLeavingBehind() async
+    /// The person said no: nothing changed.
+    func keepEveryone()
+    /// This app's own access to its data was removed or ran out, while this device is still in the library.
+    var ownAccessEnded: LibraryOwnAccessEnded? { get }
+    /// Gives this app its access back. Only when `ownAccessEnded` says it can.
+    func giveOwnAccessBack() async
+    /// Since when the library has had changes this version of the app can't read. Set only after an hour of it.
+    var cannotFollowSince: Date? { get }
     /// The one-key nudge is due (enough items or days, not asked too often).
     var passkeyNudgeDue: Bool { get }
     /// Whether a device can ask to be let in with a code.
@@ -944,6 +979,10 @@ public enum SuggestionAnswer: Sendable, Equatable {
     /// Lets it in with the records it asks for, and of its services with `asking.allowedServices` only. A request whose
     /// check still has to be compared (`DeviceAsking.comparesCheck`) is refused.
     func allow(_ asking: DeviceAsking) async
+    /// Whether this very request was allowed and saved: `allow` can end before the person gave their word on a change that
+    /// leaves a device behind (`leavingBehind`), so a screen that waited for that word asks here. When it wasn't saved,
+    /// `notice` says why.
+    func wasAllowed(_ asking: DeviceAsking) -> Bool
     func refuse(_ asking: DeviceAsking) async
     /// Removes a device and, when it holds one, its key of the library.
     func removeDevice(_ id: String) async
@@ -1017,6 +1056,9 @@ public enum SuggestionAnswer: Sendable, Equatable {
 public extension LibraryFlow {
     var testLibraryEnds: Date? { nil }
     var syncStatus: LibrarySyncStatus { isOffline ? .offline(lastSynced: nil) : home == nil ? .deviceOnly : .synced(at: nil) }
+    var ownAccessEnded: LibraryOwnAccessEnded? { nil }
+    func giveOwnAccessBack() async {}
+    var cannotFollowSince: Date? { nil }
     var waitingCheckedAt: Date? { nil }
     var keySetup: LibraryKeySetup? { nil }
     var keyApproval: LibraryKeyApproval? { nil }

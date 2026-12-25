@@ -409,6 +409,7 @@ fn child(root: &Path, case: &str, run: usize) {
             batch: true,
             batch_budget: 4 * 1024 * 1024,
             require_calls: false,
+            up_to_date: false,
             stream: true,
             tickets: BTreeMap::new(),
             minted: 0,

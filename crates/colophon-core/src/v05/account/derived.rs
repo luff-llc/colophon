@@ -1275,6 +1275,20 @@ impl Derived {
         Ok(rows)
     }
 
+    /// Whether accepting `proposals` would accept the first suggestion of several records in `ns`.
+    pub(super) fn first_group(&self, ns: &str, proposals: &[String]) -> bool {
+        let groups = || self.judgement.proposals.iter().filter(|p| p.namespace == ns && p.kind == suggest::KIND);
+        groups().any(|p| proposals.contains(&p.id))
+            && !groups().any(|p| matches!(p.state, ProposalState::Accepted { .. }))
+    }
+    /// Whether `member` has access to the section `ns`. A key of the library has it to every one.
+    pub(super) fn reads_section(&self, ns: &str, member: &str) -> bool {
+        self.auth.member(member).is_none_or(|m| m.record_entry_at(ns, self.auth.authority_seq()).is_some())
+    }
+    /// Whether `member` made a suggestion of several records itself, which only a version that shows them does.
+    pub(super) fn makes_groups(&self, member: &str) -> bool {
+        self.judgement.proposals.iter().any(|p| p.kind == suggest::KIND && p.proposer == member)
+    }
     /// Check the signed proposals against the current state before either form of acceptance.
     pub(super) fn check_acceptance(
         &self,

@@ -43,6 +43,12 @@ struct SessionSnapshot: Sendable {
     var duties: HostDuties = .none
     var combinedInto: LibrarySuccessor? = nil
     var everyday: [String] = []
+    /// Who follows the library, as its homes noted. Empty until one has said.
+    var followers: [LibraryFollower] = []
+    /// Since when this app has got no further though a home has more of the library.
+    var cannotFollowSinceMs: Int64? = nil
+    /// Set while this app can't use its own collections though the device is in the library.
+    var ownAccess: OwnAccess? = nil
     var memberServices: [String: [ServiceTerms]] = [:]
     /// The folder holds saved changes (`ops/`, `state/`), by the worker's last listing and what it wrote since.
     var hasItems = false
@@ -339,14 +345,19 @@ actor SessionWorker {
     static let packBatch = 1_000
     func packRecords() async {
         looseWrites = 0
+        guard let open = engine else { return }
+        // Loose records are packed only once every version in use on the library's devices reads packed records: the folder
+        // may be shared with one that doesn't. Packs already here are merged either way, which shuts out nobody else, and
+        // the saved state is this app's own.
+        let mayPack = (try? await open.run { try $0.mayPack() }) == true
         // In short batches, off the worker: packing never changes what the engine reads (a record keeps its bytes; only
         // its version token moves), so it needs the folder's own lock, not this worker's gate. Run through the gate, the
         // batches held every worker step behind them (a load waited 4.9 s at 40,000). Each batch holds the folder's lock
         // briefly; a busy folder (another process writing) is tried again a few times before the job gives up.
         guard let folder = try? storage() as? FolderMedium,
               let (all, merges) = try? await Task.detached(priority: .background, operation: {
-                  (try folder.packablePaths(), folder.hasPacksToMerge())
-              }).value, all.count >= 256 || merges else { return }
+                  try (mayPack ? folder.packablePaths() : [], folder.hasPacksToMerge())
+              }).value, all.count >= 256 || merges else { return await compactIfWanted() }
         // One walk for the whole job: each run walked 40,000 loose files again, most of its time.
         var next = all.count >= 256 ? all.startIndex : all.endIndex
         var busy = 0
@@ -698,6 +709,7 @@ actor SessionWorker {
                 identity: AccountIdentity(kind: .member, id: keyID), account: account, namespaces: configuration.openedNamespaces,
                 saved: saved, deviceKey: key, nowMs: nowMs)
         }
+        try await named(opened)
         engine = opened; accountID = account
         if let initial = await drops(opened), initial.reads == 0, initial.stale == 0 { lastTaken = TakenListing(engine: opened, entries: entries, drops: initial) }
         // A member that is not approved yet holds no keys; the records can still be read and the exchange can
@@ -921,8 +933,31 @@ actor SessionWorker {
         }
         let notices = try await currentNotices()
         let duties = try await hostDuties(notices: notices, homes: homes)
-        return snapshot(phase: phase, members: members, requests: pending, controllers: controllers, ownerSlots: ownerSlots, notices: notices, revisions: phase == .ready ? revisions : [:],
+        var built = snapshot(phase: phase, members: members, requests: pending, controllers: controllers, ownerSlots: ownerSlots, notices: notices, revisions: phase == .ready ? revisions : [:],
                         homes: homes, duties: duties, combinedInto: combine.combinedInto)
+        built.followers = try await currentFollowers(engine)
+        built.cannotFollowSinceMs = try await engine.run { try $0.cannotFollowSince() }
+        built.ownAccess = ownAccess(member: standing.member)
+        return built
+    }
+
+    private var heldFollowers: (engine: ObjectIdentifier, head: String, rows: [LibraryFollower])?
+    /// The followers as of the last exchange. Reading them goes over the whole history, so they are read again only when an
+    /// exchange ended or the history grew.
+    private func currentFollowers(_ engine: ColophonEngine) async throws -> [LibraryFollower] {
+        let head = try await engine.run { try $0.headDigest() }
+        if let held = heldFollowers, held.engine == ObjectIdentifier(engine), held.head == head { return held.rows }
+        let rows = try LibraryFollower.list(try await engine.run { try $0.readersJson() })
+        heldFollowers = (ObjectIdentifier(engine), head, rows)
+        return rows
+    }
+
+    /// Whether this app lost its own collections while the device stays in the library: its terms still name them, but the
+    /// library's rules no longer let it use them.
+    private func ownAccess(member: AccountMember?) -> OwnAccess? {
+        guard let member, let grant = member.grant, member.revokedAt == nil, !member.provisional,
+              member.expiresMs.map({ nowMs <= $0 }) ?? true else { return nil }
+        return OwnAccess(own: configuration.namespaces, grant: grant)
     }
 
     /// The phase and the published revisions of a controller or member standing: everything in a snapshot that decides
@@ -1624,6 +1659,7 @@ actor SessionWorker {
             let snapshot = try await ColophonEngine.open(label: "org.luff.colophon.combine.reader", source: source,
                 listing: listed(try storage().listing()), identity: member.identity, account: member.account,
                 saved: saved, deviceKey: try configuration.deviceSecrets.key(for: member.account), nowMs: nowMs)
+            try await named(snapshot)
             OpenTiming.note("engine.combineReader.open", since: opening, detail: saved == nil ? "cold" : "resumed")
             do {
                 let agreements = try await snapshot.run { try $0.beginUnlockEpochs() }
@@ -1743,10 +1779,11 @@ actor SessionWorker {
         let id = try await KeyCustody.keyID(of: key)
         let folder = configuration.privateContainer.appendingPathComponent("Combine access", isDirectory: true)
             .appendingPathComponent(id, isDirectory: true)
-        let config = SessionConfiguration(memberLabel: label, namespaces: spaces,
+        var config = SessionConfiguration(memberLabel: label, namespaces: spaces,
             location: .medium(try storage()), privateContainer: folder, keys: key, ownerController: ownerController,
             homes: homeConfigurations, createWithoutHome: homeConfigurations.isEmpty,
             deviceSecrets: configuration.deviceSecrets, now: configuration.now)
+        config.appName = configuration.appName
         return SessionWorker(configuration: config, expectedAccount: account)
     }
 
@@ -1849,8 +1886,10 @@ actor SessionWorker {
         let records = try Self.writeRecordsJSON([devices])
         let arguments = Data(#"{"member":"\#(id)","records":\#(records)}"#.utf8)
         do {
-            try await runAct("member.access", arguments: arguments, owner: owner.engine, custody: owner.custody,
-                             ownerID: owner.keyID, requireImmediate: true)
+            try await LeavingBehindWord.withheld {
+                try await runAct("member.access", arguments: arguments, owner: owner.engine, custody: owner.custody,
+                                 ownerID: owner.keyID, requireImmediate: true)
+            }
         } catch {
             // The bring-in goes on without it: the decisions are then held for the run.
             NSLog("[colophon] device records: the bringing device was not widened (%@)", String(reflecting: error))
@@ -2064,6 +2103,7 @@ actor SessionWorker {
             identity: AccountIdentity(kind: .controller, id: ownerID), account: account, namespaces: [],
             saved: nil, deviceKey: key, nowMs: nowMs)
         do {
+            try await named(owner)
             guard try await owner.run({ try $0.controllers() }).contains(where: { $0.id == ownerID }) else { throw SessionError.ownerRequired }
             let answered = journal.shownTransitions
             try await owner.run { try $0.answerCameSecond(changes: answered) }
@@ -2154,7 +2194,7 @@ actor SessionWorker {
         let statement = try await owner.run { try $0.approveStatement(request: raw, termsJson: terms, signers: [ownerID]) }
         let vote = try await Self.vote(statement, by: ownerID, custody: custody)
         let written = try await notingChangesMadeHere(owner) {
-            try await owner.execute(custody: custody) { engine in
+            try await change(on: owner, custody: custody) { engine in
                 try withEntropy(32) { try engine.beginApprove(request: raw, termsJson: terms, signers: [ownerID], evidence: [vote], pairing: pairing, entropy: $0) }
             }
         }
@@ -2166,7 +2206,7 @@ actor SessionWorker {
         let statement = try await owner.run { try $0.lawStatement(changeJson: change, keysJson: [], signers: [ownerID]) }
         let vote = try await Self.vote(statement, by: ownerID, custody: custody)
         return try await notingChangesMadeHere(owner) {
-            try await owner.execute(custody: custody) { engine in
+            try await self.change(on: owner, custody: custody) { engine in
                 if homes.isEmpty {
                     return try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [ownerID], evidence: [vote], entropy: $0) }
                 }
@@ -2211,7 +2251,7 @@ actor SessionWorker {
             if !slots.isEmpty, try await Self.slotPasskeys(owner).allSatisfy({ custody.providers[$0] != nil }) {
                 // The default rotation keeps sealed slots only. Preserve every surviving PRF and combined slot.
                 let plans = slots.map { SlotPlan(controllers: $0.controllers.map(\.id), label: $0.label) }
-                stores += try await owner.execute(custody: custody) { engine in
+                stores += try await self.change(on: owner, custody: custody) { engine in
                     try withEntropy(64) { try engine.beginRotateVault(signer: ownerID, hasPlans: true, plans: plans, entropy: $0) }
                 }.stores
             } else if !retired {
@@ -2223,7 +2263,7 @@ actor SessionWorker {
         for key in try await owner.run({ try $0.controllers() })
         where !keysBefore.contains(key.id) && !key.hasSlot && key.form == .raw && key.roles.contains(.control) {
             guard try await !retiring(), let signer = try await slotSigner(key.id, owner: owner, custody: custody, ownerID: ownerID) else { continue }
-            stores += try await owner.execute(custody: custody) { engine in
+            stores += try await self.change(on: owner, custody: custody) { engine in
                 try withEntropy(32) { try engine.beginAddSlot(signer: signer, plan: SlotPlan(controllers: [key.id], label: key.label), entropy: $0) }
             }.stores
         }
@@ -2250,16 +2290,19 @@ actor SessionWorker {
     /// The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and
     /// the epochs a reader has not been given. `then` keeps each as soon as it is made, so a later failure loses none.
     private func upkeep(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String, then: (Written) async throws -> Void) async throws {
-        while let written = try await owner.executeIfAny(custody: custody, { engine in
+        while let written = try await changeIfAny(on: owner, custody: custody, { engine in
             try withEntropy(32) { try engine.beginUpkeep(signers: [ownerID], entropy: $0) }
         }) { try await then(written) }
     }
-    /// `upkeep` that ends early where the library refuses a key for now, as past the day's limit.
+    /// `upkeep` that ends early where the library refuses a key for now, as past the day's limit. Nobody asked for it, so it
+    /// also ends where it would leave a device or a home behind: what is owed stays owed.
     private func upkeepForNow(_ owner: ColophonEngine, custody: KeyCustody, ownerID: String, then: (Written) async throws -> Void) async throws {
         do {
-            try await upkeep(owner, custody: custody, ownerID: ownerID, then: then)
+            try await LeavingBehindWord.withheld { try await upkeep(owner, custody: custody, ownerID: ownerID, then: then) }
         } catch ColophonError.malformed(_, let detail), ColophonError.refused(_, _, let detail) {
             NSLog("[colophon] some of the library's new keys wait for a later sync: %@", detail)
+        } catch let error where Self.leavesOut(error) {
+            Self.leftOut("upkeep", error)
         }
     }
     /// After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody
@@ -2269,13 +2312,16 @@ actor SessionWorker {
         try await gated {
             guard let engine, !locked, !combining, let ownerID = try await silentOwner(engine) else { return false }
             // The device's own engine says whether anything is due, so the owner's is opened only then.
-            let due: Bool
+            let begun: AccountAction?
             do {
-                due = try await engine.run { account in
-                    try withEntropy(32) { try account.beginUpkeep(signers: [ownerID], entropy: $0) } != nil
+                begun = try await engine.run { account in
+                    try withEntropy(32) { try account.beginUpkeep(signers: [ownerID], entropy: $0) }
                 }
             } catch ColophonError.malformed, ColophonError.refused { return false }
-            guard due, try await engine.run({ try $0.upkeepFallsTo(key: ownerID) }) else { return false }
+            guard let owed = begun, try await engine.run({ try $0.upkeepFallsTo(key: ownerID) }) else { return false }
+            // Nor is it opened on every sync for what has to wait until a device or a home is updated.
+            do { try await LeavingBehindWord.withheld { try await checkReaders(of: owed, on: engine) } }
+            catch let error where Self.leavesOut(error) { return false }
             var made = false
             try await withOwner { owner, custody, id in
                 try await upkeepForNow(owner, custody: custody, ownerID: id) {
@@ -2292,6 +2338,86 @@ actor SessionWorker {
               try await engine.run({ try $0.slots() }).contains(where: { $0.controllers.map(\.id) == [ownerID] }) else { return nil }
         return ownerID
     }
+    // MARK: Changes some devices couldn't follow
+
+    /// Every change of the library's rules, keys and collections finishes here, and so does an answer to suggestions. When devices that read the library now
+    /// couldn't read it afterwards, it stops before the change is made and says who (`SessionError.leavesBehind`), unless
+    /// the person already agreed to leave exactly those (`LeavingBehindWord`).
+    private func change(on target: ColophonEngine, custody: KeyCustody,
+                        _ begin: @Sendable (AccountEngine) throws -> AccountAction) async throws -> Written {
+        try await finish(try await target.run(begin), on: target, custody: custody)
+    }
+    /// The same for a change there may be none of.
+    private func changeIfAny(on target: ColophonEngine, custody: KeyCustody,
+                             _ begin: @Sendable (AccountEngine) throws -> AccountAction?) async throws -> Written? {
+        guard let action = try await target.run(begin) else { return nil }
+        return try await finish(action, on: target, custody: custody)
+    }
+    private func finish(_ action: AccountAction, on target: ColophonEngine, custody: KeyCustody) async throws -> Written {
+        try await checkReaders(of: action, on: target)
+        do { return try await target.execute(custody: custody) { _ in action } }
+        catch ColophonError.unavailable(_, let detail) where detail.hasPrefix("leavesBehind:") {
+            // Known only once a passkey answered, and too late to ask: the action is spent.
+            throw SessionError.leavesBehind([])
+        } catch let error as ColophonError {
+            guard case .unavailable(_, let detail) = error, detail.hasPrefix("homeNeedsUpdate:") else { throw error }
+            throw SessionError.homeNeedsUpdate(try await homeBehind(action, on: target) ?? "")
+        }
+    }
+    /// Stops `action` before anything is signed when a home can't read it, which nobody's word changes, or when devices
+    /// can't that the person didn't agree to leave.
+    private func checkReaders(of action: AccountAction, on target: ColophonEngine) async throws {
+        if let home = try await homeBehind(action, on: target) { throw SessionError.homeNeedsUpdate(home) }
+        // The engine asks for nobody's word on almost every change.
+        guard try await !Self.leftBehind(by: action, judge: target).isEmpty else { return }
+        let who = try await leftBehind(by: action, on: target)
+        guard Set(who.map(\.id)).isSubset(of: LeavingBehindWord.agreed) else { throw SessionError.leavesBehind(who) }
+        // Either the person agreed, or `target` counted only this app's own keys and those it had no word about.
+        try action.leaveBehind()
+    }
+    /// The home that can't read `action`. An owner engine has asked no home, so the session's own engine is asked too; a
+    /// home the change on `target` already let go doesn't count.
+    private func homeBehind(_ action: AccountAction, on target: ColophonEngine) async throws -> String? {
+        if let home = try await target.run({ try $0.homeBehind(action: action) }) { return home }
+        guard let engine, engine !== target, let home = try await engine.run({ try $0.homeBehind(action: action) }),
+              try await target.run({ try $0.homes() }).contains(where: { $0.status == .home && $0.label == home }) else { return nil }
+        return home
+    }
+    /// Who `action` leaves behind, by what the homes told this device. An owner engine is opened for one change and has
+    /// asked no home, so it would name every device; the session's own engine holds what they noted.
+    private func leftBehind(by action: AccountAction, on target: ColophonEngine) async throws -> [LibraryLeftBehind] {
+        let rows = try await Self.leftBehind(by: action, judge: engine ?? target)
+        // This app under this device's other key is this app too.
+        let own = Set(await localKeyIDs()), app = appName
+        return rows.filter { !(own.contains($0.id) && $0.app == app) }.map(\.shown)
+    }
+    private static func leftBehind(by action: AccountAction, judge: ColophonEngine) async throws -> [LeftBehindRow] {
+        try LeftBehindRow.list(try await judge.run { try $0.leftBehindJson(action: action) })
+    }
+    /// Whether `error` only says that a change waits until a device or a home is updated. What nobody asked for just now is
+    /// then left out and looked at again later; it is no fault of the library or the sync.
+    static func leavesOut(_ error: any Error) -> Bool {
+        switch error {
+        case SessionError.leavesBehind, SessionError.homeNeedsUpdate: true
+        default: false
+        }
+    }
+    private static func leftOut(_ what: String, _ why: any Error) {
+        if case SessionError.leavesBehind(let who) = why {
+            storageLog.notice("left out: \(what, privacy: .public) (\(who.count, privacy: .public) couldn't follow the library after it)")
+        } else {
+            storageLog.notice("left out: \(what, privacy: .public) (a home needs an update first)")
+        }
+    }
+
+    /// The app this worker runs in, as the homes and the people who read their list know it.
+    private var appName: String { configuration.appName ?? SessionConfiguration.bundleAppName }
+    /// Tells `engine` which app and version it runs in, before it talks to a home.
+    private func named(_ engine: ColophonEngine) async throws {
+        let app = appName, version = SessionConfiguration.bundleAppVersion
+        try await engine.run { try $0.setApp(app: app, version: version) }
+    }
+
     private nonisolated static func waitingChanges(_ engine: AccountEngine) throws -> [WaitingChange] {
         try WaitingChange.list(try engine.lawWaitingJson())
     }
@@ -2333,7 +2459,7 @@ actor SessionWorker {
     private func enact(_ id: String, owner: ColophonEngine, custody: KeyCustody, ownerID: String, asSigned: Bool = false,
                        inputs: Set<MediumEntry>? = nil) async throws {
         let stores = try await settled(owner, custody: custody, ownerID: ownerID) {
-            try await owner.execute(custody: custody) { try Self.beginEnact($0, id, asSigned: asSigned) }
+            try await change(on: owner, custody: custody) { try Self.beginEnact($0, id, asSigned: asSigned) }
         }
         if let inputs { try checkInputs(inputs) }
         try await persist(stores, on: owner)
@@ -2368,7 +2494,8 @@ actor SessionWorker {
     /// record the same change. One that would ask a person for a passkey waits for `enactChange`.
     private func nextOwnDue(besides tried: Set<String>) async throws -> String? {
         guard let engine, !locked, !combining, let ownerID = try await silentOwner(engine) else { return nil }
-        let due = try await due(engine, ownerID: ownerID, holds: { _ in false }).filter { !tried.contains($0.id) }
+        let due = try await due(engine, ownerID: ownerID, holds: { _ in false })
+            .filter { !tried.contains($0.id) && (leftOutUntil[$0.id] ?? 0) <= nowMs }
         guard !due.isEmpty else { return nil }
         let held = try await heldNow(engine)
         return due.first { notHere[$0.id] != held }?.id
@@ -2381,6 +2508,9 @@ actor SessionWorker {
     }
     /// The due changes this key could not put in force, and `heldNow` when it tried.
     private var notHere: [String: String] = [:]
+    /// The due changes that would leave a device or a home behind, and when each is looked at again (milliseconds): it
+    /// takes effect by itself once those are updated, or when a person says so (`enactChange`).
+    private var leftOutUntil: [String: Int64] = [:]
     private static func staysWaiting(_ error: any Error) -> Bool {
         if case SessionError.invalidCommand = error { return true }
         // The engine's errors arrive wrapped (`ColophonEngine.run`).
@@ -2715,16 +2845,31 @@ actor SessionWorker {
             guard let engine else { return false }
             return try await catalogPlan(catalog, on: engine) != nil
         }) else { return nil }
-        do { return try await declareCatalog(catalog, reviewedMember: reviewedMember) }
-        catch {
+        do {
+            guard reviewedMember == nil else { return try await declareCatalog(catalog, reviewedMember: reviewedMember) }
+            return try await declareAlone(catalog)
+        } catch let error where Self.leavesOut(error) {
+            guard reviewedMember == nil else { throw error }
+            // Nobody asked for it: the next open tries again.
+            Self.leftOut("the catalog", error)
+            return nil
+        } catch {
             // Another app or device declared it from the same head and the home (or the device's shared copy) took
             // theirs: nothing of ours was saved. Catch up and check again, once; declareCatalog reconciles, which
             // brings in the shared copy.
             NSLog("[colophon] catalog: not taken (%@); checking again", String(reflecting: error))
             if !homeConfigurations.isEmpty { _ = try? await exchange() }
             guard reviewedMember == nil else { throw error }
-            return try await declareCatalog(catalog, reviewedMember: nil)
+            do { return try await declareAlone(catalog) }
+            catch let error where Self.leavesOut(error) {
+                Self.leftOut("the catalog", error)
+                return nil
+            }
         }
+    }
+    /// The catalog as the app adds it by itself: a word a person gave another change doesn't count for it.
+    private func declareAlone(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
+        try await LeavingBehindWord.withheld { try await declareCatalog(catalog, reviewedMember: nil) }
     }
 
     /// What `declareCatalog` writes: the namespaces to declare, this device's widen, and other devices' decisions widen.
@@ -2802,7 +2947,7 @@ actor SessionWorker {
                 defer { staging = nil }
                 if !missing.isEmpty {
                     let signers = try await signers(owner, ownerID: ownerID, need: .control)
-                    let written = try await owner.execute(custody: custody) { engine in
+                    let written = try await change(on: owner, custody: custody) { engine in
                         try withEntropy(32) { try engine.beginAddNamespaces(declarationsJson: declarations, signers: signers, entropy: $0) }
                     }
                     try await persist(written, on: owner)
@@ -2820,6 +2965,8 @@ actor SessionWorker {
                         let arguments = Data(#"{"member":"\#(other)","records":\#(decisions)}"#.utf8)
                         try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID,
                                          requireImmediate: true)
+                    } catch let error where Self.leavesOut(error) {
+                        Self.leftOut("another device's records", error)
                     } catch SessionError.invalidCommand(let reason) {
                         NSLog("[colophon] device records: %@ is not widened here: %@", other, reason)
                     }
@@ -2962,7 +3109,7 @@ actor SessionWorker {
             if engine == nil { _ = try await reconcile() }
             let digest = try await withOwner { owner, custody, ownerID in
                 let signers = try await signers(owner, ownerID: ownerID, need: .veto)
-                let written = try await owner.execute(custody: custody) { try $0.beginVeto(transition: transition, signers: signers, entropy: Data()) }
+                let written = try await change(on: owner, custody: custody) { try $0.beginVeto(transition: transition, signers: signers, entropy: Data()) }
                 try await persist(written, on: owner)
                 guard let digest = Self.objectDigest(in: written.stores, prefix: "vetoes/") else {
                     throw SessionError.invalidCommand("The signed veto has no object ID.")
@@ -3006,11 +3153,12 @@ actor SessionWorker {
                 listing: listed(try storage().listing()), identity: AccountIdentity(kind: .controller, id: ownerID), account: account,
                 namespaces: [], saved: nil, deviceKey: secret, nowMs: nowMs)
             do {
+                try await named(owner)
                 _ = try await owner.run { try $0.acceptSeedTransfer(key: key, pairing: pairing, sealed: sealed) }
                 _ = try await owner.run { try $0.load() }
                 // The device that let this key in has usually given it its slot already.
                 if try await !owner.run({ try $0.slots() }).contains(where: { $0.controllers.map(\.id) == [ownerID] }) {
-                    let written = try await owner.execute(custody: custody) {
+                    let written = try await change(on: owner, custody: custody) {
                         engine in try withEntropy(32) { try engine.beginAddSlot(signer: ownerID, plan: SlotPlan(controllers: [ownerID], label: label), entropy: $0) }
                     }
                     try await persist(written, on: owner)
@@ -3086,6 +3234,7 @@ actor SessionWorker {
             _ = try await reconcile()
             _ = try await dueToAppoint(homes, adding: adding?.spec, id: addedID)
             guard let account = accountID else { throw SessionError.notReady }
+            try await checkNewHomes(homes)
             let outcome = try await withOwner { owner, ownerCustody, ownerID -> HomesAppointment in
                 var custody = ownerCustody
                 if let adding, let addedID { custody = KeyCustody(providers: custody.providers.merging([addedID: adding.key]) { _, new in new }) }
@@ -3156,6 +3305,22 @@ actor SessionWorker {
         }
     }
 
+    /// What a home about to keep this library, or a device about to be let in, has to read; 0 when any version will do.
+    func libraryNeeds() async throws -> UInt32 {
+        guard let engine else { throw SessionError.notReady }
+        return try await engine.run { try $0.libraryNeeds() }
+    }
+    /// Asks each home that would be new here, before it is asked for anything else, whether it reads this library.
+    func checkNewHomes(_ homes: [HomeConfiguration]) async throws {
+        guard let engine else { throw SessionError.notReady }
+        let needs = try await libraryNeeds()
+        guard needs > 0 else { return }
+        let ownerID = try await KeyCustody.keyID(of: ownerController)
+        let current = try await engine.run { try $0.homes() }.filter { $0.status == .home }.flatMap(\.endpoints)
+        let waiting = try await engine.run { try Self.waitingChanges($0) }.filter { $0.by == ownerID }.flatMap(\.homeEndpoints)
+        for home in homes where !covers(current + waiting, home) { try await LibraryReads.require(home, needs: needs) }
+    }
+
     private func controllerSlot(_ controller: String, label: String, owner: ColophonEngine, custody: KeyCustody,
                                 ownerID: String, possessionPRF: TransitionPossessionPRF? = nil) async throws -> Written {
         let entrySigner = try await owner.run { engine in
@@ -3167,7 +3332,7 @@ actor SessionWorker {
         }
         let input = await possessionPRF?.input()
         let plan = SlotPlan(controllers: [controller], label: label)
-        return try await owner.execute(custody: custody) { engine in
+        return try await change(on: owner, custody: custody) { engine in
             try withEntropy(32) {
                 try engine.beginAddSlotWithSigners(entrySigners: [entrySigner], plan: plan,
                                                    prfSalt: input?.salt, prfChallenge: input?.challenge, entropy: $0)
@@ -3212,6 +3377,8 @@ actor SessionWorker {
             }
             guard !configuration.homes.isEmpty || configuration.createWithoutHome else { throw SessionError.noHome }
             guard configuration.homes.allSatisfy(\.isAllowed) else { throw SessionError.insecureHome }
+            // Nothing is made that a home it goes to couldn't read.
+            for home in configuration.homes where home.request != nil { try await LibraryReads.require(home, needs: LibraryReads.own) }
             journal.left = false
             let baseCustody = try await ownerCustody()
             let ownerKey = try await configuration.ownerController.keyDescriptor()
@@ -3252,6 +3419,7 @@ actor SessionWorker {
             let owner = try await ColophonEngine.openCreated(creation, label: "org.luff.colophon.owner", source: MediumSource(try storage()),
                 listing: listed(try storage().listing()), account: created.account, identity: AccountIdentity(kind: .controller, id: ownerID),
                 namespaces: configuration.libraryNamespaces, deviceKey: try configuration.deviceSecrets.key(for: created.account), nowMs: nowMs)
+            try await named(owner)
             try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody, expires: expires)
             return try await reconcile()
         }
@@ -3756,7 +3924,8 @@ actor SessionWorker {
             if namespace == "library" { try await markOwnersDevice(engine) }
             let written: Written
             do {
-                written = try await engine.execute(custody: custody) { engine in
+                // A yes to several records at once is refused before it is signed while someone's version wouldn't show them.
+                written = try await change(on: engine, custody: custody) { engine in
                     try withEntropy(32) { entropy in
                         try engine.beginResolution(namespace: namespace, accept: accept, proposals: proposals, entropy: entropy)
                     }
@@ -4061,6 +4230,7 @@ actor SessionWorker {
         exchanges += 1
         defer {
             exchanges -= 1
+            heldFollowers = nil
             if exchanges == 0, case .draining(let waiter)? = finalExchange {
                 finalExchange = .opening
                 waiter.resume()
@@ -4464,7 +4634,11 @@ actor SessionWorker {
         }
         while let id = next {
             tried.insert(id)
-            do { _ = try await enactChange(id) } catch let refused where Self.staysWaiting(refused) {
+            do { _ = try await LeavingBehindWord.withheld { try await enactChange(id) } }
+            catch let error where Self.leavesOut(error) {
+                leftOutUntil[id] = nowMs + 3_600_000
+                Self.leftOut("a due change", error)
+            } catch let refused where Self.staysWaiting(refused) {
                 // It can't be made as signed, or not by this key alone. It is tried again once this device holds more.
                 if let engine { notHere[id] = try await gated { try await heldNow(engine) } }
                 NSLog("[colophon] a due change of the library's rules did not take effect: %@", String(reflecting: refused))

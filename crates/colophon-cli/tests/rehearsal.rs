@@ -1917,7 +1917,8 @@ fn a_write_that_names_its_basis_moves() {
     ]).to_string()).unwrap();
     let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
     let old = made["account"].as_str().unwrap();
-    rig.owner_ok(&["--as", &format!("{old}/owner"), "namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
+    // This home keeps no list of who follows, so what the device beside the key reads is not known.
+    rig.owner_ok(&["--as", &format!("{old}/owner"), "namespace", "add", "work", "--kinds", kinds.to_str().unwrap(), "--leave-behind"]);
     std::fs::remove_file(&kinds).unwrap();
     let write = |id: &str, payload: Value| {
         let wrote = rig.owner_ok(&["--as", &format!("{id}/device"), "write", "work", "request", &payload.to_string()]);
@@ -2246,10 +2247,10 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     assert!(rig.diag.borrow().iter().any(|line| line.contains("can be left out")));
     let mut env = rig.env(&rig.owner_root);
     let clock = rig.clock.clone();
-    env.confirm = Some(Box::new(move |_| {
+    env.confirm = Some(Rc::new(RefCell::new(move |_: &str| {
         clock.set(clock.get() + 5 * 60 * SEC);
         true
-    }));
+    })));
     let slow = colophon_cli::commands::run(&mut env, &args::parse(&strs(&late)).unwrap()).unwrap_err();
     assert!(slow.exit_code() == 1 && slow.detail().contains("four minutes"), "{slow:?}");
     rig.owner_ok(&["law", "enact", proposal, "--drop-late-writes", "--yes"]);
@@ -2465,7 +2466,7 @@ fn an_answer_signs_what_was_shown_and_is_dated_when_it_came() {
     let address = format!("{} {LOOPBACK_ORIGIN}", made["account"].as_str().unwrap());
     let asked = rig.agent_ok(&["keys", "request", &address, "--label", "Second"]);
     rig.owner_ok(&["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
-    rig.agent_ok(&["status"]);
+    rig.agent_ok(&["sync"]);
     let agent = |name: &str| {
         let asked = rig.ok(&rig.agent_root.join(name), &[
             "request", "--account", made["account"].as_str().unwrap(), "--home", made["home"].as_str().unwrap(),
@@ -2480,13 +2481,13 @@ fn an_answer_signs_what_was_shown_and_is_dated_when_it_came() {
         let mut other = rig.env(&rig.agent_root);
         let meanwhile = meanwhile.map(strs);
         let clock = rig.clock.clone();
-        env.confirm = Some(Box::new(move |_| {
+        env.confirm = Some(Rc::new(RefCell::new(move |_: &str| {
             clock.set(clock.get() + minutes * 60 * SEC);
             if let Some(argv) = &meanwhile {
                 colophon_cli::commands::run(&mut other, &args::parse(argv).unwrap()).unwrap();
             }
             true
-        }));
+        })));
         colophon_cli::commands::run(&mut env, &args::parse(&strs(argv)).unwrap())
     };
     let revision = || rig.owner_ok(&["law", "show"])["law"]["revision"].clone();
@@ -2537,10 +2538,11 @@ fn an_owners_device_makes_the_key_that_is_owed_when_the_other_is_gone() {
     ]);
     // The second desk makes the latest change, and the access it gives ends in a day.
     rig.agent_ok(&["approve", agent["request"].as_str().unwrap(), "--expires", "1d", "--yes"]);
-    // What an owner runs syncs first.
+    // A command that only reads leaves it: `sync` does it.
+    let owner = format!("{account}/owner");
     let sync = |root: &Path| {
         rig.diag.borrow_mut().clear();
-        rig.ok(root, &["keys"]);
+        rig.ok(root, &["--as", &owner, "sync"]);
         rig.diag.borrow().join("\n")
     };
     // Turns are by the clock, and no order repeats. This starts in one of the second desk's, which is gone.
@@ -2704,6 +2706,7 @@ fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
     first_ok(&["keys", "add", &request, "--dry-run"]);
     assert_eq!(first_ok(&["keys"])["keys"].as_array().unwrap().len(), 1, "a preview adds nothing");
     first_ok(&["keys", "add", &request, "--check", &text(&asked, "check"), "--yes"]);
+    rig.agent_ok(&["sync"]);
     assert!(rig.agent_ok(&["read", "notes"]).to_string().contains("One"));
     let founder = text(&first_ok(&["keys"])["keys"].as_array().unwrap().iter().find(|k| k["thisComputer"] == true).unwrap().clone(), "key");
     // With no security key or passkey left to fall back on, removing a key says so.
@@ -2767,6 +2770,7 @@ fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
     let asked = rig.ok(&cosigner, &["keys", "request", &address, "--label", "Cosigner", "--owner"]);
     let request = text(&asked, "request");
     rig.agent_ok(&["keys", "add", &request, "--check", &text(&asked, "check"), "--yes"]);
+    rig.ok(&cosigner, &["sync"]);
     assert_eq!(rig.ok(&cosigner, &["keys"])["together"], true);
     let its_device = text(&rig.ok(&cosigner, &["cosign"])["waiting"][0], "cosign");
     let answer = rig.agent_ok(&["cosign", &its_device, "--yes"]);

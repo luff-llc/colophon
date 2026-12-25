@@ -116,6 +116,11 @@ import os
     @ObservationIgnored var everydayUseTried: [String: Task<Bool, Never>] = [:]
     /// Why the last everyday-use attempt wrote nothing, for tests and the developer's console.
     @ObservationIgnored var everydayUseWhyNot: String?
+    public internal(set) var leavingBehind: LibraryLeavingBehind?
+    /// The last request `allow` saved.
+    @ObservationIgnored var allowedReview: UUID?
+    /// The change `leavingBehind` asks about, to run again when the person goes ahead.
+    @ObservationIgnored var changeLeavingBehind: (@MainActor () async -> Void)?
 
     struct HeldKey: Equatable {
         let note: PendingLibraryKey
@@ -291,6 +296,7 @@ import os
                 ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
         var app = app
         app.now = settings.now
+        app.appName = settings.appName
         // A device asks for what this app writes in the shared catalog too (app settings, purchases), not only the
         // content parts: a device let in without them could never keep a purchase or read the library's defaults.
         let catalog = Set(LibraryCatalog.defaultNamespaces.map(\.namespace))
@@ -606,6 +612,7 @@ import os
                 deviceSecrets: credentials?.deviceSecrets ?? originalApp.keychain.secrets, now: settings.now)
             config.combineSourceOnly = true
             config.scheduler = originalApp.scheduler
+            config.appName = originalApp.appName
             let source = ColophonSession(configuration: config, expectedAccount: id)
             source.stopSync()
             await source.restore()
@@ -1119,7 +1126,9 @@ import os
             try await checkAside(pair)
             let kept = try await openAsideKept(pair.kept)
             try await addHostedKey(.passkey, relyingParty: settings.relyingParty, named: passkeyName(for: pair.kept), to: kept)
-        } catch { notice = failed(error) }
+        } catch {
+            if !asks(error, toRun: { [weak self] in await self?.makePasskeyForBringIn() }) { notice = failed(error) }
+        }
         isWorking = false
         _ = try? await previewCombineAside(pair)
     }
@@ -1259,8 +1268,17 @@ import os
               additions.map(\.namespace) == reviewed.catalogToSetUp else { throw SessionError.destinationChanged }
         try await checkAside(pair)
         try Task.checkCancellation()
-        guard try await kept.worker.ensureCatalog(additions, reviewedMember: member) != nil else {
-            throw SessionError.destinationChanged
+        do {
+            guard try await kept.worker.ensureCatalog(additions, reviewedMember: member) != nil else {
+                throw SessionError.destinationChanged
+            }
+        } catch SessionError.leavesBehind(let who) {
+            // Nothing changed, so the review the person just agreed to still stands for the second run.
+            reviewedAside = reviewed
+            _ = asks(SessionError.leavesBehind(who), toRun: { [weak self] in
+                do { _ = try await self?.prepareCatalog(pair, reviewed: reviewed) } catch { self?.notice = self?.failed(error) }
+            })
+            throw SessionError.leavesBehind(who)
         }
         await kept.refresh()
         try await Self.syncForCombine(kept)
@@ -1299,6 +1317,11 @@ import os
             await refreshJourney()
         } catch is CancellationError {
         } catch {
+            // Nothing changed, so the review the person agreed to still stands for the second run.
+            if asks(error, toRun: { [weak self] in await self?.bringIn(pair) }) {
+                reviewedAside = plan
+                return
+            }
             journey?.failure = journeyFailed(error)
             notice = failed(error)
         }
@@ -1662,6 +1685,7 @@ import os
             now: settings.now)
         config.combineSourceOnly = true
         config.scheduler = kept.scheduler
+        config.appName = kept.appName
         let reader = ColophonSession(configuration: config, expectedAccount: pair.kept)
         reader.stopSync()
         await reader.restore()
@@ -2369,6 +2393,7 @@ import os
             namespaces: member.namespaces, location: .privateContainer(run), privateContainer: run,
             keys: keys, ownerController: NoOwnerHere(), homes: [home], deviceSecrets: MemoryDeviceSecrets(), now: settings.now)
         configuration.scheduler = originalApp.scheduler
+        configuration.appName = originalApp.appName
         configuration.rehearsal = true
         let reader = ColophonJoin(configuration: configuration, account: target.account, home: target.home,
                                   seq: member.seq, head: member.head)
@@ -2941,12 +2966,14 @@ import os
                 let declared = try await candidate.worker.declaredNamespaces()
                 for space in app.namespaces where declared.contains(space) { try await Self.answersReads(candidate, space) }
             }
+            // An app whose own access ended still opens: the open library is where it says so and can give it back.
+            let opens = usable || candidate.ownAccess != nil
             let firstOpenHere = !(launchRecords?.hasRecords ?? false) && !note.apps.contains(settings.appName)
             // A test library's end is read from the loaded library: with the load deferred, after it (`open`).
             let ends = deferred ? nil : await candidate.testLibraryEnd()
             return .opened(DeviceMachine.Opened(
-                library: candidate.libraryID ?? "", member: candidate.memberID, usable: usable,
-                phase: Self.openPhase(candidate.phase, usable: usable), removed: removed,
+                library: candidate.libraryID ?? "", member: candidate.memberID, usable: opens,
+                phase: Self.openPhase(candidate.phase, usable: opens), removed: removed,
                 combinedInto: candidate.combinedInto != nil,
                 testEndsMs: ends.map { Int64($0.timeIntervalSince1970 * 1000) }, sync: sync,
                 // Only the apps that registered with this library on this device: a sibling that is not installed
@@ -3039,7 +3066,7 @@ import os
             case .homeFull: .full
             case .notPaidFor: .needsAccess
             case .accessEnded: .accessEnded
-            case .other: .unnamed
+            case .other, .updateNeeded: .unnamed
             }
         }
         result.unauthorized = session.settledSyncState == .unauthorized
@@ -3284,6 +3311,8 @@ import os
             return .passkeyForAnotherLibrary
         case SessionError.syncRequired, SessionError.publicationUncertain, HomeTransportError.offline, JoinError.rejected(code: "unavailable", detail: _):
             return .notSyncing
+        case SessionError.homeNeedsUpdate(let home):
+            return .homeNeedsUpdate(name: home)
         case JoinError.refused(status: 429, code: _), JoinError.refused(status: 503, code: _):
             return .homeBusy(retryAt: nil)
         case let refused as HomeProvisioning.Refused:
@@ -3358,7 +3387,7 @@ import os
         if keysShowKept { return await makePasskeyForBringIn() }
         // Never nothing: a tap while the library is busy or not open says so.
         guard allowsDeviceLibraryActions, !isWorking, session != nil else { return unavailableAction() }
-        await manage { session in
+        await manage { [self] session in
             guard let account = session.libraryID else { throw SessionError.notReady }
             guard canChangeKeys else {
                 notice = LibraryNotice(kind: .ownerChangesKeys)
@@ -3376,8 +3405,10 @@ import os
                 return
             }
             let context = session.context
-            let endpoint = HomeConfiguration(endpoint: address, transport: app.homeTransport)
+            let endpoint = HomeConfiguration(endpoint: address, label: settings.defaultHomeLabel, transport: app.homeTransport)
             guard endpoint.isAllowed else { throw SessionError.insecureHome }
+            // Before the home is asked to keep anything, and before a passkey is made for it.
+            try await session.worker.checkNewHomes([endpoint])
             let bytes = try await request(account, address)
             let body = SessionWorker.requestBody(bytes)
             guard body.account == account, body.endpoints.contains(where: { SessionWorker.base($0) == SessionWorker.base(address.absoluteString) })
@@ -3550,6 +3581,7 @@ import os
                 state = previous
                 notice = LibraryNotice(kind: kind)
             }
+            if asks(error, toRun: { [weak self] in await self?.signInWithPasskey(typedHome: typedHome) }) { notice = nil }
         }
         passkeySetAside = nil
     }
@@ -3986,13 +4018,24 @@ import os
         return try? app.keychain.account()?.account
     }
 
-    func manage(_ action: (ColophonSession) async throws -> Void) async {
+    /// Runs a change a person started. One that would leave devices behind is kept until they answer (`leavingBehind`).
+    func manage(_ action: @escaping @MainActor (ColophonSession) async throws -> Void) async {
+        do { try await alone { session in try await action(session) } }
+        catch {
+            guard !asks(error, toRun: { [weak self] in await self?.manage(action) }) else { return }
+            notice = failed(error)
+        }
+    }
+
+    /// Runs `action` as the one thing the person does now, or not at all while something else runs.
+    func alone(_ action: (ColophonSession) async throws -> Void) async throws {
         guard allowsDeviceLibraryActions, !isWorking, let session else { return }
         isWorking = true
         notice = nil
+        // A question left open was about an earlier change.
+        keepEveryone()
         defer { isWorking = false }
-        do { try await action(session) }
-        catch { notice = failed(error) }
+        try await action(session)
     }
 
     /// The kind of each failure, in every build. Its detail goes to the developer's console in debug builds only.
@@ -4009,6 +4052,8 @@ import os
         case JoinError.otherRequest: return "JoinError.otherRequest"
         case let error as SessionError:
             if case .invalidCommand = error { return "SessionError.invalidCommand" }
+            if case .leavesBehind = error { return "SessionError.leavesBehind" }
+            if case .homeNeedsUpdate = error { return "SessionError.homeNeedsUpdate" }
             return "SessionError.\(error)"
         case let error as HomeTransportError: return "HomeTransportError.\(Mirror(reflecting: error).children.first?.label ?? "\(error)")"
         case let error as ColophonError:

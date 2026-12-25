@@ -21,6 +21,7 @@ use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::join::{
     check_history_size, history_page_path, parse_history_page, verify_at_head, AtHead,
 };
+use colophon_core::v05::readers::{header_value, HEADER};
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::calls::{
     finish_history_read, prepare_history_read, prepare_key_history_read, HistoryReadSpec, RequestSpec,
@@ -319,8 +320,8 @@ fn start(
         env.say(&format!("The home names {shown}."));
         if !accept_unpinned {
             let asked = "Join it anyway, trusting this home? [y/N] ".to_string();
-            let yes = match env.confirm.as_mut() {
-                Some(ask) => ask(&asked),
+            let yes = match env.confirm.as_ref() {
+                Some(ask) => (ask.borrow_mut())(&asked),
                 None => {
                     return Err(CliError::Usage(
                         "a home's address needs --accept-unpinned when there is no terminal to \
@@ -443,7 +444,10 @@ pub(crate) fn post_request(env: &mut Env, home: &str, raw: &[u8]) -> bool {
     let r = env.send(&HttpRequest {
         method: Method::Post,
         url: format!("{}/requests", home.trim_end_matches('/')),
-        headers: vec![("Content-Type".into(), "application/json".into())],
+        headers: vec![
+            ("Content-Type".into(), "application/json".into()),
+            (HEADER.into(), header_value(crate::host::APP, env!("CARGO_PKG_VERSION"))),
+        ],
         body: raw.to_vec(),
     });
     matches!(r, Ok(r) if r.status == 200 || r.status == 201)
@@ -579,10 +583,11 @@ pub(crate) fn read_history(
         let r = env.send(&HttpRequest {
             method: Method::Get,
             url: prepared.url().to_string(),
-            headers: vec![(
-                "Authorization".into(),
-                format!("Colophon {}", encode_base64url(&call)),
-            )],
+            headers: vec![
+                ("Authorization".into(), format!("Colophon {}", encode_base64url(&call))),
+                // Said from the first call on, or the home would take it for an older app's.
+                (HEADER.into(), header_value(crate::host::APP, env!("CARGO_PKG_VERSION"))),
+            ],
             body: vec![],
         })?;
         match r.status {

@@ -101,6 +101,21 @@ pub enum Reason {
     },
     /// A newer version of an app changed the library.
     UpdateRequired,
+    /// The library has changes this app has not been able to read for a while. Nothing is lost and
+    /// what is here still works; the newer changes don't arrive, and a newer version usually helps.
+    #[serde(rename_all = "camelCase")]
+    CannotFollow {
+        /// Since when.
+        since_ms: i64,
+    },
+    /// The library is open on this device, but this app may no longer use its own part of it.
+    #[serde(rename_all = "camelCase")]
+    AppAccessEnded {
+        /// When, from the verified history, when known.
+        since_ms: Option<i64>,
+        /// Someone took it away; otherwise it ran out.
+        removed: bool,
+    },
     /// This device's keys can't be used right now.
     KeysUnavailable,
     /// The device is full.
@@ -174,7 +189,10 @@ impl Reason {
             | WriteRefused
             | ChangedSinceSeen
             | ForAnotherLibrary
-            | InvalidChange => StillWorks::Everything,
+            | InvalidChange
+            | CannotFollow { .. } => StillWorks::Everything,
+            // What it may no longer use, it may not show either.
+            AppAccessEnded { .. } => StillWorks::Nothing,
             TooManyWaiting => StillWorks::ReadingOnDevice,
             UpdateRequired | HomeGone | TestLibraryEnded { .. } => StillWorks::ReadingOnDevice,
             Removed { can_still_read, .. } => {
@@ -210,11 +228,11 @@ impl Reason {
                 }
                 HomeRefusal::Unnamed => WayOn::TryAgain,
             },
-            UpdateRequired => WayOn::Update,
+            UpdateRequired | CannotFollow { .. } => WayOn::Update,
             KeysUnavailable => WayOn::UnlockDevice,
             DeviceFull => WayOn::FreeSpace,
             HomeGone | TestLibraryEnded { .. } => WayOn::LeaveLibrary,
-            Removed { .. } | WriteRefused => WayOn::AskKeyHolder,
+            Removed { .. } | AppAccessEnded { .. } | WriteRefused => WayOn::AskKeyHolder,
             TooManyWaiting => WayOn::WaitsByItself { retry_at_ms: None },
             ForAnotherLibrary => WayOn::Nothing,
             ChangedSinceSeen | InvalidChange => WayOn::TryAgain,

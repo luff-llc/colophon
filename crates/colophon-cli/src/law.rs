@@ -12,6 +12,7 @@ use colophon_core::v05::account::{
     admitted_request, Account, Admission, HomeRequestFetched, LawChange, LawEvidence, LawView, PendingAction,
 };
 use colophon_core::v05::encoding::encode_base64;
+use colophon_core::v05::readers::{self, LeftBehind};
 use colophon_core::v05::write::SignatureResult;
 use colophon_law::file::{parse_json, parse_law};
 use colophon_law::Law;
@@ -99,6 +100,7 @@ impl Session {
         // owner's completes it: nothing is stored in the library until then.
         let account = self.engine.account();
         if !account.law_votes_suffice(evidence.change(), evidence.signers()) {
+            crate::behind::settle(&self.evidence_leaves(&evidence))?;
             return Err(crate::cosign::ask(self, &evidence, &signature.signature)?);
         }
         let action = account.begin_law(evidence, vec![signature])?;
@@ -117,6 +119,41 @@ impl Session {
         let waits = matches!(evidence.change(), LawChange::Propose(_));
         self.adopt(evidence)?;
         Ok(waits.then(|| self.engine.account().head().1))
+    }
+
+    /// Whom a change of law would leave behind, before anyone signs it. What it asks of its
+    /// readers is read off the change as the entry will carry it.
+    fn evidence_leaves(&self, evidence: &LawEvidence) -> Vec<LeftBehind> {
+        let account = self.engine.account();
+        let operation = match evidence.change() {
+            LawChange::Admit(_) => "admit",
+            LawChange::End => "end",
+            LawChange::Leave { .. } => "leave",
+            _ => "amend",
+        };
+        let mut body = json!({"kind": "law", "operation": operation});
+        let carried = account.law_change_json(evidence).unwrap_or_default();
+        for field in ["law", "accounts", "members", "access", "removed", "retained", "founded", "links", "proofs"] {
+            let empty = match &carried[field] {
+                Value::Null => true,
+                Value::Array(a) => a.is_empty(),
+                Value::Object(o) => o.is_empty(),
+                _ => false,
+            };
+            if !empty {
+                body[field] = carried[field].clone();
+            }
+        }
+        let rows = self.engine.listed_readers().unwrap_or_default().readers;
+        readers::left_behind(account, &rows, self.app(), readers::needs(&body))
+    }
+
+    /// Show a dry run whom the named act would leave behind.
+    pub(crate) fn foresee(&self, act: &str, args: &Value) {
+        // What stops the act itself is said when it is made.
+        if let Ok(evidence) = self.act_evidence(act, args) {
+            crate::behind::show(&self.evidence_leaves(&evidence));
+        }
     }
 
     /// A named act that lets nobody in. Giving a member more is also open to a key that may do

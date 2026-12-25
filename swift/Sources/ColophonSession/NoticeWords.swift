@@ -55,5 +55,12 @@ enum NoticeWords {
     static let offline = "Couldn’t reach your home, so nothing was sent. Try again when this device is online."
     static let needsKey = "Only a device that can change your library’s keys can do this, such as the one that made it."
     static let changed = "Your library changed while this was open. Look at it again and try once more."
+    static let leavesBehind = "Some of your devices couldn’t follow your library after this, so nothing changed. Update the app on them, then try again."
+    static let wontShow = "Some of your devices wouldn’t show this, so nothing changed. Update the app on them, then try again."
+    /// `home` is its name; empty when it isn't known.
+    static func homeNeedsUpdate(_ home: String) -> String {
+        let named = home.isEmpty ? "Your library’s home" : "“\(home)”"
+        return "\(named) needs an update first. It couldn’t read your library after this, so nothing changed."
+    }
     static let didNotFinish = "That didn’t finish. Nothing changed. Try again."
 }

@@ -1831,6 +1831,57 @@ impl AccountEngine {
     pub fn law_show_json(&self) -> Result<String, AccountError> {
         self.run_early(|e| law_view(e.account().law_show()))
     }
+    /// Name the app this engine runs in (its name and version), for homes that keep who follows
+    /// the library. Set once, right after the engine opens.
+    pub fn set_app(&self, app: String, version: String) -> Result<(), AccountError> {
+        self.run_early(|e| {
+            e.set_app(&app, &version);
+            Ok(())
+        })
+    }
+    /// Everyone in the library its homes have noted, newest call first: an array of `{"id",
+    /// "key", "label", "app", "version", "lastMs", "behind", "sinceMs", "follows"}`, `follows`
+    /// one of `current`, `away`, `stuck` and `needsUpdate`. Empty until a home has said.
+    pub fn readers_json(&self) -> Result<String, AccountError> {
+        self.run_early(|e| Ok(serde_json::json!(e.readers()).to_string()))
+    }
+    /// Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
+    /// "version", "lastMs", "follows"}`, empty for almost every action. Show them to a person and call the
+    /// action's `leave_behind` when they go ahead; finishing is refused otherwise
+    /// (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead.
+    pub fn left_behind_json(&self, action: &AccountAction) -> Result<String, AccountError> {
+        self.run_early(|e| {
+            let st = action.st.lock()?;
+            let left = st
+                .pending
+                .as_ref()
+                .map(|p| e.left_behind(p))
+                .unwrap_or_default();
+            Ok(serde_json::json!(left).to_string())
+        })
+    }
+    /// The name of the home that can't read what `action` writes, or none. Finishing is refused
+    /// (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it.
+    pub fn home_behind(&self, action: &AccountAction) -> Result<Option<String>, AccountError> {
+        self.run_early(|e| {
+            let st = action.st.lock()?;
+            Ok(st.pending.as_ref().and_then(|p| e.home_behind(p)).map(|h| h.label))
+        })
+    }
+    /// What a home about to keep this library, or a device about to be let in, has to read. Compare
+    /// it with `account_reads_of` what that one says.
+    pub fn library_needs(&self) -> Result<u32, AccountError> {
+        self.run_early(|e| Ok(e.library_needs()))
+    }
+    /// Whether every version in use on the library's devices reads the packed storage format.
+    pub fn may_pack(&self) -> Result<bool, AccountError> {
+        self.run_early(|e| Ok(e.may_pack()))
+    }
+    /// Since when this engine has got no further though a home has more of the history
+    /// (milliseconds), or none. Say so after an hour: a newer version of the app usually helps.
+    pub fn cannot_follow_since(&self) -> Result<Option<i64>, AccountError> {
+        self.run_early(|e| Ok(e.cannot_follow().map(|c| c.since_ms)))
+    }
     /// The graph of the libraries and keys the law names: `{"mermaid", "text"}`.
     pub fn law_graph_json(&self) -> Result<String, AccountError> {
         self.run(|e| law_view(e.account().law_graph()))

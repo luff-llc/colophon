@@ -53,6 +53,7 @@ final class Relay: Sendable {
         precondition(port > 0, "start the relay before using its address")
         return "127.0.0.1:\(port)/v1/libraries/home"
     }
+    var isStarted: Bool { boundPort.withLock { $0 } > 0 }
     private var clockFile: URL { dir.appendingPathComponent("clock") }
     func touch() { try? String(Int64(Date().timeIntervalSince1970 * 1000)).write(to: clockFile, atomically: true, encoding: .utf8) }
 
@@ -124,6 +125,8 @@ final class Relay: Sendable {
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
             relay.touch()
             guard request.url.hasPrefix(relay.base) else { throw URLError(.unsupportedURL) }
+            // A session asks a home what it reads before it makes a library there; this one starts for that library.
+            guard relay.isStarted else { throw HomeTransportError.offline("the relay has not started") }
             let local = "http://\(relay.local)" + request.url.dropFirst(relay.base.count)
             return try await inner.send(HttpRequest(ticket: request.ticket, home: request.home, method: request.method, url: local, headers: request.headers, body: request.body))
         }

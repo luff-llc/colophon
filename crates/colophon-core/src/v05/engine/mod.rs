@@ -28,6 +28,7 @@ pub use crate::engine::RecordSource;
 use crate::model::{Denial, LedgerEntry, OperationView, Outcome};
 use crate::v05::account::{Account, Changes, Identity, Incoming, ListGroup, Status, SuggestList};
 use crate::v05::history::Objects;
+use crate::v05::readers;
 use crate::v05::records::{HeldRecord, OperationHeader};
 use crate::v05::suggest::{self, ChatApp};
 use crate::v05::write::SignatureResult;
@@ -1862,6 +1863,22 @@ impl<S: RecordSource> Engine<S> {
         signatures: Vec<SignatureResult>,
     ) -> Result<Written> {
         self.check_ready()?;
+        if let Some(home) = self.home_behind(&action) {
+            return Err(crate::v05::Failure::Unavailable(format!(
+                "homeNeedsUpdate: {} can't read this change until it is updated",
+                home.label
+            )));
+        }
+        if !action.leaves_behind {
+            let left = self.left_behind(&action);
+            let now = self.account.now_ms();
+            if !left.is_empty() && readers::any_in_use(&left, self.listed_readers().as_ref(), now) {
+                return Err(crate::v05::Failure::Unavailable(format!(
+                    "leavesBehind: {} who read this library couldn't read this change",
+                    left.len()
+                )));
+            }
+        }
         let retained = std::mem::take(&mut action.retained);
         let f = self.account.finish(action, signatures)?;
         self.written_with_retained(f, retained)

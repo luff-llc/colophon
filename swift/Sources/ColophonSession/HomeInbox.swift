@@ -29,6 +29,9 @@ public enum HomeInbox {
         public var request: Data
         public var asked: Date
         public var ends: Date
+        /// What the app that posted it says it reads (`accountReadsOf`), for a warning before it is let in and for nothing
+        /// else. Nil when it said nothing, or the home doesn't tell.
+        public var reads: UInt32? = nil
     }
 
     /// An open meeting.
@@ -40,8 +43,10 @@ public enum HomeInbox {
         public var answer: (account: String, home: URL, from: String)?
         /// The new device's signed request for that library, once sent.
         public var request: Data?
+        /// What the new device's app says it reads, as `Entry.reads`.
+        public var reads: UInt32? = nil
         public static func == (a: Meeting, b: Meeting) -> Bool {
-            a.label == b.label && a.ends == b.ends && a.request == b.request
+            a.label == b.label && a.ends == b.ends && a.request == b.request && a.reads == b.reads
                 && a.answer?.account == b.answer?.account && a.answer?.home == b.answer?.home && a.answer?.from == b.answer?.from
         }
     }
@@ -105,12 +110,13 @@ public enum HomeInbox {
     }
 
     private static func send(_ transport: any HomeTransport, _ method: HttpMethod, _ url: String, authorization: String? = nil,
-                             body: Data = Data()) async throws -> HttpAnswer {
+                             reads: String? = nil, body: Data = Data()) async throws -> HttpAnswer {
         guard let parsed = URL(string: url), HomeLimits.isAllowed(parsed, allowingLoopbackHTTP: false) || isLoopbackTest(parsed) else {
             throw HomeTransportError.insecureEndpoint(url)
         }
         var headers: [Header] = []
         if method != .get { headers.append(Header(name: "Content-Type", value: "application/json")) }
+        if let reads { headers.append(Header(name: LibraryReads.header, value: reads)) }
         if let authorization { headers.append(Header(name: "Authorization", value: authorization)) }
         let answer = try await transport.send(HttpRequest(ticket: 0, home: "", method: method, url: url, headers: headers, body: body))
         guard answer.body.count <= 1 << 20 else { throw HomeTransportError.responseTooLarge(limit: 1 << 20) }
@@ -131,14 +137,17 @@ public enum HomeInbox {
     private static func date(_ value: Any?) -> Date? {
         (value as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
     }
+    private static func reads(_ fields: [String: Any]) -> UInt32? { (fields["reads"] as? NSNumber)?.uint32Value }
     private static func status(_ fields: [String: Any]) -> Status? {
         guard let asked = date(fields["askedMs"]), let ends = date(fields["endsMs"]) else { return nil }
         return Status(asked: asked, ends: ends, declined: date(fields["declinedMs"]))
     }
 
-    /// Posts this device's signed request to its library's home (`base`, the library's place there).
-    public static func post(request: Data, base: URL, transport: any HomeTransport) async throws -> Status {
-        let answer = try await send(transport, .post, trimmed(base) + "/requests", body: request)
+    /// Posts this device's signed request to its library's home (`base`, the library's place there). `reads` is what this
+    /// app reads (`accountReadsHeader(app:version:)`): the home keeps it beside the request, so whoever lets this device in
+    /// is told when the app is too old for the library.
+    public static func post(request: Data, base: URL, transport: any HomeTransport, reads: String? = nil) async throws -> Status {
+        let answer = try await send(transport, .post, trimmed(base) + "/requests", reads: reads, body: request)
         guard answer.status == 200 || answer.status == 201, let status = status(object(answer)) else { throw failure(answer) }
         return status
     }
@@ -159,7 +168,7 @@ public enum HomeInbox {
         return rows.compactMap { row in
             guard let id = row["id"] as? String, let text = row["request"] as? String, let request = Data(base64Encoded: text),
                   let asked = date(row["askedMs"]), let ends = date(row["endsMs"]) else { return nil }
-            return Entry(id: id, request: request, asked: asked, ends: ends)
+            return Entry(id: id, request: request, asked: asked, ends: ends, reads: reads(row))
         }
     }
 
@@ -180,6 +189,7 @@ public enum HomeInbox {
             meeting.answer = (account, home, from)
         }
         meeting.request = (fields["request"] as? String).flatMap { Data(base64Encoded: $0) }
+        meeting.reads = reads(fields)
         return meeting
     }
     private static func json(_ value: [String: String]) -> Data {
@@ -203,8 +213,9 @@ public enum HomeInbox {
         guard answer.status == 200, let meeting = meeting(object(answer)) else { throw failure(answer) }
         return meeting
     }
-    public static func deliverMeeting(id: String, request: Data, place: String, transport: any HomeTransport) async throws {
-        let answer = try await send(transport, .post, "\(place)/\(id)/request", body: request)
+    /// Sends this device's signed request to the device that answered. `reads` as for `post`.
+    public static func deliverMeeting(id: String, request: Data, place: String, transport: any HomeTransport, reads: String? = nil) async throws {
+        let answer = try await send(transport, .post, "\(place)/\(id)/request", reads: reads, body: request)
         guard answer.status == 200 else { throw failure(answer) }
     }
     public static func closeMeeting(id: String, place: String, transport: any HomeTransport) async {

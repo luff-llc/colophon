@@ -466,7 +466,7 @@ fn a_change_that_came_second_is_told_with_what_waits() {
 fn came_second(ours: &str, theirs: &str, more: usize) {
     let case = format!("{ours}, {theirs}, {more}");
     let mut w = world();
-    w.s.sim.require_calls = true;
+    (w.s.sim.require_calls, w.s.sim.up_to_date) = (true, true);
     let (home, d, laptop, phone) = (w.s.home.clone(), w.s.f.d.clone(), w.laptop_id.clone(), w.phone_id.clone());
     let (one_src, two_src) = (device_source(&w.s), device_source(&w.s));
     let mut one = controller_engine(&w.s.f, &w.host, &one_src, &d, NOW);
@@ -626,6 +626,7 @@ impl Wire for Overtaken<'_> {
 #[test]
 fn a_home_that_refuses_a_change_is_sent_nothing_written_under_it() {
     let mut w = world();
+    w.s.sim.up_to_date = true;
     let (home, d, laptop, phone) = (w.s.home.clone(), w.s.f.d.clone(), w.laptop_id.clone(), w.phone_id.clone());
     let (one_src, two_src) = (device_source(&w.s), device_source(&w.s));
     let mut one = controller_engine(&w.s.f, &w.host, &one_src, &d, NOW);

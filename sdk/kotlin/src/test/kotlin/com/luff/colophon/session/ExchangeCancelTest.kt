@@ -30,12 +30,15 @@ class ExchangeCancelTest {
         val homeKeys = SoftwareKeys()
         val seen = Collections.synchronizedList(ArrayList<String>())
         val firstRequest = CompletableDeferred<Unit>()
+        var asked = false
         val transport = HomeTransport { request ->
+            if (!asked) return@HomeTransport emptyNewHome()
             seen.add("${request.method} ${request.url}")
             if (seen.size == 1) { firstRequest.complete(Unit); awaitCancellation() }
             HttpAnswer(503u, listOf(), ByteArray(0))
         }
         val home = HomeConfiguration(endpoint, request = { account ->
+            asked = true
             val p = homeKeys.publicKeys()
             val spec = RequestSpec(account, p.signing, p.agreement, "Fake home", AccountMemberKind.SERVER, "{\"serves\":[\"home\"]}",
                 accountFormatDate(System.currentTimeMillis() - 5_000), null, null, listOf(endpoint))
@@ -70,7 +73,7 @@ class ExchangeCancelTest {
             val spec = RequestSpec(account, p.signing, p.agreement, "Fake home", AccountMemberKind.SERVER, "{\"serves\":[\"home\"]}",
                 accountFormatDate(System.currentTimeMillis() - 5_000), null, null, listOf(endpoint))
             AccountRequest.prepare(spec).use { r -> r.finish(Signature(homeKeys.sign(r.step().body), null, null)).raw }
-        }, transport = HomeTransport { HttpAnswer(503u, listOf(), ByteArray(0)) })
+        }, transport = HomeTransport { emptyNewHome().copy(status = 503u) })
         val d = Device(homes = listOf(home), createWithoutHome = false)
         try {
             d.session.create()

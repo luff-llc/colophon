@@ -58,6 +58,8 @@ import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountKeyId
 import com.luff.colophon.accountNewKeyStatement
 import com.luff.colophon.accountProvenKeyJson
+import com.luff.colophon.accountReadsHeader
+import com.luff.colophon.accountReadsOf
 import com.luff.colophon.accountRequestInfo
 import com.luff.colophon.accountVerifyHistory
 import kotlinx.coroutines.CoroutineDispatcher
@@ -89,6 +91,8 @@ internal data class SessionSnapshot(
     val controllers: List<Controller> = listOf(),
     /** The slots that open the library with keys still in it, each the set of its keys' IDs, holding a key that changes keys. */
     val ownerSlots: List<Set<String>> = listOf(),
+    val readers: List<LibraryReader> = listOf(),
+    val cannotFollowSinceMs: Long? = null,
 ) {
     val usable: Boolean get() = phase.usable
 }
@@ -277,6 +281,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 identity = AccountIdentity(AccountIdentityKind.MEMBER, keyId), account = account,
                 namespaces = configuration.libraryNamespaces, saved = saved, deviceKey = key, nowMs = nowMs)
         }
+        named(opened)
         if (locked) { opened.lock(); throw AccountException.Locked("locked", "the session was locked while it opened") }
         engine = opened; accountId = account
         // A member that is not approved yet holds no keys; the records can still be read and the exchange can still
@@ -285,6 +290,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (journal.account == null) { journal.account = account; saveJournal() }
         unlockIfPossible()
     }
+
+    /** Tells the engine which app it runs in, for the homes' notes of who follows the library. */
+    private suspend fun named(engine: ColophonEngine) = engine.run { it.setApp(configuration.appName, configuration.appVersion) }
 
     private suspend fun refreshEngine(entries: List<MediumEntry>) {
         val engine = engine ?: return
@@ -332,11 +340,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private fun snapshot(phase: SessionPhase, members: List<AccountMember> = listOf(), requests: List<AccessRequest> = listOf(),
                          notices: SessionNotices = SessionNotices.empty, revisions: Map<String, ULong> = mapOf(), homes: List<Home> = listOf(),
                          duties: HostDuties = HostDuties(), combinedInto: LibrarySuccessor? = null,
-                         controllers: List<Controller> = listOf(), ownerSlots: List<Set<String>> = listOf()): SessionSnapshot {
+                         controllers: List<Controller> = listOf(), ownerSlots: List<Set<String>> = listOf(),
+                         readers: List<LibraryReader> = listOf(), cannotFollowSinceMs: Long? = null): SessionSnapshot {
         if (phase != lastPhase || revisions != lastRevisions) revision++
         lastPhase = phase; lastRevisions = revisions
         return SessionSnapshot(phase, revision, revisions, accountId, memberId, members, requests, notices, homes, duties, combinedInto,
-            controllers, ownerSlots)
+            controllers, ownerSlots, readers, cannotFollowSinceMs)
     }
 
     /**
@@ -399,7 +408,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val controllers = engine.run { it.controllers() }
         val ownerSlots = usableOwnerSlots(controllers, engine.run { it.slots() })
         return snapshot(phase, members, pending, notices, if (phase == SessionPhase.Ready) revisions else mapOf(), homes, duties, successor,
-            controllers, ownerSlots)
+            controllers, ownerSlots, LibraryReader.list(engine.run { it.readersJson() }), engine.run { it.cannotFollowSince() })
     }
 
     /** Slots whose keys are all still in the library and that hold a key that changes keys: what removing a key keeps. */
@@ -704,6 +713,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 namespaces = listOf(), saved = null, deviceKey = key, nowMs = nowMs)
         })
         try {
+            named(owner)
+            owner.follower = engine
             if (owner.run { it.controllers() }.none { it.id == ownerId }) throw SessionError.OwnerRequired()
             if (expected != null && (locked || expected !== engine)) throw SessionError.StaleRevision()
             val answered = journal.shownTransitions
@@ -822,20 +833,23 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /**
      * After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody and
      * it is its turn (`upkeepFallsTo`), so two never record the same thing at once. Whether anything
-     * was made, which the next exchange publishes.
+     * was made, which the next exchange publishes. One that would leave someone behind, or that a home can't read, waits.
      */
-    suspend fun keepUp(): Boolean = gated {
+    suspend fun keepUp(): Boolean = byItself { gated {
         val engine = engine
         if (engine == null || locked) return@gated false
         val ownerId = silentOwner(engine) ?: return@gated false
         // The device's own engine says whether anything is due, so the owner's is opened only then.
-        val due = try { engine.run { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) }?.use { true } ?: false } }
+        val due = try { engine.mayMakeByItself { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } }
         catch (_: AccountException.Refused) { false } catch (_: AccountException.Malformed) { false }
         if (!due || !engine.run { it.upkeepFallsTo(ownerId) }) return@gated false
         var made = false
-        withOwner { owner, custody, id -> upkeep(owner, custody, id) { persist(it, owner); made = true } }
+        try { withOwner { owner, custody, id -> upkeep(owner, custody, id) { persist(it, owner); made = true } } }
+        catch (_: SessionError.LeavesBehind) {} catch (_: SessionError.HomeNeedsUpdate) {}
         made
-    }
+    } }
+    /** What this device writes without being asked: what a person agreed to for the change around it doesn't count here. */
+    private suspend fun <T> byItself(body: suspend () -> T): T = withContext(LeavingBehindChosen(emptySet())) { body() }
     /** This device's owner key, if it opens the library alone and asks nobody. */
     private suspend fun silentOwner(engine: ColophonEngine): String? {
         val ownerId = ownerId() ?: return null
@@ -851,14 +865,19 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private fun waitingChanges(engine: com.luff.colophon.AccountEngine): List<WaitingChange> = WaitingChange.list(engine.lawWaitingJson())
     /**
      * The next change this device's owner key signed whose delay has passed. One device does it, so two never race to
-     * record the same change. One that would ask a person for a passkey waits for [enactChange].
+     * record the same change. One that would ask a person for a passkey, or leave someone behind, waits for [enactChange];
+     * one that a home can't read waits for that home's update.
      */
     private suspend fun nextOwnDue(tried: Set<String>): String? {
         val engine = engine ?: return null
         val ownerId = silentOwner(engine) ?: return null
         val due = due(engine, ownerId) { false }.filter { it.id !in tried }.ifEmpty { return null }
         val held = heldNow(engine)
-        return due.firstOrNull { notHere[it.id] != held }?.id
+        return due.firstOrNull { change ->
+            notHere[change.id] != held &&
+                // What can't be started on this engine is judged with the owner's, in [enactChange].
+                try { engine.mayMakeByItself { it.beginLawEnact(change.id, ByteArray(0)) } } catch (_: AccountException) { true }
+        }?.id
     }
     /**
      * What a refusal to put a change in force was judged by: the library's head, how much this device holds, and which
@@ -1098,6 +1117,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 namespaces = listOf(), saved = null, deviceKey = secret, nowMs = nowMs)
         })
         try {
+            named(owner)
+            owner.follower = engine
             owner.run { it.acceptSeedTransfer(key, pairing, sealed) }
             owner.run { it.load() }
             // The device that let this key in has usually given it its slot already.
@@ -1147,8 +1168,17 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             // Its refusals again: the library may have moved on.
             reconcile()
             dueToAppoint(homes, adding, addedId)
+            checkNewHomes(homes)
             appoint(homes, adding, addedId)
         }
+    }
+    /** What a home, or an app about to be let in, has to read to follow this library; zero when any version does. */
+    suspend fun libraryNeeds(): UInt = onLane { requireEngine().run { it.libraryNeeds() } }
+    /** Refuses, before anything is asked of them or signed, those of [homes] not in the library yet that can't read it. */
+    suspend fun checkNewHomes(homes: List<HomeConfiguration>) {
+        val need = libraryNeeds()
+        val current = requireEngine().run { it.homes() }
+        for (home in homes) if (current.none { it.status == HomeStatus.HOME && covers(it.endpoints, home) }) HomeReads.check(home, need)
     }
     private fun covers(endpoints: List<String>, configured: HomeConfiguration) = endpoints.any { it.trim('/') == configured.endpoint.trim('/') }
     /** The due changes that let in these homes or this key. A key already here, or waiting, with another label or standing is refused. */
@@ -1249,6 +1279,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (engine != null || journal.account != null || storage().listing().any { it.path.startsWith("authority/") }) throw SessionError.DestinationChanged()
         if (configuration.homes.isEmpty() && !configuration.createWithoutHome) throw SessionError.NoHome()
         if (!configuration.homes.all { it.isAllowed }) throw SessionError.InsecureHome()
+        // A new library asks its homes to read what this build does.
+        val need = accountReadsOf(accountReadsHeader(configuration.appName, configuration.appVersion))
+        for (home in configuration.homes) if (home.request != null)
+            HomeReads.check(home, need, expires?.libraryEndpoint(HomeReads.NO_LIBRARY) ?: home.endpoint)
         journal.left = false
         var custody = ownerCustody()
         val ownerKey = configuration.ownerController.keyDescriptor()
@@ -1285,6 +1319,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     account = created.account, identity = AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId),
                     namespaces = configuration.libraryNamespaces, deviceKey = key, nowMs = nowMs)
             })
+            named(owner)
             setUpFirstDevice(owner, created.account, ownerId, custody, expires)
         }
         reconcile()
@@ -1805,7 +1840,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
 
     /** Records transitions that came due (§8.7) and puts in force the changes of law this device signed that are due. A schedule calls it; refresh calls it too. */
-    suspend fun recordDue(): SessionSnapshot {
+    suspend fun recordDue(): SessionSnapshot = byItself { recordAllDue() }
+    private suspend fun recordAllDue(): SessionSnapshot {
         val tried = HashSet<String>()
         var next = gated {
             val engine = engine
@@ -1822,6 +1858,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 // A home could not be heard, or the library moved on meanwhile: it stays waiting for the next time.
             } catch (_: HomeTransportException.Offline) {
             } catch (_: SessionError.StaleRevision) {
+            } catch (_: SessionError.LeavesBehind) { // It waits for a person.
+            } catch (_: SessionError.HomeNeedsUpdate) {
             } catch (refused: Exception) {
                 if (refused !is AccountException && refused !is SessionError.InvalidCommand) throw refused
                 // It can't be made as signed, or not by this key alone. It is tried again once this device holds more.

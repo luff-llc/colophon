@@ -557,7 +557,12 @@ public struct ColophonJoin: Sendable {
     private func get(_ path: String, authorization: String?) async throws -> HttpAnswer {
         let url = base + path
         guard homeConfiguration.isAllowed else { throw HomeTransportError.insecureEndpoint(homeConfiguration.endpoint.absoluteString) }
-        let headers = authorization.map { [Header(name: "Authorization", value: $0)] } ?? []
+        // A signed read says what this app reads, as the session's do, or the home would take it for an older app's.
+        let headers = authorization.map {
+            [Header(name: "Authorization", value: $0),
+             Header(name: LibraryReads.header, value: accountReadsHeader(app: configuration.appName ?? SessionConfiguration.bundleAppName,
+                                                                         version: SessionConfiguration.bundleAppVersion))]
+        } ?? []
         let answer = try await homeConfiguration.transport.send(HttpRequest(ticket: 0, home: "", method: .get, url: url, headers: headers, body: Data()))
         let limit = HomeLimits.responseBytes(for: url)
         if answer.body.count > limit { throw HomeTransportError.responseTooLarge(limit: limit) }

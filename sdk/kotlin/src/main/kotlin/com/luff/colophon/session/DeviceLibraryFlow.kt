@@ -143,7 +143,9 @@ sealed class LibraryFlowState {
      * This app was removed from the library by another device or the passkey. [session] still reads what this device
      * holds. Ways on: [DeviceLibraryFlow.askAgain] (the same library) or [DeviceLibraryFlow.leave] then a new one.
      */
-    class Removed(val session: ColophonSession, val sinceMs: Long? = null, val unsentItems: Int? = null) : LibraryFlowState()
+    class Removed(val session: ColophonSession, val sinceMs: Long? = null, val unsentItems: Int? = null,
+                  /** Only this app lost its access: the device's other apps are still in, or the access ran out. */
+                  val ownAccessEnded: LibraryOwnAccessEnded? = null) : LibraryFlowState()
     /**
      * A test library whose end ([endedMs]; null when not known) has passed: it no longer syncs. What is on the device
      * stays. The way on is [DeviceLibraryFlow.leave], then a new library.
@@ -203,7 +205,8 @@ class DeviceLibraryFlow(
     private val _letInProblem = MutableStateFlow<LetInProblem?>(null)
     val letInProblem: StateFlow<LetInProblem?> = _letInProblem.asStateFlow()
     private var pendingApproval: PendingApproval? = null
-    private class PendingApproval(val asking: DeviceAsking, val request: AccessRequest, val pairing: AccountPairing)
+    /** [readAtMs]: when [read] was asked for it. A person's answer counts for ten minutes from then ([REVIEW_MS]). */
+    private class PendingApproval(val asking: DeviceAsking, val request: AccessRequest, val pairing: AccountPairing, val readAtMs: Long)
     /** The core's device machine: every launch decision is its (`colophon_core::device`); this flow performs and shows. */
     private val machine = DeviceMachine()
     /** The libraries other apps here are in, from the last launch's facts: what Needs Passkey and Choose Library name. */
@@ -245,6 +248,23 @@ class DeviceLibraryFlow(
     }
 
     fun dismissNotice() { _notice.value = null }
+
+    /** The change that waits, as it was asked, beside what the person is asked about it. */
+    private var heldChange: (suspend () -> Unit)? = null
+    private val _leavingBehind = MutableStateFlow<LibraryLeavingBehind?>(null)
+    /** A change that waits for the person: some devices couldn't follow the library after it. Nothing has changed yet. */
+    val leavingBehind: StateFlow<LibraryLeavingBehind?> = _leavingBehind.asStateFlow()
+
+    /** The person was shown [leavingBehind] and goes ahead: the same change runs again. */
+    suspend fun continueLeavingBehind() {
+        val who = _leavingBehind.value?.who ?: return
+        val change = heldChange ?: return
+        keepEveryone()
+        act(change) { leavingBehind(who) { change() } }
+    }
+
+    /** The person keeps everyone: the change is dropped, and nothing changed. */
+    fun keepEveryone() { heldChange = null; _leavingBehind.value = null }
 
     suspend fun start() = act { launch() }
 
@@ -312,6 +332,7 @@ class DeviceLibraryFlow(
     /** [body]'s event, or the machine's Failed with the fault of what it threw. */
     private suspend fun attempt(body: suspend () -> Map<String, Any?>): Map<String, Any?> =
         try { body() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (e is SessionError.HomeNeedsUpdate) _notice.value = LibraryFlowNotice.HomeNeedsUpdate(e.home)
             DeviceMachine.Events.failed(if (passkeys.isCancellation(e)) DeviceMachine.Fault.PasskeyCancelled else DeviceMachine.fault(e))
         }
 
@@ -510,7 +531,34 @@ class DeviceLibraryFlow(
     /** The removed state, dated by the entry that removed this app when the history dates it. */
     private fun removed(session: ColophonSession): LibraryFlowState.Removed {
         val seq = session.state.value.members.firstOrNull { it.id == session.memberId }?.revokedAt?.toLong()
-        return LibraryFlowState.Removed(session, seq?.let { _entryDates.value[it] }, unsentItems(session))
+        return LibraryFlowState.Removed(session, seq?.let { _entryDates.value[it] }, unsentItems(session), ownAccessEnded(session.state.value))
+    }
+
+    /**
+     * Whether only this app's own access is gone. On Android each app is let in by itself, so a removed app says the
+     * device is still in the library only when another app here is.
+     */
+    private fun ownAccessEnded(st: SessionState): LibraryOwnAccessEnded? {
+        val own = st.members.firstOrNull { it.id == st.memberId } ?: return null
+        val gone = own.revokedAt
+        if (gone != null) return if (launchChoices.none { it.note.account == st.libraryId }) null
+            else LibraryOwnAccessEnded(removed = true, sinceMs = _entryDates.value[gone.toLong()], canGiveBack = false)
+        val ends = end(own.expiresMs)
+        if (ends != null && ends < settings.now()) return LibraryOwnAccessEnded(removed = false, sinceMs = ends, canGiveBack = canChangeKeys(keys(st)))
+        if (own.provisional || app.namespaces.isEmpty() || own.grant?.namespaces.orEmpty().any { it in app.namespaces }) return null
+        return LibraryOwnAccessEnded(removed = true, sinceMs = null, canGiveBack = canChangeKeys(keys(st)))
+    }
+
+    /** Gives this app its access back with a key on this device ([LibraryOwnAccessEnded.canGiveBack]), then opens the library. */
+    suspend fun giveOwnAccessBack() = act {
+        val session = session ?: (state.value as? LibraryFlowState.Removed)?.session ?: throw SessionError.DestinationChanged()
+        val ended = ownAccessEnded(session.state.value)?.takeIf { it.canGiveBack } ?: throw SessionError.InvalidCommand()
+        val id = session.memberId ?: throw SessionError.NotReady()
+        if (ended.removed) session.performAct("member.access", Json.write(mapOf("member" to id,
+            "records" to app.namespaces.sorted().map { mapOf("namespace" to it, "access" to "write") })))
+        else session.renewAccess(id, NO_END_MS)
+        if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.NotSyncing
+        if (session.phase != SessionPhase.Denied) _state.value = LibraryFlowState.Open(session, hasPasskey = app.notes.read()?.passkey != null)
     }
 
     private fun choosable(address: String): LibraryAddress? {
@@ -568,6 +616,7 @@ class DeviceLibraryFlow(
         val account = session.libraryId ?: throw SessionError.NotReady()
         val home = if (note.home != null) null else {
             val endpoint = settings.homeFor(account)
+            session.checkNewHome(HomeConfiguration(endpoint, settings.homeLabel, transport = app.homeTransport))
             val bytes = settings.homeRequest(account, endpoint)
             HomeConfiguration(endpoint, settings.homeLabel, request = { requested ->
                 if (requested != account) throw SessionError.DestinationChanged()
@@ -622,6 +671,7 @@ class DeviceLibraryFlow(
         asking.delete()
         waitingKeyFile.delete()
         pendingApproval = null
+        keepEveryone()
         _testLibraryEndsMs.value = null
         _entryDates.value = mapOf()
         candidate = null
@@ -659,8 +709,7 @@ class DeviceLibraryFlow(
     fun facts(sessionState: SessionState): LibraryPageFacts {
         val keys = keys(sessionState)
         val note = app.notes.read()
-        val canChange = keys.any { it.kind == LibraryKey.Kind.THIS_DEVICE && it.changesKeys } ||
-            (note?.passkey != null && descriptorFile.isFile)
+        val canChange = canChangeKeys(keys)
         return LibraryPageFacts(
             keys = keys,
             devices = devices(sessionState),
@@ -675,8 +724,13 @@ class DeviceLibraryFlow(
             testLibraryEndsMs = _testLibraryEndsMs.value,
             unsentItemsIfLeft = session?.let(::unsentItems),
             accessParts = app.namespaces,
+            cannotFollowSinceMs = sessionState.cannotFollowSinceMs?.takeIf { settings.now() - it >= CANNOT_FOLLOW_MS },
+            ownAccessEnded = ownAccessEnded(sessionState),
         )
     }
+
+    private fun canChangeKeys(keys: List<LibraryKey>): Boolean =
+        keys.any { it.kind == LibraryKey.Kind.THIS_DEVICE && it.changesKeys } || (app.notes.read()?.passkey != null && descriptorFile.isFile)
 
     private fun keys(st: SessionState): List<LibraryKey> {
         val waitingChanges = st.notices.waiting
@@ -694,10 +748,11 @@ class DeviceLibraryFlow(
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended && !unfinished, isWaiting = unfinished, isUnfinished = unfinished,
                 isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
-                isBeingRemoved = removal != null, 
+                isBeingRemoved = removal != null,
                 // Until a home recorded it, it can't be finished, whatever the clock says.
                 removingAtMs = removal?.takeIf { it.recorded || it.dueMs > settings.now() }?.dueMs,
-                isRemovedWithMore = removal != null && !removal.removesKeyOnly)
+                isRemovedWithMore = removal != null && !removal.removesKeyOnly,
+                lastUsedMs = LibraryFollowing.lastSeen(st.readers, c.id))
         }.toMutableList()
         // The key this app is still adding is not one yet: shown as waiting, with its date.
         if (waiting != null && rows.none { it.id == waiting.id }) {
@@ -717,8 +772,10 @@ class DeviceLibraryFlow(
                 else deviceKeys.firstOrNull { it.holder == m.id }?.id
                     ?: deviceKeys.filter { it.label == m.label && it.holder == null && it.id != deviceOwnerId }
                         .takeIf { it.size == 1 && members.count { o -> o.label == m.label } == 1 }?.first()?.id
+            val row = LibraryFollowing.worst(st.readers, m.id)
             LibraryDevice(m.id, m.label, m.id == st.memberId, _entryDates.value[m.since.toLong()], keyId,
-                m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(), end(m.expiresMs))
+                m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(), end(m.expiresMs),
+                row?.let(LibraryFollowing::of), row?.app?.ifEmpty { null }, LibraryFollowing.lastSeen(st.readers, m.id))
         }
     }
 
@@ -727,8 +784,10 @@ class DeviceLibraryFlow(
         return st.members.filter { (it.kind == AccountMemberKind.APP || it.kind == AccountMemberKind.AGENT) && it.revokedAt == null && !it.provisional }
             .map { m ->
                 val ends = end(m.expiresMs)
+                val row = LibraryFollowing.worst(st.readers, m.id)
                 LibraryAccess(m.id, m.label, m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(),
-                    ends, hasEnded = ends?.let { it < now } ?: false)
+                    ends, hasEnded = ends?.let { it < now } ?: false,
+                    row?.let(LibraryFollowing::of), row?.app?.ifEmpty { null }, LibraryFollowing.lastSeen(st.readers, m.id))
             }
     }
 
@@ -856,6 +915,8 @@ class DeviceLibraryFlow(
         if (!knowsTerms(terms)) { _letInProblem.value = LetInProblem.UnknownTerms; return@withLock null }
         // Let In gives records only, so a request for nothing but services has nothing to allow here.
         if ((terms["records"] as? List<*>).isNullOrEmpty()) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
+        val needsNewVersion = session.needsNewVersion()
+        val readAtMs = settings.now()
         val r: AccessRequest
         val pairing: AccountPairing
         val check: String
@@ -882,8 +943,9 @@ class DeviceLibraryFlow(
         }
         _letInProblem.value = null
         val asking = DeviceAsking(r.id, accountShownName(r.label), kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
-            request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)))
-        pendingApproval = PendingApproval(asking, r, pairing)
+            request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)),
+            needsNewVersion = needsNewVersion)
+        pendingApproval = PendingApproval(asking, r, pairing, readAtMs)
         asking
     }
 
@@ -916,15 +978,38 @@ class DeviceLibraryFlow(
         if (!facts(session.state.value).canChangeKeys) { _notice.value = LibraryFlowNotice.CannotLetIn; return@act }
         val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
         if (approval.pairing.stage() == PairingStage.CODE) { _notice.value = LibraryFlowNotice.CompareCheckFirst(asking.name); return@act }
+        // The core counts from the pairing, which is a later one after the question below.
+        if (settings.now() - approval.readAtMs > REVIEW_MS) {
+            pendingApproval = null
+            runCatching { session.abandonApproval(approval.pairing) }
+            throw SessionError.DestinationChanged()
+        }
         val asked = approval.asking.askedEndMs
         if (asked != null && (asking.endsMs == null || asking.endsMs > asked)) throw SessionError.InvalidCommand()
         pendingApproval = null
         val terms = shownTerms(approval.request.termsJson)
         asking.endsMs?.let { terms["expires"] = com.luff.colophon.accountFormatDate(it) }
-        session.approve(approval.request, approval.pairing, Json.write(terms))
+        try {
+            session.approve(approval.request, approval.pairing, Json.write(terms))
+        } catch (e: SessionError.LeavesBehind) {
+            // The pairing is spent. The very same request pairs again, for when the person goes ahead: they compared it already.
+            runCatching { pairAgain(session, approval) }.getOrNull()?.let {
+                pendingApproval = PendingApproval(approval.asking, approval.request, it, approval.readAtMs)
+            }
+            throw e
+        }
         // The other device reads its admission from the home: until the change is there, it keeps waiting.
         if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.LetInNotSent(asking.name)
         refreshDates(session)
+    }
+
+    /** A new pairing for the bytes this flow kept, in the way they came: read by the camera, or with the check the person confirmed. */
+    private suspend fun pairAgain(session: ColophonSession, approval: PendingApproval): AccountPairing {
+        if (!approval.asking.comparesCheck) return session.scanRequest(approval.request.record).pairing
+        val again = session.relayedRequest(approval.request.record)
+        if (again.check != approval.asking.check) { session.abandonApproval(again.pairing); throw SessionError.DestinationChanged() }
+        session.confirmPairing(again.pairing)
+        return again.pairing
     }
 
     /**
@@ -954,14 +1039,22 @@ class DeviceLibraryFlow(
     // Devices and access
 
     /** Removes another device, and the library key it holds, so a lost phone can't change keys or homes. */
-    suspend fun removeDevice(id: String) = act {
-        val session = openSession()
-        val facts = facts(session.state.value)
-        val device = facts.devices.firstOrNull { it.id == id && !it.isThisDevice } ?: throw SessionError.InvalidCommand()
-        val key = device.keyId?.let { k -> facts.keys.firstOrNull { it.id == k && !it.isLastOwner } }
-        if (!revokeOrSayWhen(session, id)) return@act
-        if (key != null) removeKeyNow(session, key)
-        refreshDates(session)
+    suspend fun removeDevice(id: String) {
+        // Two changes. When the second one asks about someone it leaves behind, going ahead does only that one.
+        var removed = false
+        var key: LibraryKey? = null
+        act {
+            val session = openSession()
+            if (!removed) {
+                val facts = facts(session.state.value)
+                val device = facts.devices.firstOrNull { it.id == id && !it.isThisDevice } ?: throw SessionError.InvalidCommand()
+                key = device.keyId?.let { k -> facts.keys.firstOrNull { it.id == k && !it.isLastOwner } }
+                if (!revokeOrSayWhen(session, id)) return@act
+                removed = true
+            }
+            key?.let { removeKeyNow(session, it) }
+            refreshDates(session)
+        }
     }
 
     /** Ends an app's or agent's access. */
@@ -1208,6 +1301,10 @@ class DeviceLibraryFlow(
          * keep (`JOIN_REQUEST_LIFETIME_MS`). The waiting screen shows when its request ends.
          */
         const val REQUEST_LIFETIME_MS: Long = 7 * 86_400_000L
+        /** How long a person's answer about a request counts, from when it was read. The core's `CONFIRMED_PAIRING_LIFETIME_MS`. */
+        const val REVIEW_MS: Long = 10 * 60_000L
+        /** How long this app may get no further before a person is told (the core's `STUCK_MS`): a home between two steps passes. */
+        const val CANNOT_FOLLOW_MS: Long = 3_600_000L
         /** The protocol's last date (9999-12-31T23:59:59Z): an end there is no end. */
         const val NO_END_MS: Long = 253_402_300_799_000L
 
@@ -1240,15 +1337,25 @@ class DeviceLibraryFlow(
      * failure before anything showed becomes a screen of its own ([LibraryFlowState.Unreachable] when the home did not
      * answer, else [LibraryFlowState.Unavailable]), and both have Try Again.
      */
-    private suspend fun act(body: suspend () -> Unit) = lock.withLock {
+    private suspend fun act(body: suspend () -> Unit) = act(body, body)
+    /** [held]: what to run again when the person chooses to leave someone behind. */
+    private suspend fun act(held: suspend () -> Unit, body: suspend () -> Unit) = lock.withLock {
         _notice.value = null
         val before = state.value
         try { body() } catch (e: CancellationException) { throw e } catch (e: Exception) {
             val chain = generateSequence<Throwable>(e) { it.cause }.toList()
+            chain.firstNotNullOfOrNull { it as? SessionError.LeavesBehind }?.let {
+                _state.value = before
+                heldChange = held
+                _leavingBehind.value = LibraryLeavingBehind(it.who)
+                return@withLock
+            }
             val silent = chain.firstNotNullOfOrNull { it as? AppsNotAnsweringException }
             val busy = chain.any { it is JoinError.Refused && (it.status == 429 || it.status == 503) }
             val offline = chain.any { it is HomeTransportException }
+            val behind = chain.firstNotNullOfOrNull { it as? SessionError.HomeNeedsUpdate }
             val kind: LibraryFlowNotice = when {
+                behind != null -> LibraryFlowNotice.HomeNeedsUpdate(behind.home)
                 chain.any(passkeys::isCancellation) -> LibraryFlowNotice.PasskeyCancelled
                 chain.any(passkeys::isMissing) -> LibraryFlowNotice.PasskeyNotHere
                 busy -> LibraryFlowNotice.HomeBusy

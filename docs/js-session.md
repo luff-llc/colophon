@@ -287,10 +287,10 @@ state for host extensions; routes are not a 0.5 requirement.
 Every change of keys, homes, access and imports is one change of law, signed once by the owner's key. It takes effect at
 once unless the library's law has a delay. Then it is a `WaitingChange`: `dueMs` says when it may take effect, the
 session that signed it puts it in force once it is due, `enactChange(id)` does so from any device, and
-where a key is removed `enactChange(id, keeping)` and `performAct(act, args, keeping)` take the library's other passkeys.
+where a key is removed `enactChange(id, { keeping })` and `performAct(act, args, { keeping })` take the library's other passkeys.
 A change that needs one of those, or gives what this device's key can't open, stays waiting until then.
 Each syncs with every home first, so it waits while a home can't be heard, and is refused if it would take back what
-someone wrote while it waited, or access given to someone since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, [], true)`)
+someone wrote while it waited, or access given to someone since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, { asSigned: true })`)
 to leave it out, or when a home is gone for good. `endsWriting` says when that is likely, as far as this device can tell.
 An act or a waiting change the core refuses was never signed: the call throws `SessionError` `invalidCommand` with the
 core's own words, and the session stays as it was.
