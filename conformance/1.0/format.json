@@ -312,7 +312,8 @@
     "held",
     "malformed",
     "badSignature",
-    "newerFormat"
+    "newerFormat",
+    "refused:notGranted"
   ],
   "bounds": {
     "authorityBody": 1048576,

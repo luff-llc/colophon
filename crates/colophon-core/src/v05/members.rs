@@ -214,7 +214,7 @@ impl Request {
                 let list = items
                     .into_iter()
                     .map(|v| match v {
-                        Value::String(e) if e.starts_with("https://") && e.len() <= 512 => Ok(e),
+                        Value::String(e) if super::terms::valid_address(&e) => Ok(e),
                         _ => Err(malformed("invalid service endpoint")),
                     })
                     .collect::<Result<Vec<_>>>()?;

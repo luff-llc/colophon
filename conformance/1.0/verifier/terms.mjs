@@ -7,6 +7,8 @@ export const HOST = `(?=[a-z0-9.-]{1,253}(/|$))${LABEL}(\\.${LABEL})*`;
 export const RP = new RegExp(`^${LABEL}(\\.${LABEL})*$`);
 const AUDIENCE = new RegExp(`^(https://${HOST}(/[!-~]*)?$(?<![?#@\\\\].*)|urn:[!-~]+$)`);
 export const isAudience = (a) => typeof a === "string" && a.length <= 512 && AUDIENCE.test(a);
+/** The address of a home, which its signed calls name. */
+export const isAddress = (a) => isAudience(a) && a.startsWith("https://");
 const PURPOSE = /^[A-Za-z0-9.:_/-]{1,128}$/;
 const RECORD_KIND = /^[A-Za-z0-9._-]{1,128}$/;
 export const ACCESS = ["read", "propose", "write"];
