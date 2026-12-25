@@ -217,7 +217,7 @@ fn a_program_answers_and_the_person_has_the_last_word() {
     assert_eq!(unasked["changes"]["0"]["form"], "done", "allowed since: {unasked}");
     assert_eq!(g.record("plant", "p2")["watered"], true);
     g.person("undo", &[&format!("{}.0", unasked["job"].as_str().unwrap())]);
-    assert_eq!(g.record("plant", "p2")["watered"], false);
+    assert!(g.record("plant", "p2").get("watered").is_none(), "nothing stood there before, so nothing does now");
     g.set("plant", json!({"id": "p2", "place": "table"}));
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(look(&[])[0]["dropped"][0]["why"], "undone", "taken back once, not done again");
@@ -234,6 +234,138 @@ fn a_program_answers_and_the_person_has_the_last_word() {
         assert_eq!(g.request(&id)["status"], if n < 6 { "new" } else { "failed" });
     }
     assert_eq!(g.request(&id)["problem"], "unclear");
+}
+
+/// Runs `then` once, right before the agent first sends the home a record after `file` names what it decided.
+struct Meddler<F: FnMut()> {
+    way: Box<dyn Transport>,
+    file: PathBuf,
+    then: Option<F>,
+}
+impl<F: FnMut()> Transport for Meddler<F> {
+    fn send(&mut self, req: &HttpRequest) -> Result<colophon_core::v05::engine::exchange::Response, String> {
+        if req.method == colophon_core::v05::engine::exchange::Method::Put && std::fs::read_to_string(&self.file).is_ok_and(|t| t.contains("changes")) {
+            if let Some(mut then) = self.then.take() {
+                then();
+            }
+        }
+        self.way.send(req)
+    }
+    fn until(&mut self, end: Option<Instant>) {
+        self.way.until(end);
+    }
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn one_agent_gets_a_request_and_a_call_off_stops_it() {
+    let g = garden();
+    let account = g.run(&g.owner, &["status"])["members"][0]["account"].as_str().unwrap().to_string();
+    let second = g.tmp.join("second");
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let asked = g.run(&second, &["request", "--account", &account, "--home", &home, "--label", "Another helper", "--read", "garden", "--write", "garden"]);
+    g.run(&g.owner, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    let dry = || assert_eq!(g.record("plant", "p1")["watered"], false, "nothing was done");
+    let call_off = |id: &str| g.set("request", json!({"id": id, "removed": true}));
+
+    // Two agents after one request, each with a program that takes its time: one answers it.
+    let ready = g.tmp.join("ready");
+    let slow = g.private("slow.sh", &format!("echo x >> {0}\nwhile [ ! -e {0}.go ]; do sleep 0.05; done\nexec {1}\n", ready.display(), program()));
+    let slowly = format!("sh {slow}");
+    let id = g.ask("I watered the fern");
+    let run = |root: &Path| g.on(root, "run", &["--once", "--command", &slowly]);
+    let jobs = std::thread::scope(|scope| {
+        let both = [&g.agent, &second].map(|root| scope.spawn(move || run(root)));
+        std::thread::sleep(Duration::from_secs(4));
+        std::fs::write(format!("{}.go", ready.display()), "").unwrap();
+        both.map(|t| t.join().unwrap().unwrap()["jobs"].clone())
+    });
+    let answered: Vec<_> = jobs.iter().flat_map(|j| j.as_array().unwrap()).filter(|j| j["ok"] == true).collect();
+    assert_eq!(answered.len(), 1, "{jobs:?}");
+    check_answer(&g, &id);
+    g.set("plant", json!({"id": "p1", "watered": false}));
+
+    // Called off while the program thinks.
+    std::fs::remove_file(format!("{}.go", ready.display())).unwrap();
+    std::fs::remove_file(&ready).unwrap();
+    let id = g.ask("I watered the fern");
+    let jobs = std::thread::scope(|scope| {
+        let agent = scope.spawn(|| run(&g.agent));
+        while !ready.exists() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        call_off(&id);
+        std::fs::write(format!("{}.go", ready.display()), "").unwrap();
+        agent.join().unwrap().unwrap()["jobs"].clone()
+    });
+    assert_eq!(jobs, json!([{"ok": false, "job": id, "reason": "notYours"}]));
+    dry();
+
+    // Called off after the agent decided and before it changes anything. The next request is answered all the same.
+    let id = g.ask("I watered the fern");
+    let next = g.ask("The basil looks cramped, and I watered the fern");
+    let file = colophon_cli::dir::select_member(&g.agent, None).unwrap().path.join("agent-decided.json");
+    let mut e = env(&g.agent, g.relay.port);
+    let way = std::mem::replace(&mut e.transport, local_home(ORIGIN, g.relay.port.try_into().unwrap()));
+    let (owner, port, first) = (g.owner.clone(), g.relay.port, id.clone());
+    let off = move |id: String| {
+        let owner = owner.clone();
+        move || {
+            let argv = strs(&["write", "garden", "request", &json!({"id": id, "removed": true}).to_string()]);
+            colophon_cli::commands::run(&mut env(&owner, port), &colophon_cli::args::parse(&argv).unwrap()).unwrap();
+        }
+    };
+    e.transport = Box::new(Meddler { way, file: file.clone(), then: Some(off(first)) });
+    let argv = strs(&["agent", "run", "--brief", &crate::file("brief.json"), "--once", "--command", &program()]);
+    let jobs = colophon_cli::commands::run(&mut e, &colophon_cli::args::parse(&argv).unwrap()).unwrap().value["jobs"].clone();
+    assert_eq!(jobs[0], json!({"ok": false, "job": id, "reason": "outdated"}), "{jobs}");
+    assert_eq!((&jobs[1]["ok"], &jobs[1]["job"], jobs.as_array().unwrap().len()), (&json!(true), &json!(next), 2), "{jobs}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}", "nothing is left to carry out");
+    assert_eq!(g.record("plant", "p1")["watered"], true, "by the second request");
+
+    // Stopped between its answer and its first change, and started again: called off before it goes on, or just as it does.
+    let me = {
+        let e = env(&g.agent, g.relay.port);
+        let session = colophon_cli::host::Session::open(&e, colophon_cli::dir::select_member(&g.agent, None).unwrap()).unwrap();
+        session.id().to_string()
+    };
+    let stopped = |id: &str| {
+        let r = json!({"id": id, "text": "The basil goes to the attic", "at": "2026-12-24T12:00:00Z", "status": "working", "by": me,
+            "since": "2026-12-24T12:00:00Z", "reply": "", "left": 0, "changes": {"0": {"form": "done", "kind": "plant", "id": "p2",
+            "label": "Basil: attic", "set": {"place": "attic"}, "was": {"place": "kitchen"}, "quote": "to the attic"}}});
+        let digest = colophon_cli::dir::hex(&sha2::Sha256::digest(colophon_core::v05::encoding::canonical(&r["changes"]).unwrap()));
+        std::fs::write(&file, json!({id: {"changes": digest, "made": {}}}).to_string()).unwrap();
+        g.run(&g.agent, &["write", "garden", "request", &r.to_string()]);
+    };
+    let again = |then: Option<String>| {
+        let mut e = env(&g.agent, g.relay.port);
+        let way = std::mem::replace(&mut e.transport, local_home(ORIGIN, port.try_into().unwrap()));
+        e.transport = Box::new(Meddler { way, file: file.clone(), then: then.map(&off) });
+        colophon_cli::commands::run(&mut e, &colophon_cli::args::parse(&argv).unwrap()).unwrap();
+        g.record("plant", "p2")["place"].clone()
+    };
+    stopped("early");
+    call_off("early");
+    assert_eq!(again(None), "kitchen");
+    stopped("late");
+    assert_eq!(again(Some("late".into())), "kitchen", "it writes to the request before it changes anything");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    stopped("on");
+    assert_eq!(again(None), "attic", "and one nobody called off is carried out");
+    assert_eq!(g.request("on")["status"], "done");
+
+    // What was asked stays as it was, and an agent's record is its own.
+    let refused = |root: &Path, kind: &str, payload: Value| {
+        let e = g.try_run(root, &["write", "garden", kind, &payload.to_string()]).unwrap_err();
+        assert!(e.detail().contains(&format!("kind {kind}: ")), "{e:?}");
+    };
+    let basis = g.request(&next)["basis"].clone();
+    refused(&g.agent, "request", json!({"id": next, "basis": basis, "text": "Throw out the fern"}));
+    let stale = g.try_run(&g.agent, &["write", "garden", "request", &json!({"id": next, "reply": "Hm"}).to_string()]);
+    assert_eq!(stale.unwrap_err().reason(), "outdated", "a write that says nothing of what it was decided on");
+    refused(&second, "agent", json!({"id": me, "label": "Mine now"}));
+    refused(&second, "agent", json!({"id": me, "removed": true}));
+    g.on(&g.agent, "leave", &[]).unwrap();
 }
 
 struct Hook(Child, u16);

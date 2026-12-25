@@ -843,8 +843,12 @@ colophon --dir .garden-agent agent mcp --brief brief.json     # the agent comes 
 ```
 
 What the person asked for, in their words, is done and can be undone. Everything else is an offer.
-The agent's kinds (`agent kinds`) are not final until 1.0: two rules still to come can't be added to a kind that is
-already in a library, so don't add them to one you keep yet.
+The agent's kinds (`agent kinds`) need a 1.0 library. Each write to a `request` names the one before it (`basis`), so of
+two agents one gets it, and nothing is done once the person has called it off (`removed`). A call-off that arrives while the changes are
+being written comes too late to stop them; they can be undone. What the person asked never
+changes (`once`). An `agent` record is written by that agent only; an owner's device may put it away. Undoing a change
+takes a field away again when nothing was there before. A library that has `request` or `agent` in an older version
+can't take these: use a new section.
 A change in a request that this agent did not decide itself is never made, whoever put it there.
 
 One thing may write several records, such as a grocery that leaves the shopping list for the kitchen.

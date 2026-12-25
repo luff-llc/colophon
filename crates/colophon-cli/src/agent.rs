@@ -28,6 +28,7 @@ use colophon_agent::{apply, job, judge, kinds, undo, Brief, Ground, MAX_TRIES};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::gateway::mcp::chat_name;
 use colophon_core::v05::account::CallResult;
+use colophon_core::v05::kinds::CLEAR_FIELDS;
 use colophon_core::v05::encoding::parse_date;
 use colophon_core::v05::engine::exchange::Method;
 use colophon_core::v05::kinds::Kinds;
@@ -156,19 +157,49 @@ fn call(s: &mut Session, brief: &Brief, tool: &str, input: Value) -> CliResult<V
     }
 }
 
-fn write(s: &mut Session, brief: &Brief, kind: &str, payload: Value) -> CliResult<()> {
+/// Writes one operation. A kind may want each write to name the one before it (`basis`): a request's is the one
+/// the agent decided on, which came with the request; any other record's is the one it has now, since what is
+/// written to it was decided on that.
+fn write(s: &mut Session, brief: &Brief, kind: &str, mut payload: Value) -> CliResult<()> {
+    let known = kinds_of(s, brief)?.documents();
+    let basis = known.iter().find(|d| d["name"] == kind).and_then(|d| d["rules"]["basis"].as_str());
+    if let Some(basis) = basis.filter(|b| kind != "request" || payload.get(*b).is_none()) {
+        let id = text(&payload, "id");
+        match last_write(s, brief, kind, &id)? {
+            Some(last) => payload[basis] = json!(last),
+            None => drop(payload.as_object_mut().and_then(|m| m.remove(basis))),
+        }
+    }
+    // A tool names the fields it takes away; an undo gives them as `null`.
+    if let Some(m) = payload.as_object_mut() {
+        let gone: Vec<String> = m.iter().filter(|(_, v)| v.is_null()).map(|(f, _)| f.clone()).collect();
+        if !gone.is_empty() {
+            m.retain(|_, v| !v.is_null());
+            m.insert(CLEAR_FIELDS.into(), json!(gone));
+        }
+    }
     call(s, brief, kind, payload).map(drop)
+}
+
+/// The operation that last wrote a record, as a `basis` names it.
+fn last_write(s: &mut Session, brief: &Brief, kind: &str, id: &str) -> CliResult<Option<String>> {
+    let r = call(s, brief, "get", json!({"kind": kind, "id": id}))?;
+    Ok(r["updated"]["operation"].as_str().map(str::to_string))
 }
 
 /// A record's fields with its `id`, or none.
 fn get(s: &mut Session, brief: &Brief, kind: &str, id: &str) -> CliResult<Option<Value>> {
     let r = call(s, brief, "get", json!({"kind": kind, "id": id}))?;
-    Ok((!r.is_null()).then(|| flat(&r)))
+    Ok((!r.is_null()).then(|| flat(kind, &r)))
 }
 
-fn flat(record: &Value) -> Value {
+/// A record's fields and its `id`. A request's `basis` is what the next write to it has to name.
+fn flat(kind: &str, record: &Value) -> Value {
     let mut v = record["value"].clone();
     v["id"] = record["id"].clone();
+    if kind == "request" {
+        v["basis"] = record["updated"]["operation"].clone();
+    }
     v
 }
 
@@ -185,7 +216,7 @@ fn all(s: &mut Session, brief: &Brief, kind: &str) -> CliResult<Vec<Value>> {
         }
     }
     out.sort_by_key(|r| r["updated"]["clock"].as_u64());
-    Ok(out.iter().map(flat).collect())
+    Ok(out.iter().map(|r| flat(kind, r)).collect())
 }
 
 /// The changes of requests, oldest first, each with its own name (`ref`, `<request>.<place>`) and what
@@ -265,7 +296,7 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
     let me = s.id().to_string();
     let now = env.now();
     let mut held = None;
-    let mut waiting = Vec::new();
+    let (mut begun, mut waiting) = (Vec::new(), Vec::new());
     for r in all(s, brief, "request")? {
         let late = r["since"].as_str().and_then(parse_date).is_none_or(|t| now - t > LEASE_MS);
         match r["status"].as_str() {
@@ -273,7 +304,7 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
             Some("done" | "failed") => {}
             // Stopped between the reply and the end: what this agent decided is carried out. Changes it
             // finds there and did not decide are anybody's: the request is answered afresh.
-            Some("working") if r["by"] == me.as_str() && is_decided(s, &r)? => finish(s, brief, &r).map(drop)?,
+            Some("working") if r["by"] == me.as_str() && is_decided(s, &r)? => begun.push(r),
             Some("working") if !late => {
                 if r["by"] == me.as_str() {
                     held = Some(r);
@@ -288,6 +319,13 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
             _ => waiting.push(r),
         }
     }
+    for r in begun {
+        let since = format_date(env.now());
+        write(s, brief, "request", json!({"id": r["id"], "basis": r["basis"], "status": "working", "since": since}))?;
+        if let Some(r) = still_ours(env, s, brief, &text(&r, "id"))? {
+            finish(s, brief, &r)?;
+        }
+    }
     if let Some(r) = held {
         let id = r["id"].as_str().unwrap_or_default();
         return the_job(env, s, brief, id, Some(&r)).map(Some);
@@ -295,11 +333,15 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
     waiting.sort_by_key(|r| r["at"].as_str().map(str::to_string));
     for r in waiting {
         let id = r["id"].as_str().unwrap_or_default().to_string();
+        // It may have been taken or called off while the ones before it were tried.
+        let Some(r) = get(s, brief, "request", &id)?.filter(|r| r["status"] == "new" && r["removed"] != true) else {
+            continue;
+        };
         write(s, brief, "request", json!({
-            "id": id, "status": "working", "by": me, "since": format_date(now), "problem": "", "tries": tries(&r) + 1,
+            "id": id, "basis": r["basis"], "status": "working", "by": me, "since": format_date(now), "problem": "", "tries": tries(&r) + 1,
         }))?;
         s.sync_required(env)?;
-        // Another agent may have claimed it at the same moment: the library says whose it is.
+        // Another agent may have claimed it at the same moment: only the first claim counts.
         match get(s, brief, "request", &id)? {
             Some(r) if r["by"] == me.as_str() && r["status"] == "working" => {
                 return the_job(env, s, brief, &id, Some(&r)).map(Some);
@@ -329,6 +371,14 @@ fn keep_decided(s: &Session, all: &Value) -> CliResult<()> {
     s.dir.open(false)?.write_atomic(DECIDED, all.to_string().as_bytes())
 }
 
+fn forget(s: &Session, id: &str) -> CliResult<()> {
+    let mut all = decided(s)?;
+    if let Some(m) = all.as_object_mut() {
+        m.remove(id);
+    }
+    keep_decided(s, &all)
+}
+
 fn digest(changes: &Value) -> CliResult<String> {
     use sha2::{Digest, Sha256};
     let bytes = colophon_core::v05::encoding::canonical(changes).map_err(|e| CliError::local(e.to_string()))?;
@@ -345,13 +395,14 @@ fn is_decided(s: &Session, r: &Value) -> CliResult<bool> {
 fn give_back(s: &mut Session, brief: &Brief, r: &Value, problem: &str, counted: bool) -> CliResult<()> {
     let now = s.engine.account().now_text();
     if !counted {
-        return write(s, brief, "request", json!({"id": r["id"], "status": "new", "since": now, "tries": (tries(r) - 1).max(0)}));
+        let tries = (tries(r) - 1).max(0);
+        return write(s, brief, "request", json!({"id": r["id"], "basis": r["basis"], "status": "new", "since": now, "tries": tries}));
     }
     let end = tries(r) >= MAX_TRIES;
     write(s, brief, "request", if end {
-        json!({"id": r["id"], "status": "failed", "problem": problem, "tries": 0})
+        json!({"id": r["id"], "basis": r["basis"], "status": "failed", "problem": problem, "tries": 0})
     } else {
-        json!({"id": r["id"], "status": "new", "since": now})
+        json!({"id": r["id"], "basis": r["basis"], "status": "new", "since": now})
     })
 }
 
@@ -454,6 +505,9 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
         }
         r["at"] = json!(now);
     }
+    if let Some(asked) = &request {
+        r["basis"] = asked["basis"].clone();
+    }
     if let Some(language) = &judged.language {
         r["language"] = json!(language);
     }
@@ -467,7 +521,10 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
     let mut all = decided(s)?;
     all[id] = json!({"changes": digest(&r["changes"])?, "made": {}});
     keep_decided(s, &all)?;
-    write(s, brief, "request", r.clone())?;
+    write(s, brief, "request", r)?;
+    let Some(r) = still_ours(env, s, brief, id)? else {
+        return Err(CliError::refused("outdated", "that request was called off or taken by another agent; nothing was changed"));
+    };
     let changes = finish(s, brief, &r)?;
     s.sync_active(env)?;
     let mut out = json!({"ok": true, "job": id, "changes": changes, "dropped": dropped});
@@ -475,6 +532,19 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
         out["note"] = json!("Part of the reply was left out: it names something that was only offered or dropped. The app tells the person what was done.");
     }
     Ok(out)
+}
+
+/// Asked after a write to a request and before anything it says is done: the write counts only if nobody took
+/// the request or called it off since the agent read it. None when it doesn't, and then the decision is dropped.
+/// What comes after this, while the changes are being written, stops none of them.
+fn still_ours(env: &mut Env, s: &mut Session, brief: &Brief, id: &str) -> CliResult<Option<Value>> {
+    s.sync_required(env)?;
+    let me = s.id().to_string();
+    let r = get(s, brief, "request", id)?.filter(|r| r["status"] == "working" && r["by"] == me.as_str() && r["removed"] != true);
+    match r {
+        Some(r) if is_decided(s, &r)? => Ok(Some(r)),
+        _ => forget(s, id).map(|()| None),
+    }
 }
 
 /// Carries out a request's decided changes and closes it. Doing it twice does nothing more.
@@ -526,11 +596,8 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
             }
         }
     }
-    write(s, brief, "request", json!({"id": r["id"], "status": "done", "changes": changes, "left": left}))?;
-    if let Some(m) = all.as_object_mut() {
-        m.remove(&id);
-    }
-    keep_decided(s, &all)?;
+    write(s, brief, "request", json!({"id": r["id"], "basis": r["basis"], "status": "done", "changes": changes, "left": left}))?;
+    forget(s, &id)?;
     Ok(changes)
 }
 
@@ -980,6 +1047,8 @@ fn round(
         let id = job["job"].as_str().unwrap_or_default();
         match door.ask(&job, env.now()).and_then(|a| answer(env, s, brief, id, &a, handed())) {
             Ok(v) => done.push(v),
+            // Called off, or another agent's by now: on to the next.
+            Err(e) if matches!(e.reason(), "outdated" | "notYours") => done.push(json!({"ok": false, "job": id, "reason": e.reason()})),
             Err(e) => {
                 let away = matches!(e, CliError::Transport { .. });
                 give_up(env, s, brief, id, if e.reason() == "unclear" { "unclear" } else { "agent" }, !away)?;
