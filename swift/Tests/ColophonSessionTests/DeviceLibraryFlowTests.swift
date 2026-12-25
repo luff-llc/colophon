@@ -747,6 +747,9 @@ import ColophonHosts
         #expect(ended.importRequest?.member == saved.member)
         #expect(ended.importRequest?.state == .ended)
         #expect(ended.importRequest?.code == nil)
+        // A copy cut off until then asks again too, instead of saying it is still copying.
+        let cutOff = DeviceLibraryFlow.step(plan: ended, choice: .bringIn, bringing: true, facts: .init(), now: clock.date, current: nil)
+        if case .approval(let approval) = cutOff { #expect(approval.expired) } else { Issue.record("Expected to ask again, got \(cutOff)") }
         // Allowing it again after the permission ended asks as a new member, never "the libraries changed".
         let terms = try #require(reopened.bringInTerms(for: ended))
         if let ends = terms.accessEnds { #expect(ends > clock.date, "a date in the past is never shown") }
@@ -804,9 +807,7 @@ import ColophonHosts
             app.homeTransport = home
             reader = app
             if asEarlierBuild {
-                let record: [String: Any] = ["source": pair.source, "kept": pair.kept, "working": waiting.side.rawValue,
-                    "choice": try #require(waiting.choice).rawValue, "bringing": waiting.bringing]
-                try JSONSerialization.data(withJSONObject: record).write(to: earlierFile, options: .atomic)
+                try writeEarlierFile(waiting)
                 return
             }
             let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(waiting))
@@ -818,6 +819,12 @@ import ColophonHosts
             let flow = fixture.flow(reader, named: "Reader")
             await flow.adopt(prior)
             return flow
+        }
+
+        func writeEarlierFile(_ decided: PairDecisions) throws {
+            let record: [String: Any] = ["source": pair.source, "kept": pair.kept, "working": decided.side.rawValue,
+                "choice": try #require(decided.choice).rawValue, "bringing": decided.bringing]
+            try JSONSerialization.data(withJSONObject: record).write(to: earlierFile, options: .atomic)
         }
 
         func sign(_ record: PairDecisions) async throws {
@@ -881,6 +888,28 @@ import ColophonHosts
         await flow.choiceCheckFinished()
         #expect(flow.state == .open(.returning), "\(flow.state)")
         #expect(flow.decisions(device.pair) == earlier)
+        await flow.enteredBackground()
+    }
+
+    /// Asked again by a build that didn't read the earlier build's file, the person chose Bring Them In. The file is
+    /// older than that signed choice, so it never counts as a stop made after it.
+    @Test(arguments: [PairDecisions.Choice.separate, .notNow])
+    func aSignedChoiceWinsOverAnEarlierBuildsFile(choice: PairDecisions.Choice) async throws {
+        let signed = PairDecisions(choice: .bringIn, working: .earlier)
+        let device = try await WaitingChoice(signed)
+        defer { device.stop() }
+        await device.home.answer()
+        // This launch signs Bring Them In into the device's copy of the kept library.
+        var flow = await device.launch()
+        try #require(flow.decisions(device.pair) == signed && !device.waits)
+        await flow.enteredBackground()
+        try device.writeEarlierFile(PairDecisions(choice: choice, working: .earlier))
+
+        flow = await device.launch()
+        await flow.choiceCheckFinished()
+        #expect(flow.state == .open(.returning), "\(flow.state)")
+        #expect(flow.decisions(device.pair) == signed)
+        #expect(!device.earlierWaits)
         await flow.enteredBackground()
     }
 
