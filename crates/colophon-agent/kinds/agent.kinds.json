@@ -1,7 +1,7 @@
 [
   {
     "name": "agent",
-    "version": 1,
+    "version": 2,
     "merge": "fields",
     "fields": {
       "about": { "type": "string", "max": 500 },
@@ -12,7 +12,17 @@
       "words": { "type": "boolean" }
     },
     "required": ["label", "looks"],
-    "maxBytes": 16384
+    "maxBytes": 16384,
+    "rules": {
+      "writers": {
+        "about": ["maker"],
+        "kinds": ["maker"],
+        "label": ["maker"],
+        "looks": ["maker"],
+        "removed": ["controllers", "maker"],
+        "words": ["maker"]
+      }
+    }
   },
   {
     "name": "allow",
@@ -62,11 +72,12 @@
   },
   {
     "name": "request",
-    "version": 3,
+    "version": 4,
     "merge": "fields",
     "fields": {
       "about": { "type": "ref" },
       "at": { "type": "timestamp" },
+      "basis": { "type": "id" },
       "by": { "type": "id" },
       "changes": { "type": "json", "max": 200000 },
       "day": { "type": "string", "max": 10 },
@@ -84,6 +95,9 @@
     "required": ["at", "status"],
     "maxBytes": 262144,
     "rules": {
+      "basis": "basis",
+      "basisFree": ["removed"],
+      "once": ["about", "at", "heard", "text"],
       "transitions": {
         "status": {
           "": ["new", "working", "done"],

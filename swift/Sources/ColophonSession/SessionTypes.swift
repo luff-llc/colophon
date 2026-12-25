@@ -327,15 +327,50 @@ public struct AdditionalController: Sendable {
 }
 
 /// A change an app or agent with propose access suggested (spec §11.6), waiting for a person: its operation, namespace,
-/// kind, who suggested it (a member's key ID) and the payload as signed (JSON).
+/// kind, who suggested it (a member's key ID) and the payload as signed (JSON). A chat app's suggestion in a 1.0 library
+/// has the kind `colophon.suggest`, also when it is one change: `alone` is that change. Whoever suggests writes the name
+/// and the title in such a payload, so show `chatApp` and `list`, never the payload's `from` and `list`.
 public struct Suggestion: Equatable, Sendable, Identifiable {
     public let id: String
     public let namespace: String
     public let kind: String
     public let proposer: String
     public let payload: Data
-    public init(id: String, namespace: String, kind: String, proposer: String, payload: Data) {
+    /// The chat app that asked the suggester for it.
+    public let chatApp: ChatApp?
+    /// The list it is on, when a chat app suggested several at once.
+    public let list: List?
+    public init(id: String, namespace: String, kind: String, proposer: String, payload: Data, chatApp: ChatApp? = nil, list: List? = nil) {
         self.id = id; self.namespace = namespace; self.kind = kind; self.proposer = proposer; self.payload = payload
+        self.chatApp = chatApp; self.list = list
+    }
+
+    /// A chat app as one plain line of text may name it.
+    public struct ChatApp: Equatable, Sendable {
+        /// Its pairing's ID, without dashes.
+        public let id: String
+        /// What it calls itself: its own claim, so say it as one.
+        public let callsItself: String
+        public init(id: String, callsItself: String) { self.id = id; self.callsItself = callsItself }
+    }
+
+    public struct List: Equatable, Sendable {
+        public let id: String
+        /// The chat app's words for it, fit to show.
+        public let title: String?
+        public init(id: String, title: String?) { self.id = id; self.title = title }
+    }
+
+    /// The change itself where this is a `colophon.suggest` of just one; otherwise the suggestion as it is. It keeps the
+    /// ID, and only that is needed to answer it. One that is left out where its record is there already (`ifThere`) stays
+    /// as it is too: a yes may then change nothing, which `ColophonSession.review` says.
+    public var alone: Suggestion {
+        guard self.kind == "colophon.suggest",
+              let object = try? JSONSerialization.jsonObject(with: self.payload) as? [String: Any],
+              let children = object["children"] as? [[String: Any]], children.count == 1,
+              children[0]["ifThere"] == nil, let changeKind = children[0]["kind"] as? String, let value = children[0]["payload"],
+              let change = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]) else { return self }
+        return Suggestion(id: id, namespace: namespace, kind: changeKind, proposer: proposer, payload: change, chatApp: chatApp, list: list)
     }
 }
 

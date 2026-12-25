@@ -1822,11 +1822,10 @@ impl Account {
 
     /// Proposals and their standing in `namespace` (§11.6).
     pub fn proposals(&self, namespace: &str) -> Vec<ProposalInfo> {
-        self.d
-            .judgement
-            .proposals
-            .iter()
-            .filter(|p| p.namespace == namespace)
+        let mut all: Vec<_> = self.d.judgement.proposals.iter().filter(|p| p.namespace == namespace).collect();
+        // As they were made: a list keeps its order.
+        all.sort_by_key(|p| p.clock);
+        all.into_iter()
             .map(|p| {
                 let (state, by) = match &p.state {
                     ProposalState::Pending => ("pending", None),

@@ -1460,10 +1460,28 @@ impl AccountEngine {
             Ok(())
         })
     }
-    /// Open proposals of a namespace (JSON array).
+    /// Open proposals of a namespace (JSON array). One of several records (`colophon.suggest`) that a chat app asked for
+    /// also has `chatApp` (`id`, and what it `callsItself`: its own claim) and `list` (`id`, `title`) as a person may be
+    /// shown them. The same words in its `payload` are as they were signed: never show those.
     pub fn proposals_json(&self, namespace: String) -> Result<String, AccountError> {
+        use colophon_core::v05::suggest;
         // Proposals are judged from the records.
-        self.run(|e| write_json!(e.account().proposals(&namespace)))
+        self.run(|e| {
+            let mut rows = Vec::new();
+            for p in e.account().proposals(&namespace) {
+                let mut row = serde_json::to_value(&p).map_err(|_| AccountError::internal("could not encode a proposal"))?;
+                if p.kind == suggest::KIND {
+                    if let Some(app) = suggest::shown_chat_app(&p.payload) {
+                        row["chatApp"] = app;
+                    }
+                    if let Some(list) = suggest::shown_list(&p.payload) {
+                        row["list"] = list;
+                    }
+                }
+                rows.push(row);
+            }
+            write_json!(rows)
+        })
     }
     /// What a yes to a waiting suggestion of several records (`colophon.suggest`) would do now (JSON array): a row
     /// for each record in order, with `id`, `kind`, `payload`, `before` (the record as it is, for an undo) and

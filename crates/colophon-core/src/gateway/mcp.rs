@@ -174,6 +174,79 @@ pub fn pairing_tools(device: &[Spec], propose: bool, namespaces: Option<&[String
         .collect()
 }
 
+/// The name after its section of the tool that suggests a list.
+const LIST_TOOL: &str = "suggest";
+
+/// For each section where `offered` suggests something, a tool that suggests several changes at once
+/// ([`crate::v05::account::Account::plan_list`]). One for each section, because a relay knows a tool's section by its
+/// name: this one reaches no other. None where the section has a tool of that name. Only for a 1.0 library.
+pub fn list_tools(offered: &[Spec]) -> Vec<Spec> {
+    let mut out: Vec<Spec> = Vec::new();
+    for spec in offered.iter().filter(|s| s.effect == Some(Effect::Propose)) {
+        let section = spec.name.split("__").next().unwrap_or_default();
+        let name = format!("{section}__{LIST_TOOL}");
+        if offered.iter().chain(&out).any(|s| s.name == name) {
+            continue;
+        }
+        out.push(Spec {
+            name,
+            description: "Suggest several changes in this section at once. The person answers each group with one yes or no: put changes \
+                that only make sense together in one group, and every separate change in a group of its own. Nothing is changed \
+                until they say yes. If one call can't be, nothing is suggested and `wrong` names every one that can't."
+                .into(),
+            input_schema: json!({"type": "object", "additionalProperties": false, "required": ["requestId", "groups"], "properties": {
+                "requestId": {"type": "string", "pattern": "^[!-~]{1,128}$",
+                    "description": "An ID you make up for this list. After a lost or late answer, ask again with the same ID and the same groups: \
+                        only what is missing is suggested. Take a new ID for other changes."},
+                "title": {"type": "string", "minLength": 1, "maxLength": 80, "description": "A few words that name the list for the person."},
+                "groups": {"type": "array", "minItems": 1, "maxItems": 64, "items": {
+                    "type": "object", "additionalProperties": false, "required": ["calls"], "properties": {
+                        "calls": {"type": "array", "minItems": 1, "maxItems": 64, "items": {
+                            "type": "object", "additionalProperties": false, "required": ["tool", "input"], "properties": {
+                                "tool": {"type": "string", "description": "The name of a tool of this section that suggests a change."},
+                                "input": {"type": "object", "description": "What that tool takes."},
+                                "was": {"type": ["object", "null"], "description": "What fields of the record must still hold when the person \
+                                    says yes, or null for no record yet."},
+                                "ifThere": {"type": "string", "enum": ["skip"], "description": "Leave this one out where the record is there \
+                                    already. Not together with `was`."},
+                            }}},
+                    }}},
+            }}),
+            effect: Some(Effect::Propose),
+        });
+    }
+    out
+}
+
+/// The section of a tool of [`list_tools`] that a chat app calls by `name`.
+pub fn list_section(offered: &[Spec], name: &str) -> Option<String> {
+    let lists = list_tools(offered);
+    let spec = lists.iter().find(|s| s.name == name || chat_name(&s.name) == name)?;
+    // As for every tool, a name that means another one first is that one.
+    if from_chat(offered, name).is_some() {
+        return None;
+    }
+    spec.name.split("__").next().map(str::to_owned)
+}
+
+/// A list asked for with that tool, as [`crate::v05::account::Account::plan_list`] reads it. `own` are the tools of the
+/// section: a call may leave the section out of a tool's name, or name it as a chat app is offered it.
+pub fn section_list(section: &str, own: &[Spec], mut input: Value, request_id: Option<&str>) -> Value {
+    if let (Some(map), Some(id)) = (input.as_object_mut(), request_id) {
+        map.entry("requestId").or_insert_with(|| json!(id));
+    }
+    for group in input.get_mut("groups").and_then(Value::as_array_mut).into_iter().flatten() {
+        for call in group.get_mut("calls").and_then(Value::as_array_mut).into_iter().flatten() {
+            let Some(tool) = call.get("tool").and_then(Value::as_str) else { continue };
+            let name = if tool.contains("__") { tool.to_owned() } else { format!("{section}__{tool}") };
+            if let Some(spec) = from_chat(own, &name) {
+                call["tool"] = json!(spec.name);
+            }
+        }
+    }
+    input
+}
+
 /// The longest name a chat app takes for a tool.
 pub const CHAT_NAME: usize = 64;
 

@@ -19,6 +19,8 @@ use colophon_core::v05::engine::offer::OfferEnd;
 use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
 use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::slots::answer_with_identity;
+use colophon_core::v05::account::ListGroup;
+use colophon_core::v05::suggest::ChatApp;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
 use colophon_core::v05::Failure;
@@ -494,9 +496,55 @@ impl Session {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
-        pairing: Option<&str>,
+        from: Option<&ChatApp<'_>>,
     ) -> CliResult<CallResult> {
-        self.call_steps(tool, input, request_id, pairing, &mut |_| Ok(()))
+        self.call_steps(tool, input, request_id, from, &mut |_| Ok(()))
+    }
+
+    /// Suggests what is missing of a list ([`colophon_core::v05::account::Account::plan_list`]) and gives the answer.
+    /// Each group is kept whole before the next is signed, and `go_on` is asked before each. One that stops halfway
+    /// says so (`ok` false) with the groups that are there: the same request again makes the others. With the answer
+    /// comes whether there is something to publish, which is the caller's.
+    pub fn suggest_list(
+        &mut self,
+        from: &ChatApp<'_>,
+        asked: &Value,
+        offered: &[Spec],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> CliResult<(Value, bool)> {
+        let mut list = match self.engine.plan_list(from, asked, offered)? {
+            Ok(list) => list,
+            Err(refused) => return Ok((refused, false)),
+        };
+        let mut stopped = None;
+        for group in list.groups.iter_mut().filter(|g| g.proposal.is_none()) {
+            if !go_on() {
+                stopped = Some(CliError::refused("unfinished", "the time for this request is over"));
+                break;
+            }
+            match self.suggest_group(group) {
+                Ok(id) => group.proposal = Some(id),
+                Err(e) => {
+                    stopped = Some(e);
+                    break;
+                }
+            }
+        }
+        let why = stopped.as_ref().map(|why| (why.reason(), why.detail()));
+        match (list.said(why), stopped) {
+            (Some(answer), _) => Ok((answer, list.groups.iter().any(|g| g.proposal.is_some()))),
+            (None, Some(why)) => Err(why),
+            (None, None) => Err(CliError::local("a finished list has no answer")),
+        }
+    }
+
+    fn suggest_group(&mut self, group: &ListGroup) -> CliResult<String> {
+        let (id, action) = self.engine.begin_group(group, fresh()?)?.map_err(|d| CliError::refused(&d.reason, &d.detail))?;
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        self.replica.store(&written.stores)?;
+        self.persist()?;
+        Ok(id)
     }
 
     /// [`Session::call`], stopping at `at` as a crash there would: for tests of what a restart
@@ -528,12 +576,12 @@ impl Session {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
-        pairing: Option<&str>,
+        from: Option<&ChatApp<'_>>,
         at: &mut dyn FnMut(CallStep) -> CliResult<()>,
     ) -> CliResult<CallResult> {
         let seed = fresh()?;
-        let call = match pairing {
-            Some(id) => self.engine.begin_tool_proposal(tool, input, request_id, id, seed)?,
+        let call = match from {
+            Some(from) => self.engine.begin_chat_proposal(tool, input, request_id, from, seed)?,
             None => self.engine.begin_tool_call(tool, input, request_id, seed)?,
         };
         let pending = match call {

@@ -539,6 +539,24 @@ import Observation
         return try await worker.declaredNamespaces()
     }
 
+    func beginTools(_ body: Data, tools: String, mayPropose: Bool) async throws -> ToolsStep {
+        try await worker.beginTools(body, tools: tools, mayPropose: mayPropose)
+    }
+
+    func suggestList(_ step: ToolsStep, chat: ChatProposal, observed: ObservedRevision, until end: ContinuousClock.Instant) async throws -> String {
+        await restore()
+        guard observed.context == context else { throw SessionError.destinationChanged }
+        do {
+            let (answer, snapshot) = try await worker.suggestList(step, chat: chat, observed: observed.revision, namespaces: observed.namespaces, until: end)
+            publishAfterWrite(snapshot, lease: observed.context)
+            suggestionUpdates &+= 1
+            return answer
+        } catch let refusal as SessionRefusal {
+            if observed.context == context { apply(refusal.snapshot) }
+            throw refusal.error
+        }
+    }
+
     func propose(_ command: DomainCommand, observed: ObservedRevision, chat: ChatProposal?) async throws -> ProposalReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
