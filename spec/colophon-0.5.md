@@ -1503,7 +1503,9 @@ A `propose` record is admitted like a write and not folded as one.
 
 - `colophon.accept` and `colophon.decline` have payload `{"proposals":["<operation ID>", …]}`
   (1–64). Each is a `write` record in the proposals' namespace and resolves a proposal only if
-  its author may `write` the proposal's kind and **its clock exceeds the proposal's**. A resolution
+  its author may `write` the proposal's kind (to accept, also everything in it: its `conditions` hold
+  for the payload, and each record of a batch is of a kind it may write) and **its clock exceeds the
+  proposal's**. A resolution
   is a record of its own kind, so a resolver whose grant lists `kinds` for the namespace MUST list
   the resolution's kind (`colophon.accept` to accept, `colophon.decline` to decline), or that
   resolution is refused `outOfScope`: there is no implicit right to resolve.

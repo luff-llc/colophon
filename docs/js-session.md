@@ -14,12 +14,19 @@ the engine's; the session only chooses what to show and what to call next.
 | --- | --- |
 | `wasm.ts` | Loads the module once (`init`). `plain()` copies a record the glue returned into plain values (camelCase, `bigint` for `u64`/`i64`) and frees the wasm object; every call builds fresh records, because a record passed to a call is consumed by it. |
 | `medium.ts`, `indexeddb.ts`, `node.ts` | `RecordMedium`: the record store the engine reads. `IndexedDBMedium` (browser), `FileMedium` (Node and Bun, `@colophon/core/session/node`), `MemoryMedium` (tests, with fault injection). |
-| `private.ts` | `PrivateStore` (the session journal and the sealed saved state), `DeviceSecretStore` (the 32-byte key that seals saved state). |
+| `library.ts`, `outbox.ts` | `Library`: the page's one library. `ready()` opens it once for every caller; `write` keeps a change on this device at once (before the library is open, offline, or while another tab applies), sealed in the private store, and says what became of it. `outbox.waiting()` lists what is not at a home yet, and why. |
+| `scheduler.ts` | `LibraryScheduler`: background work runs for what the page is told (shown, hidden, focused, back online, another tab wrote), within a budget of engine time. A hidden page keeps no repeating timer. |
+| `reasons.ts` | `reasonFor`, `reasonInfo`, `reasonWords`: why something failed or waits, decided and worded by the core. |
+| `journey.ts`, `decisions.ts` | `LibraryJourney`: bringing another library's records into this one, resumable from what the kept library records, and taking them out again. This page's member of the kept library must be a device. |
+| `private.ts` | `PrivateStore` (the session journal, the outbox and the sealed saved state), `DeviceSecretStore` (the 32-byte key that seals saved state). |
 | `keys.ts`, `passkey.ts` | `AsyncKeyProvider`, `KeyCustody` (answers the engine's signing steps, PRF requests, unlock inputs and epoch agreements), `WebCryptoKeyProvider`, `PasskeyProvider`. |
 | `secrets.ts` | `SecretBytes`: secret memory the SDK owns and zeroes. |
 | `transport.ts` | `HomeTransport`, `FetchHomeTransport`, `HomeLimits`. |
 | `engine.ts`, `worker.ts`, `session.ts` | One `AccountEngine` with its lifecycle; the worker that runs every operation; the facade that publishes state. |
 | `blobs.ts` | `putBlob`, `blobAvailability`, `blobData`, `prefetchBlob`, `downloadRequiredBlobs`, `setBlobReference`. |
+| `library-catalog.ts`, `library-defaults.ts` | `LibraryCatalog` (the shared kinds) and `session.ensureCatalog()`, which declares what a library lacks and gives this device write access to the parts the session lists (or to all of a catalog the app passes), only with an owner key that signs without asking. A session that lists a catalog namespace does so by itself when it opens. `defaultApp`, `isDefault`, `openLink`: which app opens a kind of data. |
+| `sharing.ts` | `recordRef`, `recordLink`, `marks` (highlights and notes from every reading namespace in one shape), `connectionCommand` and `connections`. |
+| `books.ts`, `books-lookup.ts`, `books-import.ts` | `setBookPlace`, `changedBooks` (what a sync reads again, from the heads in one list), `lookupBook`, `pickEdition`, `fillBookCovers`, `previewBooksImport` and `addImportedBooks`. The core builds and ranks a lookup and decides every write; the page fetches and signs. |
 | `gate.ts` | `gateContent` (what a library screen shows for each phase), `GateActionWords` (each action's button), `attachPageLifecycle` (lock when the page is hidden). A screen's `message` is always the SDK's words; the engine's own text is only in `detail`. |
 | `address.ts` | `parseAddress`, `parseHome`, `libraryAddress`: a library address (`<library ID> <home>`) by the same rule as Swift and the CLI; a home given as its origin is `<origin>/v1/libraries/<library ID>`. |
 | `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it and when it was asked, waiting, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
@@ -278,7 +285,10 @@ shown. Unlocking a device member is silent.
 ## Writes, reads, blobs, notices
 
 `perform(command, observed)` refreshes, requires `observed.revision` to be current, prepares, signs, finishes, **writes
-the stores all or none**, then publishes the new state. `query` and `view` read. The blob calls keep the other SDKs'
+the stores all or none**, then publishes the new state. Given a list (at most 256) it signs and stores them in order; one that
+fails after the first is a `BatchInterruption` with the receipts of those saved. `Library.write` is the same for a change that
+need not wait for the library: it is kept first and applied once. `query` and `view` read. An open with a saved state answers
+`query` from it at once and loads the records a moment later. The blob calls keep the other SDKs'
 names. `notices` and `duties` carry what spec §17.5 and §18 say a person must see: the changes of law that wait
 (`notices.waiting`), changes another device made to the library's keys, homes or recovery, `noHome`, the sole-device
 warning, the removal follow-up (`removeFollowUp`, `keepFollowUp`). `duties` also exposes optional route-registration

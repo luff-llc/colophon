@@ -15,6 +15,7 @@
 //! | [`recovery`] | how validators are replaced when lost | `recovery.set` |
 //! | [`actors`] | apps, agents, machines and exits acting inside a grant | `app.add/access/remove`, `agent.add/remove`, `machine.add/remove`, `exit.allow/end` |
 //! | [`places`] | where state lives | `home.add/main/remove` |
+//! | [`installed`] | what a module's document asks for | `module.install/upgrade/remove` |
 //!
 //! What an app, an agent or a rule adds is not written here. It comes as a document an account
 //! installs: see [`installed`].
@@ -61,6 +62,8 @@ pub struct Change {
     pub created: BTreeMap<AccountId, Law>,
     /// For each created account, the nonce its id was derived with ([`crate::store::account_id`]).
     pub nonces: BTreeMap<AccountId, String>,
+    /// The documents of the rules an installed module brings.
+    pub rules: Vec<serde_json::Value>,
 }
 
 impl Change {
@@ -69,6 +72,7 @@ impl Change {
             law,
             created: BTreeMap::new(),
             nonces: BTreeMap::new(),
+            rules: Vec::new(),
         }
     }
 }

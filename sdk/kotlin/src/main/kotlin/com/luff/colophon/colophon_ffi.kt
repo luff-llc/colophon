@@ -815,9 +815,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_home_refusal(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_device_journey_step(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_pair_write(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_reason_info(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_device_reason_words(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_device_step(
     ): Int
@@ -865,15 +869,25 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_books_import_writes_files(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_lookup_fill(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_lookup_pick(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_books_lookup_rank(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_books_lookup_requests(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_books_lookup_wanted(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_library_tools_begin(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_library_tools_failed(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_library_tools_read(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_record_link(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_func_record_ref_is_valid(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_agent_default_kinds(
     ): Int
@@ -964,6 +978,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_live_write(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_module_kinds(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_propose(
     ): Int
@@ -1093,6 +1109,14 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_missing_covered(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_module_list_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_module_preview_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_module_read_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_module_translations_json(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_namespaces_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_notices(
@@ -1104,6 +1128,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_operation_at_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_owed_shares(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_owners_mark(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_pending(
     ): Int
@@ -1210,6 +1236,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_stream_client(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_books_import_plan(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_restore_tool_ledger(
     ): Int
@@ -1636,6 +1664,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_member_link_proof(`ptr`: Long,`project`: RustBuffer.ByValue,`member`: RustBuffer.ByValue,`home`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_module_kinds(`ptr`: Long,`argsJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_propose(`ptr`: Long,`namespace`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`payloadJson`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_rekey(`ptr`: Long,`namespaces`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1764,6 +1794,14 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_missing_covered(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_module_list_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_module_preview_json(`ptr`: Long,`changeJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_module_read_json(`ptr`: Long,`argsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_module_translations_json(`ptr`: Long,`changeJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_namespaces_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_notices(`ptr`: Long,`shownSeq`: Long,`shownTransitions`: RustBuffer.ByValue,`localKeys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1775,6 +1813,8 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_operation_at_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_owed_shares(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_owners_mark(`ptr`: Long,`member`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_pending(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -1882,6 +1922,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_tool_proposal(`ptr`: Long,`tool`: RustBuffer.ByValue,`inputJson`: RustBuffer.ByValue,`pairing`: RustBuffer.ByValue,`requestId`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_books_import_plan(`ptr`: Long,`names`: RustBuffer.ByValue,`lengths`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`chosenIdsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_restore_tool_ledger(`ptr`: Long,`ledger`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_tool_ledger(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2238,9 +2280,13 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_home_refusal(`code`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_device_journey_step(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_pair_write(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_reason_info(`reasonJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_device_reason_words(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_device_step(`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2288,16 +2334,26 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_books_import_writes_files(`names`: RustBuffer.ByValue,`lengths`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`libraryRowsJson`: RustBuffer.ByValue,`chosenIdsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_lookup_fill(`bookJson`: RustBuffer.ByValue,`editionsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_lookup_pick(`bookJson`: RustBuffer.ByValue,`editionJson`: RustBuffer.ByValue,`coverUrl`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_books_lookup_rank(`queryJson`: RustBuffer.ByValue,`answersJson`: RustBuffer.ByValue,`googleKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_books_lookup_requests(`queryJson`: RustBuffer.ByValue,`googleKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_books_lookup_wanted(`bookJson`: RustBuffer.ByValue,`checkFilled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_colophon_ffi_fn_func_library_tools_begin(`body`: RustBuffer.ByValue,`toolsJson`: RustBuffer.ByValue,`mayPropose`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_library_tools_failed(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,`detail`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_library_tools_read(`callIdJson`: RustBuffer.ByValue,`tool`: RustBuffer.ByValue,`valueJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_record_link(`template`: RustBuffer.ByValue,`refJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_record_ref_is_valid(`refJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_colophon_ffi_fn_func_account_agent_default_kinds(`namespace`: RustBuffer.ByValue,`access`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_format_date(`ms`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2460,10 +2516,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_device_home_refusal() and 0xFFFF) != 58809) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_journey_step() and 0xFFFF) != 6492) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_pair_write() and 0xFFFF) != 19408) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_reason_info() and 0xFFFF) != 24114) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_device_reason_words() and 0xFFFF) != 30120) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_device_step() and 0xFFFF) != 26101) {
@@ -2535,10 +2597,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_books_import_writes_files() and 0xFFFF) != 23726) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_lookup_fill() and 0xFFFF) != 43439) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_lookup_pick() and 0xFFFF) != 9289) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_func_books_lookup_rank() and 0xFFFF) != 29663) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_books_lookup_requests() and 0xFFFF) != 41521) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_books_lookup_wanted() and 0xFFFF) != 18856) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_begin() and 0xFFFF) != 55329) {
@@ -2548,6 +2619,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_library_tools_read() and 0xFFFF) != 53839) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_record_link() and 0xFFFF) != 6465) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_record_ref_is_valid() and 0xFFFF) != 51845) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_agent_default_kinds() and 0xFFFF) != 15884) {
@@ -2683,6 +2760,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof() and 0xFFFF) != 45810) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_module_kinds() and 0xFFFF) != 31111) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_propose() and 0xFFFF) != 18993) {
@@ -2877,6 +2957,18 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_missing_covered() and 0xFFFF) != 53781) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_module_list_json() and 0xFFFF) != 27722) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_module_preview_json() and 0xFFFF) != 30014) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_module_read_json() and 0xFFFF) != 20736) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_module_translations_json() and 0xFFFF) != 62587) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_namespaces_json() and 0xFFFF) != 51895) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2893,6 +2985,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_owed_shares() and 0xFFFF) != 21291) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_owners_mark() and 0xFFFF) != 336) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_pending() and 0xFFFF) != 4481) {
@@ -3052,6 +3147,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() and 0xFFFF) != 16928) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_books_import_plan() and 0xFFFF) != 17536) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_restore_tool_ledger() and 0xFFFF) != 20310) {
@@ -5213,6 +5311,13 @@ public interface AccountEngineInterface {
     fun `beginMemberLinkProof`(`project`: kotlin.String, `member`: kotlin.String, `home`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
     
     /**
+     * The next entry that adds kinds of record a module brings and this library lacks, or none.
+     * Do them until there is none, then the act `module.install` or `module.upgrade` by
+     * `begin_law`. It takes that act's arguments. 32 bytes of entropy.
+     */
+    fun `beginModuleKinds`(`argsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction?
+    
+    /**
      * A proposal (§11.6). 32 bytes of entropy.
      */
     fun `beginPropose`(`namespace`: kotlin.String, `kind`: kotlin.String, `payloadJson`: kotlin.String, `entropy`: kotlin.ByteArray): AccountAction
@@ -5557,6 +5662,33 @@ public interface AccountEngineInterface {
     fun `missingCovered`(): List<kotlin.String>
     
     /**
+     * The modules installed: `{"modules": [{"name", "account", "keys", "grants"}], "text"}`.
+     */
+    fun `moduleListJson`(): kotlin.String
+    
+    /**
+     * What `{"act": "module.install" | "module.upgrade" | "module.remove", "args": {…}}` would
+     * change: as `law_preview_json`, with `kinds`, what `begin_module_kinds` still has to add,
+     * `changesLaw`, whether the act itself is still to be done, and `translations`, what
+     * `module_translations_json` lists: `[{"name", "removed"}]`.
+     */
+    fun `modulePreviewJson`(`changeJson`: kotlin.String): kotlin.String
+    
+    /**
+     * What a module's document brings and asks for, before it is installed: `{"name", "about",
+     * "digest", "section", "anySection", "kinds", "rules", "asks", "warnings", "text"}`. It takes
+     * `{"module": document}`, with `into`, the section, for one that leaves that open.
+     */
+    fun `moduleReadJson`(`argsJson`: kotlin.String): kotlin.String
+    
+    /**
+     * The payloads of the `translation` records in `library.translations` still to be written for
+     * a change as `module_preview_json` takes it, once the library's law has it: a JSON list, empty
+     * when all is done. One of the owner's devices writes them (`owners_mark`).
+     */
+    fun `moduleTranslationsJson`(`changeJson`: kotlin.String): kotlin.String
+    
+    /**
      * Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
      * of each namespace declared with them.
      */
@@ -5587,6 +5719,13 @@ public interface AccountEngineInterface {
      * Shares members are owed (§9.4).
      */
     fun `owedShares`(): List<Owed>
+    
+    /**
+     * Whether `member` counts as the owner's own, which some of `namespace` asks of its writer, and
+     * whether the library key `key` can say so (`begin_member_link_proof`): `notAsked`, `marked`,
+     * `needed`, `elsewhere` or `notOwner`.
+     */
+    fun `ownersMark`(`member`: kotlin.String, `key`: kotlin.String, `namespace`: kotlin.String): kotlin.String
     
     /**
      * Pending transitions.
@@ -5884,6 +6023,14 @@ public interface AccountEngineInterface {
      * otherwise refuse every new one. An ID that was forgotten is new again.
      */
     fun `beginToolProposal`(`tool`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `requestId`: kotlin.String?, `entropy`: kotlin.ByteArray): ToolProposal
+    
+    /**
+     * The writes that add the books the person kept from an export (`chosen_ids_json`: an array of
+     * candidate IDs, or `null` for all), decided by the shared import against this library as it is
+     * now: `{"writes":[{"kind","input"}],"report"}`. `names`, `lengths` and `data` are the export's
+     * files, as [`books_import_preview_files`] takes them. Nothing is written.
+     */
+    fun `booksImportPlan`(`names`: List<kotlin.String>, `lengths`: List<kotlin.UInt>, `data`: kotlin.ByteArray, `chosenIdsJson`: kotlin.String): kotlin.String
     
     /**
      * Restore this member's private ledger after loading records. A reservation
@@ -6397,6 +6544,28 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`project`),
         FfiConverterString.lower(`member`),
         FfiConverterString.lower(`home`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The next entry that adds kinds of record a module brings and this library lacks, or none.
+     * Do them until there is none, then the act `module.install` or `module.upgrade` by
+     * `begin_law`. It takes that act's arguments. 32 bytes of entropy.
+     */
+    @Throws(AccountException::class)override fun `beginModuleKinds`(`argsJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction? {
+            return FfiConverterOptionalTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_module_kinds(
+        it,
+        
+        FfiConverterString.lower(`argsJson`),
+        FfiConverterSequenceString.lower(`signers`),
         FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
@@ -7615,6 +7784,84 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * The modules installed: `{"modules": [{"name", "account", "keys", "grants"}], "text"}`.
+     */
+    @Throws(AccountException::class)override fun `moduleListJson`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_module_list_json(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * What `{"act": "module.install" | "module.upgrade" | "module.remove", "args": {…}}` would
+     * change: as `law_preview_json`, with `kinds`, what `begin_module_kinds` still has to add,
+     * `changesLaw`, whether the act itself is still to be done, and `translations`, what
+     * `module_translations_json` lists: `[{"name", "removed"}]`.
+     */
+    @Throws(AccountException::class)override fun `modulePreviewJson`(`changeJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_module_preview_json(
+        it,
+        
+        FfiConverterString.lower(`changeJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * What a module's document brings and asks for, before it is installed: `{"name", "about",
+     * "digest", "section", "anySection", "kinds", "rules", "asks", "warnings", "text"}`. It takes
+     * `{"module": document}`, with `into`, the section, for one that leaves that open.
+     */
+    @Throws(AccountException::class)override fun `moduleReadJson`(`argsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_module_read_json(
+        it,
+        
+        FfiConverterString.lower(`argsJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The payloads of the `translation` records in `library.translations` still to be written for
+     * a change as `module_preview_json` takes it, once the library's law has it: a JSON list, empty
+     * when all is done. One of the owner's devices writes them (`owners_mark`).
+     */
+    @Throws(AccountException::class)override fun `moduleTranslationsJson`(`changeJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_module_translations_json(
+        it,
+        
+        FfiConverterString.lower(`changeJson`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
      * of each namespace declared with them.
      */
@@ -7720,6 +7967,28 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_owed_shares(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether `member` counts as the owner's own, which some of `namespace` asks of its writer, and
+     * whether the library key `key` can say so (`begin_member_link_proof`): `notAsked`, `marked`,
+     * `needed`, `elsewhere` or `notOwner`.
+     */
+    @Throws(AccountException::class)override fun `ownersMark`(`member`: kotlin.String, `key`: kotlin.String, `namespace`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_owners_mark(
+        it,
+        
+        FfiConverterString.lower(`member`),
+        FfiConverterString.lower(`key`),
+        FfiConverterString.lower(`namespace`),_status)
 }
     }
     )
@@ -8729,6 +8998,30 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`pairing`),
         FfiConverterOptionalString.lower(`requestId`),
         FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The writes that add the books the person kept from an export (`chosen_ids_json`: an array of
+     * candidate IDs, or `null` for all), decided by the shared import against this library as it is
+     * now: `{"writes":[{"kind","input"}],"report"}`. `names`, `lengths` and `data` are the export's
+     * files, as [`books_import_preview_files`] takes them. Nothing is written.
+     */
+    @Throws(AccountException::class)override fun `booksImportPlan`(`names`: List<kotlin.String>, `lengths`: List<kotlin.UInt>, `data`: kotlin.ByteArray, `chosenIdsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_books_import_plan(
+        it,
+        
+        FfiConverterSequenceString.lower(`names`),
+        FfiConverterSequenceUInt.lower(`lengths`),
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterString.lower(`chosenIdsJson`),_status)
 }
     }
     )
@@ -26448,6 +26741,22 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
+         * The bring-in journey's step: `{decisions, plan?, importRequest?, needsCatalog, keys, nowMs}` in
+         * (`plan` as `bring_in_plan_json` gave it), `{step, nextCheck, canBringIn, everythingIn}` out.
+         */
+    @Throws(AccountException::class) fun `deviceJourneyStep`(`inputJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_device_journey_step(
+    
+        
+        FfiConverterString.lower(`inputJson`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
          * `{kind, id, fields}` out.
          */
@@ -26473,6 +26782,22 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterString.lower(`reasonJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * A reason as a person reads it: `{reason, place: {app, device, platform, when?, day?}}` in,
+         * `{title, line, action}` out, the same words on every platform.
+         */
+    @Throws(AccountException::class) fun `deviceReasonWords`(`inputJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_device_reason_words(
+    
+        
+        FfiConverterString.lower(`inputJson`),_status)
 }
     )
     }
@@ -26909,6 +27234,44 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
+         * What an automatic fill does with one book (`book_json`, as `books_lookup_wanted` takes it) and
+         * its ranked editions (`books_lookup_rank`'s `editions`): `{"outcome","entry","input"}` with
+         * `outcome` `write` (`input`: the `editBook` payload, blanks only; `entry`: what it sets),
+         * `needsALook` or `doubtful` (`entry`: the book and its best editions), or `settled`.
+         */
+    @Throws(AccountException::class) fun `booksLookupFill`(`bookJson`: kotlin.String, `editionsJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_lookup_fill(
+    
+        
+        FfiConverterString.lower(`bookJson`),
+        FfiConverterString.lower(`editionsJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The `editBook` payload when a person picks an edition (one of `books_lookup_rank`'s) for a
+         * book (`book_json`: the value `reading.books__book` gave), with the cover at `cover_url` when
+         * they picked that too. The title and author are never in it. `null` when there is nothing to set.
+         */
+    @Throws(AccountException::class) fun `booksLookupPick`(`bookJson`: kotlin.String, `editionJson`: kotlin.String, `coverUrl`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_lookup_pick(
+    
+        
+        FfiConverterString.lower(`bookJson`),
+        FfiConverterString.lower(`editionJson`),
+        FfiConverterOptionalString.lower(`coverUrl`),_status)
+}
+    )
+    }
+    
+
+        /**
          * The ranked editions for one book from the answers the app fetched (`answers_json`: an
          * array of `{"source","status","body"}`, body as text): `{"editions":[...],"failures":[...]}`,
          * each edition with its covers, the sources' IDs, `confidence` (`sure`, `likely`,
@@ -26942,6 +27305,22 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         
         FfiConverterString.lower(`queryJson`),
         FfiConverterOptionalString.lower(`googleKey`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Whether an automatic fill looks up a book (`book_json`: the value `reading.books__book` gave).
+         */
+    @Throws(AccountException::class) fun `booksLookupWanted`(`bookJson`: kotlin.String, `checkFilled`: kotlin.Boolean): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_books_lookup_wanted(
+    
+        
+        FfiConverterString.lower(`bookJson`),
+        FfiConverterBoolean.lower(`checkFilled`),_status)
 }
     )
     }
@@ -26996,6 +27375,37 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         FfiConverterString.lower(`callIdJson`),
         FfiConverterString.lower(`tool`),
         FfiConverterString.lower(`valueJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The link that opens a `ref` (JSON) in the app with this `library.app` link template, or
+         * nothing when the ref or the template is not one to follow (`colophon_core::catalog::record_link`).
+         */ fun `recordLink`(`template`: kotlin.String, `refJson`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_record_link(
+    
+        
+        FfiConverterString.lower(`template`),
+        FfiConverterString.lower(`refJson`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Whether `ref_json` is a well-formed `ref` (`{"namespace","kind","id","anchor"?}`, the anchor
+         * an object of at most 1024 canonical bytes). Its shape only: a ref gives no access.
+         */ fun `recordRefIsValid`(`refJson`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_record_ref_is_valid(
+    
+        
+        FfiConverterString.lower(`refJson`),_status)
 }
     )
     }

@@ -37,6 +37,7 @@ use colophon_core::v05::replay::{
     retained, ReplayKey, ReplayState, ReplayStore, Reservation, RETENTION_MS,
 };
 use colophon_core::v05::signature::RawEnvelope;
+use colophon_core::v05::terms::Access;
 use colophon_core::v05::write::calls::{
     finish_head, finish_receipt, prepare_head,
     prepare_receipt, HeadSpec,
@@ -46,6 +47,8 @@ use colophon_core::v05::write::{format_date, SignatureResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+use colophon_core::v05::Failure;
 
 type R<T> = Result<T, String>;
 use std::rc::Rc;
@@ -667,7 +670,7 @@ fn access(req: &Value) -> R<Value> {
     let call = match ParsedCall::parse(&call) {
         Ok(c) if home_purposes(method, path).contains(&c.call().purpose.as_str()) => c,
         Ok(_) => return refuse("refused:outOfScope".into()),
-        Err(f) => return refuse(f.code()),
+        Err(f) => return refused_call(&f),
     };
     let base = str_of(req, "base")?.to_string();
     let objects = v.held();
@@ -717,7 +720,7 @@ fn access(req: &Value) -> R<Value> {
     };
     let vc = match verified {
         Ok(vc) => vc,
-        Err(f) => return refuse(f.code()),
+        Err(f) => return refused_call(&f),
     };
     // The inbox answers only the library's own keys and devices, by its own key (no link).
     if matches!(class, Class::InboxAnswer)
@@ -772,6 +775,15 @@ fn access(req: &Value) -> R<Value> {
             "sessionNonce": nonce,
             "namespaces": standing["namespaces"],
         });
+    }
+    Ok(answer)
+}
+
+/// The answer to a call that failed. One this home cannot judge says what it turns on.
+fn refused_call(f: &Failure) -> R<Value> {
+    let mut answer = json!({"allowed": false, "status": 403, "result": f.code()});
+    if let Failure::NewerFormat(why) = f {
+        answer["why"] = json!(why);
     }
     Ok(answer)
 }
@@ -842,11 +854,17 @@ fn standing_of(state: &State, principal: &str, session_nonce: Option<u64>, base:
                 now,
             ) =>
         {
-            json!({"expiresAt": null, "namespaces": []})
+            // Standing that an installed rule gives is asked again before long.
+            let ends = state.controller_call_ends(id, colophon_core::v05::calls::HOME_STREAM, now);
+            json!({"expiresAt": ends, "namespaces": []})
         }
         Ok(Principal::Member(m)) if session_nonce == Some(m.end_sessions.len() as u64) => {
-            let namespaces: Vec<String> =
-                stream_namespaces(&m.terms).into_iter().map(|(ns, _)| ns).collect();
+            // What the law holds the member to, where that is less than its terms.
+            let namespaces: Vec<String> = stream_namespaces(&m.terms)
+                .into_iter()
+                .map(|(ns, _)| ns)
+                .filter(|ns| state.law_allows_records_at(id, ns, Access::Read, now))
+                .collect();
             json!({"expiresAt": m.expires_ms, "namespaces": namespaces})
         }
         _ => Value::Null,
@@ -1279,9 +1297,9 @@ fn refusal(r: &Refusal) -> Value {
     match r {
         Refusal::Conflict => json!({"outcome": "conflict"}),
         Refusal::PrimaryRequired(e) => json!({"outcome": "primary", "endpoints": e}),
-        Refusal::UnreadableEntry { kind, version } => json!({
+        Refusal::UnreadableEntry { kind, version, why } => json!({
             "outcome": "refused", "result": r.code(),
-            "unreadableKind": kind, "requiredVersion": version,
+            "unreadableKind": kind, "requiredVersion": version, "why": why,
         }),
         other => json!({"outcome": "refused", "result": other.code()}),
     }
@@ -2146,6 +2164,7 @@ fn record_due(req: &Value) -> R<Value> {
                 entries: objects.entries.iter().filter(|e| entry_seq(e).is_ok_and(|s| s < activation.seq)).cloned().collect(),
                 heads: Vec::new(),
                 pending: objects.pending.clone(),
+                libraries: objects.libraries.clone(),
             };
             let Ok(batch) = colophon_core::v05::write::authority::prepare_vetoed(&prefix, now_ms, &activation.transition, &veto.digest) else { continue };
             let Ok(done) = batch.finish(Vec::new()) else { continue };
@@ -2398,7 +2417,12 @@ fn check_record(req: &Value) -> R<Value> {
             if OperationHeader::verify(&env, &m.request.signing).is_err() {
                 return refuse("badSignature");
             }
-            Ok(json!({"allowed": true}))
+            // The law at the record's own date, as whoever reads the record will judge it.
+            match ra.law_on_record(&header) {
+                Ok(true) => Ok(json!({"allowed": true})),
+                Ok(false) => refuse("notGranted"),
+                Err(f) => Ok(json!({"allowed": false, "code": f.code(), "why": f.detail()})),
+            }
         }
         // History, heads and pending objects arrive by their own endpoints.
         _ => refuse("malformed"),
@@ -2702,7 +2726,7 @@ fn inbox_refused(r: &InboxRefusal) -> Value {
 }
 
 /// `{"action": "post"|"status"|"list"|"decline", "inbox", "now", …}`: `post` takes `body` (the
-/// envelope, base64) for the slot's library; `status` and `decline` take `id` (a member ID);
+/// envelope, base64) for the slot's library and `caller` (the address the request counts against); `status` and `decline` take `id` (a member ID);
 /// `list` returns the waiting requests and drops the requests of devices let in since (it
 /// needs the slot's `state`). An answer that changed the inbox carries `inbox`.
 fn inbox_op(req: &Value) -> R<Value> {
@@ -2716,7 +2740,7 @@ fn inbox_op(req: &Value) -> R<Value> {
                 return answer(404);
             }
             let body = bytes_of(req, "body")?;
-            match held.post(&l.slot.account, &body, now) {
+            match held.post(&l.slot.account, &body, str_of(req, "caller")?, now) {
                 Ok(posted) => {
                     changed |= posted != Posted::Same;
                     let id = colophon_core::v05::members::Request::parse(&body, false)
@@ -2760,7 +2784,7 @@ fn inbox_op(req: &Value) -> R<Value> {
 }
 
 /// `{"action": "open"|"read"|"answer"|"deliver"|"close", "meetings", "now", "id", …}`: `open`
-/// takes `label`; `answer` takes `account`, `home` and `from`; `deliver` takes `body` (a request
+/// takes `label` and `caller` (as for [`inbox_op`]); `answer` takes `account`, `home` and `from`; `deliver` takes `body` (a request
 /// envelope, base64). An answer that changed the meeting place carries `meetings`.
 fn meeting_op(req: &Value) -> R<Value> {
     let now = i64_of(req, "now")?;
@@ -2772,7 +2796,7 @@ fn meeting_op(req: &Value) -> R<Value> {
     }
     let action = str_of(req, "action")?;
     let result = match action {
-        "open" => held.open(id, str_of(req, "label")?, now).map(|m| m.view()),
+        "open" => held.open(id, str_of(req, "label")?, str_of(req, "caller")?, now).map(|m| m.view()),
         "read" => held.get(id, now).map(|m| m.view()).ok_or(InboxRefusal::NotFound),
         "answer" => held
             .answer(id, str_of(req, "account")?, str_of(req, "home")?, str_of(req, "from")?, now)

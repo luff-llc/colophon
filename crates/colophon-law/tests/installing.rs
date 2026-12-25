@@ -599,7 +599,7 @@ fn a_module_that_went_in_after_a_wait_can_be_tied_to_its_document() {
     });
     assert!(w.no(&install(&file, &[])).contains("law propose"));
     let mut law = w.law();
-    law["grants"] = serde_json::json!([{ "id": "module:scribe/read", "acts": ["notes.read"],
+    law["grants"] = serde_json::json!([{ "id": "module:scribe/read", "acts": ["notes.read", "notes.tidy.read"],
         "holder": { "account": helper(&w), "level": "use" } }]);
     change_after_the_wait(&w, &law);
     assert!(w

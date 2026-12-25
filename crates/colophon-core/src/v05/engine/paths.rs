@@ -16,7 +16,8 @@ pub const HEADS: &str = "heads";
 /// What a path names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// `authority/<seq, 8 digits>.json`.
+    /// `authority/<seq, 8 digits>.json`, or `authority/<seq>-<digest>.json` for the entry that took
+    /// the place of the one stored there ([`displacing_entry_path`]).
     Authority(u64),
     /// `transitions/<digest>.json` or `vetoes/<digest>.json`.
     Pending,
@@ -64,8 +65,19 @@ pub fn well_formed(path: &str) -> bool {
             .all(|c| !c.is_empty() && !c.starts_with('.') && !c.contains(['\\', '\0']))
 }
 
+/// Where the entry that took another's place at `seq` is stored: beside it, because a stored
+/// record never changes and a reader decides between the two as this one did.
+pub fn displacing_entry_path(seq: u64, digest: &str) -> String {
+    format!("authority/{seq:08}-{digest}.json")
+}
+
 fn seq8(name: &str) -> Option<u64> {
     let n = name.strip_suffix(".json")?;
+    let n = match n.split_once('-') {
+        Some((n, digest)) if is_lower_hex(digest, 64) => n,
+        Some(_) => return None,
+        None => n,
+    };
     (n.len() == 8 && n.bytes().all(|b| b.is_ascii_digit()))
         .then(|| n.parse().ok())
         .flatten()

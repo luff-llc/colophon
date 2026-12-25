@@ -324,6 +324,8 @@ fn every_act_is_reached_by_its_one_name() {
     use colophon_law::modules::named::{build, ACTS};
     use serde_json::json;
     let start = founding("phone");
+    let scribe: serde_json::Value =
+        serde_json::from_str(include_str!("../examples/modules/scribe.json")).expect("the sample");
     let args = [
         json!({"key": "tablet", "standing": "use"}),
         json!({"key": "tablet"}),
@@ -353,6 +355,9 @@ fn every_act_is_reached_by_its_one_name() {
         json!({"who": {"key": "paper"}, "seconds": 259200}),
         json!({"seconds": 3600, "veto": "nobody"}),
         json!({"act": "notes.write", "level": "sensitive"}),
+        json!({"module": scribe.clone(), "keys": ["phone"], "settings": {"hours": {"from": "8h"}}}),
+        json!({"module": scribe}),
+        json!({"name": "scribe"}),
     ];
     // Run the list in order as one history; an act that names an account takes the last one made.
     let mut w = world(start);

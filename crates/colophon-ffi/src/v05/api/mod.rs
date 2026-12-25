@@ -50,7 +50,8 @@ pub use create::{
     account_new_key_statement, account_proven_key_json, AccountCreation,
 };
 pub use device::{
-    device_decisions, device_home_refusal, device_pair_write, device_reason_info, device_step,
+    device_decisions, device_home_refusal, device_journey_step, device_pair_write,
+    device_reason_info, device_reason_words, device_step,
 };
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
 pub use fault::{AccountError, REFUSAL_REASONS};

@@ -1852,7 +1852,17 @@ impl<S: RecordSource> Engine<S> {
         bytes.extend(f.pending.iter().cloned());
         bytes.extend(f.records.iter().map(|r| r.bytes.clone()));
         let stores: Vec<(String, Vec<u8>)> = if paths.len() == bytes.len() {
-            paths.into_iter().zip(bytes).collect()
+            let mut stores: Vec<_> = paths.into_iter().zip(bytes).collect();
+            // An entry the history no longer follows may be stored where this one goes.
+            for ((seq, _), (path, bytes)) in f.entries.iter().zip(&mut stores) {
+                let at = usize::try_from(seq.saturating_sub(1)).unwrap_or(usize::MAX);
+                let digest = self.account.branch_digests().get(at);
+                let other = self.ix.have.get(path).is_some_and(|h| h.sha != sha(bytes));
+                if let Some(digest) = digest.filter(|_| other) {
+                    *path = paths::displacing_entry_path(*seq, digest);
+                }
+            }
+            stores
         } else {
             Vec::new()
         };

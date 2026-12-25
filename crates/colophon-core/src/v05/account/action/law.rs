@@ -7,7 +7,7 @@
 //! usual [`PendingAction`] for [`Account::finish`]. An enact has no evidence: its proposal's
 //! signers are checked again, and the home records it.
 use super::{Account, Keeps, PendingAction};
-use crate::v05::descriptor::Controller;
+use crate::v05::descriptor::{Controller, Role};
 use crate::v05::history::law as authority;
 use crate::v05::live::LiveHead;
 use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
@@ -24,8 +24,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod admission;
 mod cosign;
+mod modules;
 pub(super) use admission::Admitted;
 pub use admission::{admitted_request, Admission, LawStatement};
+pub(crate) use modules::Asked;
 
 /// What a law entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +77,8 @@ pub(crate) struct Built {
     pub law: Law,
     pub carried: authority::Carried,
     pub keys: Vec<Value>,
+    /// What an installed module asks to do with records, for each key that does it.
+    pub asked: Vec<Asked>,
 }
 
 /// One seed for each of several acts in an entry. The first keeps the seed as given.
@@ -335,6 +339,17 @@ pub fn proven_key(library: &str, descriptor: &Value, signature: &SignatureResult
     let mut offered = descriptor.clone();
     offered["proof"] = proof;
     Ok(offered)
+}
+
+/// Whether a key may join a library that exists with the roles it asks for. Recovering is not a
+/// standing an act can give: the library's rules name who recovers it, when it is made or in a
+/// change of the rules themselves.
+pub fn check_added_roles(key: &Controller) -> Result<()> {
+    require(
+        key.has(&Role::Control) || (key.has(&Role::Approve) && !key.has(&Role::Recover)),
+        "a key that only recovers a library can't be added to one that exists: choose the recovery key \
+         when you make the library, or ask for a key that lets others in or changes everything",
+    )
 }
 
 /// The descriptor and the proof of a key offered as [`proven_key`] makes it, the proof checked.
@@ -693,6 +708,7 @@ impl Account {
             let_in.is_none_or(|count| count == built.carried.members.len()),
             "a change lets in only whom was checked",
         )?;
+        modules::kinds_in_place(&built.asked)?;
         if acts.iter().any(|(act, _)| {
             matches!(act.as_str(), "device.remove" | "key.remove" | "owner.remove")
         }) {
@@ -738,8 +754,8 @@ impl Account {
         let st = self.d.auth.state();
         let amend = &st.law_in_force().amend;
         // An owner who decides with others starts the change, and they complete it.
-        let shares = !st.permits_at(signers, act, self.now_ms)
-            && amend.keys().iter().any(|key| signers.contains(key));
+        let may = st.answer_at(signers, act, self.now_ms);
+        let shares = may == Answer::No && amend.keys().iter().any(|key| signers.contains(key));
         if shares || st.speaks_at(signers, authority::LAW_AMEND, self.now_ms) == Answer::Yes {
             let acts = [(act.to_owned(), args.clone())];
             return self.acts_evidence(&acts, Vec::new(), signers, seed, false, admitted);
@@ -780,6 +796,7 @@ impl Account {
             law: self.d.auth.state().law_in_force().clone(),
             carried: authority::Carried::default(),
             keys: Vec::new(),
+            asked: Vec::new(),
         }
     }
 
@@ -835,6 +852,7 @@ impl Account {
             built.law = change.law;
             built.carried.accounts.extend(change.created);
             built.carried.founded.extend(change.nonces);
+            built.carried.rules.extend(change.rules);
             built.carried.members.append(&mut carried.members);
             built.carried.access.append(&mut carried.access);
             built.carried.links.append(&mut carried.links);
@@ -948,6 +966,10 @@ impl Account {
                 carried.links.push(args["proof"].clone());
                 Ok((json!({ "member": link.member }), carried))
             }
+            "module.install" | "module.upgrade" => {
+                self.module_access(act, args, seed, built, &mut carried)?;
+                Ok((args.clone(), carried))
+            }
             // Holding a member to less is for a member the library let in itself: an app's or
             // a machine's key changes with app.access, which its own account's law decides.
             "member.limit" => {
@@ -967,6 +989,7 @@ impl Account {
                     read_offered_key(self.d.auth.state().account().as_str(), &args["key"])?;
                 let c = Controller::parse(descriptor, "key")?;
                 crate::v05::names::check_label(c.label())?;
+                check_added_roles(&c)?;
                 let mut module = args.clone();
                 module["key"] = json!(c.id());
                 built.keys.push(args["key"].clone());

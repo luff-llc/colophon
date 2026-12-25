@@ -9,12 +9,13 @@
 use crate::commands::{ok, Reply};
 use crate::dir::MemberDir;
 use crate::error::{usage, CliError, CliResult};
-use crate::host::{Env, Session};
+use crate::host::{fresh, Env, Session};
 use crate::law::{publish_law, sync_writer, Done};
 use crate::state::MemberFile;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use colophon_core::v05::account::{Account, LawChange, LawEvidence};
+use colophon_core::v05::encoding::parse_date;
 use colophon_core::v05::member_link::MemberLink;
 use colophon_core::v05::records::HeldRecord;
 use colophon_core::v05::write::SignatureResult;
@@ -74,7 +75,7 @@ fn raw(signature: &[u8]) -> SignatureResult {
 /// and completing the change gives them.
 pub fn ask(s: &Session, evidence: &LawEvidence, signature: &[u8]) -> CliResult<CliError> {
     let account = s.engine.account();
-    let owners = account.law_cosigners(evidence);
+    let owners = account.law_cosigners(evidence)?;
     if owners.is_empty() {
         return Ok(CliError::refused(
             "needsOwner",
@@ -102,6 +103,92 @@ pub fn ask(s: &Session, evidence: &LawEvidence, signature: &[u8]) -> CliResult<C
         line: ask,
         owners,
     })
+}
+
+/// Kinds of record a module brings, where owners add those together: this key's half is signed and
+/// kept, and another owner's completes it.
+pub fn ask_kinds(s: &Session, act: &str, args: &Value) -> CliResult<CliError> {
+    let account = s.engine.account();
+    let me = s.id().to_owned();
+    let owners = account.entry_cosigners(act, std::slice::from_ref(&me))?;
+    let Some(other) = owners.first() else {
+        return Ok(CliError::refused(
+            "needsOwner",
+            "this library's rules need more than one other key to add kinds of record, or a passkey: this command can \
+             ask one other owner's computer. Nothing changed",
+        ));
+    };
+    let action = account.begin_module_kinds(args, &[me, other.clone()], fresh()?)?;
+    let action = action.ok_or_else(|| CliError::local("the module's kinds are in place already"))?;
+    let step = action.steps().first().ok_or_else(|| CliError::local("the change asks this key for no signature"))?;
+    let (body, signature) = (STANDARD.encode(step.body()), STANDARD.encode(s.sign_raw(step.body())));
+    let mut change = kinds_change(step.body())?;
+    change["head"] = json!(account.head().1);
+    let ask = line(&json!({"cosign": 1, "kinds": body, "signature": signature}));
+    let mut rows = kept(s)?;
+    rows.push(json!({
+        "id": digest(&json!(body)), "change": change, "kinds": body, "signature": signature, "line": ask,
+    }));
+    keep(s, rows)?;
+    let owners = labels(account, &owners);
+    Ok(CliError::NeedsOwner {
+        detail: format!(
+            "Signed here. This library's owners decide together, and the kinds of record go in first: {} signs them too, with\n\n  \
+             colophon cosign {ask}\n\nThen run `colophon cosign <the answer it prints>` here, and the same `colophon module` command again.",
+            crate::words::or_list(&owners)
+        ),
+        line: ask,
+        owners,
+    })
+}
+
+/// What is kept of an entry that adds kinds, as of a change of law: when it was made.
+fn kinds_change(body: &[u8]) -> CliResult<Value> {
+    let v: Value = serde_json::from_slice(body).map_err(|_| damaged())?;
+    Ok(json!({"issued": v["issued"].as_str().and_then(parse_date)}))
+}
+
+/// The kinds an entry adds, in words.
+fn kinds_words(body: &[u8]) -> CliResult<(Value, String)> {
+    let v: Value = serde_json::from_slice(body).map_err(|_| damaged())?;
+    let one = [json!({"namespace": v["namespace"], "kinds": [v["document"]]})];
+    let new = v["kind"] == "namespace.add";
+    let parts = if new { v["namespaces"].as_array().map(Vec::as_slice).unwrap_or_default() } else { &one };
+    let mut lines = Vec::new();
+    for part in parts {
+        let ns = part["namespace"].as_str().unwrap_or("?");
+        let names: Vec<&str> = part["kinds"].as_array().into_iter().flatten().filter_map(|k| k["name"].as_str()).collect();
+        lines.push(if new {
+            format!("The library starts to keep {ns} ({}).", names.join(", "))
+        } else {
+            format!("The kind {} in {ns} is added or made wider.", names.join(", "))
+        });
+    }
+    Ok((json!({"kinds": parts, "new": new}), lines.join("\n")))
+}
+
+/// The other owner's half of [`ask_kinds`].
+fn answer_kinds(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> CliResult<Reply> {
+    let body = v["kinds"].as_str().and_then(|t| STANDARD.decode(t).ok()).ok_or_else(|| usage("that line is not whole: copy it again"))?;
+    let (shows, text) = kinds_words(&body)?;
+    let me = s.id().to_owned();
+    let head: Value = serde_json::from_slice(&body).map_err(|_| damaged())?;
+    let first = head["by"].as_str().unwrap_or_default().to_owned();
+    if first == me {
+        return Err(usage("this key signed that change already: another owner signs it"));
+    }
+    let account = s.engine.account();
+    account.begin_kinds_from(&body, &signature(&v["signature"])?, &[first.clone(), me.clone()])?;
+    let by = labels(account, &[first]).remove(0);
+    env.say(&format!("\"{by}\" asks you to sign this change:\n{text}"));
+    if dry {
+        return Ok(ok(json!({"ok": true, "dryRun": true, "by": by, "shows": shows}), "Nothing signed.".into()));
+    }
+    in_time(env, &kinds_change(&body)?)?;
+    crate::owner::agree(env, s, yes, "Sign it? [y/N] ", "nothing signed")?;
+    let reply = line(&json!({"cosigned": 1, "id": digest(&v["kinds"]), "signer": me, "body": STANDARD.encode(s.sign_raw(&body))}));
+    let text = format!("Signed. Give this answer to \"{by}\", who completes it:\n\n  colophon cosign {reply}");
+    Ok(ok(json!({"ok": true, "answer": reply, "by": by, "shows": shows}), text))
 }
 
 /// The parts of what a member is given that [`crate::join::asks_text`] doesn't say: the kinds
@@ -181,6 +268,11 @@ fn words(s: &Session, evidence: &LawEvidence) -> CliResult<(Value, String)> {
             link.person.as_str(),
             link.home
         ));
+    }
+    for r in carried["rules"].as_array().into_iter().flatten() {
+        let document = colophon_law::rules::RuleDocument::read(r).map_err(|e| usage(e.0))?;
+        let source = r["source"].as_str().map_or_else(|| r.to_string(), str::to_owned);
+        said.push(format!("Brings the rule {}:\n{source}", document.digest()));
     }
     for r in carried["removed"].as_array().into_iter().flatten() {
         said.push(format!("Ends the access of \"{}\".", name(&r["member"])));
@@ -271,7 +363,9 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         }
         Some(v) => v,
     };
-    if v["cosign"] == json!(1) {
+    if v["cosign"] == json!(1) && v["kinds"].is_string() {
+        answer_kinds(env, &mut s, &v, yes, dry)
+    } else if v["cosign"] == json!(1) {
         answer(env, &mut s, &v, yes, dry)
     } else if v["cosigned"] == json!(1) && !dry {
         complete(env, &mut s, device, &v, drop_late)
@@ -306,7 +400,7 @@ fn in_time(env: &Env, change: &Value) -> CliResult<()> {
 fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> CliResult<Reply> {
     let account = s.engine.account();
     let evidence = account.law_change_from(&v["change"], s.id())?;
-    if !account.law_votes_suffice(evidence.change(), evidence.signers()) {
+    if !account.law_votes_suffice(evidence.change(), evidence.signers())? {
         return Err(CliError::refused("notGranted", "your signature would not complete that change"));
     }
     // It says what the other computer held. That one looks again before it goes in.
@@ -371,6 +465,18 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
     // Its lock is held until the change is published, so that no edit slips in between.
     let writer = if narrows(&row["change"]) { synced_device(env, s, device)? } else { None };
     let me = s.id().to_owned();
+    if let Some(body) = row["kinds"].as_str() {
+        let body = STANDARD.decode(body).map_err(|_| damaged())?;
+        let action = s.engine.account().begin_kinds_from(&body, &signature(&row["signature"])?, &[me, signer.clone()])?;
+        s.act_with(action, &[(signer.clone(), signature(&v["body"])?)])?;
+        s.sync_required(env)?;
+        keep(s, kept(s)?)?;
+        let who = labels(s.engine.account(), std::slice::from_ref(&signer)).remove(0);
+        return Ok(ok(
+            json!({"ok": true, "done": true, "with": who, "again": true}),
+            format!("Done: you and \"{who}\" both signed the kinds of record. Run the same `colophon module` command again for the rest."),
+        ));
+    }
     let copies = row["copies"]
         .as_array()
         .into_iter()

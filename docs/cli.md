@@ -267,7 +267,10 @@ Sync any other devices whose offline work should be kept. Then run `law do`,
 `law adopt` or `law propose`. When permissions in that list would end, the CLI
 asks before syncing this device and then the owner. In a script, pass `--yes`
 only after reviewing the change. Without approval the command exits with
-`usage` (1) before contacting a home. A failed final sync stops signing. If the
+`usage` (1) before contacting a home. It asks the same way when the change
+takes control of the rules from the key that signs it (`losesControl` in the
+JSON of `law preview`) or leaves nobody who could change them
+(`nobodyControls`). A failed final sync stops signing. If the
 permissions change during sync, review the change again.
 
 The owner signs the set of records received by that point. The last approved
@@ -349,6 +352,46 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
   record or `null`. `list` returns a page (`limit` 1 to 200, default 50) and `nextCursor`.
 - Under `fields`, two members can write different fields of one `id` and both read one
   record. Under `append`, every write is its own item with the operation ID as its `id`.
+
+### Modules
+
+A module is one JSON document: kinds of record, rules, and what an app or agent asks to do under
+them (`examples/modules/scribe.json` in `crates/colophon-law`). Installing one is a change of the
+library's law, so the preview comes first and nothing of the module runs.
+
+```sh
+colophon module read scribe.json
+colophon --dir .owner module install scribe.json --for 'Notes agent' --dry-run
+colophon --dir .owner module install scribe.json --for 'Notes agent' --set hours.from=6h
+colophon --dir .owner module list
+colophon --dir .owner module upgrade scribe-2.json
+colophon --dir .owner module remove scribe
+```
+
+- `read` says what the document brings and asks for. It needs no library.
+- `--for` names who does its work: the label or ID of an app, agent or device already let in
+  (`colophon members`), or the ID of an account the library owns. That key may then do what its
+  modules and apps ask for and no more.
+- `--set <rule>.<field>=<value>` changes a setting the document suggests. `upgrade` keeps the
+  settings and the key it finds.
+- `--dry-run` signs and sends nothing. Without it the command asks first; `--yes` skips that.
+- New kinds of record go in before the grants. This computer's device does not use a new part
+  until `colophon namespace add <part>`.
+- Under a law with a delay the grants wait like any other change (see "Changes that wait"); the
+  kinds are there at once. Where two owners decide together, the command prints a line for the
+  other one's `colophon cosign`. A module that brings kinds needs two: complete the first, then
+  run the same command again.
+- A rule on writing goes by the date a record carries, which its writer sets, so it binds a key you
+  trust to date its records truthfully. A home can't tell a late date from a record written offline.
+  Calls to the home and changes of the law go by a clock the key does not set.
+- Its translations go into `library.translations` last, once the grants stand, signed by this
+  computer's device, which is marked as yours for it. Where the grants wait, run the same with
+  `upgrade` once they stand. A translation is called `<name>@<part>` where the module went into a part.
+  One of that name that the module did not bring is never written over: `install` refuses before it
+  signs anything. One you changed stays as you have it. To keep one out through upgrades, write its
+  record with `removed` and without `module`; removing the module and installing it again brings it back.
+- `remove` ends what the module's key could do, and the key's place in the library with it. It takes
+  out the translations the module brought that nobody changed since. Its records and kinds stay.
 
 ### Display names
 
@@ -806,7 +849,7 @@ and when, as `colophon changes`), `library_homes` (which is main, and a change t
 `library_proposals` (suggestions and how each was answered), `library_requests` (as
 `colophon requests`), `library_purchases` (as `colophon purchases`, with no receipts) and
 `library_conflicts` (as `colophon conflicts`). No
-MCP tool lets a key in or changes keys. A key that is still waiting to be let in, has ended or was removed still
+MCP tool lets a key in or changes keys. Once a key's access has ended, only `library_status` answers. A key that is still waiting to be let in, has ended or was removed still
 gets a server: it lists only `library_status`, which says what it waits for, since when and
 where a person approves it (with the request line), and every other call is an error with
 that reason. Each message looks again, so the tools appear once the key is let in.

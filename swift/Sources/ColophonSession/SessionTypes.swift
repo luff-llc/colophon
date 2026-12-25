@@ -328,6 +328,7 @@ public struct AdditionalController: Sendable {
 /// `approvalCode`) or from scanning the request on the joining device's screen (`scanRequest`).
 /// A change an app or agent with propose access suggested (spec §11.6), waiting for a person: its operation, namespace,
 /// kind, who suggested it (a member's key ID) and the payload as signed (JSON).
+/// What it holds is the proposer's own words: show any name in it as someone else's, not as the library's.
 public struct Suggestion: Equatable, Sendable, Identifiable {
     public let id: String
     public let namespace: String

@@ -9,6 +9,8 @@ export interface PrivateStore {
   read(name: string): Promise<Uint8Array | undefined>;
   write(name: string, bytes: Uint8Array): Promise<void>;
   remove(name: string): Promise<void>;
+  /** The names that start with `prefix`, in order. */
+  list(prefix: string): Promise<string[]>;
 }
 
 /**
@@ -26,6 +28,7 @@ export class MemoryPrivateStore implements AtomicPrivateStore {
   async read(name: string): Promise<Uint8Array | undefined> { return this.files.get(name)?.slice(); }
   async write(name: string, bytes: Uint8Array): Promise<void> { this.files.set(name, bytes.slice()); }
   async remove(name: string): Promise<void> { this.files.delete(name); }
+  async list(prefix: string): Promise<string[]> { return [...this.files.keys()].filter(name => name.startsWith(prefix)).sort(); }
   async update(name: string, decide: (current: Uint8Array | undefined) => Uint8Array | undefined): Promise<boolean> {
     const next = decide(this.files.get(name)?.slice());
     if (next === undefined) return false;
@@ -111,57 +114,77 @@ export interface SavedStateData { verifier: Uint8Array; checkpoint: Uint8Array; 
 
 export interface SavedUpdate extends SavedStateData { kept: string[] }
 
+/** The layout of the files below. Files of another layout are a cache of nothing and are removed. */
+const SAVED_FORMAT = 2;
+
 /**
- * The engine's sealed saved state per account, in the private store. It is sealed under the device key by the core; a
- * file that fails its seal is ignored by the engine (the history replays), and a file this code cannot parse is
- * ignored here.
+ * The engine's sealed saved state per account, in the private store: one header (`saved-<account>.bin`: the verifier,
+ * the checkpoint and which file holds each part) and one file per part, so a save writes the parts that changed and
+ * leaves the rest alone. It is sealed under the device key by the core. It is a cache: a part that is gone or fails
+ * its seal is ignored by the engine (that part of the history replays), and files this code cannot read are removed.
  */
 export class SavedStateCache {
+  /** Which file holds each part of the state this engine saved or opened from. */
+  private readonly files = new Map<string, Map<string, string>>();
   constructor(private readonly store: PrivateStore) {}
-  private name(account: string): string {
+  private stem(account: string): string {
     if (!/^[0-9a-f]{64}$/.test(account)) throw new Error('an account ID is 64 hex');
-    return `saved-${account}.bin`;
+    return `saved-${account}`;
   }
   async load(account: string): Promise<SavedStateData | undefined> {
+    const stem = this.stem(account);
     try {
-      const bytes = await this.store.read(this.name(account));
-      return bytes ? decodeSaved(bytes) : undefined;
+      const bytes = await this.store.read(`${stem}.bin`);
+      let header: SavedHeader | undefined;
+      try { header = bytes && decodeSavedHeader(bytes); } catch { /* not a header: removed below */ }
+      // What no header names is left from a save that did not finish, or from another layout.
+      const named = new Set(header ? [`${stem}.bin`, ...header.parts.map(p => p.file)] : []);
+      for (const name of await this.store.list(stem)) if (!named.has(name)) await this.store.remove(name);
+      if (!header) return undefined;
+      const read = await Promise.all(header.parts.map(async p => ({ namespace: p.namespace, bytes: await this.store.read(p.file) })));
+      this.files.set(account, new Map(header.parts.map(p => [p.namespace, p.file])));
+      return { verifier: header.verifier, checkpoint: header.checkpoint, parts: read.filter((p): p is { namespace: string; bytes: Uint8Array } => p.bytes !== undefined) };
     } catch { return undefined; }
   }
+  /** The changed parts are written first, then the header that names them; only then is what it no longer names removed. */
   async save(account: string, state: SavedUpdate): Promise<void> {
-    // The engine emits changed parts only. Store one complete snapshot for the next open.
-    const keep = new Set(state.kept);
-    for (const part of state.parts) keep.delete(part.namespace);
-    const previous = keep.size ? await this.load(account) : undefined;
-    const retained = previous?.parts.filter(part => keep.has(part.namespace)) ?? [];
-    await this.store.write(this.name(account), encodeSaved({ ...state, parts: [...state.parts, ...retained] }));
+    const stem = this.stem(account);
+    const before = this.files.get(account) ?? new Map<string, string>();
+    const next = new Map<string, string>();
+    for (const namespace of state.kept) { const file = before.get(namespace); if (file !== undefined) next.set(namespace, file); }
+    for (const part of state.parts) {
+      const file = `${stem}-${crypto.randomUUID()}.part`;
+      await this.store.write(file, part.bytes);
+      next.set(part.namespace, file);
+    }
+    await this.store.write(`${stem}.bin`, encodeSavedHeader({ verifier: state.verifier, checkpoint: state.checkpoint, parts: [...next].map(([namespace, file]) => ({ namespace, file })) }));
+    this.files.set(account, next);
+    const named = new Set(next.values());
+    for (const file of before.values()) if (!named.has(file)) await this.store.remove(file);
   }
 }
 
-export function encodeSaved(s: SavedStateData): Uint8Array {
-  const names = s.parts.map(p => text.encode(p.namespace));
-  let size = 4 + 4 + s.verifier.length + 4 + s.checkpoint.length + 4;
-  s.parts.forEach((p, i) => { size += 4 + names[i]!.length + 4 + p.bytes.length; });
-  const out = new Uint8Array(size);
+export interface SavedHeader { verifier: Uint8Array; checkpoint: Uint8Array; parts: { namespace: string; file: string }[] }
+
+export function encodeSavedHeader(s: SavedHeader): Uint8Array {
+  const fields = [s.verifier, s.checkpoint, text.encode(JSON.stringify(s.parts))];
+  const out = new Uint8Array(4 + fields.reduce((size, f) => size + 4 + f.length, 0));
   const view = new DataView(out.buffer);
-  let at = 0;
-  const int = (n: number) => { view.setUint32(at, n); at += 4; };
-  const field = (b: Uint8Array) => { int(b.length); out.set(b, at); at += b.length; };
-  int(1); field(s.verifier); field(s.checkpoint); int(s.parts.length);
-  s.parts.forEach((p, i) => { field(names[i]!); field(p.bytes); });
+  view.setUint32(0, SAVED_FORMAT);
+  let at = 4;
+  for (const f of fields) { view.setUint32(at, f.length); out.set(f, at + 4); at += 4 + f.length; }
   return out;
 }
 
-export function decodeSaved(bytes: Uint8Array): SavedStateData | undefined {
+/** Undefined: another layout. Throws on bytes that are not a header. */
+export function decodeSavedHeader(bytes: Uint8Array): SavedHeader | undefined {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let at = 0;
   const int = (): number => { if (at + 4 > bytes.length) throw new Error('short'); const n = view.getUint32(at); at += 4; return n; };
   const field = (): Uint8Array => { const n = int(); if (at + n > bytes.length) throw new Error('short'); const b = bytes.slice(at, at + n); at += n; return b; };
-  if (int() !== 1) return undefined;
-  const verifier = field(); const checkpoint = field();
-  const count = int();
-  if (count > 4096) throw new Error('too many parts');
-  const parts: SavedStateData['parts'] = [];
-  for (let i = 0; i < count; i++) { const namespace = untext.decode(field()); parts.push({ namespace, bytes: field() }); }
-  return { verifier, checkpoint, parts };
+  if (int() !== SAVED_FORMAT) return undefined;
+  const verifier = field(), checkpoint = field();
+  const parts: unknown = JSON.parse(untext.decode(field()));
+  if (!Array.isArray(parts) || !parts.every(p => typeof p?.namespace === 'string' && typeof p.file === 'string')) throw new Error('not a saved header');
+  return { verifier, checkpoint, parts: parts as SavedHeader['parts'] };
 }

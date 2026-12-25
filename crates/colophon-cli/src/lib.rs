@@ -27,6 +27,7 @@ pub mod mcp;
 pub mod migrate;
 pub mod module;
 pub mod owner;
+mod owners;
 mod purchases;
 pub mod relay;
 pub mod saved;

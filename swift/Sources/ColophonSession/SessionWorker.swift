@@ -1715,14 +1715,14 @@ actor SessionWorker {
     }
 
     /// Which apps open a library, and which is the default, is written only by the owner's own devices
-    /// (`kinds/library.kinds.json`). A device that holds the owner's key says so itself (`member.link`), once, when it is
-    /// about to write that or to answer a suggestion of it. Any other device is refused by the engine, or suggests it.
-    /// A library whose own kinds ask for nobody in particular, as those from before 1.0 do, needs no mark.
+    /// (`kinds/library.kinds.json`). A device that holds the owner's key says so itself (`member.link`) when it is about
+    /// to write that or to answer a suggestion there, yes or no, once for each key: the mark ends with the key that made it.
+    /// Any other device is refused by the engine, or suggests it. A library whose own kinds ask for nobody in particular,
+    /// as those from before 1.0 do, needs no mark.
     private func markOwnersDevice(_ engine: ColophonEngine) async throws {
         guard let member = memberID, let ownerID = try? await KeyCustody.keyID(of: ownerController),
               try await engine.run({ engine in
-                  try Self.ownersWriteApps(engine.namespacesJson()) && engine.memberLinkProofJson(member: member) == nil
-                      && engine.controllers().contains { $0.id == ownerID }
+                  try engine.ownersMark(member: member, key: ownerID, namespace: "library") == "needed"
               }) else { return }
         // A library from before 1.0 needs an address in the link, and one with no home has none to give.
         let home = try await engine.run { try $0.homes().first(where: { $0.primary })?.endpoints.first }.map(Self.base) ?? ""
@@ -2531,15 +2531,6 @@ actor SessionWorker {
         let names = try JSONDecoder().decode([Declaration].self, from: Data(json.utf8)).map(\.namespace)
         guard !names.contains(where: { $0.isEmpty }) else { throw CocoaError(.coderReadCorrupt) }
         return Set(names)
-    }
-    /// Whether the kinds of `library` that this library declared leave a field to the owner's devices.
-    nonisolated static func ownersWriteApps(_ json: String) throws -> Bool {
-        struct Rules: Decodable { let writers: [String: [String]]? }
-        struct Kind: Decodable { let rules: Rules? }
-        struct Declaration: Decodable { let namespace: String; let kinds: [Kind] }
-        return try JSONDecoder().decode([Declaration].self, from: Data(json.utf8))
-            .filter { $0.namespace == "library" }.flatMap(\.kinds)
-            .contains { $0.rules?.writers?.values.contains { $0.contains("controllers") } ?? false }
     }
     nonisolated static func declarationsJSON(_ catalog: [CatalogNamespace]) throws -> String {
         let items: [[String: Any]] = try catalog.map {

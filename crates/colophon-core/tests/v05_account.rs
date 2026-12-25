@@ -1618,6 +1618,7 @@ fn the_same_objects_in_any_order_give_the_same_account() {
             entries: shuffled(&s.objects.entries, seed),
             pending: shuffled(&s.objects.pending, seed + 1),
             heads: shuffled(&s.objects.heads, seed + 2),
+            ..Objects::default()
         };
         let a = open_unlocked(&s, o, shuffled(&s.records, seed + 3), None);
         assert_eq!(fingerprint(&a, &s.host, &s.d), want, "open, seed {seed}");
@@ -1689,6 +1690,7 @@ fn a_resumed_account_and_a_replayed_one_agree() {
             .collect(),
         pending: s.objects.pending.clone(),
         heads: s.objects.heads.clone(),
+        ..Objects::default()
     };
     // Sensitivity: the mid-story state alone is a different account state.
     let mid_only = open_unlocked(&s, Objects::default(), vec![], Some(&s.mid));
@@ -2371,7 +2373,7 @@ fn a_suspension_or_a_veto_that_turns_on_an_unknown_rule_needs_a_newer_reader() {
     let kept: Value = serde_json::from_str(include_str!("before_v1/unknown-rule.json")).unwrap();
     let text = |name: &str| kept[name].as_str().unwrap().to_owned();
     let bytes = |name: &str| kept[name].as_array().unwrap().iter().map(|e| canonical(e).unwrap()).collect();
-    let objects = Objects { entries: bytes("entries"), pending: bytes("pending"), heads: bytes("heads") };
+    let objects = Objects { entries: bytes("entries"), pending: bytes("pending"), heads: bytes("heads"), ..Default::default() };
     let open = |key: String| {
         Account::open_with_modules(objects.clone(), vec![], None, Identity::Controller(key),
             kept["now"].as_i64().unwrap(), &data_modules::registry()).unwrap()
@@ -3187,6 +3189,7 @@ fn assert_order_independent(
             entries: shuffled(&objects.entries, seed),
             pending: shuffled(&objects.pending, seed + 1),
             heads: shuffled(&objects.heads, seed + 2),
+            ..Objects::default()
         };
         assert_eq!(
             fp(&opened(o, shuffled(records, seed + 3))),
@@ -5402,7 +5405,7 @@ fn kinds_v2_foreign_member_link_grants_no_writer_authority() {
     let payload = json!({"id":"x","status":"open","priority":7});
     let refused = writer.begin_write("work", "task", payload, Level::Write, project.host.fresh());
     assert!(
-        matches!(refused, Err(Failure::Malformed(detail)) if detail == "kind task: writers: priority")
+        matches!(refused, Err(Failure::Malformed(detail)) if detail.starts_with("kind task: writers: priority.") && detail.contains("person's own library"))
     );
 }
 
@@ -5526,6 +5529,33 @@ fn what_opens_a_library_is_the_owners_to_say() {
     let mine = early.begin_resolution("library", false, &asked, f.host.fresh()).unwrap();
     let mine = run(&mut early, &f.host, mine).records;
     assert!(early.proposals("library").iter().all(|p| p.state != "pending"));
+    // A device linked to a person's own library keeps that link, whichever key asks, and is told why it can't
+    // write what the owner does. A new link to this library is the way out.
+    let approver = add_second_device(&mut f, &["approve"]);
+    assert_eq!(f.account.owners_mark(&other, &f.d, "library"), "needed");
+    for key in [&approver, &app] {
+        assert_eq!(f.account.owners_mark(&other, key, "library"), "notOwner", "a link it signs would not count");
+    }
+    let mut person = create_v(&["notes"], 2);
+    let proof = person.account.begin_member_link_proof(f.account.id().as_str(), &other, "https://home.example").unwrap();
+    let proof = run(&mut person.account, &person.host, proof).artifact.unwrap();
+    let link = f.account.begin_link_member(serde_json::from_slice(&proof).unwrap(), &[f.d.clone()]).unwrap();
+    run(&mut f.account, &f.host, link);
+    for key in [&f.d, &approver, &app] {
+        assert_eq!(f.account.owners_mark(&other, key, "library"), "elsewhere");
+    }
+    let mut linked = member_session(&f, &other);
+    arrive(&mut linked, &records[..2]);
+    let own = linked.begin_write("library", "app", registration.clone(), Level::Write, f.host.fresh());
+    let no = linked.begin_resolution("library", false, &asked, f.host.fresh());
+    for refused in [own.map(|_| ()), no.map(|_| ())] {
+        assert!(matches!(refused, Err(Failure::Malformed(ref why)) if why.contains("linked to a person's own library")), "{refused:?}");
+    }
+    let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &other, "https://home.example").unwrap();
+    let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
+    let link = f.account.begin_link_member(serde_json::from_slice(&proof).unwrap(), &[f.d.clone()]).unwrap();
+    run(&mut f.account, &f.host, link);
+    assert_eq!(f.account.owners_mark(&other, &app, "library"), "marked");
     // Whatever clock it wrote, it does not undo the owner's yes.
     for order in [[&mine, &records], [&records, &mine]] {
         let mut reader = member_session(&f, &app);
@@ -8604,6 +8634,26 @@ fn a_change_is_only_made_to_wait_if_it_can_take_effect() {
     assert!(admit(20).is_ok());
 }
 
+/// A recovery key is chosen when the library is made. One offered later is refused in words, and
+/// never becomes a key for every day.
+#[test]
+fn a_key_that_only_recovers_is_not_added_as_an_everyday_key() {
+    let mut f = create(&["notes"]);
+    let id = f.host.identity(61);
+    let before = f.account.law_revision();
+    for roles in [&["recover"][..], &["approve", "recover"]] {
+        let key = f.host.raw_controller(&id, "Paper key", roles);
+        for standing in ["use", "approve", "owner"] {
+            let args = json!({"key": key, "standing": standing});
+            let e = f.account.begin_act("device.add", &args, vec![], std::slice::from_ref(&f.d), None).unwrap_err();
+            assert!(e.detail().contains("when you make the library"), "{e}");
+        }
+    }
+    assert_eq!(f.account.law_revision(), before);
+    let owner = f.host.raw_controller(&id, "Phone", &["approve", "control", "recover"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": owner, "standing": "owner"})));
+}
+
 #[test]
 fn a_waiting_change_is_due_a_wait_after_its_home_recorded_it() {
     let mut f = create(&["notes"]);
@@ -8753,4 +8803,48 @@ fn a_request_fetched_from_a_home_lets_in_that_home_only() {
     let evidence = a.begin_acts_admitting(&appoint, by(&home), vec![], &me, seed).unwrap();
     sign_law(&mut f, evidence);
     assert_eq!(f.account.homes().len(), 1);
+}
+
+#[test]
+fn a_grant_that_no_longer_says_member_ends_the_member_and_keeps_what_it_wrote() {
+    let (mut f, writer) = with_writer();
+    let mut law = law_in_force(&f);
+    let grant = law.grants.iter_mut().find(|g| g.id == writer).unwrap();
+    grant.acts = vec!["notes.read".into()];
+    change_law(&mut f, LawChange::Amend(law));
+    assert!(f.account.members().iter().any(|m| m.member.id == writer && m.member.revoked_at.is_some()));
+    assert!(notebooks(&f).contains("Plans"));
+}
+
+#[test]
+fn nobody_accepts_a_proposal_they_could_not_write() {
+    let mut f = create(&["notes"]);
+    let (proposer, helper) = (f.host.identity(31), f.host.identity(32));
+    admit(&mut f, &proposer, "Claude", "agent", agent_terms("propose"), agent_terms("propose"));
+    let mut limited = terms("write");
+    limited["conditions"] = json!([{"not": {"eq": ["title", "Secret"]}}]);
+    admit(&mut f, &helper, "Helper", "device", terms("write"), limited);
+    let mut p = member_session(&f, &proposer);
+    let mut h = member_session(&f, &helper);
+    for (id, title) in [("a", "Plans"), ("b", "Secret")] {
+        let seed = f.host.fresh();
+        let action = p.begin_propose("notes", "createNotebook", json!({"id": id, "title": title}), seed).unwrap().unwrap();
+        let records = run(&mut p, &f.host, action).records;
+        let now = h.now_ms();
+        h.merge(Incoming { objects: Objects::default(), records }, now).unwrap();
+    }
+    let id = |h: &Account, title: &str| {
+        h.proposals("notes").into_iter().find(|p| p.payload["title"] == title).unwrap().id
+    };
+    let seed = f.host.fresh();
+    let refused = h.begin_resolution("notes", true, &[id(&h, "Secret")], seed).unwrap_err();
+    assert_eq!(refused.code(), "refused:notGranted");
+    // It may accept what it could have written, and turn the other down.
+    for (accept, title) in [(true, "Plans"), (false, "Secret")] {
+        let seed = f.host.fresh();
+        let action = h.begin_resolution("notes", accept, &[id(&h, title)], seed).unwrap();
+        run(&mut h, &f.host, action);
+    }
+    let shown = format!("{:?}", h.query("notes", "notebooks", json!({})).unwrap());
+    assert!(shown.contains("Plans") && !shown.contains("Secret"));
 }

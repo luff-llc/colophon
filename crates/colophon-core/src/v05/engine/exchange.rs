@@ -595,6 +595,8 @@ pub struct State {
     homes: BTreeMap<String, Home>,
     next_ticket: u64,
     intake_skipped: bool,
+    /// Every entry of the verified branch was seen to be stored since it last changed course.
+    branch_stored: bool,
     recordings: Recordings,
     /// Homes that have receipted an object: object digest to home IDs. Local memory only.
     receipted: BTreeMap<String, BTreeSet<String>>,
@@ -1256,7 +1258,9 @@ impl<S: RecordSource> Engine<S> {
                     .strip_prefix("/records/")
                     .and_then(home_record_writes)
                     .unwrap_or_default();
-                member_allows_home_write(identity.id(), &m.terms, endpoint, &writes)
+                member_allows_home_write(identity.id(), &m.terms, endpoint, &writes, |ns, need| {
+                    state.may_store(identity.id(), ns, need, self.account.now_ms())
+                })
             }
             Ok(Principal::Controller(c)) => {
                 state.controller_allows_call(c, endpoint, HOME_WRITE, self.account.now_ms())
@@ -1747,45 +1751,49 @@ impl<S: RecordSource> Engine<S> {
     /// than it arrived (held for its time, such as a recording of a transition that comes due
     /// just after the pull, and taken by `advance`) has no store of its own. Stored here under
     /// its seq, so the history on the device's medium never falls behind what the engine
-    /// verified, and a relaunch does not take a recorded transition for a pending one.
+    /// verified, and a relaunch does not take a recorded transition for a pending one. An entry
+    /// that took the place of the one stored at its seq is stored beside it
+    /// ([`paths::displacing_entry_path`]), or the ones after it would follow nothing there.
     fn store_unsaved_branch(&mut self, report: &mut Report) {
         let branch = self.account.branch_digests();
         let Some(last) = branch.len().checked_sub(1) else {
             return;
         };
-        if self
-            .ix
-            .have
-            .contains_key(&format!("authority/{:08}.json", last + 1))
+        if self.exchange.branch_stored
+            && self
+                .ix
+                .have
+                .contains_key(&format!("authority/{:08}.json", last + 1))
         {
             return;
         }
-        let held: BTreeMap<String, Vec<u8>> = self
-            .account
-            .objects()
-            .entries
-            .iter()
-            .filter_map(|e| {
-                crate::v05::history::envelope::AuthEnvelope::parse(
-                    e,
-                    crate::v05::encoding::bounds::AUTHORITY_BODY,
-                    crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2),
-                    false,
-                )
-                .ok()
-                .map(|env| (env.digest, e.clone()))
-            })
-            .collect();
+        let mut held: BTreeMap<String, Vec<&Vec<u8>>> = BTreeMap::new();
+        for e in &self.account.objects().entries {
+            if let Ok(env) = crate::v05::history::envelope::AuthEnvelope::parse(
+                e,
+                crate::v05::encoding::bounds::AUTHORITY_BODY,
+                crate::v05::encoding::bounds::AUTHORITY_BODY.saturating_mul(2),
+                false,
+            ) {
+                held.entry(env.digest).or_default().push(e);
+            }
+        }
         let missing: Vec<(String, Vec<u8>)> = branch
             .iter()
             .enumerate()
             .filter_map(|(i, d)| {
-                let path = format!("authority/{:08}.json", i + 1);
-                (!self.ix.have.contains_key(&path))
-                    .then(|| held.get(d).map(|b| (path, b.clone())))
-                    .flatten()
+                let envelopes = held.get(d)?;
+                let mut path = format!("authority/{:08}.json", i + 1);
+                if let Some(have) = self.ix.have.get(&path) {
+                    if envelopes.iter().any(|e| super::sha(e) == have.sha) {
+                        return None;
+                    }
+                    path = paths::displacing_entry_path(i as u64 + 1, d);
+                }
+                (!self.ix.have.contains_key(&path)).then(|| (path, envelopes[0].clone()))
             })
             .collect();
+        self.exchange.branch_stored = true;
         for (path, bytes) in missing {
             self.ix.have.insert(
                 path.clone(),
@@ -2024,6 +2032,7 @@ impl<S: RecordSource> Engine<S> {
 
     fn note_intake(&mut self, intake: &Intake, changes: &Changes, pending_grew: bool) {
         self.exchange.intake_skipped |= intake.skipped;
+        self.exchange.branch_stored &= !changes.authority.reorganized;
         let authority_changed =
             changes.authority.seq.0 != changes.authority.seq.1 || changes.authority.reorganized;
         if self.exchange.intake_skipped && (authority_changed || pending_grew) {
@@ -3598,7 +3607,12 @@ impl<S: RecordSource> Engine<S> {
         // is not a value to compare with.
         let verdict = self.account.preview_live(cand.clone(), false)?;
         // A value this library refuses its writer is no fault of the home, and no position.
-        if matches!(verdict, crate::v05::live::LiveVerdict::Refused(_)) {
+        // So is one that turns on a rule this version cannot run: it is held alone.
+        if matches!(
+            verdict,
+            crate::v05::live::LiveVerdict::Refused(_)
+                | crate::v05::live::LiveVerdict::Quarantined("newerFormat")
+        ) {
             return Ok(());
         }
         let valid = matches!(

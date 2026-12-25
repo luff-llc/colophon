@@ -9,6 +9,7 @@ use crate::v05::descriptor::{KeyForm, Role};
 use crate::v05::encoding::{bounds, decode_base64};
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{transition_timing, HomeStatus, Objects, State};
+use colophon_law::rules::Answer;
 use crate::v05::names::shown;
 use crate::v05::records::{Level, Outcome as Admission, OwedShare, ProposalState};
 use crate::v05::slots::Slot;
@@ -1492,12 +1493,19 @@ impl Account {
                 if m.provisional.is_some() {
                     return deny("notGranted", "This member's admission is not final yet");
                 }
-                let ok = m.terms.records().is_some_and(|r| {
-                    r.iter()
-                        .any(|e| e.namespace == namespace && self.record_allowed(id, e, need))
-                });
-                if ok {
+                let state = self.d.auth.state();
+                let answers: Vec<Answer> = m
+                    .terms
+                    .records()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|e| e.namespace == namespace && e.access >= need)
+                    .map(|e| state.law_answers_records_at(id, &e.namespace, need, self.now_ms))
+                    .collect();
+                if answers.contains(&Answer::Yes) {
                     None
+                } else if answers.contains(&Answer::Unknown) {
+                    deny("newerFormat", "This access turns on an installed rule this version cannot run")
                 } else {
                     deny("notGranted", "The grant does not include this access")
                 }

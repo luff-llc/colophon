@@ -841,6 +841,13 @@ impl Session {
             out.faults.extend(after.faults);
             out.warnings.extend(after.warnings);
         }
+        if self.member.controller && self.engine.account().upkeep_waits_on_rule(&[self.id().to_owned()]) {
+            out.warnings.push(
+                "new keys or shares are due, and whether this key may make them turns on an installed rule this \
+                 version cannot run: update colophon, or sync another owner's device"
+                    .into(),
+            );
+        }
         Ok(out)
     }
 

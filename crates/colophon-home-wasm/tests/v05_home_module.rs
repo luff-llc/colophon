@@ -1200,6 +1200,51 @@ fn an_authenticated_read_verifies_the_history_once_and_keeps_its_refusal_order()
     }
 }
 
+/// A home stores for a member what the library's law lets it write, which may be less than the
+/// terms it was let in under.
+#[test]
+fn a_member_held_to_reading_stores_nothing_at_the_home() {
+    let mut f = create_with(&[NS], "members", 1);
+    let writer = f.host.identity(31);
+    admit(&mut f, &writer, "Writer", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    let keys = HomeKeys::new(0x77);
+    appoint_homes(&mut f, &[(&keys, BASE_A)]);
+    let mut home = Home::new(keys, f.account.id().as_str());
+    let mut sent = 0;
+    let mut push = |f: &Fixture, home: &mut Home| {
+        let now = f.account.now_ms() + 1_000 * (sent as i64 + 1);
+        let values: Vec<Value> = entries_json(f).into_iter().skip(sent).map(|(_, e)| e).collect();
+        let r = home.authority(sent as u64 + 1, &values, now);
+        assert_eq!(r["outcome"], "ok", "{r}");
+        sent += values.len();
+        assert!(home.head(now).is_some());
+        now
+    };
+    let mut nonce = 0;
+    let mut stores = |f: &Fixture, home: &Home, now: i64| {
+        let record = format!("ops/{writer}/{NS}/000000000009-{}.json", "a".repeat(32));
+        let live = format!("state/{writer}/{NS}/{}.json", "b".repeat(64));
+        [record, live, format!("blobs/{}", digest(b"x"))].map(|rest| {
+            nonce += 1;
+            let path = format!("/records/{rest}");
+            let signed = call_as(&f.host, &f.account, "member", &writer, BASE_A, "colophon.home.write",
+                home_call_args("PUT", &path, &digest(b"x")), now, [nonce; 32]);
+            call(json!({"op": "access", "state": home.state, "now": now, "base": BASE_A, "method": "PUT",
+                "section": "records", "rest": rest, "path": path, "bodySha256": digest(b"x"),
+                "call": b(&signed), "existing": null, "replayRows": 65_536}))["allowed"] == true
+        })
+    };
+    let now = push(&f, &mut home);
+    assert_eq!(stores(&f, &home, now), [true; 3]);
+    let args = json!({"member": writer, "scope": {(NS): "read"}});
+    let ends = f.account.act_preview("member.limit", &args).unwrap().value["endsWriting"].clone();
+    let limit = f.account.begin_act("member.limit", &args, vec![], &[f.d.clone()], None).unwrap()
+        .approve_final_sync(ends.as_array().unwrap()).unwrap();
+    run(&mut f.account, &f.host, limit);
+    let now = push(&f, &mut home);
+    assert_eq!(stores(&f, &home, now), [false; 3]);
+}
+
 /// `call`, without asserting the module answered `ok` (a refusal is still an answer).
 fn call_op(req: Value) -> Value {
     serde_json::from_slice(&handle(req.to_string().as_bytes())).unwrap()
