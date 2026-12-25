@@ -2,7 +2,8 @@
 //   node conformance/1.0/verifier/run.mjs
 //   node conformance/1.0/verifier/run.mjs FILE    # cases another program made, one on each line
 import { EPOCH, openEpoch } from "./epochs.mjs";
-import { KIND, SUGGESTION, fold, foldGroups, kindAnswer, suggestionAnswer } from "./kinds.mjs";
+import { KIND, SUGGESTION, fold, foldGroups, kindAnswer, suggestionAnswer, unreadKinds } from "./kinds.mjs";
+import { RECORD, readRecords } from "./records.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
 import { answer, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RULE, sha, verify, POLICY, RATE, EIGHTHS, founds } from "./history.mjs";
@@ -91,6 +92,11 @@ if (asked === 0) wrong.push("no answer about a rule was judged");
 console.log(`rules: ${asked} reference answers judged, ${read} texts of laws read`);
 
 // ---- the signed cases -------------------------------------------------------------------------
+/** The kinds this reader can't read, by section. */
+function newerKinds(s) {
+  const unread = Object.entries(s.kinds).map(([name, documents]) => [name, unreadKinds(documents)]).filter(([, names]) => names.length > 0);
+  return unread.length > 0 ? Object.fromEntries(unread) : undefined;
+}
 /** What this reader answers to a case, compared with what the case says. */
 function judge(file, c, unread) {
   let got;
@@ -109,7 +115,8 @@ function judge(file, c, unread) {
       lawDigest: sha(law.canonical(s.law)),
       waiting: [...s.proposals.keys()].sort(),
       owned: s.owned,
-      newerKinds: Object.keys(s.newerKinds).length > 0 ? s.newerKinds : undefined,
+      newerKinds: newerKinds(s),
+      records: c.records && readRecords(s, c),
       epochs: Object.keys(s.epochs).length > 0 ? s.epochs : undefined,
       readers: c.expect.readers?.map((q) => ({ ...q, opens: openEpoch(s, q) !== undefined })),
       members: [...s.members.keys()].filter((id) => memberGranted(s, v.world, id, s.issued)).sort(),
@@ -172,6 +179,7 @@ expectSame("the operations listed", Object.keys(OPERATIONS).sort(), Object.keys(
 expectSame("what is said of rules", RULE, json("../format.json").rule);
 expectSame("the fields of a kind listed", KIND, json("../format.json").kind);
 expectSame("what a suggestion may hold", SUGGESTION, json("../format.json").suggestion);
+expectSame("the fields of a record listed", RECORD, json("../format.json").record);
 expectSame("the fields of an epoch listed", EPOCH, json("../format.json").epoch);
 expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");

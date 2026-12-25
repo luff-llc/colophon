@@ -85,6 +85,31 @@ pub struct ImportBatch {
     pub blobs: Vec<crate::blobs::BlobManifest>,
 }
 impl ImportBatch {
+    /// Keep of an older library's record what a 1.0 library has a place for, so that every record
+    /// can move: its source and who wrote it, a label without what could restyle the words beside
+    /// it, each number in the one spelling, and the known fields of a file operation.
+    fn close(&mut self) {
+        if let Some(evidence) = self.evidence.as_object_mut() {
+            evidence.retain(|field, value| {
+                SOURCE_FIELDS.contains(&field.as_str()) || field == "written" || (field == "sourceOutput" && value.is_string())
+            });
+            if let Some(Value::String(label)) = evidence.get_mut("written").and_then(|written| written.get_mut("label")) {
+                *label = crate::v05::names::shown(label);
+            }
+        }
+        for child in &mut self.children {
+            child.payload = crate::v05::encoding::with_record_numbers(&child.payload);
+            if let (true, Some(fields)) = (blob_kind(&child.kind), child.payload.as_object_mut()) {
+                fields.retain(|field, value| match field.as_str() {
+                    "reference" => true,
+                    "manifest" => child.kind == "colophon.blobPublish",
+                    "digest" | "retain" => child.kind == "colophon.blobReference",
+                    "required" => value.is_boolean(),
+                    _ => false,
+                });
+            }
+        }
+    }
     /// Say nothing of the library it came from, its writers included: a test copy's batch.
     fn detach(&mut self, token: String, kind: &str) {
         self.key = format!("copy-{token}");
@@ -95,14 +120,15 @@ impl ImportBatch {
 /// its own identity, and never as a suggestion (`conformance/1.0/import/batch.json`). The lists that
 /// earlier importers wrote beside it are not part of it.
 pub fn read_batch(namespace: &str, suggested: bool, payload: &Value) -> Result<ImportBatch> {
-    let only = |value: &Value, fields: [&str; 3]| value.as_object()
-        .is_some_and(|map| map.len() == 3 && fields.iter().all(|field| map.contains_key(*field)));
+    let only = |value: &Value, fields: &[&str]| value.as_object()
+        .is_some_and(|map| map.len() == fields.len() && fields.iter().all(|field| map.contains_key(*field)));
     ensure(!suggested, "An import is not suggested")?;
-    ensure(canonical(payload)?.len() <= MAX_BATCH_BYTES, "Import batch exceeds 1 MiB")?;
+    let len = crate::v05::encoding::record_len(payload).map_err(|e| Error(e.to_string()))?;
+    ensure(len <= MAX_BATCH_BYTES, "Import batch exceeds 1 MiB")?;
     ensure(
-        only(payload, ["key", "evidence", "children"])
+        only(payload, &["key", "evidence", "children"])
             && matches!(payload["children"].as_array().map(Vec::as_slice), Some([child])
-                if only(child, ["key", "kind", "payload"]) && child["payload"].is_object()),
+                if only(child, &["key", "kind", "payload"]) && child["payload"].is_object()),
         "Invalid import batch",
     )?;
     let batch: ImportBatch = serde_json::from_value(payload.clone())?;
@@ -111,8 +137,31 @@ pub fn read_batch(namespace: &str, suggested: bool, payload: &Value) -> Result<I
         preserves_identity(&batch, namespace) && (blob_kind(kind) || !kind.starts_with("colophon.")),
         "Invalid import batch",
     )?;
-    Written::of(&batch.evidence)?;
+    // What it says of its source is closed too: a field that only later readers know could change
+    // whose record it is.
+    let evidence = &batch.evidence;
+    let source = |(field, _): (&String, _)| SOURCE_FIELDS.contains(&field.as_str()) || field == "sourceOutput" || field == "written";
+    // The key was made of the source's fields, and the kind is the child's: they are all there.
+    ensure(
+        only(evidence, &["copy", "kind"])
+            || evidence.get("copy").is_none()
+                && evidence.as_object().is_some_and(|fields| fields.iter().all(source))
+                && evidence.get("sourceOutput").is_none_or(|output| output.as_str().is_some_and(is_source_output)),
+        "Invalid import evidence",
+    )?;
+    if let Some(written) = Written::of(evidence)? {
+        crate::v05::names::check_label(&written.label).map_err(|e| Error(e.to_string()))?;
+    }
+    if blob_kind(kind) {
+        read_blob_operation(kind, &batch.children[0].payload)?;
+    }
     Ok(batch)
+}
+/// The fields by which a 1.0 library's import names its source.
+const SOURCE_FIELDS: [&str; 6] =
+    ["authorID", "kind", "namespace", "operationID", "signedBodyDigest", "sourceLibrary"];
+fn is_source_output(output: &str) -> bool {
+    (1..=64).contains(&output.len()) && output.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 /// Who first wrote an imported record and when, carried in the batch's evidence as `written`.
 /// The fold shows and judges the record under it: without it a moved record would take the
@@ -167,6 +216,21 @@ fn without_written(evidence: &Value) -> Value {
         map.remove("written");
     }
     evidence
+}
+
+/// Read a file operation as a 1.0 library has it: a file and what refers to it, or one reference
+/// more or less, and whether every device fetches it early. Nothing else.
+pub(crate) fn read_blob_operation(kind: &str, payload: &Value) -> Result<()> {
+    let mut fields: BTreeSet<&str> = payload.as_object().into_iter().flatten().map(|(name, _)| name.as_str()).collect();
+    if fields.remove("required") {
+        ensure(payload["required"].is_boolean(), "Invalid blob reference")?;
+    }
+    let own = if kind == "colophon.blobPublish" { &["manifest", "reference"][..] } else { &["digest", "reference", "retain"] };
+    ensure(
+        fields.into_iter().eq(own.iter().copied()) && crate::v05::encoding::numbers_are_whole(payload),
+        "Invalid blob reference",
+    )?;
+    check_blob_operation(kind, payload)
 }
 
 fn check_blob_operation(kind: &str, payload: &Value) -> Result<()> {
@@ -1578,17 +1642,18 @@ impl Account {
             .iter()
             .map(|p| ((p.namespace.as_str(), p.id.as_str()), &p.state))
             .collect();
+        let is_v1 = self.d.auth.state().is_v1();
         for op in &mut out {
             if op.version == 1 && matches!(op.kind.as_str(), "colophon.accept" | "colophon.decline")
             {
                 op.omission = Some("proposal resolution accounted for with the proposal");
             } else if op.level == Level::Propose {
                 match proposals.get(&(op.namespace.as_str(), op.group.as_ref().unwrap_or(&op.operation_id).as_str())) {
-                    // It counts from its acceptance, except under a version 1 kind document,
-                    // which reads it where it was suggested (`kinds::KindState`).
+                    // It counts from its acceptance, except in an older library under a version 1
+                    // kind document, which reads it where it was suggested (`FoldContext::at_accept`).
                     Some(ProposalState::Accepted { at, .. }) => {
                         op.order = if op.declared {
-                            (op.version > 1 || op.group.is_some()).then(|| at.clone())
+                            (op.version > 1 || is_v1).then(|| at.clone())
                         } else {
                             // As `fold_item` places it.
                             Some((at.0, op.author_id.clone(), op.operation_id.clone()))
@@ -1791,6 +1856,9 @@ impl Account {
         self.check_import_kind(op)?;
         let kind = self.d.auth.kinds(&op.namespace).and_then(|kinds| kinds.get(&op.kind));
         let mut batch = op.import_batch(revisions, self.modules(), kind)?;
+        if self.d.auth.state().is_v1() {
+            batch.close();
+        }
         if detached {
             batch.detach(copy_token(self, &batch.key)?, &op.kind);
         }
@@ -1920,8 +1988,13 @@ impl Account {
                 .map_err(|e| malformed(e.to_string()))?;
                 let original = evidence_key(&batch.evidence, &op.namespace).map(|_| {
                     let mut evidence = batch.evidence.clone();
+                    // A 1.0 library takes 64 printable characters of it: a digest is that many.
+                    let output = if current { evidence["sourceOutput"].as_str() } else { Some(child.key.as_str()) };
+                    if let Some(output) = output.map(str::to_owned) {
+                        let fits = is_source_output(&output);
+                        evidence["sourceOutput"] = json!(if fits { output } else { digest(output.as_bytes()) });
+                    }
                     if !current {
-                        evidence["sourceOutput"] = json!(child.key);
                         evidence["kind"] = json!(child.kind);
                         evidence["payload"] = child.payload.clone();
                         evidence["version"] = json!(1);
@@ -2187,6 +2260,7 @@ impl Account {
                 controller: true,
                 accepter: None,
                 position: Some(&position),
+                at_accept: self.d.auth.state().is_v1(),
                 ..Default::default()
             });
             if count(state) > before {
@@ -2619,7 +2693,7 @@ impl Account {
                 .any(|r| match r.outcome {
                     // What a removed member sent too late is never in effect, there or here.
                     Outcome::Held(why) => why != "revokedBackdated",
-                    Outcome::NewerFormat => true,
+                    Outcome::NewerFormat => !self.d.auth.stands_alone(r),
                     _ => false,
                 }),
             "some source records still need to be verified",
@@ -3354,6 +3428,32 @@ fn conflicts(projection: &crate::domain::ProjectionState) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever an older library holds about a record's source, the record can move.
+    #[test]
+    fn a_batch_keeps_what_a_1_0_library_has_a_place_for() {
+        let hex = |c: &str, n: usize| c.repeat(n);
+        let key = json!(["colophon/combine/1", hex("1", 64), hex("3", 32), hex("4", 64)]).to_string();
+        let evidence = json!({"sourceLibrary": hex("1", 64), "authorID": hex("2", 32), "operationID": hex("3", 32),
+            "signedBodyDigest": hex("4", 64), "namespace": "notes", "kind": "colophon.blobReference"});
+        let mut older = evidence.clone();
+        let written = |label: &str| json!({"author": hex("2", 32), "label": label, "kind": "device", "created": ""});
+        for (field, value) in [("version", json!(1)), ("proposal", json!(true)), ("sourceOutput", Value::Null), ("written", written("Kitchen\niPad\u{202e}"))] {
+            older[field] = value;
+        }
+        let reference = json!({"digest": hex("5", 64), "reference": "a", "retain": true});
+        let mut payload = reference.clone();
+        payload["note"] = json!("more");
+        payload["required"] = Value::Null;
+        let mut batch: ImportBatch = serde_json::from_value(json!({"key": key, "evidence": older,
+            "children": [{"key": "0", "kind": "colophon.blobReference", "payload": payload}]})).unwrap();
+        assert!(read_batch("notes", false, &json!(batch)).is_err());
+        batch.close();
+        let read = read_batch("notes", false, &json!(batch)).unwrap();
+        let mut closed = evidence;
+        closed["written"] = written("Kitchen iPad ");
+        assert_eq!((read.evidence, &read.children[0].payload), (closed, &reference));
+    }
 
     /// Only a field the operation declares holds references, and a set stays in the order of its IDs.
     #[test]

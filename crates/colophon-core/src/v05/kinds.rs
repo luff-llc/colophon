@@ -22,7 +22,7 @@
 //!   `(clock, author, operation id)` order. Items are never merged.
 //!
 //! Readers fold operations in authenticated order, replaying the suffix when a late operation arrives.
-use super::encoding::{bounds, byte_len_in, canonical, decode_base64, parse_date, uint, Obj};
+use super::encoding::{bounds, byte_len_in, canonical, decode_base64, parse_date, record_len, uint, Obj};
 use super::suggest;
 use super::terms::{valid_kind, valid_namespace};
 use super::{malformed, require, Failure, Result};
@@ -149,7 +149,7 @@ pub fn valid_ref(value: &Value) -> bool {
         && text("kind", valid_kind)
         && text("id", valid_id)
         && map.get("anchor").is_none_or(|a| {
-            a.is_object() && canonical(a).is_ok_and(|b| b.len() <= MAX_ANCHOR_BYTES)
+            a.is_object() && record_len(a).is_ok_and(|len| len <= MAX_ANCHOR_BYTES)
         })
 }
 
@@ -185,7 +185,7 @@ impl Field {
                 value.is_object()
                     && self
                         .max
-                        .is_none_or(|m| canonical(value).is_ok_and(|bytes| bytes.len() as u64 <= m))
+                        .is_none_or(|m| record_len(value).is_ok_and(|len| len as u64 <= m))
             }
         }
     }
@@ -456,7 +456,7 @@ impl Kind {
         let Some(map) = payload.as_object() else {
             return Err("the payload is not an object");
         };
-        if !canonical(payload).is_ok_and(|b| b.len() as u64 <= self.max_bytes) {
+        if !record_len(payload).is_ok_and(|len| len as u64 <= self.max_bytes) {
             return Err("the payload exceeds the kind's maxBytes");
         }
         match (self.merge.keyed(), map.get("id")) {
@@ -649,8 +649,9 @@ pub(crate) struct FoldContext<'a> {
     pub position: Option<&'a (u64, String, String, String)>,
     /// Where to look up the kinds of a suggestion's children: set for an accepted one, and for nothing else.
     pub group: Option<Group<'a>>,
-    /// Whether this is such a child. It always folds where the suggestion was accepted.
-    pub child: bool,
+    /// Whether a proposal folds where it was accepted, whatever version its kind has: in a 1.0
+    /// library. In an older one a proposal of a version 1 kind folds at its own place.
+    pub at_accept: bool,
     /// See [`Writer::unsettled`].
     pub unsettled: bool,
 }
@@ -677,7 +678,7 @@ pub(crate) struct Group<'a> {
 impl FoldContext<'_> {
     /// Where the operation folds.
     pub(crate) fn source(&self, kind: &Kind, op: &OperationView) -> Source {
-        Source::of(op, (kind.version >= 2 || self.child).then_some(self.position).flatten())
+        Source::of(op, (kind.version >= 2 || self.at_accept).then_some(self.position).flatten())
     }
 
     pub(crate) fn writer<'w>(&'w self, author: &'w str) -> Writer<'w> {
@@ -984,7 +985,7 @@ impl KindState {
                 let place = context.position.map(|(clock, author, id, digest)| {
                     (*clock, author.clone(), id.clone(), format!("{digest}/{at:02x}"))
                 });
-                let context = FoldContext { kind, position: place.as_ref(), group: None, child: true, ..context };
+                let context = FoldContext { kind, position: place.as_ref(), group: None, ..context };
                 self.apply_with_rejection(&view, context).map(|row| row["reason"].clone())
             };
             if let Some(why) = refused {
@@ -1541,6 +1542,7 @@ mod tests {
                     accepter: o["accepter"].as_str(),
                     position: Some(&position),
                     group: Some(Group { state: &*kinds, namespace: "kitchen", authority: 0 }),
+                    at_accept: true,
                     ..FoldContext::default()
                 };
                 let view = op(text("kind"), position.0, text("author"), text("id"), o["payload"].clone());

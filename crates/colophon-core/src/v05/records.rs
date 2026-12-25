@@ -38,7 +38,7 @@
 //! Not here: folding and live state (§11.8, §6: the domain modules), and the
 //! caveated-live-writer rule of 0.3 §5 (§11.8 incorporates it; the §19 results have no code for
 //! it, see the E4 report).
-use super::encoding::{bounds, canonical, is_lower_hex, Obj};
+use super::encoding::{bounds, canonical, canonical_record, is_lower_hex, Obj};
 use super::history::envelope::AuthEnvelope;
 use super::history::law::Retained;
 use super::history::{verify_history, MemberRecord, Objects, Persisted, State, Stop};
@@ -125,6 +125,8 @@ impl OperationHeader {
         let mut sink = Unknown::default();
         let unknown = &mut sink;
         let env = RawEnvelope::parse(envelope, bounds::OPERATION_HEADER_BODY, false)?;
+        // The fields known here are whole anyway: this is for one that is not known.
+        require(super::encoding::numbers_are_whole(&env.value), "a number that is not whole, or too large")?;
         let mut o = Obj::new(env.value.clone(), "header")?;
         require(
             o.string("protocol")? == "colophon/operation/5",
@@ -230,12 +232,13 @@ impl OperationHeader {
         super::encoding::digest(&self.body)
     }
     /// Open the ciphertext with the epoch key and check the plaintext against the header and
-    /// its content-derived ID (§11.3). Returns the plaintext object.
-    pub fn open(&self, epoch_key: &[u8; 32]) -> Result<Value> {
+    /// its content-derived ID (§11.3). `v1`: the library is a 1.0 library. Returns the plaintext object.
+    pub fn open(&self, epoch_key: &[u8; 32], v1: bool) -> Result<Value> {
         open_plaintext(
             epoch_key,
             &self.aad()?,
             &Sealed {
+                v1,
                 namespace: &self.namespace,
                 author: &self.author,
                 epoch: self.epoch,
@@ -257,6 +260,7 @@ impl OperationHeader {
 
 /// The fields of a header that opening a ciphertext needs, `/5` or `/3` alike.
 struct Sealed<'a> {
+    v1: bool,
     namespace: &'a str,
     author: &'a str,
     epoch: u64,
@@ -269,7 +273,8 @@ struct Sealed<'a> {
 }
 /// AES-256-GCM open with `aad`, then the §11.3 checks: the plaintext is canonical-parseable
 /// JSON with exactly the seven fields, its ID, clock, authority and date match the header, and
-/// its content-derived ID verifies. Every failure after decryption is `invalidPayload`.
+/// its content-derived ID verifies. In a 1.0 library the bytes are also the one spelling of what
+/// they say ([`canonical_record`]). Every failure after decryption is `invalidPayload`.
 fn open_plaintext(epoch_key: &[u8; 32], aad: &[u8], h: &Sealed<'_>) -> Result<Value> {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     let cipher =
@@ -289,6 +294,9 @@ fn open_plaintext(epoch_key: &[u8; 32], aad: &[u8], h: &Sealed<'_>) -> Result<Va
     let check = || -> Result<Value> {
         let value =
             super::encoding::strict_parse(&plain).map_err(|_| invalid_payload("plaintext JSON"))?;
+        if h.v1 {
+            require(canonical_record(&value)? == plain, "plaintext is not canonical")?;
+        }
         let mut o = Obj::new(value.clone(), "plaintext")?;
         let id = o.string("id")?;
         let _kind = o.string("kind")?;
@@ -303,7 +311,7 @@ fn open_plaintext(epoch_key: &[u8; 32], aad: &[u8], h: &Sealed<'_>) -> Result<Va
             "plaintext does not match the header",
         )?;
         require(
-            operation_id(h.namespace, h.author, h.epoch, h.nonce, &value)? == h.id,
+            operation_id(h.v1, h.namespace, h.author, h.epoch, h.nonce, &value)? == h.id,
             "operation ID",
         )?;
         Ok(value)
@@ -313,8 +321,10 @@ fn open_plaintext(epoch_key: &[u8; 32], aad: &[u8], h: &Sealed<'_>) -> Result<Va
 
 /// The operation ID (§11.3): first 32 hex of SHA-256 of canonical
 /// `{"purpose":"colophon/operation-id/3","namespace","author","epoch","nonce","operation"}`,
-/// `nonce` as twelve integer octets and `operation` the plaintext with `id` set to `""`.
+/// `nonce` as twelve integer octets and `operation` the plaintext with `id` set to `""`. A 1.0
+/// library (`v1`) spells the numbers as its records do.
 pub fn operation_id(
+    v1: bool,
     namespace: &str,
     author: &str,
     epoch: u64,
@@ -334,7 +344,12 @@ pub fn operation_id(
         "nonce": nonce,
         "operation": operation,
     });
-    Ok(super::encoding::digest(&canonical(&preimage)?)[..32].to_string())
+    Ok(super::encoding::digest(&plaintext_bytes(v1, &preimage)?)[..32].to_string())
+}
+
+/// The bytes of a plaintext as a record of a 1.0 library (`v1`) or of an older one holds them.
+pub(crate) fn plaintext_bytes(v1: bool, value: &Value) -> Result<Vec<u8>> {
+    if v1 { canonical_record(value) } else { canonical(value) }
 }
 
 /// What the record layer knows about the author when deciding admission (a given view).
@@ -566,13 +581,13 @@ impl EpochKey {
         &self.account == account && self.namespace == namespace && self.epoch == epoch
     }
     /// Open a `/5` header with this key (§11.3). A header of another account, namespace or
-    /// epoch is refused before any decryption.
-    pub fn open(&self, header: &OperationHeader) -> Result<Value> {
+    /// epoch is refused before any decryption. `v1` as in [`OperationHeader::open`].
+    pub fn open(&self, header: &OperationHeader, v1: bool) -> Result<Value> {
         require(
             self.binds(&header.account, &header.namespace, header.epoch),
             "the key is for another account, namespace or epoch",
         )?;
-        header.open(&self.key)
+        header.open(&self.key, v1)
     }
 }
 impl Clone for EpochKey {
@@ -1001,7 +1016,7 @@ impl RecordAuthority {
         }
         let Some(plaintext) = keys
             .get(&header.account, namespace, header.epoch)
-            .and_then(|key| key.open(header).ok())
+            .and_then(|key| key.open(header, self.state.is_v1()).ok())
         else {
             // Without the epoch key, the record's kind cannot be proved independent.
             return true;
@@ -1031,6 +1046,56 @@ impl RecordAuthority {
                 && plaintext["payload"]["children"]
                     .as_array()
                     .is_some_and(|children| children.iter().any(newer)))
+    }
+    /// Whether a record of a 1.0 library has something in it that only a later version reads: a
+    /// field of its header, another version of the plaintext, or a kind of the engine's own that
+    /// this one does not have.
+    pub(super) fn in_later_form(&self, header: &OperationHeader, plaintext: &Value) -> bool {
+        self.state.is_v1()
+            && (!header.unknown.is_empty()
+                || plaintext["v"] != 1
+                || self.reads_built_in(header, plaintext).is_none())
+    }
+    /// Whether the payload of an engine kind is what that kind holds in a 1.0 library, with no
+    /// other field; `None` for an engine kind this version does not have. A kind of an app is
+    /// read where it is folded.
+    fn reads_built_in(&self, header: &OperationHeader, plaintext: &Value) -> Option<bool> {
+        let (kind, payload) = (plaintext["kind"].as_str().unwrap_or_default(), &plaintext["payload"]);
+        Some(match kind {
+            "colophon.accept" | "colophon.decline" => {
+                payload.as_object().is_some_and(|fields| fields.len() == 1) && resolution_targets(plaintext).is_some()
+            }
+            super::account::take_back::KIND => {
+                payload.as_object().is_some_and(|fields| fields.len() == 2)
+                    && super::account::take_back::named(payload).is_some()
+            }
+            crate::imports::BATCH_KIND => {
+                crate::imports::read_batch(&header.namespace, header.level == Level::Propose, payload).is_ok()
+            }
+            // Whether a suggestion may compare (`was`) or skip (`ifThere`) is asked of the kinds
+            // there are now, not of those where it was made. The two are the same: a section gets
+            // kinds with the entry that adds it or never, and it is added once (the law cases
+            // "A section made without kinds never gets them" and "A section is made once").
+            suggest::KIND => {
+                header.level == Level::Propose
+                    && suggest::read(payload, self.kinds(&header.namespace).is_some()).is_ok()
+            }
+            kind if crate::imports::blob_kind(kind) => crate::imports::read_blob_operation(kind, payload).is_ok(),
+            // For the alternatives of an older import, which a 1.0 library has none of.
+            "colophon.resolveHistorical" => false,
+            kind if kind.starts_with("colophon.") => return None,
+            _ => true,
+        })
+    }
+    /// Whether a record this version cannot read holds up nothing but itself: what is new is in
+    /// the record, and it is only a suggestion or an agent wrote it. Whoever may only suggest
+    /// could otherwise keep the library from being closed, or an import from being taken back.
+    pub(crate) fn stands_alone(&self, record: &Judged) -> bool {
+        record.outcome == Outcome::NewerFormat
+            && record.plaintext.is_some()
+            && (record.level == Some(Level::Propose)
+                || record.author.as_deref().and_then(|id| self.member(id))
+                    .is_some_and(|m| m.request.kind == super::members::MemberKind::Agent))
     }
     /// Whether the verified prefix is writable. Unauthenticated suffix diagnostics do not
     /// block a write. A held entry is `unavailable` and a fork is `refused:fork`.
@@ -1989,6 +2054,7 @@ fn judge_candidate(
                             key.expose(),
                             &c.aad,
                             &Sealed {
+                                v1: auth.state().is_v1(),
                                 namespace: &hd.namespace,
                                 author: &hd.author,
                                 epoch: hd.epoch,
@@ -2014,10 +2080,11 @@ fn judge_candidate(
                             }
                         },
                     };
+                    let later = opened.as_ref().is_some_and(|pt| auth.in_later_form(hd, pt));
                     match opened {
                         None => j.outcome = Outcome::Refused("invalidPayload"),
                         Some(pt)
-                            if hd.live.as_ref().is_some_and(|st| {
+                            if !later && hd.live.as_ref().is_some_and(|st| {
                                 auth.live_slot(
                                     &hd.namespace,
                                     pt.get("kind").and_then(Value::as_str).unwrap_or_default(),
@@ -2030,17 +2097,7 @@ fn judge_candidate(
                             j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
                         }
                         Some(pt)
-                            if auth.state.is_v1()
-                                && pt["kind"] == crate::imports::BATCH_KIND
-                                && crate::imports::read_batch(&hd.namespace, hd.level == Level::Propose, &pt["payload"]).is_err() =>
-                        {
-                            j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
-                        }
-                        Some(pt)
-                            if auth.state.is_v1()
-                                && pt["kind"] == suggest::KIND
-                                && (hd.level != Level::Propose
-                                    || suggest::read(&pt["payload"], auth.kinds(&hd.namespace).is_some()).is_err()) =>
+                            if !later && auth.state.is_v1() && auth.reads_built_in(hd, &pt) == Some(false) =>
                         {
                             j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
                         }
@@ -2051,7 +2108,7 @@ fn judge_candidate(
                             };
                             let scope = match scope {
                                 Admission::Admitted
-                                    if auth.of_newer_kind(&hd.namespace, hd.authority, &pt) =>
+                                    if later || auth.of_newer_kind(&hd.namespace, hd.authority, &pt) =>
                                 {
                                     Admission::NewerFormat
                                 }
@@ -2061,7 +2118,11 @@ fn judge_candidate(
                                 Admission::Refused(r) => {
                                     j.outcome = Outcome::Refused(r.as_str());
                                 }
-                                Admission::NewerFormat => j.outcome = Outcome::NewerFormat,
+                                Admission::NewerFormat => {
+                                    j.outcome = Outcome::NewerFormat;
+                                    // With what it says, for `stands_alone`.
+                                    j.plaintext = later.then_some(pt);
+                                }
                                 _ => {
                                     if !st.authentic.insert((hd.author.clone(), hd.id.clone())) {
                                         j.outcome = Outcome::Refused("duplicateID");
@@ -3376,7 +3437,7 @@ impl Outcome {
                     .map_or_else(|| malformed(*r), |x| Failure::Refused(*x)),
             ),
             Self::Held(w) => Some(Failure::Unavailable(format!("held: {w}"))),
-            Self::NewerFormat => Some(Failure::NewerFormat("a condition or a kind this version does not know".into())),
+            Self::NewerFormat => Some(Failure::NewerFormat("something this version does not know".into())),
             Self::Invalid(c) => Some(malformed(c.clone())),
         }
     }

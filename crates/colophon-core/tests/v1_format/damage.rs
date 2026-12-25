@@ -1,6 +1,6 @@
 //! The signed cases with something in them changed at random and signed again, each with the
 //! core's answer. `scripts/fuzz-format.sh` asks the second reader the same.
-use super::cases::everyone;
+use super::cases::{everyone, records::drawn};
 use super::kit::*;
 use super::{answer, envelopes, files, home};
 use colophon_core::v05::encoding::parse_date;
@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 
 /// xorshift64*: the same seed makes the same histories.
-struct Dice(u64);
+pub struct Dice(u64);
 impl Dice {
     fn roll(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
@@ -18,13 +18,13 @@ impl Dice {
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 16
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         usize::try_from(self.roll()).unwrap() % n
     }
-    fn one_in(&mut self, n: usize) -> bool {
+    pub fn one_in(&mut self, n: usize) -> bool {
         self.below(n) == 0
     }
-    fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
+    pub fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
         &of[self.below(of.len())]
     }
 }
@@ -235,6 +235,8 @@ fn damaged(case: &Value, signers: &Signers, dice: &mut Dice) -> Option<Value> {
         out.push(env);
     }
     let mut case = case.clone();
+    // Its records would all be of another library now. Records are drawn at random by themselves.
+    case.as_object_mut().unwrap().remove("records");
     case["entries"] = json!(out);
     for list in ["receipts", "heads"] {
         for env in case.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
@@ -292,6 +294,13 @@ fn damaged_histories_and_the_answers_of_the_core() {
             case["expect"] = got;
             case["name"] = json!(path.file_stem().unwrap().to_str());
             case["why"] = why;
+            writeln!(out, "{}", serde_json::to_string(&case).unwrap()).unwrap();
+        }
+        for _ in 0..20 {
+            let mut case = drawn(&mut dice);
+            let records = answer(&case)["records"].clone();
+            case["expect"]["records"] = records;
+            case["name"] = json!("records drawn at random");
             writeln!(out, "{}", serde_json::to_string(&case).unwrap()).unwrap();
         }
     }

@@ -8916,6 +8916,78 @@ fn a_suggestion_of_several_records_is_one_answer() {
     k.agree();
 }
 
+/// A section of version 1 kinds.
+fn cards() -> NamespaceDeclaration {
+    let text = json!({"type": "string", "max": 80});
+    let fields = json!({"title": text, "note": text, "data": {"type": "json"}});
+    NamespaceDeclaration {
+        namespace: "kitchen".into(),
+        kinds: vec![
+            json!({"name": "card", "version": 1, "merge": "fields", "maxBytes": 400, "required": [], "fields": fields}),
+            json!({"name": "line", "version": 1, "merge": "append", "maxBytes": 400, "required": ["what"], "fields": {"what": text}}),
+        ],
+        members: Vec::new(),
+    }
+}
+
+/// Before 1.0 an accepted suggestion of a version 1 kind stands where it was made, and a record may
+/// spell a number as `15.0`. The library made from it shows the same, by the rules of 1.0.
+#[test]
+fn a_version_1_kind_and_its_numbers_look_the_same_in_a_1_0_library() {
+    before_v1();
+    let mut k = Kitchen::with(cards());
+    k.write("card", json!({"id": "a", "title": "One", "data": {"at": 15.0, "far": 1e-7}}));
+    let suggest = |k: &mut Kitchen, kind: &str, payload: Value| {
+        let action = k.agent.begin_write("kitchen", kind, payload, Level::Propose, k.f.host.fresh()).unwrap().unwrap();
+        let made = run(&mut k.agent, &k.f.host, action).records;
+        Kitchen::tell(&mut k.phone, &made);
+        k.records.extend(made);
+        k.phone.proposals("kitchen").into_iter().find(|p| p.kind == kind).unwrap().id
+    };
+    let card = suggest(&mut k, "card", json!({"id": "a", "title": "Suggested", "note": "Suggested"}));
+    let line = suggest(&mut k, "line", json!({"what": "suggested"}));
+    k.write("card", json!({"id": "a", "title": "Written later"}));
+    k.write("line", json!({"what": "written later"}));
+    k.answer(true, &card).unwrap();
+    k.answer(true, &line).unwrap();
+    let shown = [json!({"title": "Written later", "note": "Suggested", "data": {"at": 15.0, "far": 1e-7}})];
+    assert_eq!(k.values("card"), shown);
+    assert_eq!(k.values("line"), [json!({"what": "suggested"}), json!({"what": "written later"})]);
+
+    since_v1();
+    let mut new = Kitchen::with(cards());
+    let importer = new.f.host.identity(32);
+    let entry = |n: &str| json!({"namespace": n, "access": "write"});
+    let asked = json!({"records": [entry("kitchen"), entry("reading.books")]});
+    let mut granted = asked.clone();
+    granted["import"] = json!(true);
+    granted["expires"] = json!(colophon_core::v05::write::format_date(T0 + HOUR));
+    admit(&mut new.f, &importer, "Importer", "device", asked, granted);
+    new.phone = member_session(&new.f, &importer);
+    let without: Vec<String> = vec!["notes".into()];
+    let plan = k.phone.upgrade_plan(&[&k.phone], &without).unwrap();
+    for (namespace, batch) in new.phone.upgrade_batches(&plan).unwrap() {
+        let made = write_as(&mut new.f, &mut new.phone, &namespace, colophon_core::imports::BATCH_KIND, json!(batch));
+        new.records.extend(made);
+    }
+    assert_eq!(new.values("card"), [json!({"title": "Written later", "note": "Suggested", "data": {"at": 15, "far": 1e-7}})]);
+    assert_eq!(new.values("line"), k.values("line"));
+    let check = k.phone.upgrade_check(&[&k.phone], &new.phone, &BTreeSet::new(), &without).unwrap();
+    assert!(check.same, "{:?}", serde_json::to_value(&check));
+    assert!(new.phone.upgrade_batches(&plan).unwrap().is_empty(), "all of it is there");
+}
+
+#[test]
+fn a_number_is_written_as_every_reader_spells_it_or_not_at_all() {
+    let mut k = Kitchen::with(cards());
+    k.write("card", json!({"id": "a", "data": {"at": 15.0, "far": 1e-7, "much": 9_007_199_254_740_992_u64}}));
+    assert_eq!(k.read()["card"][0]["value"]["data"].to_string(), r#"{"at":15,"far":1e-7,"much":9007199254740992}"#);
+    let refused = k.phone.begin_write("kitchen", "card", json!({"id": "a", "data": {"n": 9_007_199_254_740_993_u64}}),
+        Level::Write, k.f.host.fresh()).unwrap_err();
+    assert!(refused.detail().contains("9007199254740993") && refused.detail().contains("write it as text"), "{refused}");
+    k.agree();
+}
+
 /// What the records were is asked at the yes and never again: a correction made offline doesn't undo it.
 #[test]
 fn a_late_change_does_not_undo_an_accepted_suggestion() {

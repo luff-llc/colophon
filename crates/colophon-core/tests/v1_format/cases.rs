@@ -8,6 +8,7 @@ mod epochs;
 mod founding;
 mod going;
 mod kinds;
+pub mod records;
 mod rules;
 pub mod limits;
 
@@ -207,6 +208,9 @@ struct Case {
     readers: Vec<Value>,
     /// What the engine says to each question a reader has to ask it.
     engine: Vec<Value>,
+    /// Signed records, in the order they arrive, and what each is and they make together.
+    records: Vec<Value>,
+    made: Value,
 }
 
 impl Case {
@@ -239,6 +243,8 @@ impl Case {
             newer_kinds: BTreeMap::new(),
             readers: vec![],
             engine: vec![],
+            records: vec![],
+            made: Value::Null,
         }
     }
     fn id(&self) -> String {
@@ -507,6 +513,11 @@ impl Case {
         if !self.newer_kinds.is_empty() {
             case["expect"]["newerKinds"] = json!(self.newer_kinds);
         }
+        if !self.records.is_empty() {
+            case["records"] = json!(self.records);
+            case["reader"] = records::reader();
+            case["expect"]["records"] = self.made;
+        }
         self.ended.sort();
         if !self.ended.is_empty() {
             case["expect"]["ended"] = self
@@ -565,6 +576,7 @@ pub fn build(format: &Value) -> Out {
     founding::cases(&mut out);
     going::cases(&mut out);
     kinds::cases(&mut out);
+    records::cases(&mut out);
     rules::cases(&mut out);
     limits::cases(&mut out);
     members(&mut out);

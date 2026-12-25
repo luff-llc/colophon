@@ -2002,7 +2002,7 @@ fn an_upgrade_takes_the_shared_kinds_as_they_are_now() {
     rig.owner_ok(&["--as", "app-again", "write", "library", "app", &app("two"), "--propose"]);
 }
 
-/// A version 1 kind reads an accepted suggestion where it was made, not where it was accepted.
+/// An accepted suggestion stands where it was accepted, whatever version its kind has.
 #[test]
 fn an_upgrade_keeps_the_place_of_an_accepted_suggestion() {
     let rig = Rig::new();
@@ -2057,10 +2057,10 @@ fn an_upgrade_keeps_the_place_of_an_accepted_suggestion() {
     for id in [old, moved.value["into"].as_str().unwrap()] {
         let state = |ns: &str| rig.owner_ok(&["--as", &format!("{id}/device"), "read", ns])["value"]["state"].clone();
         let lines = state("work")["records"]["line"].clone();
-        assert_eq!((&lines[0]["value"]["text"], &lines[1]["value"]["text"]), (&json!("suggested first"), &json!("written second")));
+        assert_eq!((&lines[0]["value"]["text"], &lines[1]["value"]["text"]), (&json!("written second"), &json!("suggested first")));
         // A link in another part, read before this one, names the item by the ID it has here.
         let links = state("about")["records"]["link"].clone();
-        assert_eq!((&links[0]["value"]["to"]["id"], &links[1]["value"]["to"]["id"]), (&line, &lines[1]["id"]), "{links:#}");
+        assert_eq!((&links[0]["value"]["to"]["id"], &links[1]["value"]["to"]["id"]), (&line, &lines[0]["id"]), "{links:#}");
     }
 
     // A second library's links, through a key that can't read the lines they name: a line has

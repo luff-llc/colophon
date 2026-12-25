@@ -25,7 +25,9 @@ use colophon_core::imports::{read_batch, Written};
 use colophon_core::v05::encoding::{bounds, parse_date};
 use colophon_core::v05::history::law::{enact_body, VerifiedLibraries, OPERATIONS};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
-use colophon_core::v05::records::RecordAuthority;
+use colophon_core::model::Outcome;
+use colophon_core::v05::account::{Account, EpochSecret, Identity};
+use colophon_core::v05::records::{judge_records, operation_path, EpochKeys, HeldRecord, ProposalState, RecordAuthority};
 use colophon_core::v05::vault::EcdhOutput;
 use colophon_core::v05::Failure;
 use colophon_law::file;
@@ -165,8 +167,11 @@ fn reads_kind(genesis: &Chain, kind: &str) -> bool {
 fn an_imported_record_names_its_first_writer_as_the_cases_say() {
     let file = std::fs::read(home().join("import/written.json")).unwrap();
     let file: Value = serde_json::from_slice(&file).unwrap();
+    let batches: Value = serde_json::from_slice(&std::fs::read(home().join("import/batch.json")).unwrap()).unwrap();
     for case in file["cases"].as_array().unwrap() {
-        let read = Written::of(&json!({"written": case["written"]}));
+        let mut batch = batches["cases"][0]["payload"].clone();
+        batch["evidence"]["written"] = case["written"].clone();
+        let read = read_batch("notes", false, &batch);
         let got = if read.is_ok() { "ok" } else { "malformed" };
         assert_eq!(got, case["expect"], "{}", case["why"]);
     }
@@ -189,6 +194,25 @@ fn an_import_batch_is_read_as_the_cases_say() {
             assert_eq!(json!(batch), case["payload"], "{}", case["why"]);
         }
     }
+}
+
+/// A record nobody can read yet keeps what an import brought from being taken back, except where an
+/// agent wrote it in a form of its own making: whoever may only suggest would stop the owner.
+#[test]
+fn an_agents_record_in_a_later_form_holds_up_nothing() {
+    let case: Value = serde_json::from_slice(&std::fs::read(home().join("law/record-later.json")).unwrap()).unwrap();
+    let objects = Objects { entries: envelopes(case.get("entries")), ..Objects::default() };
+    let device = case["reader"]["member"].as_str().unwrap();
+    let verdicts = case["expect"]["records"]["verdicts"].as_array().unwrap();
+    let mut held_up = Vec::new();
+    for (i, record) in held_records(&case).into_iter().enumerate().filter(|(i, _)| verdicts[*i] == "newerFormat") {
+        let header = body_json(&case["records"][i]);
+        if opened(&case, &objects, vec![record]).take_back_plan(&"5".repeat(64)).is_err() {
+            held_up.push((header["author"] == device, header["clock"].clone()));
+        }
+    }
+    // What the section declares in a later language, written and suggested, and the device's own two.
+    assert_eq!(held_up, [(false, json!(7)), (false, json!(8)), (true, json!(10)), (true, json!(12))]);
 }
 
 #[test]
@@ -442,7 +466,81 @@ fn answer(case: &Value) -> Value {
         "epochs": epochs(&verdict.branch, &objects),
         "readers": readers,
         "newerKinds": newer_kinds,
+        "records": case.get("records").map(|_| records(case, &objects)),
     })
+}
+
+/// What the member who reads a case's records gets from its key and the point of a seal.
+fn agreed(case: &Value, point: &[u8]) -> EcdhOutput {
+    let own = p256::SecretKey::from_slice(&unb64(case["reader"]["agreement"].as_str().unwrap())).unwrap();
+    let point = p256::PublicKey::from_sec1_bytes(point).unwrap();
+    let secret = p256::ecdh::diffie_hellman(own.to_nonzero_scalar(), point.as_affine());
+    EcdhOutput::from_host(secret.raw_secret_bytes().as_slice()).unwrap()
+}
+fn held_records(case: &Value) -> Vec<HeldRecord> {
+    let held = |bytes: Vec<u8>| {
+        let h = body_json(&serde_json::from_slice(&bytes).unwrap());
+        let text = |field: &str| h[field].as_str().unwrap_or_default().to_owned();
+        let path = operation_path(&text("author"), &text("namespace"), h["clock"].as_u64().unwrap_or(0), &text("id"));
+        HeldRecord { path, bytes }
+    };
+    envelopes(case.get("records")).into_iter().map(held).collect()
+}
+/// The library of a case as who reads it opens it, with these records.
+fn opened(case: &Value, objects: &Objects, records: Vec<HeldRecord>) -> Account {
+    let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+    let member = Identity::Member(case["reader"]["member"].as_str().unwrap().into());
+    let mut account = Account::open(objects.clone(), records, None, member, now).unwrap();
+    let steps = account.begin_unlock_epochs();
+    let secrets = steps.into_iter().map(|step| EpochSecret { shared: agreed(case, &step.peer), step }).collect();
+    account.finish_unlock_epochs(secrets).unwrap();
+    account
+}
+
+/// What the records of a case are, one by one, and what they make together for who reads them: by
+/// the judge of single records, and by an account that opens the library.
+fn records(case: &Value, objects: &Objects) -> Value {
+    let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+    let member = case["reader"]["member"].as_str().unwrap();
+    let auth = RecordAuthority::from_objects(objects, now).unwrap();
+    let mut keys = EpochKeys::new();
+    let spaces: BTreeSet<String> = auth.state().namespaces().iter().cloned().collect();
+    for space in &spaces {
+        for request in auth.epoch_seal_requests(space, 1, member) {
+            keys.insert(auth.open_epoch(space, 1, member, &agreed(case, &request.enc)).unwrap()).unwrap();
+        }
+    }
+    let mut held = held_records(case);
+    let judged = judge_records(&auth, &keys, &held);
+
+    // The account gets them the other way round: the order in which records arrive never matters.
+    held.reverse();
+    let account = opened(case, objects, held);
+    let sections: serde_json::Map<String, Value> = spaces
+        .iter()
+        .map(|space| {
+            let read = account.query(space, "read", json!({})).unwrap();
+            let Outcome::Success { value, .. } = read else { panic!("{space} is not read") };
+            let read = value.get("value").unwrap_or(&value);
+            let mut kinds = serde_json::Map::new();
+            for (kind, rows) in ["records", "items"].iter().filter_map(|of| read[of].as_object()).flatten() {
+                let rows: Vec<Value> = rows.as_array().unwrap().iter()
+                    .map(|r| json!({"id": r["id"], "operation": r["updated"]["operation"], "value": r["value"]}))
+                    .collect();
+                if !rows.is_empty() {
+                    kinds.insert(kind.clone(), json!(rows));
+                }
+            }
+            let proposals: BTreeMap<_, _> = judged.proposals.iter().filter(|p| p.namespace == *space).map(|p| (&p.id, match p.state {
+                ProposalState::Pending => "pending",
+                ProposalState::Accepted { .. } => "accepted",
+                ProposalState::Declined { .. } => "declined",
+            })).collect();
+            (space.clone(), json!({"records": kinds, "proposals": proposals, "withoutEffect": read["invalid"]}))
+        })
+        .collect();
+    let verdicts: Vec<String> = judged.records.iter().map(|r| r.outcome.code()).collect();
+    json!({"verdicts": verdicts, "sections": sections})
 }
 
 /// Each epoch the branch makes, by what its entry calls its key.

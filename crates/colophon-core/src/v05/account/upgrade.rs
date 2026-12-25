@@ -550,7 +550,26 @@ fn is_tally(value: &Value) -> bool {
 /// operations and its receipts' digests, and the place among all operations at which a kinds
 /// value was folded. The values that order chose stay, and each operation's content is checked
 /// on its own by `import_operation`.
+///
+/// The new library also spells each number its one way, and a writer's label without what could
+/// restyle the words beside it: both are read so on either side.
 fn comparable(projection: &mut Value) {
+    fn with_shown_labels(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (field, value) in map {
+                    match value {
+                        Value::String(label) if ["authorLabel", "reviewerLabel"].contains(&field.as_str()) => {
+                            *label = crate::v05::names::shown(label);
+                        }
+                        _ => with_shown_labels(value),
+                    }
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(with_shown_labels),
+            _ => {}
+        }
+    }
     fn without_places(value: &mut Value) {
         match value {
             Value::Object(map) => {
@@ -605,6 +624,8 @@ fn comparable(projection: &mut Value) {
         }
         without_places(kinds);
     }
+    with_shown_labels(projection);
+    *projection = crate::v05::encoding::with_record_numbers(projection);
 }
 
 /// Drop what one library's change alone moves in a state that two libraries share: the latest review of

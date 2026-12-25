@@ -12,7 +12,7 @@ fn seed(label: &str) -> [u8; 32] {
     sha_raw(label.as_bytes()).try_into().unwrap()
 }
 /// The key of an epoch of these libraries. `other` is a key that is not the epoch's.
-fn epoch_key(epoch: u64, other: bool) -> [u8; 32] {
+pub(super) fn epoch_key(epoch: u64, other: bool) -> [u8; 32] {
     seed(&format!("v1/epoch/{epoch}/{other}"))
 }
 pub(super) fn check(c: &Case, epoch: u64) -> String {
@@ -23,7 +23,7 @@ fn check_in(c: &Case, ns: &str, epoch: u64) -> String {
     over.extend(epoch_key(epoch, false));
     sha(&over)
 }
-fn sealed(c: &Case, ns: &str, epoch: u64, to: &str, agreement: &[u8], key: [u8; 32]) -> Value {
+pub(super) fn sealed(c: &Case, ns: &str, epoch: u64, to: &str, agreement: &[u8], key: [u8; 32]) -> Value {
     let info = format!("colophon/epoch/3\n{}\n{ns}\n{epoch}\n{to}", &c.id()[..32]);
     let mut entropy = Entropy::new(seed(&format!("v1/seal/{to}/{epoch}/{}", hex(&key))));
     let s = SealedKey::seal(agreement, &key, info.as_bytes(), &mut entropy).unwrap();

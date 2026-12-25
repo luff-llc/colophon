@@ -13,7 +13,7 @@ use crate::model::Denial;
 use crate::v05::account::Changes;
 use crate::v05::encoding::{canonical, encode_base64};
 use crate::v05::live::{live_path, LiveVerdict};
-use crate::v05::records::{operation_id, HeldRecord, OperationHeader};
+use crate::v05::records::{operation_id, plaintext_bytes, HeldRecord, OperationHeader};
 use crate::v05::write::{format_date, SignatureResult, SigningStep};
 use crate::v05::{malformed, require, Failure, Reason, Result};
 use serde_json::{json, Value};
@@ -252,7 +252,7 @@ impl<S: RecordSource> Engine<S> {
             "id": "", "kind": kind, "v": 1, "clock": generation,
             "authority": authority, "created": created, "payload": payload,
         });
-        let id = operation_id(namespace, &author, epoch, &nonce, &plain)?;
+        let id = operation_id(auth.state().is_v1(), namespace, &author, epoch, &nonce, &plain)?;
         plain["id"] = json!(id);
         let sketch = OperationHeader {
             body: Vec::new(),
@@ -272,7 +272,7 @@ impl<S: RecordSource> Engine<S> {
             unknown: Default::default(),
         };
         let ciphertext =
-            crate::crypto::seal(key.expose(), &nonce, &canonical(&plain)?, &sketch.aad()?)
+            crate::crypto::seal(key.expose(), &nonce, &plaintext_bytes(auth.state().is_v1(), &plain)?, &sketch.aad()?)
                 .map_err(|e| malformed(e.to_string()))?;
         let body = canonical(&json!({
             "protocol": "colophon/operation/5",

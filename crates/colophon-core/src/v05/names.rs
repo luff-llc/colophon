@@ -58,6 +58,11 @@ fn doubles(c: char) -> bool {
     matches!(c, '\u{201c}'..='\u{201f}' | '\u{2033}' | '\u{275d}'..='\u{275e}' | '\u{301d}'..='\u{301f}' | '\u{ff02}')
 }
 
+/// Whether a reader sees anything of this text.
+pub(crate) fn shows(text: &str) -> bool {
+    !text.chars().all(|c| c.is_whitespace() || invisible(c) || c == '\u{2800}')
+}
+
 /// A name someone else chose, for a sentence that quotes it: one line of at most 60 characters, or
 /// `(no name)` for one that shows nothing. The sentence puts it between double curly quotes
 /// (“ ”) and no others: those, and signs drawn like them, are made straight in the name, so that it can't seem to end
@@ -66,7 +71,7 @@ pub fn shown_name(name: &str) -> String {
     let words = shown(name).split_whitespace().collect::<Vec<_>>().join(" ");
     let words: String =
         words.chars().map(|c| if doubles(c) { '"' } else { c }).collect();
-    if words.chars().all(|c| c.is_whitespace() || invisible(c) || c == '\u{2800}') {
+    if !shows(&words) {
         return "(no name)".into();
     }
     if words.chars().count() <= 60 {

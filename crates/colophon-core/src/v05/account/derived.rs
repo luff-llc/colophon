@@ -65,6 +65,7 @@ fn kind_context<'a>(
         accepter: accept.map(|(by, _)| by),
         position: Some(position),
         group,
+        at_accept: auth.state().is_v1(),
         ..FoldContext::default()
     }
 }
@@ -1241,6 +1242,7 @@ impl Derived {
             controller: state.member_is_controller_at(author, authority),
             position: Some(&position),
             group: Some(Group { state, namespace: ns, authority }),
+            at_accept: true,
             unsettled: true,
             ..FoldContext::default()
         };

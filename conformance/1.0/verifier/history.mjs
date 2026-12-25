@@ -3,7 +3,7 @@
 // receipts and heads.
 //
 // Not read here: vault slots, `access` and `retained` in a law entry, shares in a change of law,
-// records, forks, and every other entry kind. A history that needs any of these throws `NotRead`: it is never
+// forks, and every other entry kind. Records are read in records.mjs. A history that needs any of these throws `NotRead`: it is never
 // guessed at.
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 import {
@@ -13,7 +13,7 @@ import {
 } from "./law.mjs";
 import { isNamed, isNamespace, readEpoch } from "./epochs.mjs";
 import { ACCESS, HOST, RP, covered, date, isAddress, isAudience, readTerms, rising } from "./terms.mjs";
-import { readDeclaration } from "./kinds.mjs";
+import { isPlainLine, readDeclaration, updateKind } from "./kinds.mjs";
 
 const ROLES = ["approve", "control", "recover", "sign"];
 
@@ -44,7 +44,7 @@ const NESTING = 64;
 export const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const keyId = (point) => sha(point).slice(0, 32);
 
-function bytes(text, code = "malformed") {
+export function bytes(text, code = "malformed") {
   need(typeof text === "string", "expected base64", code);
   const out = Buffer.from(text, "base64");
   need(out.toString("base64") === text, "not padded base64", code);
@@ -57,7 +57,7 @@ const isWhole = (v) => typeof v === "number" ? Number.isSafeInteger(v) && !Objec
   : v === null || typeof v !== "object" || Object.values(v).every(isWhole);
 
 /** The object in canonical JSON bytes: anything written another way is malformed. */
-function readBody(raw, bound) {
+export function readBody(raw, bound) {
   need(raw.length <= bound, "too long");
   let value;
   try {
@@ -102,7 +102,7 @@ function publicKey(point) {
     return need(false, "not a point of P-256");
   }
 }
-const signed = (point, message, signature, dsaEncoding) =>
+export const signed = (point, message, signature, dsaEncoding) =>
   verifySignature("sha256", message, { key: publicKey(point), dsaEncoding }, signature);
 
 /**
@@ -383,7 +383,7 @@ function genesis(e, now) {
     keys: new Map(controllers.map((c) => [c.id, c.value])), added: new Map(controllers.map((c) => [c.id, 1])),
     links: new Map(), points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
     vault: keyId(bytes(ring.vault.signing)), opens: ring.slots.flatMap((slot) => slot?.controllers ?? []), retiring: false,
-    putOut: new Map(), newerKinds: {}, epochs: {}, sent: [], adopted: false,
+    putOut: new Map(), kinds: {}, epochs: {}, sent: [], adopted: false,
     rate: ring.policy.rate, day: [],
   };
 }
@@ -618,13 +618,13 @@ function makeEpochs(s, e, world) {
   need(Array.isArray(b.epochs) && b.epochs.length > 0, "epochs");
   const names = b.epochs.map((x) => x.namespace);
   need(new Set(names).size === names.length, "one epoch of a namespace");
-  const newerKinds = { ...s.newerKinds };
+  const kinds = { ...s.kinds };
   if (adds) {
     need(Array.isArray(b.namespaces), "namespaces");
     need(Object.keys(s.epochs).length + b.namespaces.length <= 64, "too many namespaces");
     b.namespaces.forEach((n) => {
-      const { newer } = readDeclaration(n);
-      if (newer.length > 0) newerKinds[n.namespace] = newer;
+      const documents = readDeclaration(n);
+      if (documents.length > 0) kinds[n.namespace] = documents.map((document) => ({ seq: b.seq, document }));
       need(!Object.hasOwn(s.epochs, n.namespace), "a namespace that is there");
     });
     need(same(names, b.namespaces.map((n) => n.namespace)) && same(names, [...names].sort()), "in rising order");
@@ -640,7 +640,18 @@ function makeEpochs(s, e, world) {
     epochs = { ...epochs, [made.namespace]: [...before, made.check] };
     sent.push(...seals);
   }
-  return { ...s, epochs, newerKinds, sent };
+  return { ...s, epochs, kinds, sent };
+}
+
+/** `kind.update`: a kind in a later version, or one more. A section made without kinds never gets
+ *  any: whether a suggestion in it may compare records is settled when it is added. */
+function changeKind(s, e, world) {
+  if (!s.adopted) throw new NotRead(`${e.body.kind} before the first law entry`);
+  const { body: b } = e;
+  decided(permitted(s, world, signersOf(s, e), s.library, b.kind, e.issued), "not permitted");
+  closed(b, [...HEADER, "namespace", "document"]);
+  need(isNamespace(b.namespace) && own(s.kinds, b.namespace), "a section with kinds");
+  return { ...s, kinds: { ...s.kinds, [b.namespace]: updateKind(s.kinds[b.namespace], b.document, b.seq) } };
 }
 
 /** Does the law let a member read, propose in or write a namespace its terms list? Its own grant may
@@ -1298,7 +1309,7 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
   next.links = new Map(s.links);
   for (const link of links.filter((l) => !left(l.body.member))) {
     checkLink(next, link, entry.issued);
-    next.links.set(link.body.member, link.body);
+    next.links.set(link.body.member, { ...link.body, since: entry.body.seq });
   }
   return next;
 }
@@ -1310,6 +1321,7 @@ function apply(s, e, evidence, now) {
   let next;
   if (e.body.kind === "law") next = applyLaw(s, e, evidence, now);
   else if (["namespace.add", "rekey"].includes(e.body.kind)) next = makeEpochs(s, e, worldOf(s, evidence.libraries));
+  else if (e.body.kind === "kind.update") next = changeKind(s, e, worldOf(s, evidence.libraries));
   else if (e.body.kind === "renew") next = renew(s, e, worldOf(s, evidence.libraries));
   else if (e.body.kind === "library.combined") next = combine(s, e, worldOf(s, evidence.libraries));
   else if (RETIRED.includes(e.body.kind)) need(false, "a kind a 1.0 library does not have");
@@ -1330,10 +1342,33 @@ function apply(s, e, evidence, now) {
 export function readWritten(written) {
   const { author, label, kind, created } = closed(written, ["author", "label", "kind", "created"]);
   need(typeof author === "string" && KEY_ID.test(author), "the author's member ID");
-  need(typeof label === "string" && Buffer.byteLength(label) <= 200, "label");
+  need(typeof label === "string" && Buffer.byteLength(label) <= 200 && isPlainLine(label), "label");
   need(["device", "app", "agent", "server"].includes(kind), "kind");
   if (created !== "") date(created);
   return written;
+}
+
+/** A file that is kept, and one reference to it more or less. */
+const FILES = ["colophon.blobPublish", "colophon.blobReference"];
+export function readFile(kind, payload) {
+  const publish = kind === FILES[0];
+  closed(payload, publish ? ["reference", "manifest"] : ["reference", "digest", "retain"], ["required"]);
+  need(typeof payload.reference === "string" && payload.reference !== "", "what refers to it");
+  need(payload.required === undefined || typeof payload.required === "boolean", "required");
+  if (!publish) return need(HEX(payload.digest, 64) && typeof payload.retain === "boolean", "a reference");
+  const { descriptor, epoch, upload, chunks } = closed(payload.manifest, ["descriptor", "epoch", "upload", "chunks"]);
+  const count = (n) => Number.isSafeInteger(n) && n >= 0;
+  closed(descriptor, ["digest", "size", "mediaType"]);
+  need(HEX(descriptor.digest, 64) && HEX(upload, 64) && count(epoch) && epoch > 0 && count(descriptor.size), "a file");
+  need(typeof descriptor.mediaType === "string" && descriptor.mediaType !== "" && Buffer.byteLength(descriptor.mediaType) <= 255, "its type");
+  need(Array.isArray(chunks) && chunks.length <= 8192, "its chunks");
+  for (const chunk of chunks) {
+    closed(chunk, ["path", "digest", "size", "nonce"]);
+    need(HEX(chunk.digest, 64) && typeof chunk.path === "string" && chunk.path.startsWith("blobs/") && HEX(chunk.path.slice(6), 64), "a chunk");
+    need(count(chunk.size) && chunk.size > 0 && chunk.size <= 65_536, "a chunk's size");
+    need(Array.isArray(chunk.nonce) && chunk.nonce.length === 12 && chunk.nonce.every((n) => count(n) && n < 256), "a chunk's nonce");
+  }
+  return need(chunks.reduce((sum, chunk) => sum + chunk.size, 0) === descriptor.size, "chunks as long as the file");
 }
 
 const IMPORT_BATCH = 1024 * 1024;
@@ -1342,23 +1377,26 @@ const HEX = (value, length) => typeof value === "string" && value.length === len
 /** One operation of another library, brought into `namespace`: the payload of an import batch. */
 export function readBatch(payload, { namespace, suggested }) {
   need(!suggested, "an import is written, not suggested");
-  need(Buffer.byteLength(JSON.stringify(payload)) <= IMPORT_BATCH, "at most 1 MiB");
+  need(Buffer.byteLength(canonical(payload)) <= IMPORT_BATCH, "at most 1 MiB");
   const { key, evidence, children } = closed(payload, ["key", "evidence", "children"]);
   need(Array.isArray(children) && children.length === 1, "one operation");
   const child = closed(children[0], ["key", "kind", "payload"]);
   const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
   need(object(evidence) && object(child.payload), "evidence and a payload");
   need(child.key === "0" && typeof child.kind === "string" && child.kind === evidence.kind, "the kind the evidence names");
-  need(["colophon.blobPublish", "colophon.blobReference"].includes(child.kind) || !child.kind.startsWith("colophon."),
-    "no other engine operation");
-  if (typeof evidence.copy === "string") {
+  if (FILES.includes(child.kind)) readFile(child.kind, child.payload);
+  else need(!child.kind.startsWith("colophon."), "no other engine operation");
+  if (Object.hasOwn(evidence, "copy")) {
+    closed(evidence, ["copy", "kind"]);
     need(HEX(evidence.copy, 64) && key === `copy-${evidence.copy}`, "a copy's key");
   } else {
-    const { sourceLibrary, authorID, operationID, signedBodyDigest, sourceOutput } = evidence;
+    const { sourceLibrary, authorID, operationID, signedBodyDigest, sourceOutput } =
+      closed(evidence, ["sourceLibrary", "authorID", "operationID", "signedBodyDigest", "namespace", "kind"], ["sourceOutput", "written"]);
+    need(sourceOutput === undefined || (typeof sourceOutput === "string" && /^[ -~]{1,64}$/.test(sourceOutput)), "sourceOutput");
     need(HEX(sourceLibrary, 64) && HEX(authorID, 32) && HEX(operationID, 32) && HEX(signedBodyDigest, 64), "the source");
     need(evidence.namespace === namespace, "the same namespace");
     const names = ["colophon/combine/1", sourceLibrary, operationID, signedBodyDigest];
-    need(key === JSON.stringify(typeof sourceOutput === "string" ? [...names, sourceOutput] : names), "the source's key");
+    need(key === JSON.stringify(sourceOutput === undefined ? names : [...names, sourceOutput]), "the source's key");
   }
   if ("written" in evidence) readWritten(evidence.written);
   return payload;

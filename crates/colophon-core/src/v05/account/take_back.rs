@@ -15,6 +15,15 @@ pub(crate) const KIND: &str = "colophon.takeBack";
 /// Maximum number of publications named by a single signed take-back.
 pub const TAKE_BACK_LIMIT: usize = 256;
 
+/// The source library and the publications a take-back names, if its payload names them.
+pub(crate) fn named(payload: &Value) -> Option<(&str, Vec<&str>)> {
+    let source = payload["sourceLibrary"].as_str().filter(|source| is_lower_hex(source, 64))?;
+    let digests = payload["publications"].as_array()?;
+    let digests: Vec<_> =
+        digests.iter().map(|v| v.as_str().filter(|s| is_lower_hex(s, 64))).collect::<Option<_>>()?;
+    (1..=TAKE_BACK_LIMIT).contains(&digests.len()).then_some((source, digests))
+}
+
 struct Removal {
     source: String,
     namespace: String,
@@ -40,24 +49,11 @@ impl Removals {
         {
             return false;
         }
-        let payload = &plain["payload"];
-        let (Some(author), Some(namespace), Some(source), Some(digests)) = (
-            &record.author,
-            &record.namespace,
-            payload["sourceLibrary"].as_str(),
-            payload["publications"].as_array(),
-        ) else {
+        let (Some(author), Some(namespace), Some((source, digests))) =
+            (&record.author, &record.namespace, named(&plain["payload"]))
+        else {
             return false;
         };
-        if !is_lower_hex(source, 64)
-            || digests.is_empty()
-            || digests.len() > TAKE_BACK_LIMIT
-            || !digests
-                .iter()
-                .all(|v| v.as_str().is_some_and(|s| is_lower_hex(s, 64)))
-        {
-            return false;
-        }
         let request = Arc::new(Removal {
             signer: author.clone(),
             namespace: namespace.clone(),
@@ -65,7 +61,7 @@ impl Removals {
             authority: record.authority,
             clock: record.clock,
         });
-        for digest in digests.iter().filter_map(Value::as_str) {
+        for digest in digests {
             self.0
                 .entry(digest.into())
                 .or_default()
@@ -163,6 +159,7 @@ impl Account {
                 .as_deref()
                 .is_some_and(|ns| readable.contains(ns))
                 && matches!(record.outcome, Outcome::Held(_) | Outcome::NewerFormat)
+                && !self.d.auth.stands_alone(record)
             {
                 return Err(Failure::Unavailable(
                     "Some records in this library still need to be verified.".into(),

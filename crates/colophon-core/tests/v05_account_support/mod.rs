@@ -201,6 +201,11 @@ pub(super) fn before_v1() {
     OLD.with(|old| old.set(true));
 }
 
+/// From here on, as in 1.0 again: for what is brought out of a library from before it.
+pub(super) fn since_v1() {
+    OLD.with(|old| old.set(false));
+}
+
 pub(super) fn old() -> bool {
     OLD.with(std::cell::Cell::get)
 }

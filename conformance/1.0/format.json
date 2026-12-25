@@ -458,6 +458,28 @@
     "optional": ["from", "list"],
     "child": { "required": ["kind", "payload"], "optional": ["was", "ifThere"] }
   },
+  "record": {
+    "protocol": "colophon/operation/5",
+    "id": "colophon/operation-id/3",
+    "header": ["protocol", "account", "namespace", "author", "epoch", "id", "clock", "authority", "created", "level", "previous", "nonce", "ciphertext"],
+    "headerOptional": ["live"],
+    "live": ["account", "slot", "generation", "operationID"],
+    "plaintext": ["id", "kind", "v", "clock", "authority", "created", "payload"],
+    "version": 1,
+    "kinds": {
+      "colophon.accept": ["proposals"],
+      "colophon.decline": ["proposals"],
+      "colophon.takeBack": ["sourceLibrary", "publications"],
+      "colophon.suggest": ["children", "from?", "list?"],
+      "colophon.importBatch": ["key", "evidence", "children"],
+      "colophon.blobPublish": ["reference", "manifest", "required?"],
+      "colophon.blobReference": ["reference", "digest", "retain", "required?"]
+    },
+    "mostAnswered": 64,
+    "mostTakenBack": 256,
+    "clockAhead": 1024,
+    "largest": 16777216
+  },
   "rule": {
     "required": [
       "format",
