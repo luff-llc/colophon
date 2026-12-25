@@ -339,7 +339,8 @@ pub trait CloseAsideHost {
     /// Publish the successor and read all that the source's homes have. Once frozen, a source is
     /// never read again, so what another device sent meanwhile is found here or not at all.
     fn settle(&mut self) -> std::result::Result<(), Self::Error>;
-    /// Sign and commit the source's law amendment.
+    /// Sign the source's law amendment, have its homes accept it ([`Account::sign_ahead`]), and
+    /// only then commit it: one kept first would close the library later, unread.
     fn freeze_source(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error>;
     /// Publish the committed source entries.
     fn publish_close(&mut self) -> std::result::Result<(), Self::Error>;
@@ -356,9 +357,15 @@ impl<H: super::CombineHost> CloseAsideHost for H {
     fn successor(&mut self, action: PendingAction) -> std::result::Result<(), Self::Error> {
         self.record_successor(action)
     }
-    /// The combine has read and published both libraries itself.
+    /// The combine planned its imports before this read: what arrived since must be in them too.
     fn settle(&mut self) -> std::result::Result<(), Self::Error> {
-        Ok(())
+        self.settle_source()?;
+        self.inspect(|from, readers, into, _| {
+            if from.is_combined_frozen() {
+                return Ok(());
+            }
+            from.check_combined_copies(readers, into)
+        })
     }
     fn freeze_source(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error> {
         self.freeze(evidence)
@@ -507,7 +514,7 @@ impl Account {
             host.successor(action)?;
         }
         let alone = expected.is_none();
-        if alone && !host.libraries(|from, _| Ok(from.is_combined_frozen()))? {
+        if !host.libraries(|from, _| Ok(from.is_combined_frozen()))? {
             host.settle()?;
         }
         let freeze = host.libraries(|from, into| {
