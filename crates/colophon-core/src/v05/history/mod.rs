@@ -1211,7 +1211,8 @@ impl Folder<'_> {
             Ok(law::permitted(answer, "the signers could not change the law before the fork")?)
         })?;
         let (Some(here), Some(there)) = (&next.recordings, &there) else {
-            next.recordings = next.recordings.take().or(there);
+            let recordings = next.recordings.take().or(there);
+            next.recorded_as(recordings, s, e);
             return Ok(next);
         };
         // One recording allows it under both, and it does what it did at that one's time.

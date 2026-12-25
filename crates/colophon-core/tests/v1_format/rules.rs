@@ -100,6 +100,40 @@ pub fn cases(out: &mut Out) {
     readers(out);
     approvers(out);
     written(out);
+    settled_by_a_rule(out);
+}
+
+/// A settle whose signers need no rule where it stands, and need one before the fork.
+fn settled_by_a_rule(out: &mut Out) {
+    const LATER: &str = "A settle is judged by the law before the fork too, so it is recorded where that law asks a rule, whatever the law says where it stands. The entry after it carries the receipt that it was built on.";
+    for (which, name) in [(0, "settle-by-a-rule-the-first-receipt"), (1, "settle-by-a-rule-another-receipt")] {
+        let mut c = plain_library("A settle that a rule allowed before the fork", LATER);
+        let l = c.next(json!({"amend": both(key(&*A), office())}));
+        let env = bring(&c, "amend", &l, documents(&[hours()]), 120);
+        c.installed(env, &l);
+        for at in [OPEN, OPEN + 10, OPEN + 100, OPEN + 110, OPEN + 120] {
+            says(&mut c, "law.amend", at);
+        }
+        let mut other = c.clone();
+        let next = c.next(json!({"defaultLevel": "sensitive"}));
+        other.amend(&next, sg![A], OPEN + 10);
+        let next = c.next(json!({"amend": key(&*A)}));
+        c.amend(&next, sg![A], OPEN);
+        // From here on what the owner signed turned on the rule.
+        c.timed = vec![A.id.clone()];
+        let settle = c.sign(&c.settling(4, sg![A], OPEN + 100));
+        let home = c.recorder.clone().unwrap();
+        let receipts = [110, 120].map(|at| c.receipt(&home, &settle, OPEN + at));
+        c.receipts.extend(receipts.clone());
+        let same = c.law.clone();
+        c.installed(settle, &same);
+        let mut body = body_json(&c.sign(&c.change("amend", &same, sg![A], OPEN + 200)));
+        body["recorded"] = json!(super::carried(&receipts[which]));
+        let env = c.seal(&body, sg![A], PLAIN);
+        c.installed(env, &same);
+        c.unjudged.push(other.chain.envs.last().unwrap().clone());
+        c.write(out, name);
+    }
 }
 
 fn carried(out: &mut Out) {

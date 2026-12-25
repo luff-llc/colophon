@@ -512,6 +512,12 @@ impl State {
             None => Ok(Cow::Borrowed(self)),
         }
     }
+    /// These recordings are held of `e`, the last entry, which stands in the state `before`.
+    pub(super) fn recorded_as(&mut self, recordings: Option<Recordings>, before: &State, e: &Entry) {
+        let several = recordings.as_ref().is_some_and(|r| r.by.len() > 1);
+        self.stood = several.then(|| Arc::new((State { stood: None, ..before.clone() }, e.clone())));
+        self.recordings = recordings;
+    }
     /// The state after the last entry by this one of the recordings that allow it.
     pub(super) fn by_recording(&self, named: &str, heads: &HeadSet, now_ms: i64) -> Step<State> {
         let stood = self.stood.as_ref().ok_or_else(|| malformed("the state before the last entry is not held"))?;
@@ -3212,11 +3218,7 @@ pub(crate) fn apply(
     });
     let (mut n, recordings) = check_issued(s, e, result, now_ms)?;
     check_recorded(s, e)?;
-    n.stood = None;
-    if recordings.as_ref().is_some_and(|r| r.by.len() > 1) {
-        n.stood = Some(Arc::new((State { stood: None, ..s.clone() }, e.clone())));
-    }
-    n.recordings = recordings;
+    n.recorded_as(recordings, s, e);
     finish_entry(s, &mut n, e)?;
     Ok(n)
 }
