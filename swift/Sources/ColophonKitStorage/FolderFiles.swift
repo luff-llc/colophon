@@ -259,6 +259,35 @@ struct BatchRecord: Codable, Equatable {
     }
 }
 
+/// How versions until December 2026 recorded a batch: the paths and digests in `<id>.record`, the bytes only in the staged
+/// files. Read once, when an app that stopped inside a batch opens again as this version (`FolderMedium.adopt`).
+struct EarlierBatchRecord: Codable {
+    struct Entry: Codable {
+        let path: String
+        let staged: String
+        let digest: String
+        let size: Int
+        let replace: Bool
+    }
+    var version = 1
+    let entries: [Entry]
+
+    static let suffix = ".record"
+
+    /// The batch with its bytes, or nil when the record or a staged file isn't whole. A file that can't be read now throws.
+    static func entries(_ file: Data, _ staging: DirectoryHandle) throws -> [BatchRecord.Entry]? {
+        guard let record = try? JSONDecoder().decode(Self.self, from: file), record.version == 1 else { return nil }
+        var entries: [BatchRecord.Entry] = []
+        for entry in record.entries {
+            guard (try? RecordPaths.validate(entry.path)) != nil, !entry.staged.contains("/"), !entry.staged.hasPrefix("."),
+                  let bytes = try staging.read(entry.staged, maximumBytes: RecordPaths.maximumBytes),
+                  bytes.count == entry.size, FolderMedium.digest(bytes) == entry.digest else { return nil }
+            entries.append(.init(path: entry.path, bytes: bytes))
+        }
+        return entries
+    }
+}
+
 /// A step of a batch, for the tests' crash and fault hooks.
 package enum FolderBatchStep: Equatable, Sendable {
     /// Copy `n` of the batch record is written and synchronised; the last `n` is for the files to move into place.

@@ -727,6 +727,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
 
     /// Completes every batch an earlier process left, and removes what never reached the commit point.
     private func recover(_ root: DirectoryHandle, _ journal: DirectoryHandle) throws {
+        for entry in try journal.entries() where Self.isEarlierRecord(entry) { try adopt(entry.name, journal) }
         for entry in try journal.entries() where Self.isLeftover(entry) {
             guard entry.name.hasSuffix(Self.batchSuffix) else { try journal.removeDirectory(entry.name); continue }
             let id = String(entry.name.dropLast(Self.batchSuffix.count))
@@ -744,11 +745,37 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         }
     }
 
+    /// A batch an app recorded before it was updated to this version: `<id>.record` beside the staged files in `<id>/`.
+    /// It is recorded again as this version does, and then completed like any other. Safe to stop at any point: the
+    /// earlier record goes only once the new one is stored. A batch whose staged files aren't whole was never recorded
+    /// completely, or is complete already: only its record goes here.
+    private func adopt(_ name: String, _ journal: DirectoryHandle) throws {
+        if name.hasSuffix(EarlierBatchRecord.suffix) {
+            let id = String(name.dropLast(EarlierBatchRecord.suffix.count))
+            if let staging = try journal.directory(id, create: false), let file = try journal.read(name, maximumBytes: .max),
+               let entries = try EarlierBatchRecord.entries(file, staging) {
+                let encoded = try BatchRecord(id: id, entries: entries).encoded()
+                for copy in BatchRecord.copies {
+                    try staging.remove(copy) // an earlier attempt stopped here
+                    try staging.create(copy, bytes: encoded)
+                }
+                try staging.sync()
+                guard renameat(journal.fd, id, journal.fd, id + Self.batchSuffix) == 0 else { throw FolderFiles.failure(errno, "batch") }
+                try journal.sync()
+            }
+        }
+        try journal.remove(name)
+        try journal.sync()
+    }
+    private static func isEarlierRecord(_ entry: DirectoryHandle.Entry) -> Bool {
+        entry.isRegular && (entry.name.hasSuffix(EarlierBatchRecord.suffix) || entry.name.hasSuffix(EarlierBatchRecord.suffix + ".tmp"))
+    }
+
     /// A batch to complete or staging to remove: neither the lock nor a batch set aside.
     private static func isLeftover(_ entry: DirectoryHandle.Entry) -> Bool { entry.isDirectory && !entry.name.hasSuffix(asideSuffix) }
 
     private func hasLeftovers(_ journal: DirectoryHandle) throws -> Bool {
-        try journal.entries().contains(where: Self.isLeftover)
+        try journal.entries().contains { Self.isLeftover($0) || Self.isEarlierRecord($0) }
     }
 
     private func openJournal(_ root: DirectoryHandle) throws -> DirectoryHandle {

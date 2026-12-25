@@ -226,6 +226,31 @@ private final class CountingMedium: RecordMedium, @unchecked Sendable {
         #expect(try await SavedStore(session: device.session).load(ItemsQuery(limit: 10)).get().total == 1)
     }
 
+    /// An envelope an earlier version wrote but had not acknowledged when the app was updated is acknowledged, not written
+    /// again: that version's receipts, by envelope, are in the session's journal.
+    @Test func anEnvelopeAnEarlierVersionWroteIsNotWrittenAgain() async throws {
+        let device = Device()
+        await device.session.create()
+        let library = try #require(device.session.libraryID), member = try #require(device.session.memberID)
+        let group = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: group) }
+        let inbox = IngressInbox(appGroupContainer: group)
+        let written = IngressEnvelope(libraryID: library, memberID: member, command: try link("shared"))
+        try await inbox.enqueue(written)
+        // The receipt as that version kept it: a dictionary by UUID is a list of keys and values.
+        let file = device.home.appendingPathComponent("session.json")
+        var journal = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        journal["queued"] = nil
+        journal["ingress"] = [written.id.uuidString, "the operation"]
+        try JSONSerialization.data(withJSONObject: journal).write(to: file)
+        let updated = device.relaunch()
+        await updated.restore()
+        let results = try await updated.drain(inbox)
+        #expect(results[written.id] == .saved(operationID: "the operation"), "\(results)")
+        #expect(try await inbox.pending().isEmpty, "the envelope was acknowledged")
+        #expect(try await ids(updated).isEmpty, "nothing was written")
+    }
+
     /// A store that refuses command 2 of 4 stops the batch there: commands 0 and 1 are durable after a reopen, and
     /// nothing from 2 on is written.
     @Test func aStoreFailureMidBatchKeepsThePrefix() async throws {

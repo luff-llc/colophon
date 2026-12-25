@@ -200,6 +200,28 @@ import ColophonSession
         } catch AccountError.Refused(let code, _, _) { #expect(code == "pairing:limit") }
     }
 
+    /// After an update from a version that kept one ledger for every library: what that one counted is not looked at, and
+    /// the first device can be let in at once. The count then holds as always.
+    @Test func theUpdateToALedgerPerLibraryClosesNobodyOut() async throws {
+        let (first, second) = await world()
+        try Data("an earlier version's ledger".utf8).write(to: first.home.appendingPathComponent("pairing-ledger.bin"))
+        try Data("5".utf8).write(to: first.home.appendingPathComponent("pairing-ledger.generation"))
+        for part in ["bin", "generation"] {
+            let file = try ledgerFile(first, part)
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+        }
+        let updated = first.relaunch()
+        await updated.restore()
+        for _ in 0..<5 {
+            let start = try await updated.beginApproval(commitment: try await commitment(second.session))
+            try await updated.abandonApproval(start.pairing)
+        }
+        do {
+            _ = try await updated.beginApproval(commitment: try await commitment(second.session))
+            Issue.record("a sixth ceremony started")
+        } catch AccountError.Refused(let code, _, _) { #expect(code == "pairing:limit") }
+    }
+
     /// When the ledger cannot be persisted, no nonce is produced.
     @Test func withoutAPersistedLedgerThereIsNoNonce() async throws {
         let (first, second) = await world()

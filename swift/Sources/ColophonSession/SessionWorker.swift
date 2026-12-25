@@ -99,6 +99,9 @@ struct SessionJournalFile: Codable, Sendable {
     /// Queued changes (ingress envelopes and the outbox's), by ID, with the operation last signed for each. It is noted
     /// before the operation is stored: whether it was is the folder's to say (`stored`).
     var queued: [UUID: QueuedNote]? = [:]
+    /// The envelopes a version until December 2026 wrote, with their operations: one it had not acknowledged is not
+    /// written again after the update. Only read.
+    var ingress: [UUID: String]?
 }
 /// The path and SHA-256 of the operation signed for a queued change, and when it was signed.
 struct QueuedNote: Codable, Sendable { let path: String; let digest: String; let at: Date }
@@ -1330,8 +1333,9 @@ actor SessionWorker {
     /// The pairing ledger of this device for its library (§7.3): five failed sessions an hour and one ceremony at a time,
     /// enforced by the core. Kept sealed under the device key in the private container (`pairing-ledger-<library>.bin`),
     /// with its generation recorded beside it (`.generation`). Each library has its own, so the count of one this device
-    /// left never closes the next. A library's ledger stays when the device leaves it. One that is
-    /// missing, edited, older or under another device key (an app that forgot its keys, `DeviceKeychain.forget()`, and joined
+    /// left never closes the next. A library's ledger stays when the device leaves it. Neither file there is a library's
+    /// first ceremony on this device, also after an update from a version that kept one ledger for all: it starts with
+    /// nothing counted. A ledger that is missing beside its generation, edited, older or under another device key (an app that forgot its keys, `DeviceKeychain.forget()`, and joined
     /// the same library again) opens as a spent budget, for an hour. It records sessions only, never a request.
     ///
     /// Every change happens under `withLedger`: an exclusive `flock` on `pairing-ledger.lock` in the private container,
@@ -3249,6 +3253,7 @@ actor SessionWorker {
             if let ingress {
                 guard ingress.libraryID == accountID, ingress.memberID == memberID else { throw SessionError.destinationChanged }
                 try ingress.validate()
+                if let operation = journal.ingress?[ingress.id] { return (.saved(operationID: operation), await settled()) }
             }
             let change = ingress?.id ?? queued
             if let change, let operation = try stored([change])[change] { return (.saved(operationID: operation), await settled()) }
@@ -3493,11 +3498,13 @@ actor SessionWorker {
         // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
         if let settled = try await reconcileEngine() {
             if settled.phase.isStopped { throw await stoppedWriteError() }
+            DeviceLibraryFlow.trace("write: not ready, \(settled.phase)")
             throw SessionRefusal(snapshot: settled, error: .notReady)
         }
         guard try await readyForWrite(), let engine, let custody = memberCustody else {
             let built = try await build()
             if built.phase.isStopped { throw await stoppedWriteError() }
+            DeviceLibraryFlow.trace("write: not ready, \(built.phase)")
             throw SessionRefusal(snapshot: built, error: .notReady)
         }
         let current: Bool

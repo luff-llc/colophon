@@ -150,6 +150,68 @@ import Testing
         for (path, bytes) in batch { #expect(try text(root, path) != bytes, "\(path)") }
     }
 
+    /// The journal of a version until December 2026 that stopped after it had put `placed` of the batch's files in place.
+    private func earlierJournal(_ root: URL, placed: Int) throws -> (staging: URL, record: URL) {
+        let journal = root.appendingPathComponent(".colophon.nosync"), id = UUID().uuidString.lowercased()
+        let staging = journal.appendingPathComponent(id), record = journal.appendingPathComponent(id + ".record")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        var entries: [[String: Any]] = []
+        for (index, (path, text)) in batch.enumerated() {
+            let bytes = Data(text.utf8), url = root.appendingPathComponent(path)
+            try bytes.write(to: staging.appendingPathComponent(String(index)))
+            entries.append(["path": path, "staged": String(index), "digest": FolderMedium.digest(bytes), "size": bytes.count,
+                            "replace": path.hasPrefix("state/") || path.hasPrefix("heads/")])
+            guard index < placed else { continue }
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: url)
+        }
+        try JSONSerialization.data(withJSONObject: ["version": 1, "entries": entries]).write(to: record)
+        return (staging, record)
+    }
+
+    /// An app stopped inside a batch and was updated before it opened again: the first listing, read or write of this
+    /// version completes the batch, wherever the earlier one stopped, also when the first try at that stops itself.
+    @Test func aBatchAnEarlierVersionRecordedIsCompleted() throws {
+        for placed in 0...batch.count {
+            for again in ["first", "copied", "renamed"] {
+                let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+                try medium(root).write(before)
+                let (staging, record) = try earlierJournal(root, placed: placed)
+                if again != "first" { // the new record is half written, or in place with the earlier one still there
+                    let id = staging.lastPathComponent
+                    let whole = try BatchRecord(id: id, entries: batch.map { .init(path: $0.0, bytes: Data($0.1.utf8)) }).encoded()
+                    try (again == "copied" ? whole.prefix(20) : whole).write(to: staging.appendingPathComponent("record"))
+                    if again == "renamed" { try FileManager.default.moveItem(at: staging, to: URL(fileURLWithPath: staging.path + ".batch")) }
+                }
+                #expect(FileManager.default.fileExists(atPath: record.path))
+                switch placed % 3 {
+                case 0: _ = try medium(root).listing()
+                case 1: _ = try medium(root).read("heads/home.json")
+                default: try medium(root).write([MediumWrite(path: "ops/later.json", bytes: Data("l".utf8))])
+                }
+                #expect(try journalLeftovers(root).isEmpty, "\(placed), \(again)")
+                for (path, bytes) in batch { #expect(try text(root, path) == bytes, "\(path), \(placed), \(again)") }
+            }
+        }
+    }
+
+    /// What an earlier version staged but had not recorded, or recorded over files that aren't whole, goes without a trace,
+    /// as that version did itself.
+    @Test(arguments: ["unrecorded", "damaged", "gone", "record"]) func anEarlierBatchThatIsNotWholeIsRemoved(what: String) throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        try medium(root).write(before)
+        let (staging, record) = try earlierJournal(root, placed: 0)
+        switch what {
+        case "unrecorded": try FileManager.default.moveItem(at: record, to: URL(fileURLWithPath: record.path + ".tmp"))
+        case "damaged": try Data("damaged".utf8).write(to: staging.appendingPathComponent("2"))
+        case "gone": try FileManager.default.removeItem(at: staging.appendingPathComponent("2"))
+        default: try Data("damaged".utf8).write(to: record)
+        }
+        #expect(try Set(medium(root).listing().map(\.path)) == Set(before.map(\.path)))
+        for item in before { #expect(try medium(root).read(item.path) == item.bytes) }
+        #expect(try journalLeftovers(root).isEmpty)
+    }
+
     /// With both copies lost after the writer stopped, the batch is set aside and the library opens and takes writes. A
     /// writer that goes on doesn't need them.
     @Test func aBatchWithoutARecordIsSetAside() throws {
