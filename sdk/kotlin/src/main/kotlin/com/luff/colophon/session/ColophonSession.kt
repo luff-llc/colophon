@@ -721,6 +721,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
     }
     private fun handleCommandError(e: Exception) {
+        // The kind's rules don't take this change. Nothing was signed, and nothing is wrong with the library.
+        if (e is AccountException.Refused && (e.reason == "rule" || e.reason == "outdated")) { set { copy(lastError = e.message) }; return }
         when (e) {
             // A refused command does not decide the phase: the engine's access check does, on the next refresh.
             is AccountException.Denied -> { set { copy(lastError = e.message) }; refusalRefresh = scope.launch { refresh(false) } }

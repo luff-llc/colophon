@@ -53,8 +53,8 @@ fn two_agents_race_for_a_request_and_the_loser_is_told() {
     let text = json!({"type": "string", "max": 40});
     std::fs::write(&kinds, json!([{
         "name": "request", "version": 2, "merge": "fields", "maxBytes": 400, "required": ["text"],
-        "fields": {"text": text, "taker": text, "basis": {"type": "id"}, "removed": {"type": "boolean"}},
-        "rules": {"basis": "basis", "basisFree": ["removed"]},
+        "fields": {"text": text, "taker": text, "basis": {"type": "id"}, "removed": {"type": "boolean"}, "note": text},
+        "rules": {"basis": "basis", "basisFree": ["removed", "note"], "once": ["note"]},
     }]).to_string()).unwrap();
     // Whatever is signed is what was read: a name given twice is refused wherever JSON is handed over.
     let twice = tmp.join("twice.json");
@@ -224,6 +224,40 @@ fn two_agents_race_for_a_request_and_the_loser_is_told() {
         let cancelled = write(&owner, &id, json!({"removed": true})).unwrap();
         assert_eq!(cancelled.value["ok"], true, "{}", cancelled.value);
         assert!(shown(&owner, &id).to_string().contains("\"removed\":true"));
+    }
+
+    // The first agent's change was signed earlier and arrives after the second one's was published. The second agent has
+    // written since, so its change stands after the first one's and doesn't count.
+    let put = |root: &Path, fields: Value| run(root, p, &["write", "work", "request", &fields.to_string()]);
+    for (i, reason) in ["outdated", "rule"].into_iter().enumerate() {
+        let made = put(&owner, json!({"id": format!("w{i}"), "text": "Milk"}));
+        for agent in &agents {
+            run(agent, p, &["sync"]);
+        }
+        let change = |by: &str| match reason {
+            "rule" => json!({"id": format!("w{i}"), "note": by}),
+            _ => json!({"id": format!("w{i}"), "taker": by, "basis": made["operation"]}),
+        };
+        let first = change("one").to_string();
+        run(&agents[0], p, &["call", "work__request", "--no-sync", "--input", &first]);
+        put(&agents[1], json!({"id": format!("own{i}"), "text": "Tea"}));
+
+        let mut host = env(&agents[1], p);
+        let other = agents[0].clone();
+        host.sleep = Box::new(move |_| {
+            run(&other, p, &["sync"]);
+        });
+        let second = change("two").to_string();
+        let argv = args::parse(&strs(&["call", "work__request", "--input", &second])).unwrap();
+        let late = colophon_cli::commands::run(&mut host, &argv).unwrap();
+        let said = (&late.value["ok"], &late.value["published"], &late.value["reason"], late.exit);
+        assert_eq!(said, (&json!(false), &json!(true), &json!(reason), 2), "{}", late.value);
+
+        // Whoever has seen the other change is told before anything is signed.
+        let again = change("again").to_string();
+        let known = try_run(&agents[1], p, &["write", "work", "request", &again]).unwrap_err();
+        assert_eq!(known.reason(), reason, "{known:?}");
+        assert!(known.detail().contains(' '), "{known:?}");
     }
 }
 
