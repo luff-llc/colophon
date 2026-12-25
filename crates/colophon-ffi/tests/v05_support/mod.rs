@@ -218,7 +218,7 @@ impl SimHome {
         }
         out
     }
-    fn store(&mut self, path: &str, bytes: Vec<u8>) {
+    pub fn store(&mut self, path: &str, bytes: Vec<u8>) {
         self.files.insert(path.to_string(), bytes);
         self.log.push(path.to_string());
     }

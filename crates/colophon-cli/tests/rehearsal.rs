@@ -1739,12 +1739,13 @@ fn a_close_that_was_cut_off_looks_again() {
     assert_eq!(step("--close").unwrap_err().reason(), "transport");
     rig.world.borrow_mut().cut_at_entry = None;
     let sent = rig.home_ops();
-    let late = rig.agent(&["--as", "phone", "write", "notes", "createNotebook", r#"{"id": "late", "title": "late"}"#]);
-    assert_eq!(late.unwrap().value["published"], false);
-    assert_eq!(rig.home_ops(), sent, "a library that names its successor takes no more");
+    // The phone hears of it as it syncs, and keeps no change that could go nowhere.
+    let late = rig.agent(&["--as", "phone", "write", "notes", "createNotebook", r#"{"id": "late", "title": "late"}"#]).unwrap_err();
+    assert!(late.detail().contains("is closing and takes no more changes"), "{}", late.detail());
+    assert_eq!(rig.home_ops(), sent);
     let on_phone = records_on(&rig.agent_root);
     let at_home = |path: &Path| rig.world.borrow().sims[home.trim_end_matches('/')].files.keys().any(|file| path.ends_with(file));
-    assert_eq!(on_phone.keys().filter(|path| !at_home(path)).count(), 1, "the one that could not go");
+    assert!(on_phone.keys().all(|path| at_home(path)));
     assert_eq!(whole(&bring).value["left"], 0, "it can still be read");
     // Nor can it keep what another library brings.
     for (from, what) in [(&there, "--bring-in"), (&new, "--close")] {
@@ -1763,7 +1764,7 @@ fn a_close_that_was_cut_off_looks_again() {
     assert_eq!(step("--close").unwrap().value["combinedInto"]["into"], new);
     let synced = rig.agent(&["--as", "phone", "sync"]).unwrap();
     assert!(synced.text.unwrap().contains("was closed into"));
-    assert_eq!(records_on(&rig.agent_root), on_phone, "what the phone could not send stays on it");
+    assert!(records_on(&rig.agent_root) == on_phone);
 }
 
 /// A notebook's article may be in a part that can't come in. The attachment then waits with it, and

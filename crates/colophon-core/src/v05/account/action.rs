@@ -349,7 +349,8 @@ impl Account {
             self.refuse_call_if_stopped()
         } else {
             self.refuse_if_stopped()?;
-            if self.is_combined_frozen() {
+            let record = matches!(&action.stage, Stage::Sign(s) if matches!(s.work, Work::Operation(_)));
+            if self.is_combined_frozen() || record && self.is_closing() {
                 return Err(Failure::Refused(Reason::NotGranted));
             }
             Ok(())
@@ -1604,6 +1605,9 @@ impl Account {
         seed: [u8; 32],
     ) -> Result<PendingAction> {
         self.require_writable()?;
+        if self.is_closing() {
+            return Err(Failure::Refused(Reason::NotGranted));
+        }
         let me = self.me_member()?;
         let prepared = prepare_resolution(
             &self.writable_objects(),
@@ -1880,6 +1884,14 @@ impl Account {
     // -----------------------------------------------------------------------------------------
     // Finish.
 
+    fn check_keeps(&self, keeps: Option<&Keeps>) -> Result<()> {
+        match keeps {
+            Some(Keeps::Proposal(id)) => self.keeps_all(id),
+            Some(Keeps::Listed { removed, retained, laws }) => self.keeps(removed, retained, *laws).map(drop),
+            None => Ok(()),
+        }
+    }
+
     /// Check the signatures of an authority entry and hold it as it will be sent, without taking it
     /// in: a home can have it first. [`Account::finish`], with no signatures, then takes it in.
     pub fn sign_ahead(
@@ -1899,6 +1911,7 @@ impl Account {
         let Work::Batch(batch, records) = stage.work else {
             return Err(malformed("only an authority entry can be signed ahead"));
         };
+        self.check_keeps(stage.keeps.as_ref())?;
         stage.work = Work::Signed(batch.finish(signatures)?, records);
         stage.steps.clear();
         Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage) })
@@ -1939,11 +1952,7 @@ impl Account {
             info,
         };
         let mut extra = Incoming::default();
-        match &keeps {
-            Some(Keeps::Proposal(id)) => self.keeps_all(id)?,
-            Some(Keeps::Listed { removed, retained, laws }) => self.keeps(removed, retained, *laws).map(drop)?,
-            None => {}
-        }
+        self.check_keeps(keeps.as_ref())?;
         match work {
             work @ (Work::Batch(..) | Work::Signed(..)) => {
                 let (r, records) = match work {

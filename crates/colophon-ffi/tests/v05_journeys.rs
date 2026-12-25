@@ -2150,12 +2150,21 @@ fn a_close_that_lost_its_home_does_not_close_over_a_later_record() {
     assert!(!closed(&from), "nothing is kept here that the home does not have");
     assert_eq!(here(), at_home());
 
+    // The phone has not heard of the close, and its record is at a home that still takes it.
+    let write = |id: &str| {
+        let payload = json!({"id": id, "title": "Later"}).to_string();
+        let fresh = host.lock().unwrap().fresh(32);
+        phone.begin_write("notes".into(), "createNotebook".into(), payload, fresh).unwrap()
+    };
+    let action = write("n");
+    let written = finish(&phone, &host.lock().unwrap(), action).stores;
+    phone_src.store(&written);
+    for s in &written {
+        sim.lock().unwrap().store(&s.path, s.bytes.clone());
+    }
     sync(&phone, &phone_src);
-    let payload = json!({"id": "n", "title": "Later"}).to_string();
-    let fresh = host.lock().unwrap().fresh(32);
-    let a = phone.begin_write("notes".into(), "createNotebook".into(), payload, fresh).unwrap();
-    phone_src.store(&finish(&phone, &host.lock().unwrap(), a).stores);
-    sync(&phone, &phone_src);
+    // It has now: a change made here could reach neither library.
+    assert_eq!(write("o").denial().unwrap().unwrap().detail, "This library is closing and takes no more changes");
 
     let refusal = close(Lost::Nothing).unwrap_err();
     assert!(format!("{refusal:?}").contains("missing a source operation"), "{refusal:?}");

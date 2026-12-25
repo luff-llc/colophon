@@ -1412,7 +1412,7 @@ impl Account {
     }
     /// Why this session may not write `namespace` now, or `None` when it may.
     pub fn write_denial(&self, namespace: &str) -> Option<Denial> {
-        self.authorize(namespace, Access::Write)
+        self.closing_denial().or_else(|| self.authorize(namespace, Access::Write))
     }
 
     /// What to say when this member can't open `namespace` because of the share it was given.
@@ -2116,13 +2116,22 @@ impl Account {
 
     /// The write access a member needs for `level` of `namespace`.
     pub(super) fn authorize_level(&self, namespace: &str, level: Level) -> Option<Denial> {
-        self.authorize(
+        self.closing_denial().or_else(|| self.authorize(
             namespace,
             match level {
                 Level::Write => Access::Write,
                 Level::Propose => Access::Propose,
             },
-        )
+        ))
+    }
+
+    /// A record made in a closing library would stay on this device: its homes take none, and the
+    /// close may already have read the last.
+    pub(super) fn closing_denial(&self) -> Option<Denial> {
+        self.is_closing().then(|| Denial {
+            reason: crate::v05::Reason::NotGranted.as_str().into(),
+            detail: "This library is closing and takes no more changes".into(),
+        })
     }
 
     /// The epoch the head of the history is at for `namespace`, for display.

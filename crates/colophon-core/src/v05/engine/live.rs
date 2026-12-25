@@ -369,8 +369,11 @@ impl<S: RecordSource> Engine<S> {
         signature: SignatureResult,
     ) -> Result<LiveWritten> {
         self.check_ready()?;
-        // A live write prepared before the stop is not finished (§1 "A stop").
+        // A live write prepared before the stop is not finished (§1 "A stop"), nor one before the close.
         self.account.refuse_if_stopped()?;
+        if self.account.is_closing() {
+            return Err(crate::v05::Failure::Refused(crate::v05::Reason::NotGranted));
+        }
         require(
             signature.assertion.is_none() && signature.signature.len() == 64,
             "a live header is signed raw",
