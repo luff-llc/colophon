@@ -1,0 +1,355 @@
+//! What the rules an account installed say, and what is decided with them.
+//!
+//! A law names a rule by the digest of its document. The entry that first brings a law naming it
+//! carries the document (`rules`), and the history keeps it, so every reader has it. A reader that
+//! cannot run a rule answers only where the rule cannot matter: an entry that turns on it is from
+//! a newer format, and a record that turns on it is held alone.
+//!
+//! A rule never makes a key a reader. Who holds a namespace's keys cannot depend on the hour, so
+//! wherever that is asked a rule counts as no.
+
+use super::{model_time, State};
+use crate::v05::{bad_signature, malformed, require, Failure, Result};
+use colophon_law::evidence;
+use colophon_law::leaving::{permits_joint, JointStatement};
+use colophon_law::model::{self, KeyId, Signed, Statement};
+use colophon_law::rules::{ask, settle, Answer, Question, RuleDocument, RuleUse, Says};
+use colophon_law::{Law, Level, Validator, World};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// How many rules one law may ask, each with its settings.
+pub const RULES: usize = 64;
+
+/// What a rule in the law's `amend` is asked: about a change made at once, proposed or enacted,
+/// and about taking one back.
+pub const LAW_AMEND: &str = "law.amend";
+/// The same of `recovery`.
+pub const LAW_RECOVER: &str = "law.recover";
+/// The same of `veto`.
+pub const LAW_VETO: &str = "law.veto";
+
+/// The rules a history carried, by digest. Stored as their documents alone.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Rules(Arc<BTreeMap<String, RuleDocument>>);
+
+impl Rules {
+    fn of(documents: impl IntoIterator<Item = RuleDocument>) -> Self {
+        Self(Arc::new(documents.into_iter().map(|d| (d.digest().to_owned(), d)).collect()))
+    }
+
+    pub(super) fn extend(&mut self, more: &Self) {
+        if more.0.keys().any(|digest| !self.0.contains_key(digest)) {
+            let more = more.0.iter().map(|(digest, d)| (digest.clone(), d.clone()));
+            Arc::make_mut(&mut self.0).extend(more);
+        }
+    }
+}
+
+impl Serialize for Rules {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.collect_seq(self.0.values().map(RuleDocument::to_json))
+    }
+}
+
+impl<'de> Deserialize<'de> for Rules {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let documents: std::result::Result<Vec<_>, _> =
+            Vec::<Value>::deserialize(d)?.iter().map(RuleDocument::read).collect();
+        documents.map(Self::of).map_err(serde::de::Error::custom)
+    }
+}
+
+/// The digests these laws name rules by.
+fn named<'a>(laws: impl IntoIterator<Item = &'a Law>) -> BTreeSet<String> {
+    laws.into_iter()
+        .flat_map(Law::rules)
+        .map(|rule| rule.digest().to_owned())
+        .collect()
+}
+
+/// These rules as if each said yes: what the law could allow at some hour.
+pub(crate) fn willing(rules: impl IntoIterator<Item = RuleUse>) -> Vec<KeyId> {
+    rules.into_iter().map(|rule| rule.voice().to_owned()).collect()
+}
+
+fn cannot_tell() -> Failure {
+    Failure::NewerFormat("it turns on an installed rule this version cannot run".into())
+}
+
+/// Yes or no, or a failure where a rule this reader cannot run decides.
+pub(super) fn decided(answer: Answer) -> Result<bool> {
+    match answer {
+        Answer::Yes => Ok(true),
+        Answer::No => Ok(false),
+        Answer::Unknown => Err(cannot_tell()),
+    }
+}
+
+fn saying(says: &Says, which: impl Fn(Answer) -> bool) -> Vec<KeyId> {
+    says.iter()
+        .filter(|(_, answer)| which(*answer))
+        .map(|(voice, _)| voice.clone())
+        .collect()
+}
+
+impl State {
+    fn rule(&self, digest: &str) -> Option<RuleDocument> {
+        let kept = [&self.constitution.rules, &self.libraries.rules];
+        kept.into_iter().find_map(|rules| rules.0.get(digest)).cloned()
+    }
+
+    /// What every rule named in `world` says about this act on `account`.
+    fn says_in(&self, world: &World, account: &str, act: &str, at_ms: i64) -> Says {
+        let question = Question {
+            act: act.to_owned(),
+            account: account.to_owned(),
+            at: model_time(at_ms),
+        };
+        ask(world.rules(), |digest| self.rule(digest), &question)
+    }
+
+    /// Whether `holds`, given the voices of the rules that say yes to this act on `account`. They
+    /// are asked only where they can matter: more voices never turn a yes into a no.
+    fn settled(
+        &self,
+        world: &World,
+        account: &str,
+        act: &str,
+        at_ms: i64,
+        holds: impl Fn(&[KeyId]) -> bool,
+    ) -> Answer {
+        if holds(&[]) {
+            return Answer::Yes;
+        }
+        let rules = world.rules();
+        if rules.is_empty() || !holds(&willing(rules.iter().cloned())) {
+            return Answer::No;
+        }
+        settle(rules, &self.says_in(world, account, act, at_ms), holds)
+    }
+
+    /// Whether these keys may do `act` in this library at `at_ms`, as far as this reader can tell.
+    pub fn answer_at(&self, keys: &[String], act: &str, at_ms: i64) -> Answer {
+        self.answer_in(self.account().as_str(), keys, act, at_ms)
+    }
+
+    /// The same in the library or an account it owns.
+    pub(crate) fn answer_in(&self, account: &str, keys: &[String], act: &str, at_ms: i64) -> Answer {
+        let world = self.world();
+        self.settled(&world, account, act, at_ms, |rules| {
+            model::permits_at(&world, model_time(at_ms), &[keys, rules].concat(), account, act)
+        })
+    }
+
+    /// As [`State::permits_at`], for an entry: one that turns on a rule this version cannot run
+    /// is from a newer format.
+    pub(crate) fn decides_at(&self, keys: &[String], act: &str, at_ms: i64) -> Result<bool> {
+        decided(self.answer_at(keys, act, at_ms))
+    }
+
+    /// Whether the keys may by themselves, whatever a rule says: what makes a reader.
+    pub(crate) fn permits_by_keys(&self, keys: &[String], act: &str, at_ms: i64) -> bool {
+        let me = self.account().as_str();
+        model::permits_at(&self.world(), model_time(at_ms), keys, me, act)
+    }
+
+    /// Whether the keys might at some hour: with every rule saying yes.
+    pub(super) fn permits_at_some_hour(&self, keys: &[String], act: &str, at_ms: i64) -> bool {
+        let world = self.world();
+        let all = [keys, &willing(world.rules())].concat();
+        model::permits_at(&world, model_time(at_ms), &all, self.account().as_str(), act)
+    }
+
+    /// Whether the keys speak for the law's `amend`, `recovery` or `veto`, asked as
+    /// [`LAW_AMEND`], [`LAW_RECOVER`] or [`LAW_VETO`]. `world` is this library's, or as much of
+    /// it as a statement saw.
+    pub(super) fn speaks_in(&self, world: &World, keys: &[String], act: &str, at_ms: i64) -> Answer {
+        let law = self.law_in_force();
+        let door: &Validator = match act {
+            LAW_RECOVER => &law.recovery,
+            LAW_VETO => &law.veto,
+            _ => &law.amend,
+        };
+        self.settled(world, self.account().as_str(), act, at_ms, |rules| {
+            model::speaks(world, &[keys, rules].concat(), door)
+        })
+    }
+
+    /// Whether the keys may take a waiting change back.
+    pub(super) fn cancels_in(&self, world: &World, keys: &[String], at_ms: i64) -> Answer {
+        let answers = [LAW_AMEND, LAW_VETO].map(|act| self.speaks_in(world, keys, act, at_ms));
+        [Answer::Yes, Answer::Unknown]
+            .into_iter()
+            .find(|answer| answers.contains(answer))
+            .unwrap_or(Answer::No)
+    }
+
+    /// Whether the keys may change the law, recover it or take a waiting change back, at `at_ms`.
+    pub(crate) fn speaks_at(&self, keys: &[String], act: &str, at_ms: i64) -> Answer {
+        if act == LAW_VETO {
+            return self.cancels_in(&self.world(), keys, at_ms);
+        }
+        self.speaks_in(&self.world(), keys, act, at_ms)
+    }
+
+    /// Whether the keys may give this library's place to a successor, as its `amend` says.
+    pub(crate) fn may_combine(&self, keys: &[String], at_ms: i64) -> Result<bool> {
+        decided(self.speaks_at(keys, LAW_AMEND, at_ms))
+    }
+
+    /// Whether what `signed` states is allowed: an ordinary act, by those who signed exactly that.
+    pub(super) fn answer_statement(&self, signed: &[Signed], s: &Statement, at_ms: i64) -> Answer {
+        let model::What::Act(act) = &s.what else {
+            return Answer::No;
+        };
+        let world = self.world();
+        self.settled(&world, &s.target, act, at_ms, |rules| {
+            let voices = rules.iter().map(|rule| Signed { key: rule.clone(), statement: s.clone() });
+            let all: Vec<Signed> = signed.iter().cloned().chain(voices).collect();
+            model::permits_statement(&world, model_time(at_ms), evidence::DOMAIN, &all, s)
+        })
+    }
+
+    /// Whether every part of a joint act is allowed, each part's rules asked about that part.
+    pub(super) fn answer_joint(&self, keys: &[String], s: &JointStatement, at_ms: i64) -> Answer {
+        let world = self.world();
+        if s.parts.is_empty() || !s.parts.windows(2).all(|two| two[0].0 < two[1].0) {
+            return Answer::No;
+        }
+        let mut all = Answer::Yes;
+        for (account, act) in &s.parts {
+            let part = JointStatement { parts: vec![(account.clone(), act.clone())], ..s.clone() };
+            let answer = self.settled(&world, account, act, at_ms, |rules| {
+                let keys = [keys, rules].concat();
+                permits_joint(&world, model_time(at_ms), evidence::DOMAIN, &keys, &part)
+            });
+            match answer {
+                Answer::Yes => {}
+                Answer::No => return Answer::No,
+                Answer::Unknown => all = Answer::Unknown,
+            }
+        }
+        all
+    }
+
+    /// What `found` gives for these signers with the rules that say yes beside them, if the rules
+    /// this reader cannot run would not change it.
+    pub(super) fn with_rules<T: PartialEq>(
+        &self,
+        signers: &[String],
+        act: &str,
+        at_ms: i64,
+        found: impl Fn(&[String]) -> Result<T>,
+    ) -> Result<T> {
+        let world = self.world();
+        let with = |voices: Vec<KeyId>| found(&[signers, &voices].concat());
+        let alone = with(vec![]);
+        let rules = world.rules();
+        if rules.is_empty() || alone.as_ref().ok() == with(willing(rules)).as_ref().ok() {
+            return alone;
+        }
+        let says = self.says_in(&world, self.account().as_str(), act, at_ms);
+        let sure = with(saying(&says, |a| a == Answer::Yes));
+        if says.iter().any(|(_, a)| *a == Answer::Unknown) {
+            let might = with(saying(&says, |a| a != Answer::No));
+            if sure.as_ref().ok() != might.as_ref().ok() {
+                return Err(cannot_tell());
+            }
+        }
+        sure
+    }
+
+    /// The rules an entry brings (`rules`, by digest): exactly documents its laws name, and every
+    /// one of those the history has not carried yet.
+    pub(super) fn carried_rules<'a>(
+        &self,
+        value: Option<&Value>,
+        laws: impl IntoIterator<Item = &'a Law>,
+    ) -> Result<Rules> {
+        let mut carried = Vec::new();
+        let laws: Vec<&Law> = laws.into_iter().collect();
+        // A question may ask every rule of every law it meets, so no law makes that costly.
+        require(
+            laws.iter().all(|law| {
+                let uses: BTreeSet<_> = law.rules().iter().map(|r| r.voice().to_owned()).collect();
+                uses.len() <= RULES
+            }),
+            "a law asks at most 64 rules",
+        )?;
+        let named = named(laws);
+        if let Some(value) = value {
+            let documents = value.as_object().filter(|documents| !documents.is_empty());
+            let documents = documents.ok_or_else(|| malformed("expected rules by digest"))?;
+            for (digest, document) in documents {
+                let document = RuleDocument::read(document).map_err(|e| malformed(e.0))?;
+                require(document.digest() == digest, "a rule under another digest")?;
+                require(named.contains(digest), "a rule no law here names")?;
+                carried.push(document);
+            }
+        }
+        let carried = Rules::of(carried);
+        require(
+            named
+                .iter()
+                .all(|rule| carried.0.contains_key(rule) || self.constitution.rules.0.contains_key(rule)),
+            "the entry names a rule and does not carry its document",
+        )?;
+        Ok(carried)
+    }
+
+    /// The `rules` field for an entry with these laws: of `documents`, those it has to carry.
+    pub(super) fn rules_to_carry<'a>(
+        &self,
+        documents: &[Value],
+        laws: impl IntoIterator<Item = &'a Law>,
+    ) -> Result<Option<Value>> {
+        let offered: std::result::Result<Vec<_>, _> =
+            documents.iter().map(RuleDocument::read).collect();
+        let offered = Rules::of(offered.map_err(|e| malformed(e.0))?);
+        let mut fields = serde_json::Map::new();
+        for digest in named(laws) {
+            if self.constitution.rules.0.contains_key(&digest) {
+                continue;
+            }
+            let document = offered.0.get(&digest).ok_or_else(|| {
+                malformed("the rules name a program this library does not have yet: bring its document")
+            })?;
+            fields.insert(digest, document.to_json());
+        }
+        crate::v05::require(
+            self.is_v1() || fields.is_empty(),
+            "apps from before 1.0 can't read a law that asks a rule, and would stop syncing this whole library: \
+             move the library to 1.0 first (colophon upgrade)",
+        )?;
+        Ok((!fields.is_empty()).then_some(Value::Object(fields)))
+    }
+
+    /// The documents of the rules this history carried, by digest.
+    pub fn rule_documents(&self) -> impl Iterator<Item = &RuleDocument> {
+        self.constitution.rules.0.values()
+    }
+}
+
+/// Whether nobody but these rules is needed to speak for `v`.
+pub(super) fn ruled_open(v: &Validator) -> bool {
+    v.speaks_with(&willing(v.rules()), &|_: &str, _: Level| false)
+}
+
+/// Whether these keys may give up a grant `holder` has: every rule is taken to say yes, so none
+/// keeps anyone in, and rules alone give up nothing. As the model's `ruledLeave`.
+pub(crate) fn may_give_up(world: &World, keys: &[String], holder: &Validator) -> bool {
+    let rules = willing(world.rules());
+    model::speaks(world, &[keys, &rules].concat(), holder)
+        && (model::speaks(world, keys, holder) || !model::speaks(world, &rules, holder))
+}
+
+/// `yes`, or the refusal, or that this reader cannot tell.
+pub(super) fn permitted(answer: Answer, refusal: &str) -> Result<()> {
+    if decided(answer)? {
+        return Ok(());
+    }
+    Err(bad_signature(refusal))
+}

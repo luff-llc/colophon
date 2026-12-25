@@ -246,7 +246,7 @@ impl State {
 
     fn law_lets_write(&self, id: &str, ns: &str, need: Access, at_ms: i64) -> bool {
         self.member_has_law_grant_at(id, false, at_ms)
-            && self.law_allows_records_at(id, ns, need, at_ms)
+            && self.could_write(id, ns, need, at_ms)
     }
 
     /// The last moment the law in force let a member write, for a permission that only the end

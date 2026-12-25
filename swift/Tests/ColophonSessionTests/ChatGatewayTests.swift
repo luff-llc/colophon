@@ -106,7 +106,8 @@ import Testing
 
     @Test func theAgentsRulesAnswerInJSON() throws {
         let change = #"{"change":{"kind":"plant","id":"p1","set":{"watered":true},"was":{"watered":false}},"now":{"watered":true}}"#
-        #expect(try agentRule(name: "undo", inputJson: change) == #"{"id":"p1","watered":false}"#)
+        let undo = try JSONSerialization.jsonObject(with: Data(agentRule(name: "undo", inputJson: change).utf8)) as? NSDictionary
+        #expect(undo == ["id": "p1", "watered": false] as NSDictionary)
         #expect(throws: (any Error).self) { try agentRule(name: "sudo", inputJson: "{}") }
     }
 

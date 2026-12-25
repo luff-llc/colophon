@@ -1375,7 +1375,7 @@ fn failure_of(f: &Fault) -> Option<CliError> {
             "The library has a change this version of colophon can't read. Update colophon, then try again.",
         ),
         Fault::NoProgress { .. } => Some(CliError::transport(
-            "The library's home stopped sending more. Try again later.",
+            "The library's home stopped sending more. Try again later, and update this app if that doesn't help.",
         )),
         // The engine reports this only when the home refused a call this member signed (a call
         // it merely asked for is made and sent without a fault): the member's access was

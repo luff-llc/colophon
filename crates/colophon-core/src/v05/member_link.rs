@@ -17,7 +17,7 @@ const ENVELOPE_BYTES: usize = 20_480;
 pub struct MemberLink {
     /// Account whose controller signed.
     pub person: AccountId,
-    /// Home endpoint named by that controller.
+    /// Home endpoint named by that controller; empty where a library links its own member, which needs none.
     pub home: String,
     /// Project account whose member is linked.
     pub project: AccountId,
@@ -45,7 +45,10 @@ fn read(proof: &Value) -> Result<(MemberLink, AuthEnvelope)> {
     let member = body.key_id("member")?;
     let controller = body.key_id("by")?;
     let home = body.string("home")?;
-    require(valid_home(&home), "member.link: invalid home endpoint")?;
+    require(
+        valid_home(&home) || (home.is_empty() && person == project),
+        "member.link: invalid home endpoint",
+    )?;
     let seq = body.uint("seq")?;
     require(seq >= 1, "member.link: authority sequence starts at 1")?;
     let head = body.digest("head")?;
@@ -171,7 +174,9 @@ impl PreparedMemberLink {
             super::ids::is_key_id(member),
             "member.link: invalid member key ID",
         )?;
-        require(valid_home(home), "member.link: invalid home endpoint")?;
+        // An app from before 1.0 refuses a link without an address, and stops at its entry.
+        let own = home.is_empty() && state.is_v1() && project == state.account().as_str();
+        require(own || valid_home(home), "member.link: invalid home endpoint")?;
         let head = state
             .history()
             .last()

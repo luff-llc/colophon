@@ -1275,3 +1275,29 @@ fn keep_this_plan_names_exactly_the_alternatives_shown() {
     assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":null,"resolves":[]})));
     assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":"x","resolves":["b","a"]})));
 }
+
+#[test]
+fn rows_are_records_other_apps_can_translate() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "setPlan", json!({"id":"b","status":"finished","started":"2024","finished":"2024-03","expect":"op-00001"}));
+    apply(&mut s, 3, "position", json!({"id":"b","fraction":0.7,"page":70}));
+    apply(&mut s, 4, "setHolding", json!({"id":"b","ownership":"owned","format":"print","place":"Shelf"}));
+    apply(&mut s, 5, "addNote", json!({"id":"n","book":"b","text":"Good","quote":"Once","location":"p. 3"}));
+    apply(&mut s, 6, "addBook", json!({"id":"c","title":"Second","creator":"Ann"}));
+    let mut read = vec![];
+    for part in colophon_translate::parts().iter().filter(|p| p.name.namespace == "reading.books") {
+        let answer = q(&s, &part.query, json!({}));
+        for row in part.rows(&answer) {
+            let (id, value) = part.record(row).unwrap_or_else(|| panic!("{row}"));
+            read.push(json!([part.name.kind, id, value]));
+        }
+    }
+    assert_eq!(json!(read), json!([
+        ["book","c",{"title":"Second","creator":"Ann","status":"unplanned","noteCount":0}],
+        ["book","b",{"title":"Book","creator":"Writer","status":"finished","started":"2024","finished":"2024-03",
+            "page":70,"ownership":"owned","noteCount":1}],
+        ["mark","n",{"on":"b","quote":"Once","note":"Good","place":"p. 3",
+            "authorLabel":"Reader","authorKind":"person","at":"2026-11-06T00:00:00Z"}],
+    ]));
+}
