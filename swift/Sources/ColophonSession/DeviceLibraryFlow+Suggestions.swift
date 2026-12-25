@@ -37,7 +37,10 @@ extension DeviceLibraryFlow {
         await manage { session in
             let context = session.context
             var signed: [LibrarySuggestion] = []
-            for suggestion in suggestions where answers[suggestion.id] == nil && !signed.contains(where: { $0.id == suggestion.id }) {
+            // An app's registration is answered with the row that offers the app as a default.
+            let twins = Set(suggestions.compactMap(\.registrationID))
+            for suggestion in suggestions where !twins.contains(suggestion.id) && answers[suggestion.id] == nil
+                && !signed.contains(where: { $0.id == suggestion.id }) {
                 guard self.session === session, session.context == context else { break }
                 do {
                     // Each is read again: an answer before it may have changed what it is about.
@@ -55,6 +58,10 @@ extension DeviceLibraryFlow {
             for (id, answer) in await confirmed(signed, accept: accept, in: session, context: context) ?? [:] {
                 answers[id] = answer
             }
+        }
+        for suggestion in suggestions {
+            guard let twin = suggestion.registrationID, suggestions.contains(where: { $0.id == twin }) else { continue }
+            answers[twin] = answers[suggestion.id]
         }
         return answers
     }
@@ -111,12 +118,13 @@ extension DeviceLibraryFlow {
             }
             let confirmed = !hosted || (synced && session.settledSyncState == .idle
                 && session.homeIssues.isEmpty && session.homeFaults.isEmpty)
-            answers[suggestion.id] = switch outcome {
+            let answer: SuggestionAnswer = switch outcome {
             case .differs? where confirmed || suggestion.registrationID == nil: .differs(accepted: !accept)
             case .split(let details)? where confirmed: .split(detailsAccepted: details)
             case .matches? where confirmed: .settled
             default: .unconfirmed
             }
+            answers[suggestion.id] = answer
         }
         return answers
     }
