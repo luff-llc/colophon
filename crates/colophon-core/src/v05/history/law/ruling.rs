@@ -347,7 +347,7 @@ pub(crate) fn may_give_up(world: &World, keys: &[String], holder: &Validator) ->
 }
 
 /// `yes`, or the refusal, or that this reader cannot tell.
-pub(super) fn permitted(answer: Answer, refusal: &str) -> Result<()> {
+pub(in crate::v05::history) fn permitted(answer: Answer, refusal: &str) -> Result<()> {
     if decided(answer)? {
         return Ok(());
     }

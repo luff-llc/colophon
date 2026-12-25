@@ -311,6 +311,7 @@ fn the_bounds_listed_are_the_bounds_read() {
     }
     assert_eq!(format()["founding"]["rateEighths"], shares);
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
+    assert_eq!(format()["fork"]["act"], colophon_core::v05::history::law::LAW_SETTLE);
     use colophon_core::v05::suggest;
     let suggestion = &format()["suggestion"];
     assert_eq!(suggestion["kind"], suggest::KIND);

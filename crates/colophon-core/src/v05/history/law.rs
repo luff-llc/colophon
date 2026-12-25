@@ -29,7 +29,8 @@ mod writing;
 
 pub use ruling::RULES;
 pub(crate) use ruling::{may_give_up, willing, LAW_AMEND, LAW_RECOVER, LAW_VETO};
-use ruling::{decided, permitted, Rules};
+pub(super) use ruling::permitted;
+use ruling::{decided, Rules};
 pub(crate) use writing::Retained;
 pub use writing::MAX_RETAINED_HEADS;
 
@@ -107,6 +108,14 @@ pub fn cancel_statement(state: &State) -> model::Statement {
     make_statement(state, model::What::Act("cancel".into()), false)
 }
 
+/// The act a `settle` states. Like `cancel`, it is no act of an `act` entry.
+pub const LAW_SETTLE: &str = "law.settle";
+
+/// Bind the settlement of a fork to this account and the revisions where it is written.
+pub fn settle_statement(state: &State) -> model::Statement {
+    make_statement(state, model::What::Act(LAW_SETTLE.into()), false)
+}
+
 /// Bind an ordinary act (not `cancel`) to this account. Everyday acts are judged under the law
 /// in force when the home records them, so their revisions need not be current.
 pub fn act_statement(state: &State, act: &str) -> model::Statement {
@@ -124,7 +133,7 @@ fn make_statement(state: &State, what: model::What, recovery: bool) -> model::St
     if let model::What::Act(act) = &what {
         if act == "cancel" {
             pending.extend(law.veto.accounts());
-        } else {
+        } else if act != LAW_SETTLE {
             let level = law.level_of(act);
             pending.extend(law.validator(level).accounts());
             pending.extend(
@@ -171,6 +180,8 @@ pub enum Change<'a> {
     Act,
     /// End a grant by its holder's word alone.
     Leave,
+    /// Go on with the side of a fork that has this entry (its seq and digest).
+    Settle(u64, &'a str),
 }
 
 /// Prepare a signed authority body. Every envelope signer also signs exactly `statement`.
@@ -252,6 +263,9 @@ pub fn signed_body_with(
         Change::End => json!({"operation":"end"}),
         Change::Act => json!({"operation":"act"}),
         Change::Leave => json!({"operation":"leave"}),
+        Change::Settle(seq, digest) => {
+            json!({"operation":"settle", "kept":{"seq":seq, "digest":digest}})
+        }
     };
     if !carried.accounts.is_empty() {
         let laws: serde_json::Map<String, Value> = carried
@@ -514,6 +528,11 @@ pub(super) struct Constitution {
     rules: Rules,
 }
 
+/// Whether an act is one an `act` entry may take: the others have an operation of their own.
+fn ordinary(act: &str) -> bool {
+    act != "cancel" && act != LAW_SETTLE
+}
+
 const VOTE: &[&str] = &["keys", "evidence", "statement"];
 const CHANGE: &[&str] = &["law", "keys", "evidence", "statement"];
 const CARRIED: &[&str] =
@@ -528,6 +547,7 @@ pub const OPERATIONS: &[(&str, &[&str], &[&str])] = &[
     ("cancel", VOTE, &["proofs"]),
     ("act", VOTE, &[]),
     ("leave", VOTE, &["removed", "retained"]),
+    ("settle", &["keys", "evidence", "statement", "kept"], &[]),
     ("enact", &["proposal"], &[]),
 ];
 
@@ -544,6 +564,7 @@ pub const DAY_EIGHTHS: &[(&str, u64)] = &[
     ("propose", 6),
     ("amend", 8),
     ("cancel", 8),
+    ("settle", 8),
     ("enact", 8),
 ];
 /// The same for a cancellation while nothing waits.
@@ -1755,6 +1776,28 @@ impl State {
         Ok(received)
     }
 
+    /// The same law at its next revision, with the grants that ended still in it. No change waits
+    /// any longer.
+    fn next_revision(&self, prepared: PreparedKeys) -> Self {
+        let mut next = self.clone();
+        next.prepared = prepared;
+        next.constitution.law.0.revision += 1;
+        next.constitution.proposals.clear();
+        next.constitution.proposal_homes.clear();
+        next
+    }
+
+    /// What a `settle` keeps is an entry of the history it stands in, after the first.
+    fn check_kept(&self, kept: Value) -> Result<()> {
+        let mut kept = Obj::new(kept, "kept")?;
+        let (seq, digest) = (kept.uint("seq")?, kept.digest("digest")?);
+        kept.finish_closed()?;
+        require(
+            seq > 1 && crate::v05::encoding::nth(&self.digests, seq) == Some(&digest),
+            "the entry it keeps is not in this history",
+        )
+    }
+
     fn law_fields(&self, entry: &Entry) -> Result<(String, Obj)> {
         let (_, mut fields) = AuthorityHeader::split(entry.env.value.clone())?;
         if entry.is_v1() {
@@ -1797,6 +1840,7 @@ impl State {
         let law = match operation.as_str() {
             "amend" | "propose" | "proposeRecovery" => Some(fields.value("law")?),
             "cancel" | "act" | "admit" | "end" | "leave" => None,
+            "settle" if self.is_v1() => None,
             _ => return Err(malformed("unreadable law operation").into()),
         };
         let told = Signable::parse(&fields.value("statement")?)
@@ -1885,6 +1929,7 @@ impl State {
             fields.opt_value("founded")?,
             law.is_some(),
         )?;
+        let kept = if operation == "settle" { Some(fields.value("kept")?) } else { None };
         let admits = operation == "admit";
         let ends = operation == "end";
         let members = fields.opt_value("members")?;
@@ -1937,11 +1982,28 @@ impl State {
             permitted(self.answer_statement(&signed, &statement, entry.issued), "the signers may not end members")?;
             return Ok(self.end_members(entry, &statement, &removed)?);
         }
+        if let Some(kept) = kept {
+            require(
+                directory.len() == self.signer_directory().len(),
+                "settling a fork adds no keys",
+            )?;
+            self.check_kept(kept)?;
+            require(
+                statement.what == model::What::Act(LAW_SETTLE.into()),
+                "expected the statement that settles a fork",
+            )?;
+            permitted(
+                self.speaks_in(&world.restrict(&statement.seen), &keys, LAW_AMEND, entry.issued),
+                "settling a fork requires the amend validator",
+            )?;
+            // What the signers had not seen when the fork came waits no longer.
+            return Ok(self.next_revision(prepared));
+        }
         if act {
             let model::What::Act(name) = &statement.what else {
                 return Err(malformed("expected an ordinary act statement").into());
             };
-            require(name != "cancel", "use the cancellation rule to cancel")?;
+            require(ordinary(name), "use the operation of that name")?;
             require(
                 world.everyday(target, name)
                     || entry.env.value["revision"].as_u64() == Some(self.law_revision()),
@@ -2093,13 +2155,7 @@ impl State {
                 )?;
                 // Cancellation changes only the revision. Descriptors used to verify
                 // the veto signature are not installed.
-                let mut cancelled = self.clone();
-                cancelled.prepared = prepared;
-                // The law as written, with the grants that ended still in it.
-                cancelled.constitution.law.0.revision += 1;
-                cancelled.constitution.proposals.clear();
-                cancelled.constitution.proposal_homes.clear();
-                return Ok(cancelled);
+                return Ok(self.next_revision(prepared));
             }
         };
         // End links rooted in grants that were removed or restamped by this installation.

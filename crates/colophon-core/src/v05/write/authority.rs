@@ -12,8 +12,8 @@ use crate::v05::encoding::{
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::keyring::Keyring;
 use crate::v05::history::{
-    check_admissible_transition, check_pending_transition, check_pending_veto, transition_timing,
-    verify_history, HomeStatus, Objects, Persisted, State, Stop,
+    check_admissible_transition, check_pending_transition, check_pending_veto, descendants, parse_entry,
+    transition_timing, verify_history, HomeStatus, Objects, Persisted, State, Stop,
 };
 use crate::v05::signature::{AuthorityRule, RawEnvelope};
 use crate::v05::slots::{validate_self_slot, validate_slots, validate_vault_entry_slots};
@@ -645,6 +645,23 @@ pub fn prepare_law(
         now_ms,
         plan: Plan::Entry { seq, body },
     })
+}
+
+/// The longest line held that goes through the entry `kept`, and the state at its end: where a
+/// `settle` that keeps this side of a fork is written.
+pub(crate) fn kept_side(objects: &Objects, now_ms: i64, kept: &str) -> Result<(Objects, State)> {
+    let entries: Vec<_> = objects.entries.iter().filter_map(|b| parse_entry(b).ok()).collect();
+    let after = descendants(&entries.iter().collect::<Vec<_>>(), kept);
+    let mut tips: Vec<_> = entries.iter().filter(|e| after.contains(&e.env.digest)).collect();
+    tips.sort_by(|a, b| (b.seq, &a.env.digest).cmp(&(a.seq, &b.env.digest)));
+    for tip in tips {
+        let line = chain_to(objects, &tip.env.digest)?;
+        // An entry that is not valid is no part of the side.
+        if let Some(state) = head_state(&line, now_ms).ok().filter(|s| s.history().last() == Some(&tip.env.digest)) {
+            return Ok((line, state));
+        }
+    }
+    Err(unavailable("that side of the fork is not held"))
 }
 
 /// Prepare an `endSessions` the member signs for itself (§8.4 "Member rule": raw, one

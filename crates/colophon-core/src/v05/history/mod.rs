@@ -20,12 +20,13 @@ pub use state::{
     check_pending_transition, check_pending_veto, Activation, Claim, CombinedLibrary, HomeStatus,
     MemberRecord, NotCurrent, Principal, State, Suspension,
 };
-pub(crate) use state::{check_pending_veto_with, check_transition, TCheck};
+pub(crate) use state::{check_pending_veto_with, check_transition, descendants, TCheck};
 
 use crate::v05::{Failure, Unknown};
+use colophon_law::rules::Answer;
 use envelope::AuthEnvelope;
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -166,7 +167,9 @@ pub struct Persisted {
 /// 24: writing whose time limit ran out before a change of law keeps what was written in time.
 /// 25: the documents of the rules a law names, and records held by one.
 /// 26: kinds with a `basis` or a `maker`, which an earlier build refused.
-const CHECKPOINT_VERSION: u32 = 26;
+/// 27: a 1.0 library settles a fork by a law entry, and what a member signs for itself alone gives
+/// way to an entry judged by the law.
+const CHECKPOINT_VERSION: u32 = 27;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()
@@ -529,6 +532,10 @@ impl Persisted {
     /// Run the normal candidate fold over just the new entry. The caller has
     /// established that this entry extends a complete, locally folded prefix.
     fn judge_home_append(&self, entry: &Entry, now_ms: i64) -> Option<Verdict> {
+        // A `settle` is judged by the law before the entry it keeps too, which takes the whole history.
+        if entry.settles().is_some() {
+            return None;
+        }
         work::verification();
         let mut verdict = resume_unchanged(&Objects::default(), self, now_ms)?;
         let st = verdict.state.take()?;
@@ -543,6 +550,7 @@ impl Persisted {
             pending: &state::Pending::default(),
             heads: &state::HeadSet::default(),
             now_ms,
+            before: RefCell::default(),
         };
         let next = folder.run(Some(st), &mut verdict, true);
         finish_verdict(&mut verdict, next, self);
@@ -741,6 +749,13 @@ impl Entry {
                 self.env.value["operation"].as_str(),
                 Some("propose" | "proposeRecovery" | "act")
             )
+    }
+
+    /// What a `settle` keeps at a forked place: the place, and the digest of the entry there.
+    fn settles(&self) -> Option<(u64, &str)> {
+        let kept = &self.env.value["kept"];
+        let settle = self.is_law() && self.env.value["operation"] == "settle";
+        settle.then(|| Some((kept["seq"].as_u64()?, kept["digest"].as_str()?))).flatten()
     }
 
     fn is_law_act(&self) -> bool {
@@ -1078,6 +1093,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         pending: &pending,
         heads: &heads,
         now_ms,
+        before: RefCell::default(),
     };
     let st = folder.run(st, &mut verdict, true);
     if st.as_ref().is_some_and(State::is_v1) {
@@ -1111,9 +1127,157 @@ struct Folder<'a> {
     pending: &'a state::Pending,
     heads: &'a state::HeadSet,
     now_ms: i64,
+    /// States a `settle` was judged in, by the digest of the last entry of each.
+    before: RefCell<BTreeMap<String, State>>,
 }
 
 impl Folder<'_> {
+    /// The state after `e` in `s`. A `settle` is signed at the amend level twice over: as the law
+    /// is where it stands, which [`state::apply`] judges, and as it was before the entry it keeps.
+    fn step(&self, s: &State, e: &Entry) -> Result<State, state::Outcome> {
+        let next = state::apply(s, e, self.pending, self.heads, self.now_ms)?;
+        if let Some((seq, _)) = e.settles() {
+            let before = self.before(s, seq).ok_or_else(|| {
+                state::Outcome::Held("the history before the fork is not held".into())
+            })?;
+            let answer = before.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, e.issued);
+            law::permitted(answer, "the signers could not change the law before the fork")?;
+        }
+        Ok(next)
+    }
+
+    /// The state of `s`'s own history before its entry at `seq`.
+    fn before(&self, s: &State, seq: u64) -> Option<State> {
+        let line = s.history().get(..usize::try_from(seq.checked_sub(1)?).ok()?)?;
+        let last = line.last()?;
+        if let Some(st) = self.before.borrow().get(last) {
+            return Some(st.clone());
+        }
+        // All of these were judged already, a `settle` among them too.
+        let mut st: Option<State> = None;
+        for (at, digest) in (1..).zip(line) {
+            let mut envelopes = self.held(at, digest);
+            st = Some(match &st {
+                None => envelopes.find_map(|e| self.first(e).ok())?,
+                Some(s) => envelopes
+                    .find_map(|e| state::apply(s, e, self.pending, self.heads, self.now_ms).ok())?,
+            });
+        }
+        self.before.borrow_mut().insert(last.clone(), st.clone()?);
+        st
+    }
+
+    fn first(&self, e: &Entry) -> Result<State, state::Outcome> {
+        state::genesis(e, self.now_ms, &self.prepared).map(|mut s| {
+            s.libraries = self.libraries.clone();
+            s
+        })
+    }
+
+    /// The envelopes held over one body, in byte order.
+    fn held<'b>(&'b self, seq: u64, digest: &'b str) -> impl Iterator<Item = &'b Entry> {
+        let there = self.by_seq.get(&seq).into_iter().flatten().filter_map(|r| r.as_ref().ok());
+        there.filter(move |e| e.env.digest == digest)
+    }
+
+    /// Every entry held that is valid right after `s`, with the state after it.
+    fn following(&self, s: &State) -> Vec<(&Entry, State)> {
+        let mut out: Vec<(&Entry, State)> = Vec::new();
+        for e in self.by_seq.get(&(s.seq() + 1)).into_iter().flatten().filter_map(|r| r.as_ref().ok()) {
+            let known = out.last().is_some_and(|(last, _)| last.env.digest == e.env.digest);
+            if !known && e.previous.as_ref() == s.history().last() {
+                out.extend(self.step(s, e).ok().map(|next| (e, next)));
+            }
+        }
+        out
+    }
+
+    /// Whether anything the law's keys signed follows `s` on any line. Nobody signs an enactment.
+    fn followed(&self, s: &State) -> bool {
+        let mut open = vec![s.clone()];
+        while let Some(s) = open.pop() {
+            for (e, next) in self.following(&s) {
+                if !e.is_enactment() && !state::for_itself(&s, e) {
+                    return true;
+                }
+                open.push(next);
+            }
+        }
+        false
+    }
+
+    /// The last state of every line that goes on from `s`.
+    fn ends(&self, s: &State) -> Vec<State> {
+        let (mut open, mut ends) = (vec![s.clone()], Vec::new());
+        while let Some(s) = open.pop() {
+            let next = self.following(&s);
+            if next.is_empty() {
+                ends.push(s);
+            }
+            open.extend(next.into_iter().map(|(_, s)| s));
+        }
+        ends
+    }
+
+    /// Whether `e` is valid at the end of the line that leads to it from `s`.
+    fn leads_to(&self, s: &State, e: &Entry) -> bool {
+        let mut line = vec![e];
+        while let Some(previous) = line.last().filter(|e| e.seq > s.seq() + 1).and_then(|e| e.previous.as_ref()) {
+            let Some(e) = self.held(line[line.len() - 1].seq - 1, previous).next() else {
+                return false;
+            };
+            line.push(e);
+        }
+        let mut st = s.clone();
+        for e in line.into_iter().rev() {
+            let Some(next) = self.held(e.seq, &e.env.digest).find_map(|e| self.step(&st, e).ok()) else {
+                return false;
+            };
+            st = next;
+        }
+        true
+    }
+
+    /// The side of a fork that a `settle` on it keeps, in a 1.0 library. Its signers may change the
+    /// law before the fork and where it stands ([`Folder::step`]), and also at the end of every
+    /// line held on the other sides: a key that any side has taken out does not choose between
+    /// them. Where two sides are kept this way, or none, the fork stays.
+    fn settled(&self, s: &State, valid: &[(&Entry, State)], ctx: &state::Ctx) -> Option<usize> {
+        let seq = s.seq() + 1;
+        let settles: Vec<&Entry> = self
+            .by_seq
+            .range(seq + 1..)
+            .flat_map(|(_, list)| list.iter().filter_map(|r| r.as_ref().ok()))
+            .filter(|e| e.settles().is_some_and(|(at, _)| at == seq))
+            .collect();
+        if settles.is_empty() {
+            return None;
+        }
+        self.before.borrow_mut().insert(s.history().last()?.clone(), s.clone());
+        let ends: Vec<OnceCell<Vec<State>>> = valid.iter().map(|_| OnceCell::new()).collect();
+        let kept = |i: usize| {
+            let (entry, after) = &valid[i];
+            // What gives way to another entry is not kept, and what gives way to this one has no say.
+            let others: Vec<_> = (0..valid.len())
+                .filter(|&j| j != i)
+                .map(|j| (j, state::pair(s, valid, i, j, ctx)))
+                .filter(|(_, stands)| *stands != Some(i))
+                .collect();
+            others.iter().all(|(_, stands)| stands.is_none())
+                && settles.iter().any(|e| {
+                    e.settles().is_some_and(|(_, digest)| digest == entry.env.digest)
+                        && self.leads_to(after, e)
+                        && others.iter().all(|&(j, _)| {
+                            ends[j].get_or_init(|| self.ends(&valid[j].1)).iter().all(|end| {
+                                end.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, e.issued) == Answer::Yes
+                            })
+                        })
+                })
+        };
+        let mut sides = (0..valid.len()).filter(|&i| kept(i));
+        sides.next().filter(|_| sides.next().is_none())
+    }
+
     /// Extend `verdict.branch` (the verified prefix, whose folded state is `st`) as far as the
     /// held entries allow. With `lookahead`, an unresolved fork is first offered to the
     /// `resolve` activations on its branches (§8.6 rule 3).
@@ -1169,15 +1333,12 @@ impl Folder<'_> {
                 let mut first_result: Option<(&Entry, state::Outcome)> = None;
                 for e in group {
                     let r = match &mut st {
-                        None => state::genesis(e, now_ms, &self.prepared).map(|mut s| {
-                            s.libraries = self.libraries.clone();
-                            s
-                        }),
-                        Some(s) if groups.len() == 1 && group.len() == 1 => {
+                        None => self.first(e),
+                        Some(s) if groups.len() == 1 && group.len() == 1 && e.settles().is_none() => {
                             state::apply_in_place(s, e, self.pending, self.heads, now_ms)
                                 .map(|()| st.take().expect("a candidate applied to existing state"))
                         }
-                        Some(s) => state::apply(s, e, self.pending, self.heads, now_ms),
+                        Some(s) => self.step(s, e),
                     };
                     // Anyone can write an enactment, for nobody signs it: one that this clock or the
                     // recordings held here do not allow yet stops nothing. It is judged again later.
@@ -1285,16 +1446,21 @@ impl Folder<'_> {
                 1 => valid.pop(),
                 _ => match &st {
                     Some(s) => {
-                        let standing = state::resolve_conflict(
-                            s,
-                            &valid,
-                            self.heads,
-                            self.fork_entries.get_or_init(|| by_seq_all(self.by_seq)),
-                            self.pending,
+                        let alone: Vec<bool> = valid
+                            .iter()
+                            .map(|(e, next)| s.is_v1() && state::for_itself(s, e) && !self.followed(next))
+                            .collect();
+                        let ctx = state::Ctx {
+                            heads: self.heads,
+                            all: self.fork_entries.get_or_init(|| by_seq_all(self.by_seq)),
+                            pending: self.pending,
                             now_ms,
-                        )
-                        .or_else(|| {
-                            if lookahead {
+                            alone: &alone,
+                        };
+                        let standing = state::resolve_conflict(s, &valid, &ctx).or_else(|| {
+                            if s.is_v1() {
+                                self.settled(s, &valid, &ctx)
+                            } else if lookahead {
                                 self.resolved_by_activation(&valid, verdict, seq)
                             } else {
                                 None
@@ -1389,14 +1555,7 @@ impl Folder<'_> {
 }
 
 fn by_seq_all(by_seq: &BTreeMap<u64, Vec<Result<Entry, Failure>>>) -> Vec<&Entry> {
-    // One entry per body: the envelopes over a body are one object (§2.2).
-    let mut seen = std::collections::BTreeSet::new();
-    by_seq
-        .values()
-        .flatten()
-        .filter_map(|r| r.as_ref().ok())
-        .filter(|e| seen.insert(&e.env.digest))
-        .collect()
+    by_seq.values().flatten().filter_map(|r| r.as_ref().ok()).collect()
 }
 
 /// The most namespaces a 0.5 genesis declares (§8.2). The verifier, account creation and

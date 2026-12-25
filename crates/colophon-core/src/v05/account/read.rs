@@ -674,7 +674,7 @@ impl Account {
         let mut out = Vec::new();
         for (&seq, entry) in &entries {
             let signed = match entry.value["operation"].as_str() {
-                None | Some("propose" | "proposeRecovery" | "cancel") => continue,
+                None | Some("propose" | "proposeRecovery" | "cancel" | "settle") => continue,
                 Some("enact") => {
                     let id = entry.value["proposal"].as_str().unwrap_or_default();
                     entries.values().find(|e| e.digest == id)
@@ -2066,6 +2066,7 @@ impl Account {
         }
         match v["operation"].as_str() {
             Some("cancel") => return ("lawCancelled", format!("{who} cancelled the waiting changes.")),
+            Some("settle") => return ("forkSettled", format!("{who} chose which side of a fork the library goes on with.")),
             Some("enact") => return ("lawEnacted", "A waiting change of the rules took effect.".into()),
             Some("leave") => return ("left", format!("{who} gave up access.")),
             Some("act") => return ("acted", format!("{who} recorded an act.")),

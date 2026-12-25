@@ -598,7 +598,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `OpenInfo` | `mode: OpenMode`, `reason: optional<String>` | How the open treated saved state: `mode`, and why when it was invalidated. |
 | `SavedPart` | `namespace: String`, `bytes: bytes` | One sealed part of saved state. |
 | `SavedState` | `verifier: bytes`, `checkpoint: bytes`, `parts: list<SavedPart>` | The sealed state a host stores between sessions (caches sealed under the device key). An empty `verifier` and `checkpoint` mean "no saved state". |
-| `ForkCandidate` | `seq: u64`, `first: String`, `second: String` | Two candidates at a seq a `resolve` may choose between. |
+| `ForkCandidate` | `seq: u64`, `first: String`, `second: String` | Two candidates at a seq that a `settle` (before 1.0, a `resolve`) may choose between. |
 | `Header` | `name: String`, `value: String` | A header of an HTTP message. |
 | `HttpRequest` | `ticket: u64`, `home: String`, `method: HttpMethod`, `url: String`, `headers: list<Header>`, `body: bytes` | A request for the host to send. |
 | `RemovalFollowUp` | `seq: u64`, `anchor_seq: u64`, `removed: list<String>`, `members: list<String>`, `controllers: list<String>` | `AccountEngine.removal_follow_up()`: per activation that removed controllers, the current members whose grant a removed key signed and the `approve`/`sign` controllers it added by immediate entries since the transition's anchor (§17.5). |

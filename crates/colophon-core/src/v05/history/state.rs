@@ -1211,18 +1211,24 @@ pub(crate) struct RawHead {
     pub seq: u64,
     pub digest: String,
     pub issued: i64,
+    pub account: String,
+    /// It has the fields of a head and no other.
+    pub closed: bool,
 }
 fn parse_head(bytes: &[u8], embedded: bool) -> Result<RawHead> {
     let env = RawEnvelope::parse(bytes, bounds::HEAD_BODY, embedded)?;
     let mut o = Obj::new(env.value.clone(), "head")?;
     crate::v05::require(o.string("protocol")? == "colophon/head/5", "not a head")?;
-    let _account = o.string("account")?;
+    let account = o.string("account")?;
     let mut a = o.obj("authority")?;
     let seq = a.uint("seq")?;
     let digest = a.digest("digest")?;
     let (_, issued) = o.date("issued")?;
     let by = o.key_id("by")?;
+    let closed = a.finish_closed().is_ok() && o.finish_closed().is_ok();
     Ok(RawHead {
+        account,
+        closed,
         raw: bytes.to_vec(),
         env,
         by,
@@ -1888,7 +1894,7 @@ pub(crate) fn check_transition(
         embedded,
     )?;
     crate::v05::require(
-        !s.is_v1() || only_resolves(&env.value),
+        !s.is_v1(),
         "transition: a 1.0 library does this by a change of law",
     )?;
     let mut o = Obj::new(env.value.clone(), "transition")?;
@@ -2911,6 +2917,8 @@ fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
     let v = &e.env.value;
     let kept = match e.kind.as_str() {
         "grant" | "widen" | "revoke" | "member.link" | "namespace.add.v2" | "suspend" => false,
+        // A transition, with its wait and its witnesses. A fork is settled by a `settle` of the law.
+        "activate" | "vetoed" | "final" => false,
         // The shares form seals epochs a member lacks. A later end is an act of the law.
         "renew" => v.get("expires").is_none(),
         // A way into the vault. The keys and the policy are the law's.
@@ -2919,15 +2927,6 @@ fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
             let new = Keyring::parse_kept(v.get("keyring").cloned().unwrap_or(Value::Null), 0, true)?;
             new.controllers == old.controllers && new.raw.get("policy") == old.raw.get("policy")
         }
-        // A fork is settled by a transition that keeps one side of it, and by nothing else.
-        "activate" | "vetoed" => {
-            let bytes = embedded_bytes(
-                v.get("transition").unwrap_or(&Value::Null),
-                "transition",
-                bounds::TRANSITION_ENVELOPE,
-            )?;
-            resolves_only(&bytes)?
-        }
         _ => true,
     };
     crate::v05::require(
@@ -2935,24 +2934,6 @@ fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
         &format!("{}: a 1.0 library does this by a change of law", e.kind),
     )?;
     Ok(())
-}
-
-/// Whether a transition does nothing but settle a fork.
-fn resolves_only(transition: &[u8]) -> Result<bool> {
-    let t = AuthEnvelope::parse(
-        transition,
-        bounds::TRANSITION_ENVELOPE,
-        bounds::TRANSITION_ENVELOPE,
-        true,
-    )?;
-    Ok(only_resolves(&t.value))
-}
-
-fn only_resolves(transition: &Value) -> bool {
-    transition
-        .get("change")
-        .and_then(Value::as_object)
-        .is_some_and(|change| change.len() == 1 && change.contains_key("resolve"))
 }
 
 /// Whether the entry is of a kind, or a form of one, that 1.0 libraries do not have.
@@ -4697,7 +4678,7 @@ fn kind_rank(k: &str) -> u8 {
     }
 }
 /// Digests of entries reachable from `from` by `previous` links (its descendants and itself).
-pub(super) fn descendants(all: &[&Entry], from: &str) -> BTreeSet<String> {
+pub(crate) fn descendants(all: &[&Entry], from: &str) -> BTreeSet<String> {
     let mut set: BTreeSet<String> = [from.to_string()].into();
     loop {
         let before = set.len();
@@ -4712,11 +4693,14 @@ pub(super) fn descendants(all: &[&Entry], from: &str) -> BTreeSet<String> {
     }
 }
 /// What a conflict needs besides the candidates: the held objects and the clock.
-struct Ctx<'a> {
-    heads: &'a HeadSet,
-    all: &'a [&'a Entry],
-    pending: &'a Pending,
-    now_ms: i64,
+pub(crate) struct Ctx<'a> {
+    pub heads: &'a HeadSet,
+    pub all: &'a [&'a Entry],
+    pub pending: &'a Pending,
+    pub now_ms: i64,
+    /// Of each candidate, whether it is one that gives way: signed by someone for itself alone
+    /// ([`for_itself`]), with nothing after it that the law's keys signed.
+    pub alone: &'a [bool],
 }
 /// Whether a `final` covers the activate `act`, whose state after it is `after` (§8.6 rule 1,
 /// §8.7 "Final"): the activation is final, in any of the ways §8.7 gives, in `after` or in the
@@ -4781,6 +4765,7 @@ pub(super) fn covered_by_home_head(
     heads.heads.iter().any(|h| {
         h.by == home
             && h.seq >= y.seq
+            && (!s.is_v1() || (h.closed && h.account == s.account().as_str()))
             && m.expires_ms.is_none_or(|e| h.issued <= e)
             && branch.contains(&h.digest)
             && s.prepared
@@ -4804,15 +4789,19 @@ fn home_current_at(
     pending: &Pending,
     heads: &HeadSet,
 ) -> bool {
-    let by_digest: BTreeMap<&str, &Entry> =
-        all.iter().map(|e| (e.env.digest.as_str(), *e)).collect();
-    let mut path: Vec<&Entry> = Vec::new();
+    // Every envelope over a body: one that does not verify stands in for none that does.
+    let mut by_digest: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+    for e in all {
+        by_digest.entry(e.env.digest.as_str()).or_default().push(e);
+    }
+    let mut path: Vec<&Vec<&Entry>> = Vec::new();
     let mut d = head;
     loop {
-        let Some(e) = by_digest.get(d) else {
+        let Some(envelopes) = by_digest.get(d) else {
             return false;
         };
-        path.push(e);
+        path.push(envelopes);
+        let e = envelopes[0];
         if e.env.digest == y.env.digest {
             break;
         }
@@ -4824,15 +4813,15 @@ fn home_current_at(
     let mut st = s.clone();
     let empty_pending = Pending::default();
     let empty_heads = HeadSet::default();
-    for e in path.into_iter().rev() {
-        let (pending, heads) = if e.is_law() {
+    for envelopes in path.into_iter().rev() {
+        let (pending, heads) = if envelopes[0].is_law() {
             (pending, heads)
         } else {
             (&empty_pending, &empty_heads)
         };
-        match apply(&st, e, pending, heads, i64::MAX) {
-            Ok(n) => st = n,
-            Err(_) => return false,
+        match envelopes.iter().find_map(|e| apply(&st, e, pending, heads, i64::MAX).ok()) {
+            Some(n) => st = n,
+            None => return false,
         }
     }
     st.current_homes()
@@ -4840,28 +4829,23 @@ fn home_current_at(
         .any(|m| m.request.member_id() == home)
 }
 
+/// Whether an entry is one its signer makes for itself alone, whatever the law lets it do: a member
+/// that ends its own sessions, or a holder that gives up its grant.
+pub(super) fn for_itself(s: &State, e: &Entry) -> bool {
+    (e.kind == "endSessions" && !s.controller_in_law(&e.by))
+        || (e.is_law() && e.env.value["operation"] == "leave")
+}
+
 /// Decide a conflict among valid candidates at one seq (§8.6). `None` is a fork.
-pub(crate) fn resolve_conflict(
-    s: &State,
-    valid: &[(&Entry, State)],
-    heads: &HeadSet,
-    all: &[&Entry],
-    pending: &Pending,
-    now_ms: i64,
-) -> Option<usize> {
-    let ctx = Ctx {
-        heads,
-        all,
-        pending,
-        now_ms,
-    };
+pub(crate) fn resolve_conflict(s: &State, valid: &[(&Entry, State)], ctx: &Ctx) -> Option<usize> {
     // The pairwise rules need not be transitive. A fold can return a loser in a
     // cycle, or stop at an unresolved pair before reaching a candidate that beats both.
     // Stand only a candidate that wins against every other valid candidate (§8.6).
     (0..valid.len())
-        .find(|&i| (0..valid.len()).all(|j| i == j || pair(s, valid, i, j, &ctx) == Some(i)))
+        .find(|&i| (0..valid.len()).all(|j| i == j || pair(s, valid, i, j, ctx) == Some(i)))
 }
-fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> Option<usize> {
+/// Which of two candidates stands before the other, if either does.
+pub(super) fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> Option<usize> {
     let (heads, all) = (ctx.heads, ctx.all);
     let (x, y) = (valid[i].0, valid[j].0);
     let xr = RECORDING.contains(&x.kind.as_str());
@@ -4937,16 +4921,22 @@ fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> 
             } else if !homes.is_empty() && cy >= quorum && cx == 0 {
                 Some(j)
             } else if s.is_v1() {
+                let earlier = if (x.issued, &x.env.digest) < (y.issued, &y.env.digest) { i } else { j };
+                // What someone signs for itself alone stops nobody: it gives way to an entry
+                // judged by the law, and the earlier of two such stands.
+                match (ctx.alone[i], ctx.alone[j]) {
+                    (true, false) => return Some(j),
+                    (false, true) => return Some(i),
+                    (true, true) => return Some(earlier),
+                    (false, false) => {}
+                }
                 // Nobody signs an enactment, so none can stop the library by standing beside
                 // another entry. Against a signed one it counts only where a home covers it, and
                 // of two the earlier stands.
                 match (x.is_enactment(), y.is_enactment()) {
                     (true, false) if cx == 0 => Some(j),
                     (false, true) if cy == 0 => Some(i),
-                    (true, true) => {
-                        let earlier = (x.issued, &x.env.digest) < (y.issued, &y.env.digest);
-                        Some(if earlier { i } else { j })
-                    }
+                    (true, true) => Some(earlier),
                     _ => None,
                 }
             } else {

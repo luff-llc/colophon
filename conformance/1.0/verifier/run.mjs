@@ -6,7 +6,7 @@ import { KIND, SUGGESTION, fold, foldGroups, kindAnswer, suggestionAnswer, unrea
 import { RECORD, readRecords } from "./records.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { answer, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RULE, sha, verify, POLICY, RATE, EIGHTHS, founds } from "./history.mjs";
+import { answer, FORK, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RULE, sha, verify, POLICY, RATE, EIGHTHS, founds } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -128,7 +128,6 @@ function judge(file, c, unread) {
   } catch (error) {
     if (error instanceof NotRead && unread) {
       unread(error.message);
-      if (error.message === "a fork") expectSame(`${file}: result`, "fork", c.expect.result);
     }
     else wrong.push(`${file}: ${error.stack}`);
     return;
@@ -176,6 +175,7 @@ expectSame("the fields every law entry has", [...HEADER, "revision", "operation"
 for (const [name, { required, optional }] of Object.entries(operations))
   expectSame(`the fields of ${name} listed`, OPERATIONS[name]?.map((l) => [...l].sort()), [required, optional].map((l) => [...l].sort()));
 expectSame("the operations listed", Object.keys(OPERATIONS).sort(), Object.keys(operations).sort());
+expectSame("what settles a fork", FORK, (({ act, kept }) => ({ act, kept }))(json("../format.json").fork));
 expectSame("what is said of rules", RULE, json("../format.json").rule);
 expectSame("the fields of a kind listed", KIND, json("../format.json").kind);
 expectSame("what a suggestion may hold", SUGGESTION, json("../format.json").suggestion);

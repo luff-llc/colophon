@@ -11,10 +11,11 @@ use crate::v05::descriptor::Controller;
 use crate::v05::history::law as authority;
 use crate::v05::live::LiveHead;
 use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
-use crate::v05::write::authority::{prepare_law, PendingBatch};
+use crate::v05::history::{Objects, State};
+use crate::v05::write::authority::{kept_side, prepare_law, PendingBatch};
 use crate::v05::write::records::CARRIED_BYTES;
 use crate::v05::write::SignatureResult;
-use crate::v05::{malformed, require, Result};
+use crate::v05::{malformed, require, Failure, Reason, Result};
 use colophon_law::modules::{grants, named, places};
 use colophon_law::signed::Signable;
 use colophon_law::rules::Answer;
@@ -56,6 +57,15 @@ pub enum LawChange {
         account: String,
         /// The grant's ID.
         grant: String,
+    },
+    /// Go on with one side of a fork ([`Account::fork_candidates`]): the one whose entry at the
+    /// forked place has this seq and digest. It is written at the end of that side, by keys that
+    /// may change the law before the fork, there and on the other sides. No change waits after it.
+    Settle {
+        /// The forked place.
+        seq: u64,
+        /// The entry kept there.
+        digest: String,
     },
 }
 
@@ -102,6 +112,7 @@ impl LawChange {
             LawChange::End => "law.end",
             LawChange::Act(_) | LawChange::Together(_) => "law.act",
             LawChange::Leave { .. } => "law.leave",
+            LawChange::Settle { .. } => "law.settle",
         }
     }
 }
@@ -136,6 +147,26 @@ pub struct UnprovenKey {
     /// The bytes it signs: a raw key directly, a passkey or security key under the challenge
     /// that is their SHA-256. Presence is enough.
     pub statement: Vec<u8>,
+}
+
+/// What [`Account::ground`] finds.
+enum Ground<'a> {
+    Head(&'a State),
+    Side(Box<(Objects, State)>),
+}
+impl Ground<'_> {
+    fn state(&self) -> &State {
+        match self {
+            Self::Head(state) => state,
+            Self::Side(side) => &side.1,
+        }
+    }
+    /// The entry the change follows.
+    fn head(&self) -> Result<(u64, String)> {
+        let line = self.state().history();
+        let last = line.last().ok_or_else(|| malformed("no history"))?;
+        Ok((line.len() as u64, last.clone()))
+    }
 }
 
 /// What a change that ends writing keeps of it.
@@ -371,13 +402,13 @@ impl Account {
         signers: &[String],
         mut carried: authority::Carried,
     ) -> Result<LawEvidence> {
-        self.require_writable()?;
+        let ground = self.ground(&change)?;
         require(!signers.is_empty(), "a law entry needs a signer")?;
         let mut unique = signers.to_vec();
         unique.sort();
         unique.dedup();
         require(unique.len() == signers.len(), "each signer signs once")?;
-        let st = self.d.auth.state();
+        let st = ground.state();
         let library = st.account().as_str();
         let prove = st.proves_new_keys();
         let mut descriptors = Vec::new();
@@ -402,7 +433,10 @@ impl Account {
                 (&authority::act_statement(st, authority::MEMBER_REMOVE)).into()
             }
             LawChange::Act(name) => {
-                require(name != "cancel", "cancel is LawChange::Cancel")?;
+                require(
+                    name != "cancel" && name != authority::LAW_SETTLE,
+                    "that is LawChange::Cancel or LawChange::Settle",
+                )?;
                 require(keys.is_empty(), "an act cannot add keys")?;
                 (&authority::act_statement(st, name)).into()
             }
@@ -415,8 +449,12 @@ impl Account {
                 require(keys.is_empty(), "giving up access adds no keys")?;
                 Signable::Leave(authority::leave_statement(st, account, grant)?)
             }
+            LawChange::Settle { .. } => {
+                require(keys.is_empty(), "settling a fork adds no keys")?;
+                (&authority::settle_statement(st)).into()
+            }
         };
-        let issued_ms = self.issue_ms();
+        let issued_ms = self.now_ms.max(st.last_issued_ms());
         let mut copies = Vec::new();
         let mut left_out = 0;
         let laws = law_bytes(change.law(), &carried.accounts);
@@ -474,6 +512,25 @@ impl Account {
             carried,
             change,
         })
+    }
+
+    /// The history a law entry is written on: this account's own, or for a `settle` the side of the
+    /// fork it keeps.
+    fn ground(&self, change: &LawChange) -> Result<Ground<'_>> {
+        let LawChange::Settle { seq, digest } = change else {
+            self.require_writable()?;
+            return Ok(Ground::Head(self.d.auth.state()));
+        };
+        self.refuse_if_stopped()?;
+        if self.d.verdict.rollback {
+            return Err(Failure::Refused(Reason::Rollback));
+        }
+        require(
+            self.fork_candidates().iter().any(|(at, id, _)| at == seq && id == digest),
+            "the history does not fork at that entry",
+        )?;
+        let (objects, state) = kept_side(&self.writable_objects(), self.now_ms, digest)?;
+        Ok(Ground::Side(Box::new((objects, state))))
     }
 
     /// For each member, what is kept of its writing when it ends: all this device holds of it.
@@ -1150,8 +1207,8 @@ impl Account {
         evidence_for: LawEvidence,
         signatures: Vec<SignatureResult>,
     ) -> Result<PendingAction> {
-        self.require_writable()?;
-        let st = self.d.auth.state();
+        let ground = self.ground(&evidence_for.change)?;
+        let st = ground.state();
         require(
             evidence_for.approved,
             "approve a final sync before narrowing writing access",
@@ -1215,6 +1272,7 @@ impl Account {
             LawChange::End => authority::Change::End,
             LawChange::Act(_) | LawChange::Together(_) => authority::Change::Act,
             LawChange::Leave { .. } => authority::Change::Leave,
+            LawChange::Settle { seq, digest } => authority::Change::Settle(*seq, digest),
         };
         let body = authority::signed_body_with(
             st,
@@ -1226,12 +1284,11 @@ impl Account {
             &evidence_for.signers[0],
             evidence_for.issued_ms,
         )?;
-        let batch = prepare_law(
-            &self.writable_objects(),
-            self.now_ms,
-            body,
-            &evidence_for.signers,
-        )?;
+        let objects = match &ground {
+            Ground::Head(_) => self.writable_objects(),
+            Ground::Side(side) => std::borrow::Cow::Borrowed(&side.0),
+        };
+        let batch = prepare_law(&objects, self.now_ms, body, &evidence_for.signers)?;
         let name = evidence_for.change.name();
         let laws = evidence_for.law_bytes();
         let mut action = self.batch_with_records(name, batch, evidence_for.copies);

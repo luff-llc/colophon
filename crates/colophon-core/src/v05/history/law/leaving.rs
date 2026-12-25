@@ -512,8 +512,8 @@ impl State {
                     s.seen.iter().map(|(a, _)| a).chain(s.parts.iter().map(|(a, _)| a)).collect(),
                 )?;
                 require(
-                    s.parts.iter().all(|(_, act)| act != "cancel"),
-                    "use the cancellation rule to cancel",
+                    s.parts.iter().all(|(_, act)| super::ordinary(act)),
+                    "use the operation of that name",
                 )?;
                 require(
                     s.parts.iter().all(|(account, act)| world.everyday(account, act))
