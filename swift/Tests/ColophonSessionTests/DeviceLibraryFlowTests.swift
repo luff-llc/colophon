@@ -108,6 +108,38 @@ import ColophonHosts
         #expect(session.staysOpen)
     }
 
+    /// An episode suggests a book: Taupe adds it to a collection it doesn't open. The change lands in the one library, the
+    /// open session stays the same, and a device that may not change the collection adds nothing.
+    @Test func anAppAddsToACollectionItDoesNotOpen() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Adder")
+        app.deviceNamespaces = ["reading.saved", "reading.books"]
+        app.libraryNamespaces = ["reading.saved", "reading.books", "notes"]
+        let flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let context = session.context
+        func book(_ id: String) throws -> DomainCommand {
+            try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": id, "title": "Middlemarch", "creator": "George Eliot"])
+        }
+        let first = await flow.add(try book("one"))
+        #expect(first == .added)
+        // The second is signed after the first, which this device's key wrote from another session.
+        let second = await flow.add(try book("two"))
+        #expect(second == .added)
+        #expect(session.context == context)
+        #expect(flow.session === session)
+        await flow.adding?.value
+        let counts = try await session.worker.operationCounts()
+        #expect(counts["reading.books"] == 2)
+
+        let refused = await flow.add(try DomainCommand(namespace: "notes", kind: "putNotebook", payload: ["id": "n"]))
+        #expect(refused == .needsAccess(canAllow: true))
+        let absent = await flow.add(try DomainCommand(namespace: "example.absent", kind: "thing", payload: ["id": "n"]))
+        #expect(absent == .unavailable)
+    }
+
     @Test func everydayUseKeepsTheKeysWholeAccess() throws {
         let grant = AccountGrant(namespaces: ["listening.podcasts", "notes", "library"], declaredWritable: [], limited: false,
                                  readable: ["listening.podcasts", "notes", "library"], writable: ["listening.podcasts", "library"],
@@ -405,7 +437,18 @@ import ColophonHosts
         let full = try await complete.previewCombineAside(pair)
         #expect(full.canBringIn)
         #expect(full.itemsThatCannotBeCarried.isEmpty)
+        // The app shows its earlier library while the rest comes in: the kept one takes its place in one step, and what
+        // the person has open never gives way to a launch or lock screen.
+        let earlierSession = try #require(complete.session)
+        #expect(complete.continuedLibrary == nil)
+        let watch = FlowWatch(complete)
         await complete.combineAside(pair)
+        #expect(watch.notOpen.isEmpty, "the content went away: \(watch.notOpen)")
+        #expect(watch.sessions == [ObjectIdentifier(earlierSession), ObjectIdentifier(try #require(complete.session))],
+                "one library, then the other, once")
+        #expect(complete.session?.libraryID == destination)
+        #expect(complete.continuedLibrary == left)
+        #expect(earlierSession.phase == .locked && !earlierSession.holdsWrites)
         let ready = try await complete.previewCombineAside(pair)
         try #require(ready.canCloseSource)
         if interrupt {
@@ -3660,6 +3703,25 @@ import ColophonHosts
         #expect(arrived.libraryID == keptID)
         #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved before".utf8)) != nil)
         await arrived.lock()
+    }
+
+    /// What an app built on the flow sees change: each session it is handed, and every moment its content would go.
+    @MainActor final class FlowWatch {
+        private(set) var sessions: [ObjectIdentifier] = []
+        private(set) var notOpen: [String] = []
+        private let flow: DeviceLibraryFlow
+
+        init(_ flow: DeviceLibraryFlow) { self.flow = flow; look() }
+
+        private func look() {
+            withObservationTracking {
+                if case .open = flow.state {} else { notOpen.append("\(flow.state)") }
+                if flow.session?.phase == .locked { notOpen.append("locked") }
+                if let id = flow.session.map(ObjectIdentifier.init), sessions.last != id { sessions.append(id) }
+            } onChange: { [weak self] in
+                Task { @MainActor in self?.look() }
+            }
+        }
     }
 
     actor FlowHome: HomeTransport {

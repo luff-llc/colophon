@@ -321,6 +321,7 @@ private actor Opener {
             _ = flow.session
             _ = flow.session?.lastSynced
             _ = flow.session?.hasUsableContent
+            _ = flow.session?.holdsWrites
         } onChange: { [weak self] in
             Task { @MainActor in self?.flowChanged() }
         }
@@ -353,7 +354,7 @@ private actor Opener {
 
     func drainOutbox() async {
         guard case .open = flow.state, let session = flow.session, session.hasUsableContent else { return }
-        await outbox.drain(into: session)
+        await outbox.drain(into: session, continuing: flow.continuedLibrary)
     }
 
     // MARK: Opening
