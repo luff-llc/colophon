@@ -39,6 +39,29 @@ struct PairDecisions: Codable, Equatable, Sendable {
     }
 }
 
+/// What one place, a library's copy here or the waiting file, holds of the person's choice for a pair.
+enum KnownDecisions: Equatable, Sendable {
+    case none, unreadable, made(PairDecisions)
+
+    /// For a trace line: the choice and the journey's flags, nothing else.
+    var trace: String {
+        switch self {
+        case .none: "absent"
+        case .unreadable: "unreadable"
+        case .made(let decided): "found (\(DeviceLibraryFlow.describe(decided)))"
+        }
+    }
+
+    /// Whether a copy may start by itself as far as this place knows: it says Bring Them In, or certainly nothing.
+    var allowsCopy: Bool {
+        switch self {
+        case .none: true
+        case .unreadable: false
+        case .made(let decided): decided.choice == .bringIn && !decided.broughtIn && decided.closed == nil
+        }
+    }
+}
+
 /// The passkey nudge as this device saw it in one library (`library.devices`, kind `nudge`).
 struct DeviceNudge: Equatable, Sendable {
     var count = 0
@@ -66,6 +89,19 @@ extension ColophonSession {
         else { return nil }
         guard decisions.choice != nil || decisions.bringing || decisions.broughtIn else { return nil }
         return decisions
+    }
+
+    /// As `pairDecisions`, and whether nothing is recorded or the answer can't be had.
+    func knownDecisions(_ pair: LibraryPair) async -> KnownDecisions {
+        if let made = await pairDecisions(pair) { return .made(made) }
+        guard let member = memberID, let signed = try? await worker.holdsRecords(of: member, in: Self.deviceNamespace) else { return .unreadable }
+        // Only this device writes its choices. While it may not read these records yet, it has written none.
+        guard signed else { return .none }
+        guard let arguments = try? JSONSerialization.data(withJSONObject: ["kind": "pair", "id": "pair:\(member):\(pair.source):\(pair.kept)"]),
+              let data = try? await query(namespace: Self.deviceNamespace, name: "get", arguments: arguments),
+              (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) is NSNull
+        else { return .unreadable }
+        return .none
     }
 
     /// Only a successful, empty read permits replaying a locally deferred choice.

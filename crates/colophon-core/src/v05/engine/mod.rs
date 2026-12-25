@@ -2243,7 +2243,7 @@ impl<S: RecordSource> Engine<S> {
                 )?;
             }
             if child.kind == "colophon.blobPublish" {
-                let manifest = serde_json::from_value(child.payload["manifest"].clone())
+                let manifest = crate::v05::encoding::from_signed(&child.payload["manifest"])
                     .map_err(|error| malformed(format!("invalid import blob: {error}")))?;
                 self.check_import_blob(namespace, &manifest)?;
             }

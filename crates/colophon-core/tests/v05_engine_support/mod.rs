@@ -1133,7 +1133,14 @@ impl Wire for SimHome {
             }
             (Method::Get, p) if p.starts_with("/records/") => {
                 let rec = &p["/records/".len()..];
+                let known = |b: &Vec<u8>| {
+                    let tag = format!("\"{}\"", hex(&Sha256::digest(b)));
+                    req.headers
+                        .iter()
+                        .any(|(k, v)| k == "If-None-Match" && *v == tag)
+                };
                 match self.files.get(rec) {
+                    Some(b) if known(b) => bytes_resp(304, Vec::new()),
                     Some(b) => bytes_resp(200, b.clone()),
                     None => resp(404, json!({})),
                 }
@@ -1284,6 +1291,15 @@ pub fn home_appointment(
     n: u8,
     endpoint: &str,
 ) -> (String, Change) {
+    let (h, request) = home_request(host, account, n, endpoint);
+    let change = Change::homes(
+        json!({"appoint": [{"request": request, "terms": {"serves": ["home"]}}]}),
+    );
+    (h, change)
+}
+
+/// A new home's member ID and its signed request.
+pub fn home_request(host: &mut Host, account: &Account, n: u8, endpoint: &str) -> (String, String) {
     let h = host.identity(n);
     let p = host.ids[&h].public();
     let created = format_date(account.now_ms());
@@ -1305,10 +1321,7 @@ pub fn home_appointment(
         assertion: None,
     };
     let req = finish_request(&prepared, &sig).unwrap();
-    let change = Change::homes(
-        json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]}),
-    );
-    (h, change)
+    (h, b64(&req.raw))
 }
 
 /// A member's engine over `src`: opened, unlocked by its shares, records loaded.

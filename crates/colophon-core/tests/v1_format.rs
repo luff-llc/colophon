@@ -29,6 +29,7 @@ use colophon_core::v05::records::RecordAuthority;
 use colophon_core::v05::vault::EcdhOutput;
 use colophon_core::v05::Failure;
 use colophon_law::file;
+use colophon_law::rules::{self, Answer};
 use kit::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -272,6 +273,7 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("foundingNonce", colophon_core::v05::history::law::MAX_NONCE_BYTES as u64),
         ("retainedHeads", colophon_core::v05::history::law::MAX_RETAINED_HEADS as u64),
         ("largestInteger", bounds::MAX_INTEGER),
+        ("nesting", colophon_core::v05::encoding::MAX_NESTING as u64),
         ("namespaces", colophon_core::v05::history::MAX_NAMESPACES as u64),
         ("foundingKeys", colophon_core::v05::history::keyring::MAX_CONTROLLERS as u64),
         ("slots", colophon_core::v05::history::keyring::MAX_SLOTS as u64),
@@ -285,6 +287,11 @@ fn the_bounds_listed_are_the_bounds_read() {
     }
     assert_eq!(format()["founding"]["rateEighths"], shares);
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
+    let rule = &format()["rule"];
+    assert_eq!(rule["format"], rules::RULE_FORMAT);
+    assert_eq!(rule["documentBytes"], rules::MAX_DOCUMENT);
+    assert_eq!(rule["mostInOneLaw"], colophon_core::v05::history::law::RULES);
+    assert_eq!(rule["engines"].as_object().unwrap().keys().collect::<Vec<_>>(), [rules::CEDAR]);
     let operations: serde_json::Map<String, Value> = OPERATIONS
         .iter()
         .map(|(name, required, optional)| ((*name).into(), json!({"required": required, "optional": optional})))
@@ -318,9 +325,12 @@ fn the_law_cases_are_the_ones_the_generator_builds() {
         .collect();
     let names = |m: &BTreeMap<String, Vec<u8>>| m.keys().cloned().collect::<Vec<_>>();
     assert_eq!(names(&on_disk), names(&built));
+    // As values: the order of fields in the text depends on what else is in the build. What is
+    // signed or digested is text inside them, and that is compared as it is.
+    let read = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
     for (name, bytes) in &built {
         assert!(
-            on_disk[name] == *bytes,
+            read(&on_disk[name]) == read(bytes),
             "{name} differs from what the generator builds"
         );
     }
@@ -389,9 +399,19 @@ fn answer(case: &Value) -> Value {
             let keys: Vec<String> = strings(&q["keys"]).into_iter().collect();
             let at = parse_date(q["at"].as_str().unwrap()).unwrap();
             let mut q = q.clone();
-            q["allowed"] = json!(state.permits_at(&keys, q["act"].as_str().unwrap(), at));
+            q["allowed"] = match state.answer_at(&keys, q["act"].as_str().unwrap(), at) {
+                Answer::Unknown => json!("cannot tell"),
+                answer => json!(answer == Answer::Yes),
+            };
             q
         })
+        .collect();
+    let newer_kinds: BTreeMap<_, Vec<_>> = state
+        .namespaces()
+        .iter()
+        .filter_map(|ns| Some((ns, state.kinds(ns)?)))
+        .map(|(ns, kinds)| (ns, kinds.iter().filter(|k| !k.readable()).map(|k| &k.name).collect()))
+        .filter(|(_, names): &(_, Vec<_>)| !names.is_empty())
         .collect();
     let readers = case["expect"].get("readers").map(|asked| readers(&objects, now, asked));
     let law = file::law_json(state.law_in_force());
@@ -417,6 +437,7 @@ fn answer(case: &Value) -> Value {
         "answers": answers,
         "epochs": epochs(&verdict.branch, &objects),
         "readers": readers,
+        "newerKinds": newer_kinds,
     })
 }
 
@@ -474,6 +495,9 @@ fn the_core_answers_every_law_case() {
         let (got, want) = (answer(&case), &case["expect"]);
         if want.get("ended").is_none() && got["ended"] != json!([]) {
             wrong.push(format!("{name}: ended: {}, not none", got["ended"]));
+        }
+        if want.get("newerKinds").is_none() && got["newerKinds"] != json!({}) {
+            wrong.push(format!("{name}: newerKinds: {}, not none", got["newerKinds"]));
         }
         for (field, want) in want.as_object().unwrap() {
             if &got[field] == want {

@@ -127,10 +127,15 @@ const WASM_B64 = "__WASM__";
 const START = __WORLD__;
 const NAMES = {keys:{phoneKey:"Mike's phone",laptopKey:"Mike's laptop",passkey:"Mike's passkey",taupeKey:"Taupe",otherPlayerKey:"Other player",agentKey:"Agent",sessionKey:"Agent session",founderA:"Founder A",founderB:"Founder B",officerKey:"Officer",strangerKey:"Stranger"},
   accounts:{mike:"Mike",taupe:"Taupe (app)",otherPlayer:"Other player (app)",agent:"Agent",project:"Project",companyA:"Company A",companyB:"Company B",venture:"Venture",luff:"LUFF payroll",loopA:"Loop A",loopB:"Loop B",openDoor:"Open door"}};
-const ACTS = ["recordListening","readHistory","takeNote","publish","addMember","preparePayout","executePayout","changeLaw"];
+const KNOWN = ["recordListening","readHistory","takeNote","publish","addMember","preparePayout","executePayout","changeLaw"];
+// whatever the laws here name can be picked, also what an adopted law brings
+const named = (x, field) => x === null || typeof x !== "object" ? [] : Object.entries(x).flatMap(([k, v]) => k === "with" || k === "levels" ? [] : k === field && typeof v === "string" ? [v] : named(v, field));
+const allKeys = () => [...new Set([...Object.keys(NAMES.keys), ...named(Object.values(world), "key")])];
+const acts = () => [...new Set([...KNOWN, ...Object.values(world).flatMap(l => [...Object.keys(l.levels || {}), ...(l.grants || []).flatMap(g => g.acts)])])];
+const actName = a => a === "" ? '""' : a;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const nameA = a => NAMES.accounts[a] || a, nameK = k => NAMES.keys[k] || k;
+const nameA = a => Object.hasOwn(NAMES.accounts, a) ? NAMES.accounts[a] : a, nameK = k => Object.hasOwn(NAMES.keys, k) ? NAMES.keys[k] : "key " + (/^[\w.:-]+$/.test(k) ? k : JSON.stringify(k));
 let world = JSON.parse(JSON.stringify(START)), selected = new Set(["taupeKey"]), x = null;
 
 function call(req){
@@ -142,23 +147,25 @@ function call(req){
   return JSON.parse(new TextDecoder().decode(new Uint8Array(x.memory.buffer, o, x.law_result_len())));
 }
 const accts = () => Object.keys(world).sort((a,b) => nameA(a).localeCompare(nameA(b)));
-const fill = (sel, items, label, keep) => { sel.innerHTML = items.map(i => `<option value="${esc(i)}">${esc(label(i))}</option>`).join(""); if (keep && items.includes(keep)) sel.value = keep; };
+const fill = (sel, items, label, keep) => { sel.innerHTML = items.map(i => `<option value="${esc(i)}">${esc(label(i))}</option>`).join(""); if (items.includes(keep)) sel.value = keep; };
 
 function chips(){
-  $("keys").innerHTML = Object.keys(NAMES.keys).map(k => `<button class="chip" data-k="${esc(k)}" aria-pressed="${selected.has(k)}">${esc(nameK(k))}</button>`).join("");
+  $("keys").innerHTML = allKeys().map(k => `<button class="chip" data-k="${esc(k)}" aria-pressed="${selected.has(k)}">${esc(nameK(k))}</button>`).join("");
 }
 function ask(){
   const r = call({op:"permit", now:Math.floor(Date.now()/1000), world, keys:[...selected], target:$("target").value, act:$("act").value});
   if (r.error){ $("verdict").textContent = "…"; $("why").textContent = r.error; return; }
-  $("verdict").textContent = r.permit ? "Permitted" : "Refused";
+  $("verdict").textContent = r.permit ? "Permitted" : r.unknown ? "Cannot tell" : "Refused";
   $("verdict").className = "verdict " + (r.permit ? "yes" : "no");
   $("why").textContent = (selected.size ? "" : "No key is acting. ") + r.why.charAt(0).toUpperCase() + r.why.slice(1) + ".";
 }
+// null: it turns on a rule, and this page runs none
+const cell = p => `<td class="${p?"y":"n"}">${p?"yes":p===null?"a rule says":"·"}</td>`;
 function matrix(){
-  const r = call({op:"matrix", now:Math.floor(Date.now()/1000), world, keys:[...selected], acts:ACTS});
-  const head = `<thead><tr><th>Account</th>${ACTS.map(a => `<th>${esc(a)}</th>`).join("")}<th>change its law</th></tr></thead>`;
+  const r = call({op:"matrix", now:Math.floor(Date.now()/1000), world, keys:[...selected], acts:acts()});
+  const head = `<thead><tr><th>Account</th>${acts().map(a => `<th>${esc(actName(a))}</th>`).join("")}<th>change its law</th></tr></thead>`;
   const rows = r.rows.sort((a,b) => nameA(a.target).localeCompare(nameA(b.target))).map(row =>
-    `<tr><td>${esc(nameA(row.target))}</td>${row.permits.map(p => `<td class="${p?"y":"n"}">${p?"yes":"·"}</td>`).join("")}<td class="${row.amend?"y":"n"}">${row.amend?"yes":"·"}</td></tr>`).join("");
+    `<tr><td>${esc(nameA(row.target))}</td>${row.permits.map(p => cell(p)).join("")}${cell(row.amend)}</tr>`).join("");
   $("matrix").innerHTML = head + "<tbody>" + rows + "</tbody>";
 }
 function loadDraft(){ $("draft").value = JSON.stringify(world[$("dtarget").value], null, 2); }
@@ -169,26 +176,32 @@ function readDraft(){
 }
 function preview(){
   const law = readDraft(); if (!law) return;
-  const r = call({op:"preview", world, target:$("dtarget").value, law, speakers:Object.keys(NAMES.keys)});
+  const r = call({op:"preview", now:Math.floor(Date.now()/1000), world, target:$("dtarget").value, law, speakers:allKeys()});
   if (r.error){ $("pv").innerHTML = `<p class="err">${esc(r.error)}</p>`; return; }
   const items = r.changes.map(c => {
     const bits = [];
     if (c.allowed.length) bits.push(`newly allowed: <b>${c.allowed.map(esc).join(", ")}</b>`);
     if (c.refused.length) bits.push(`newly refused: <b>${c.refused.map(esc).join(", ")}</b>`);
-    if (c.amendAfter && !c.amendBefore) bits.push("gains the power to change this law");
-    if (c.amendBefore && !c.amendAfter) bits.push("loses the power to change this law");
+    if (c.waitsOnRule.length) bits.push(`from now on only if a rule says yes: <b>${c.waitsOnRule.map(esc).join(", ")}</b>`);
     return `<li><b>${esc(c.name)}</b>: ${bits.join("; ")}</li>`;
   });
-  $("pv").innerHTML = (items.length ? `<ul class="changes">${items.join("")}</ul>` : "<p>No key gains or loses anything.</p>") +
-    `<p class="small">Adopting it asks for ${esc(r.adoptionAsks)}.</p>`;
+  $("pv").innerHTML = (items.length ? `<ul class="changes">${items.join("")}</ul>` : r.rulesMoved.length || r.decidedAnew.length ? "" : "<p>No key gains or loses anything on its own, and all of them together neither. Some of them together may still differ.</p>") +
+    (r.last ? "<p>This is the last revision there is: nothing changes this law afterwards.</p>" : "") +
+    (r.rulesMoved.length ? `<p>May be decided by other rules than before, or other settings: <b>${r.rulesMoved.map(esc).join(", ")}</b>.</p>` : "") +
+    (r.decidedAnew.length ? `<p>Decided otherwise than before, so amounts, links, waits and signed statements may fare differently: <b>${r.decidedAnew.map(esc).join(", ")}</b>.</p>` : "") +
+    (r.edits.length ? `<ul class="changes">${r.edits.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : "") +
+    (r.linksEnd.length ? `<p>Links end that rest on: <b>${r.linksEnd.map(esc).join(", ")}</b>. An edited grant is a new grant, and its budget begins again.</p>` : "") +
+    "<p>A statement signed before this change counts afterwards only for an act at the use level or for leaving a grant. Anything else is signed again.</p>" +
+    (r.never ? `<p class="small">This law makes a change wait ${r.waits}s, which is past the last time there is: it never takes effect.</p>` : r.waits ? `<p class="small">This law makes a change wait ${r.waits}s. Proposing it asks for ${esc(r.adoptionAsks)}, and this page cannot wait: use the law command.</p>`
+      : `<p class="small">Adopting it asks for ${esc(r.adoptionAsks)}.</p>`);
 }
 function log(t){ const li = document.createElement("li"); li.textContent = t; $("log").appendChild(li); }
 function adopt(){
   const law = readDraft(); if (!law) return;
   const t = $("dtarget").value, who = [...selected].map(nameK).join(" + ") || "no key";
-  const r = call({op:"amend", world, keys:[...selected], target:t, law});
+  const r = call({op:"amend", now:Math.floor(Date.now()/1000), world, keys:[...selected], target:t, law});
   if (r.ok){ world = r.world; log(`${who} changed ${nameA(t)}'s law.`); $("pv").innerHTML = "<p>Adopted. Everything on the page now reads the new law.</p>"; refresh(); }
-  else { log(`${who} tried to change ${nameA(t)}'s law: refused, ${r.why}.`); $("pv").innerHTML = `<p class="err">Refused: ${esc(r.why)}.</p>`; }
+  else { log(`${who} tried to change ${nameA(t)}'s law: ${r.unknown ? "cannot tell" : "refused"}, ${r.why}.`); $("pv").innerHTML = `<p class="err">${r.unknown ? "Cannot tell" : "Refused"}: ${esc(r.why)}.</p>`; }
 }
 async function graph(){
   if (!window.mermaid){ $("graph").textContent = "The drawing library did not load; the checker above still works."; return; }
@@ -197,7 +210,10 @@ async function graph(){
   try { const {svg} = await mermaid.render("g" + Date.now(), call({op:"graph", world}).mermaid); $("graph").innerHTML = svg; }
   catch(e){ $("graph").textContent = "Could not draw the graph: " + e.message; }
 }
-function refresh(){ ask(); matrix(); graph(); }
+function refresh(){
+  const known = allKeys(); selected = new Set([...selected].filter(k => known.includes(k)));
+  chips(); fill($("act"), acts(), actName, $("act").selectedIndex < 0 ? "recordListening" : $("act").value);
+  ask(); matrix(); graph(); }
 
 async function start(){
   try {
@@ -205,8 +221,7 @@ async function start(){
     x = (await WebAssembly.instantiate(bin, {})).instance.exports;
   } catch(e){ $("status").textContent = "This browser could not start the checker: " + e.message; return; }
   $("status").textContent = `Checker loaded: ${Math.round(WASM_B64.length*3/4/1024)} KB of WebAssembly, running on this device. Nothing is sent anywhere.`;
-  chips();
-  fill($("target"), accts(), nameA, "mike"); fill($("act"), ACTS, a => a, "recordListening");
+  fill($("target"), accts(), nameA, "mike");
   fill($("dtarget"), accts(), nameA, "mike"); loadDraft();
   refresh();
 }
@@ -214,7 +229,7 @@ $("keys").addEventListener("click", e => { const b = e.target.closest(".chip"); 
 $("target").addEventListener("change", ask); $("act").addEventListener("change", ask);
 $("dtarget").addEventListener("change", () => { loadDraft(); $("pv").innerHTML = "<p>Change something in the law file, then press Preview.</p>"; });
 $("preview").addEventListener("click", preview); $("adopt").addEventListener("click", adopt);
-$("reset").addEventListener("click", () => { world = JSON.parse(JSON.stringify(START)); loadDraft(); log("The world was reset to the start."); refresh(); });
+$("reset").addEventListener("click", () => { world = JSON.parse(JSON.stringify(START)); loadDraft(); $("pv").innerHTML = ""; log("The world was reset to the start."); refresh(); });
 $("copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText(document.querySelector("pre").innerText); $("copy").textContent = "Copied"; } catch { $("copy").textContent = "Copy not allowed here"; } });
 start();
 }

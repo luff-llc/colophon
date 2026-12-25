@@ -30,6 +30,7 @@ fn every_refusal_reason_is_a_typed_code() {
         Reason::InvalidPayload,
         Reason::CaveatedLive,
         Reason::VaultLocked,
+        Reason::Outdated,
     ];
     assert_eq!(all.len(), REFUSAL_REASONS.len());
     for (r, name) in all.iter().zip(REFUSAL_REASONS) {

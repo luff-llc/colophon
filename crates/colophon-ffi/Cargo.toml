@@ -28,7 +28,7 @@ colophon-notes = { path = "../colophon-notes" }
 colophon-saved = { path = "../colophon-saved" }
 zeroize.workspace = true
 colophon-core = { path = "../colophon-core", version = "=0.8.0-dev" }
-colophon-law = { path = "../colophon-law", version = "=0.7.0" }
+colophon-law = { path = "../colophon-law", default-features = false, version = "=0.7.0" }
 serde_json.workspace = true
 uniffi = { version = "=0.32.2", default-features = false }
 

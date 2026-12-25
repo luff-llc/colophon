@@ -105,7 +105,7 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
 
 fn read_file(path: &str) -> CliResult<Value> {
     let text = std::fs::read_to_string(path).map_err(|e| usage(format!("{path}: {e}")))?;
-    serde_json::from_str(&text).map_err(|e| usage(format!("{path} is not JSON: {e}")))
+    crate::args::parse_json(&text).map_err(|e| usage(format!("{path} is not JSON: {e}")))
 }
 
 fn brief(path: Option<&str>) -> CliResult<Brief> {

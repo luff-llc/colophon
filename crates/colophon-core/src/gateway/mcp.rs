@@ -139,7 +139,7 @@ pub fn call_result(outcome: Result<&Value, &Value>) -> Value {
         Err(e) => (e.clone(), true),
     };
     json!({
-        "content": [{"type": "text", "text": value.to_string()}],
+        "content": [{"type": "text", "text": colophon_law::evidence::canonical(&value)}],
         "structuredContent": value,
         "isError": is_error,
     })
@@ -447,8 +447,8 @@ mod tests {
         assert_eq!(result["isError"], false);
         let text = result["content"][0]["text"].as_str().unwrap();
         assert_eq!(
-            text,
-            r#"{"ok":true,"result":{"effect":"written"},"tool":"notes__addNote"}"#
+            serde_json::from_str::<Value>(text).unwrap(),
+            json!({"ok": true, "result": {"effect": "written"}, "tool": "notes__addNote"})
         );
         assert_eq!(
             serde_json::from_str::<Value>(text).unwrap(),
