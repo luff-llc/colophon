@@ -655,10 +655,21 @@ pub(crate) struct FoldContext<'a> {
     pub unsettled: bool,
 }
 
+/// What knows the document a kind had at an authority sequence.
+pub(crate) trait KindsAt {
+    fn kind_at(&self, namespace: &str, name: &str, seq: u64) -> Option<&Kind>;
+}
+
+impl KindsAt for crate::v05::history::State {
+    fn kind_at(&self, namespace: &str, name: &str, seq: u64) -> Option<&Kind> {
+        Self::kind_at(self, namespace, name, seq)
+    }
+}
+
 /// The kinds in force where a suggestion of several records was made.
 #[derive(Clone, Copy)]
 pub(crate) struct Group<'a> {
-    pub state: &'a crate::v05::history::State,
+    pub state: &'a dyn KindsAt,
     pub namespace: &'a str,
     pub authority: u64,
 }
@@ -1443,12 +1454,26 @@ mod tests {
         assert!(matches!(Kind::parse(kind), Err(Failure::Malformed(_))));
     }
 
+    fn record_cases() -> Value {
+        serde_json::from_str(include_str!("../../../../conformance/1.0/records/kinds.json")).unwrap()
+    }
+    /// The rule a refusal names, or its code.
+    fn why(reason: &Value) -> Value {
+        match reason["code"] == "rule" || reason["code"] == "outdated" {
+            true => json!(reason["detail"].as_str().unwrap().split(':').next()),
+            false => reason["code"].clone(),
+        }
+    }
+    fn case_records(state: &KindState, kind: &str) -> Value {
+        let read = state.query("read", &json!({})).unwrap();
+        let rows = ["records", "items"].iter().flat_map(|of| read[of][kind].as_array().cloned().unwrap_or_default());
+        rows.map(|r| json!({"id": r["id"], "operation": r["updated"]["operation"], "value": r["value"]})).collect()
+    }
+
     /// The cases of `conformance/1.0/records`, which the second reader answers too.
     #[test]
     fn kinds_and_folds_have_the_answers_the_cases_name() {
-        let cases: Value =
-            serde_json::from_str(include_str!("../../../../conformance/1.0/records/kinds.json"))
-                .unwrap();
+        let cases = record_cases();
         for c in cases["documents"].as_array().unwrap() {
             let got = match Kind::parse(c["document"].clone()) {
                 Ok(_) => "ok",
@@ -1469,24 +1494,63 @@ mod tests {
                         kind: kinds.get("request"),
                         controller: o["controller"].as_bool().unwrap(),
                         accepter: o["accepter"].as_str(),
-                        position: None,
+                        ..FoldContext::default()
                     },
                 );
                 if let Some(row) = rejected {
-                    let reason = &row["reason"];
-                    let rule = reason["detail"].as_str().unwrap().split(':').next().unwrap();
-                    let named = reason["code"] == "rule" || reason["code"] == "outdated";
-                    let why = if named { json!(rule) } else { reason["code"].clone() };
-                    refused.insert(text("id").into(), why);
+                    refused.insert(text("id").into(), why(&row["reason"]));
                 }
             }
-            let read = state.query("read", &json!({})).unwrap();
-            let records: Vec<Value> = ["records", "items"]
-                .iter()
-                .flat_map(|of| read[of]["request"].as_array().cloned().unwrap_or_default())
-                .map(|r| json!({"id": r["id"], "operation": r["updated"]["operation"], "value": r["value"]}))
-                .collect();
-            assert_eq!(json!(records), c["records"], "{}", c["why"]);
+            assert_eq!(case_records(&state, "request"), c["records"], "{}", c["why"]);
+            assert_eq!(Value::Object(refused), c["refused"], "{}", c["why"]);
+        }
+    }
+
+    impl KindsAt for Kinds {
+        fn kind_at(&self, _: &str, name: &str, _: u64) -> Option<&Kind> {
+            self.get(name)
+        }
+    }
+
+    #[test]
+    fn suggestions_have_the_answers_the_cases_name() {
+        let cases = record_cases();
+        for c in cases["suggestions"].as_array().unwrap() {
+            let got = match suggest::read(&c["payload"], c["declared"].as_bool().unwrap()) {
+                Ok(_) => "ok",
+                Err(Failure::Malformed(_)) => "malformed",
+                Err(other) => panic!("{}: {other:?}", c["why"]),
+            };
+            assert_eq!(got, c["expect"], "{}", c["why"]);
+        }
+        for c in cases["groups"].as_array().unwrap() {
+            let kinds = Arc::new(Kinds::parse(c["kinds"].as_array().unwrap().clone()).unwrap());
+            let mut state = KindState::new(kinds.clone());
+            let mut refused = Map::new();
+            for (i, o) in c["operations"].as_array().unwrap().iter().enumerate() {
+                let text = |name: &str| o[name].as_str().unwrap();
+                let position = (i as u64 + 1, text("author").to_owned(), text("id").to_owned(), String::new());
+                let context = FoldContext {
+                    kind: kinds.get(text("kind")),
+                    controller: o["controller"].as_bool().unwrap(),
+                    accepter: o["accepter"].as_str(),
+                    position: Some(&position),
+                    group: Some(Group { state: &*kinds, namespace: "kitchen", authority: 0 }),
+                    ..FoldContext::default()
+                };
+                let view = op(text("kind"), position.0, text("author"), text("id"), o["payload"].clone());
+                let row = if text("kind") == suggest::KIND {
+                    let rows = state.apply_group(&view, context, false);
+                    let last = rows.last().filter(|row| row.get("refused").is_some());
+                    last.map(|row| json!({"child": rows.len() - 1, "why": why(&row["refused"])}))
+                } else {
+                    state.apply_with_rejection(&view, context).map(|row| why(&row["reason"]))
+                };
+                refused.extend(row.map(|row| (text("id").to_owned(), row)));
+            }
+            for (kind, records) in c["records"].as_object().unwrap() {
+                assert_eq!(case_records(&state, kind), *records, "{}: {kind}", c["why"]);
+            }
             assert_eq!(Value::Object(refused), c["refused"], "{}", c["why"]);
         }
     }
@@ -1504,8 +1568,8 @@ mod tests {
             let context = FoldContext {
                 kind: kinds.get("job"),
                 controller: false,
-                accepter: None,
                 position: position.as_ref(),
+                ..FoldContext::default()
             };
             let refused = state.apply_with_rejection(&op("job", clock, "ann", id, payload), context);
             refused.map(|r| r["reason"]["detail"].clone())
@@ -1544,7 +1608,7 @@ mod tests {
                 kind: Some(document),
                 controller: true,
                 accepter: None,
-                position: None,
+                ..FoldContext::default()
             },
         );
         state.apply(&op(
