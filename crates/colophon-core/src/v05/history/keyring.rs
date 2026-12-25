@@ -79,6 +79,7 @@ impl Keyring {
         Self::parse_of(value, min_slots, v1, true)
     }
     fn parse_of(value: Value, min_slots: usize, by_law: bool, counts_holders: bool) -> Result<Self> {
+        let v1 = by_law || !counts_holders;
         let raw = value.clone();
         let mut unknown = Unknown::default();
         let mut o = Obj::new(value, "keyring")?;
@@ -92,6 +93,9 @@ impl Keyring {
         for v in list {
             let c = Controller::parse(v, "keyring.controllers[]")?;
             unknown.0.extend(c.unknown().0.iter().cloned());
+            if v1 {
+                c.check_names()?;
+            }
             let id = c.id();
             require(
                 last.as_ref().is_none_or(|l| l < &id),
@@ -138,6 +142,10 @@ impl Keyring {
             unknown,
         };
         k.check_kept(min_slots, by_law)?;
+        if v1 {
+            let labels = k.slots.iter().filter_map(|slot| slot["label"].as_str());
+            labels.into_iter().try_for_each(|label| crate::v05::names::check_shown(label, 200))?;
+        }
         Ok(k)
     }
     /// §6.2's rules over the parsed keyring.

@@ -304,7 +304,10 @@ impl CombinedLibrary {
         )
     }
 
-    pub(crate) fn check_label(label: Option<&str>) -> Result<()> {
+    pub(crate) fn check_label(label: Option<&str>, v1: bool) -> Result<()> {
+        if v1 {
+            return label.map_or(Ok(()), |label| crate::v05::names::check_shown(label, 200));
+        }
         crate::v05::require(
             label.is_none_or(|label| (1..=200).contains(&label.len())),
             "the kept library's label must be 1–200 bytes",
@@ -1303,6 +1306,14 @@ fn units(k: &Keyring, ids: &[String], role: &Role) -> BTreeSet<String> {
 // ---------------------------------------------------------------------------------------------
 // Genesis.
 
+/// A library founded with a kind of key this version does not have is one of a later version,
+/// whatever else such a key holds: another algorithm has other points and other signatures.
+fn known_key_forms(genesis: &Value) -> Result<()> {
+    let keys = genesis["keyring"]["controllers"].as_array().into_iter().flatten();
+    let strange = keys.filter_map(|key| key["key"]["form"].as_str()).find(|form| !["raw", "webauthn"].contains(form));
+    strange.map_or(Ok(()), |form| Err(Failure::NewerFormat(format!("a key of the form {form:?}"))))
+}
+
 pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<State> {
     if e.seq != 1 || e.kind != "genesis" {
         return Err(malformed("seq 1 must be a genesis").into());
@@ -1310,6 +1321,9 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
     // The law counts seconds from 1970, and before that no grant would ever end.
     crate::v05::require(!e.is_v1() || e.issued >= 0, "a library is not founded before 1970")?;
     let v = &e.env.value;
+    if e.is_v1() {
+        known_key_forms(v)?;
+    }
     // Step 1 reads the keyring's controllers to bind the signer.
     let keyring = v.get("keyring").cloned().unwrap_or(Value::Null);
     let keyring = if e.is_v1() { Keyring::parse_founding(keyring)? } else { Keyring::parse(keyring, 1)? };
@@ -1399,6 +1413,9 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         (1..=200).contains(&label.len()),
         "label must be 1–200 bytes",
     )?;
+    if e.is_v1() {
+        crate::v05::names::check_shown(&label, 200)?;
+    }
     let ns = o.array("namespaces")?;
     let mut namespaces = Vec::new();
     for n in ns {
@@ -4399,7 +4416,7 @@ pub(super) fn other_immediate(s: &State, e: &Entry, signers: &[String], mut unde
             let label = fields.opt_string("label")?;
             fields.finish_closed()?;
             CombinedLibrary::check_address(&address)?;
-            CombinedLibrary::check_label(label.as_deref())?;
+            CombinedLibrary::check_label(label.as_deref(), s.is_v1())?;
             crate::v05::require(
                 &into != s.account(),
                 "the successor must be another library",

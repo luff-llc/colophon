@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { canonical, closed, need, own } from "./law.mjs";
 import { isNamespace } from "./epochs.mjs";
+import { isRecordKind } from "./terms.mjs";
 import { accepts, fits } from "../../translation/reader.mjs";
 
 /** What this reader knows of kind documents. A later `language` may hold anything else. */
@@ -29,8 +30,7 @@ export function readKind(document) {
   need(document !== null && typeof document === "object" && !Array.isArray(document), "a kind document");
   need(Buffer.byteLength(canonical(document)) <= KIND.largest, "a kind document's size");
   need(count(document.version), "versions start at 1");
-  need(typeof document.name === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(document.name) &&
-    !document.name.startsWith("colophon."), "a kind's name");
+  need(isRecordKind(document.name) && !document.name.startsWith("colophon."), "a kind's name");
   need(document.language === undefined || (count(document.language) && document.language > 1), "the first language is not written");
   if ((document.language ?? 1) > KIND.language) return false;
   closed(document, KIND.required, KIND.optional.filter((name) => name !== "rules" || document.version > 1));
@@ -227,7 +227,7 @@ export const childId = (suggestion, at) => createHash("sha256").update(`${SUGGES
  *  character, no line or paragraph separator, no mark of the writing direction. */
 export const isPlainLine = (v) => !/[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(v);
 /** A text that shows something: more than spaces and characters that draw nothing. */
-const isVisible = (v) => !/^[\p{White_Space}\p{Cc}\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]*$/u.test(v);
+export const isVisible = (v) => !/^[\p{White_Space}\p{Cc}\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]*$/u.test(v);
 
 /** Read a suggestion made in a section with declared kinds, or in one whose module compares versions itself. */
 export function readSuggestion(payload, declared) {
@@ -240,7 +240,7 @@ export function readSuggestion(payload, declared) {
   need(Array.isArray(children) && children.length >= 1 && children.length <= SUGGESTION.most, "how many children");
   for (const child of children) {
     closed(child, SUGGESTION.child.required, declared ? SUGGESTION.child.optional : []);
-    need(isText(child.kind) && /^[A-Za-z0-9._-]{1,128}$/.test(child.kind) && !child.kind.startsWith("colophon."), "a child's kind");
+    need(isRecordKind(child.kind) && !child.kind.startsWith("colophon."), "a child's kind");
     need(isObject(child.payload), "a child's payload");
     const { was = null, ifThere } = child;
     need(was === null || (isObject(was) && Object.keys(was).length > 0 &&

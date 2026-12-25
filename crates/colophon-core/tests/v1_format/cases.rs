@@ -836,6 +836,59 @@ fn statements(out: &mut Out) {
     c.write(out, "statement");
 }
 
+/// A name in a law has one form, so that another form can be given a meaning later.
+fn names_in_laws(out: &mut Out) {
+    let (a, b) = (A.clone(), B.clone());
+    let mut c = Case::new(
+        "The names in a law",
+        "A key is named by its ID, 32 hex digits, and an account by its own, 64 hex digits or those of an owned account after an a. An act, in a law or a statement, is 1 to 1024 visible ASCII characters. A grant's id is 1 to 200 bytes on one plain line that show something; after home: it is a member's ID. What starts with colophon. is for a later version, but for the grant colophon.rekey.",
+        &a,
+    );
+    let good = law(key(&a));
+    let open = |rule: Value| with(&good, json!({"use": {"either": [key(&a), rule]}}));
+    let act = |act: &str| with(&good, json!({"grants": [grant("reader", key(&b), &[act])]}));
+    let level = |act: &str| with(&good, json!({"levels": {act: "use"}}));
+    let id = |id: &str| with(&good, json!({"grants": [grant(id, key(&b), &["read"])]}));
+    let hex = |n: usize| "a".repeat(n);
+    let keys = ["", "rule:x", "constructor", &hex(31), &hex(33), &"A".repeat(32), &hex(64)].map(|k| open(json!({"key": k})));
+    let accounts = ["", "constructor", &hex(63), &format!("b{}", hex(64)), &hex(66), &"A".repeat(64)].map(|x| open(account(x, "use")));
+    let acts = ["", "a b", "\u{e9}", "a\nb", "colophon.accept", "colophon.", &"x".repeat(1_025)];
+    let ids = ["", " ", "a\nb", "\u{202e}a", "\u{200b}", "colophon.", "colophon.rekeys", "home:", "home:x", &format!("home:{}", "A".repeat(32)), &"x".repeat(201)];
+    let bad = keys.into_iter().chain(accounts).chain(acts.map(act)).chain(acts.map(level)).chain(ids.map(id));
+    for l in bad {
+        c.refuse(c.sign(&c.change("amend", &l, sg![a], 60)), "malformed");
+    }
+    // The law of an account the library owns is held to the same.
+    let mut owned = law(json!({"key": "constructor"}));
+    owned["amend"] = account(&c.id(), "amend");
+    let mut e = c.change("amend", &good, sg![a], 60);
+    let named = account_of(&owned, "app");
+    e.fields["accounts"] = json!({named.clone(): owned});
+    e.fields["founded"] = json!({named: "app"});
+    c.refuse(c.sign(&e), "malformed");
+    for l in [open(json!({"key": hex(32)})), open(account(&hex(64), "use")), open(account(&hex(65), "use"))] {
+        c.amend(&l, sg![a], 90);
+    }
+    let longest = "~".repeat(1_024);
+    for l in [act(&longest), level(&longest), id("Ada\u{2019}s notes"), id("agent:\u{1f4d6}"), id(&"x".repeat(200)), id("rekey.colophon.")] {
+        c.amend(&l, sg![a], 90);
+    }
+    let (home, l, item) = c.homed(&good, json!({"serves": ["home"]}));
+    let mut e = c.change("amend", &l, sg![a], 100);
+    e.fields["members"] = json!([item]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(home.id.clone());
+    for name in ["", "a b", "\u{e9}", &"x".repeat(1_025)] {
+        c.refuse(c.sign(&c.act("act", name, sg![a], 110)), "malformed");
+    }
+    // A statement may name an act that no law can: it is only ever the default level's.
+    let env = c.sign(&c.act("act", "colophon.accept", sg![a], 110));
+    c.receipts.push(c.receipt(&home, &env, 110));
+    c.accept(env);
+    c.write(out, "names-in-a-law");
+}
+
 fn laws(out: &mut Out) {
     let (a, b) = (A.clone(), B.clone());
     let mut c = Case::new(
@@ -868,6 +921,16 @@ fn laws(out: &mut Out) {
         // An act can always be given a level, and a level's name stands before a colon.
         json!({"grants": [with(&g, json!({"acts": ["read \"all\""]}))]}),
         json!({"veto": at_least(9_007_199_254_740_992, &[key(&b)])}),
+        // More than there are is nobody, and none of them is anyone: each has its own word.
+        json!({"veto": at_least(2, &[key(&b)])}),
+        json!({"use": at_least(0, &[key(&b)])}),
+        json!({"use": at_least(1, &[])}),
+        json!({"use": at_least(2, &[key(&a), key(&a)])}),
+        json!({"sensitive": {"both": [key(&a), at_least(1, &[key(&b), key(&b)])]}}),
+        // Everyone may use a library, and nobody at all may not change its law.
+        json!({"amend": "anyone"}),
+        json!({"veto": "anyone"}),
+        json!({"recovery": {"either": [key(&b), "anyone"]}}),
     ] {
         bad.push(with(&good, change));
     }
@@ -877,15 +940,14 @@ fn laws(out: &mut Out) {
         let rule = (0..31).fold(inner, |inner, _| at_least(1, &[inner, json!("nobody")]));
         with(&good, json!({"use": rule}))
     };
-    bad.extend([deep(key(&a)), with(&good, json!({"version": 2, "later": deep(json!("nobody"))["use"], "more": deep(key(&a))["use"]}))]);
+    bad.extend([deep(key(&a)), with(&good, json!({"version": 2, "later": deep(json!("anyone"))["use"], "more": deep(key(&a))["use"]}))]);
     for l in bad {
         c.refuse(c.sign(&c.change("amend", &l, sg![a], 60)), "malformed");
     }
-    c.amend(&deep(json!("nobody")), sg![a], 90);
+    c.amend(&deep(json!("anyone")), sg![a], 90);
     c.amend(&good, sg![a], 120);
-    // More than there are is nobody, and the most a count may be.
-    c.amend(&with(&good, json!({"veto": at_least(9_007_199_254_740_991, &[key(&b)])})), sg![a], 130);
     c.write(out, "law-file");
+    names_in_laws(out);
 
     let mut c = Case::new(
         "A law in a later version of the language",
@@ -2075,7 +2137,7 @@ fn departures(out: &mut Out) {
         "The holder of a grant ends it by its own word: leave names the grant and its since. Nobody else can, and nobody's permission is needed; a grant that anyone holds is nobody's to end. The law and its revision stay; the grant no longer counts, though the text still has it. A member's own membership is the grant with its ID, and removed says what is kept of it.",
         &a,
     );
-    let open = [grant("open", json!("anyone"), &["read"]), grant("wide", at_least(0, &[key(&a)]), &["read"])];
+    let open = [grant("open", json!("anyone"), &["read"]), grant("wide", json!({"either": [key(&a), "anyone"]}), &["read"])];
     let l = with(&law(key(&a)), json!({"grants": [member_grant(&agent), open[0], open[1]]}));
     let mut e = c.change("amend", &l, sg![a], 60);
     e.fields["members"] = json!([agent_item(&c.id(), &agent)]);

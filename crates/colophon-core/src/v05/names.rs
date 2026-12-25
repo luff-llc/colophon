@@ -80,6 +80,15 @@ pub fn shown_name(name: &str) -> String {
     words.chars().take(59).chain(['…']).collect()
 }
 
+/// Refuse a name that people are shown and that a 1.0 library is to hold for good: 1 to `most` bytes on one plain line,
+/// with something in it to see.
+pub(crate) fn check_shown(name: &str, most: usize) -> Result<()> {
+    if name.is_empty() || name.len() > most || is_blank(name) {
+        return Err(malformed(format!("a name shows something and takes at most {most} bytes")));
+    }
+    check_label(name)
+}
+
 /// Refuse a new label that [`shown`] would change. Only for what is being let in: a library that already holds one
 /// still opens.
 pub fn check_label(label: &str) -> Result<()> {

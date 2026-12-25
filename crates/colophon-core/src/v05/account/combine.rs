@@ -263,7 +263,7 @@ impl Account {
         )?;
         require(self.id() != &into, "the successor must be another library")?;
         CombinedLibrary::check_address(&address)?;
-        CombinedLibrary::check_label(label.as_deref())?;
+        CombinedLibrary::check_label(label.as_deref(), self.d.auth.state().is_v1())?;
         let issued = self.now_ms.max(self.d.auth.state().last_issued_ms());
         let kind = Kind::LibraryCombined(CombinedLibrary {
             into,

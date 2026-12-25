@@ -358,10 +358,11 @@ fn given_twice(out: &mut Out) {
 fn named_like_code(out: &mut Out) {
     let mut c = Case::new(
         "Names a program may have uses of its own for",
-        "A namespace, an account and an act are only text: a reader never finds more under a name than the history put there.",
+        "A namespace and an act are only text: a reader never finds more under a name than the history put there.",
         &A,
     );
-    let l = c.next(json!({"sensitive": {"either": [key(&*A), account("constructor", "use")]}}));
+    let mut l = c.next(json!({}));
+    l["levels"]["constructor"] = json!("sensitive");
     c.amend(&l, sg![A], 60);
     let mut e = c.change("amend", &l, sg![A], 70);
     e.statement["seen"] = seen_list(&[(&c.id(), c.revision()), ("constructor", 1)]);
@@ -369,8 +370,8 @@ fn named_like_code(out: &mut Out) {
     c.answer(sg![B], "constructor", 70, false);
     c.answer(sg![A], "constructor", 70, true);
     // One entry adds a namespace, and the next makes its second epoch.
-    for (n, name) in ["__proto__", "constructor"].into_iter().enumerate() {
-        let at = 80 + 10 * n as i64;
+    {
+        let (name, at) = ("constructor", 80);
         let (first, second) = (epoch_in(&c, name, 1), epoch_in(&c, name, 2));
         let checks = [&first, &second].map(|e| e["check"].as_str().unwrap().to_owned());
         let env = plain(&c, "namespace.add", adds(first), sg![A], at);

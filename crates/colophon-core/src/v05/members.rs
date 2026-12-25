@@ -248,6 +248,12 @@ impl Request {
             unknown: sink,
         })
     }
+
+    /// Whether its label, and its operator if it names one, are names a 1.0 library takes.
+    pub(crate) fn check_names(&self) -> Result<()> {
+        super::names::check_shown(&self.label, 200)?;
+        self.operator.as_deref().map_or(Ok(()), |operator| super::names::check_shown(operator, 200))
+    }
 }
 
 /// One epoch object, as used in `shares` and `epochs` (§11.1): `{namespace, epoch, seals}`

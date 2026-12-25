@@ -40,11 +40,25 @@ pub fn record_act(namespace: &str, act: RecordAct) -> Act {
     format!("{namespace}.{}", act.name())
 }
 
+/// Whether every part between two dots starts with a letter or a digit, so that no name is a path
+/// (`..`) or seems to end where it doesn't.
+pub fn dotted(name: &str) -> bool {
+    name.split('.').all(|part| part.starts_with(|c: char| c.is_ascii_alphanumeric()))
+}
+
+/// Whether a text can name a namespace: 1 to 128 lowercase ASCII letters, digits, `.` and `_`, each
+/// part between two dots starting with a letter or a digit.
+pub fn is_namespace(name: &str) -> bool {
+    name.len() <= 128
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_')
+        && dotted(name)
+}
+
 /// The namespace and record act an act string names, if it is one.
 pub fn parse_record_act(act: &str) -> Option<(&str, RecordAct)> {
     let (namespace, last) = act.rsplit_once('.')?;
     let which = RecordAct::ALL.into_iter().find(|a| a.name() == last)?;
-    (!namespace.is_empty()).then_some((namespace, which))
+    is_namespace(namespace).then_some((namespace, which))
 }
 
 /// How much of a namespace a holder may use. Each includes the one before: whoever may propose

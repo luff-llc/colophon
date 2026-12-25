@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod asking;
 mod handing;
 mod leaving;
+mod naming;
 mod ruling;
 mod writing;
 
@@ -2008,6 +2009,13 @@ impl State {
         };
         let told = Signable::parse(&fields.value("statement")?)
             .map_err(|e| malformed(e.to_string()))?;
+        if self.is_v1() {
+            match &told {
+                Signable::Joint(s) => s.parts.iter().try_for_each(|(_, act)| naming::check_act(act))?,
+                Signable::Single(model::Statement { what: model::What::Act(act), .. }) => naming::check_act(act)?,
+                _ => {}
+            }
+        }
         let statement = match (operation.as_str(), told) {
             ("act", told @ Signable::Joint(_)) | ("leave", told @ Signable::Leave(_)) => {
                 return self.apply_together(entry, &told, fields, pending, heads, now_ms);
@@ -2044,6 +2052,9 @@ impl State {
             carried_keys.push(value.clone());
             let c = Controller::parse(value, "keys[]")?;
             require(c.unknown().is_empty(), "unreadable law key descriptor")?;
+            if self.is_v1() {
+                c.check_names()?;
+            }
             require(
                 !self.is_v1() || !c.has(&Role::Sign),
                 "a key that signs calls alone is no part of a law",
@@ -2200,6 +2211,9 @@ impl State {
                 };
                 let law = match file::open_law_value(&value) {
                     file::Reading::Law(law) => {
+                        if self.is_v1() {
+                            naming::check_names(&law)?;
+                        }
                         let canonical_law = file::law_json_normal(&law);
                         require(canonical_law == value, "expected the canonical law file")?;
                         require(
@@ -2870,6 +2884,9 @@ impl State {
                 complete: false,
             };
             let g = crate::v05::members::Grant::parse(Obj::new(item, "members[]")?, ctx)?;
+            if self.is_v1() {
+                g.request.check_names()?;
+            }
             g.unknown.check()?;
             let home = g.terms.serves_home();
             require(
@@ -2987,6 +3004,7 @@ impl State {
                 "an owned law at its last revision",
             )?;
             if self.is_v1() {
+                naming::check_names(&law)?;
                 let new = !self.constitution.owned.contains_key(&id);
                 require(
                     new == founded.contains_key(&id),

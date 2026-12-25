@@ -141,7 +141,7 @@ pub fn cases(out: &mut Out) {
 fn addresses_of_homes(out: &mut Out) {
     let good = [
         ("other-letters-in-ascii", "https://xn--bcher-kva.example/kept"), ("no-path", "https://home.example"),
-        ("two-slashes", "https://home.example//kept"), ("a-percent-sign-in-the-path", "https://home.example/%zz"),
+        ("last-slash", "https://home.example/kept/"), ("every-sign-in-the-path", "https://home.example/Kept_1/~a.b-c/..."),
     ];
     for (name, address) in good {
         let mut c = library("The address of a home", TEXT);
@@ -160,6 +160,8 @@ fn addresses_of_homes(out: &mut Out) {
     let bad = [
         "", "http://home.example/kept", "HTTPS://home.example/kept", "https:/home.example/kept", "https://", "https:///kept",
         "https://user@home.example/kept", "https://home.example/kept?x=1", "https://home.example/kept#x",
+        "https://home.example//kept", "https://home.example/%2e", "https://home.example/a/../kept", "https://home.example/.",
+        "https://home.example/kept//", "https://home.example/a;b",
         "https://home.example\\kept", " https://home.example/kept", "https://home.example/a b", "https://home.example/kept\n",
         "https://home.example/a\u{7f}b", "https://home.example\u{85}/kept", "https://home.example/a\u{a0}b",
         "https://home.example/a\u{200b}b", "https://home.example/a\u{202e}b", "https://home.example/a\u{2028}b",
@@ -167,7 +169,7 @@ fn addresses_of_homes(out: &mut Out) {
         "https://home.example:8443/kept", "https://home.example:/kept", "https://home.example/@kept", "https://../kept",
         "https://home%2e.example/kept", "https://home.example./kept", "https://-home.example/kept", &long,
     ];
-    let refused = [("address-refused", &bad[..18]), ("address-refused-host", &bad[18..])];
+    let refused = [("address-refused", &bad[..24]), ("address-refused-host", &bad[24..])];
     for (name, bad) in refused {
         refuses_addresses(out, name, bad, &long[..512]);
     }

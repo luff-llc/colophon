@@ -13,7 +13,7 @@ import {
 } from "./law.mjs";
 import { isNamed, isNamespace, readEpoch } from "./epochs.mjs";
 import { ACCESS, HOST, RP, covered, date, isAddress, isAudience, readTerms, rising } from "./terms.mjs";
-import { isPlainLine, readDeclaration, updateKind } from "./kinds.mjs";
+import { isPlainLine, isVisible, readDeclaration, updateKind } from "./kinds.mjs";
 
 const ROLES = ["approve", "control", "recover", "sign"];
 
@@ -32,6 +32,8 @@ export const FORK = { act: "law.settle", kept: ["seq", "digest"] };
 const DOMAIN = "colophon-law/v1";
 const KEY_DOMAIN = "colophon-law/key/v1";
 const MARKER = "colophon/authority/6";
+/** An act a law or a statement of a 1.0 library names. */
+const isAct = (act) => /^[!-~]{1,1024}$/.test(act);
 const LATER = /^colophon\/authority\/([7-9]|[1-9][0-9]{1,8})$/;
 const EARLIER = "colophon/authority/5";
 /** Text of this form: a list with such a text in it is none. */
@@ -163,6 +165,8 @@ const sized = (t, most) => typeof t === "string" && Buffer.byteLength(t) >= 1 &&
 const isPlatformOrigin = (o) => sized(o, 512) && /^(?!https?:)[!-~]*$/.test(o);
 
 const FORMS = ["raw", "webauthn"];
+/** A name people are shown: one plain line of 1 to `most` bytes, with something in it to see. */
+const isShown = (v, most) => sized(v, most) && isPlainLine(v) && isVisible(v);
 
 function readController(c, later) {
   // In a first entry a field nobody knows may be a newer version's; anywhere else it is wrong.
@@ -172,8 +176,7 @@ function readController(c, later) {
   };
   closed(c, ["key", "label", "roles"], ["holder", "verification", "audiences"]);
   const [raw, webauthn] = FORMS.map((form) => c.key?.form === form);
-  need(raw || webauthn || (later && typeof c.key?.form === "string"), "key form");
-  if (!raw && !webauthn) later.push(c.key.form);
+  need(raw || webauthn, "key form");
   need(!(raw ? ["rp", "credential", "origins", "authorityOrigins"] : webauthn ? ["agreement"] : []).some((f) => Object.hasOwn(c.key, f)),
     "a field of the other form");
   closed(c.key, webauthn ? ["form", "signing", "rp", "credential"] : ["form", "signing"],
@@ -191,7 +194,7 @@ function readController(c, later) {
     need(authorityOrigins === undefined || (rising(authorityOrigins, 32) && authorityOrigins.every((o) =>
       origins?.includes(o) || (isWeb(o) && (o.slice(8) === rp || o.endsWith(`.${rp}`))))), "authorityOrigins");
   }
-  need(sized(c.label, 200), "label");
+  need(isShown(c.label, 200), "label");
   need(rising(c.roles, later ? Infinity : ROLES.length), "roles");
   const strange = c.roles.filter((r) => !ROLES.includes(r));
   later?.push(...strange);
@@ -199,7 +202,7 @@ function readController(c, later) {
   need(c.roles.includes("sign") ? c.roles.length === 1 && rising(c.audiences, 32) && c.audiences.every(isAudience)
     : c.audiences === undefined, "a key that signs calls, and nothing else, has audiences");
   need(c.verification === undefined || (c.verification === true && !raw), "verification");
-  need(c.holder === undefined || sized(c.holder, 64), "holder");
+  need(c.holder === undefined || isShown(c.holder, 64), "holder");
   return { id: keyId(points[0]), points, value: c };
 }
 
@@ -345,7 +348,7 @@ function readSlots(slots, controllers) {
     need(Array.isArray(slot.controllers) && new Set(slot.controllers).size === slot.controllers.length, "a slot's keys");
     const named = slot.controllers.map((id) => controllers.find((c) => c.id === id)?.value);
     need(named.every((c) => c && !c.roles.includes("sign")), "a slot of a key that is not a controller");
-    need(sized(slot.label, 200), "label");
+    need(isShown(slot.label, 200), "label");
     need(kind === "sealed" || bytes(slot.box).length === 60, "box");
     if (kind !== "combined") {
       need(named.length === 1, "one key");
@@ -365,6 +368,9 @@ function genesis(e, now) {
   if (e.body.protocol !== MARKER) throw new NotRead("a library founded before 1.0");
   need(e.body.kind === "genesis", "a history starts with a genesis");
   need(e.issued >= 0, "founded before 1970, from when the law counts its seconds");
+  // Another algorithm has other points and other signatures, so nothing else of the key is looked at.
+  const given = Array.isArray(e.body.keyring?.controllers) ? e.body.keyring.controllers : [];
+  need(given.every((c) => typeof c?.key?.form !== "string" || FORMS.includes(c.key.form)), "a key of another form", "newerFormat");
   const later = [];
   open(e.body, [...HEADER, "keyring"], later, ["label", "namespaces"]);
   const ring = e.body.keyring;
@@ -400,7 +406,7 @@ function genesis(e, now) {
   need(controllers.every((c) => c.id === e.body.by || e.additions.some((v) => v.signer === c.id)), "an unproven key", "badSignature");
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
   need(later.length === 0, `something this version does not have: ${later}`, "newerFormat");
-  need(sized(e.body.label, 200), "label");
+  need(isShown(e.body.label, 200), "label");
   const sections = e.body.namespaces;
   need(Array.isArray(sections) && sections.length <= 64 && sections.every((n) => isNamespace(n) && !n.startsWith("colophon.")), "namespaces");
   need(sections.every((n, i) => i === 0 || sections[i - 1] < n), "namespaces rise");
@@ -569,6 +575,31 @@ function votes(e, keys) {
   });
 }
 
+/**
+ * The names in a law a library takes, for itself or for an account it owns. Its language takes any text; here each has one
+ * form, and nobody at all can't change a law, recover it or stop a change. */
+function checkNames(law) {
+  const check = (rule) => {
+    if (rule.key !== undefined) need(KEY_ID.test(rule.key), "a key by its ID");
+    if (rule.account !== undefined) need(/^a?[0-9a-f]{64}$/.test(rule.account), "an account by its ID");
+    if (rule.atLeast !== undefined) {
+      need(rule.atLeast >= 1 && rule.atLeast <= rule.of.length, "a count of a list that long");
+      need(new Set(rule.of.map(canonical)).size === rule.of.length, "a rule twice in a list");
+    }
+    (rule.of ?? rule.both ?? rule.either ?? []).forEach(check);
+  };
+  const ours = (act) => isAct(act) && !act.startsWith("colophon.");
+  RULES.forEach((name) => check(law[name]));
+  need(["amend", "veto", "recovery"].every((name) => !speaks({}, [], law[name])), "open to anyone");
+  need(Object.keys(law.levels).every(ours), "an act's name");
+  for (const { id, holder, acts } of law.grants) {
+    need(isShown(id, 200) && (id === "colophon.rekey" || !id.startsWith("colophon.")), "a grant's name");
+    need(!id.startsWith("home:") || KEY_ID.test(id.slice(5)), "a home's grant");
+    check(holder);
+    need(acts.every(ours), "an act's name");
+  }
+}
+
 function readOwned(s, accounts, founded, libraries) {
   if (founded !== undefined) {
     need(founded !== null && typeof founded === "object" && !Array.isArray(founded), "founded");
@@ -594,6 +625,7 @@ function readOwned(s, accounts, founded, libraries) {
       continue;
     }
     need(same(law, file), "the normal form of the law");
+    checkNames(law);
     need(id !== s.library && !Object.hasOwn(libraries, id), "another library's ID");
     need(same(law.amend, { account: s.library, level: "amend" }) && law.recovery === "nobody", "amended elsewhere");
     const isNew = !Object.hasOwn(s.owned, id);
@@ -697,9 +729,13 @@ function changeKind(s, e, world) {
 
 /** Does the law let a member read, propose in or write a namespace its terms list? Its own grant may
  * hold it to less, and a key that an owned account runs on has only what the library lets that account do. */
+const isRecordAct = (act) => {
+  const [, section] = /^(.*)\.(read|propose|write|accept)$/s.exec(act) ?? [];
+  return isNamespace(section);
+};
 export function mayUseRecords(s, world, id, namespace, need, at, voices = []) {
   const own = lawOf(s).grants.find((g) => g.id === id && g.acts.includes("member"));
-  if (own?.acts.some((a) => /.\.(read|propose|write|accept)$/s.test(a)) && !own.acts.includes(`${namespace}.${need}`)) return false;
+  if (own?.acts.some(isRecordAct) && !own.acts.includes(`${namespace}.${need}`)) return false;
   const runs = Object.values(s.owned).some((l) => [...keysOf(l.use), ...keysOf(l.sensitive)].includes(id));
   return !runs || permits(world, [id, ...voices], s.library, `${namespace}.${need}`, seconds(at));
 }
@@ -791,7 +827,7 @@ function combine(s, e, world) {
   need(DIGEST.test(b.into) && b.into !== s.library, "another library");
   need(isAddress(b.address), "address");
   need(date(b.at) === e.issued, "at is the entry's own time");
-  need(!Object.hasOwn(b, "label") || sized(b.label, 200), "label");
+  need(!Object.hasOwn(b, "label") || isShown(b.label, 200), "label");
   return { ...s, combined: b.into };
 }
 /** A library that named another one and gave itself the law under which nobody may do anything. */
@@ -804,7 +840,7 @@ function renew(s, e, world) {
   const { body: b } = e;
   const signers = signersOf(s, e);
   const may = (act) => permitted(s, world, signers, s.library, act, e.asked);
-  if (Object.hasOwn(b, "expires")) throw new NotRead("a later end");
+  need(!Object.hasOwn(b, "expires"), "a later end is given by a change of law");
   const renews = may("renew");
   if (renews === "unknown") throw new Stopped("it turns on a rule this reader cannot run");
   if (renews === "no") decided(may("rekey"), "not permitted");
@@ -894,6 +930,7 @@ function readMembers(s, items, admits, issued) {
     const b = r.body;
     const { points, terms: asked, known } = readAsked(b);
     need(signed(points[0], r.raw, r.signature, "ieee-p1363"), "request", "badSignature");
+    need(isShown(b.label, 200) && (b.operator === undefined || isShown(b.operator, 200)), "names people are shown");
     need(b.account === s.library, "a request to another library");
     need(Object.hasOwn(item, "terms") && Object.hasOwn(item, "shares"), "a member");
     const terms = readTerms(item.terms);
@@ -1110,6 +1147,7 @@ function applyLaw(s, e, evidence, now) {
   const act = operation === "act";
   const b = source.body;
   const statement = readStatement(b.statement, operation);
+  need((statement.parts ?? [statement]).every((p) => p.act === undefined || isAct(p.act)), "an act's name");
   if (statement.shape === "joint" || operation === "leave") return applyTogether(s, e, statement, world, evidence, now);
   need(statement.domain === DOMAIN && statement.target === s.library, "another domain or library");
   const everyday = act && levelOf(s.law, statement.act ?? "") === "use";
@@ -1212,6 +1250,7 @@ function applyLaw(s, e, evidence, now) {
   let later;
   try {
     need(same(readLaw(b.law), b.law), "the normal form of the law");
+    checkNames(b.law);
   } catch (error) {
     if (error.code !== "newerFormat") throw error;
     later = error;

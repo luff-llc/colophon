@@ -1,21 +1,22 @@
 //! Terms (§10): fields, conditions, narrowing and request coverage.
 use super::encoding::{byte_len_in, canonical, compare_numbers, date, Obj};
 use super::{malformed, require, Result, Unknown};
+use colophon_law::modules::grants;
 use serde_json::{Number, Value};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-/// Namespace grammar (§8.2): 1–128 bytes of lowercase ASCII letters, digits, `.` and `_`.
+/// Namespace grammar (§8.2).
 pub fn valid_namespace(s: &str) -> bool {
-    byte_len_in(s, 1, 128)
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_')
+    grants::is_namespace(s)
 }
-/// Record kind grammar (§10.1): 1–128 bytes of `A–Z a–z 0–9 . _ -`.
+/// Record kind grammar (§10.1): 1–128 bytes of `A–Z a–z 0–9 . _ -`, each part between two dots
+/// starting with a letter or a digit.
 pub fn valid_kind(s: &str) -> bool {
     byte_len_in(s, 1, 128)
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+        && grants::dotted(s)
 }
 /// Purpose grammar (§10.1): 1–128 bytes of `A–Z a–z 0–9 . _ : / -`.
 pub fn valid_purpose(s: &str) -> bool {
@@ -25,19 +26,26 @@ pub fn valid_purpose(s: &str) -> bool {
 }
 /// Audience grammar (§10.1): 1–512 printable ASCII bytes, either an `https://` URL whose
 /// host follows the `rp` grammar, with an optional path and no port, query, fragment or user
-/// information, or a `urn:` URI.
+/// information, or a `urn:` URI. A path is written in one way: segments of `A–Z a–z 0–9 - . _ ~`,
+/// none empty, `.` or `..`, and a last slash or none. A server that resolves `..` or decodes `%2e`
+/// would else be asked at one address and signed for at another.
 pub fn valid_audience(s: &str) -> bool {
-    if !byte_len_in(s, 1, 512) || !super::descriptor::is_printable(s) {
+    if !byte_len_in(s, 1, 512) {
         return false;
     }
     if let Some(rest) = s.strip_prefix("https://") {
-        let (host, path) = match rest.find('/') {
-            Some(i) => (&rest[..i], &rest[i..]),
-            None => (rest, ""),
-        };
-        return super::descriptor::valid_rp(host) && !path.bytes().any(|b| b"?#@\\".contains(&b));
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let path = path.strip_suffix('/').unwrap_or(path);
+        return super::descriptor::valid_rp(host)
+            && (path.is_empty() && !rest.ends_with("//")
+                || path.split('/').all(|part| !matches!(part, "" | "." | "..") && part.bytes().all(unreserved)));
     }
-    s.strip_prefix("urn:").is_some_and(|r| !r.is_empty())
+    s.strip_prefix("urn:").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b == b':' || unreserved(b)))
+}
+
+/// The characters an address holds that need no escaping.
+fn unreserved(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"-._~".contains(&b)
 }
 
 /// The address of a home: an `https://` audience, because its signed calls name it. People are
@@ -518,12 +526,12 @@ impl Terms {
             let Value::Array(items) = s else {
                 return Err(malformed("serves must be an array"));
             };
-            require(!items.is_empty(), "serves must not be empty")?;
+            require((1..=8).contains(&items.len()), "serves holds 1 to 8 names")?;
             for item in &items {
                 match item {
                     Value::String(x) if x == "home" => {}
-                    Value::String(x) => unknown.push(format!("terms.serves={x}")),
-                    _ => return Err(malformed("serves entries must be strings")),
+                    Value::String(x) if valid_purpose(x) => unknown.push(format!("terms.serves={x}")),
+                    _ => return Err(malformed("serves holds names, written as a purpose is")),
                 }
             }
             let mut seen = BTreeSet::new();
@@ -700,7 +708,9 @@ mod tests {
     #[test]
     fn grammar() {
         assert!(valid_audience(AUD));
-        assert!(valid_audience("urn:example:x"));
+        for good in ["urn:example:x", "https://a", "https://a/", "https://a/b/", "https://a/...", "https://a/B/~c_1.d-e"] {
+            assert!(valid_audience(good), "{good}");
+        }
         for bad in [
             "http://a",
             "https://a:1",
@@ -710,6 +720,14 @@ mod tests {
             "urn:",
             "https://u@a",
             "urn:a b",
+            "urn:a/b",
+            "https://a//",
+            "https://a//b",
+            "https://a/b//",
+            "https://a/./b",
+            "https://a/..",
+            "https://a/%2e",
+            "https://a/b;c",
         ] {
             assert!(!valid_audience(bad), "{bad}");
         }
@@ -721,6 +739,10 @@ mod tests {
         assert!(
             valid_namespace("reading.books") && !valid_namespace("Notes") && !valid_namespace("")
         );
+        for bad in [".", "..", "a..b", ".a", "a.", "_a", "a._b"] {
+            assert!(!valid_namespace(bad) && !valid_kind(bad), "{bad}");
+        }
+        assert!(valid_namespace("0a.b_") && valid_kind("Note-1.b") && !valid_kind("-a"));
     }
 
     #[test]
