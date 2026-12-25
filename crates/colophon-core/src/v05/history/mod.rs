@@ -611,6 +611,12 @@ impl Persisted {
         folder.step(s, entry)
     }
 
+    /// Whether the history would end at `entry`, with no fork left, if it were recorded now.
+    fn would_end_at(&self, objects: &Objects, entry: &Entry, now_ms: i64) -> bool {
+        let (verdict, _) = replay_recording(objects, self, now_ms, Some(entry));
+        verdict.stop.is_none() && verdict.branch.last() == Some(&entry.env.digest)
+    }
+
     /// Whether `entry`, right after `s`, is valid or not by the time its ordering home records it.
     fn turns_on_recording(&self, s: &State, entry: &Entry, now_ms: i64) -> bool {
         let awaits = || matches!(self.preview(s, entry, None, now_ms), Err(state::Outcome::Held(_)));
@@ -1053,6 +1059,11 @@ fn lost_conflict(
 /// The verifier: every held object parsed and the history folded, resuming from the checkpoint
 /// where that is safe. Also says whether it resumed the checkpoint's state.
 fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Verdict, bool) {
+    replay_recording(objects, persisted, now_ms, None)
+}
+
+/// [`replay_resumed`] as it would be with this entry recorded now, for a home about to sign that.
+fn replay_recording(objects: &Objects, persisted: &Persisted, now_ms: i64, entry: Option<&Entry>) -> (Verdict, bool) {
     let incoming = objects;
     let all_objects = merged_objects(objects, persisted);
     let objects = &all_objects;
@@ -1121,6 +1132,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         });
     }
     let mut pending = state::Pending::parse(&objects.pending);
+    pending.recording = entry.map(|e| (e.env.digest.clone(), now_ms));
     pending.carried(by_seq.values().flatten().flatten());
     let heads = state::HeadSet::parse(&objects.heads);
     let mut verdict = Verdict {

@@ -6,7 +6,7 @@
 use super::epochs::{epoch, fstr_of, library, made, plain, NS};
 use super::*;
 use colophon_core::v05::encoding::parse_date;
-use colophon_core::v05::history::home::{admit, finish_receipt, HomeState};
+use colophon_core::v05::history::home::{admit, finish_receipt, HomeState, Refusal};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
 
 const CARRIED: &str = "A law names a rule by the SHA-256 of its document and the settings it is used under. The entry that first brings a law naming it, for the library or an account it owns, carries the document in rules, by that digest. rules holds nothing its laws do not name, and is left out when it would be empty. The history keeps every document it carried. A document is any JSON object that says its format and its engine as text, with whole numbers, in at most 65536 bytes. A law asks at most 64 rules, the same document under other settings being another.";
@@ -180,6 +180,13 @@ fn a_home_records_a_settle_by_the_law_before_the_fork() {
     let settle = bytes(&c.sign(&c.settling(4, sg![A], CLOSED - 10)));
     let digest = sha(&body_of(&serde_json::from_slice(&settle).unwrap()));
     let clock = |seconds: i64| parse_date(&ts(seconds)).unwrap();
+    let refused = [
+        ("it names another place", bytes(&c.sign(&c.settling(3, sg![A], CLOSED - 10)))),
+        ("its signer may no longer change the law", bytes(&c.sign(&c.settling(4, sg![K1], CLOSED - 10)))),
+        ("its signer never could", bytes(&c.sign(&c.settling(4, sg![AGENT_K], CLOSED - 10)))),
+    ];
+    let same = c.law.clone();
+    let next = bytes(&c.sign(&c.change("amend", &same, sg![A], CLOSED - 9)));
     // Each side is covered by the head of one home.
     let heads = [c.head(&ordering, OPEN + 20), other.head(&copies, OPEN + 20)];
     let held = Objects {
@@ -197,9 +204,25 @@ fn a_home_records_a_settle_by_the_law_before_the_fork() {
         }
         let late = admit(&home, &settle, &ts(CLOSED + 5));
         assert!(late.result.is_err() && late.receipts.is_empty(), "both sides: {both}");
+        let entries = |home: &HomeState| home.persisted().unwrap().objects().unwrap().entries.len();
+        for (what, refused) in &refused {
+            if !both && *what == "it names another place" {
+                continue;
+            }
+            let answer = admit(&home, refused, &ts(CLOSED - 5));
+            assert!(answer.result.is_err() && answer.receipts.is_empty(), "both sides: {both}: {what}");
+            assert_eq!(entries(&answer.state), entries(&home), "both sides: {both}: {what}");
+        }
         let taken = admit(&home, &settle, &ts(CLOSED - 5));
         assert!(taken.result.is_ok(), "both sides: {both}: {:?}", taken.result);
         let asked = taken.receipts.iter().find(|r| r.object == digest).expect("a receipt to sign");
+        // Until the receipt is signed nothing has changed, and nothing else is taken in.
+        let read = verify_history(taken.state.persisted().unwrap().objects().unwrap(), &Persisted::default(), clock(CLOSED - 5));
+        assert_eq!(matches!(read.stop, Some(Stop::Fork { .. })), both);
+        assert_ne!(read.branch.last(), Some(&digest));
+        let waits = admit(&taken.state, &next, &ts(CLOSED - 5));
+        assert!(matches!(waits.result, Err(Refusal::Early)), "both sides: {both}: {:?}", waits.result);
+        assert!(waits.receipts.iter().any(|r| r.object == digest));
         let receipt = bytes(&envelope(&serde_json::from_slice(&asked.body).unwrap(), &ordering));
         let after = finish_receipt(&taken.state, &digest, &receipt, &ts(CLOSED - 4)).unwrap();
         let read = verify_history(after.persisted().unwrap().objects().unwrap(), &Persisted::default(), clock(CLOSED));

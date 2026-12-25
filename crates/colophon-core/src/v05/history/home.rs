@@ -316,7 +316,9 @@ pub struct Admission {
     pub state: HomeState,
     /// Accepted or one refusal.
     pub result: AdmitResult<()>,
-    /// Stable signing requests (retries reuse the original body).
+    /// Stable signing requests (retries reuse the original body). While the receipt of an entry is
+    /// not signed, the home takes in no other entry, so sign it before the next call. The same
+    /// holds for a `settle` that ends a fork: the fork stands until its receipt is signed.
     pub receipts: Vec<ReceiptToSign>,
     /// Newly admitted objects that warrant a notice.
     pub notices: Vec<Notice>,
@@ -1994,6 +1996,7 @@ fn admit_entry(
             next,
             persisted,
             st,
+            cover_st,
             &entry,
             incoming,
             now_ms,
@@ -2363,6 +2366,7 @@ fn admit_candidate(
     next: &mut HomeState,
     persisted: &Persisted,
     st: &State,
+    before: &State,
     entry: &super::Entry,
     incoming: &[u8],
     now_ms: i64,
@@ -2391,24 +2395,46 @@ fn admit_candidate(
         .unwrap_or_default();
     // A `settle` that turns on its recording is held for it, and the fork stands until it has one.
     let recorded = || next.pending.iter().any(|p| p.kind == "receipt" && p.target == entry.env.digest);
-    if fork.is_some() && entry.settles().is_some() && !recorded() {
-        let before = state_found_by(persisted, entry, now_ms)?;
-        let records = |home: super::law::RecordingHome| home.id == next.home && home.records_at(now_ms);
-        if before.law_recording_home().is_some_and(records) && persisted.turns_on_recording(&before, entry, now_ms) {
-            persisted
-                .preview(&before, entry, Some(now_ms), now_ms)
-                .map_err(|outcome| step_failure(entry, &outcome))?;
-            if entry.issued > now_ms {
-                return Err(Refusal::Early);
-            }
-            if entry.issued < now_ms.saturating_sub(WINDOW) {
-                return Err(Refusal::Late);
-            }
-            next.draft_law_receipt(before.account.as_str(), &entry.env.digest, now_ms)?;
-            let objects = Objects { entries: vec![incoming.to_vec()], pending, ..Default::default() };
-            next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms));
-            return Ok(Vec::new());
+    let records = |home: super::law::RecordingHome| home.id == next.home && home.records_at(now_ms);
+    if let Some(seq) = fork.filter(|_| {
+        entry.settles().is_some()
+            && !recorded()
+            && before.law_recording_home().is_some_and(records)
+            && persisted.turns_on_recording(before, entry, now_ms)
+    }) {
+        persisted
+            .preview(before, entry, Some(now_ms), now_ms)
+            .map_err(|outcome| step_failure(entry, &outcome))?;
+        if entry.issued > now_ms {
+            return Err(Refusal::Early);
         }
+        if entry.issued < now_ms.saturating_sub(WINDOW) {
+            return Err(Refusal::Late);
+        }
+        // One that would leave the fork open is not kept: there could be any number of them.
+        let objects = Objects { entries: vec![incoming.to_vec()], pending, ..Default::default() };
+        if !persisted.would_end_at(&objects, entry, now_ms) {
+            return Err(Failure::Refused(crate::v05::Reason::Fork).into());
+        }
+        // The side that gives way stays as evidence of the home whose head covers it.
+        let head_set = HeadSet::parse(&heads);
+        let refs: Vec<&super::Entry> = held.iter().collect();
+        let receipts = Pending::parse(&objects.pending);
+        let mut slots = next.candidate_slots.get(&seq).cloned().unwrap_or_default();
+        for side in held.iter().filter(|e| e.seq == seq) {
+            if slots.values().any(|digest| digest == &side.env.digest) {
+                continue;
+            }
+            let homes = st.current_homes().into_iter().map(|m| m.request.member_id().to_string());
+            let mut free = homes.filter(|home| !slots.contains_key(home));
+            if let Some(home) = free.find(|h| state::covered_by_home_head(st, &head_set, &refs, side, h, &receipts)) {
+                slots.insert(home, side.env.digest.clone());
+            }
+        }
+        next.candidate_slots.insert(seq, slots);
+        next.draft_law_receipt(before.account.as_str(), &entry.env.digest, now_ms)?;
+        next.set_checkpoint(Persisted::checkpoint(&objects, persisted, now_ms));
+        return Ok(Vec::new());
     }
     // Valid in its place: the entry's own branch, from the genesis, verifies through it.
     let mut chain = ancestry(held, parent);
@@ -2442,10 +2468,9 @@ fn admit_candidate(
     // An `activate` passes the same checks as on the branch (§13.1), judged on its own branch:
     // its transition valid and due there, no valid veto held, and the permanent late-activation
     // rule, which a candidate against another entry at that seq must not bypass.
-    let before = state_found_by(persisted, entry, now_ms)?;
     let mut full = false;
     if entry.kind == "activate" {
-        full = check_activation(next, &before, &entry.env, now_ms)?;
+        full = check_activation(next, before, &entry.env, now_ms)?;
     }
     let objects = Objects {
         entries: vec![incoming.to_vec()],
@@ -2501,7 +2526,7 @@ fn admit_candidate(
             .find(|h| {
                 !used.contains_key(*h)
                     && state::covered_by_home_head(
-                        &before,
+                        before,
                         &head_set,
                         &refs,
                         candidate,
@@ -2606,7 +2631,7 @@ fn admit_candidate(
                     continue;
                 };
                 if suspend.env.digest == entry.env.digest {
-                    notices.extend(suspend_notice(suspend, &before));
+                    notices.extend(suspend_notice(suspend, before));
                 } else if let Some(parent) = &suspend.previous {
                     let parent_state = branch_state(&p, parent, now_ms.max(suspend.issued))?;
                     notices.extend(suspend_notice(suspend, &parent_state));
