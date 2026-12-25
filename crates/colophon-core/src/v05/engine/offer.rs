@@ -6,6 +6,7 @@
 //! [`Offer::answered`]. [`Offer::end`] then says what to store.
 use super::exchange::{Method, Request, Response, PAGE};
 use super::{paths, Engine, RecordSource};
+use crate::v05::account::LostChange;
 use crate::v05::encoding::{bounds, decode_base64, digest};
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::records::OperationHeader;
@@ -113,11 +114,17 @@ impl<S: RecordSource> Engine<S> {
         })
     }
 
-    /// Whether a change that no home took stands in the library after all.
-    pub fn refused_stands(&self, change: &RefusedChange) -> bool {
+    /// The change that no home took, where it stands in the library after all.
+    pub fn refused_stands(&self, change: &RefusedChange) -> Option<LostChange> {
         let branch = self.account.branch_digests();
-        let at = change.seq.checked_sub(1).and_then(|at| usize::try_from(at).ok());
-        at.and_then(|at| branch.get(at)) == Some(&change.digest)
+        let at = change.seq.checked_sub(1).and_then(|at| usize::try_from(at).ok())?;
+        (branch.get(at)? == &change.digest).then(|| {
+            self.account.change_told(&change.digest).unwrap_or_else(|| LostChange {
+                id: change.digest.clone(),
+                event: "entry".into(),
+                text: "This device doesn't hold what it was.".into(),
+            })
+        })
     }
 }
 

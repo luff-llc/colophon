@@ -2028,9 +2028,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func offerChange(stores: [Store], known: [HomeHolds]) throws  -> ChangeOffer
     
     /**
-     * Whether a change that the homes refused (`OfferResult.dropped`) stands in the library after all.
+     * The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
      */
-    func refusedStands(change: RefusedChange) throws  -> Bool
+    func refusedStands(change: RefusedChange) throws  -> LostChange?
     
     /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
@@ -4251,10 +4251,10 @@ open func offerChange(stores: [Store], known: [HomeHolds])throws  -> ChangeOffer
 }
     
     /**
-     * Whether a change that the homes refused (`OfferResult.dropped`) stands in the library after all.
+     * The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
      */
-open func refusedStands(change: RefusedChange)throws  -> Bool  {
-    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+open func refusedStands(change: RefusedChange)throws  -> LostChange?  {
+    return try  FfiConverterOptionTypeLostChange.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_refused_stands(
             self.uniffiCloneHandle(),
@@ -12812,7 +12812,7 @@ public func FfiConverterTypeLiveWritten_lower(_ value: LiveWritten) -> RustBuffe
 
 
 /**
- * One change of the library made here that did not happen.
+ * One change of the library made here that did not happen, or that did although the homes refused it.
  */
 public struct LostChange: Equatable, Hashable {
     public let id: String
@@ -22413,6 +22413,30 @@ fileprivate struct FfiConverterOptionTypeLibraryExpirySpec: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeLostChange: FfiConverterRustBuffer {
+    typealias SwiftType = LostChange?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLostChange.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLostChange.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePairingReveal: FfiConverterRustBuffer {
     typealias SwiftType = PairingReveal?
 
@@ -25427,7 +25451,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_offer_change() != 25715) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_refused_stands() != 13674) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_refused_stands() != 63082) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer() != 36683) {

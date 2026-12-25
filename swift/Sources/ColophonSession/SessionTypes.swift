@@ -525,19 +525,19 @@ public struct SessionNotices: Equatable, Sendable {
     public let waiting: [WaitingChange]
     /// This device holds a key that may call them off.
     public let mayCancelWaiting: Bool
-    /// Changes the homes refused (`SessionError.changeRefused`) that were made after all, by ID. Nobody should make them
+    /// Changes the homes refused (`SessionError.changeRefused`) that were made after all. Nobody should make them
     /// again. Answered as `cameSecond` is.
-    public let madeAfterAll: [String]
-    /// The code with which the homes refused what this device does for the library by itself. It tries again a day later, or
-    /// when the library changes.
+    public let madeAfterAll: [LostChange]
+    /// The code with which the homes refused what this device does for the library by itself. It tries again a day later,
+    /// when the library changes, or with `retryHeldOff`.
     public let heldOff: String?
     /// The changes in `waiting` that this app's own session signed. One signed elsewhere with a key this device also holds
     /// (a synced passkey) is not among them.
     package let madeHere: Set<String>
-    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false, madeAfterAll: [String] = [], heldOff: String? = nil) {
+    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false, madeAfterAll: [LostChange] = [], heldOff: String? = nil) {
         self.init(notices: notices, waiting: waiting, mayCancelWaiting: mayCancelWaiting, madeAfterAll: madeAfterAll, heldOff: heldOff, madeHere: [])
     }
-    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeAfterAll: [String] = [], heldOff: String? = nil, madeHere: Set<String>) {
+    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeAfterAll: [LostChange] = [], heldOff: String? = nil, madeHere: Set<String>) {
         self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting
         self.madeAfterAll = madeAfterAll; self.heldOff = heldOff; self.madeHere = madeHere
     }
