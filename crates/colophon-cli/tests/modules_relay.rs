@@ -16,6 +16,8 @@ use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
 
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
+use colophon_cli::transport::{HttpRequest, Transport};
+use colophon_core::v05::engine::exchange::{Method, Response};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -300,8 +302,13 @@ fn a_module_waits_and_takes_effect_after_the_delay() {
     let keys = run(&owner, p, &["keys"]);
     let delay = json!({"seconds": 5, "veto": {"key": keys["keys"][0]["key"]}}).to_string();
     run(&owner, p, &["law", "do", "delay.set", &delay, "--yes"]);
-    let half = run(&owner, p, &install(&["--yes"]));
-    assert_eq!(half["held"], true, "{half}");
+    // The kinds go in; then the home's answer to the change that waits never comes, so its receipt, which lets the change stand, is found in the home's list.
+    let listed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut lost = env(&owner, p);
+    let net = std::mem::replace(&mut lost.transport, Box::new(GoneAfterChange { net: None }));
+    lost.transport = Box::new(LosesAnswer { net, sent: 0, listed: listed.clone() });
+    let half = colophon_cli::commands::run(&mut lost, &args::parse(&strs(&install(&["--yes"]))).unwrap()).unwrap().value;
+    assert_eq!((&half["held"], listed.get()), (&json!(true), true), "{half}");
     assert_eq!(run(&owner, p, &["module", "list"])["modules"], json!([]), "not yet");
     let id = run(&owner, p, &["changes"])["rules"][0]["proposal"].as_str().unwrap().to_string();
     std::thread::sleep(std::time::Duration::from_secs(8));
@@ -364,7 +371,14 @@ fn two_owners_install_a_module_together() {
     let kinds = line(&run(&one, p, &install(&["--yes"])), "cosign");
     let shown = run(&two, p, &["cosign", &kinds, "--dry-run"]).to_string();
     assert!(shown.contains("notes.tidy") && shown.contains("tidied"), "{shown}");
-    assert_eq!(both(&kinds, &one, &two)["done"], true);
+    // The connection goes once the home has them. They are made, so nothing waits here and the next command goes on.
+    let answer = run(&two, p, &["cosign", &kinds, "--yes"]);
+    let mut cut = env(&one, p);
+    let net = std::mem::replace(&mut cut.transport, Box::new(GoneAfterChange { net: None }));
+    cut.transport = Box::new(GoneAfterChange { net: Some(net) });
+    let done = colophon_cli::commands::run(&mut cut, &args::parse(&strs(&["cosign", &line(&answer, "answer")])).unwrap());
+    assert_eq!(done.unwrap_err().reason(), "transport");
+    assert_eq!(run(&one, p, &["cosign"])["waiting"], json!([]));
     let half = run(&one, p, &install(&["--yes"]));
     let grants = line(&half, "cosign");
     let shown = run(&two, p, &["cosign", &grants, "--dry-run"]);
@@ -375,4 +389,42 @@ fn two_owners_install_a_module_together() {
     run(&agent, p, &["write", "notes.tidy", "tidied", r#"{"id":"t1","note":{"namespace":"notes","kind":"notebook","id":"b"}}"#]);
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Loses the connection for good once a change of the library is at the home.
+struct GoneAfterChange {
+    net: Option<Box<dyn Transport>>,
+}
+impl Transport for GoneAfterChange {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        let answer = self.net.as_mut().ok_or("no connection")?.send(req);
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            self.net = None;
+        }
+        answer
+    }
+}
+
+/// Loses the answer to the second upload of a change, and notes when the home lists a receipt after it.
+struct LosesAnswer {
+    net: Box<dyn Transport>,
+    sent: usize,
+    listed: std::rc::Rc<std::cell::Cell<bool>>,
+}
+impl Transport for LosesAnswer {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        let answer = self.net.send(req)?;
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            self.sent += 1;
+            if self.sent == 2 {
+                return Err("no connection".into());
+            }
+        }
+        if self.sent >= 2 && req.method == Method::Get && req.url.contains("/pending") {
+            let v: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+            let receipt = v["objects"].as_array().into_iter().flatten().any(|o| o["kind"] == "receipt");
+            self.listed.set(self.listed.get() || receipt);
+        }
+        Ok(answer)
+    }
 }

@@ -231,7 +231,7 @@ class LibraryJourneyTest {
         flow.closeEarlier()
         assertEquals(LibraryJourneyFailure.EARLIER_UNREACHABLE, flow.journey.value?.failure, "${flow.journey.value}")
         assertNull(open(flow).pairDecisions(pair)?.closed)
-        delay(1_500)
+        // `losesAnswer` stays set: a second close would lose its answer too and end as the first did.
         flow.reviewBringIn()
         flow.closeEarlier()
         assertNull(flow.journey.value, "${flow.journey.value}")

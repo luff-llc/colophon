@@ -495,8 +495,9 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
         let action = s.engine.account().begin_kinds_from(&body, &signature(&row["signature"])?, &[me, signer.clone()])?;
         let stores = s.stage_action_with(action, &[(signer.clone(), signature(&v["body"])?)])?;
         s.commit_change(env, stores)?;
-        s.sync_required(env)?;
+        // It is made: whatever becomes of the sync, nothing waits for it here.
         keep(s, kept(s)?)?;
+        s.sync_required(env)?;
         let who = labels(s.engine.account(), std::slice::from_ref(&signer)).remove(0);
         return Ok(ok(
             json!({"ok": true, "done": true, "with": who, "again": true}),
@@ -529,9 +530,10 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
     let action = account.begin_law(evidence, vec![raw(&signature(&row["signature"])?), raw(&signature(&v["statement"])?)])?;
     s.install_law(env, action, &[(signer.clone(), signature(&v["body"])?)], (!held).then_some(&mut done))?;
     let proposal = held.then(|| s.engine.account().head().1);
+    // It is made: whatever becomes of the sync, nothing waits for it here.
+    keep(s, kept(s)?)?;
     let revision = publish_law(env, s)?;
     drop(writer);
-    keep(s, kept(s)?)?;
     let who = labels(s.engine.account(), std::slice::from_ref(&signer)).remove(0);
     if let Some(id) = &proposal {
         return Ok(crate::owner::held(s, json!({"ok": true}), "the change both owners signed", id));
