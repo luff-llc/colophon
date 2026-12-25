@@ -499,7 +499,7 @@ extension DeviceLibraryFlow {
                 notice = LibraryNotice(kind: .changeStaysWaiting)
             } catch SessionError.invalidCommand {
                 notice = LibraryNotice(kind: .changeNotFinishedHere)
-            } catch SessionError.staleRevision {
+            } catch SessionError.staleRevision, SessionError.changeRefused {
                 notice = LibraryNotice(kind: .changeReadsDifferently)
             } catch SessionError.notReady, SessionError.syncRequired, HomeTransportError.offline {
                 notice = LibraryNotice(kind: .couldNotFinish, cause: .homeUnreachable)

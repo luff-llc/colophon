@@ -241,7 +241,9 @@ pub fn authority_fields(kind: &str, body: &Value) -> Option<Unknown> {
         "genesis" => &["label", "namespaces", "keyring"],
         _ => return None,
     };
-    let all: Vec<&str> = HEADER.iter().chain(known.iter()).copied().collect();
+    // A 1.0 entry after the first may name the recording of the one before it.
+    let named = m.get("protocol").is_some_and(|v| v == crate::v05::history::law::PROTOCOL) && m.get("seq").is_some_and(|v| v != 1);
+    let all: Vec<&str> = HEADER.iter().chain(known.iter()).copied().chain(named.then_some("recorded")).collect();
     extra(m, &all, "", &mut out);
     match kind {
         "grant" => {

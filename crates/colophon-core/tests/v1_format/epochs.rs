@@ -12,7 +12,7 @@ fn seed(label: &str) -> [u8; 32] {
     sha_raw(label.as_bytes()).try_into().unwrap()
 }
 /// The key of an epoch of these libraries. `other` is a key that is not the epoch's.
-fn epoch_key(epoch: u64, other: bool) -> [u8; 32] {
+pub(super) fn epoch_key(epoch: u64, other: bool) -> [u8; 32] {
     seed(&format!("v1/epoch/{epoch}/{other}"))
 }
 pub(super) fn check(c: &Case, epoch: u64) -> String {
@@ -23,7 +23,7 @@ fn check_in(c: &Case, ns: &str, epoch: u64) -> String {
     over.extend(epoch_key(epoch, false));
     sha(&over)
 }
-fn sealed(c: &Case, ns: &str, epoch: u64, to: &str, agreement: &[u8], key: [u8; 32]) -> Value {
+pub(super) fn sealed(c: &Case, ns: &str, epoch: u64, to: &str, agreement: &[u8], key: [u8; 32]) -> Value {
     let info = format!("colophon/epoch/3\n{}\n{ns}\n{epoch}\n{to}", &c.id()[..32]);
     let mut entropy = Entropy::new(seed(&format!("v1/seal/{to}/{epoch}/{}", hex(&key))));
     let s = SealedKey::seal(agreement, &key, info.as_bytes(), &mut entropy).unwrap();
@@ -54,7 +54,7 @@ pub(super) fn plain(c: &Case, kind: &str, fields: Value, signers: &[&dyn Signer]
 pub(super) fn adds(epoch: Value) -> Value {
     json!({"namespaces": [{"namespace": epoch["namespace"], "kinds": []}], "epochs": [epoch]})
 }
-fn reads(c: &mut Case, epoch: u64, opens: bool) {
+pub(super) fn reads(c: &mut Case, epoch: u64, opens: bool) {
     c.readers.push(json!({"member": AGENT_K.id, "agreement": b64(&AGENT_A.scalar),
                           "namespace": NS, "epoch": epoch, "opens": opens}));
 }
@@ -87,13 +87,17 @@ pub(super) fn made(c: &mut Case, kind: &str, signers: &[&dyn Signer], at: i64) {
     c.epochs.entry(NS.into()).or_default().push(name);
 }
 /// The agent comes in with these shares.
-fn lets_in(c: &Case, shares: Value, at: i64) -> Value {
+pub(super) fn lets_in(c: &Case, shares: Value, at: i64) -> Value {
     let terms = json!({"records": [{"namespace": NS, "access": "read"}]});
     let item = json!({"request": request(&c.id(), &AGENT_K, &AGENT_A, "agent", terms.clone(), "Agent", None),
                       "terms": terms, "shares": shares});
     let mut e = c.act("admit", "member.add", sg![A], at);
     e.fields["members"] = json!([item]);
     c.sign(&e)
+}
+/// The agent is sent its share of an epoch later.
+pub(super) fn sends(c: &Case, epoch: u64, at: i64) -> Value {
+    plain(c, "renew", json!({"member": AGENT_K.id, "shares": [share(c, epoch, false)]}), sg![A, B], at)
 }
 
 pub fn cases(out: &mut Out) {
@@ -316,6 +320,13 @@ fn shares(out: &mut Out) {
         c.refuse(env, code);
         c.write(out, name);
     }
+
+    let mut c = setup("A later end is given by a change of law");
+    for shares in [json!([]), json!([share(&c, 1, false)])] {
+        let env = plain(&c, "renew", with(&renew(shares), json!({"expires": ts(9_000)})), sg![A], 150);
+        c.refuse(env, "malformed");
+    }
+    c.write(out, "renew-with-an-end");
 }
 
 /// Two owners read only together now, and the agent's own grant holds it to another namespace.
@@ -340,6 +351,15 @@ fn shares_the_law_forbids(out: &mut Out, mut c: Case) {
         }
     }
     c.refuse(c.sign(&c.change("amend", &l, sg![A, B], 163)), "malformed");
+    // Only the name of a namespace before .read says what of the library a member may read.
+    for g in l["grants"].as_array_mut().unwrap() {
+        if g["id"] == AGENT_K.id {
+            g["acts"] = json!(["member", "https://a.example#task.read", "a..b.write"]);
+        }
+    }
+    c.amend(&l, sg![A, B], 164);
+    let env = renews(&c, sg![A], 165);
+    c.accept(env);
     for g in l["grants"].as_array_mut().unwrap() {
         if g["id"] == AGENT_K.id {
             g["acts"] = json!(["member"]);

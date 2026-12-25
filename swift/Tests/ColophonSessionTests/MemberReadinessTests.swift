@@ -15,7 +15,8 @@ import Testing
         let expiry = Date(timeIntervalSince1970: floor(clock.now.timeIntervalSince1970) + 3600)
         let scanned = try await first.session.scanRequest(try await second.session.exportRequest())
         try await first.session.approve(scanned.request, pairing: scanned.pairing,
-                                        services: ServiceGrant(expires: ISO8601DateFormatter().string(from: expiry)))
+                                        services: ServiceGrant(services: services, expires: ISO8601DateFormatter().string(from: expiry)),
+                                        grant: RecordGrantOptions(namespaces: scanned.request.namespaces, access: nil, expires: nil, writeBudget: nil))
         clock.advance(by: expiry.timeIntervalSince(clock.now))
         await second.session.refresh()
         #expect(second.session.phase == .ready, "\(second.session.phase)") // Inclusive expiry bound, like the core.
@@ -46,6 +47,8 @@ import Testing
         #expect(try await owner.session.worker.keepUp())
         #expect(try entries() == before + 1)
         #expect(try await owner.session.worker.keepUp() == false)
+        // The worker wrote behind the session's back: the session may see the folder change and be refreshing just now.
+        for _ in 0..<500 where owner.session.phase != .ready { try await Task.sleep(for: .milliseconds(10)) }
         #expect(owner.session.phase == .ready, "\(owner.session.phase)")
     }
 

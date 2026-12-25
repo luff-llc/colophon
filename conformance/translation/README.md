@@ -239,7 +239,9 @@ as it is.
 ## Where it is kept
 
 In the library, as a record of kind `translation` in
-[`library.translations`](../../kinds/library.translations.kinds.json), with its name as `id`. Only
+[`library.translations`](../../kinds/library.translations.kinds.json), with its name as `id`, or `NAME@SECTION` for one
+that came in a module put into a section. A library's readers name a translation by that `id`, since
+two sections may each have one with the same `name`. Only
 the owner's keys may write one. A module may bring translations with it (`translations` in its
 document), and whoever installs the module installs them. The record then says which module brought it
 (`module`) and the SHA-256 of the canonical document it wrote (`brought`), so that taking the module out

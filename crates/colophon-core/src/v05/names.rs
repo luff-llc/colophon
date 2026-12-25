@@ -53,6 +53,11 @@ pub fn shown(label: &str) -> String {
     label.chars().map(|c| if restyles(c) { ' ' } else { c }).collect()
 }
 
+/// Whether a text shows nothing.
+pub(crate) fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || invisible(c) || c == '\u{2800}')
+}
+
 /// A double quote other than the straight one, or a sign drawn like it.
 fn doubles(c: char) -> bool {
     matches!(c, '\u{201c}'..='\u{201f}' | '\u{2033}' | '\u{275d}'..='\u{275e}' | '\u{301d}'..='\u{301f}' | '\u{ff02}')
@@ -66,13 +71,22 @@ pub fn shown_name(name: &str) -> String {
     let words = shown(name).split_whitespace().collect::<Vec<_>>().join(" ");
     let words: String =
         words.chars().map(|c| if doubles(c) { '"' } else { c }).collect();
-    if words.chars().all(|c| c.is_whitespace() || invisible(c) || c == '\u{2800}') {
+    if is_blank(&words) {
         return "(no name)".into();
     }
     if words.chars().count() <= 60 {
         return words;
     }
     words.chars().take(59).chain(['…']).collect()
+}
+
+/// Refuse a name that people are shown and that a 1.0 library is to hold for good: 1 to `most` bytes on one plain line,
+/// with something in it to see.
+pub(crate) fn check_shown(name: &str, most: usize) -> Result<()> {
+    if name.is_empty() || name.len() > most || is_blank(name) {
+        return Err(malformed(format!("a name shows something and takes at most {most} bytes")));
+    }
+    check_label(name)
 }
 
 /// Refuse a new label that [`shown`] would change. Only for what is being let in: a library that already holds one

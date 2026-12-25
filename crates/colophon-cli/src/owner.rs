@@ -36,6 +36,7 @@ use colophon_core::v05::member_link::{verify_at_home, MemberLink};
 use colophon_core::v05::names;
 use colophon_core::v05::pairing::{check_of_request, request_check, scanned_request, FailureLimiter};
 use colophon_core::v05::slots::SlotPlan;
+use colophon_core::v05::suggest;
 use colophon_core::v05::terms::valid_namespace;
 use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::format_date;
@@ -63,6 +64,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         "home" => first != Some("list"),
         "homes" => matches!(first, Some("remove" | "main")) && !rest.iter().any(|a| a == "--dry-run"),
         "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact" | "do")),
+        "module" => crate::module::changes(rest),
         "lookup" => first == Some("covers") && !rest.iter().any(|a| a == "--dry-run" || a == "--check"),
         _ => false,
     }
@@ -243,13 +245,6 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             crate::tiers::cli(env, wanted, &o.positionals, o.yes())
         }
         "read" => read_namespace(env, wanted, rest),
-        "module" => {
-            let o = Opts::parse(rest, &["--into"], &[])?;
-            match o.positionals.as_slice() {
-                [read, file] if read == "read" => crate::module::read(file, o.get("--into")),
-                _ => Err(usage("module read <file> [--into <part>]")),
-            }
-        }
         "law" if changes_library(name, rest) => {
             let (owner, device) = dirs(env, wanted)?;
             let late = crate::cosign::LATE;
@@ -274,6 +269,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             };
             crate::law::run(env, s, rest)
         }
+        "module" => crate::module::cli(env, wanted, rest),
         "lookup" if !crate::lookup::needs_library(rest) => crate::lookup::books(env, rest),
         "lookup" | "import" => {
             let s = acting(env, wanted)?;
@@ -470,8 +466,6 @@ fn create_account(
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy,
         signers: vec![me.clone()],
         rekey_signers: vec![me.clone()],
@@ -823,20 +817,20 @@ fn create(
         let action = owner.engine.account().begin_add_namespaces(
             &declarations, std::slice::from_ref(&me), fresh()?,
         )?;
-        owner.act(action)?;
+        owner.change(env, action)?;
     }
     if !catalog.is_empty() {
         let action = owner.engine.account().begin_add_namespaces(
             &catalog, std::slice::from_ref(&me), fresh()?,
         )?;
-        owner.act(action)?;
+        owner.change(env, action)?;
     }
 
     if import.is_none() {
-        appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
+        appoint_first_home(env, &mut owner, &home_request, &home, deadline.is_some())?;
     }
     let (device_dir, device_member) = make_device(
-        &env.root, &mut owner, &account_id, &home, &crate::second_key::device_name(&label),
+        env, &mut owner, &account_id, &home, &crate::second_key::device_name(&label),
         &spaces, DEVICE, if copy { deadline.map(|end| end as i64) } else { None }, now,
     )?;
 
@@ -847,23 +841,24 @@ fn create(
         let importer = if !copy {
             let expiry = deadline.map_or((now.div_euclid(1000) + 7 * 86_400) * 1000, |end| end as i64);
             Some(make_device(
-                &env.root, &mut owner, &account_id, &home, "Library combine importer",
+                env, &mut owner, &account_id, &home, "Library combine importer",
                 &spaces, COMBINE_IMPORTER, Some(expiry), now,
             )?)
         } else {
             None
         };
         if !homeless {
-            appoint_first_home(&mut owner, &home_request, &home, deadline.is_some())?;
+            appoint_first_home(env, &mut owner, &home_request, &home, deadline.is_some())?;
         }
         // These hold records only an owner's member may write, and so may a kind of the library's own.
         let guarded = declarations.iter()
             .flat_map(|d| &d.kinds)
             .flat_map(|kind| kind["rules"]["writers"].as_object().into_iter().flatten())
             .any(|(_, who)| who.as_array().is_some_and(|who| who.iter().any(|w| w == "controllers")));
-        if guarded || spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
+        let owned = [names::NAMESPACE, colophon_core::tier::NAMESPACE, colophon_core::catalog::LIBRARY];
+        if guarded || spaces.iter().any(|ns| owned.contains(&ns.as_str())) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
-            link_importer(&mut owner, member)?;
+            link_importer(env, &mut owner, member)?;
         }
         let stores = account_stores(owner.engine.account())?;
         Replica::open(&device_dir)?.store(&stores)?;
@@ -910,13 +905,14 @@ fn create(
 
 // ---------------------------------------------------------------------------------------------
 fn appoint_first_home(
+    env: &mut Env,
     owner: &mut Session,
     home_request: &[u8],
     home: &str,
     expiring: bool,
 ) -> CliResult<()> {
     let evidence = owner.home_evidence(home, home_request)?;
-    owner.adopt(evidence)?;
+    owner.adopt(env, evidence)?;
     if expiring
         && !matches!(owner.engine.account().homes().as_slice(),
             [only] if matches!(only.endpoints.as_slice(), [e] if e.trim_end_matches('/') == home.trim_end_matches('/')))
@@ -1187,7 +1183,7 @@ fn homes_already_waiting(waiting: &WaitingLaw) -> CliError {
 /// kept in `<root>/<account>/<dir_name>` with what the key's replica holds.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn make_device(
-    root: &std::path::Path,
+    env: &mut Env,
     owner: &mut Session,
     account_id: &str,
     home: &str,
@@ -1197,12 +1193,12 @@ pub(crate) fn make_device(
     import_expiry: Option<i64>,
     now: i64,
 ) -> CliResult<(MemberDir, String)> {
-    let dir = MemberDir::new(root, account_id, dir_name)?;
+    let dir = MemberDir::new(&env.root, account_id, dir_name)?;
     prepare_device(owner, &dir, home, label, spaces, import_expiry, now)?;
     let file = MemberFile::load(&dir)?;
-    approve_request(owner, &file.request_bytes()?, file.terms.clone())?;
+    approve_request(env, owner, &file.request_bytes()?, file.terms.clone())?;
     let member = file.member.clone();
-    finish_device(owner, &dir, file)?;
+    finish_device(env, owner, &dir, file)?;
     Ok((dir, member))
 }
 
@@ -1267,18 +1263,18 @@ pub(crate) fn prepare_device(
 
 /// Endorse this member's writes to controller-only records (display names, tiers) under the
 /// library's ordinary control rule. The waiting change's ID when the law holds it.
-pub(crate) fn link_importer(owner: &mut Session, member: &str) -> CliResult<Option<String>> {
+pub(crate) fn link_importer(env: &mut Env, owner: &mut Session, member: &str) -> CliResult<Option<String>> {
     let account = owner.engine.account();
     let proof = account.begin_member_link_proof(
         account.id().as_str(), member, owner.member.home.trim_end_matches('/'),
     )?;
     let bytes = owner.sign_artifact(proof)?;
     let proof = strict_parse(&bytes)?;
-    owner.act_by_law("member.link", &json!({"proof": proof}))
+    owner.act_by_law(env, "member.link", &json!({"proof": proof}))
 }
 
 /// Give an admitted importer the epoch shares its grant did not carry.
-pub(crate) fn share_import_epochs(owner: &mut Session, member: &str) -> CliResult<bool> {
+pub(crate) fn share_import_epochs(env: &mut Env, owner: &mut Session, member: &str) -> CliResult<bool> {
     if !owner.engine.account().owed_shares().iter().any(|owed| owed.member == member) {
         return Ok(false);
     }
@@ -1287,15 +1283,15 @@ pub(crate) fn share_import_epochs(owner: &mut Session, member: &str) -> CliResul
         &[owner.id().to_owned()],
         fresh()?,
     )?;
-    owner.act(action)?;
+    owner.change(env, action)?;
     Ok(true)
 }
 
 /// Seed the new device from the owner before the library has synced.
-fn finish_device(owner: &mut Session, dir: &MemberDir, mut file: MemberFile) -> CliResult<()> {
+fn finish_device(env: &mut Env, owner: &mut Session, dir: &MemberDir, mut file: MemberFile) -> CliResult<()> {
     let _held = lock(dir)?;
     if file.terms["import"] == true {
-        share_import_epochs(owner, &file.member)?;
+        share_import_epochs(env, owner, &file.member)?;
     }
     Replica::open(dir)?.store(&account_stores(owner.engine.account())?)?;
     file.joined = true;
@@ -1306,6 +1302,7 @@ fn finish_device(owner: &mut Session, dir: &MemberDir, mut file: MemberFile) -> 
 /// requester's own output: this machine's stand-in for scanning it (§9.1). Under a law with a
 /// delay the change waits: the answer is the waiting change's ID (see [`held`]).
 pub(crate) fn approve_request(
+    env: &mut Env,
     owner: &mut Session,
     request: &[u8],
     terms: Value,
@@ -1321,7 +1318,7 @@ pub(crate) fn approve_request(
     // belongs, its request, its terms and the epochs sealed to it. It spends the pairing.
     let me = [owner.id().to_owned()];
     let evidence = account.begin_approve(request, terms, &me, fresh()?, pairing)?;
-    owner.adopt_or_wait(evidence)
+    owner.adopt_or_wait(env, evidence)
 }
 
 /// A change the library's law holds for its delay, for a person and a script: when it can take
@@ -1637,8 +1634,9 @@ pub fn drop_undeclared_device_notes(mut terms: Value, declared: &Value) -> Value
     terms
 }
 
-/// What to let in, from what was asked: never wider. With no namespace option, everything as
-/// asked. With them, each namespace at the highest level named for it that the request
+/// What to let in, from what was asked: never wider. With no option that names access, the
+/// records as asked and no service. Once `--service` or a namespace option names something, only
+/// what is named: a service alone brings no records. Of the namespaces named, each at the highest level named for it that the request
 /// reaches: `--write` keeps write (or the propose asked for), `--propose` keeps propose (a
 /// write asked for becomes propose), and any of them keeps read. An end is the earlier of the
 /// one asked for and `expires_ms`.
@@ -1662,7 +1660,7 @@ pub fn approval_terms(
             &format!("this program lets in record requests only, not `{k}`"),
         ));
     }
-    let narrowing = read.is_some() || propose.is_some() || write.is_some();
+    let narrowing = read.is_some() || propose.is_some() || write.is_some() || services.is_some();
     let named =
         |l: &Option<Vec<String>>, ns: &str| l.as_ref().is_some_and(|l| l.iter().any(|n| n == ns));
     let mut records = Vec::new();
@@ -1710,21 +1708,23 @@ pub fn approval_terms(
             .as_array()
             .into_iter()
             .flatten()
-            .find(|s| s["audience"] == audience);
-        if let Some(asked) = asked {
-            let any = asked["purposes"]
-                .as_array()
-                .is_some_and(|p| p.iter().any(|x| x == "*"));
-            let purposes: Vec<&Value> = allowed["purposes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|p| any || asked["purposes"].as_array().is_some_and(|a| a.contains(p)))
-                .collect();
-            if !purposes.is_empty() {
-                granted_services.push(json!({"audience": audience, "purposes": purposes}));
-            }
+            .find(|s| s["audience"] == audience)
+            .ok_or_else(|| {
+                usage(format!(
+                    "--service {audience}: the request did not ask to sign for it, and letting in never widens it"
+                ))
+            })?;
+        let within = |p: &Value| {
+            asked["purposes"].as_array().is_some_and(|a| a.iter().any(|x| x == "*" || x == p))
+        };
+        let purposes = allowed["purposes"].as_array().cloned().unwrap_or_default();
+        if let Some(p) = purposes.iter().find(|p| !within(p)) {
+            return Err(usage(format!(
+                "--purposes {}: the request did not ask for that at {audience}, and letting in never widens it",
+                p.as_str().unwrap_or_default()
+            )));
         }
+        granted_services.push(json!({"audience": audience, "purposes": purposes}));
     }
     if records.is_empty() && granted_services.is_empty() {
         return Err(CliError::refused(
@@ -1778,24 +1778,46 @@ fn describe(terms: &Value) -> String {
     format!("{}{sessions}, {end}", crate::join::asks_text(terms))
 }
 
-/// What a request asked for that the access given leaves out, in words: services above all,
-/// since a request's services are given only when `--service` names them.
+/// What a request asked for that the access given leaves out, in words: a service or a part not
+/// given, and what is less than was asked in one that is. A request's services are given only when
+/// `--service` names them, and its records beside a service only when they are named too.
 fn left_out(asked: &Value, given: &Value) -> Vec<String> {
+    let rows = |terms: &Value, list: &str| terms[list].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
-    for s in asked["services"].as_array().into_iter().flatten() {
+    let given_services = rows(given, "services");
+    for s in rows(asked, "services") {
         let audience = s["audience"].as_str().unwrap_or_default();
-        if !given["services"].as_array().into_iter().flatten().any(|g| g["audience"] == audience) {
-            let purposes: Vec<&str> = s["purposes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            out.push(format!(
+        let got = given_services.iter().find(|g| g["audience"] == audience).map(|g| rows(g, "purposes"));
+        let purposes = rows(&s, "purposes");
+        let missing: Vec<&str> = purposes
+            .iter()
+            .filter(|p| got.as_ref().is_none_or(|got| !got.contains(p)))
+            .filter_map(Value::as_str)
+            .collect();
+        match got {
+            None => out.push(format!(
                 "signing for {audience} (add --service {audience} --purposes {} to give it)",
-                purposes.join(",")
-            ));
+                missing.join(",")
+            )),
+            Some(_) if missing.contains(&"*") => out.push(format!("every other purpose at {audience}")),
+            Some(_) if !missing.is_empty() => out.push(format!("{} at {audience}", missing.join(", "))),
+            Some(_) => {}
         }
     }
-    for e in asked["records"].as_array().into_iter().flatten() {
+    let sessions = |terms: &Value| terms["depth"].as_u64().is_some_and(|d| d > 0);
+    if sessions(asked) && !given_services.is_empty() && !sessions(given) {
+        out.push("starting its own short sessions there".into());
+    }
+    let given_records = rows(given, "records");
+    for e in rows(asked, "records") {
         let ns = e["namespace"].as_str().unwrap_or_default();
-        if !given["records"].as_array().into_iter().flatten().any(|g| g["namespace"] == ns) {
-            out.push(crate::words::part(ns));
+        let level = e["access"].as_str().unwrap_or("read");
+        let less = match given_records.iter().find(|g| g["namespace"] == ns) {
+            Some(g) => g["access"].as_str().and_then(rank) < rank(level),
+            None => true,
+        };
+        if less {
+            out.push(format!("{level} in {} (add --{level} {ns} to give it)", crate::words::part(ns)));
         }
     }
     out
@@ -1814,6 +1836,7 @@ fn approve_import(
     let review = o.get("--review");
     if o.yes() != review.is_some()
         || (o.yes() && o.has("--dry-run"))
+        || o.has("--no-sessions")
         || o.pairs
             .iter()
             .any(|(k, _)| !matches!(k.as_str(), "--import-for" | "--review"))
@@ -1919,11 +1942,11 @@ fn approve_import(
         let mut terms = info.terms.clone();
         terms["import"] = json!(true);
         terms["expires"] = json!(format_date((env.now() / 1000 + seconds as i64) * 1000));
-        approve_request(&mut owner, &info.raw, terms)?;
+        approve_request(env, &mut owner, &info.raw, terms)?;
         owner.sync_required(env)?;
     } else if let Some(waiting) = pending.filter(|w| w.due_ms <= env.now()) {
         let mut done = crate::law::Done::default();
-        owner.enact(&waiting.id, &mut done)?;
+        owner.enact(env, &waiting.id, &mut done)?;
         owner.sync_required(env)?;
     }
     let member = admission(&owner);
@@ -1958,7 +1981,7 @@ fn approve_import(
             exit: crate::error::EXIT_REFUSED,
         });
     }
-    if share_import_epochs(&mut owner, &info.member)? {
+    if share_import_epochs(env, &mut owner, &info.member)? {
         owner.sync_required(env)?;
     }
     Ok(Reply {
@@ -2004,7 +2027,7 @@ fn approve_bring_in(
         argv.extend(extra.iter().map(|s| s.to_string()));
         Opts::parse(&argv, &["--import-for", "--review"], &["--yes", "-y", "--dry-run"])
     };
-    if o.pairs.iter().any(|(k, _)| k != "--review") || (o.yes() && o.has("--dry-run")) {
+    if o.pairs.iter().any(|(k, _)| k != "--review") || o.has("--no-sessions") || (o.yes() && o.has("--dry-run")) {
         return Err(usage("use the phone code on its own, with --dry-run, or with --yes"));
     }
     if o.get("--review").is_some() {
@@ -2197,7 +2220,7 @@ pub fn approve_library(rest: &[String]) -> Option<String> {
             "--review",
             "--check",
         ],
-        &["--yes", "-y", "--dry-run"],
+        &["--yes", "-y", "--dry-run", "--no-sessions"],
     )
     .ok()?;
     let [line] = o.positionals.as_slice() else { return None };
@@ -2248,7 +2271,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
             "--review",
             "--check",
         ],
-        &["--yes", "-y", "--dry-run"],
+        &["--yes", "-y", "--dry-run", "--no-sessions"],
     )?;
     let [line] = o.positionals.as_slice() else {
         return Err(usage(
@@ -2306,6 +2329,22 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         ),
         other => other,
     })?;
+    // The signature is over the library the request names, so it says nothing of any other. Said
+    // before anyone is asked, and by a dry run too.
+    let library = colophon_core::v05::members::Request::parse(&raw, false)
+        .map_err(|e| CliError::refused("malformed", &format!("that request: {e}")))?
+        .account;
+    if library.as_str() != owner.account {
+        return Err(CliError::refused(
+            "outOfScope",
+            &format!(
+                "that request is for another library, {}…, and this key is for {}…. Nobody was let in. \
+                 Approve it with the other library's key, or have the device ask for this library",
+                &library.as_str()[..12],
+                &owner.account[..owner.account.len().min(12)]
+            ),
+        ));
+    }
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
     let now = s.engine.account().now_ms();
@@ -2313,7 +2352,7 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let limits = crate::second_key::approver_grant(s.engine.account(), s.id());
     let (expires_ms, unending) = approval_end(&info.kind, &info.terms, o.get("--expires"), limits.as_ref(), now)?;
     let allowed = service_terms(o.get("--service"), o.get("--purposes"))?;
-    let terms = approval_terms(
+    let mut terms = approval_terms(
         &info.terms,
         o.list("--read")?,
         o.list("--propose")?,
@@ -2321,6 +2360,11 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         expires_ms,
         allowed.as_ref(),
     )?;
+    if o.has("--no-sessions") {
+        if let Some(terms) = terms.as_object_mut() {
+            terms.remove("depth");
+        }
+    }
     if limits.is_some() && terms["records"].as_array().is_some_and(|r| !r.is_empty()) {
         return Err(CliError::refused(
             "notGranted",
@@ -2405,7 +2449,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         ));
     }
     preview.push_str(&format!("\n  Letting it in to {}.", describe(&terms)));
-    let out = left_out(&info.terms, &terms);
+    // A library without a place for a device's own notes gives them once it has one.
+    let out = left_out(&drop_undeclared_device_notes(info.terms.clone(), &declared), &terms);
     if !out.is_empty() {
         preview.push_str(&format!("\n  Not giving: {}.", out.join("; ")));
     }
@@ -2431,16 +2476,21 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         "Let it in? [y/N] ".to_string()
     };
     agree(env, &mut s, o.yes(), &question, "not let in")?;
-    let waiting = approve_request(&mut s, &raw, terms.clone())?;
+    let waiting = approve_request(env, &mut s, &raw, terms.clone())?;
     s.sync(env)?;
     if let Some(id) = waiting {
-        let value = json!({"ok": true, "label": info.label, "role": info.kind, "granted": terms});
+        let value = json!({"ok": true, "label": info.label, "role": info.kind, "granted": terms,
+                           "asked": info.terms, "notGiven": out});
         return Ok(held(&s, value, &format!("letting \"{}\" in", info.label), &id));
+    }
+    let mut text = format!("Let \"{}\" in, to {}.", info.label, describe(&terms));
+    if !out.is_empty() {
+        text.push_str(&format!("\nIt asked for more and did not get it: {}.", out.join("; ")));
     }
     Ok(ok(
         json!({"ok": true, "approved": info.member, "label": info.label, "role": info.kind,
-               "granted": terms}),
-        format!("Let \"{}\" in, to {}.", info.label, describe(&terms)),
+               "granted": terms, "asked": info.terms, "notGiven": out}),
+        text,
     ))
 }
 
@@ -2563,7 +2613,7 @@ pub(crate) fn namespace_add(env: &mut Env, wanted: Option<&str>, rest: &[String]
                 .engine
                 .account()
                 .begin_add_namespaces(&[decl], &[me], fresh()?)?;
-            owner.act(action)?;
+            owner.change(env, action)?;
             owner.sync(env)?;
             kinds
         }
@@ -3361,7 +3411,7 @@ fn kinds_update(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .engine
         .account()
         .begin_update_kind(namespace, document, &[me])?;
-    s.act(action)?;
+    s.change(env, action)?;
     s.sync(env)?;
     Ok(ok(
         json!({"ok": true, "namespace": namespace, "kind": kind}),
@@ -3506,7 +3556,7 @@ fn linked_person(env: &mut Env, s: &Session, member: &str) -> CliResult<Option<V
 }
 
 /// The one member with access that `target` names: its ID, a prefix of it, or its label.
-fn member_with_access(
+pub(crate) fn member_with_access(
     s: &Session,
     target: &str,
 ) -> CliResult<colophon_core::v05::account::MemberInfo> {
@@ -3560,7 +3610,7 @@ fn revoke(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Rep
         let evidence = crate::law::send_last_positions(env, &mut s, Some(&seen), |s| {
             Ok(s.engine.account().begin_end_member(&m.member.id, &me)?)
         })?;
-        s.adopt(evidence)?;
+        s.adopt(env, evidence)?;
         s.sync_required(env)?;
         crate::law::Done::default()
     } else {
@@ -3692,7 +3742,7 @@ fn share_again(env: &mut Env, wanted: Option<&str>, o: &Opts, target: &str) -> C
             .account()
             .begin_share_again(&id, part, std::slice::from_ref(&me), fresh()?)
             .map_err(CliError::from)
-            .and_then(|action| s.act(action));
+            .and_then(|action| s.change(env, action));
         if let Err(e) = shared {
             let unsent = if n > 0 { s.sync_required(env).err() } else { None };
             return Err(stopped_at(e, &part[0], unsent.as_ref()));
@@ -4063,18 +4113,24 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let o = Opts::parse(
         rest,
         &["--service", "--purposes", "--expires", "--longest", "--label", "--check"],
-        &["--yes", "-y", "--dry-run", "--unlimited", "--approver", "--owner"],
+        &["--yes", "-y", "--dry-run", "--unlimited", "--approver", "--owner", "--security-key"],
     )?;
     let limited = ["--service", "--purposes", "--expires", "--longest"].iter().any(|k| o.get(k).is_some());
     let given = limited || o.get("--check").is_some();
     let adding = o.positionals.first().is_some_and(|v| v == "add");
     let asking = o.positionals.first().is_some_and(|v| v == "request");
-    if (!adding && (given || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver") || o.has("--owner"))) {
-        return Err(usage("--service, --purposes, --expires, --longest, --unlimited and --check go with `keys add`; --label, --owner and --approver with `keys request`"));
+    if (!adding && (given || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver") || o.has("--owner") || o.has("--security-key"))) {
+        return Err(usage("--service, --purposes, --expires, --longest, --unlimited and --check go with `keys add`; --label, --owner, --approver and --security-key with `keys request`"));
     }
     let line = match o.positionals.as_slice() {
         [verb, address @ ..] if verb == "request" && !address.is_empty() => {
             let label = o.get("--label").ok_or_else(|| usage("keys request needs --label <this computer's name>"))?;
+            if o.has("--security-key") {
+                if o.has("--owner") || o.has("--approver") {
+                    return Err(usage("a security key is a key of the owner who adds it: leave out --owner and --approver"));
+                }
+                return crate::second_key::security_key_steps(&address.join(" "), label);
+            }
             let role = match (o.has("--owner"), o.has("--approver")) {
                 (true, true) => return Err(usage("choose --owner or --approver, not both")),
                 (true, false) => crate::second_key::Asks::Owner,
@@ -4102,14 +4158,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let parsed = Controller::parse(controller.clone(), "controller")
         .and_then(|c| colophon_core::v05::names::check_label(c.label()).map(|()| c))
         .map_err(|e| CliError::refused("malformed", &format!("that key request: {e}")))?;
-    if !matches!(
-        parsed.key().form(),
-        colophon_core::v05::descriptor::KeyForm::Raw { .. }
-    ) {
-        return Err(usage(
-            "a key request names a device's own key, not a passkey",
-        ));
+    let hardware = parsed.key().webauthn();
+    if parsed.key().is_unknown_form() {
+        return Err(usage("this version does not know that kind of key: update the CLI"));
     }
+    colophon_core::v05::account::check_added_roles(&parsed)
+        .map_err(|e| CliError::refused("notGranted", &format!("nothing changed: {}", e.detail())))?;
     // Checked before anything else: a proof that is there must be the key's own.
     let proven = key_request_proven(line)?;
     let id = parsed.id();
@@ -4126,6 +4180,15 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .flatten()
         .filter_map(|r| r.as_str().map(str::to_string))
         .collect();
+    if hardware.is_some() && (together || !roles.iter().any(|r| r == "control")) {
+        return Err(usage(
+            "a security key is added as a key of the owner who adds it, able to change the library's keys: \
+             it can't be the other owner or a limited approver, because this program can't ask it to sign",
+        ));
+    }
+    if hardware.is_some() {
+        security_key_asks(&parsed, &controller, &proven, o.has("--unlimited"))?;
+    }
     let (owner, _) = dirs(env, wanted)?;
     if o.has("--dry-run") && o.yes() {
         return Err(usage("choose --dry-run to preview or --yes to confirm"));
@@ -4146,7 +4209,9 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
         return Err(check_differs());
     }
-    env.say(&format!("Its check: {check}. The device that asks shows the same one."));
+    if hardware.is_none() {
+        env.say(&format!("Its check: {check}. The device that asks shows the same one."));
+    }
     let me = s.id().to_string();
 
     // Nothing else in the change shows the device holds the key.
@@ -4177,6 +4242,9 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
              anything, for ever",
         ));
     }
+    if let Some(w) = hardware {
+        return add_security_key(env, &mut s, &o, &id, w, key);
+    }
     // Already a key: give it its slot if it has none, else nothing to do.
     if let Some(c) = s
         .engine
@@ -4204,8 +4272,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let shared = crate::cosign::together(s.engine.account());
     let standing = match () {
         _ if roles.iter().any(|r| r == "control") => "owner",
-        _ if roles.iter().any(|r| r == "approve") => "approve",
-        _ => "use",
+        _ => "approve",
     };
     let (act, args) = if together {
         ("owner.add", json!({"key": key}))
@@ -4233,7 +4300,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
             return Ok(dry_run());
         }
         agree(env, &mut s, o.yes(), "Its wait is over. Make it a key of this library now? [y/N] ", "nothing changed")?;
-        s.enact(&w.id, &mut crate::law::Done::default())?;
+        s.enact(env, &w.id, &mut crate::law::Done::default())?;
         crate::law::publish_law(env, &mut s)?;
         return give_key_slot(env, &mut s, &me, &id, &label);
     }
@@ -4294,6 +4361,98 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     }
     // In force now: give it its own way in, in the same command, so the device has nothing left to wait for.
     give_key_slot(env, &mut s, &me, &id, &label)
+}
+
+/// What a security key's request may ask for: nothing the preview does not show, and a signature that shows its
+/// PIN or a fingerprint too. A touch alone proves the key is held, but every change of the library's keys takes
+/// more, so a key that never showed it could sign none.
+fn security_key_asks(
+    parsed: &colophon_core::v05::descriptor::Controller,
+    controller: &Value,
+    proven: &Option<Value>,
+    unlimited: bool,
+) -> CliResult<()> {
+    let known = |row: &String| ["key", "label", "roles"].contains(&row.as_str());
+    let plain = controller.as_object().is_some_and(|c| c.keys().all(known))
+        && controller["roles"].as_array().is_some_and(|roles| {
+            roles.iter().all(|r| ["approve", "control", "recover"].contains(&r.as_str().unwrap_or_default()))
+        })
+        && parsed.key().unknown().is_empty();
+    if !plain || unlimited {
+        return Err(usage(
+            "a security key becomes a key that can change the library's keys, and nothing else can be asked for it: \
+             leave out --unlimited, or make a request without more in it",
+        ));
+    }
+    let Some(key) = proven else { return Ok(()) };
+    let verified = key["proof"]["authenticatorData"]
+        .as_str()
+        .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+        .and_then(|data| data.get(32).copied())
+        .is_some_and(|flags| flags & 0x04 != 0);
+    if verified {
+        return Ok(());
+    }
+    Err(CliError::refused(
+        "notGranted",
+        "that security key was touched without its PIN or a fingerprint, and without one it can't sign changes: nothing \
+         changed. Set a PIN on the key if it has none, then make a new request that asks for it",
+    ))
+}
+
+/// `keys add` for a security key: the line holds its registration and its signature over this
+/// library's ID, so both touches are behind it. It may sign changes of the library's keys and
+/// access. It gets no way to open the library: only an app can ask it for that secret.
+fn add_security_key(
+    env: &mut Env,
+    s: &mut Session,
+    o: &Opts,
+    id: &str,
+    web: &colophon_core::v05::descriptor::WebAuthnKey,
+    key: Value,
+) -> CliResult<Reply> {
+    let label = key["label"].as_str().unwrap_or("Security key").to_owned();
+    let rp = web.rp();
+    let mut from = web.authority_origins().map_or_else(|| vec![format!("https://{rp}")], <[String]>::to_vec);
+    from.extend(web.origins().iter().filter(|o| web.authority_origin_allowed(o)).cloned());
+    from.sort();
+    from.dedup();
+    let calls = match web.origins() {
+        [] => String::new(),
+        all => format!(", and for signing in from {}", crate::words::and_list(all)),
+    };
+    let account = s.engine.account();
+    let value = json!({"ok": true, "key": id, "label": label, "securityKey": true});
+    if account.controllers().iter().any(|c| c.id == id && !c.provisional) {
+        return Ok(ok(value, format!("\"{label}\" is already a key of this library.")));
+    }
+    let what = format!("\"{label}\" becomes a key of this library");
+    if let Some(w) = account.law_waiting().iter().find(|w| w.adds_keys.iter().any(|(added, _)| added == id)) {
+        return Ok(held(s, value, &what, &w.id));
+    }
+    let shared = crate::cosign::together(account);
+    env.say(&format!(
+        "\"{label}\" is a security key, registered at {rp}. It signed for library {}.\n  Its key: {id}\n\
+         It becomes a key that can change the library's keys and let others in, with its PIN or a fingerprint. \
+         Its signature counts from {}{calls}.\n\
+         It does not open the library by itself: keep a computer or phone that does.{}",
+        account.id().as_str(),
+        crate::words::and_list(&from),
+        if shared { "\nThis library's owners decide together: it speaks as you do, and your keys count as one owner." } else { "" }
+    ));
+    if o.has("--dry-run") {
+        return Ok(dry_run());
+    }
+    agree(env, s, o.yes(), "Make it a key of this library? [y/N] ", "nothing changed")?;
+    let mut args = json!({ "key": key });
+    if shared {
+        args["beside"] = json!(s.id());
+    }
+    let done = crate::law::do_act(env, s, "securityKey.add", &args)?;
+    if let Some(proposal) = done.proposal {
+        return Ok(held(s, value, &what, &proposal));
+    }
+    Ok(ok(value, format!("\"{label}\" is a key of this library now. It can sign changes with its PIN or a fingerprint, and does not open the library by itself.")))
 }
 
 /// The waiting change that adds key `id`.
@@ -4522,7 +4681,7 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
             if o.has("--dry-run") {
                 return Ok(dry_run());
             }
-            s.enact(&w.id, &mut crate::law::Done::default())?;
+            s.enact(env, &w.id, &mut crate::law::Done::default())?;
             crate::law::publish_law(env, s)?;
             return Ok(ok(value, format!("\"{label}\" may let others in now, only to: {words}.")));
         }
@@ -4572,7 +4731,7 @@ pub(crate) fn own_slot(s: &Session, me: &str, id: &str, label: &str) -> CliResul
 pub(crate) fn give_key_slot(env: &mut Env, s: &mut Session, me: &str, id: &str, label: &str) -> CliResult<Reply> {
     // The change that made it a key usually brought the slot with it.
     if !s.engine.account().controllers().iter().any(|key| key.id == id && key.has_slot) {
-        s.act(own_slot(s, me, id, label)?)?;
+        s.change(env, own_slot(s, me, id, label)?)?;
     }
     s.sync_required(env).map_err(|e| e.with_detail(|detail| {
         format!("{detail}. The key's slot was saved locally. Sync this library and check the key before retrying.")
@@ -4673,6 +4832,9 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             line.push_str(&format!(", added {a}"));
         }
         line.push_str(if changes { ", can change keys" } else { ", opens the library only" });
+        if k.form == "webauthn" && !k.has_slot {
+            line.push_str(", does not open the library by itself");
+        }
         if let Some((at, recorded)) = &removing {
             let when = if *recorded { "at" } else { "no sooner than" };
             line.push_str(&format!(", being removed: gone {when} {at}"));
@@ -4732,23 +4894,64 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
     };
     if key.id == me {
         return Err(usage(
-            "that is this computer's own key: remove it from another device's Library > Keys",
+            "that is this computer's own key: remove it with another key, on another device (Library > Keys) \
+             or in the folder that holds it (`colophon --dir <folder> keys remove`)",
         ));
     }
-    let others_change = keys
+    let left: Vec<_> = keys
         .iter()
-        .any(|k| k.id != key.id && k.roles.iter().any(|r| r == "control") && !k.suspended && !k.provisional);
-    if !others_change {
+        .filter(|k| k.id != key.id && k.roles.iter().any(|r| r == "control") && !k.suspended && !k.provisional)
+        .collect();
+    if left.is_empty() {
         return Err(usage(
             "that is the library's only key that can change its keys: add another first",
         ));
     }
+    // Taking away a key that opens the library changes its lock, and each of these agrees to the new one.
+    let touch: Vec<String> =
+        left.iter().filter(|k| k.form == "webauthn" && k.has_slot).map(|k| format!("\"{}\"", k.label)).collect();
+    if key.has_slot && !touch.is_empty() {
+        return Err(CliError::refused(
+            "needsPasskey",
+            &format!(
+                "the library's new lock needs a touch from {}, which also opens this library, and only an app can ask \
+                 for it. On a device that is a key of the library, remove \"{}\" in Library > Keys",
+                crate::words::and_list(&touch),
+                key.label
+            ),
+        ));
+    }
     let label = key.label.clone();
+    let stay: Vec<String> = left
+        .iter()
+        .map(|k| {
+            let opens = if k.has_slot { "opens the library" } else { "does not open it by itself" };
+            format!("\"{}\" ({}, {opens})", k.label, key_kind(&k.form))
+        })
+        .collect();
     env.say(&format!(
-        "Remove \"{label}\" ({}, {})? It will no longer open your library or change it.",
+        "Remove \"{label}\" ({}, {})? It will no longer open your library or change it.\n\
+         These can still change the library's keys: {}.",
         key_kind(&key.form),
-        key.id
+        key.id,
+        crate::words::and_list(&stay)
     ));
+    // The keys that open the library then.
+    let mut opens = keys.iter().filter(|k| k.id != key.id && k.has_slot && !k.suspended && !k.provisional);
+    if let (Some(only), None) = (opens.next(), opens.next()) {
+        env.say(&format!(
+            "Of the library's keys, only \"{}\" opens it by itself then. If you lose that one, no other key can.",
+            only.label
+        ));
+    }
+    if left.iter().any(|k| k.form == "webauthn") {
+        env.say("A security key signs changes only with its PIN or a fingerprint. Make sure each one that stays has it.");
+    } else {
+        env.say(
+            "None of them is a security key or a passkey. If those devices are lost, nobody can change the \
+             library's keys again: add one first (`colophon keys request <address> --label <name> --security-key` says how).",
+        );
+    }
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
@@ -4805,6 +5008,19 @@ fn open_device(env: &Env, wanted: Option<&str>) -> CliResult<Session> {
     Session::open(env, device)
 }
 
+/// The suggestions in `spaces` this key may see now: all of a part it reads, else its own.
+pub(crate) fn readable_proposals(s: &Session, spaces: &[String]) -> Vec<colophon_core::v05::account::ProposalInfo> {
+    let account = s.engine.account();
+    let mine = |p: &colophon_core::v05::account::ProposalInfo| p.proposer == s.id();
+    spaces
+        .iter()
+        .flat_map(|n| {
+            let reads = account.may_read(n);
+            account.proposals(n).into_iter().filter(move |p| reads || mine(p))
+        })
+        .collect()
+}
+
 fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--namespace"], &[])?;
     no_more(&o.positionals)?;
@@ -4814,19 +5030,22 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         Some(n) => vec![n.to_string()],
         None => s.member.namespaces.clone(),
     };
-    let mut all = Vec::new();
-    for n in &spaces {
-        all.extend(s.engine.account().proposals(n));
+    let all = readable_proposals(&s, &spaces);
+    let mut value = crate::relay::with_chat_apps(env, &s.member.account, &all)?;
+    let mut lines = Vec::new();
+    for (p, v) in all.iter().zip(&mut value) {
+        let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
+        lines.push(format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default()));
+        if p.kind == suggest::KIND && p.state == "pending" {
+            let account = s.engine.account();
+            // Its own suggestion is shown to a key that doesn't read the section, without what is there now.
+            let review = account.may_read(&p.namespace).then(|| account.review_suggestion(&p.namespace, &p.id)).transpose()?;
+            lines.extend(suggestion_lines(&p.payload, review.as_deref().unwrap_or_default()));
+            if let Some(review) = review {
+                v["review"] = json!(review);
+            }
+        }
     }
-    let value = crate::relay::with_chat_apps(env, &s.member.account, &all)?;
-    let lines: Vec<String> = all
-        .iter()
-        .zip(&value)
-        .map(|(p, v)| {
-            let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
-            format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default())
-        })
-        .collect();
     let text = if lines.is_empty() {
         "No proposals.".to_string()
     } else {
@@ -4835,13 +5054,114 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
     Ok(ok(json!({"ok": true, "proposals": value}), text))
 }
 
+/// A waiting suggestion of several records, as a person reads it before answering: its list, each record in order, and what stops it now. The suggester wrote every text in it.
+fn suggestion_lines(payload: &Value, review: &[Value]) -> Vec<String> {
+    let text = |v: &Value| crate::words::plain(&v.as_str().map_or_else(|| v.to_string(), str::to_owned)).replace(['\n', '\t'], " ");
+    let mut lines = Vec::new();
+    if let title @ Value::String(_) = &payload["list"]["title"] {
+        lines.push(format!("    list: {}  ({})", text(title), text(&payload["list"]["id"])));
+    } else if let id @ Value::String(_) = &payload["list"]["id"] {
+        lines.push(format!("    list: ({})", text(id)));
+    }
+    let children = payload["children"].as_array().into_iter().flatten();
+    for (at, child) in children.enumerate() {
+        let row = review.get(at).unwrap_or(&Value::Null);
+        let note = match (&row["refused"], row["skipped"] == true, row["before"].is_object()) {
+            (why, ..) if !why.is_null() => format!("  stops it all: {} {}", text(&why["code"]), text(&why["detail"])),
+            (_, true, _) => "  there already, left as it is".to_owned(),
+            (_, _, true) => format!("  was {}", text(&row["before"]["value"])),
+            _ => String::new(),
+        };
+        lines.push(format!("    {}. {}  {}{note}", at + 1, text(&child["kind"]), text(&child["payload"])));
+    }
+    lines
+}
+
+/// Answers what is open of a list in one section. A yes goes to its groups in turn, since one may change whether the next
+/// still fits: those that don't are left open and named.
+fn resolve_list(env: &mut Env, wanted: Option<&str>, accept: bool, ns: &str, list: &str) -> CliResult<Reply> {
+    let mut s = open_device(env, wanted)?;
+    s.sync_required(env)?;
+    s.require_open()?;
+    let on = |s: &Session| -> Vec<_> {
+        let all = s.engine.account().proposals(ns).into_iter();
+        all.filter(|p| p.kind == suggest::KIND && p.payload["list"]["id"] == list).collect()
+    };
+    let all = on(&s);
+    let Some(first) = all.first() else {
+        return Err(CliError::refused("unavailable", &format!("no list {list} is held in {ns}")));
+    };
+    // Whoever suggests writes the list's ID, so another key may have used the same.
+    if all.iter().any(|p| p.proposer != first.proposer) {
+        return Err(CliError::refused("conflict", "two keys suggested a list of that ID: name the proposals"));
+    }
+    let open: Vec<String> = all.iter().filter(|p| p.state == "pending").map(|p| p.id.clone()).collect();
+    let (mut done, mut accepted, mut left) = (Vec::new(), Vec::new(), Vec::new());
+    if accept {
+        for id in &open {
+            let records = s.engine.account().review_suggestion(ns, id)?;
+            if let Some((at, row)) = records.iter().enumerate().find(|(_, row)| !row["refused"].is_null()) {
+                let (why, record) = (&row["refused"], &row["payload"]["id"]);
+                left.push(json!({"proposal": id, "child": at, "kind": row["kind"], "record": record, "reason": why["code"], "detail": why["detail"]}));
+                continue;
+            }
+            let action = s.engine.account().begin_resolution(ns, true, std::slice::from_ref(id), fresh()?)?;
+            s.act_stored(action)?;
+            accepted.push(json!({"proposal": id, "records": records}));
+            done.push(id.clone());
+        }
+    } else {
+        for some in open.chunks(64) {
+            let action = s.engine.account().begin_resolution(ns, false, some, fresh()?)?;
+            s.act_stored(action)?;
+        }
+        done = open;
+    }
+    let word = if accept { "accepted" } else { "declined" };
+    let mut value = json!({"ok": true, "namespace": ns, "list": list, "resolution": word, "proposals": done, "left": left});
+    if accept {
+        value["accepted"] = json!(accepted);
+    }
+    let mut text = format!("{} {} of the list's suggestions in {ns}.", if accept { "Accepted" } else { "Declined" }, done.len());
+    for row in value["left"].as_array().into_iter().flatten() {
+        let word = |v: &Value| crate::words::plain(v.as_str().unwrap_or_default());
+        text.push_str(&format!("\nLeft open: {}: {} {}", word(&row["proposal"]), word(&row["kind"]), word(&row["detail"])));
+    }
+    let mut reply = ok(value, text);
+    if !done.is_empty() {
+        s.persist()?;
+        if let Err(error) = s.sync_required(env).and_then(|()| s.require_open()) {
+            (reply.value["ok"], reply.value["written"], reply.value["published"]) = (json!(false), json!(true), Value::Null);
+            reply.value["sync"] = error.to_json();
+            reply.text = Some(format!("Decision saved on this device. {}{}", if s.successor().is_none() { "Sync to confirm it. " } else { "" }, error.detail()));
+            reply.exit = error.exit_code();
+            return Ok(reply);
+        }
+        // Another device may have answered first.
+        if let Some(other) = on(&s).iter().find(|p| done.contains(&p.id) && p.state != word) {
+            return Err(CliError::refused("conflict", &format!("proposal {} is {}", other.id, other.state)));
+        }
+    } else if !left.is_empty() {
+        (reply.value["ok"], reply.value["reason"]) = (json!(false), json!("outdated"));
+        reply.value["detail"] = json!("nothing of this list fits any more: `left` says why");
+        reply.exit = crate::error::EXIT_REFUSED;
+    }
+    Ok(reply)
+}
+
 fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -> CliResult<Reply> {
-    let o = Opts::parse(rest, &["--namespace"], &[])?;
+    let o = Opts::parse(rest, &["--namespace", "--list"], &[])?;
     let ns = o
         .get("--namespace")
         .ok_or_else(|| usage("name the proposals' --namespace"))?
         .to_string();
     let ids = &o.positionals;
+    if let Some(list) = o.get("--list") {
+        if !ids.is_empty() {
+            return Err(usage("name a --list or proposals, not both"));
+        }
+        return resolve_list(env, wanted, accept, &ns, list);
+    }
     if !(1..=64).contains(&ids.len()) {
         return Err(usage("name 1 to 64 proposals"));
     }
@@ -4876,6 +5196,15 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
     s.sync_required(env)?;
     s.require_open()?;
     let remaining = pending(&s)?;
+    // What the records of a suggestion of several are now, for an undo.
+    let mut before = Vec::new();
+    if accept {
+        for id in &remaining {
+            if s.engine.account().proposals(&ns).iter().any(|p| &p.id == id && p.kind == suggest::KIND) {
+                before.push(json!({"proposal": id, "records": s.engine.account().review_suggestion(&ns, id)?}));
+            }
+        }
+    }
     if !remaining.is_empty() {
         let action = s
             .engine
@@ -4900,8 +5229,12 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
             ));
         }
     }
+    let mut value = json!({"ok": true, "namespace": ns, "proposals": ids, "resolution": word});
+    if !before.is_empty() {
+        value["accepted"] = json!(before);
+    }
     Ok(ok(
-        json!({"ok": true, "namespace": ns, "proposals": ids, "resolution": word}),
+        value,
         format!(
             "{} {} proposal(s) in {ns}.",
             if accept { "Accepted" } else { "Declined" },
@@ -5011,6 +5344,49 @@ mod tests {
             None
         )
         .is_err());
+    }
+
+    /// A service named alone brings none of the records the request asked for beside it, and the
+    /// person is told what was asked for and not given.
+    #[test]
+    fn approving_a_service_gives_only_what_is_named() {
+        let place = "https://deploy.example/staging";
+        let asked = json!({"records": [
+            {"namespace": "notes", "access": "write"}, {"namespace": "reading.books", "access": "read"},
+        ], "services": [
+            {"audience": place, "purposes": ["deploy", "log"]},
+            {"audience": "https://deploy.example/production", "purposes": ["deploy"]},
+        ]});
+        let service = |audience, purposes| service_terms(Some(audience), Some(purposes)).unwrap();
+        let give = |read, services: Option<Value>| approval_terms(&asked, read, None, None, None, services.as_ref());
+
+        let alone = give(None, service(place, "deploy")).unwrap();
+        assert_eq!(alone, json!({"services": [{"audience": place, "purposes": ["deploy"]}]}));
+        assert_eq!(left_out(&asked, &alone), [
+            "log at https://deploy.example/staging",
+            "signing for https://deploy.example/production (add --service https://deploy.example/production \
+             --purposes deploy to give it)",
+            &format!("write in {} (add --write notes to give it)", crate::words::part("notes")),
+            &format!("read in {} (add --read reading.books to give it)", crate::words::part("reading.books")),
+        ]);
+
+        let both = give(v(&["notes"]), service(place, "deploy,log")).unwrap();
+        assert_eq!(both["records"], json!([{"namespace": "notes", "access": "read"}]));
+        assert!(left_out(&asked, &both).iter().any(|l| l.starts_with("write in")), "less than was asked");
+        // Records alone bring no service, and nothing named is dropped without a word.
+        assert!(give(v(&["notes"]), None).unwrap().get("services").is_none());
+        for (audience, purposes) in [("https://other.example", "deploy"), (place, "deploy,wipe")] {
+            let refused = give(v(&["notes"]), service(audience, purposes)).unwrap_err();
+            assert!(refused.detail().contains("never widens"), "{refused:?}");
+        }
+        let mut starts = json!({"services": asked["services"], "depth": 1});
+        let with = starts.clone();
+        starts.as_object_mut().unwrap().remove("depth");
+        assert_eq!(left_out(&with, &starts), ["starting its own short sessions there"]);
+        let any = json!({"services": [{"audience": place, "purposes": ["*"]}]});
+        let one = approval_terms(&any, None, None, None, None, service(place, "deploy").as_ref()).unwrap();
+        assert_eq!(left_out(&any, &one), ["every other purpose at https://deploy.example/staging"]);
+        assert!(left_out(&asked, &asked).is_empty());
     }
 
     #[test]

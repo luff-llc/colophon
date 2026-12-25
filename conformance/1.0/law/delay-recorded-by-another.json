@@ -17,7 +17,7 @@
       "signature": "QKSWAvQkObkGgSkKVckWOy2nyWNPy2YnrHY7l9lrhnPFAjRRO9SFmLWZpIKC+TpurxeceZz3itVd0FFLZcBaAg=="
     },
     {
-      "body": "eyJieSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowNDoxMFoiLCJraW5kIjoibGF3Iiwib3BlcmF0aW9uIjoiZW5hY3QiLCJwcmV2aW91cyI6ImIwZjc0YTc2OTgwZmY4Y2MzMTA5MmRjMDM2ZmQ3ZWYzNTdmZmVmNjJiYTA5NDc4MGNlYWE0MjYwZmNkMzFjZjEiLCJwcm9wb3NhbCI6ImIwZjc0YTc2OTgwZmY4Y2MzMTA5MmRjMDM2ZmQ3ZWYzNTdmZmVmNjJiYTA5NDc4MGNlYWE0MjYwZmNkMzFjZjEiLCJwcm90b2NvbCI6ImNvbG9waG9uL2F1dGhvcml0eS82IiwicmV2aXNpb24iOjIsInNlcSI6NX0="
+      "body": "eyJieSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowNDoxMFoiLCJraW5kIjoibGF3Iiwib3BlcmF0aW9uIjoiZW5hY3QiLCJwcmV2aW91cyI6ImIwZjc0YTc2OTgwZmY4Y2MzMTA5MmRjMDM2ZmQ3ZWYzNTdmZmVmNjJiYTA5NDc4MGNlYWE0MjYwZmNkMzFjZjEiLCJwcm9wb3NhbCI6ImIwZjc0YTc2OTgwZmY4Y2MzMTA5MmRjMDM2ZmQ3ZWYzNTdmZmVmNjJiYTA5NDc4MGNlYWE0MjYwZmNkMzFjZjEiLCJwcm90b2NvbCI6ImNvbG9waG9uL2F1dGhvcml0eS82IiwicmVjZWlwdCI6ImV5SmliMlI1SWpvaVpYbEthRmt5VG5aa1Z6VXdTV3B2YVUxdFVUQk9hbWN3VG5wSmVFMXFSWGxaYWtrMVdXMUZkMXB0VlRCUFZHaHJXVEpOTVU5WFdURk5WMFpvVDFkSk5VMVhWWGxOUjBVelRucE9hMDlFYkd4UFJFVjZXVzFHYUU5WFdUUlBSRUV5VFcxT2JGcFRTWE5KYlVvMVNXcHZhVTFYVm1oT2VsRXlUWHBaTWs5RVVYZE5ha1pxVFcxUk0wOUhUbTFaYlZFMVQxZFJlVnBxUVhoTlYwbHBURU5LZGxsdGNHeFpNMUZwVDJsS2FVMUhXVE5PUjBVelRtcHJORTFIV20xUFIwNXFUWHBGZDA5VVNtdFpla0Y2VG0xYWEwNHlWbTFOZWxVeldtMWFiRnBxV1hsWmJVVjNUMVJSTTA5RVFtcGFWMFpvVGtSSk1rMUhXbXBhUkUxNFdUSlplRWxwZDJsalNFcDJaRWM1YW1JeWQybFBhVXBxWWpKNGRtTkhhSFppYVRsNVdsZE9iR0ZZUWpCTWVsVnBURU5LZVZwWFRteGhXRnBzV2tOSk5rbHFTWGROYWxsMFRWUkZkRTFVUmxWTlJHYzJUVVJKTmsxNlFtRkpiakE5SWl3aWMybG5ibUYwZFhKbElqb2laM05QVW1GM1lqazNWWG81ZUVsYVJFUlJNbkJVYlVwWGNIZE5iRkZrSzNWTVFUbDFSV3R1TlVGWVFuRldZelIzZVVOdU1VbHNkMEpxWWtWSlpGQlNielJLWm5CSFEyOXhRV3RUTkVOd1kyZE9SREJFSzJjOVBTSjkiLCJyZXZpc2lvbiI6Miwic2VxIjo1fQ=="
     }
   ],
   "expect": {
@@ -106,19 +106,13 @@
     "owned": {},
     "result": "ok",
     "setAside": {
-      "e171a2bd1649fc6a5b3d1ac0afa5fb16f4474474d03737dc36e74ad3daab76ba": "malformed"
+      "c3b5a11c40b424c9860e6288be0471e4fab6d55e53850c3d67762ab3959b6e02": "malformed"
     },
     "waiting": [
       "b0f74a76980ff8cc31092dc036fd7ef357ffef62ba094780ceaa4260fcd31cf1"
     ]
   },
   "now": "2026-11-12T08:00:00Z",
-  "receipts": [
-    {
-      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImJ5IjoiMWVhNzQ2MzY2ODQwMjFjMmQ3OGNmYmQ5OWQyZjAxMWIiLCJvYmplY3QiOiJiMGY3NGE3Njk4MGZmOGNjMzEwOTJkYzAzNmZkN2VmMzU3ZmZlZjYyYmEwOTQ3ODBjZWFhNDI2MGZjZDMxY2YxIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9yZWNlaXB0LzUiLCJyZWNlaXZlZCI6IjIwMjYtMTEtMTFUMDg6MDI6MzBaIn0=",
-      "signature": "gsORawb97Uz9xIZDDQ2pTmJWpwMlQd+uLA9uEkn5AXBqVc4wyCn1IlwBjbEIdPRo4JfpGCoqAkS4CpcgND0D+g=="
-    }
-  ],
-  "rule": "Without the ordering home's signed recording inside 300 s of the entry, or before its time, an enactment does nothing. Nobody signs one, so it stops nothing either: it is set aside until the recording is there and the clock has come to its date.",
+  "rule": "A change waits from the moment the ordering home recorded it, not from the time its author wrote. Its enactment carries the home's receipt, so the history says by itself when the wait was over, and the receipt determines the enactment's one time: when the wait ends, or the time of the entry before it if that is later. Any other is malformed, before its time it is set aside, and nobody signs one, so none stops anything.",
   "title": "A key that is not the ordering home recorded it"
 }

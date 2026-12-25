@@ -7,6 +7,7 @@ use crate::state::{self, MemberFile};
 use colophon_core::domain::Effect;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{Account, CallResult};
+use colophon_core::v05::suggest::ChatApp;
 use serde_json::{json, Value};
 
 /// What a command prints, and how it exits.
@@ -172,7 +173,8 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                     "`{tool}` is not a read tool: use `colophon call`"
                 )));
             }
-            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, propose.then_some("call-propose"))
+            let held = ChatApp { pairing: "call-propose", name: None };
+            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, propose.then_some(&held))
         }
         // Served by `crate::mcp::serve` over the process's standard streams (`main.rs`); a
         // caller that reaches here has no streams to serve on.
@@ -192,6 +194,9 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                     "This library {} into {name}. Anything written here and not sent before that is only on this computer.",
                     if frozen { "was closed" } else { "is closing" },
                 )
+            } else if synced.deferred || !synced.faults.is_empty() {
+                // What it was is said above.
+                "Synced, but not everything went through. `colophon sync` tries again.".to_string()
             } else if synced.changed.is_empty() {
                 "Up to date with the library's home.".to_string()
             } else {
@@ -270,9 +275,9 @@ pub fn call_tool(
     input: Value,
     request_id: Option<&str>,
     publish: bool,
-    pairing: Option<&str>,
+    from: Option<&ChatApp<'_>>,
 ) -> CliResult<Reply> {
-    let result = s.call(tool, input, request_id, pairing).map_err(|e| {
+    let result = s.call(tool, input, request_id, from).map_err(|e| {
         if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
             CliError::refused("outOfScope", "That tool isn't part of the access this key was given.")
         } else {
@@ -284,7 +289,7 @@ pub fn call_tool(
         let read = matches!(result, CallResult::Read { .. });
         return Ok(if publish && !read { publish_write(env, s, value) } else { Reply::ok(value) });
     };
-    let kind = tool.rsplit_once("__").map_or(tool, |(_, kind)| kind);
+    let kind = tool.split_once("__").map_or(tool, |(_, kind)| kind);
     if !publish {
         let mut value = value;
         value["published"] = json!(false);
@@ -315,10 +320,10 @@ pub(crate) fn accepted(
             reply.exit = e.exit_code();
         }
     }
-    if let Some(why) = not_accepted(s, namespace, operation) {
-        let outdated = why.starts_with("basis:");
+    if let Some((code, why)) = not_accepted(s, namespace, operation) {
+        let outdated = code == "outdated";
         reply.value["ok"] = json!(false);
-        reply.value["reason"] = json!(if outdated { "outdated" } else { "notAccepted" });
+        reply.value["reason"] = json!(if outdated || code == "rule" { &code } else { "notAccepted" });
         reply.value["detail"] = json!(if outdated {
             "Someone else's change to this record came first, so this one does not count. Read the record again before deciding.".into()
         } else {
@@ -347,12 +352,12 @@ fn has_basis(s: &Session, namespace: &str, kind: &str) -> bool {
 }
 
 /// Why a stored write was refused where it folds, if it was and this key can read it.
-fn not_accepted(s: &Session, namespace: &str, operation: &str) -> Option<String> {
+fn not_accepted(s: &Session, namespace: &str, operation: &str) -> Option<(String, String)> {
     let refused = ask(s, namespace, "invalidOperations");
     let row = refused.as_array()?.iter().find(|r| r["operation"] == operation)?;
     let reason = &row["reason"];
-    let why = reason["detail"].as_str().or(reason["code"].as_str());
-    Some(why.unwrap_or("refused").to_owned())
+    let code = reason["code"].as_str().unwrap_or("refused");
+    Some((code.to_owned(), reason["detail"].as_str().unwrap_or(code).to_owned()))
 }
 
 /// The local write is durable even when its publication fails. Keep the receipt

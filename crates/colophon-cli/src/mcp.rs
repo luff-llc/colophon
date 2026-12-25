@@ -36,14 +36,16 @@
 //!   or changes keys.
 //! - Standard output carries only protocol messages. Diagnostics go to standard error.
 use crate::agent::Reach;
-use crate::commands::{call_tool, Report};
+use crate::commands::{call_tool, publish_write, Report};
 use crate::dir::{select_member, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::state::MemberFile;
 use crate::host::{Env, Session};
 use colophon_core::domain::{Effect, Spec};
-use colophon_core::gateway::{mcp::pairing_tools, GatewayCall};
+use colophon_core::gateway::mcp::{list_tools, pairing_tools};
+use colophon_core::gateway::{GatewayCall, Paired};
 use colophon_core::v05::account::Account;
+use colophon_core::v05::suggest::ChatApp;
 use serde_json::Value;
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
@@ -163,16 +165,25 @@ impl MemberTools<'_> {
     pub(crate) fn offered_to(&mut self, call: &GatewayCall, namespaces: Option<&[String]>) -> Vec<Spec> {
         let allowed = &call.from.allowed;
         let Some(brief) = self.agent.clone() else {
-            return pairing_tools(&self.list(), allowed.propose, namespaces);
+            let mut tools = pairing_tools(&self.list(), allowed.propose, namespaces);
+            if self.session.engine.account().founded_in_1_0() {
+                tools.extend(list_tools(&tools));
+            }
+            return tools;
         };
         if let Err(e) = self.session.sync(self.env) {
             self.env.say(&format!("listing the tools from this machine's copy; the sync failed: {e}"));
         }
         let mut tools = pairing_tools(&self.session.tools(), false, Some(std::slice::from_ref(&brief.namespace)));
         if allowed.propose || allowed.saves(&brief.namespace) {
-            tools.extend(crate::agent::tools(self.reach(Some(call))));
+            tools.extend(self.agent_for(call));
         }
         tools
+    }
+
+    /// The standing agent's tools under the names a chat app gets, as far as its pairing goes; none without an agent.
+    pub(crate) fn agent_for(&self, call: &GatewayCall) -> Vec<Spec> {
+        self.agent.as_ref().map(|b| crate::agent::chat_tools(b, self.reach(Some(call)))).unwrap_or_default()
     }
 
     /// [`MemberTools::dispatch`] for a chat app that waits until `end`: the home gets no longer than that.
@@ -190,6 +201,30 @@ impl MemberTools<'_> {
         called
     }
 
+    /// Suggests a list for a chat app ([`Session::suggest_list`]) and publishes it once. After `end` nothing more is
+    /// signed, and the home gets no longer than that.
+    pub(crate) fn suggest(&mut self, end: Option<Instant>, asked: &Value, (call, namespaces): (&GatewayCall, Option<&[String]>)) -> Called {
+        if self.agent.is_some() || !call.from.allowed.propose {
+            return Called::refused("outOfScope", "this chat app may not suggest changes here");
+        }
+        self.env.transport.until(end);
+        let called = self.suggest_now(end, asked, &call.from, namespaces);
+        self.env.transport.until(None);
+        called.unwrap_or_else(|e| Called::Failed(e.to_json()))
+    }
+
+    fn suggest_now(&mut self, end: Option<Instant>, asked: &Value, from: &Paired, namespaces: Option<&[String]>) -> CliResult<Called> {
+        self.session.sync(self.env)?;
+        self.synced_ms = Some(self.env.now());
+        let offered = pairing_tools(&self.session.tools(), true, namespaces);
+        let mut in_time = || end.is_none_or(|end| Instant::now() < end);
+        let (mut answer, there) = self.session.suggest_list(&chat_app(from), asked, &offered, &mut in_time)?;
+        if there {
+            answer = publish_write(self.env, &mut self.session, answer).value;
+        }
+        Ok(if answer["ok"] == false { Called::Failed(answer) } else { Called::Reply(answer) })
+    }
+
     pub(crate) fn dispatch(
         &mut self,
         tool: &str,
@@ -200,7 +235,8 @@ impl MemberTools<'_> {
         let mut own = None;
         if let Some(brief) = &self.agent {
             let given = |(call, _): (&GatewayCall, _)| call.from.allowed.propose || call.from.allowed.saves(&brief.namespace);
-            if chat.is_none() || tool.starts_with("agent_") {
+            let of_agent = if chat.is_some() { crate::agent::from_chat_tool(brief, tool) } else { Some(tool) };
+            if let Some(tool) = of_agent {
                 if !chat.is_none_or(given) {
                     return Called::refused("outOfScope", "this chat app may not call that tool");
                 }
@@ -248,8 +284,8 @@ impl MemberTools<'_> {
                 return refused();
             }
         }
-        let pairing = chat.map(|(call, _)| call.from.id.as_str());
-        match call_tool(self.env, &mut self.session, tool, input, request_id, true, pairing) {
+        let from = chat.map(|(call, _)| chat_app(&call.from));
+        match call_tool(self.env, &mut self.session, tool, input, request_id, true, from.as_ref()) {
             Ok(r) => {
                 if let (Some((call, _)), Some(id)) = (chat, r.value["result"]["proposal"].as_str()) {
                     if let Err(e) = crate::relay::note_suggestion(&self.session.dir.path, id, &call.from) {
@@ -264,6 +300,11 @@ impl MemberTools<'_> {
             Err(e) => Called::Failed(e.to_json()),
         }
     }
+}
+
+/// The chat app of a pairing, as its suggestions name it.
+fn chat_app(from: &Paired) -> ChatApp<'_> {
+    ChatApp { pairing: &from.id, name: Some(&from.name) }
 }
 
 // Selecting a second local replica requires the local device surface. An HTTP bearer,
@@ -340,6 +381,25 @@ fn status_of(env: &Env, s: &Session) -> Value {
     })
 }
 
+/// Why this key is not in the library now: the home refused it (`fault`), or the history or the
+/// clock ended its access. None while it is in.
+fn access_ended(s: &Session, fault: Option<&CliError>, now: i64) -> Option<CliError> {
+    use colophon_core::v05::account::Standing;
+    if let Some(e @ CliError::Standing { .. }) = fault {
+        return Some(CliError::standing(e.reason(), e.detail()));
+    }
+    let account = s.engine.account();
+    if s.member.controller {
+        let current = match account.me() {
+            Standing::Controller(key) => !key.suspended,
+            _ => crate::second_key::approver_grant(account, s.id()).is_some(),
+        };
+        return (!current).then(|| CliError::standing("revoked", "This computer's key is no longer a key of the library."));
+    }
+    let (state, words) = crate::commands::access_words(&s.member, &s.state, now);
+    (state != "joined").then(|| CliError::standing(state, &words))
+}
+
 impl LocalTools<'_> {
     fn library_call(&mut self, tool: &str) -> Option<Called> {
         let MemberTools { env, session, synced_ms, .. } = &mut self.0;
@@ -357,19 +417,31 @@ impl LocalTools<'_> {
         if fault.is_none() {
             *synced_ms = Some(env.now());
         }
+        // What the library holds is for a key that is in it now. A copy kept from before the
+        // access ended answers nothing but where the key stands.
+        let ended = access_ended(session, fault.as_ref(), env.now());
+        if tool != "library_status" {
+            if let Some(ended) = ended {
+                return Some(Called::Failed(ended.to_json()));
+            }
+        }
         let answer = match tool {
-            "library_status" => Ok(status_of(env, session)),
+            "library_status" => {
+                let mut value = status_of(env, session);
+                if let Some(ended) = ended {
+                    value["state"] = Value::String(ended.reason().into());
+                    value["detail"] = Value::String(ended.detail().into());
+                }
+                Ok(value)
+            }
             "library_changes" => crate::changes::local_keys(env, &session.dir.account)
-                .map(|keys| crate::changes::report(session, &keys, session.state.shown_seq).0.detailed()),
+                .map(|keys| crate::changes::report(session, &keys).0.detailed()),
             "library_homes" => Ok(crate::owner::homes_report(session, None).detailed()),
             "library_requests" => crate::requests::report(env, session).map(Report::detailed),
             "library_purchases" => crate::purchases::report(session).map(Report::detailed),
             "library_conflicts" => crate::conflicts::report(session).map(Report::detailed),
             _ => {
-                let mut all = Vec::new();
-                for n in &session.member.namespaces {
-                    all.extend(session.engine.account().proposals(n));
-                }
+                let all = crate::owner::readable_proposals(session, &session.member.namespaces);
                 crate::relay::with_chat_apps(env, &session.member.account, &all).map(|all| serde_json::json!({"ok": true, "proposals": all}))
             }
         };

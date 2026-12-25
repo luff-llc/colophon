@@ -71,6 +71,13 @@ pub struct Module {
     pub digest: String,
 }
 
+/// Whether an act on the library itself begins as `section` does: there `@.amend` would be one (`law.amend`).
+fn is_the_librarys(section: &str) -> bool {
+    let first = |act: &'static str| act.split('.').next();
+    let acts = super::named::ACTS.into_iter().chain(super::validators::UPKEEP_ACTS);
+    acts.chain(["law", "colophon"]).any(|act| section.split('.').next() == first(act))
+}
+
 /// A name that can stand in a grant's id and on a command line.
 fn plain_name(s: &str) -> Result<(), FileError> {
     let ok = s.len() <= 64
@@ -203,6 +210,17 @@ impl Module {
         })
     }
 
+    /// The module an act's arguments name: the document, `module`, in the section `into` where it
+    /// leaves that open.
+    pub fn of(args: &Value) -> Result<Module, Refused> {
+        let module = Module::read(&args["module"]).map_err(|e| Refused(e.0))?;
+        match args.get("into") {
+            None => Ok(module),
+            Some(Value::String(section)) => module.put_into(section),
+            Some(_) => refuse("\"into\" is a section's name"),
+        }
+    }
+
     /// Whether it leaves open which section it works in.
     pub fn is_open(&self) -> bool {
         let ends = self.translations.values().flat_map(|t| {
@@ -225,6 +243,12 @@ impl Module {
     pub fn put_into(mut self, section: &str) -> Result<Module, Refused> {
         if !is_section(section) {
             return refuse(format!("{section:?} is not a section a module can go into"));
+        }
+        if is_the_librarys(section) {
+            return refuse(format!(
+                "{section:?} begins like the library's own acts, so what a module asks for there could \
+                 be read as one: choose another section"
+            ));
         }
         if !self.is_open() {
             return refuse(format!("{} names the sections it works in", self.name));
@@ -285,6 +309,26 @@ impl Module {
         actor: &Validator,
         settings: &BTreeMap<String, Map<String, Value>>,
     ) -> Result<Vec<Grant>, Refused> {
+        self.grants_over(actor, settings, &[])
+    }
+
+    /// [`Self::grants`] for a later version of what `law` has: what a rule of an ask was set to
+    /// stays, for each setting the new version still has, unless `settings` says otherwise.
+    pub fn upgraded_grants(
+        &self,
+        law: &Law,
+        actor: &Validator,
+        settings: &BTreeMap<String, Map<String, Value>>,
+    ) -> Result<Vec<Grant>, Refused> {
+        self.grants_over(actor, settings, &law.grants)
+    }
+
+    fn grants_over(
+        &self,
+        actor: &Validator,
+        settings: &BTreeMap<String, Map<String, Value>>,
+        had: &[Grant],
+    ) -> Result<Vec<Grant>, Refused> {
         if self.is_open() {
             return refuse(format!("{} has to be put into a section", self.name));
         }
@@ -303,15 +347,32 @@ impl Module {
         let mut out = vec![];
         for a in &self.asks {
             let mut holder = actor.clone();
+            let id = format!("{}{}", self.mark(), a.id);
+            let used: Vec<RuleUse> =
+                had.iter().filter(|g| g.id == id).flat_map(|g| g.holder.rules()).collect();
             for (rule, suggested) in &a.rules {
                 let mut with = suggested.as_object().cloned().unwrap_or_default();
+                // The law names a rule by its code, so other code is the same rule only where
+                // there is one before and one after.
+                let digest = self.rules[rule].digest();
+                let same: Vec<&RuleUse> = used.iter().filter(|u| u.digest() == digest).collect();
+                let before = match (same.as_slice(), used.as_slice()) {
+                    ([one], _) => Some(*one),
+                    ([], [one]) if a.rules.len() == 1 => Some(one),
+                    _ => None,
+                };
+                for (field, value) in before.and_then(|u| u.settings().as_object()).into_iter().flatten() {
+                    if let Some(kept) = with.get_mut(field) {
+                        *kept = value.clone();
+                    }
+                }
                 with.extend(settings.get(rule).cloned().unwrap_or_default());
                 let used = RuleUse::new(self.rules[rule].digest(), &Value::Object(with))
                     .map_err(|e| Refused(e.0))?;
                 holder = Validator::both(holder, Validator::Rule(used));
             }
             out.push(Grant {
-                id: format!("{}{}", self.mark(), a.id),
+                id,
                 holder,
                 acts: a.acts.clone(),
                 pass_on: a.pass_on,
@@ -345,6 +406,61 @@ fn placed(name: &str, section: &str) -> Result<String, Refused> {
             "{name:?} names no section: '@' stands alone or before a dot"
         )),
     }
+}
+
+/// `RULE.FIELD=VALUE`, by rule. A value that reads as JSON is that; anything else is text.
+/// A rule's name may have dots in it, so the longest one the module brings is meant.
+pub fn settings_given<S: AsRef<str>>(
+    module: &Module,
+    given: impl IntoIterator<Item = S>,
+) -> Result<BTreeMap<String, Map<String, Value>>, FileError> {
+    let mut out: BTreeMap<String, Map<_, _>> = BTreeMap::new();
+    for given in given {
+        let given = given.as_ref();
+        let (name, value) = given
+            .split_once('=')
+            .ok_or_else(|| FileError(format!("--set takes RULE.FIELD=VALUE, got {given}")))?;
+        let (rule, field) = module
+            .rules
+            .keys()
+            .filter_map(|rule| Some((rule, name.strip_prefix(rule.as_str())?.strip_prefix('.')?)))
+            .max_by_key(|(rule, _)| rule.len())
+            .ok_or_else(|| {
+                FileError(format!("{} brings no rule that {name} is a setting of", module.name))
+            })?;
+        let value = crate::file::parse_json(value).unwrap_or_else(|_| value.into());
+        out.entry(rule.clone())
+            .or_default()
+            .insert(field.to_owned(), value);
+    }
+    Ok(out)
+}
+
+/// The grants a module has in this law.
+pub fn grants_of<'a>(law: &'a Law, name: &str) -> impl Iterator<Item = &'a Grant> {
+    let mark = mark(name);
+    law.grants.iter().filter(move |g| g.id.starts_with(&mark))
+}
+
+/// `v` without the rules set beside it by [`Module::grants`].
+fn without_rules(v: &Validator) -> &Validator {
+    match v {
+        Validator::Both(who, rule) if matches!(**rule, Validator::Rule(_)) => without_rules(who),
+        v => v,
+    }
+}
+
+/// Who does what an installed module asks for. Refused if the law does not have the module, or its
+/// grants, edited since, name more than one.
+pub fn actor(law: &Law, name: &str) -> Result<Validator, Refused> {
+    let mut who = grants_of(law, name).map(|g| without_rules(&g.holder));
+    let Some(first) = who.next() else {
+        return refuse(format!("no module {name} is installed here"));
+    };
+    if who.any(|other| other != first) {
+        return refuse(format!("the grants of {name} name more than one holder: say who does what it asks for"));
+    }
+    Ok(first.clone())
 }
 
 /// `module:NAME/`, where `NAME` is what [`Module::called`] says.

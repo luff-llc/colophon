@@ -14,11 +14,15 @@ import Testing
     var locked = 0
     var refreshed = 0
     var cancelled = 0
+    var retried = 0
     var removedFollowUps: [UInt64] = []
     var keptFollowUps: [UInt64] = []
     init(_ phase: SessionPhase) { self.phase = phase }
     func veto(_ transition: String) async throws { vetoed.append(transition) }
     func acknowledgeActivation(seq: UInt64) async { acknowledged += 1; notices = .empty }
+    func answerCameSecond(_ changes: [String]) async { acknowledged += changes.count; notices = .empty }
+    func writeAgain() async throws { acknowledged += 1 }
+    func retryHeldOff() async { retried += 1; notices = .empty }
     func cancelChanges() async throws { cancelled += 1 }
     func removeFollowUp(seq: UInt64) async throws { removedFollowUps.append(seq); duties.removals.removeAll { $0.seq == seq } }
     func keepFollowUp(seq: UInt64) async throws { keptFollowUps.append(seq); duties.removals.removeAll { $0.seq == seq } }
@@ -49,7 +53,7 @@ private func activation() -> SeenActivation {
         let session = FakeSession(.ready)
         let model = LibraryActionModel()
         let cards = GateModel.notices(SessionNotices(notices: Notices(pending: [pending()], activations: [activation()], owed: [], controllersWithoutSlot: [],
-                                                                    vaultRetiring: false, noHome: false)))
+                                                                    vaultRetiring: false, noHome: false, cameSecond: nil)))
         let veto = try #require(cards.flatMap(\.controls).first { if case .veto = $0.action { true } else { false } })
         #expect(veto.title == "Stop This Change" && veto.weight == .destructive && veto.identifier == "library.notice.veto.abababab")
         await GateModel.perform(veto.action, session: session, model: model)
@@ -70,11 +74,51 @@ private func activation() -> SeenActivation {
         #expect(two.count == 2 && two.allSatisfy { $0.lines.contains(NoticeWords.stopsAll) })
     }
 
+    /// A change made here that lost to another device's: who is in still, how much waits, and that it was seen.
+    @Test func aChangeThatCameSecondIsTold() async throws {
+        func cards(_ second: CameSecond) -> [NoticeCard] {
+            GateModel.notices(SessionNotices(notices: Notices(pending: [], activations: [], owed: [], controllersWithoutSlot: [], vaultRetiring: false,
+                                                              noHome: false, cameSecond: second)), names: ["2222": "Laptop"])
+        }
+        let removal = LostChange(id: "ab", event: "revoked", text: "Phone ended Laptop's access.")
+        let card = try #require(cards(CameSecond(changes: [removal], stillIn: ["2222"], held: 2, waiting: 0, again: 0)).first)
+        #expect(card.title == NoticeWords.cameSecond && card.controls.map(\.title) == ["Let Them Stay"])
+        #expect(card.lines == [removal.text, "“Laptop” is still in your library.", NoticeWords.held(2), NoticeWords.cameSecondWhy])
+        let session = FakeSession(.ready)
+        await GateModel.perform(try #require(card.controls.first).action, session: session, model: LibraryActionModel())
+        #expect(session.acknowledged == 1)
+        let rules = LostChange(id: "cd", event: "law", text: "Phone changed the library's rules.")
+        let told = try #require(cards(CameSecond(changes: [rules], stillIn: [], held: 0, waiting: 1, again: 0)).first)
+        #expect(told.controls.map(\.title) == ["I’ve Seen This"] && told.lines == [rules.text, NoticeWords.cameSecondWhy, NoticeWords.waits(1)])
+        let seen = try #require(cards(CameSecond(changes: [], stillIn: [], held: 0, waiting: 1, again: 0)).first)
+        #expect(seen.title == NoticeWords.writingWaits && seen.lines == [NoticeWords.waits(1)] && seen.controls.isEmpty)
+        let ready = try #require(cards(CameSecond(changes: [], stillIn: [], held: 0, waiting: 2, again: 1)).first)
+        #expect(ready.controls.map(\.title) == ["Write It Again"])
+        await GateModel.perform(try #require(ready.controls.first).action, session: session, model: LibraryActionModel())
+        #expect(session.acknowledged == 2)
+    }
+
+    /// A change the homes refused that the library has after all: that it happened, and that it was seen.
+    @Test func aRefusedChangeThatWasMadeIsTold() async throws {
+        let made = LostChange(id: "ab", event: "granted", text: "“Phone” let “Notes agent” in.")
+        let card = try #require(GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, madeAfterAll: [made])).first)
+        #expect(card.title == NoticeWords.madeAfterAll && card.lines == [made.text, NoticeWords.madeAfterAllWhy] && card.controls.map(\.title) == ["I’ve Seen This"])
+        let session = FakeSession(.ready)
+        await GateModel.perform(try #require(card.controls.first).action, session: session, model: LibraryActionModel())
+        #expect(session.acknowledged == 1)
+    }
+
+    /// What this device does by itself and the home refuses is said, with nothing to do about it.
+    @Test func whatTheHomeKeepsRefusingIsTold() throws {
+        let card = try #require(GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, heldOff: "malformed")).first)
+        #expect(card.title == NoticeWords.heldOff && card.lines == [NoticeWords.heldOffWhy] && card.controls.map(\.title) == ["Try Again Now"])
+    }
+
     /// The notices a person must see, as values: words, identifiers, controls.
     @Test func noticesSayWhatThePersonMustSeeAndOfferWhatTheyCanDo() {
         let veto = String(repeating: "cd", count: 32)
         let notices = SessionNotices(notices: Notices(pending: [pending(vetoes: [veto]), pending(vetoable: false, digest: "ef")], activations: [activation()], owed: [],
-                                                      controllersWithoutSlot: [], vaultRetiring: false, noHome: true))
+                                                      controllersWithoutSlot: [], vaultRetiring: false, noHome: true, cameSecond: nil))
         var duties = HostDuties()
         duties.soleDevice = true
         duties.homeLabels = ["44444444444444444444444444444444": "My Home"]

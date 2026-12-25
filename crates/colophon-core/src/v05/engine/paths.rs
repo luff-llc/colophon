@@ -16,7 +16,8 @@ pub const HEADS: &str = "heads";
 /// What a path names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// `authority/<seq, 8 digits>.json`.
+    /// `authority/<seq, 8 digits>.json`, or `authority/<seq, 8 digits>-<digest>.json` for an entry
+    /// that stands where another was stored first.
     Authority(u64),
     /// `transitions/<digest>.json` or `vetoes/<digest>.json`.
     Pending,
@@ -71,6 +72,12 @@ fn seq8(name: &str) -> Option<u64> {
         .flatten()
         .filter(|s| *s >= 1)
 }
+fn beside(name: &str) -> Option<u64> {
+    let (seq, digest) = name.strip_suffix(".json")?.split_once('-')?;
+    is_lower_hex(digest, 64)
+        .then(|| seq8(&format!("{seq}.json")))
+        .flatten()
+}
 fn key_id(s: &str) -> bool {
     is_lower_hex(s, 32)
 }
@@ -85,7 +92,7 @@ pub fn classify(path: &str) -> Option<Kind> {
     }
     let parts: Vec<&str> = path.split('/').collect();
     match parts.as_slice() {
-        ["authority", f] => seq8(f).map(Kind::Authority),
+        ["authority", f] => seq8(f).or_else(|| beside(f)).map(Kind::Authority),
         ["transitions" | "vetoes", f] => {
             let d = f.strip_suffix(".json")?;
             is_lower_hex(d, 64).then_some(Kind::Pending)
@@ -140,6 +147,10 @@ pub fn classify(path: &str) -> Option<Kind> {
     }
 }
 
+/// Where an entry goes when another one holds `authority/<seq>.json`.
+pub fn beside_path(seq: u64, digest: &str) -> String {
+    format!("authority/{seq:08}-{digest}.json")
+}
 /// The storage path of a pending object.
 pub fn pending_path(protocol_is_veto: bool, digest: &str) -> String {
     format!(

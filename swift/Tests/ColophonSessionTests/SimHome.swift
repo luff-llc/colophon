@@ -74,7 +74,10 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         let receiptBody = Self.canonical(["protocol": "colophon/receipt/5", "account": account, "object": Self.hex(body),
                                           "received": (try? accountFormatDate(ms: received)) ?? "", "by": id])
         guard let signature = try? key.signature(for: receiptBody).rawRepresentation else { return }
-        lawReceipts[seq] = ["body": receiptBody.base64EncodedString(), "signature": signature.base64EncodedString()]
+        let receipt = ["body": receiptBody.base64EncodedString(), "signature": signature.base64EncodedString()]
+        lawReceipts[seq] = receipt
+        // Listed too, for a device that had no answer with it, as after a change it offered before it kept it.
+        pendingList.append(["seq": pendingList.count + 1, "digest": Self.hex(body), "kind": "receipt", "envelope": receipt])
     }
     // Like the relay, serve the stored signature. Two witnesses of the same
     // head must embed identical evidence when they independently record final.

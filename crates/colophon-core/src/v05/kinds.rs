@@ -22,7 +22,8 @@
 //!   `(clock, author, operation id)` order. Items are never merged.
 //!
 //! Readers fold operations in authenticated order, replaying the suffix when a late operation arrives.
-use super::encoding::{bounds, byte_len_in, canonical, decode_base64, parse_date, uint, Obj};
+use super::encoding::{bounds, byte_len_in, canonical, decode_base64, parse_date, record_len, uint, Obj};
+use super::suggest;
 use super::terms::{valid_kind, valid_namespace};
 use super::{malformed, require, Failure, Result};
 mod rules;
@@ -148,7 +149,7 @@ pub fn valid_ref(value: &Value) -> bool {
         && text("kind", valid_kind)
         && text("id", valid_id)
         && map.get("anchor").is_none_or(|a| {
-            a.is_object() && canonical(a).is_ok_and(|b| b.len() <= MAX_ANCHOR_BYTES)
+            a.is_object() && record_len(a).is_ok_and(|len| len <= MAX_ANCHOR_BYTES)
         })
 }
 
@@ -184,7 +185,7 @@ impl Field {
                 value.is_object()
                     && self
                         .max
-                        .is_none_or(|m| canonical(value).is_ok_and(|bytes| bytes.len() as u64 <= m))
+                        .is_none_or(|m| record_len(value).is_ok_and(|len| len as u64 <= m))
             }
         }
     }
@@ -197,7 +198,7 @@ pub fn valid_id(s: &str) -> bool {
 
 /// A field name: 1 to 64 bytes of `A–Z a–z 0–9 _`. `id` is the record's identity and cannot be
 /// declared.
-fn valid_field_name(s: &str) -> bool {
+pub(crate) fn valid_field_name(s: &str) -> bool {
     byte_len_in(s, 1, 64) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && s != "id"
 }
 
@@ -455,7 +456,7 @@ impl Kind {
         let Some(map) = payload.as_object() else {
             return Err("the payload is not an object");
         };
-        if !canonical(payload).is_ok_and(|b| b.len() as u64 <= self.max_bytes) {
+        if !record_len(payload).is_ok_and(|len| len as u64 <= self.max_bytes) {
             return Err("the payload exceeds the kind's maxBytes");
         }
         match (self.merge.keyed(), map.get("id")) {
@@ -638,7 +639,7 @@ impl Stamp {
 }
 
 /// The version and authenticated position a reader uses for one operation.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct FoldContext<'a> {
     pub kind: Option<&'a Kind>,
     /// Whether the author, or whoever accepted the author's proposal, is one of the owner's.
@@ -646,12 +647,38 @@ pub(crate) struct FoldContext<'a> {
     /// Who accepted it, for a proposal.
     pub accepter: Option<&'a str>,
     pub position: Option<&'a (u64, String, String, String)>,
+    /// Where to look up the kinds of a suggestion's children: set for an accepted one, and for nothing else.
+    pub group: Option<Group<'a>>,
+    /// Whether a proposal folds where it was accepted, whatever version its kind has: in a 1.0
+    /// library. In an older one a proposal of a version 1 kind folds at its own place.
+    pub at_accept: bool,
+    /// See [`Writer::unsettled`].
+    pub unsettled: bool,
+}
+
+/// What knows the document a kind had at an authority sequence.
+pub(crate) trait KindsAt {
+    fn kind_at(&self, namespace: &str, name: &str, seq: u64) -> Option<&Kind>;
+}
+
+impl KindsAt for crate::v05::history::State {
+    fn kind_at(&self, namespace: &str, name: &str, seq: u64) -> Option<&Kind> {
+        Self::kind_at(self, namespace, name, seq)
+    }
+}
+
+/// The kinds in force where a suggestion of several records was made.
+#[derive(Clone, Copy)]
+pub(crate) struct Group<'a> {
+    pub state: &'a dyn KindsAt,
+    pub namespace: &'a str,
+    pub authority: u64,
 }
 
 impl FoldContext<'_> {
     /// Where the operation folds.
     pub(crate) fn source(&self, kind: &Kind, op: &OperationView) -> Source {
-        Source::of(op, (kind.version >= 2).then_some(self.position).flatten())
+        Source::of(op, (kind.version >= 2 || self.at_accept).then_some(self.position).flatten())
     }
 
     pub(crate) fn writer<'w>(&'w self, author: &'w str) -> Writer<'w> {
@@ -659,7 +686,7 @@ impl FoldContext<'_> {
             author,
             accepter: self.accepter,
             controller: self.controller,
-            unsettled: false,
+            unsettled: self.unsettled,
         }
     }
 }
@@ -772,6 +799,9 @@ pub struct KindState {
     items: BTreeMap<String, Vec<Item>>,
     /// Admitted operations that fit no kind document. They change nothing else.
     invalid: u64,
+    /// Children of accepted suggestions that were to be made only where nothing was there, and something was.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    skipped: BTreeSet<String>,
 }
 impl KindState {
     /// An empty state for a namespace with these kinds.
@@ -781,7 +811,13 @@ impl KindState {
             records: BTreeMap::new(),
             items: BTreeMap::new(),
             invalid: 0,
+            skipped: BTreeSet::new(),
         }
+    }
+
+    /// See `skipped`.
+    pub(crate) fn skipped(&self) -> &BTreeSet<String> {
+        &self.skipped
     }
 
     /// The namespace's kind documents.
@@ -818,9 +854,7 @@ impl KindState {
             op,
             FoldContext {
                 kind: kinds.get(&op.kind),
-                controller: false,
-                accepter: None,
-                position: None,
+                ..FoldContext::default()
             },
         );
     }
@@ -894,6 +928,89 @@ impl KindState {
                     .fields
                     .insert(name.clone(), (value.clone(), source.clone()));
             }
+        }
+    }
+
+    /// Whether an accepted write has made this record.
+    fn there(&self, kind: &str, id: &Value) -> bool {
+        id.as_str().is_some_and(|id| self.records.get(kind).is_some_and(|all| all.contains_key(id)))
+    }
+
+    /// The first field in which the record is not what a child says it was.
+    fn differs(&self, kind: &str, id: &Value, was: &Value) -> Option<String> {
+        let record = id.as_str().and_then(|id| self.records.get(kind)?.get(id));
+        let Some(fields) = was.as_object() else {
+            return record.map(|_| "id".to_owned());
+        };
+        let same = |name: &str, value: &Value| match record.and_then(|r| r.get(name)) {
+            None => value.is_null(),
+            Some(now) => rules::same(now, value),
+        };
+        fields.iter().find(|(name, value)| !same(name, value)).map(|(name, _)| name.clone())
+    }
+
+    /// Apply the children of an accepted suggestion in their order, all of them or none. Answers with a row for each,
+    /// up to the first that can't be; that one says why. `yes`: this is the device that is saying yes, so what
+    /// the children say the records were is compared too.
+    pub(crate) fn apply_group(&mut self, op: &OperationView, context: FoldContext<'_>, yes: bool) -> Vec<Value> {
+        let Some(group) = context.group else { return Vec::new() };
+        let mut rows = Vec::new();
+        let mut before: BTreeMap<(String, String), Option<Record>> = BTreeMap::new();
+        for (at, child) in suggest::children(&op.payload).into_iter().enumerate() {
+            let view = suggest::view(op, &child, at);
+            let kind = group.state.kind_at(group.namespace, child.kind, group.authority);
+            let id = &child.payload["id"];
+            let now = kind
+                .filter(|kind| kind.merge.keyed())
+                .and_then(|kind| Self::record_json(kind, id.as_str()?, self.records.get(child.kind)?.get(id.as_str()?)?));
+            // Only a kind with one record for each ID has a record that can be there, or have been something.
+            let keyed = kind.is_none_or(|kind| kind.merge.keyed());
+            let skipped = child.skip && keyed && kind.is_some() && self.there(child.kind, id);
+            let mut row = json!({"id": view.id, "kind": child.kind, "payload": child.payload, "before": now, "skipped": skipped});
+            let changed = child.was.filter(|_| yes).and_then(|was| self.differs(child.kind, id, was));
+            let refused = if !keyed && (child.skip || child.was.is_some()) {
+                self.invalid += 1;
+                Some(json!({"code": "payload", "detail": "an appended item has no record to compare or skip"}))
+            } else if skipped {
+                self.skipped.insert(view.id.clone());
+                None
+            } else if let Some(field) = changed {
+                Some(json!({"code": "outdated", "detail": format!("was: {field}")}))
+            } else {
+                if let (Some(id), true) = (id.as_str(), kind.is_some_and(|kind| kind.merge.keyed())) {
+                    before.entry((child.kind.to_owned(), id.to_owned()))
+                        .or_insert_with(|| self.records.get(child.kind).and_then(|all| all.get(id)).cloned());
+                }
+                // Children of one suggestion stand at one place: theirs in it decides between them.
+                let place = context.position.map(|(clock, author, id, digest)| {
+                    (*clock, author.clone(), id.clone(), format!("{digest}/{at:02x}"))
+                });
+                let context = FoldContext { kind, position: place.as_ref(), group: None, ..context };
+                self.apply_with_rejection(&view, context).map(|row| row["reason"].clone())
+            };
+            if let Some(why) = refused {
+                row["refused"] = why;
+                rows.push(row);
+                self.put_back(op, before, rows.len());
+                return rows;
+            }
+            rows.push(row);
+        }
+        rows
+    }
+
+    fn put_back(&mut self, op: &OperationView, before: BTreeMap<(String, String), Option<Record>>, children: usize) {
+        for ((kind, id), record) in before {
+            let all = self.records.entry(kind).or_default();
+            match record {
+                Some(record) => all.insert(id, record),
+                None => all.remove(&id),
+            };
+        }
+        let made: Vec<String> = (0..children).map(|at| suggest::child_id(&op.id, at)).collect();
+        self.skipped.retain(|id| !made.contains(id));
+        for items in self.items.values_mut() {
+            items.retain(|item| !made.contains(&item.source.stamp.id));
         }
     }
 
@@ -1343,12 +1460,26 @@ mod tests {
         assert!(matches!(Kind::parse(kind), Err(Failure::Malformed(_))));
     }
 
+    fn record_cases() -> Value {
+        serde_json::from_str(include_str!("../../../../conformance/1.0/records/kinds.json")).unwrap()
+    }
+    /// The rule a refusal names, or its code.
+    fn why(reason: &Value) -> Value {
+        match reason["code"] == "rule" || reason["code"] == "outdated" {
+            true => json!(reason["detail"].as_str().unwrap().split(':').next()),
+            false => reason["code"].clone(),
+        }
+    }
+    fn case_records(state: &KindState, kind: &str) -> Value {
+        let read = state.query("read", &json!({})).unwrap();
+        let rows = ["records", "items"].iter().flat_map(|of| read[of][kind].as_array().cloned().unwrap_or_default());
+        rows.map(|r| json!({"id": r["id"], "operation": r["updated"]["operation"], "value": r["value"]})).collect()
+    }
+
     /// The cases of `conformance/1.0/records`, which the second reader answers too.
     #[test]
     fn kinds_and_folds_have_the_answers_the_cases_name() {
-        let cases: Value =
-            serde_json::from_str(include_str!("../../../../conformance/1.0/records/kinds.json"))
-                .unwrap();
+        let cases = record_cases();
         for c in cases["documents"].as_array().unwrap() {
             let got = match Kind::parse(c["document"].clone()) {
                 Ok(_) => "ok",
@@ -1369,24 +1500,65 @@ mod tests {
                         kind: kinds.get("request"),
                         controller: o["controller"].as_bool().unwrap(),
                         accepter: o["accepter"].as_str(),
-                        position: None,
+                        ..FoldContext::default()
                     },
                 );
                 if let Some(row) = rejected {
-                    let reason = &row["reason"];
-                    let rule = reason["detail"].as_str().unwrap().split(':').next().unwrap();
-                    let named = reason["code"] == "rule" || reason["code"] == "outdated";
-                    let why = if named { json!(rule) } else { reason["code"].clone() };
-                    refused.insert(text("id").into(), why);
+                    refused.insert(text("id").into(), why(&row["reason"]));
                 }
             }
-            let read = state.query("read", &json!({})).unwrap();
-            let records: Vec<Value> = ["records", "items"]
-                .iter()
-                .flat_map(|of| read[of]["request"].as_array().cloned().unwrap_or_default())
-                .map(|r| json!({"id": r["id"], "operation": r["updated"]["operation"], "value": r["value"]}))
-                .collect();
-            assert_eq!(json!(records), c["records"], "{}", c["why"]);
+            assert_eq!(case_records(&state, "request"), c["records"], "{}", c["why"]);
+            assert_eq!(Value::Object(refused), c["refused"], "{}", c["why"]);
+        }
+    }
+
+    impl KindsAt for Kinds {
+        fn kind_at(&self, _: &str, name: &str, _: u64) -> Option<&Kind> {
+            self.get(name)
+        }
+    }
+
+    #[test]
+    fn suggestions_have_the_answers_the_cases_name() {
+        let cases = record_cases();
+        for c in cases["suggestions"].as_array().unwrap() {
+            let got = match suggest::read(&c["payload"], c["declared"].as_bool().unwrap()) {
+                Ok(_) => "ok",
+                Err(Failure::Malformed(_)) => "malformed",
+                Err(other) => panic!("{}: {other:?}", c["why"]),
+            };
+            assert_eq!(got, c["expect"], "{}", c["why"]);
+        }
+        for c in cases["groups"].as_array().unwrap() {
+            let kinds = Arc::new(Kinds::parse(c["kinds"].as_array().unwrap().clone()).unwrap());
+            let mut state = KindState::new(kinds.clone());
+            let mut refused = Map::new();
+            for (i, o) in c["operations"].as_array().unwrap().iter().enumerate() {
+                let text = |name: &str| o[name].as_str().unwrap();
+                let position = (i as u64 + 1, text("author").to_owned(), text("id").to_owned(), String::new());
+                let context = FoldContext {
+                    kind: kinds.get(text("kind")),
+                    controller: o["controller"].as_bool().unwrap(),
+                    accepter: o["accepter"].as_str(),
+                    position: Some(&position),
+                    group: Some(Group { state: &*kinds, namespace: "kitchen", authority: 0 }),
+                    at_accept: true,
+                    ..FoldContext::default()
+                };
+                let view = op(text("kind"), position.0, text("author"), text("id"), o["payload"].clone());
+                let row = if text("kind") == suggest::KIND {
+                    let rows = state.apply_group(&view, context, false);
+                    let last = rows.last().filter(|row| row.get("refused").is_some());
+                    last.map(|row| json!({"child": rows.len() - 1, "why": why(&row["refused"])}))
+                } else {
+                    state.apply_with_rejection(&view, context).map(|row| why(&row["reason"]))
+                };
+                refused.extend(row.map(|row| (text("id").to_owned(), row)));
+            }
+            for (kind, records) in c["records"].as_object().unwrap() {
+                assert_eq!(case_records(&state, kind), *records, "{}: {kind}", c["why"]);
+            }
+            assert_eq!(state.query("read", &json!({})).unwrap()["invalid"], refused.len(), "{}", c["why"]);
             assert_eq!(Value::Object(refused), c["refused"], "{}", c["why"]);
         }
     }
@@ -1404,8 +1576,8 @@ mod tests {
             let context = FoldContext {
                 kind: kinds.get("job"),
                 controller: false,
-                accepter: None,
                 position: position.as_ref(),
+                ..FoldContext::default()
             };
             let refused = state.apply_with_rejection(&op("job", clock, "ann", id, payload), context);
             refused.map(|r| r["reason"]["detail"].clone())
@@ -1444,7 +1616,7 @@ mod tests {
                 kind: Some(document),
                 controller: true,
                 accepter: None,
-                position: None,
+                ..FoldContext::default()
             },
         );
         state.apply(&op(

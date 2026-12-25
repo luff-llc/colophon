@@ -13,6 +13,7 @@ import com.luff.colophon.accountKeyId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Test
@@ -81,7 +82,8 @@ class ExchangeCancelTest {
         try {
             d.session.create()
             d.session.stopSync()
-            assertEquals(SessionPhase.Ready, d.session.phase, d.describe())
+            // The pass that `create` began may still be refreshing.
+            withTimeout(20_000) { d.session.state.first { it.phase == SessionPhase.Ready } }
             d.session.worker.nextStepOverride = { ExchangeStep(ExchangeStepKind.WAITING, null, null) }
             val ok = d.session.syncNow()
             assertFalse(ok, "a pass that still waits is a failed sync")

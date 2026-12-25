@@ -1407,6 +1407,7 @@ fn activate_on(seq: u64, previous: &str, transition: &[u8], issued_ms: i64, by: 
         protocol: MARKER.into(),
         seq,
         previous: Some(previous.to_string()),
+        recorded: None,
         issued: format_date(issued_ms),
         by: by.to_string(),
     };
@@ -2646,6 +2647,7 @@ fn veto_evidence_convicts_only_a_home_that_receipted_in_time_and_witnessed_the_f
         protocol: fin_body["protocol"].as_str().unwrap().into(),
         seq: fin_body["seq"].as_u64().unwrap(),
         previous: fin_body["previous"].as_str().map(str::to_string),
+        recorded: None,
         issued: fin_body["issued"].as_str().unwrap().to_string(),
         by: fin_body["by"].as_str().unwrap().to_string(),
     };
@@ -2863,6 +2865,7 @@ fn prepare_refuses_what_only_finish_would_refuse() {
         protocol: MARKER.into(),
         seq: 2,
         previous: Some("0".repeat(64)),
+        recorded: None,
         issued: "2026-11-11T08:00:00Z".into(),
         by: f.a.id.clone(),
     };
@@ -3231,6 +3234,7 @@ fn kind_body_round_trips_the_candidate_vectors_field_names_and_encoding() {
             protocol: bv["protocol"].as_str().unwrap().into(),
             seq: bv["seq"].as_u64().unwrap(),
             previous: bv["previous"].as_str().map(str::to_string),
+            recorded: None,
             issued: bv["issued"].as_str().unwrap().to_string(),
             by: bv["by"].as_str().unwrap().to_string(),
         };
@@ -3976,6 +3980,7 @@ fn activate_with(
         protocol: MARKER.into(),
         seq,
         previous: Some(previous.to_string()),
+        recorded: None,
         issued: format_date(issued_ms),
         by: by.to_string(),
     };

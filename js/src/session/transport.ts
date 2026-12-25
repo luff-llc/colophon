@@ -31,6 +31,12 @@ export const HomeLimits = {
   finalPasses: 16,
   /** The longest one exchange with one home may take, transport included. */
   exchangeTimeMs: 180_000,
+  /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
+  offerTimeMs: 15_000,
+  /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */
+  holdOffMs: 86_400_000,
+  /** How long a refusal because another device's change came first is given to settle before the person is told. */
+  forkSettlesMs: 3_600_000,
   /** The longest one request may take, from the first byte sent to the last byte read. */
   requestTimeMs: 60_000,
 

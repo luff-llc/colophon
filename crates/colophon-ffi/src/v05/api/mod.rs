@@ -34,6 +34,7 @@ mod engine;
 mod fault;
 mod gateway;
 mod join;
+mod offer;
 mod pairing;
 mod session;
 #[macro_use]
@@ -50,7 +51,8 @@ pub use create::{
     account_new_key_statement, account_proven_key_json, AccountCreation,
 };
 pub use device::{
-    device_decisions, device_home_refusal, device_pair_write, device_reason_info, device_step,
+    device_decisions, device_home_refusal, device_journey_step, device_pair_write,
+    device_reason_info, device_reason_words, device_step,
 };
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
 #[cfg(feature = "native05")]
@@ -59,6 +61,7 @@ pub use fault::{AccountError, REFUSAL_REASONS};
 pub use gateway::*;
 pub use join::*;
 pub use now_playing::*;
+pub use offer::ChangeOffer;
 pub use pairing::{AccountPairing, PairingFailureLimiter, PairingTransferKey};
 pub use sessions::{
     session_clock_sample, session_default_policy, session_validate_policy, SessionAccountView,

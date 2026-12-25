@@ -1618,6 +1618,7 @@ fn the_same_objects_in_any_order_give_the_same_account() {
             entries: shuffled(&s.objects.entries, seed),
             pending: shuffled(&s.objects.pending, seed + 1),
             heads: shuffled(&s.objects.heads, seed + 2),
+            ..Objects::default()
         };
         let a = open_unlocked(&s, o, shuffled(&s.records, seed + 3), None);
         assert_eq!(fingerprint(&a, &s.host, &s.d), want, "open, seed {seed}");
@@ -1689,6 +1690,7 @@ fn a_resumed_account_and_a_replayed_one_agree() {
             .collect(),
         pending: s.objects.pending.clone(),
         heads: s.objects.heads.clone(),
+        ..Objects::default()
     };
     // Sensitivity: the mid-story state alone is a different account state.
     let mid_only = open_unlocked(&s, Objects::default(), vec![], Some(&s.mid));
@@ -2371,7 +2373,7 @@ fn a_suspension_or_a_veto_that_turns_on_an_unknown_rule_needs_a_newer_reader() {
     let kept: Value = serde_json::from_str(include_str!("before_v1/unknown-rule.json")).unwrap();
     let text = |name: &str| kept[name].as_str().unwrap().to_owned();
     let bytes = |name: &str| kept[name].as_array().unwrap().iter().map(|e| canonical(e).unwrap()).collect();
-    let objects = Objects { entries: bytes("entries"), pending: bytes("pending"), heads: bytes("heads") };
+    let objects = Objects { entries: bytes("entries"), pending: bytes("pending"), heads: bytes("heads"), ..Default::default() };
     let open = |key: String| {
         Account::open_with_modules(objects.clone(), vec![], None, Identity::Controller(key),
             kept["now"].as_i64().unwrap(), &data_modules::registry()).unwrap()
@@ -3187,6 +3189,7 @@ fn assert_order_independent(
             entries: shuffled(&objects.entries, seed),
             pending: shuffled(&objects.pending, seed + 1),
             heads: shuffled(&objects.heads, seed + 2),
+            ..Objects::default()
         };
         assert_eq!(
             fp(&opened(o, shuffled(records, seed + 3))),
@@ -3570,32 +3573,19 @@ fn a_control_controller_added_by_a_transition_with_a_home_then_its_slot() {
 /// An account whose only controller is a device key (`approve`, `control`, `recover`) and which
 /// has no home: the shape a host creates for a folder-only library (`createWithoutHome`).
 fn create_one_controller_no_home() -> Fixture {
-    create_one_controller(false)
-}
-
-/// Its first key counts for a person where the library counts people and not keys.
-fn create_one_controller(count_by_holders: bool) -> Fixture {
     let mut host = Host::new();
     let d = host.identity(40);
     let p = host.passkey();
     let params = CreateParams {
         label: "Folder library".into(),
         namespaces: vec!["notes".into()],
-        controllers: vec![{
-            let mut c = host.raw_controller(&d, "Device", &["approve", "control", "recover"]);
-            if count_by_holders {
-                c["holder"] = json!("me");
-            }
-            c
-        }],
+        controllers: vec![host.raw_controller(&d, "Device", &["approve", "control", "recover"])],
         slots: vec![SlotPlan {
             controllers: vec![d.clone()],
             label: "Device".into(),
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders,
         policy: Some({
             let mut p = default_policy();
             p["recoveryDelay"] = json!(3600);
@@ -4792,7 +4782,7 @@ fn kinds_v2_rules_refuse_and_fold_in_order() {
         let record = match item["refusal"].as_str() {
             Some(rule) => {
                 assert!(
-                    matches!(action, Err(Failure::Malformed(ref detail)) if detail.contains(rule)),
+                    matches!(action, Err(Failure::Rule(ref detail)) if detail.contains(rule)),
                     "{action:?}"
                 );
                 kinds_v2_sign_anyway(&mut f, &member, payload)
@@ -4894,7 +4884,7 @@ fn one_of_two_agents_gets_a_request_in_any_arrival_order() {
     let mut f = create(&["notes"]);
     let request = json!({"name": "request", "version": 2, "merge": "fields", "required": ["text"], "maxBytes": 400,
         "fields": {"text": {"type": "string"}, "state": {"type": "string"}, "basis": {"type": "id"}},
-        "rules": {"basis": "basis"}});
+        "rules": {"basis": "basis", "transitions": {"state": {"": ["waiting"], "waiting": ["working"]}}}});
     let declaration = NamespaceDeclaration { namespace: "work".into(), kinds: vec![request], members: vec![] };
     let action = f.account.begin_add_namespaces(&[declaration], &[f.d.clone()], f.host.fresh()).unwrap();
     run(&mut f.account, &f.host, action);
@@ -4913,6 +4903,13 @@ fn one_of_two_agents_gets_a_request_in_any_arrival_order() {
     let asked = sign(&mut f, &agents[0], json!({"id": "r", "text": "Buy milk", "state": "waiting"}));
     kinds_v2_merge(&mut f, asked);
     let basis = kinds_v2_read(&f.account)["records"]["request"][0]["updated"]["operation"].clone();
+    // A write with the kind's shape that breaks a rule is refused by the rule's name, and one without it is malformed.
+    let write = |f: &mut Fixture, payload| {
+        member_session(f, &agents[1]).begin_write("work", "request", payload, Level::Write, f.host.fresh()).map(|_| ())
+    };
+    assert_eq!(write(&mut f, json!({"id": "r", "state": "done", "basis": basis})),
+        Err(Failure::Rule("kind request: transitions: state".into())));
+    assert_eq!(write(&mut f, json!({"id": "r", "state": 1, "basis": basis})).unwrap_err().code(), "malformed");
     // Both saw it waiting. Neither has seen the other.
     let taken: Vec<HeldRecord> = agents
         .iter()
@@ -5402,7 +5399,7 @@ fn kinds_v2_foreign_member_link_grants_no_writer_authority() {
     let payload = json!({"id":"x","status":"open","priority":7});
     let refused = writer.begin_write("work", "task", payload, Level::Write, project.host.fresh());
     assert!(
-        matches!(refused, Err(Failure::Malformed(detail)) if detail == "kind task: writers: priority")
+        matches!(refused, Err(Failure::Rule(detail)) if detail.starts_with("kind task: writers: priority.") && detail.contains("person's own library"))
     );
 }
 
@@ -5428,7 +5425,7 @@ fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
         Level::Write,
         project.host.fresh(),
     );
-    assert!(matches!(denied, Err(Failure::Malformed(detail)) if detail.contains("writers")));
+    assert!(matches!(denied, Err(Failure::Rule(detail)) if detail.contains("writers")));
     let sign = project
         .account
         .begin_member_link_proof(
@@ -5480,7 +5477,7 @@ fn what_opens_a_library_is_the_owners_to_say() {
     let mut writer = member_session(&f, &app);
     for (kind, payload) in [("app", &registration), ("default", &choice)] {
         let own = writer.begin_write("library", kind, payload.clone(), Level::Write, f.host.fresh());
-        assert!(matches!(own, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{own:?}");
+        assert!(matches!(own, Err(Failure::Rule(ref why)) if why.contains("writers")), "{own:?}");
         let ask = writer.begin_propose("library", kind, payload.clone(), f.host.fresh()).unwrap().unwrap();
         records.extend(run(&mut writer, &f.host, ask).records);
     }
@@ -5499,7 +5496,7 @@ fn what_opens_a_library_is_the_owners_to_say() {
         let mut asker = member_session(&f, member);
         arrive(&mut asker, &records);
         let refused = asker.begin_resolution("library", true, &asked, f.host.fresh());
-        assert!(matches!(refused, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{refused:?}");
+        assert!(matches!(refused, Err(Failure::Rule(ref why)) if why.contains("writers")), "{refused:?}");
     }
 
     let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &phone, "https://home.example").unwrap();
@@ -5520,12 +5517,39 @@ fn what_opens_a_library_is_the_owners_to_say() {
     let mut early = member_session(&f, &other);
     arrive(&mut early, &records[..2]);
     let no = early.begin_resolution("library", false, &asked, f.host.fresh());
-    assert!(matches!(no, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{no:?}");
+    assert!(matches!(no, Err(Failure::Rule(ref why)) if why.contains("writers")), "{no:?}");
     let mut early = member_session(&f, &app);
     arrive(&mut early, &records[..2]);
     let mine = early.begin_resolution("library", false, &asked, f.host.fresh()).unwrap();
     let mine = run(&mut early, &f.host, mine).records;
     assert!(early.proposals("library").iter().all(|p| p.state != "pending"));
+    // A device linked to a person's own library keeps that link, whichever key asks, and is told why it can't
+    // write what the owner does. A new link to this library is the way out.
+    let approver = add_second_device(&mut f, &["approve"]);
+    assert_eq!(f.account.owners_mark(&other, &f.d, "library"), "needed");
+    for key in [&approver, &app] {
+        assert_eq!(f.account.owners_mark(&other, key, "library"), "notOwner", "a link it signs would not count");
+    }
+    let mut person = create_v(&["notes"], 2);
+    let proof = person.account.begin_member_link_proof(f.account.id().as_str(), &other, "https://home.example").unwrap();
+    let proof = run(&mut person.account, &person.host, proof).artifact.unwrap();
+    let link = f.account.begin_link_member(serde_json::from_slice(&proof).unwrap(), &[f.d.clone()]).unwrap();
+    run(&mut f.account, &f.host, link);
+    for key in [&f.d, &approver, &app] {
+        assert_eq!(f.account.owners_mark(&other, key, "library"), "elsewhere");
+    }
+    let mut linked = member_session(&f, &other);
+    arrive(&mut linked, &records[..2]);
+    let own = linked.begin_write("library", "app", registration.clone(), Level::Write, f.host.fresh());
+    let no = linked.begin_resolution("library", false, &asked, f.host.fresh());
+    for refused in [own.map(|_| ()), no.map(|_| ())] {
+        assert!(matches!(refused, Err(Failure::Rule(ref why)) if why.contains("linked to a person's own library")), "{refused:?}");
+    }
+    let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &other, "https://home.example").unwrap();
+    let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
+    let link = f.account.begin_link_member(serde_json::from_slice(&proof).unwrap(), &[f.d.clone()]).unwrap();
+    run(&mut f.account, &f.host, link);
+    assert_eq!(f.account.owners_mark(&other, &app, "library"), "marked");
     // Whatever clock it wrote, it does not undo the owner's yes.
     for order in [[&mine, &records], [&records, &mine]] {
         let mut reader = member_session(&f, &app);
@@ -5546,7 +5570,7 @@ fn what_opens_a_library_is_the_owners_to_say() {
     arrive(&mut writer, &records);
     let moved = json!({"id": "app", "link": "https://elsewhere.example/{id}"});
     let own = writer.begin_write("library", "app", moved, Level::Write, f.host.fresh());
-    assert!(matches!(own, Err(Failure::Malformed(ref why)) if why.contains("writers: link")), "{own:?}");
+    assert!(matches!(own, Err(Failure::Rule(ref why)) if why.contains("writers: link")), "{own:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6125,6 +6149,7 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
             protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: seq + 1,
             previous: Some(previous),
+            recorded: None,
             issued: successor.at.clone(),
             by: host.left.d.clone(),
         })
@@ -6591,6 +6616,71 @@ fn a_record_dated_far_ahead_does_not_hold_up_less_access() {
     assert!(kept.contains("Plans") && !kept.contains("Tomorrow"));
 }
 
+/// Two devices of one owner change the law at the same place of a 1.0 library.
+#[test]
+fn a_fork_is_settled_by_a_change_of_law() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
+    let now = f.account.now_ms();
+    let law = law_in_force(&f);
+    let (host, d) = (f.host, [f.d.clone()]);
+    let device = || {
+        let mut a = Account::open_with_modules(
+            f.account.objects().clone(), vec![], None, Identity::Controller(d[0].clone()), now, &data_modules::registry(),
+        )
+        .unwrap();
+        unlock_controller(&host, &mut a, &d[0]);
+        a
+    };
+    let signs = |a: &mut Account, evidence: LawEvidence| {
+        let votes = host.vote(&evidence);
+        let action = a.begin_law(evidence, votes).unwrap();
+        run(a, &host, action)
+    };
+    let (mut a1, mut a2) = (device(), device());
+    let place = a1.head().0 + 1;
+    let mut entries = Vec::new();
+    for (a, delay) in [(&mut a1, 60), (&mut a2, 120)] {
+        let mut law = law.clone();
+        law.amend_delay = delay as _;
+        let evidence = a.begin_law_evidence(LawChange::Propose(law), vec![], &d).unwrap();
+        entries.push(signs(a, evidence).entries[0].1.clone());
+    }
+    let both = Objects { entries: entries.clone(), ..Objects::default() };
+    for a in [&mut a1, &mut a2] {
+        a.merge(Incoming { objects: both.clone(), records: vec![] }, now).unwrap();
+        assert_eq!(a.status().code, "refused:fork", "{:?}", a.status());
+        assert_eq!(a.fork_candidates().len(), 2);
+    }
+    assert_order_independent(a1.objects(), &[], now, &host, &d[0], true);
+
+    // A transition is of older libraries, and a settle names one of the two entries.
+    let kept = (place, digest_of(&entries[0]));
+    assert!(a2.begin_resolve(kept.clone(), kept.clone(), &d, TransitionRule::Control).is_err());
+    let settle = |digest: &str| LawChange::Settle { seq: place, digest: digest.to_owned() };
+    assert!(a2.begin_law_evidence(settle(&"0".repeat(64)), vec![], &d).is_err());
+
+    // The device whose own entry is given up settles it. The other owner's device reads the same.
+    let evidence = a2.begin_law_evidence(settle(&kept.1), vec![], &d).unwrap();
+    assert!(a2.law_votes_suffice(evidence.change(), &d).unwrap());
+    assert!(!a2.law_votes_suffice(evidence.change(), std::slice::from_ref(&home)).unwrap());
+    let told = a2.law_change_json(&evidence).unwrap();
+    assert_eq!(a1.law_change_from(&told, &f.p).unwrap().change(), evidence.change());
+    signs(&mut a2, evidence);
+    assert_eq!(a2.status().code, "ok", "it takes effect at once: {:?}", a2.status());
+    assert_eq!(a2.head().0, place + 1);
+    let settled = Incoming { objects: a2.objects().clone(), records: vec![] };
+    a1.merge(settled, now).unwrap();
+    assert_eq!(a1.status(), a2.status());
+    assert_order_independent(a1.objects(), &[], now, &host, &d[0], true);
+    // The library goes on, and nothing of either side waits.
+    assert!(a1.begin_law_enact(&kept.1).is_err());
+    let evidence = a1.begin_law_evidence(LawChange::Propose(law), vec![], &d).unwrap();
+    signs(&mut a1, evidence);
+    assert_eq!(a1.status().code, "ok");
+}
+
 /// The home records the newest entry now.
 fn record_head(f: &mut Fixture, home: &str) -> String {
     let (proposal, now) = (f.account.head().1, f.account.now_ms());
@@ -6882,6 +6972,7 @@ fn several_acts_are_one_change_and_the_kit_can_make_them_after_the_recovery_dela
 #[test]
 fn an_approver_lets_an_agent_in_without_changing_the_law_itself() {
     let mut f = create(&["notes"]);
+    appoint_home(&mut f);
     let approver = f.host.identity(54);
     let ends = f.account.now_ms() / 1000 + 86_400;
     let key = f.host.raw_controller(&approver, "CI", &["approve"]);
@@ -6937,14 +7028,60 @@ fn stop_writing(f: &mut Fixture, member: &str) -> Value {
         .approve_final_sync(ends.as_array().unwrap())
         .unwrap();
     sign_law(f, evidence);
+    let kept = retained(f);
+    assert_eq!(kept.len(), 1);
+    kept[0][0].clone()
+}
+
+/// The rows of each entry that has any: what an entry keeps of the writing it closes.
+fn retained(f: &Fixture) -> Vec<Value> {
     let bodies = f.account.objects().entries.iter().map(|entry| {
         let entry: Value = serde_json::from_slice(entry).unwrap();
         let body = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
         serde_json::from_slice::<Value>(&body).unwrap()
     });
-    let kept: Vec<Value> = bodies.filter_map(|body| body.get("retained").cloned()).collect();
-    assert_eq!(kept.len(), 1);
-    kept[0][0].clone()
+    bodies.filter_map(|body| body.get("retained").cloned()).collect()
+}
+
+/// Taking out the key a device was linked by names what that device wrote as the owner's, unasked.
+#[test]
+fn a_replaced_owners_key_names_what_its_devices_wrote() {
+    let (mut f, writer) = with_writer();
+    let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &writer, "https://home.example").unwrap();
+    let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
+    let proof: Value = serde_json::from_slice(&proof).unwrap();
+    assert!(!do_act(&mut f, "member.link", json!({"proof": proof})));
+    member_writes(&mut f, &writer, "b2", "Second");
+    let clock = |r: &&HeldRecord| OperationHeader::parse(&r.bytes).unwrap().0.clock;
+    let newest = digest_of(&f.account.records().iter().max_by_key(clock).unwrap().bytes);
+
+    let id = f.host.identity(61);
+    let descriptor = f.host.raw_controller(&id, "Tablet", &["approve"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": descriptor, "standing": "owner"})));
+    assert_eq!(retained(&f), [] as [Value; 0], "the key it was linked by is still an owner's");
+    let first = json!({"key": f.d});
+    assert!(!do_act(&mut f, "device.remove", first));
+    // The first was written before it was linked, so there is nothing of it to keep.
+    let row = json!({"member": writer, "namespace": "notes", "level": "owner", "digests": [newest], "heads": []});
+    assert_eq!(retained(&f), [json!([row])]);
+    // It stays a member and writes on, as one.
+    member_writes(&mut f, &writer, "b3", "Third");
+    f.account = member_session(&f, &writer);
+    assert_eq!(shown(&f), [true; 3]);
+}
+
+/// The next change of the rules, whatever it is about, closes a permission whose time ran out.
+#[test]
+fn a_change_after_a_time_limit_ran_out_names_what_was_written_in_time() {
+    let (mut f, writer) = with_writer_out_of_time();
+    let before = retained(&f).len();
+    let id = f.host.identity(61);
+    let key = f.host.raw_controller(&id, "Tablet", &["approve"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": key, "standing": "owner"})));
+    let rows = retained(&f);
+    assert_eq!(rows.len(), before + 1);
+    assert_eq!((&rows[before][0]["member"], &rows[before][0]["level"]), (&json!(writer), &json!("write")));
+    assert_eq!(shown(&f), [true, true, false]);
 }
 
 #[test]
@@ -7417,7 +7554,7 @@ fn the_owners_devices_take_turns_at_upkeep() {
     assert!(has_turn(&f, &all[1]));
 }
 
-/// The other device is gone. One that syncs at a fixed interval still meets its own turn soon, wherever it starts.
+/// The other device is gone. One that syncs at a fixed interval still meets its own turn, wherever in a turn it syncs.
 #[test]
 fn a_regular_sync_meets_its_turn_at_upkeep() {
     let mut f = create(&["notes"]);
@@ -7429,18 +7566,18 @@ fn a_regular_sync_meets_its_turn_at_upkeep() {
     let add = f.account.begin_add_slot(&f.d, slot, seed).unwrap();
     run(&mut f.account, &f.host, add);
     for minutes in [10, 20, 30, 60] {
-        for _ in 0..40 {
-            // Start in the other's turn.
-            let start = f.account.upkeep_turn_ms(&gone).unwrap() + 5_000;
-            f.account.advance(start).unwrap();
-            let mut syncs = 1;
-            while !has_turn(&f, &f.d) {
-                f.account.advance(f.account.now_ms() + minutes * 60_000).unwrap();
-                syncs += 1;
+        let (mut met, mut closed) = (0, 0);
+        for i in 0..200 {
+            // Each sync starts a little later in its turn than the one before.
+            f.account.advance(f.account.now_ms() + minutes * 60_000 + 1_000 * (i % 7)).unwrap();
+            match (has_turn(&f, &f.d), has_turn(&f, &gone)) {
+                (true, false) => met += 1,
+                (false, false) => closed += 1,
+                (mine, theirs) => assert!(theirs && !mine, "both at once"),
             }
-            assert!(syncs <= 15, "every {minutes} minutes: {syncs}");
-            f.account.advance(f.account.now_ms() + 7 * 60_000).unwrap();
         }
+        // Half the turns, less the closed minute at the end of each.
+        assert!((60..=100).contains(&met), "every {minutes} minutes: {met} of 200, {closed} closed");
     }
 }
 
@@ -7907,16 +8044,6 @@ fn a_key_that_acts_only_with_another_does_not_stand_in_the_vaults_way() {
     let (seed, entropy) = (f.host.fresh(), f.host.fresh());
     let rotate = f.account.begin_rotate_vault(&owner, seed, Some(vec![own]), entropy).unwrap();
     run(&mut f.account, &f.host, rotate);
-}
-
-#[test]
-fn a_recovery_key_becomes_an_owner_where_the_library_counts_people() {
-    let mut f = create_one_controller(true);
-    let (owner, key) = (f.d.clone(), f.host.identity(60));
-    let mut law = law_in_force(&f);
-    law.recovery = colophon_law::Validator::Key(key.clone());
-    changes(&mut f, LawChange::Amend(law), &[&key], &owner);
-    second_owner(&mut f, &key);
 }
 
 #[test]
@@ -8624,6 +8751,26 @@ fn a_change_is_only_made_to_wait_if_it_can_take_effect() {
     assert!(admit(20).is_ok());
 }
 
+/// A recovery key is chosen when the library is made. One offered later is refused in words, and
+/// never becomes a key for every day.
+#[test]
+fn a_key_that_only_recovers_is_not_added_as_an_everyday_key() {
+    let mut f = create(&["notes"]);
+    let id = f.host.identity(61);
+    let before = f.account.law_revision();
+    for roles in [&["recover"][..], &["approve", "recover"]] {
+        let key = f.host.raw_controller(&id, "Paper key", roles);
+        for standing in ["use", "approve", "owner"] {
+            let args = json!({"key": key, "standing": standing});
+            let e = f.account.begin_act("device.add", &args, vec![], std::slice::from_ref(&f.d), None).unwrap_err();
+            assert!(e.detail().contains("when you make the library"), "{e}");
+        }
+    }
+    assert_eq!(f.account.law_revision(), before);
+    let owner = f.host.raw_controller(&id, "Phone", &["approve", "control", "recover"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": owner, "standing": "owner"})));
+}
+
 #[test]
 fn a_waiting_change_is_due_a_wait_after_its_home_recorded_it() {
     let mut f = create(&["notes"]);
@@ -8773,4 +8920,564 @@ fn a_request_fetched_from_a_home_lets_in_that_home_only() {
     let evidence = a.begin_acts_admitting(&appoint, by(&home), vec![], &me, seed).unwrap();
     sign_law(&mut f, evidence);
     assert_eq!(f.account.homes().len(), 1);
+}
+
+#[test]
+fn a_grant_that_no_longer_says_member_ends_the_member_and_keeps_what_it_wrote() {
+    let (mut f, writer) = with_writer();
+    let mut law = law_in_force(&f);
+    let grant = law.grants.iter_mut().find(|g| g.id == writer).unwrap();
+    grant.acts = vec!["notes.read".into()];
+    change_law(&mut f, LawChange::Amend(law));
+    assert!(f.account.members().iter().any(|m| m.member.id == writer && m.member.revoked_at.is_some()));
+    assert!(notebooks(&f).contains("Plans"));
+}
+
+#[test]
+fn nobody_accepts_a_proposal_they_could_not_write() {
+    let mut f = create(&["notes"]);
+    let (proposer, helper) = (f.host.identity(31), f.host.identity(32));
+    admit(&mut f, &proposer, "Claude", "agent", agent_terms("propose"), agent_terms("propose"));
+    let mut limited = terms("write");
+    limited["conditions"] = json!([{"not": {"eq": ["title", "Secret"]}}]);
+    admit(&mut f, &helper, "Helper", "device", terms("write"), limited);
+    let mut p = member_session(&f, &proposer);
+    let mut h = member_session(&f, &helper);
+    for (id, title) in [("a", "Plans"), ("b", "Secret")] {
+        let seed = f.host.fresh();
+        let action = p.begin_propose("notes", "createNotebook", json!({"id": id, "title": title}), seed).unwrap().unwrap();
+        let records = run(&mut p, &f.host, action).records;
+        let now = h.now_ms();
+        h.merge(Incoming { objects: Objects::default(), records }, now).unwrap();
+    }
+    let id = |h: &Account, title: &str| {
+        h.proposals("notes").into_iter().find(|p| p.payload["title"] == title).unwrap().id
+    };
+    let seed = f.host.fresh();
+    let refused = h.begin_resolution("notes", true, &[id(&h, "Secret")], seed).unwrap_err();
+    assert_eq!(refused.code(), "refused:notGranted");
+    // It may accept what it could have written, and turn the other down.
+    for (accept, title) in [(true, "Plans"), (false, "Secret")] {
+        let seed = f.host.fresh();
+        let action = h.begin_resolution("notes", accept, &[id(&h, title)], seed).unwrap();
+        run(&mut h, &f.host, action);
+    }
+    let shown = format!("{:?}", h.query("notes", "notebooks", json!({})).unwrap());
+    assert!(shown.contains("Plans") && !shown.contains("Secret"));
+}
+
+/// A kitchen where a grocery and the list item it came from share an ID, and `plan` follows versions.
+fn kitchen() -> NamespaceDeclaration {
+    let kind = |name: &str, fields: Value, rules: Value| {
+        let mut document = json!({"name": name, "version": 2, "merge": "fields", "maxBytes": 4096, "required": [], "fields": fields});
+        if !rules.is_null() {
+            document["rules"] = rules;
+        }
+        document
+    };
+    let text = json!({"type": "string", "max": 80});
+    NamespaceDeclaration {
+        namespace: "kitchen".into(),
+        kinds: vec![
+            kind("batch", json!({"location": text, "removed": text, "note": text}), Value::Null),
+            json!({"name": "event", "version": 2, "merge": "append", "maxBytes": 400, "required": ["what"], "fields": {"what": text}}),
+            kind("item", json!({"removed": text, "name": text}), Value::Null),
+            kind("plan", json!({"text": text, "seen": {"type": "id"}}), json!({"basis": "seen"})),
+            kind("recipe", json!({"text": text}), Value::Null),
+        ],
+        members: Vec::new(),
+    }
+}
+
+struct Kitchen {
+    f: Fixture,
+    phone: Account,
+    agent: Account,
+    records: Vec<HeldRecord>,
+    /// The section it suggests in.
+    space: &'static str,
+}
+
+impl Kitchen {
+    fn new() -> Self {
+        Self::with(kitchen())
+    }
+    fn with(kitchen: NamespaceDeclaration) -> Self {
+        let mut f = create(&["notes", "reading.books"]);
+        let action = f.account.begin_add_namespaces(&[kitchen], &[f.d.clone()], f.host.fresh()).unwrap();
+        run(&mut f.account, &f.host, action);
+        let terms = |access: &str| {
+            let entry = |n: &str| json!({"namespace": n, "access": access});
+            json!({"records": [entry("kitchen"), entry("reading.books")]})
+        };
+        let (phone, agent) = (f.host.identity(30), f.host.identity(31));
+        admit(&mut f, &phone, "Phone", "device", terms("write"), terms("write"));
+        admit(&mut f, &agent, "Agent", "agent", terms("propose"), terms("propose"));
+        let (phone, agent) = (member_session(&f, &phone), member_session(&f, &agent));
+        Self { f, phone, agent, records: Vec::new(), space: "kitchen" }
+    }
+    fn tell(account: &mut Account, records: &[HeldRecord]) {
+        let now = account.now_ms();
+        account.merge(Incoming { records: records.to_vec(), ..Default::default() }, now).unwrap();
+    }
+    fn write(&mut self, kind: &str, payload: Value) {
+        let made = write_as(&mut self.f, &mut self.phone, "kitchen", kind, payload);
+        Self::tell(&mut self.agent, &made);
+        self.records.extend(made);
+    }
+    fn try_suggest(&mut self, payload: Value) -> std::result::Result<String, Failure> {
+        let action = self.agent.begin_suggest(self.space, payload, self.f.host.fresh())?.unwrap();
+        let made = run(&mut self.agent, &self.f.host, action).records;
+        Self::tell(&mut self.phone, &made);
+        self.records.extend(made);
+        Ok(self.phone.proposals(self.space).into_iter().find(|p| p.state == "pending").unwrap().id)
+    }
+    fn suggest(&mut self, children: Value) -> String {
+        self.try_suggest(json!({"children": children})).unwrap()
+    }
+    fn answer(&mut self, accept: bool, id: &str) -> std::result::Result<(), Failure> {
+        let action = self.phone.begin_resolution(self.space, accept, &[id.to_owned()], self.f.host.fresh())?;
+        let made = run(&mut self.phone, &self.f.host, action).records;
+        Self::tell(&mut self.agent, &made);
+        self.records.extend(made);
+        Ok(())
+    }
+    fn read(&self) -> Value {
+        match self.phone.query("kitchen", "read", json!({})).unwrap() {
+            colophon_core::model::Outcome::Success { value, .. } => value["records"].clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+    fn values(&self, kind: &str) -> Vec<Value> {
+        self.read()[kind].as_array().unwrap().iter().map(|r| r["value"].clone()).collect()
+    }
+    /// Whoever hears of it all in another order ends with the same.
+    fn agree(&self) {
+        let now = self.phone.now_ms();
+        assert_order_independent(self.f.account.objects(), &self.records, now, &self.f.host, &self.f.d, true);
+        let mut late = member_session(&self.f, self.phone.identity().id());
+        for record in self.records.iter().rev() {
+            Self::tell(&mut late, std::slice::from_ref(record));
+        }
+        let read = |a: &Account| a.query("kitchen", "read", json!({})).unwrap();
+        assert_eq!(serde_json::to_value(read(&late)).unwrap(), serde_json::to_value(read(&self.phone)).unwrap());
+    }
+}
+
+fn put_away(id: &str) -> Value {
+    json!([
+        {"kind": "batch", "payload": {"id": id, "location": "fridge"}, "was": null},
+        {"kind": "item", "payload": {"id": id, "removed": "bought"}, "was": {"removed": null}},
+        {"kind": "event", "payload": {"what": "bought"}},
+    ])
+}
+
+#[test]
+fn a_suggestion_of_several_records_is_one_answer() {
+    let mut k = Kitchen::new();
+    k.write("item", json!({"id": "milk", "name": "Milk"}));
+    let from = json!({"pairing": "ab".repeat(16), "name": "Chat"});
+    let list = json!({"id": "cd".repeat(16), "title": "Trader Joe's"});
+    let id = k.try_suggest(json!({"from": from, "list": list, "children": put_away("milk")})).unwrap();
+    assert_eq!(k.phone.proposals("kitchen")[0].payload["from"], from);
+    let review = k.phone.review_suggestion("kitchen", &id).unwrap();
+    assert_eq!(review.len(), 3);
+    assert_eq!((&review[0]["before"], &review[1]["before"]["value"]), (&Value::Null, &json!({"name": "Milk"})));
+    assert!(k.values("batch").is_empty(), "nothing before the yes");
+    k.answer(true, &id).unwrap();
+    assert_eq!(k.values("batch"), [json!({"location": "fridge"})]);
+    assert_eq!(k.values("item"), [json!({"name": "Milk", "removed": "bought"})]);
+    assert_eq!(k.read()["event"][0]["id"], review[2]["id"]);
+    assert!(k.phone.review_suggestion("kitchen", &id).is_err(), "answered already");
+
+    // A second yes to the same thing makes nothing twice, and a no leaves nothing.
+    let again = k.try_suggest(json!({"children": put_away("milk")})).unwrap();
+    let review = k.phone.review_suggestion("kitchen", &again).unwrap();
+    assert_eq!(review.last().unwrap()["refused"], json!({"code": "outdated", "detail": "was: id"}));
+    assert_eq!(k.answer(true, &again).unwrap_err().code(), "refused:outdated");
+    k.answer(false, &again).unwrap();
+    assert_eq!(k.values("event").len(), 1);
+    k.agree();
+}
+
+/// A section of version 1 kinds.
+fn cards() -> NamespaceDeclaration {
+    let text = json!({"type": "string", "max": 80});
+    let fields = json!({"title": text, "note": text, "data": {"type": "json"}});
+    NamespaceDeclaration {
+        namespace: "kitchen".into(),
+        kinds: vec![
+            json!({"name": "card", "version": 1, "merge": "fields", "maxBytes": 400, "required": [], "fields": fields}),
+            json!({"name": "line", "version": 1, "merge": "append", "maxBytes": 400, "required": ["what"], "fields": {"what": text}}),
+        ],
+        members: Vec::new(),
+    }
+}
+
+/// Before 1.0 an accepted suggestion of a version 1 kind stands where it was made, and a record may
+/// spell a number as `15.0`. The library made from it shows the same, by the rules of 1.0.
+#[test]
+fn a_version_1_kind_and_its_numbers_look_the_same_in_a_1_0_library() {
+    before_v1();
+    let mut k = Kitchen::with(cards());
+    k.write("card", json!({"id": "a", "title": "One", "data": {"at": 15.0, "far": 1e-7}}));
+    let suggest = |k: &mut Kitchen, kind: &str, payload: Value| {
+        let action = k.agent.begin_write("kitchen", kind, payload, Level::Propose, k.f.host.fresh()).unwrap().unwrap();
+        let made = run(&mut k.agent, &k.f.host, action).records;
+        Kitchen::tell(&mut k.phone, &made);
+        k.records.extend(made);
+        k.phone.proposals("kitchen").into_iter().find(|p| p.kind == kind).unwrap().id
+    };
+    let card = suggest(&mut k, "card", json!({"id": "a", "title": "Suggested", "note": "Suggested"}));
+    let line = suggest(&mut k, "line", json!({"what": "suggested"}));
+    k.write("card", json!({"id": "a", "title": "Written later"}));
+    k.write("line", json!({"what": "written later"}));
+    k.answer(true, &card).unwrap();
+    k.answer(true, &line).unwrap();
+    let shown = [json!({"title": "Written later", "note": "Suggested", "data": {"at": 15.0, "far": 1e-7}})];
+    assert_eq!(k.values("card"), shown);
+    assert_eq!(k.values("line"), [json!({"what": "suggested"}), json!({"what": "written later"})]);
+
+    since_v1();
+    let mut new = Kitchen::with(cards());
+    let importer = new.f.host.identity(32);
+    let entry = |n: &str| json!({"namespace": n, "access": "write"});
+    let asked = json!({"records": [entry("kitchen"), entry("reading.books")]});
+    let mut granted = asked.clone();
+    granted["import"] = json!(true);
+    granted["expires"] = json!(colophon_core::v05::write::format_date(T0 + HOUR));
+    admit(&mut new.f, &importer, "Importer", "device", asked, granted);
+    new.phone = member_session(&new.f, &importer);
+    let without: Vec<String> = vec!["notes".into()];
+    let plan = k.phone.upgrade_plan(&[&k.phone], &without).unwrap();
+    for (namespace, batch) in new.phone.upgrade_batches(&plan).unwrap() {
+        let made = write_as(&mut new.f, &mut new.phone, &namespace, colophon_core::imports::BATCH_KIND, json!(batch));
+        new.records.extend(made);
+    }
+    assert_eq!(new.values("card"), [json!({"title": "Written later", "note": "Suggested", "data": {"at": 15, "far": 1e-7}})]);
+    assert_eq!(new.values("line"), k.values("line"));
+    let check = k.phone.upgrade_check(&[&k.phone], &new.phone, &BTreeSet::new(), &without).unwrap();
+    assert!(check.same, "{:?}", serde_json::to_value(&check));
+    assert!(new.phone.upgrade_batches(&plan).unwrap().is_empty(), "all of it is there");
+}
+
+#[test]
+fn a_number_is_written_as_every_reader_spells_it_or_not_at_all() {
+    let mut k = Kitchen::with(cards());
+    k.write("card", json!({"id": "a", "data": {"at": 15.0, "far": 1e-7, "much": 9_007_199_254_740_992_u64}}));
+    assert_eq!(k.read()["card"][0]["value"]["data"].to_string(), r#"{"at":15,"far":1e-7,"much":9007199254740992}"#);
+    let refused = k.phone.begin_write("kitchen", "card", json!({"id": "a", "data": {"n": 9_007_199_254_740_993_u64}}),
+        Level::Write, k.f.host.fresh()).unwrap_err();
+    assert!(refused.detail().contains("9007199254740993") && refused.detail().contains("write it as text"), "{refused}");
+    k.agree();
+}
+
+/// What the records were is asked at the yes and never again: a correction made offline doesn't undo it.
+#[test]
+fn a_late_change_does_not_undo_an_accepted_suggestion() {
+    let mut k = Kitchen::new();
+    k.write("batch", json!({"id": "chicken", "location": "fridge"}));
+    let mut offline = member_session(&k.f, k.phone.identity().id());
+    Kitchen::tell(&mut offline, &k.records);
+    let id = k.suggest(json!([
+        {"kind": "batch", "payload": {"id": "chicken", "location": "freezer"}, "was": {"location": "fridge", "removed": null}},
+        {"kind": "event", "payload": {"what": "frozen"}},
+    ]));
+    k.write("batch", json!({"id": "chicken", "note": "half used"}));
+    k.answer(true, &id).unwrap();
+    // The tablet moved it while it had heard of nothing.
+    let tablet = k.f.host.identity(33);
+    admit(&mut k.f, &tablet, "Tablet", "device", ns_terms("kitchen", "write"), ns_terms("kitchen", "write"));
+    let mut tablet = member_session(&k.f, &tablet);
+    Kitchen::tell(&mut tablet, &k.records[..1]);
+    let late = write_as(&mut k.f, &mut tablet, "kitchen", "batch", json!({"id": "chicken", "location": "table"}));
+    k.phone = member_session(&k.f, k.phone.identity().id());
+    k.records.extend(late);
+    let all = k.records.clone();
+    Kitchen::tell(&mut k.phone, &all);
+    assert_eq!(k.values("batch"), [json!({"location": "freezer", "note": "half used"})]);
+    assert_eq!(k.values("event").len(), 1);
+    k.agree();
+}
+
+/// Two dinners bring the same recipe. Whichever is accepted first makes it, also between devices that were apart.
+#[test]
+fn a_record_that_is_there_already_is_skipped_by_every_reader() {
+    let mut k = Kitchen::new();
+    let dinner = |text: &str, day: &str| {
+        json!([
+            {"kind": "recipe", "payload": {"id": "soup", "text": text}, "ifThere": "skip"},
+            {"kind": "item", "payload": {"id": day, "name": "Leek"}},
+        ])
+    };
+    let monday = k.suggest(dinner("first", "monday"));
+    k.answer(true, &monday).unwrap();
+    k.write("recipe", json!({"id": "soup", "text": "with my changes"}));
+    let friday = k.suggest(dinner("second", "friday"));
+    let review = k.phone.review_suggestion("kitchen", &friday).unwrap();
+    assert_eq!((&review[0]["skipped"], &review[1]["skipped"]), (&json!(true), &json!(false)));
+    assert_eq!(review[0]["before"]["value"]["text"], "with my changes");
+    k.answer(true, &friday).unwrap();
+    assert_eq!(k.values("recipe"), [json!({"text": "with my changes"})]);
+    assert_eq!(k.values("item").len(), 2);
+    k.agree();
+    // Another library that takes it all over does not take what was skipped.
+    unlock_controller(&k.f.host, &mut k.f.account, &k.f.d);
+    Kitchen::tell(&mut k.f.account, &k.records);
+    let moved = k.f.account.admitted_operations().unwrap();
+    let moved = serde_json::to_value(&moved).unwrap();
+    let recipes = moved.as_array().unwrap().iter().filter(|op| op["kind"] == "recipe" && op["omission"].is_null());
+    assert_eq!(recipes.count(), 2, "the first dinner's and the change to it");
+}
+
+/// Where a kind's rules refuse one child, every reader leaves out the whole suggestion.
+#[test]
+fn one_child_that_breaks_a_rule_takes_the_others_with_it() {
+    let mut k = Kitchen::new();
+    let children = json!([
+        {"kind": "recipe", "payload": {"id": "soup", "text": "x"}},
+        {"kind": "event", "payload": {"what": "planned"}},
+        {"kind": "plan", "payload": {"id": "week", "text": "soup"}},
+    ]);
+    let first = k.suggest(children);
+    let tablet = k.f.host.identity(33);
+    admit(&mut k.f, &tablet, "Tablet", "device", ns_terms("kitchen", "write"), ns_terms("kitchen", "write"));
+    let mut apart = member_session(&k.f, &tablet);
+    Kitchen::tell(&mut apart, &k.records);
+    for name in ["a", "b", "c"] {
+        let made = write_as(&mut k.f, &mut apart, "kitchen", "item", json!({"id": name, "name": name}));
+        k.records.extend(made);
+    }
+    k.write("plan", json!({"id": "week", "text": "mine"}));
+    assert_eq!(k.answer(true, &first).unwrap_err().code(), "refused:outdated");
+    // A device that had not heard of it says yes.
+    let yes = apart.begin_resolution("kitchen", true, &[first], k.f.host.fresh()).unwrap();
+    let yes = run(&mut apart, &k.f.host, yes).records;
+    k.records.extend(yes);
+    k.phone = member_session(&k.f, k.phone.identity().id());
+    let all = k.records.clone();
+    Kitchen::tell(&mut k.phone, &all);
+    let read = k.read();
+    assert_eq!(read["plan"][0]["value"]["text"], "mine");
+    assert_eq!((&read["recipe"], &read["event"]), (&json!([]), &json!([])), "{read}");
+    let invalid = k.phone.query("kitchen", "invalidOperations", json!({})).unwrap();
+    let invalid = serde_json::to_value(invalid).unwrap()["value"][0].clone();
+    assert_eq!((&invalid["child"], &invalid["reason"]["code"]), (&json!(2), &json!("outdated")), "{invalid}");
+    k.agree();
+}
+
+#[test]
+fn a_suggestion_of_several_records_keeps_to_its_format_and_its_writer() {
+    let mut k = Kitchen::new();
+    let item = json!({"kind": "item", "payload": {"id": "a", "name": "A"}});
+    let with = |more: Value| {
+        let mut child = item.clone();
+        child.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"children": [child]})
+    };
+    let many: Vec<Value> = (0..65).map(|i| json!({"kind": "item", "payload": {"id": i.to_string(), "name": "A"}})).collect();
+    for (payload, why) in [
+        (json!({"children": []}), "1 to 64"),
+        (json!({"children": many}), "1 to 64"),
+        (json!({"children": [item], "note": "x"}), "note"),
+        (json!({"children": [item], "from": {"pairing": "me", "name": "Chat"}}), "pairing"),
+        (json!({"children": [item], "from": {"pairing": "ab".repeat(16), "name": "Ch\nat"}}), "a name"),
+        (json!({"children": [item], "list": {"id": "ab".repeat(16), "title": "x".repeat(81)}}), "a title"),
+        (json!({"children": [{"kind": "colophon.accept", "payload": {"proposals": []}}]}), "a child is"),
+        (with(json!({"with": 0})), "a child is"),
+        (with(json!({"was": {}})), "`was`"),
+        (with(json!({"ifThere": "replace"})), "ifThere"),
+        (with(json!({"was": null, "ifThere": "skip"})), "not both"),
+        (json!({"children": [{"kind": "nothing", "payload": {"id": "a"}}]}), "no such kind"),
+        (json!({"children": [item, {"kind": "event", "payload": {}}]}), "child 1"),
+    ] {
+        let refused = k.try_suggest(payload.clone()).expect_err(&payload.to_string());
+        assert!(refused.to_string().contains(why), "{why}: {refused}");
+    }
+    let own = k.phone.begin_write("kitchen", "colophon.suggest", json!({"children": [item]}), Level::Write, k.f.host.fresh());
+    assert!(own.is_err(), "it is only ever suggested");
+    // One that may suggest items alone suggests no recipe among them.
+    let narrow = k.f.host.identity(34);
+    let terms = json!({"records": [{"namespace": "kitchen", "access": "propose", "kinds": ["item"]}]});
+    admit(&mut k.f, &narrow, "Narrow", "agent", terms.clone(), terms);
+    let narrow = member_session(&k.f, &narrow);
+    let recipe = json!({"kind": "recipe", "payload": {"id": "r", "text": "x"}});
+    assert!(narrow.begin_suggest("kitchen", json!({"children": [item]}), k.f.host.fresh()).unwrap().is_ok());
+    let both = narrow.begin_suggest("kitchen", json!({"children": [item, recipe]}), k.f.host.fresh());
+    assert_eq!(both.unwrap_err().code(), "refused:outOfScope");
+
+    before_v1();
+    let mut plain = kitchen();
+    plain.kinds.retain(|kind| kind["name"] != "plan");
+    let mut old = Kitchen::with(plain);
+    let refused = old.agent.begin_suggest("kitchen", json!({"children": [item]}), old.f.host.fresh());
+    assert!(refused.unwrap_err().to_string().contains("cannotGroup"));
+}
+
+/// A chat app's list is checked whole before anything is signed: also against what the key may still suggest.
+#[test]
+fn a_list_of_suggestions_is_all_checked_first() {
+    use colophon_core::gateway::mcp::pairing_tools;
+    use colophon_core::v05::suggest::ChatApp;
+    let mut k = Kitchen::new();
+    let from = ChatApp { pairing: "0f8fad5b-d9cb-469f-a165-70867728950e", name: Some("Chat\n") };
+    let plan = |a: &Account, asked: &Value| a.plan_list(&from, asked, &pairing_tools(&a.tools(), true, None)).unwrap();
+    let recipe = |text: &str| json!({"calls": [{"tool": "kitchen__recipe", "input": {"text": text}}]});
+    let list = |request: &str, groups: Value| json!({"requestId": request, "groups": groups});
+
+    let two = list("a", json!([recipe("Soup"), recipe("Stew")]));
+    let (first, again) = (plan(&k.agent, &two).unwrap(), plan(&k.agent, &two).unwrap());
+    assert_eq!((&first.id, first.groups[0].payload.clone()), (&again.id, again.groups[0].payload.clone()), "the same request makes the same records");
+    assert_eq!(first.groups[0].payload["from"], json!({"pairing": "0f8fad5bd9cb469fa16570867728950e", "name": "Chat"}));
+    assert_ne!(first.groups[0].ids, first.groups[1].ids);
+    // One group of it is there: the other is still to do. What it held may not change.
+    let id = k.try_suggest(first.groups[1].payload.clone()).unwrap();
+    let rest = plan(&k.agent, &two).unwrap();
+    assert_eq!((rest.groups[0].proposal.clone(), rest.groups[1].proposal.as_ref()), (None, Some(&id)));
+    k.answer(false, &id).unwrap();
+    assert_eq!(plan(&k.agent, &two).unwrap().groups[1].proposal.as_ref(), Some(&id), "a no is not asked again");
+    // One more copy of a group is no other list, and neither is another name of the chat app or another title.
+    k.try_suggest(first.groups[1].payload.clone()).unwrap();
+    let renamed = ChatApp { name: Some("Chat 2"), ..from };
+    let mut titled = two.clone();
+    titled["title"] = json!("Supper");
+    let same = k.agent.plan_list(&renamed, &titled, &pairing_tools(&k.agent.tools(), true, None)).unwrap().unwrap();
+    assert_eq!((same.groups[0].proposal.clone(), same.groups[1].proposal.as_ref()), (None, Some(&id)));
+    for title in ["", "a\u{202e}b", "\u{200b}", "two\nlines"] {
+        titled["title"] = json!(title);
+        assert_eq!(plan(&k.agent, &titled).unwrap_err()["reason"], "invalidList", "{title:?}");
+    }
+    let clash = plan(&k.agent, &list("a", json!([recipe("Soup")]))).unwrap_err();
+    let copy = &clash["groups"][1]["proposal"];
+    assert_eq!((&clash["reason"], &clash["groups"]), (&json!("conflict"), &json!([{"proposal": id, "state": "declined"}, {"proposal": copy, "state": "pending"}])));
+
+    // A key that may make one more suggestion makes none of two.
+    let few = k.f.host.identity(35);
+    let entry = json!([{"namespace": "kitchen", "access": "propose"}]);
+    admit(&mut k.f, &few, "Few", "agent", json!({"records": entry}), json!({"records": entry, "writes": 1}));
+    let few = member_session(&k.f, &few);
+    let short = plan(&few, &two).unwrap_err();
+    assert_eq!((&short["reason"], &short["left"], &short["needed"]), (&json!("budgetSpent"), &json!(1), &json!(2)), "{short}");
+    assert!(plan(&few, &list("a", json!([recipe("Soup")]))).is_ok());
+
+    // Groups may be in two sections, the calls of one not.
+    let book = json!({"tool": "reading.books__addBook", "input": {"title": "Dune", "creator": "Frank Herbert"}});
+    let soup = recipe("Soup")["calls"][0].clone();
+    let across = plan(&k.agent, &list("b", json!([{"calls": [book]}, {"calls": [soup]}]))).unwrap();
+    assert_eq!(across.groups.iter().map(|g| g.namespace.as_str()).collect::<Vec<_>>(), ["reading.books", "kitchen"]);
+    let mixed = plan(&k.agent, &list("b", json!([{"calls": [book, soup]}]))).unwrap_err();
+    assert_eq!((&mixed["reason"], &mixed["wrong"][0]["call"]), (&json!("invalidList"), &json!(1)), "{mixed}");
+    // What the section itself refuses is named by its call.
+    let twice = json!({"calls": [soup, {"tool": "kitchen__recipe", "input": {"text": "x".repeat(100_000)}}]});
+    let long = plan(&k.agent, &list("c", json!([recipe("Tea"), twice]))).unwrap_err();
+    assert_eq!((&long["wrong"][0]["group"], &long["wrong"][0]["call"]), (&json!(1), &json!(1)), "{long}");
+
+    before_v1();
+    let mut plain = kitchen();
+    plain.kinds.retain(|kind| kind["name"] != "plan");
+    let old = Kitchen::with(plain);
+    assert_eq!(plan(&old.agent, &two).unwrap_err()["reason"], "cannotGroup");
+}
+
+/// A module's section takes groups too: a book, its plan and a note share the book's ID and stand in order.
+#[test]
+fn a_book_comes_with_its_plan_and_its_note() {
+    let books = "reading.books";
+    let mut k = Kitchen::new();
+    k.space = books;
+    // What the group itself makes has no version to expect yet.
+    let ask = |status: &str, expect: Option<&str>| {
+        let mut plan = json!({"id": "emma", "status": status});
+        if let Some(expect) = expect {
+            plan["expect"] = json!(expect);
+        }
+        json!([
+            {"kind": "setPlan", "payload": plan},
+            {"kind": "addNote", "payload": {"id": format!("note-{status}"), "book": "emma", "text": "Why"}},
+        ])
+    };
+    // Without the book there is nothing to plan.
+    assert!(k.try_suggest(json!({"children": ask("reading", None)})).is_err());
+    let mut whole = vec![json!({"kind": "addBook", "payload": {"id": "emma", "title": "Emma", "creator": "Jane Austen"}})];
+    whole.extend(ask("reading", None).as_array().unwrap().clone());
+    let id = k.suggest(json!(whole));
+    k.answer(true, &id).unwrap();
+    let read = |k: &Kitchen| serde_json::to_value(k.phone.query(books, "read", json!({})).unwrap()).unwrap()["value"].clone();
+    let shelf = read(&k);
+    assert_eq!((&shelf["books"]["emma"]["readings"][0]["status"], &shelf["notes"]["note-reading"]["note"]["text"]), (&json!("reading"), &json!("Why")), "{shelf}");
+    assert!(shelf["conflicts"].as_object().unwrap().is_empty(), "{shelf}");
+    // A plan made from another version stops the whole of it.
+    let plan = colophon_core::v05::suggest::child_id(&id, 1);
+    let first = k.suggest(ask("finished", Some(&plan)));
+    let made = write_as(&mut k.f, &mut k.phone, books, "setPlan", json!({"id": "emma", "status": "abandoned", "expect": plan}));
+    k.records.extend(made);
+    let review = k.phone.review_suggestion(books, &first).unwrap();
+    assert_eq!((review.len(), &review[0]["refused"]["code"]), (1, &json!("outdated")), "{review:?}");
+    assert_eq!(k.answer(true, &first).unwrap_err().code(), "refused:outdated");
+    assert_eq!(read(&k)["notes"].as_object().unwrap().len(), 1);
+    let was = json!({"children": [{"kind": "setPlan", "payload": {"id": "emma", "status": "abandoned"}, "was": null}]});
+    assert!(k.try_suggest(was).unwrap_err().to_string().contains("compares versions itself"));
+}
+
+/// In a module's section a change that arrives late can leave part of an accepted suggestion out, the same part on
+/// every device.
+#[test]
+fn a_late_change_to_a_book_leaves_the_rest_of_a_suggestion_standing() {
+    let books = "reading.books";
+    let mut k = Kitchen::new();
+    k.space = books;
+    let made = write_as(&mut k.f, &mut k.phone, books, "addBook", json!({"id": "emma", "title": "Emma", "creator": "Jane Austen"}));
+    Kitchen::tell(&mut k.agent, &made);
+    let shelf = |device: &Account| serde_json::to_value(device.query(books, "read", json!({})).unwrap()).unwrap()["value"].clone();
+    let plan = shelf(&k.phone)["books"]["emma"]["heads"]["plan"].clone();
+    let tablet = k.f.host.identity(33);
+    let terms = ns_terms(books, "write");
+    admit(&mut k.f, &tablet, "Tablet", "device", terms.clone(), terms);
+    let mut tablet = member_session(&k.f, &tablet);
+    Kitchen::tell(&mut tablet, &made);
+    k.records.extend(made);
+    let id = k.suggest(json!([
+        {"kind": "setPlan", "payload": {"id": "emma", "status": "reading", "expect": plan}},
+        {"kind": "addNote", "payload": {"id": "why", "book": "emma", "text": "For June"}},
+    ]));
+    k.answer(true, &id).unwrap();
+    let late = write_as(&mut k.f, &mut tablet, books, "setPlan", json!({"id": "emma", "status": "finished", "expect": plan}));
+    k.records.extend(late);
+    let shelves = [false, true].map(|backwards| {
+        let mut device = member_session(&k.f, k.phone.identity().id());
+        let mut records = k.records.clone();
+        if backwards {
+            records.reverse();
+        }
+        for record in records {
+            Kitchen::tell(&mut device, &[record]);
+        }
+        shelf(&device)
+    });
+    assert_eq!(shelves[0], shelves[1]);
+    let shelf = &shelves[0];
+    assert_eq!(shelf["books"]["emma"]["readings"][0]["status"], "finished", "{shelf}");
+    assert_eq!(shelf["notes"]["why"]["note"]["text"], "For June", "{shelf}");
+    assert_eq!(shelf["conflicts"]["emma"].as_array().unwrap().len(), 1, "{shelf}");
+}
+
+/// Every record of a suggestion is held to what the one who says yes may write, as a single one is.
+#[test]
+fn nobody_accepts_a_suggestion_with_one_record_they_could_not_write() {
+    let mut k = Kitchen::new();
+    let id = k.suggest(put_away("milk"));
+    let mut rule = ns_terms("kitchen", "write");
+    rule["conditions"] = json!([{"not": {"eq": ["what", "bought"]}}]);
+    let mut kinds = ns_terms("kitchen", "write");
+    kinds["records"][0]["kinds"] = json!(["batch", "item"]);
+    for (at, limited) in [(33, rule), (34, kinds)] {
+        let helper = k.f.host.identity(at);
+        admit(&mut k.f, &helper, "Helper", "device", ns_terms("kitchen", "write"), limited);
+        let mut helper = member_session(&k.f, &helper);
+        Kitchen::tell(&mut helper, &k.records);
+        let refused = helper.begin_resolution("kitchen", true, &[id.clone()], k.f.host.fresh()).unwrap_err();
+        assert_eq!(refused.code(), "refused:notGranted");
+    }
+    k.answer(true, &id).unwrap();
+    assert_eq!(k.values("event").len(), 1);
 }

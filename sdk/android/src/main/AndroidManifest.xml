@@ -3,6 +3,9 @@
     <!-- CredentialManagerAdapter asks, with no UI, whether a just-created passkey is offered yet (Android 14+). -->
     <uses-permission android:name="android.permission.CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS" />
 
+    <!-- AndroidLibrary hears when the network comes back. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
     <!-- The other LUFF apps on the device (AndroidDevice.siblings): visible only through this action. -->
     <queries>
         <intent>

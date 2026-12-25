@@ -124,8 +124,10 @@ access to `notes` can read the records. Save an inbox cursor to resume after
 that operation in the current fold. `--watch` looks again after 30 seconds and
 waits longer each time nothing came; see "Watching and the call allowance". To use
 `sign`, both `request` and `approve` take `--service <audience> --purposes <p,...>`.
-With namespace flags, approval caps access per namespace. With neither flag it
-allows the requested records at up to read or write. `members` shows the SDK’s
+`approve` gives only what its line names: `--service` alone gives no records, and record flags
+(`--read`, `--propose`, `--write`) alone give no service. Name both to give both. With no flag that
+names access it gives the records as asked, and no service. A key that asked with `--sessions` may
+start short sessions of its own at the service; `--no-sessions` gives the service without them. `members` shows the SDK’s
 aggregate record access.
 
 An agent's or a server's access ends after 30 days unless `approve` names another time
@@ -209,6 +211,10 @@ colophon cosign "$line"                 # Robin's: shows the change, asks, print
 colophon cosign "$answer"               # yours: completes it
 ```
 
+To say no, don't sign it: a change that isn't completed within five minutes never goes in. On the
+computer that made it, `colophon cosign "$line" --call-off` takes it off the list, and an answer that
+comes later completes nothing.
+
 `colophon cosign` alone lists what still waits. Robin's first change is their own device, so it
 starts with one line for you. The change is read against each computer's own copy of the library; if
 the library changed in between, make it again. It is refused too when someone who loses access by it
@@ -252,7 +258,8 @@ A phone or tablet that was let in can open the library but not change its keys. 
 `colophon keys` lists every key: its name, whether it is a device key or a passkey or security key,
 when it was added, whether it can change the library's keys, and the date a waiting change takes
 effect. `colophon keys remove <name or the start of its ID>` removes a lost one after asking. The
-last key that can change keys, and the computer's own, can't be removed. A key that unlocks the
+last key that can change keys, and the computer's own, can't be removed. The command warns when no
+security key or passkey would stay. A key that unlocks the
 library alongside passkeys is removed on a device (Library > Keys), where the passkeys can agree
 to the new lock. Under a law with a delay, `keys add` and `keys remove` are held like every
 change of access (see "Changes that wait").
@@ -267,7 +274,10 @@ Sync any other devices whose offline work should be kept. Then run `law do`,
 `law adopt` or `law propose`. When permissions in that list would end, the CLI
 asks before syncing this device and then the owner. In a script, pass `--yes`
 only after reviewing the change. Without approval the command exits with
-`usage` (1) before contacting a home. A failed final sync stops signing. If the
+`usage` (1) before contacting a home. It asks the same way when the change
+takes control of the rules from the key that signs it (`losesControl` in the
+JSON of `law preview`) or leaves nobody who could change them
+(`nobodyControls`). A failed final sync stops signing. If the
 permissions change during sync, review the change again.
 
 The owner signs the set of records received by that point. The last approved
@@ -349,6 +359,46 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
   record or `null`. `list` returns a page (`limit` 1 to 200, default 50) and `nextCursor`.
 - Under `fields`, two members can write different fields of one `id` and both read one
   record. Under `append`, every write is its own item with the operation ID as its `id`.
+
+### Modules
+
+A module is one JSON document: kinds of record, rules, and what an app or agent asks to do under
+them (`examples/modules/scribe.json` in `crates/colophon-law`). Installing one is a change of the
+library's law, so the preview comes first and nothing of the module runs.
+
+```sh
+colophon module read scribe.json
+colophon --dir .owner module install scribe.json --for 'Notes agent' --dry-run
+colophon --dir .owner module install scribe.json --for 'Notes agent' --set hours.from=6h
+colophon --dir .owner module list
+colophon --dir .owner module upgrade scribe-2.json
+colophon --dir .owner module remove scribe
+```
+
+- `read` says what the document brings and asks for. It needs no library.
+- `--for` names who does its work: the label or ID of an app, agent or device already let in
+  (`colophon members`), or the ID of an account the library owns. That key may then do what its
+  modules and apps ask for and no more.
+- `--set <rule>.<field>=<value>` changes a setting the document suggests. `upgrade` keeps the
+  settings and the key it finds.
+- `--dry-run` signs and sends nothing. Without it the command asks first; `--yes` skips that.
+- New kinds of record go in before the grants. This computer's device does not use a new part
+  until `colophon namespace add <part>`.
+- Under a law with a delay the grants wait like any other change (see "Changes that wait"); the
+  kinds are there at once. Where two owners decide together, the command prints a line for the
+  other one's `colophon cosign`. A module that brings kinds needs two: complete the first, then
+  run the same command again.
+- A rule on writing goes by the date a record carries, which its writer sets, so it binds a key you
+  trust to date its records truthfully. A home can't tell a late date from a record written offline.
+  Calls to the home and changes of the law go by a clock the key does not set.
+- Its translations go into `library.translations` last, once the grants stand, signed by this
+  computer's device, which is marked as yours for it. Where the grants wait, run the same with
+  `upgrade` once they stand. A translation is called `<name>@<part>` where the module went into a part.
+  One of that name that the module did not bring is never written over: `install` refuses before it
+  signs anything. One you changed stays as you have it. To keep one out through upgrades, write its
+  record with `removed` and without `module`; removing the module and installing it again brings it back.
+- `remove` ends what the module's key could do, and the key's place in the library with it. It takes
+  out the translations the module brought that nobody changed since. Its records and kinds stay.
 
 ### Display names
 
@@ -570,6 +620,12 @@ colophon --json upgrade --from "$OLD" --yes --review "$REVIEW"
 
 It exits 0 only when the new library, as its home returns it, holds the same as the old one. Run
 again after that, it says `movedEarlier` and checks nothing: the new library is in use.
+Update every home and app of the library to this version before the move. An older one can't open the
+new library, and the command can't tell which version they run: the preview says so (`updateFirst`).
+The same goes for `keys add`, `keys remove`, `access`, `approve`, `renew` and `revoke` with this
+version on the old library: older apps then save on their device, and nothing arrives until they are
+updated.
+
 After an interruption, preview and apply again: it goes on with the same new library until
 `importUntil`, a week after that library was made. If a change older than some already moved has
 reached the old library meanwhile, it can't go in at its place, and the move asks you to start again
@@ -592,6 +648,78 @@ that may import.
 - Each device asks again for what it decided for itself (`deviceDecisions`, from `library.devices`).
 
 The old library stays open until you close it with `combine --close`.
+
+### New keys, security keys and a co-signer for the new library
+
+The new library starts with one key, which the tool made in this folder. These steps replace it. Do
+them in this order: a security key is added more easily before a co-signer has to agree, and the first
+key goes last. Every `keys` command shows what it does with `--dry-run`, and asks
+before it changes anything. When it prints a check, compare it with the one the other computer shows.
+
+**A new key.** On a second computer, or here in a folder of its own (`FRESH`):
+
+```sh
+address=$(colophon --as "$NEW/owner" address)
+colophon --dir "$FRESH" keys request "$address" --label 'New key'       # prints a line
+colophon --as "$NEW/owner" keys add "$line"                             # shows it and asks
+colophon --dir "$FRESH" status                                          # it takes up the key
+```
+
+**Two security keys.** This program can't reach a security key; an app can. This prints what to do:
+
+```sh
+colophon --dir "$FRESH" keys request "$address" --label 'Blue' --security-key
+```
+
+1. On an iPhone, iPad or Mac with an app that has the new library open, choose Library > Keys > Make This
+   Device a Key, and run the `colophon keys add` it shows here.
+2. On that device, choose Library > Keys > Add a Key > Security Key, name it and touch it when asked. Do it once for
+   each security key. The app needs a system that lets security keys unlock data (iOS or macOS 26.4).
+3. `colophon --dir "$FRESH" keys` lists both.
+
+`keys add` also takes a security key's own key request, for an app or page that makes one: one touch
+registers the key, one signs for this library's ID (`account_new_key_statement`), with its PIN or a fingerprint. A key that was
+only touched is refused, because it could sign no change. No app in this
+repository makes that line yet. A security key added this way can sign changes in an app that asks it (with
+its PIN), and does not open the library by itself, so keep a computer or phone that does.
+
+**The first key goes.** The new key signs the removal, so it is known to work. The command names the keys
+that stay, and warns when none of them is a security key or a passkey:
+
+```sh
+colophon --dir "$FRESH" keys                                            # the first key's ID
+colophon --dir "$FRESH" keys remove "$FIRST"
+```
+
+If an app added the security keys, they also open the library, and each must be touched when a key that opens
+it goes. The command then says so: remove the first key on that device, in Library > Keys. The old folder
+keeps its device, which still reads and writes; owner commands run with `--dir "$FRESH"` from now on.
+
+**A co-signer.** A second key of yours that has to agree, on another computer or in a folder of its
+own (`SECOND`):
+
+```sh
+colophon --dir "$SECOND" keys request "$address" --label 'Co-signer' --owner
+colophon --dir "$FRESH" keys add "$line"
+colophon --dir "$SECOND" cosign                                         # its own device waits: a line
+colophon --dir "$FRESH" cosign "$line"                                  # prints an answer
+colophon --dir "$SECOND" cosign "$answer"
+```
+
+To test it, let something in twice. Sign the first, and call the second off:
+
+```sh
+colophon --dir "$FRESH" approve "$request"                              # waits, and prints a line
+colophon --dir "$SECOND" cosign "$line" --dry-run                       # shows the change
+colophon --dir "$SECOND" cosign "$line"                                 # yes: prints an answer
+colophon --dir "$FRESH" cosign "$answer"                                # completes it
+colophon --dir "$FRESH" cosign "$line" --call-off                       # or drops it
+```
+
+Which changes need both is fixed: letting anyone in, giving more access, and changing keys or rules
+(see "Two owners who decide together"). A security key can't be the co-signer here, and the
+apps can't co-sign yet. If the co-signer's only key is lost, those changes can't be made any more, so give it a second
+key too, with `keys request` without `--owner` and `keys add` from `SECOND`.
 
 ### Ask the owner for temporary access
 
@@ -806,7 +934,7 @@ and when, as `colophon changes`), `library_homes` (which is main, and a change t
 `library_proposals` (suggestions and how each was answered), `library_requests` (as
 `colophon requests`), `library_purchases` (as `colophon purchases`, with no receipts) and
 `library_conflicts` (as `colophon conflicts`). No
-MCP tool lets a key in or changes keys. A key that is still waiting to be let in, has ended or was removed still
+MCP tool lets a key in or changes keys. Once a key's access has ended, only `library_status` answers. A key that is still waiting to be let in, has ended or was removed still
 gets a server: it lists only `library_status`, which says what it waits for, since when and
 where a person approves it (with the request line), and every other call is an error with
 that reason. Each message looks again, so the tools appear once the key is let in.
@@ -843,8 +971,12 @@ colophon --dir .garden-agent agent mcp --brief brief.json     # the agent comes 
 ```
 
 What the person asked for, in their words, is done and can be undone. Everything else is an offer.
-The agent's kinds (`agent kinds`) are not final until 1.0: two rules still to come can't be added to a kind that is
-already in a library, so don't add them to one you keep yet.
+The agent's kinds (`agent kinds`) need a 1.0 library. Each write to a `request` names the one before it (`basis`), so of
+two agents one gets it, and nothing is done once the person has called it off (`removed`). A call-off that arrives while the changes are
+being written comes too late to stop them; they can be undone. What the person asked never
+changes (`once`). An `agent` record is written by that agent only; an owner's device may put it away. Undoing a change
+takes a field away again when nothing was there before. A library that has `request` or `agent` in an older version
+can't take these: use a new section.
 A change in a request that this agent did not decide itself is never made, whoever put it there.
 
 One thing may write several records, such as a grocery that leaves the shopping list for the kitchen.
@@ -857,7 +989,7 @@ A person can also ask the agent in a chat outside the app. The agent then answer
 `agent_look` with `said`, their exact words, and the app shows them with who reported them
 (`heard`). The library can't check such a report, so it counts only where the person allows it:
 `agent mcp --save` for an agent on this computer, `mcp-approve --save <section>` for a chat app
-that comes through a relay. Without it, what the agent brings is only offered. Pressing a button
+that comes through a relay, where the tools carry the app's section (`garden__agent_look`). Without it, what the agent brings is only offered. Pressing a button
 on a card that shows one change is a yes to that change (`agent_take`), under the same permission.
 
 ### Ligature relay
@@ -1015,8 +1147,8 @@ asking. The first command after approval lets it in by itself.
 
 `approve` shows what the request asks for in words (the parts it would change, suggest
 changes to or read, and until when), any kinds outside what agents are offered by default, and
-what it would not give (a service it asked to sign for, unless `--service` names it), then
-asks. A part the library does not keep yet is refused with the exact `namespace add` command.
+what it asked for and would not get, then asks. `--json` answers with `asked`, `granted` and
+`notGiven`. Naming a service, purpose or part the request did not ask for is refused. A part the library does not keep yet is refused with the exact `namespace add` command.
 
 | Command | What it says |
 | --- | --- |

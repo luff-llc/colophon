@@ -1,6 +1,9 @@
 //! What a rule answers, and that nothing about the machine changes it.
 
-use colophon_rules::{allows, check, Question, MAX_SETTINGS, MAX_SOURCE};
+use colophon_rules::{
+    allows, check, Question, FUNCTIONS, MAX_DEPTH, MAX_NAME, MAX_SETTINGS, MAX_SOURCE, MAX_TOKENS,
+    NOT_HERE,
+};
 use serde_json::{json, Value};
 
 fn says(source: &str, settings: &Value) -> Option<bool> {
@@ -38,7 +41,9 @@ fn every_case_answers_as_written() {
             check(text("source")).expect("a rule that says yes can");
         }
         if got == "unknown" {
-            assert!(check(text("source")).is_err(), "{c}");
+            // for its source, or else only for what it was asked
+            let why = check(text("source"));
+            assert!(why.is_err() || says(text("source"), &json!({})).is_some(), "{c}");
         }
     }
 }
@@ -83,15 +88,67 @@ fn the_deepest_rules_answer_the_same_on_any_stack() {
 }
 
 #[test]
-fn a_size_past_its_limit_is_a_no() {
+fn past_its_limit_a_size_has_no_answer() {
     let yes = when("true");
     let padded = |n: usize| format!("{yes}{}", " ".repeat(n - yes.len()));
     assert_eq!(says(&padded(MAX_SOURCE), &json!({})), Some(true));
-    assert_eq!(says(&padded(MAX_SOURCE + 1), &json!({})), Some(false));
+    assert_eq!(says(&padded(MAX_SOURCE + 1), &json!({})), None);
     let sized = |n: usize| json!({ "s": "x".repeat(n - 8) });
     assert_eq!(sized(MAX_SETTINGS).to_string().len(), MAX_SETTINGS);
     assert_eq!(says(&yes, &sized(MAX_SETTINGS)), Some(true));
-    assert_eq!(says(&yes, &sized(MAX_SETTINGS + 1)), Some(false));
+    assert_eq!(says(&yes, &sized(MAX_SETTINGS + 1)), None);
+}
+
+/// The cases use every function a rule has, and show that it has none of the rest.
+#[test]
+fn the_cases_cover_the_part_of_cedar_a_rule_may_use() {
+    let cases = include_str!("../conformance/cedar-4.json");
+    for name in FUNCTIONS {
+        assert!(cases.contains(&format!("{name}(")), "{name}");
+    }
+    for word in NOT_HERE {
+        let source = match word {
+            "is" => when("principal is Account"),
+            "like" => when(r#"context.act like "*""#),
+            "?" => "permit(principal == ?principal, action, resource);".to_owned(),
+            _ => format!("{word}a(\"b\")\n{}", when("true")),
+        };
+        // Cedar itself reads it.
+        assert!(source.parse::<cedar_policy::PolicySet>().is_ok(), "{source}");
+        assert_eq!(says(&source, &json!({})), None, "{source}");
+        assert!(check(&source).is_err());
+    }
+}
+
+/// The 1.0 format says what this engine may read, and every limit.
+#[test]
+fn the_format_lists_what_a_rule_may_use() {
+    let format: Value =
+        serde_json::from_str(include_str!("../../../conformance/1.0/format.json")).expect("the format");
+    let listed = &format["ruleEngines"]["cedar/4"];
+    assert_eq!(listed["functions"], json!(FUNCTIONS));
+    assert_eq!(listed["notHere"], json!(NOT_HERE));
+    // Each form that is listed is in a rule that says yes.
+    let cases: Value = serde_json::from_str(include_str!("../conformance/cedar-4.json")).expect("cases");
+    let yes = |c: &&Value| c["says"] == "yes";
+    let sources: Vec<&str> =
+        cases["cases"].as_array().expect("cases").iter().filter(yes).filter_map(|c| c["source"].as_str()).collect();
+    for (form, example) in listed["forms"].as_object().expect("forms") {
+        let example = example.as_str().expect("an example");
+        assert!(sources.iter().any(|source| source.contains(example)), "{form}: {example}");
+    }
+    let limits = [
+        ("sourceBytes", MAX_SOURCE),
+        ("tokens", MAX_TOKENS),
+        ("depth", MAX_DEPTH),
+        ("settingsBytes", MAX_SETTINGS),
+        ("nameBytes", MAX_NAME),
+    ];
+    for (name, limit) in limits {
+        assert_eq!(listed[name], json!(limit), "{name}");
+    }
+    assert_eq!(listed["cedar"], cases["cedar"]);
+    assert!(include_str!("../Cargo.toml").contains(&format!("\"={}\"", cases["cedar"].as_str().expect("text"))));
 }
 
 /// What someone might install to stall a reader or bring it down. Each is within the limits.
@@ -107,10 +164,10 @@ fn a_hostile_rule_costs_little_and_breaks_nothing() {
         (
             when(&format!(r#"context.act like "{}b""#, "*a".repeat(1900))),
             json!({}),
-            Some(false),
+            None,
         ),
         (
-            any(r#"context.act like "*a*a*a*a*a*a*b""#, 60, " || "),
+            any(r#"context.act == "a""#, 60, " || "),
             json!({}),
             Some(false),
         ),
@@ -133,7 +190,7 @@ fn a_hostile_rule_costs_little_and_breaks_nothing() {
             Some(false),
         ),
         (
-            any(r#"ip("1.1.1.1/8").isInRange(ip("1.0.0.0/8"))"#, 25, " && "),
+            any(r#"datetime("2026-01-01") < datetime("2026-01-02")"#, 25, " && "),
             json!({}),
             Some(true),
         ),
@@ -180,8 +237,8 @@ fn a_hostile_rule_costs_little_and_breaks_nothing() {
             "{}",
             source.chars().take(120).collect::<String>()
         );
-        // a time Cedar cannot write is a no, never a crash
-        assert_ne!(allows(source, settings, &question), Some(true));
+        // a time Cedar cannot write has no answer, and is never a crash
+        assert_eq!(allows(source, settings, &question), None);
     }
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
@@ -191,7 +248,7 @@ fn a_hostile_rule_costs_little_and_breaks_nothing() {
 #[test]
 fn a_broken_rule_gets_an_answer_and_none_gets_past_a_forbid() {
     let whole = [
-        r#"permit(principal, action, resource) when { context.act like "notes.*" };"#,
+        r#"permit(principal, action, resource) when { ["notes.read"].contains(context.act) };"#,
         r#"permit(principal, action == Action::"read", resource) unless { context.settings.off };"#,
         r#"permit(principal, action, resource) when { context.now.toTime() < duration("9h") && context.settings has n };"#,
     ];

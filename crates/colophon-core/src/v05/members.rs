@@ -25,6 +25,9 @@ pub struct AuthorityHeader {
     pub seq: u64,
     /// SHA-256 hex of the preceding body; `None` only at seq 1.
     pub previous: Option<String>,
+    /// The recording by which the preceding entry is allowed, in a 1.0 library where that entry
+    /// needs one: the home's receipt in base64.
+    pub recorded: Option<String>,
     /// `issued` in ms, and its spelling.
     pub issued: (String, i64),
     /// The primary signer's ID.
@@ -48,6 +51,9 @@ impl AuthorityHeader {
             previous.is_none() == (seq == 1),
             "previous is null exactly at seq 1",
         )?;
+        // A first entry follows nothing, and an earlier library has no such field.
+        let named = seq > 1 && protocol == crate::v05::history::law::PROTOCOL;
+        let recorded = named.then(|| o.opt_string("recorded")).transpose()?.flatten();
         let issued = o.date("issued")?;
         let by = o.key_id("by")?;
         let kind = o.string("kind")?;
@@ -56,6 +62,7 @@ impl AuthorityHeader {
                 protocol,
                 seq,
                 previous,
+                recorded,
                 issued,
                 by,
                 kind,
@@ -214,7 +221,7 @@ impl Request {
                 let list = items
                     .into_iter()
                     .map(|v| match v {
-                        Value::String(e) if e.starts_with("https://") && e.len() <= 512 => Ok(e),
+                        Value::String(e) if super::terms::valid_address(&e) => Ok(e),
                         _ => Err(malformed("invalid service endpoint")),
                     })
                     .collect::<Result<Vec<_>>>()?;
@@ -247,6 +254,12 @@ impl Request {
             endpoints,
             unknown: sink,
         })
+    }
+
+    /// Whether its label, and its operator if it names one, are names a 1.0 library takes.
+    pub(crate) fn check_names(&self) -> Result<()> {
+        super::names::check_shown(&self.label, 200)?;
+        self.operator.as_deref().map_or(Ok(()), |operator| super::names::check_shown(operator, 200))
     }
 }
 

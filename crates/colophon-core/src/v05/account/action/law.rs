@@ -7,14 +7,15 @@
 //! usual [`PendingAction`] for [`Account::finish`]. An enact has no evidence: its proposal's
 //! signers are checked again, and the home records it.
 use super::{Account, Keeps, PendingAction};
-use crate::v05::descriptor::Controller;
-use crate::v05::history::law as authority;
+use crate::v05::descriptor::{Controller, Role};
+use crate::v05::history::law::{self as authority, Writing};
 use crate::v05::live::LiveHead;
 use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
-use crate::v05::write::authority::{prepare_law, PendingBatch};
+use crate::v05::history::{Objects, State};
+use crate::v05::write::authority::{kept_side, prepare_law, PendingBatch};
 use crate::v05::write::records::CARRIED_BYTES;
 use crate::v05::write::SignatureResult;
-use crate::v05::{malformed, require, Result};
+use crate::v05::{malformed, require, Failure, Reason, Result};
 use colophon_law::modules::{grants, named, places};
 use colophon_law::signed::Signable;
 use colophon_law::rules::Answer;
@@ -24,8 +25,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod admission;
 mod cosign;
+mod modules;
 pub(super) use admission::Admitted;
 pub use admission::{admitted_request, Admission, LawStatement};
+pub(crate) use modules::Asked;
 
 /// What a law entry does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +60,15 @@ pub enum LawChange {
         /// The grant's ID.
         grant: String,
     },
+    /// Go on with one side of a fork ([`Account::fork_candidates`]): the one whose entry at the
+    /// forked place has this seq and digest. It is written at the end of that side, by keys that
+    /// may change the law before the fork, there and on the other sides. No change waits after it.
+    Settle {
+        /// The forked place.
+        seq: u64,
+        /// The entry kept there.
+        digest: String,
+    },
 }
 
 impl LawChange {
@@ -75,6 +87,8 @@ pub(crate) struct Built {
     pub law: Law,
     pub carried: authority::Carried,
     pub keys: Vec<Value>,
+    /// What an installed module asks to do with records, for each key that does it.
+    pub asked: Vec<Asked>,
 }
 
 /// One seed for each of several acts in an entry. The first keeps the seed as given.
@@ -102,6 +116,7 @@ impl LawChange {
             LawChange::End => "law.end",
             LawChange::Act(_) | LawChange::Together(_) => "law.act",
             LawChange::Leave { .. } => "law.leave",
+            LawChange::Settle { .. } => "law.settle",
         }
     }
 }
@@ -116,7 +131,8 @@ pub struct LawEvidence {
     issued_ms: i64,
     revision: u64,
     carried: authority::Carried,
-    approved: bool,
+    /// The permissions the change takes away that its owner has yet to approve.
+    to_approve: Vec<Value>,
     copies: Vec<HeldRecord>,
     /// Goes ahead without what came in since it was made.
     as_made: bool,
@@ -136,6 +152,26 @@ pub struct UnprovenKey {
     /// The bytes it signs: a raw key directly, a passkey or security key under the challenge
     /// that is their SHA-256. Presence is enough.
     pub statement: Vec<u8>,
+}
+
+/// What [`Account::ground`] finds.
+enum Ground<'a> {
+    Head(&'a State),
+    Side(Box<(Objects, State)>),
+}
+impl Ground<'_> {
+    fn state(&self) -> &State {
+        match self {
+            Self::Head(state) => state,
+            Self::Side(side) => &side.1,
+        }
+    }
+    /// The entry the change follows.
+    fn head(&self) -> Result<(u64, String)> {
+        let line = self.state().history();
+        let last = line.last().ok_or_else(|| malformed("no history"))?;
+        Ok((line.len() as u64, last.clone()))
+    }
 }
 
 /// What a change that ends writing keeps of it.
@@ -176,25 +212,14 @@ impl LawEvidence {
     /// A host that never requested this approval cannot silently close a writing interval.
     pub fn approve_final_sync(mut self, approved: &[Value]) -> Result<Self> {
         require(
-            self.carried.retained.is_empty() || !approved.is_empty(),
+            self.to_approve.is_empty() || !approved.is_empty(),
             "approve a final sync before narrowing writing access",
         )?;
         require(
-            self.carried.retained.len() == approved.len()
-                && self
-                    .carried
-                    .retained
-                    .iter()
-                    .zip(approved)
-                    .all(|(row, scope)| {
-                        scope.as_object().is_some_and(|fields| fields.len() == 3)
-                            && ["member", "namespace", "level"]
-                                .iter()
-                                .all(|key| row[*key] == scope[*key])
-                    }),
+            self.to_approve == approved,
             "the writing permissions changed during sync: preview the change again",
         )?;
-        self.approved = true;
+        self.to_approve.clear();
         Ok(self)
     }
 
@@ -256,9 +281,9 @@ impl LawEvidence {
         leave_out_shares(&mut self.carried);
         self
     }
-    /// The laws the change founds (an app's, a machine's), by account id.
-    pub(crate) fn founded(&self) -> &BTreeMap<String, Law> {
-        &self.carried.accounts
+    /// What the change brings: the laws it founds (an app's, a machine's), members, links.
+    pub(crate) fn carried(&self) -> &authority::Carried {
+        &self.carried
     }
 
     /// The exact bytes every signer signs, in [`Self::signers`] order: a raw key directly
@@ -337,6 +362,17 @@ pub fn proven_key(library: &str, descriptor: &Value, signature: &SignatureResult
     Ok(offered)
 }
 
+/// Whether a key may join a library that exists with the roles it asks for. Recovering is not a
+/// standing an act can give: the library's rules name who recovers it, when it is made or in a
+/// change of the rules themselves.
+pub fn check_added_roles(key: &Controller) -> Result<()> {
+    require(
+        key.has(&Role::Control) || (key.has(&Role::Approve) && !key.has(&Role::Recover)),
+        "a key that only recovers a library can't be added to one that exists: choose the recovery key \
+         when you make the library, or ask for a key that lets others in or changes everything",
+    )
+}
+
 /// The descriptor and the proof of a key offered as [`proven_key`] makes it, the proof checked.
 pub fn read_offered_key(library: &str, offered: &Value) -> Result<(Value, Option<Value>)> {
     let mut descriptor = offered.clone();
@@ -371,13 +407,13 @@ impl Account {
         signers: &[String],
         mut carried: authority::Carried,
     ) -> Result<LawEvidence> {
-        self.require_writable()?;
+        let ground = self.ground(&change)?;
         require(!signers.is_empty(), "a law entry needs a signer")?;
         let mut unique = signers.to_vec();
         unique.sort();
         unique.dedup();
         require(unique.len() == signers.len(), "each signer signs once")?;
-        let st = self.d.auth.state();
+        let st = ground.state();
         let library = st.account().as_str();
         let prove = st.proves_new_keys();
         let mut descriptors = Vec::new();
@@ -402,7 +438,10 @@ impl Account {
                 (&authority::act_statement(st, authority::MEMBER_REMOVE)).into()
             }
             LawChange::Act(name) => {
-                require(name != "cancel", "cancel is LawChange::Cancel")?;
+                require(
+                    name != "cancel" && name != authority::LAW_SETTLE,
+                    "that is LawChange::Cancel or LawChange::Settle",
+                )?;
                 require(keys.is_empty(), "an act cannot add keys")?;
                 (&authority::act_statement(st, name)).into()
             }
@@ -415,10 +454,16 @@ impl Account {
                 require(keys.is_empty(), "giving up access adds no keys")?;
                 Signable::Leave(authority::leave_statement(st, account, grant)?)
             }
+            LawChange::Settle { .. } => {
+                require(keys.is_empty(), "settling a fork adds no keys")?;
+                (&authority::settle_statement(st)).into()
+            }
         };
-        let issued_ms = self.issue_ms();
+        let issued_ms = self.now_ms.max(st.last_issued_ms());
         let mut copies = Vec::new();
         let mut left_out = 0;
+        // Whoever gives up a grant is shown nothing to approve: all of it is kept.
+        let mut to_approve = Vec::new();
         let laws = law_bytes(change.law(), &carried.accounts);
         let rest = laws + serde_json::json!([descriptors, carried.proofs]).to_string().len();
         if let LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law) =
@@ -429,8 +474,9 @@ impl Account {
                 let recovery = matches!(change, LawChange::ProposeRecovery(_));
                 st.check_can_come_due(law, &carried, recovery, issued_ms)?;
             }
-            let scopes = self.writing_scopes(law, &carried.accounts);
+            let scopes = self.writing_scopes(law, &carried);
             if !scopes.is_empty() {
+                to_approve = self.taken_away(&scopes);
                 let kept = self.final_writes(scopes)?;
                 (carried.retained, copies, left_out) = (kept.rows, kept.copies, kept.left_out);
             }
@@ -465,15 +511,32 @@ impl Account {
             prove,
             issued_ms,
             revision: st.law_revision(),
-            // Whoever gives up a grant is shown nothing to approve: all of it is kept.
-            approved: carried.retained.is_empty()
-                || matches!(change, LawChange::Leave { .. }),
+            to_approve,
             copies,
             as_made: false,
             left_out,
             carried,
             change,
         })
+    }
+
+    /// The history a law entry is written on: this account's own, or for a `settle` the side of the
+    /// fork it keeps.
+    fn ground(&self, change: &LawChange) -> Result<Ground<'_>> {
+        let LawChange::Settle { seq, digest } = change else {
+            self.require_writable()?;
+            return Ok(Ground::Head(self.d.auth.state()));
+        };
+        self.refuse_if_stopped()?;
+        if self.d.verdict.rollback {
+            return Err(Failure::Refused(Reason::Rollback));
+        }
+        require(
+            self.fork_candidates().iter().any(|(at, id, _)| at == seq && id == digest),
+            "the history does not fork at that entry",
+        )?;
+        let (objects, state) = kept_side(&self.writable_objects(), self.now_ms, digest)?;
+        Ok(Ground::Side(Box::new((objects, state))))
     }
 
     /// For each member, what is kept of its writing when it ends: all this device holds of it.
@@ -522,24 +585,28 @@ impl Account {
     /// and what no reader could take (dated far ahead, or citing entries nobody made) is left out.
     fn final_writes(
         &self,
-        scopes: Vec<(String, String, bool)>,
+        scopes: Vec<authority::Scope>,
     ) -> Result<Kept> {
+        let st = self.d.auth.state();
+        let issued_ms = self.issue_ms();
         let mut rows = BTreeMap::new();
-        for (id, ns, proposal) in &scopes {
+        for scope in &scopes {
+            let (id, ns, level) = scope;
             require(
                 self.scope.as_ref().is_none_or(|scope| scope.contains(ns))
-                    && self.may_read(ns)
-                    && self.is_namespace_open(ns),
+                    // Only what the change takes away needs more than the headers here: what is
+                    // closed beside that must not keep an owner from changing the law.
+                    && (!st.may_still_write(scope, issued_ms)
+                        || (self.may_read(ns) && self.is_namespace_open(ns))),
                 "the owner must sync and open every affected namespace first",
             )?;
-            rows.insert((id.as_str(), ns.as_str(), *proposal), BTreeSet::new());
+            rows.insert((id.as_str(), ns.as_str(), *level), BTreeSet::new());
         }
         let mut copies = Vec::new();
-        let mut left_out = 0;
+        let mut left_out: BTreeSet<&str> = BTreeSet::new();
         // Each record this device holds of the members concerned, for the chains' order.
         let mut chains: BTreeMap<&str, &Judged> = BTreeMap::new();
-        let mut settled: BTreeSet<&str> = BTreeSet::new();
-        let issued_ms = self.issue_ms();
+        let mut settled: BTreeSet<(&str, Writing)> = BTreeSet::new();
         for r in &self.d.judgement.records {
             let (Some(id), Some(ns), Some(level), Some(digest)) = (
                 r.author.as_deref(),
@@ -553,49 +620,52 @@ impl Account {
                 chains.insert(digest, r);
             }
             let proposal = level == Level::Propose;
-            let Some(digests) = rows.get_mut(&(id, ns, proposal)) else {
-                continue;
-            };
-            // An earlier close of this permission already decides it.
-            if self
-                .d
-                .auth
-                .state()
-                .retained_write(id, ns, proposal, r.authority, r.created_ms, digest, |_| None)
-                .is_some_and(|decided| decided != authority::Retained::InTime)
-            {
-                settled.insert(digest);
-                continue;
-            }
-            match r.outcome {
-                Outcome::Admitted | Outcome::NewerFormat => {}
-                Outcome::Refused(_) | Outcome::Invalid(_) => continue,
-                Outcome::Held("authorityBehind") => {
-                    left_out += 1;
+            let written = if proposal { Writing::Propose } else { Writing::Write };
+            for of in [written, Writing::Owner] {
+                let Some(digests) = rows.get_mut(&(id, ns, of)) else {
+                    continue;
+                };
+                // An earlier close already decides it, or it never counted as an owner's.
+                let decided = if of == Writing::Owner {
+                    r.live || !st.still_an_owners(id, ns, r.authority)
+                } else {
+                    st.retained_write(id, ns, proposal, r.authority, r.created_ms, digest, |_| None)
+                        .is_some_and(|decided| decided != authority::Retained::InTime)
+                };
+                if decided {
+                    settled.insert((digest, of));
                     continue;
                 }
-                Outcome::Held(_) => {}
+                match r.outcome {
+                    Outcome::Admitted | Outcome::NewerFormat => {}
+                    Outcome::Refused(_) | Outcome::Invalid(_) => continue,
+                    Outcome::Held("authorityBehind") => {
+                        left_out.insert(digest);
+                        continue;
+                    }
+                    Outcome::Held(_) => {}
+                }
+                if r.created_ms > issued_ms.saturating_add(CLOCKS_APART_MS) {
+                    left_out.insert(digest);
+                    continue;
+                }
+                require(
+                    r.created_ms <= issued_ms,
+                    "a record is dated after this sync: check the device clock and retry",
+                )?;
+                digests.insert(digest);
             }
-            if r.created_ms > issued_ms.saturating_add(CLOCKS_APART_MS) {
-                left_out += 1;
-                continue;
-            }
-            require(
-                r.created_ms <= issued_ms,
-                "a record is dated after this sync: check the device clock and retry",
-            )?;
-            digests.insert(digest);
         }
         for head in self.live_heads() {
             let Some(digests) =
-                rows.get_mut(&(head.author.as_str(), head.namespace.as_str(), false))
+                rows.get_mut(&(head.author.as_str(), head.namespace.as_str(), Writing::Write))
             else {
                 continue;
             };
             if !digests.contains(head.digest.as_str()) {
                 let (header, _) = OperationHeader::parse(&head.bytes)?;
                 if header.created.1 > issued_ms.saturating_add(CLOCKS_APART_MS) {
-                    left_out += 1;
+                    left_out.insert(head.digest.as_str());
                     continue;
                 }
                 require(
@@ -607,9 +677,9 @@ impl Account {
             }
         }
         let mut named = Vec::new();
-        for ((id, ns, proposal), digests) in &mut rows {
-            named.push(if self.d.auth.state().is_v1() {
-                name_chains(&chains, &settled, id, ns, *proposal, digests)
+        for ((id, ns, level), digests) in &mut rows {
+            named.push(if st.is_v1() {
+                name_chains(&chains, &settled, id, ns, *level, digests)
             } else {
                 Vec::new()
             });
@@ -622,16 +692,16 @@ impl Account {
         let rows = rows
             .into_iter()
             .zip(named)
-            .map(|(((id, ns, proposal), digests), heads)| {
-                let mut scope = Self::writing_scope(id, ns, proposal);
+            .map(|(((id, ns, level), digests), heads)| {
+                let mut scope = Self::writing_scope(id, ns, level);
                 scope["digests"] = json!(digests);
-                if self.d.auth.state().is_v1() {
+                if st.is_v1() {
                     scope["heads"] = json!(heads);
                 }
                 scope
             })
             .collect();
-        Ok(Kept { rows, copies, left_out })
+        Ok(Kept { rows, copies, left_out: left_out.len() })
     }
 
     /// Start one named act (`device.add`, `app.add`, `home.main` …) with its arguments: the
@@ -693,6 +763,7 @@ impl Account {
             let_in.is_none_or(|count| count == built.carried.members.len()),
             "a change lets in only whom was checked",
         )?;
+        modules::kinds_in_place(&built.asked)?;
         if acts.iter().any(|(act, _)| {
             matches!(act.as_str(), "device.remove" | "key.remove" | "owner.remove")
         }) {
@@ -738,8 +809,8 @@ impl Account {
         let st = self.d.auth.state();
         let amend = &st.law_in_force().amend;
         // An owner who decides with others starts the change, and they complete it.
-        let shares = !st.permits_at(signers, act, self.now_ms)
-            && amend.keys().iter().any(|key| signers.contains(key));
+        let may = st.answer_at(signers, act, self.now_ms);
+        let shares = may == Answer::No && amend.keys().iter().any(|key| signers.contains(key));
         if shares || st.speaks_at(signers, authority::LAW_AMEND, self.now_ms) == Answer::Yes {
             let acts = [(act.to_owned(), args.clone())];
             return self.acts_evidence(&acts, Vec::new(), signers, seed, false, admitted);
@@ -780,6 +851,7 @@ impl Account {
             law: self.d.auth.state().law_in_force().clone(),
             carried: authority::Carried::default(),
             keys: Vec::new(),
+            asked: Vec::new(),
         }
     }
 
@@ -835,6 +907,7 @@ impl Account {
             built.law = change.law;
             built.carried.accounts.extend(change.created);
             built.carried.founded.extend(change.nonces);
+            built.carried.rules.extend(change.rules);
             built.carried.members.append(&mut carried.members);
             built.carried.access.append(&mut carried.access);
             built.carried.links.append(&mut carried.links);
@@ -948,6 +1021,10 @@ impl Account {
                 carried.links.push(args["proof"].clone());
                 Ok((json!({ "member": link.member }), carried))
             }
+            "module.install" | "module.upgrade" => {
+                self.module_access(act, args, seed, built, &mut carried)?;
+                Ok((args.clone(), carried))
+            }
             // Holding a member to less is for a member the library let in itself: an app's or
             // a machine's key changes with app.access, which its own account's law decides.
             "member.limit" => {
@@ -966,7 +1043,8 @@ impl Account {
                 let (descriptor, _) =
                     read_offered_key(self.d.auth.state().account().as_str(), &args["key"])?;
                 let c = Controller::parse(descriptor, "key")?;
-                crate::v05::names::check_label(c.label())?;
+                c.check_names()?;
+                check_added_roles(&c)?;
                 let mut module = args.clone();
                 module["key"] = json!(c.id());
                 built.keys.push(args["key"].clone());
@@ -991,7 +1069,7 @@ impl Account {
         )?;
         let request = admitted_request(act, args)?
             .ok_or_else(|| malformed(format!("{act} lets nobody in")))?;
-        crate::v05::names::check_label(&crate::v05::members::Request::parse(&request, true)?.label)?;
+        crate::v05::members::Request::parse(&request, true)?.check_names()?;
         let (id, parsed, member) = crate::v05::write::records::admitted_member(
             &self.writable_objects(),
             self.now_ms,
@@ -1120,7 +1198,7 @@ impl Account {
                 || !unsaid.closed.is_empty()
                 || !unsaid.ran_out.is_empty()
                 || !self.ended_unsaid(&law, &effects).is_empty()
-                || !self.writing_scopes(&law, &effects.accounts).is_empty(),
+                || !self.writing_scopes(&law, &effects).is_empty(),
         ))
     }
 
@@ -1150,10 +1228,10 @@ impl Account {
         evidence_for: LawEvidence,
         signatures: Vec<SignatureResult>,
     ) -> Result<PendingAction> {
-        self.require_writable()?;
-        let st = self.d.auth.state();
+        let ground = self.ground(&evidence_for.change)?;
+        let st = ground.state();
         require(
-            evidence_for.approved,
+            evidence_for.to_approve.is_empty(),
             "approve a final sync before narrowing writing access",
         )?;
         require(
@@ -1215,6 +1293,7 @@ impl Account {
             LawChange::End => authority::Change::End,
             LawChange::Act(_) | LawChange::Together(_) => authority::Change::Act,
             LawChange::Leave { .. } => authority::Change::Leave,
+            LawChange::Settle { seq, digest } => authority::Change::Settle(*seq, digest),
         };
         let body = authority::signed_body_with(
             st,
@@ -1226,12 +1305,11 @@ impl Account {
             &evidence_for.signers[0],
             evidence_for.issued_ms,
         )?;
-        let batch = prepare_law(
-            &self.writable_objects(),
-            self.now_ms,
-            body,
-            &evidence_for.signers,
-        )?;
+        let objects = match &ground {
+            Ground::Head(_) => self.writable_objects(),
+            Ground::Side(side) => std::borrow::Cow::Borrowed(&side.0),
+        };
+        let batch = prepare_law(&objects, self.now_ms, body, &evidence_for.signers)?;
         let name = evidence_for.change.name();
         let laws = evidence_for.law_bytes();
         let mut action = self.batch_with_records(name, batch, evidence_for.copies);
@@ -1319,13 +1397,19 @@ impl Account {
                 let ns = row["namespace"]
                     .as_str()
                     .ok_or_else(|| malformed("missing namespace"))?;
-                Ok((id.to_owned(), ns.to_owned(), row["level"] == "propose"))
+                let level = row["level"].as_str().and_then(Writing::named);
+                Ok((id.to_owned(), ns.to_owned(), level.ok_or_else(|| malformed("missing level"))?))
             })
             .collect::<Result<Vec<_>>>()?;
         let Kept { rows: current, copies: more, .. } = self.final_writes(scopes)?;
         copies.extend(more);
+        // A device that is the owner's no longer loses no record it wrote since, so its writing
+        // holds up no change: a new key would wait for as long as it writes.
+        let about = |rows: &[Value]| -> Vec<Value> {
+            rows.iter().filter(|row| row["level"] != Writing::Owner.as_str()).cloned().collect()
+        };
         require(
-            current == retained,
+            about(&current) == about(retained),
             "someone who loses access wrote since the change was made: make it again to keep that, and cancel it first if it waits",
         )?;
         Ok(copies)
@@ -1340,8 +1424,10 @@ impl Account {
     }
 
     fn enactment(&self, proposal: &str) -> Result<PendingBatch> {
-        let body = authority::enact_body(self.d.auth.state(), proposal, self.issue_ms())?;
-        prepare_law(&self.writable_objects(), self.now_ms, body, &[])
+        let objects = self.writable_objects();
+        let body =
+            authority::enact_body(self.d.auth.state(), &objects.pending, proposal, self.issue_ms())?;
+        prepare_law(&objects, self.now_ms, body, &[])
     }
 
     /// Whether something this device holds that stands now, or still may, would not after the
@@ -1385,10 +1471,10 @@ impl Account {
 /// one stays listed.
 fn name_chains<'a>(
     chains: &BTreeMap<&'a str, &'a Judged>,
-    settled: &BTreeSet<&str>,
+    settled: &BTreeSet<(&'a str, Writing)>,
     id: &str,
     ns: &str,
-    proposal: bool,
+    level: Writing,
     approved: &mut BTreeSet<&'a str>,
 ) -> Vec<&'a str> {
     let mine = |r: &Judged| r.author.as_deref() == Some(id) && r.namespace.as_deref() == Some(ns);
@@ -1408,8 +1494,11 @@ fn name_chains<'a>(
                 run.clear();
                 break;
             };
-            let ours =
-                (r.level == Some(Level::Propose)) == proposal && !settled.contains(digest);
+            let ours = match level {
+                Writing::Write => r.level == Some(Level::Write),
+                Writing::Propose => r.level == Some(Level::Propose),
+                Writing::Owner => true,
+            } && !settled.contains(&(digest, level));
             if ours && !approved.contains(digest) {
                 run.clear();
             } else if ours {

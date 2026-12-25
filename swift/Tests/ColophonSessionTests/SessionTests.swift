@@ -101,7 +101,7 @@ import ColophonSession
     @Test func aNamedActIsPreviewedThenDoneByTheLibrarysOwnKey() async throws {
         let first = Device()
         await first.session.create()
-        let add = Data(#"{"name":"reader","holder":{"key":"k-agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}"#.utf8)
+        let add = Data(#"{"name":"reader","holder":{"key":"0123456789abcdef0123456789abcdef"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}"#.utf8)
         let preview = String(decoding: try await first.session.previewAct("agent.add", arguments: add), as: UTF8.self)
         #expect(preview.contains("notes.read"))
         try await first.session.performAct("agent.add", arguments: add)

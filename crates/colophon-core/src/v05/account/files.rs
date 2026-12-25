@@ -33,7 +33,7 @@ impl Account {
     /// named by a record it keeps or by an operation this build does not apply (refused, of a
     /// kind it does not know, or a proposal nobody answered). `None` when this replica cannot
     /// tell: the namespace is not open, no installed module reads it, or an operation is held,
-    /// unreadable, damaged or of a newer format. Live slots hold positions only, never a file.
+    /// unreadable, damaged or of a newer format that hides what it says. Live slots hold positions only, never a file.
     pub(crate) fn files_in_use(&self, namespace: &str) -> Option<BTreeSet<String>> {
         let state = &self.d.folded.get(namespace)?.fold.state;
         let mut used = BTreeSet::new();
@@ -66,6 +66,7 @@ impl Account {
                 // It may yet be judged anew; what can't be read says nothing.
                 Outcome::Refused(_) if record.plaintext.is_none() => continue,
                 Outcome::Refused(_) | Outcome::Admitted => {}
+                Outcome::NewerFormat if record.plaintext.is_some() => {}
                 _ => return None,
             }
             let operation = record.plaintext.as_ref()?;
@@ -75,7 +76,8 @@ impl Account {
                 && record.folded
                 && !refused.contains(id)
                 && module.is_none_or(|m| {
-                    kind.starts_with("colophon.") || m.operation_spec(kind).is_some()
+                    // What a module makes of each child of a suggestion is not known here.
+                    (kind.starts_with("colophon.") && kind != crate::v05::suggest::KIND) || m.operation_spec(kind).is_some()
                 })
                 && (record.level != Some(Level::Propose) || !pending.contains(id));
             if !applied {

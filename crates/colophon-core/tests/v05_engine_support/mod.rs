@@ -330,8 +330,6 @@ pub fn params(host: &mut Host, d: &str, p: &str, k: &str, namespaces: &[&str]) -
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy: Some({
             let mut p = default_policy();
             p["recoveryDelay"] = json!(3600);
@@ -555,7 +553,9 @@ impl MemSource {
     pub fn put(&self, path: &str, bytes: Vec<u8>) {
         let mut i = self.inner.lock().unwrap();
         *i.versions.entry(path.to_string()).or_default() += 1;
-        i.files.insert(path.to_string(), bytes);
+        let old = i.files.insert(path.to_string(), bytes);
+        // An entry is written once, as on any device's storage.
+        assert!(old.is_none_or(|old| !path.starts_with("authority/") || old == i.files[path]), "{path}");
     }
     pub fn get(&self, path: &str) -> Option<Vec<u8>> {
         self.inner.lock().unwrap().files.get(path).cloned()
@@ -1025,14 +1025,16 @@ impl Wire for SimHome {
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(64);
                 let all: Vec<&Vec<u8>> = self.entries.range(after + 1..).map(|(_, e)| e).collect();
-                let page: Vec<Value> = all
-                    .iter()
-                    .take(limit.min(64))
-                    .map(|e| serde_json::from_slice(e).unwrap())
-                    .collect();
+                let page: Vec<&Vec<u8>> = all.iter().take(limit.min(64)).copied().collect();
+                let held = self.state.persisted().unwrap().objects().map(|o| o.pending.clone());
+                let held = held.unwrap_or_default();
+                let receipts = colophon_core::v05::history::home::authority_receipts(page.iter().copied(), &held);
+                let json = |list: &[&Vec<u8>]| -> Vec<Value> {
+                    list.iter().map(|bytes| serde_json::from_slice(bytes).unwrap()).collect()
+                };
                 resp(
                     200,
-                    json!({"entries": page, "receipts": [], "more": all.len() > limit.min(64)}),
+                    json!({"entries": json(&page), "receipts": json(&receipts), "more": all.len() > limit.min(64)}),
                 )
             }
             (Method::Post, "/authority") => {

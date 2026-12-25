@@ -22,9 +22,10 @@ keeping a library (in its own --dir):
                       needs for its links to be checked elsewhere; --expires makes a test library
   address             the library's address, for another device to open it
   approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w|never]
-       [--service <audience> --purposes a,b] [--check <its check>] [--yes] [--dry-run]
+       [--service <audience> --purposes a,b [--no-sessions]] [--check <its check>] [--yes] [--dry-run]
                       let in the app, agent or device that printed <request>: never more than
-                      it asked; --read/--propose/--write give it less, --expires says when it
+                      it asked; --read/--propose/--write/--service give only what they name,
+                      --no-sessions keeps it from starting sessions there, --expires says when it
                       ends (an agent's or server's access ends after 30 days unless you say
                       another time, or never); with no terminal to ask on it needs --yes. <request> may be the ID
                       `requests` shows for a device waiting at the library's home:
@@ -60,15 +61,17 @@ keeping a library (in its own --dir):
                       computer, which decides alone as this one does; with --owner another
                       person, and from then on the owners decide together; with --approver only
                       to let others in. Prints the line for `keys add`
-  cosign [<line> | -] [--yes | --dry-run]
+  keys request <address> --label <name> --security-key
+                      what to do in an app to make a security key a key of the library
+  cosign [<line> | -] [--yes | --dry-run | --call-off]
   cosign <answer> [--drop-late-writes]
                       where owners decide together, a change prints a line for another owner.
                       Their `cosign <line>` shows the change and prints an answer; `cosign
                       <answer>` here completes it. With - the line is read from standard
                       input, for one longer than an argument may be; with no terminal to ask on
                       it then needs --yes. --drop-late-writes completes a change without what
-                      someone who loses access by it wrote since. Alone, cosign lists what waits
-                      for a signature
+                      someone who loses access by it wrote since. --call-off drops a change made
+                      here. Alone, cosign lists what waits for a signature
   keys remove <name|ID start> [--yes] [--dry-run]
                       a lost passkey, security key or device key stops opening the library;
                       says when, if the library makes the removal wait
@@ -87,6 +90,7 @@ keeping a library (in its own --dir):
   changes [--keep]    what is waiting to change in the library (new keys, homes, access) and
                       when each takes effect, and what changed that no key here signed
   changes refuse <id> say no to a waiting change of keys or homes, before its deadline
+  changes let-stay    whoever a change that did not happen would have ended may stay in the library
   purchases           what the library's purchases cover, which app bought each, until when,
                       and whether it is live or ended (no receipt is printed)
   conflicts           what was changed on two devices at once and kept aside (a book's
@@ -97,6 +101,9 @@ keeping a library (in its own --dir):
   proposals [--namespace <part>]
                       what agents suggested, and how each was answered
   accept|decline --namespace <part> <proposal>...
+  accept|decline --namespace <part> --list <list>
+                      answer everything still open of one list; what no longer fits stays
+                      open and is named
   namespace add <part> [--kinds <file>]
                       add a part to the library: a built-in one by its name, or your own with
                       its record kinds (a JSON array of kind documents); this computer's
@@ -234,6 +241,17 @@ commands:
                       (`colophon changes` lists them with their dates). If it ends writing,
                       confirm a check for later edits; --drop-late-writes finishes it as it
                       was signed, without them
+  module list         the modules installed here, who does their work and what each may do
+  module install <file> --for <key> [--into <part>] [--set <rule>.<field>=<value>]...
+                      [--yes] [--dry-run]
+                      put a module in: <key> (as `members` lists it) gets what the module asks
+                      for, held to its rules, and from then on nothing else. --set gives a rule
+                      other settings than the module suggests. Run it again if it stopped
+  module upgrade <file> [--for <key>] [--into <part>] [--set ...] [--yes] [--dry-run]
+                      a later version in place of the one there, done by the same key and set
+                      the same unless you say otherwise
+  module remove <name> [--yes] [--dry-run]
+                      take a module out: its access ends, what it recorded stays
   mcp                 serve this key's tools over MCP on standard input and output; a key
                       still waiting to be let in gets library_status, which says why
   mcp --relay <origin> [--namespaces a,b] [--through <command>]

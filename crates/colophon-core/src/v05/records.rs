@@ -38,12 +38,13 @@
 //! Not here: folding and live state (§11.8, §6: the domain modules), and the
 //! caveated-live-writer rule of 0.3 §5 (§11.8 incorporates it; the §19 results have no code for
 //! it, see the E4 report).
-use super::encoding::{bounds, canonical, is_lower_hex, Obj};
+use super::encoding::{bounds, canonical, canonical_record, is_lower_hex, Obj};
 use super::history::envelope::AuthEnvelope;
 use super::history::law::Retained;
 use super::history::{verify_history, MemberRecord, Objects, Persisted, State, Stop};
 use super::ids::{is_key_id, AccountId};
 use super::signature::RawEnvelope;
+use super::suggest;
 use super::terms::{valid_namespace, Access};
 use super::vault::{EcdhOutput, SealedBox, VaultPublic, VaultSeed};
 use super::{bad_signature, malformed, require, Failure, Reason, Result, Unknown};
@@ -124,6 +125,8 @@ impl OperationHeader {
         let mut sink = Unknown::default();
         let unknown = &mut sink;
         let env = RawEnvelope::parse(envelope, bounds::OPERATION_HEADER_BODY, false)?;
+        // The fields known here are whole anyway: this is for one that is not known.
+        require(super::encoding::numbers_are_whole(&env.value), "a number that is not whole, or too large")?;
         let mut o = Obj::new(env.value.clone(), "header")?;
         require(
             o.string("protocol")? == "colophon/operation/5",
@@ -229,12 +232,13 @@ impl OperationHeader {
         super::encoding::digest(&self.body)
     }
     /// Open the ciphertext with the epoch key and check the plaintext against the header and
-    /// its content-derived ID (§11.3). Returns the plaintext object.
-    pub fn open(&self, epoch_key: &[u8; 32]) -> Result<Value> {
+    /// its content-derived ID (§11.3). `v1`: the library is a 1.0 library. Returns the plaintext object.
+    pub fn open(&self, epoch_key: &[u8; 32], v1: bool) -> Result<Value> {
         open_plaintext(
             epoch_key,
             &self.aad()?,
             &Sealed {
+                v1,
                 namespace: &self.namespace,
                 author: &self.author,
                 epoch: self.epoch,
@@ -256,6 +260,7 @@ impl OperationHeader {
 
 /// The fields of a header that opening a ciphertext needs, `/5` or `/3` alike.
 struct Sealed<'a> {
+    v1: bool,
     namespace: &'a str,
     author: &'a str,
     epoch: u64,
@@ -268,7 +273,8 @@ struct Sealed<'a> {
 }
 /// AES-256-GCM open with `aad`, then the §11.3 checks: the plaintext is canonical-parseable
 /// JSON with exactly the seven fields, its ID, clock, authority and date match the header, and
-/// its content-derived ID verifies. Every failure after decryption is `invalidPayload`.
+/// its content-derived ID verifies. In a 1.0 library the bytes are also the one spelling of what
+/// they say ([`canonical_record`]). Every failure after decryption is `invalidPayload`.
 fn open_plaintext(epoch_key: &[u8; 32], aad: &[u8], h: &Sealed<'_>) -> Result<Value> {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     let cipher =
@@ -288,6 +294,9 @@ fn open_plaintext(epoch_key: &[u8; 32], aad: &[u8], h: &Sealed<'_>) -> Result<Va
     let check = || -> Result<Value> {
         let value =
             super::encoding::strict_parse(&plain).map_err(|_| invalid_payload("plaintext JSON"))?;
+        if h.v1 {
+            require(canonical_record(&value)? == plain, "plaintext is not canonical")?;
+        }
         let mut o = Obj::new(value.clone(), "plaintext")?;
         let id = o.string("id")?;
         let _kind = o.string("kind")?;
@@ -302,7 +311,7 @@ fn open_plaintext(epoch_key: &[u8; 32], aad: &[u8], h: &Sealed<'_>) -> Result<Va
             "plaintext does not match the header",
         )?;
         require(
-            operation_id(h.namespace, h.author, h.epoch, h.nonce, &value)? == h.id,
+            operation_id(h.v1, h.namespace, h.author, h.epoch, h.nonce, &value)? == h.id,
             "operation ID",
         )?;
         Ok(value)
@@ -312,8 +321,10 @@ fn open_plaintext(epoch_key: &[u8; 32], aad: &[u8], h: &Sealed<'_>) -> Result<Va
 
 /// The operation ID (§11.3): first 32 hex of SHA-256 of canonical
 /// `{"purpose":"colophon/operation-id/3","namespace","author","epoch","nonce","operation"}`,
-/// `nonce` as twelve integer octets and `operation` the plaintext with `id` set to `""`.
+/// `nonce` as twelve integer octets and `operation` the plaintext with `id` set to `""`. A 1.0
+/// library (`v1`) spells the numbers as its records do.
 pub fn operation_id(
+    v1: bool,
     namespace: &str,
     author: &str,
     epoch: u64,
@@ -333,7 +344,12 @@ pub fn operation_id(
         "nonce": nonce,
         "operation": operation,
     });
-    Ok(super::encoding::digest(&canonical(&preimage)?)[..32].to_string())
+    Ok(super::encoding::digest(&plaintext_bytes(v1, &preimage)?)[..32].to_string())
+}
+
+/// The bytes of a plaintext as a record of a 1.0 library (`v1`) or of an older one holds them.
+pub(crate) fn plaintext_bytes(v1: bool, value: &Value) -> Result<Vec<u8>> {
+    if v1 { canonical_record(value) } else { canonical(value) }
 }
 
 /// What the record layer knows about the author when deciding admission (a given view).
@@ -400,6 +416,14 @@ pub fn admit_opened(
         .get("kind")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    // A suggestion of several records asks for the right to suggest each of them, and for no other.
+    if kind == suggest::KIND {
+        let each = plaintext["payload"]["children"].as_array().into_iter().flatten();
+        return each
+            .map(|child| admit_opened(child, entry, terms))
+            .find(|admission| *admission != Admission::Admitted)
+            .unwrap_or(Admission::Admitted);
+    }
     if entry
         .kinds
         .as_ref()
@@ -433,6 +457,23 @@ pub fn admit_opened(
         super::terms::Truth::False => Admission::Refused(Reason::OutOfScope),
         super::terms::Truth::Unknown => Admission::NewerFormat,
     }
+}
+
+/// Whether a member may answer a proposal (§11.6): it may write each kind the proposal holds there, and
+/// to accept it, exactly what the proposal says.
+pub(crate) fn may_resolve(
+    p: &ProposalStatus,
+    entry: &super::terms::RecordsEntry,
+    terms: &super::terms::Terms,
+    accept: bool,
+) -> bool {
+    let unlimited = entry.kinds.is_none() && terms.conditions().is_none();
+    entry.access >= Access::Write
+        && entry.kinds.as_ref().is_none_or(|k| p.records().iter().all(|(kind, _)| k.iter().any(|x| x == kind)))
+        && (!accept
+            || unlimited
+            || admit_opened(&serde_json::json!({"kind": p.kind, "payload": p.payload}), entry, terms)
+                == Admission::Admitted)
 }
 
 /// §11.5 steps 1–8, in order, after the signature, binding, format and path checks.
@@ -557,13 +598,13 @@ impl EpochKey {
         &self.account == account && self.namespace == namespace && self.epoch == epoch
     }
     /// Open a `/5` header with this key (§11.3). A header of another account, namespace or
-    /// epoch is refused before any decryption.
-    pub fn open(&self, header: &OperationHeader) -> Result<Value> {
+    /// epoch is refused before any decryption. `v1` as in [`OperationHeader::open`].
+    pub fn open(&self, header: &OperationHeader, v1: bool) -> Result<Value> {
         require(
             self.binds(&header.account, &header.namespace, header.epoch),
             "the key is for another account, namespace or epoch",
         )?;
-        header.open(&self.key)
+        header.open(&self.key, v1)
     }
 }
 impl Clone for EpochKey {
@@ -709,6 +750,38 @@ impl RecordAuthority {
     pub fn with_modules(mut self, modules: crate::domain::ModuleRegistry) -> Self {
         self.modules = modules;
         self
+    }
+
+    /// Whether the law lets this record's author write it at the record's own date, as
+    /// a reader judges it, for a home that stores it. An error where that turns on a rule this
+    /// version cannot run. Yes for what only a reader that holds the other records can judge: one
+    /// that cites a later entry than this history has, and one a change of law may have kept.
+    pub fn law_on_record(&self, header: &OperationHeader) -> Result<bool> {
+        let Some(member) = self.member(&header.author) else {
+            return Ok(false);
+        };
+        let closed = self.state().retained_write(
+            &header.author,
+            &header.namespace,
+            header.level == Level::Propose,
+            header.authority,
+            header.created.1,
+            &header.digest(),
+            |_| None,
+        );
+        if header.authority > self.authority_seq() || member.revoked_seq.is_some() || closed.is_some() {
+            return Ok(true);
+        }
+        let needed = match header.level {
+            Level::Write => Access::Write,
+            Level::Propose => Access::Propose,
+        };
+        super::history::law::decided(self.state().member_answers_records_at(
+            &header.author,
+            &header.namespace,
+            needed,
+            header.created.1,
+        ))
     }
 
     pub(crate) fn modules(&self) -> &crate::domain::ModuleRegistry {
@@ -992,7 +1065,7 @@ impl RecordAuthority {
         }
         let Some(plaintext) = keys
             .get(&header.account, namespace, header.epoch)
-            .and_then(|key| key.open(header).ok())
+            .and_then(|key| key.open(header, self.state.is_v1()).ok())
         else {
             // Without the epoch key, the record's kind cannot be proved independent.
             return true;
@@ -1018,10 +1091,79 @@ impl RecordAuthority {
                 .is_some_and(|kind| !kind.readable())
         };
         newer(plaintext)
-            || (plaintext["kind"] == crate::imports::BATCH_KIND
+            || ([crate::imports::BATCH_KIND, suggest::KIND].iter().any(|kind| plaintext["kind"] == *kind)
                 && plaintext["payload"]["children"]
                     .as_array()
                     .is_some_and(|children| children.iter().any(newer)))
+    }
+    /// Whether a record of a 1.0 library has something in it that only a later version reads: a
+    /// field of its header, another version of the plaintext, or a kind of the engine's own that
+    /// this one does not have.
+    pub(super) fn in_later_form(&self, header: &OperationHeader, plaintext: &Value) -> bool {
+        self.state.is_v1()
+            && (!header.unknown.is_empty()
+                || plaintext["v"] != 1
+                || self.reads_built_in(header, plaintext).is_none())
+    }
+    /// Whether the payload of an engine kind is what that kind holds in a 1.0 library, with no
+    /// other field; `None` for an engine kind this version does not have. A kind of an app is
+    /// read where it is folded.
+    fn reads_built_in(&self, header: &OperationHeader, plaintext: &Value) -> Option<bool> {
+        let (kind, payload) = (plaintext["kind"].as_str().unwrap_or_default(), &plaintext["payload"]);
+        Some(match kind {
+            "colophon.accept" | "colophon.decline" => {
+                payload.as_object().is_some_and(|fields| fields.len() == 1) && resolution_targets(plaintext).is_some()
+            }
+            super::account::take_back::KIND => {
+                payload.as_object().is_some_and(|fields| fields.len() == 2)
+                    && super::account::take_back::named(payload).is_some()
+            }
+            crate::imports::BATCH_KIND => {
+                crate::imports::read_batch(&header.namespace, header.level == Level::Propose, payload).is_ok()
+            }
+            // Whether a suggestion may compare (`was`) or skip (`ifThere`) is asked of the kinds
+            // there are now, not of those where it was made. The two are the same: a section gets
+            // kinds with the entry that adds it or never, and it is added once (the law cases
+            // "A section made without kinds never gets them" and "A section is made once").
+            suggest::KIND => {
+                header.level == Level::Propose
+                    && suggest::read(payload, self.kinds(&header.namespace).is_some()).is_ok()
+            }
+            kind if crate::imports::blob_kind(kind) => crate::imports::read_blob_operation(kind, payload).is_ok(),
+            // For the alternatives of an older import, which a 1.0 library has none of.
+            "colophon.resolveHistorical" => false,
+            kind if kind.starts_with("colophon.") => return None,
+            _ => true,
+        })
+    }
+    /// What the fold would silently leave out of an import into a 1.0 library, for whoever wrote it
+    /// or for the shape of what it brings, is refused before it takes a place or a slot. A section
+    /// without kinds is read by its module, which only the fold has.
+    fn admit_import(&self, header: &OperationHeader, plaintext: &Value, terms: &super::terms::Terms) -> Admission {
+        if plaintext["kind"] != crate::imports::BATCH_KIND {
+            return Admission::Admitted;
+        }
+        // Nor does the fold take one from a member held to conditions.
+        if !terms.import() || terms.conditions().is_some() {
+            return Admission::Refused(Reason::NotGranted);
+        }
+        let child = &plaintext["payload"]["children"][0];
+        let kind = child["kind"].as_str().unwrap_or_default();
+        let declared = self.state.kind_at(&header.namespace, kind, header.authority);
+        let has_shape = self.kinds(&header.namespace).is_none()
+            || crate::imports::blob_kind(kind)
+            || crate::imports::check_declared(&header.namespace, declared, &child["payload"]).is_ok();
+        if has_shape { Admission::Admitted } else { Admission::Refused(Reason::InvalidPayload) }
+    }
+    /// Whether a record this version cannot read holds up nothing but itself: what is new is in
+    /// the record, and it is only a suggestion or an agent wrote it. Whoever may only suggest
+    /// could otherwise keep the library from being closed, or an import from being taken back.
+    pub(crate) fn stands_alone(&self, record: &Judged) -> bool {
+        record.outcome == Outcome::NewerFormat
+            && record.plaintext.is_some()
+            && (record.level == Some(Level::Propose)
+                || record.author.as_deref().and_then(|id| self.member(id))
+                    .is_some_and(|m| m.request.kind == super::members::MemberKind::Agent))
     }
     /// Whether the verified prefix is writable. Unauthenticated suffix diagnostics do not
     /// block a write. A held entry is `unavailable` and a fork is `refused:fork`.
@@ -1168,19 +1310,7 @@ impl RecordAuthority {
         );
         for m in self.state.members() {
             let id = m.request.member_id();
-            let reads = m
-                .terms
-                .records()
-                .is_some_and(|r| r.iter().any(|e| e.namespace == namespace));
-            if reads
-                && self.state.member_granted_at(&id, false, at_ms)
-                && self
-                    .state
-                    .law_allows_records_at(&id, namespace, Access::Read, at_ms)
-                && m.revoked_seq.is_none()
-                && m.provisional.is_none()
-                && m.expires_ms.is_none_or(|e| at_ms <= e)
-                && exclude != Some(id.as_str())
+            if self.state.member_reads_at(m, namespace, at_ms) && exclude != Some(id.as_str())
             {
                 out.insert(
                     id.clone(),
@@ -1414,6 +1544,8 @@ pub struct Judged {
     pub epoch: u64,
     /// The header's nonce.
     pub nonce: Vec<u8>,
+    /// Its author was one of the owner's devices at the entry it cites, and it counts as from one.
+    pub(crate) owners: bool,
 }
 impl Judged {
     fn invalid(path: &str, why: Failure) -> Self {
@@ -1435,6 +1567,7 @@ impl Judged {
             authority: 0,
             epoch: 0,
             nonce: Vec::new(),
+            owners: false,
         }
     }
 }
@@ -1497,6 +1630,7 @@ pub(crate) fn kept_set(
     heads: &[(String, String)],
     member: &str,
     held: &BTreeMap<String, Walk>,
+    v1: bool,
 ) -> KeptSet {
     let mut digests = kept.clone();
     let mut incomplete = false;
@@ -1510,7 +1644,9 @@ pub(crate) fn kept_set(
         // An item names a header of this member in that namespace that is not live-stamped;
         // anything else (another author's or namespace's header, or a retained live copy,
         // which is outside the author chain) starts no walk and is not an error (§9.5).
-        if start.author != member || &start.namespace != namespace || start.live {
+        let of_the_chain =
+            |w: &Walk| w.author == member && &w.namespace == namespace && !w.live;
+        if !of_the_chain(start) {
             continue;
         }
         let mut cur_digest = digest.clone();
@@ -1520,6 +1656,8 @@ pub(crate) fn kept_set(
             match &cur.previous {
                 None => break,
                 Some(p) => match held.get(p) {
+                    // Nothing further is of this chain, whatever its writer says came before.
+                    Some(next) if v1 && !of_the_chain(next) => break,
                     Some(next) => {
                         cur_digest = p.clone();
                         cur = next;
@@ -1553,8 +1691,10 @@ pub enum ProposalState {
         by: String,
         /// The accept's fold position `(clock, author, id)`: where the proposal is folded.
         at: (u64, String, String),
-        /// The authority entry the accept cites: it decides the accepter's standing.
+        /// The authority entry the accept cites.
         authority: u64,
+        /// Whether the accept counts as from one of the owner's devices.
+        owners: bool,
     },
     /// The first valid resolution is a `decline`.
     Declined {
@@ -1587,6 +1727,15 @@ pub struct ProposalStatus {
     /// not write the kind, or its clock does not exceed the proposal's).
     pub ignored: Vec<String>,
 }
+impl ProposalStatus {
+    /// Each record it would write, by kind and payload: those of a suggestion of several, or its own.
+    pub fn records(&self) -> Vec<(&str, &Value)> {
+        if self.kind == suggest::KIND {
+            return suggest::children(&self.payload).into_iter().map(|child| (child.kind, child.payload)).collect();
+        }
+        vec![(&self.kind, &self.payload)]
+    }
+}
 /// A resolution naming a proposal the reader lacks: held for it (§11.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldResolution {
@@ -1604,6 +1753,11 @@ pub struct Judgement {
     pub proposals: Vec<ProposalStatus>,
     /// Resolutions held for a proposal the reader lacks.
     pub held_resolutions: Vec<HeldResolution>,
+    /// The digests of the records that count as from one of the owner's devices.
+    pub(crate) owners: BTreeSet<String>,
+}
+fn owners_records<'a>(records: impl Iterator<Item = &'a Arc<Judged>>) -> BTreeSet<String> {
+    records.filter(|j| j.owners).filter_map(|j| j.digest.clone()).collect()
 }
 
 /// Parse a resolution payload (§11.6): `{"proposals": [<operation ID>, …]}`, 1–64.
@@ -1843,6 +1997,9 @@ fn judge_candidate(
         authority: hd.authority,
         epoch: hd.epoch,
         nonce: hd.nonce.clone(),
+        owners: auth.state().as_an_owners(&hd.author, &hd.namespace, hd.authority, &c.digest, |index| {
+            env.kept.get(&(hd.author.clone(), Some(index)))
+        }),
     };
     if early {
         j.outcome = Outcome::Refused("notGranted");
@@ -1885,10 +2042,8 @@ fn judge_candidate(
         Answer::No
     } else if member.revoked_seq.is_some() || interval.is_some() {
         Answer::Yes
-    } else if state.member_granted_at(&hd.author, false, hd.created.1) {
-        state.law_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
     } else {
-        Answer::No
+        state.member_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
     };
     if allowed != Answer::Yes {
         // A record that turns on a rule this version cannot run is held alone.
@@ -1971,6 +2126,7 @@ fn judge_candidate(
                             key.expose(),
                             &c.aad,
                             &Sealed {
+                                v1: auth.state().is_v1(),
                                 namespace: &hd.namespace,
                                 author: &hd.author,
                                 epoch: hd.epoch,
@@ -1996,10 +2152,11 @@ fn judge_candidate(
                             }
                         },
                     };
+                    let later = opened.as_ref().is_some_and(|pt| auth.in_later_form(hd, pt));
                     match opened {
                         None => j.outcome = Outcome::Refused("invalidPayload"),
                         Some(pt)
-                            if hd.live.as_ref().is_some_and(|st| {
+                            if !later && hd.live.as_ref().is_some_and(|st| {
                                 auth.live_slot(
                                     &hd.namespace,
                                     pt.get("kind").and_then(Value::as_str).unwrap_or_default(),
@@ -2012,9 +2169,7 @@ fn judge_candidate(
                             j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
                         }
                         Some(pt)
-                            if auth.state.is_v1()
-                                && pt["kind"] == crate::imports::BATCH_KIND
-                                && crate::imports::read_batch(&hd.namespace, hd.level == Level::Propose, &pt["payload"]).is_err() =>
+                            if !later && auth.state.is_v1() && auth.reads_built_in(hd, &pt) == Some(false) =>
                         {
                             j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
                         }
@@ -2025,17 +2180,22 @@ fn judge_candidate(
                             };
                             let scope = match scope {
                                 Admission::Admitted
-                                    if auth.of_newer_kind(&hd.namespace, hd.authority, &pt) =>
+                                    if later || auth.of_newer_kind(&hd.namespace, hd.authority, &pt) =>
                                 {
                                     Admission::NewerFormat
                                 }
+                                Admission::Admitted if auth.state.is_v1() => auth.admit_import(hd, &pt, &member.terms),
                                 scope => scope,
                             };
                             match scope {
                                 Admission::Refused(r) => {
                                     j.outcome = Outcome::Refused(r.as_str());
                                 }
-                                Admission::NewerFormat => j.outcome = Outcome::NewerFormat,
+                                Admission::NewerFormat => {
+                                    j.outcome = Outcome::NewerFormat;
+                                    // With what it says, for `stands_alone`.
+                                    j.plaintext = later.then_some(pt);
+                                }
                                 _ => {
                                     if !st.authentic.insert((hd.author.clone(), hd.id.clone())) {
                                         j.outcome = Outcome::Refused("duplicateID");
@@ -2066,6 +2226,7 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
         .filter(|id| auth.revokes.contains_key(id))
         .collect();
     let retained = auth.state().retained_heads();
+    let v1 = auth.state().is_v1();
     if owners.is_empty() && retained.is_empty() {
         return BTreeMap::new();
     }
@@ -2087,11 +2248,11 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
         .into_iter()
         .filter_map(|id| {
             let info = auth.revokes.get(&id)?;
-            let set = kept_set(&info.kept, &info.heads, &id, &walkable);
+            let set = kept_set(&info.kept, &info.heads, &id, &walkable, v1);
             Some(((id, None), set))
         })
         .chain(retained.into_iter().map(|(id, index, heads)| {
-            let set = kept_set(&BTreeSet::new(), &heads, &id, &walkable);
+            let set = kept_set(&BTreeSet::new(), &heads, &id, &walkable, v1);
             ((id, Some(index)), set)
         }))
         .collect()
@@ -2113,7 +2274,7 @@ pub(crate) fn kept_by_removal<'a>(
             live: j.live,
         })))
         .collect();
-    Some(kept_set(&info.kept, &info.heads, member, &walkable))
+    Some(kept_set(&info.kept, &info.heads, member, &walkable, auth.state().is_v1()))
 }
 
 /// What the cache remembers of one held record's stage one, with what it was valid for.
@@ -2272,6 +2433,11 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 impl JudgeCache {
+    /// Forget what was opened, and the walk made over it: another key may be the epoch's now.
+    pub(crate) fn forget_opened(&mut self) {
+        self.wipe_plaintext();
+        self.last = None;
+    }
     /// Overwrite the opened plaintexts the cache remembers, and forget them.
     pub(crate) fn wipe_plaintext(&mut self) {
         for v in self.opened.values_mut().flatten() {
@@ -2749,6 +2915,7 @@ fn judge_with_prepared(
         .collect();
     let (proposals, held_resolutions) = fold_proposals(auth, &records);
     Judgement {
+        owners: owners_records(records.iter()),
         records,
         proposals,
         held_resolutions,
@@ -3020,6 +3187,7 @@ pub(crate) fn judge_extend(
         judged_new.push((at, Arc::new(jd)));
     }
     judged_new.sort_by_key(|(at, _)| *at);
+    let new_owners = owners_records(judged_new.iter().map(|(_, jd)| jd));
     let proposals_refolded = judged_new.iter().any(|(_, jd)| {
         jd.level == Some(Level::Propose)
             || jd
@@ -3057,6 +3225,7 @@ pub(crate) fn judge_extend(
         }
         j.records = merged;
     }
+    j.owners.extend(new_owners);
     if proposals_refolded {
         let (proposals, held_resolutions) = fold_proposals(auth, &j.records);
         j.proposals = proposals;
@@ -3085,18 +3254,21 @@ pub(crate) fn may_settle(
     resolver: &str,
     accept: bool,
     authority: u64,
+    owners: bool,
 ) -> bool {
     let state = auth.state();
     let by = super::kinds::Writer {
         // Who may write it needs only a yes; a no is the answer of whoever gives it.
         author: if accept { &p.proposer } else { resolver },
         accepter: Some(resolver),
-        controller: state.member_is_controller_at(resolver, authority),
+        controller: owners,
         unsettled: false,
     };
-    state
-        .kind_at(&p.namespace, &p.kind, authority)
-        .is_none_or(|kind| kind.may_settle(&p.payload, by))
+    p.records().iter().all(|(kind, payload)| {
+        state
+            .kind_at(&p.namespace, kind, authority)
+            .is_none_or(|kind| kind.may_settle(payload, by))
+    })
 }
 
 /// The §11.6 fold over the admitted, authenticated records.
@@ -3177,12 +3349,10 @@ fn fold_proposals(
                 continue;
             };
             let may_write = auth.member(resolver).is_some_and(|m| {
-                m.record_entry_at(ns, r.authority).is_some_and(|e| {
-                    e.access >= Access::Write
-                        && e.kinds.as_ref().is_none_or(|k| k.contains(&p.kind))
-                })
+                m.record_entry_at(ns, r.authority)
+                    .is_some_and(|e| may_resolve(p, e, &m.terms, accept))
             });
-            let settles = may_settle(auth, p, resolver, accept, r.authority);
+            let settles = may_settle(auth, p, resolver, accept, r.authority, r.owners);
             // Its proposer may take it back, which holds until someone who may settles it, either way.
             let takes_back = !settles
                 && !accept
@@ -3204,6 +3374,7 @@ fn fold_proposals(
                         by: resolver.clone(),
                         at: (r.clock, resolver.clone(), rid.clone()),
                         authority: r.authority,
+                        owners: r.owners,
                     }
                 } else {
                     ProposalState::Declined {
@@ -3303,6 +3474,7 @@ pub fn revocation_reach(
     member: &str,
     kept: &[String],
     heads: &[(String, String)],
+    v1: bool,
 ) -> (BTreeSet<String>, bool) {
     let held: BTreeMap<String, Walk> = headers
         .iter()
@@ -3318,7 +3490,7 @@ pub fn revocation_reach(
             )
         })
         .collect();
-    let set = kept_set(&kept.iter().cloned().collect(), heads, member, &held);
+    let set = kept_set(&kept.iter().cloned().collect(), heads, member, &held, v1);
     (set.digests, set.incomplete)
 }
 impl Outcome {
@@ -3346,7 +3518,7 @@ impl Outcome {
                     .map_or_else(|| malformed(*r), |x| Failure::Refused(*x)),
             ),
             Self::Held(w) => Some(Failure::Unavailable(format!("held: {w}"))),
-            Self::NewerFormat => Some(Failure::NewerFormat("a condition or a kind this version does not know".into())),
+            Self::NewerFormat => Some(Failure::NewerFormat("something this version does not know".into())),
             Self::Invalid(c) => Some(malformed(c.clone())),
         }
     }

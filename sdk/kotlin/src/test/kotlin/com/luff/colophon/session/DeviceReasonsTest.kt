@@ -39,6 +39,18 @@ class DeviceReasonsTest {
     }
 
     @Test
+    fun theWordsAreTheCoresWithThisPersonsTimes() {
+        val now = 1_797_000_000_000L
+        val full = words.reason(LibraryReason(mapOf("code" to "deviceFull")), now)
+        assertEquals("This phone is full", full.title)
+        assertTrue("Settings > Storage" in full.line, full.line)
+        val ended = words.reason(LibraryReason(mapOf("code" to "testLibraryEnded", "endedMs" to now - 86_400_000)), now)
+        assertEquals("This test library ended yesterday", ended.title)
+        val busy = words.reason(LibraryReason(mapOf("code" to "homeBusy", "retryAtMs" to now + 60_000)), now)
+        assertTrue("Taupe tries again by itself at " in busy.line, busy.line)
+    }
+
+    @Test
     fun theWriteReasonsHaveWordsToo() {
         for (code in listOf("writeRefused", "changedSinceSeen", "forAnotherLibrary", "invalidChange", "tooManyWaiting")) {
             val reason = LibraryReason(mapOf("code" to code))

@@ -39,6 +39,7 @@ field; `u64` and `i64` are `bigint`; `optional<T>` is `undefined`.
 | `AccountRequest` | A device's membership request before it is a member (public values only). |
 | `AccountHistoryRead` | A `colophon.history.read` call by a member that holds no history yet (joining at an invite's head, 0.5.2): `asOf` the head it was given, one `GET` at a home path that serves the history; `finish` returns the envelope, its URL and the `Authorization` value. |
 | `AccountPairing`, `PairingFailureLimiter`, `PairingTransferKey` | The pairing ceremony (§7.3). A confirmed `AccountPairing` is also what approving a member spends (§9.1): see "Approving a member" below. |
+| `ChangeOffer` | New entries on their way to the homes, before the host stores them (spec §17.5 "Homes first"). `AccountEngine.offer_change(stores, known)` takes what a finish gave, and `homes_hold()` of the engine that syncs; send each `next()`, give its answer (or none) to `answered`, and `end()` says what to store and what the homes `refused`. Keep the `dropped` changes: when `refused_stands` gives one, it stands after all: tell the person which. What the host does unasked and the homes refused it SHOULD hold off, not make again with every sync. The sessions do all of it. |
 | `AccountBlobWriter`, `AccountLiveWrite` | A streaming blob upload; a prepared live write. |
 | free `account_*` | The standalone verifiers and helpers. |
 | `HostSource` | The host callback: `read(path)`, `read_many(paths)` (one `HostRead` per path, in order: the engine names every path it reads next, so a host reads them under one lock; a JS source answers it through `read`), `read_blob(path)`. |
@@ -192,7 +193,7 @@ SavedState, key, now_ms)` (`identity` is a record: `kind` Controller or Member a
 head_digest controllers homes policy pending owed_shares notices(shown_seq, shown_transitions, local_keys)
 slots is_unlocked begin_unlock_slot(index) begin_unlock_epochs fork_candidates suggest_signers(available, need)
 latest_epoch write_denial record_verdict verdict_of (each `optional<RecordVerdict>`) live_heads open_info stats access revision revisions removal_follow_up me
-members`, and JSON: `proposals_json tools_json ledger_json view_json query_json history_json
+members`, and JSON: `proposals_json review_suggestion_json tools_json ledger_json view_json query_json history_json
 operation_at_json blob_manifest_json renewal_scope_json(member)`. The last shows what a renewal
 would restore under current library rules, which operations a level change can preserve, and the records the member asked
 for when it was let in (`asked`).
@@ -318,7 +319,7 @@ logs and never carries key material. `Refused` carries the §19 reason; `Denied`
 | `BadSignature` | `badSignature`; from `account_webauthn_check` `badSignature:<check>`, with `check: SignatureCheck` | A signature, assertion, possession proof or key binding failed. Checks: `point rawLength scalar der verify clientData clientDataBound unknownForm type challenge origin crossOrigin relyingParty userPresence userVerification form callOrigin`. |
 | `NewerFormat` | `newerFormat` | Authenticated content of a newer format. |
 | `Unavailable` | `unavailable` | Something needed could not be obtained. |
-| `Refused` | `refused:<reason>`, `reason` | `audience window replay conflict fork revoked expired ended notNarrower outOfScope origin rollback notGranted wrongEpoch clockJump budgetSpent wrongFormat invalidPayload caveatedLive vaultLocked outdated`; also `pairing:limit` (reason `pairingLimit`), `pairing:busy` (`pairingBusy`: another ceremony is live), `pairing:clock` (`pairingClock`: an implausible clock), `pairing:unsealed` (`pairingUnsealed`: the ledger was not sealed since the start). |
+| `Refused` | `refused:<reason>`, `reason` | `audience window replay conflict fork revoked expired ended notNarrower outOfScope origin rollback notGranted wrongEpoch clockJump budgetSpent wrongFormat invalidPayload caveatedLive vaultLocked outdated rule`; also `pairing:limit` (reason `pairingLimit`), `pairing:busy` (`pairingBusy`: another ceremony is live), `pairing:clock` (`pairingClock`: an implausible clock), `pairing:unsealed` (`pairingUnsealed`: the ledger was not sealed since the start). |
 | `Denied` | `denied:<reason>`, `reason` | `notGranted revoked expired budgetSpent notReadable unavailable`. |
 | `Host` | `host` | A host callback failed; `detail` is the host's own message (a foreign exception arrives here too). |
 | `Reentered` | `reentered` | A callback called back into the object that was calling it, on the same thread; or a call from another thread waited more than 30 s for an object whose holder was inside a host callback (see "Threads and callbacks"). |
@@ -598,7 +599,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `OpenInfo` | `mode: OpenMode`, `reason: optional<String>` | How the open treated saved state: `mode`, and why when it was invalidated. |
 | `SavedPart` | `namespace: String`, `bytes: bytes` | One sealed part of saved state. |
 | `SavedState` | `verifier: bytes`, `checkpoint: bytes`, `parts: list<SavedPart>` | The sealed state a host stores between sessions (caches sealed under the device key). An empty `verifier` and `checkpoint` mean "no saved state". |
-| `ForkCandidate` | `seq: u64`, `first: String`, `second: String` | Two candidates at a seq a `resolve` may choose between. |
+| `ForkCandidate` | `seq: u64`, `first: String`, `second: String` | Two candidates at a seq that a `settle` (before 1.0, a `resolve`) may choose between. |
 | `Header` | `name: String`, `value: String` | A header of an HTTP message. |
 | `HttpRequest` | `ticket: u64`, `home: String`, `method: HttpMethod`, `url: String`, `headers: list<Header>`, `body: bytes` | A request for the host to send. |
 | `RemovalFollowUp` | `seq: u64`, `anchor_seq: u64`, `removed: list<String>`, `members: list<String>`, `controllers: list<String>` | `AccountEngine.removal_follow_up()`: per activation that removed controllers, the current members whose grant a removed key signed and the `approve`/`sign` controllers it added by immediate entries since the transition's anchor (§17.5). |
@@ -616,7 +617,7 @@ Enums are C-like. A record's `optional` field is set only as its doc says.
 | `BlobChunk` | `path: String`, `bytes: bytes` | A sealed chunk to store before the manifest is published. |
 | `VerifyProgress` | `checked: u64`, `remaining: u64` | Progress of the integrity audit. |
 | `RevokeKeep` | `mode: KeepMode`, `kept: list<String>`, `heads: list<HeadRef>` | Which of a revoked member's records a revocation keeps (§9.5). |
-| `CreateParams` | `label: String`, `namespaces: list<String>`, `controllers: list<ControllerSpec>`, `slots: list<SlotPlan>`, `threshold: optional<u64>`, `recover_threshold: optional<u64>`, `add_threshold: optional<u64>`, `count_by_holders: bool`, `policy_json: String`, `signers: list<String>`, `rekey_signers: list<String>` | What to create. `controllers` are typed (§6.1); `policy_json` the §6.3 policy document (empty: the §18 person default). |
+| `CreateParams` | `label: String`, `namespaces: list<String>`, `controllers: list<ControllerSpec>`, `slots: list<SlotPlan>`, `threshold: optional<u64>`, `recover_threshold: optional<u64>`, `policy_json: String`, `signers: list<String>`, `rekey_signers: list<String>` | What to create. `controllers` are typed (§6.1); `policy_json` the §6.3 policy document (empty: the §18 person default). |
 | `Created` | `account: String`, `stores: list<Store>` | A created account: its ID and everything to store. |
 | `RequestSpec` | `account: String`, `signing: bytes`, `agreement: bytes`, `label: String`, `kind: AccountMemberKind`, `terms_json: String`, `created: String`, `custody: optional<String>`, `operator: optional<String>`, `endpoints: list<String>` | A member's request (§9.1). |
 | `RequestInfo` | `raw: bytes`, `member: String`, `label: String`, `kind: AccountMemberKind`, `kind_raw: optional<String>`, `terms_json: String` | A verified request as an approver sees it. |

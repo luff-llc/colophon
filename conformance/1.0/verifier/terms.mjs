@@ -5,10 +5,15 @@ import { byCodePoint, canonical, isObject, need } from "./law.mjs";
 const LABEL = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
 export const HOST = `(?=[a-z0-9.-]{1,253}(/|$))${LABEL}(\\.${LABEL})*`;
 export const RP = new RegExp(`^${LABEL}(\\.${LABEL})*$`);
-const AUDIENCE = new RegExp(`^(https://${HOST}(/[!-~]*)?$(?<![?#@\\\\].*)|urn:[!-~]+$)`);
+// A path is written in one way, so that no server takes it for another one.
+const PATH = "(/(?!\\.\\.?(/|$))[A-Za-z0-9._~-]+)*/?";
+const AUDIENCE = new RegExp(`^(https://${HOST}${PATH}|urn:[A-Za-z0-9._:~-]+)$`);
 export const isAudience = (a) => typeof a === "string" && a.length <= 512 && AUDIENCE.test(a);
+/** The address of a home, which its signed calls name. */
+export const isAddress = (a) => isAudience(a) && a.startsWith("https://");
 const PURPOSE = /^[A-Za-z0-9.:_/-]{1,128}$/;
-const RECORD_KIND = /^[A-Za-z0-9._-]{1,128}$/;
+const RECORD_KIND = /^(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*)*$/;
+export const isRecordKind = (name) => typeof name === "string" && RECORD_KIND.test(name);
 export const ACCESS = ["read", "propose", "write"];
 const TERMS = ["records", "services", "expires", "writes", "depth", "conditions", "serves", "import"];
 
@@ -68,7 +73,7 @@ export function readTerms(terms) {
     if (!ACCESS.includes(r.access)) unknown.push(r.access);
     if (r.kinds === undefined) continue;
     list(r.kinds, 1, 64, "kinds");
-    need(r.kinds.every((k) => typeof k === "string" && RECORD_KIND.test(k)), "a kind");
+    need(r.kinds.every(isRecordKind), "a kind");
     distinct(r.kinds, "a kind twice");
   }
   distinct(records.map((r) => r.namespace), "a namespace twice");
@@ -86,8 +91,8 @@ export function readTerms(terms) {
   need(writes === undefined || isCount(writes), "writes");
   need(isCount(depth) && depth <= 4, "depth");
   if (conditions !== undefined) readConditions(conditions, unknown);
-  if (terms.serves !== undefined) list(serves, 1, Infinity, "serves");
-  need(serves.every((x) => typeof x === "string"), "serves");
+  if (terms.serves !== undefined) list(serves, 1, 8, "serves");
+  need(serves.every((x) => typeof x === "string" && PURPOSE.test(x)), "serves");
   distinct(serves, "serves twice");
   unknown.push(...serves.filter((x) => x !== "home"));
   need(imports === undefined || imports === true, "import");

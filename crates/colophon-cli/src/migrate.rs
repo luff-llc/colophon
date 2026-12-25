@@ -499,7 +499,7 @@ fn migrate_owner(
     };
     let now = env.now();
     let (device_dir, device) = make_device(
-        &env.root,
+        env,
         &mut owner,
         &account,
         home,

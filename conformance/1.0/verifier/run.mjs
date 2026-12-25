@@ -2,10 +2,11 @@
 //   node conformance/1.0/verifier/run.mjs
 //   node conformance/1.0/verifier/run.mjs FILE    # cases another program made, one on each line
 import { EPOCH, openEpoch } from "./epochs.mjs";
-import { KIND, fold, kindAnswer } from "./kinds.mjs";
+import { KIND, SUGGESTION, fold, foldGroups, kindAnswer, suggestionAnswer, unreadKinds } from "./kinds.mjs";
+import { RECORD, RESULTS, readRecords } from "./records.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { answer, HEADER, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RULE, sha, verify, POLICY, RATE, EIGHTHS, founds } from "./history.mjs";
+import { answer, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, verify, POLICY, RATE, EIGHTHS, OWN_SESSIONS, NAMED, BOUNDS, NOT_READ, founds } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -28,11 +29,13 @@ const answers = {
 };
 let judged = 0;
 let passed = 0;
+const unasked = new Set();
 for (const line of readFileSync(at(`${model}vectors.jsonl`), "utf8").split("\n")) {
   if (!line) continue;
   const v = JSON.parse(line);
   if (!answers[v.kind]) {
     passed += 1;
+    unasked.add(v.kind);
     continue;
   }
   judged += 1;
@@ -91,6 +94,11 @@ if (asked === 0) wrong.push("no answer about a rule was judged");
 console.log(`rules: ${asked} reference answers judged, ${read} texts of laws read`);
 
 // ---- the signed cases -------------------------------------------------------------------------
+/** The kinds this reader can't read, by section. */
+function newerKinds(s) {
+  const unread = Object.entries(s.kinds).map(([name, documents]) => [name, unreadKinds(documents)]).filter(([, names]) => names.length > 0);
+  return unread.length > 0 ? Object.fromEntries(unread) : undefined;
+}
 /** What this reader answers to a case, compared with what the case says. */
 function judge(file, c, unread) {
   let got;
@@ -109,8 +117,9 @@ function judge(file, c, unread) {
       lawDigest: sha(law.canonical(s.law)),
       waiting: [...s.proposals.keys()].sort(),
       owned: s.owned,
-      newerKinds: Object.keys(s.newerKinds).length > 0 ? s.newerKinds : undefined,
-      epochs: Object.keys(s.epochs).length > 0 ? s.epochs : undefined,
+      newerKinds: newerKinds(s),
+      records: c.records && readRecords(s, c),
+      epochs: Object.values(s.epochs).some((made) => made.length > 0) ? s.epochs : undefined,
       readers: c.expect.readers?.map((q) => ({ ...q, opens: openEpoch(s, q) !== undefined })),
       members: [...s.members.keys()].filter((id) => memberGranted(s, v.world, id, s.issued)).sort(),
       answers: c.expect.answers.map((q) => ({
@@ -121,7 +130,6 @@ function judge(file, c, unread) {
   } catch (error) {
     if (error instanceof NotRead && unread) {
       unread(error.message);
-      if (error.message === "a fork") expectSame(`${file}: result`, "fork", c.expect.result);
     }
     else wrong.push(`${file}: ${error.stack}`);
     return;
@@ -146,7 +154,9 @@ if (process.argv[2]) {
   const lines = readFileSync(process.argv[2], "utf8").split("\n").filter(Boolean);
   lines.forEach((line, i) => {
     const c = JSON.parse(line);
-    judge(`line ${i + 1}, from ${c.name}`, c, (why) => unread.set(why, (unread.get(why) ?? 0) + 1));
+    // A first entry on its own, or a whole history.
+    if (c.start) expectSame(`line ${i + 1}, the first entry of ${c.name}`, founds(c.start, c.now), c.expect);
+    else judge(`line ${i + 1}, from ${c.name}`, c, (why) => unread.set(why, (unread.get(why) ?? 0) + 1));
   });
   const left = [...unread].sort((a, b) => b[1] - a[1]);
   if (left.reduce((n, [, k]) => n + k, 0) >= lines.length) wrong.push("no history was judged by both readers");
@@ -164,14 +174,35 @@ for (const file of cases) {
 }
 const shapes = Object.fromEntries(Object.entries(json("../format.json").statement.shapes));
 expectSame("the statement shapes listed", law.STATEMENTS, shapes);
-const { header, operations } = json("../format.json").lawEntry;
+expectSame("the levels of acts a law does not name", law.UNNAMED, json("../format.json").law.unnamed);
+const { header, operations, carries } = json("../format.json").lawEntry;
+expectSame("the field in which an entry carries a recording", NAMED, carries.field);
 expectSame("the fields every law entry has", [...HEADER, "revision", "operation"], header);
 for (const [name, { required, optional }] of Object.entries(operations))
   expectSame(`the fields of ${name} listed`, OPERATIONS[name]?.map((l) => [...l].sort()), [required, optional].map((l) => [...l].sort()));
 expectSame("the operations listed", Object.keys(OPERATIONS).sort(), Object.keys(operations).sort());
+expectSame("what settles a fork", FORK, (({ act, kept }) => ({ act, kept }))(json("../format.json").fork));
 expectSame("what is said of rules", RULE, json("../format.json").rule);
 expectSame("the fields of a kind listed", KIND, json("../format.json").kind);
+expectSame("what an entry says of writing it closes", RETAINED, json("../format.json").retained);
+expectSame("what a suggestion may hold", SUGGESTION, json("../format.json").suggestion);
+expectSame("how an import is read", IMPORT, json("../format.json").import);
+expectSame("the fields of a record listed", RECORD, json("../format.json").record);
 expectSame("the fields of an epoch listed", EPOCH, json("../format.json").epoch);
+const format = json("../format.json");
+expectSame("the bounds listed", BOUNDS, format.bounds);
+expectSame("the engines listed", Object.keys(RULE.engines), Object.keys(format.ruleEngines));
+const results = new Set(cases.flatMap((file) => (({ result, setAside }) => [result, ...Object.values(setAside)])(json(`../law/${file}`).expect)));
+expectSame("results that are not listed", [...results].filter((r) => !format.results.includes(r)), []);
+expectSame("what a record can be", RESULTS, format.recordResults);
+// What this reader leaves to the other one is said, so that nobody takes it for judged twice.
+const text = readdirSync(at("./")).filter((f) => f !== "run.mjs").map((f) => readFileSync(at(f), "utf8")).join("\n");
+const { parts, answers: left, markers } = format.oneReader;
+expectSame("what only one reader judges", [...NOT_READ].sort(), Object.keys(parts).sort());
+expectSame("the law's answers only one reader gives", [...unasked].sort(), left);
+expectSame("the markers only one reader reads", Object.entries(format.markers)
+  .filter(([name, use]) => ["signed", "carried", "derived"].includes(use) && !format.requestCheck.label.startsWith(name) && !text.includes(`"${name}`) && !text.includes(`\`${name}`))
+  .map(([name]) => name), markers);
 expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);
@@ -180,7 +211,8 @@ console.log(`signed: ${cases.length} cases, ${entries} entries`);
 const founding = json("../founding/genesis.json");
 for (const c of founding.cases) expectSame(`founding: ${c.why}`, founds(c.entry, founding.now), c.expect);
 if (founding.cases.length === 0) wrong.push("no first entry was found");
-expectSame("the policy and the daily limits listed", { policy: POLICY, rate: RATE, rateHours: 24, rateEighths: EIGHTHS }, json("../format.json").founding);
+expectSame("the policy and the daily limits listed", { policy: POLICY, rate: RATE, rateHours: 24, rateEighths: EIGHTHS, ownSessionsADay: OWN_SESSIONS },
+  (({ rateBytes: _, ...listed }) => listed)(json("../format.json").founding));
 console.log(`founding: ${founding.cases.length} first entries`);
 
 // ---- the check of a request that someone carried -----------------------------------------------
@@ -193,11 +225,13 @@ for (const { library, signing, check } of values) {
 }
 
 // ---- records and the rules of their kind --------------------------------------------------------
-const { documents, folds } = json("../records/kinds.json");
+const { documents, folds, suggestions, groups } = json("../records/kinds.json");
 for (const c of documents) expectSame(`kind: ${c.why}`, kindAnswer(c.document), c.expect);
 for (const c of folds) expectSame(`fold: ${c.why}`, fold(c.kind, c.operations), { records: c.records, refused: c.refused });
-if (documents.length === 0 || folds.length === 0) wrong.push("no kind or no fold was found");
-console.log(`records: ${documents.length} kinds, ${folds.length} folds`);
+for (const c of suggestions) expectSame(`suggestion: ${c.why}`, suggestionAnswer(c.payload, c.declared), c.expect);
+for (const c of groups) expectSame(`group: ${c.why}`, foldGroups(c.kinds, c.operations), { records: c.records, refused: c.refused });
+if ([documents, folds, suggestions, groups].some((all) => all.length === 0)) wrong.push("no kind, fold or suggestion was found");
+console.log(`records: ${documents.length} kinds, ${folds.length} folds, ${suggestions.length} suggestions, ${groups.length} groups`);
 
 // ---- imported records --------------------------------------------------------------------------
 const imported = json("../import/written.json").cases;

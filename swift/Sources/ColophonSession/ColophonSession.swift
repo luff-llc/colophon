@@ -390,21 +390,20 @@ import Observation
     /// (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the person saw the same digits on both
     /// devices), by `scanRequest`, or by `relayedRequest` and `confirmPairing`. Any other pairing is refused; a pairing is spent whatever the answer.
     /// This overload omits services. In `grant`, a field left nil inherits the request; a field given must narrow it: an expiry later than a requested
-    /// one or a write budget larger than a requested one is `SessionError.invalidCommand`, and the pairing is not spent.
+    /// one, a write budget larger than a requested one or a namespace the request doesn't name is `SessionError.invalidCommand`, and the pairing is not spent.
     public func approve(_ request: AccessRequest, pairing: AccountPairing, grant: RecordGrantOptions? = nil) async throws {
-        try await approve(request, pairing: pairing, services: ServiceGrant(services: []), grant: grant)
+        try await approve(request, pairing: pairing, services: ServiceGrant(), grant: grant)
     }
-    /// Approves a request that asks for services (spec §10.1), narrowed by `services` (the services granted, an expiry,
-    /// conditions) and, for its records, by `grant`. A grant wider than the request is `SessionError.invalidCommand`, and
+    /// Approves a request that asks for services (spec §10.1), narrowed by `services` (the services it names, an expiry,
+    /// conditions) and, for its records, by `grant`. Once a service is named, records are given only when `grant` names
+    /// `namespaces` or an `access`. A grant wider than the request is `SessionError.invalidCommand`, and
     /// the pairing is not spent.
     public func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: RecordGrantOptions? = nil) async throws {
         try await approve(request, pairing: pairing, terms: {
             // Both are judged against the request as signed, read from the signed bytes and never from the caller's view of
             // them: a substituted request then reaches the core, which refuses it and spends the pairing (§9.1).
             let signed = try accountRequestInfo(raw: request.record).termsJson
-            if let grant { try SessionWorker.checkBounds(requestTerms: signed, options: grant) }
-            let records = grant.map { SessionWorker.narrowed(requestTerms: signed, options: $0) } ?? signed
-            return try SessionWorker.narrowed(requestTerms: records, grant: services)
+            return try SessionWorker.approvalTerms(requestTerms: signed, services: services, grant: grant)
         })
     }
     /// Approves what Let a Device In gives of a request (`SessionWorker.letInTerms`): its records and, of its services,
@@ -539,6 +538,24 @@ import Observation
         return try await worker.declaredNamespaces()
     }
 
+    func beginTools(_ body: Data, tools: String, mayPropose: Bool) async throws -> ToolsStep {
+        try await worker.beginTools(body, tools: tools, mayPropose: mayPropose)
+    }
+
+    func suggestList(_ step: ToolsStep, chat: ChatProposal, observed: ObservedRevision, until end: ContinuousClock.Instant) async throws -> String {
+        await restore()
+        guard observed.context == context else { throw SessionError.destinationChanged }
+        do {
+            let (answer, snapshot) = try await worker.suggestList(step, chat: chat, observed: observed.revision, namespaces: observed.namespaces, until: end)
+            publishAfterWrite(snapshot, lease: observed.context)
+            suggestionUpdates &+= 1
+            return answer
+        } catch let refusal as SessionRefusal {
+            if observed.context == context { apply(refusal.snapshot) }
+            throw refusal.error
+        }
+    }
+
     func propose(_ command: DomainCommand, observed: ObservedRevision, chat: ChatProposal?) async throws -> ProposalReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
@@ -558,6 +575,12 @@ import Observation
     /// What apps and agents with propose access suggested in `namespace`, waiting for a person (spec §11.6).
     public func suggestions(in namespace: String) async throws -> [Suggestion] {
         await restore(); return try await worker.suggestions(namespace: namespace)
+    }
+    /// What accepting a suggestion of several records (its kind is `colophon.suggest`) would do now, as a JSON array: a
+    /// row for each record in order, with `id`, `kind`, `payload`, `before` (the record as it is, for an undo) and
+    /// `skipped`. If one can't be, its row is the last and says why in `refused`, and accepting is refused too.
+    public func review(_ suggestion: Suggestion) async throws -> Data {
+        await restore(); return try await worker.review(suggestion)
     }
     /// Accepts or declines `suggestions` (all in one namespace) with this member's write access. Accepting folds each as the
     /// suggester's own change; declining leaves it unfolded. Either way it no longer waits.
@@ -905,6 +928,27 @@ import Observation
     /// a waiting change stays in `notices.waiting` until it is cancelled or takes effect.
     public func acknowledgeActivation(seq: UInt64) async {
         do { apply(try await worker.acknowledgeActivation(seq: seq)) } catch { lastError = error.localizedDescription }
+    }
+    /// Records that the person was told of these changes that came second (`notices.cameSecond` and `madeAfterAll`, by ID). Who they would
+    /// have ended may stay, so what was held back for that goes out.
+    public func answerCameSecond(_ changes: [String]) async {
+        do { apply(try await worker.answerCameSecond(changes)); requestSync() } catch { lastError = error.localizedDescription }
+    }
+    /// Tries now what the homes refused of this device's own work for the library (`notices.heldOff`), for a person who
+    /// doesn't want to wait.
+    public func retryHeldOff() async {
+        do {
+            guard let snapshot = try await worker.retryHeldOff() else { return }
+            apply(snapshot)
+        } catch { lastError = error.localizedDescription; return }
+        requestSync()
+        let job = dueJob
+        schedule { await $0.fire(job, .foreground) }
+    }
+    /// Writes again, with its date, what this device wrote after a change that came second and the library can't take
+    /// (`cameSecond.again`). Only when the person asks. Files stay.
+    public func writeAgain() async throws {
+        do { let again = try await worker.writeAgain(); apply(again.snapshot); if again.made { requestSync() } } catch { handleCommandError(error); throw error }
     }
     /// How many homes hold a verified receipt for a transition, out of how many the account names.
     public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }
@@ -1458,9 +1502,16 @@ import Observation
                 guard let self, canPublish(lease, generation) else { return }
                 await refresh()
             }
+        case ColophonError.refused(_, "rule", _), ColophonError.refused(_, "outdated", _):
+            // The kind's rules don't take this change. Nothing was signed, and nothing is wrong with the library.
+            lastError = error.localizedDescription
         case is ColophonError, is StorageError, is SessionKeyFailure, is KeyCustodyError:
             commandFailureRevision &+= 1
             fail(error)
+        case SessionError.changeRefused:
+            // The homes have something this device doesn't, so it catches up before the person makes the change again.
+            lastError = error.localizedDescription
+            requestSync()
         default: lastError = error.localizedDescription
         }
     }

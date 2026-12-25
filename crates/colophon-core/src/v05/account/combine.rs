@@ -13,9 +13,22 @@ fn selected(rule: &Validator, keys: &BTreeSet<String>) -> Validator {
     use Validator::*;
     match rule {
         Key(k) if keys.contains(k) => rule.clone(),
-        Both(a, b) => Validator::both(selected(a, keys), selected(b, keys)),
-        Either(a, b) => Validator::either(selected(a, keys), selected(b, keys)),
-        AtLeast(n, v) if *n > 0 => AtLeast(*n, v.iter().map(|r| selected(r, keys)).collect()),
+        Both(a, b) => match (selected(a, keys), selected(b, keys)) {
+            (Nobody, _) | (_, Nobody) => Nobody,
+            (a, b) => Validator::both(a, b),
+        },
+        Either(a, b) => match (selected(a, keys), selected(b, keys)) {
+            (Nobody, rule) | (rule, Nobody) => rule,
+            (a, b) => Validator::either(a, b),
+        },
+        AtLeast(n, of) if *n > 0 => {
+            let mut left: Vec<_> = of.iter().map(|r| selected(r, keys)).filter(|r| *r != Nobody).collect();
+            match (*n, left.len() as u64) {
+                (n, count) if n > count => Nobody,
+                (1, 1) => left.remove(0),
+                _ => AtLeast(*n, left),
+            }
+        }
         _ => Nobody,
     }
 }
@@ -263,7 +276,7 @@ impl Account {
         )?;
         require(self.id() != &into, "the successor must be another library")?;
         CombinedLibrary::check_address(&address)?;
-        CombinedLibrary::check_label(label.as_deref())?;
+        CombinedLibrary::check_label(label.as_deref(), self.d.auth.state().is_v1())?;
         let issued = self.now_ms.max(self.d.auth.state().last_issued_ms());
         let kind = Kind::LibraryCombined(CombinedLibrary {
             into,

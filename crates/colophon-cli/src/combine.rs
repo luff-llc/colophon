@@ -8,8 +8,7 @@ use crate::owner::{
     create_import_destination, library_expiry, split_home, COMBINE_IMPORTER, DEVICE,
 };
 use colophon_core::v05::account::{Account, CloseAsideHost, LawEvidence, PendingAction};
-use colophon_core::v05::encoding::{digest, is_lower_hex};
-use colophon_core::v05::engine::RecordSource;
+use colophon_core::v05::encoding::{decode_base64, digest, is_lower_hex};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -241,13 +240,15 @@ pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<
     }
     let mut ended = Vec::new();
     let mut skip = |env: &mut Env, name: &str, session: Option<Session>, error: &CliError| {
-        env.say(&format!("Skipping a source key ({name}): {}", error.detail()));
+        let words = format!("Skipping a source key ({name}): {}", error.detail());
         match (error, session) {
-            (CliError::Standing { reason, .. }, Some(session)) => ended.push((session, reason.clone())),
+            // Said at the end, where it stays so.
+            (CliError::Standing { reason, .. }, Some(session)) => return ended.push((session, reason.clone(), words)),
             // It was never let in, so it has written nothing.
             (CliError::Standing { .. }, None) => {}
             _ => left_out.push(name.to_owned()),
         }
+        env.say(&words);
     };
     let mut source = Vec::new();
     for dir in dirs {
@@ -293,8 +294,26 @@ pub(crate) fn open_sources(env: &mut Env, id: &str, preview: bool) -> CliResult<
         // before it is behind, and the next preview would not match this one.
         let newest = source.iter().map(|s| s.engine.account().head().0).max();
         sync(env, &mut source, &|session| Some(session.engine.account().head().0) != newest);
+        // The home tells a close to members alone, and refuses the library's own key. A member here has it now, and
+        // the key takes it from there.
+        if source.iter().any(|s| s.engine.account().is_combined_frozen()) {
+            for (session, why, words) in std::mem::take(&mut ended) {
+                let dir = session.dir.clone();
+                if !session.member.controller {
+                    ended.push((session, why, words));
+                    continue;
+                }
+                drop(session);
+                source.push(crate::join::open(env, dir)?);
+            }
+        }
     }
-    Ok(Sources { keys: source, left_out, ended })
+    let mut refused = Vec::new();
+    for (session, why, words) in ended {
+        env.say(&words);
+        refused.push((session, why));
+    }
+    Ok(Sources { keys: source, left_out, ended: refused })
 }
 
 /// The other copies of a key's library kept here, as they are, and the names of those that can't be read whole.
@@ -612,7 +631,8 @@ fn close_aside(
     if !keys.already_closed {
         if keys.reason.is_none() {
             said.push_str("Closing can't be undone. From its first step on, this library takes no more changes on any device, \
-                once all its homes run this version. ");
+                once all its homes run this version. Update them first: an older home goes on taking changes that the \
+                kept library never gets, and this command can't tell. ");
         }
         said.push_str(&format!("The records stay in {}.",
             into.engine.account().library_label().unwrap_or_else(|| into.dir.account.clone())));
@@ -806,8 +826,15 @@ impl CloseAsideHost for LocalClose<'_> {
 
     fn publish_close(&mut self) -> CliResult<()> {
         self.from.sync_required(self.env)?;
-        let branch = self.from.engine.account().branch_digests();
-        let source = self.from.engine.source();
+        let account = self.from.engine.account();
+        let branch = account.branch_digests();
+        let held = |wanted: &String| {
+            account.objects().entries.iter().rev().find(|entry| {
+                let envelope: Option<Value> = serde_json::from_slice(entry).ok();
+                let body = envelope.and_then(|v| decode_base64(v["body"].as_str()?, 1 << 22).ok());
+                body.is_some_and(|body| digest(&body) == *wanted)
+            })
+        };
         // The closed home can acknowledge the upload but no longer produces current heads.
         // Give the source readers we used the already verified closing entries locally.
         for reader in &self.readers {
@@ -815,12 +842,9 @@ impl CloseAsideHost for LocalClose<'_> {
             if prefix.len() < branch.len().saturating_sub(2) || !branch.starts_with(prefix) {
                 continue;
             }
-            for seq in prefix.len() + 1..=branch.len() {
-                let path = format!("authority/{seq:08}.json");
-                let bytes = source
-                    .read(&path)
-                    .map_err(|error| CliError::local(error.to_string()))?;
-                reader.engine.source().store(&[(path, bytes)])?;
+            for (at, wanted) in branch.iter().enumerate().skip(prefix.len()) {
+                let bytes = held(wanted).ok_or_else(|| CliError::local("an entry of the library is missing"))?;
+                reader.engine.source().store(&[(format!("authority/{:08}.json", at + 1), bytes.clone())])?;
             }
         }
         Ok(())
