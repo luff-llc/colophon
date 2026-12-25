@@ -217,7 +217,7 @@ fn a_program_answers_and_the_person_has_the_last_word() {
     assert_eq!(unasked["changes"]["0"]["form"], "done", "allowed since: {unasked}");
     assert_eq!(g.record("plant", "p2")["watered"], true);
     g.person("undo", &[&format!("{}.0", unasked["job"].as_str().unwrap())]);
-    assert_eq!(g.record("plant", "p2")["watered"], false);
+    assert!(g.record("plant", "p2").get("watered").is_none(), "nothing stood there before, so nothing does now");
     g.set("plant", json!({"id": "p2", "place": "table"}));
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert_eq!(look(&[])[0]["dropped"][0]["why"], "undone", "taken back once, not done again");
@@ -234,6 +234,159 @@ fn a_program_answers_and_the_person_has_the_last_word() {
         assert_eq!(g.request(&id)["status"], if n < 6 { "new" } else { "failed" });
     }
     assert_eq!(g.request(&id)["problem"], "unclear");
+}
+
+/// Runs `then` once, right before the agent first sends the home a record after `file` names what it decided, or
+/// with `made`, after it has carried that out.
+struct Meddler<F: FnMut()> {
+    way: Box<dyn Transport>,
+    file: PathBuf,
+    made: bool,
+    decided: bool,
+    then: Option<F>,
+}
+impl<F: FnMut()> Transport for Meddler<F> {
+    fn send(&mut self, req: &HttpRequest) -> Result<colophon_core::v05::engine::exchange::Response, String> {
+        let now = std::fs::read_to_string(&self.file).is_ok_and(|t| t.contains("changes"));
+        let due = if self.made { self.decided && !now } else { now };
+        self.decided |= now;
+        if req.method == colophon_core::v05::engine::exchange::Method::Put && due {
+            if let Some(mut then) = self.then.take() {
+                then();
+            }
+        }
+        self.way.send(req)
+    }
+    fn until(&mut self, end: Option<Instant>) {
+        self.way.until(end);
+    }
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn one_agent_gets_a_request_and_a_call_off_stops_it() {
+    let g = garden();
+    let account = g.run(&g.owner, &["status"])["members"][0]["account"].as_str().unwrap().to_string();
+    let second = g.tmp.join("second");
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let asked = g.run(&second, &["request", "--account", &account, "--home", &home, "--label", "Another helper", "--read", "garden", "--write", "garden"]);
+    g.run(&g.owner, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    let dry = || assert_eq!(g.record("plant", "p1")["watered"], false, "nothing was done");
+    let call_off = |id: &str| g.set("request", json!({"id": id, "removed": true}));
+
+    // Two agents after one request, each with a program that takes its time: one answers it.
+    let ready = g.tmp.join("ready");
+    let slow = g.private("slow.sh", &format!("echo x >> {0}\nwhile [ ! -e {0}.go ]; do sleep 0.05; done\nexec {1}\n", ready.display(), program()));
+    let slowly = format!("sh {slow}");
+    let id = g.ask("I watered the fern");
+    let run = |root: &Path| g.on(root, "run", &["--once", "--command", &slowly]);
+    let jobs = std::thread::scope(|scope| {
+        let both = [&g.agent, &second].map(|root| scope.spawn(move || run(root)));
+        std::thread::sleep(Duration::from_secs(4));
+        std::fs::write(format!("{}.go", ready.display()), "").unwrap();
+        both.map(|t| t.join().unwrap().unwrap()["jobs"].clone())
+    });
+    let answered: Vec<_> = jobs.iter().flat_map(|j| j.as_array().unwrap()).filter(|j| j["ok"] == true).collect();
+    assert_eq!(answered.len(), 1, "{jobs:?}");
+    check_answer(&g, &id);
+    g.set("plant", json!({"id": "p1", "watered": false}));
+
+    // Called off while the program thinks.
+    std::fs::remove_file(format!("{}.go", ready.display())).unwrap();
+    std::fs::remove_file(&ready).unwrap();
+    let id = g.ask("I watered the fern");
+    let jobs = std::thread::scope(|scope| {
+        let agent = scope.spawn(|| run(&g.agent));
+        while !ready.exists() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        call_off(&id);
+        std::fs::write(format!("{}.go", ready.display()), "").unwrap();
+        agent.join().unwrap().unwrap()["jobs"].clone()
+    });
+    assert_eq!(jobs, json!([{"ok": false, "job": id, "reason": "notYours"}]));
+    dry();
+
+    // Called off after the agent decided and before it changes anything. The next request is answered all the same.
+    let id = g.ask("I watered the fern");
+    let next = g.ask("The basil looks cramped, and I watered the fern");
+    let file = colophon_cli::dir::select_member(&g.agent, None).unwrap().path.join("agent-decided.json");
+    let mut e = env(&g.agent, g.relay.port);
+    let way = std::mem::replace(&mut e.transport, local_home(ORIGIN, g.relay.port.try_into().unwrap()));
+    let (owner, port, first) = (g.owner.clone(), g.relay.port, id.clone());
+    let off = move |id: String| {
+        let owner = owner.clone();
+        move || {
+            let argv = strs(&["write", "garden", "request", &json!({"id": id, "removed": true}).to_string()]);
+            colophon_cli::commands::run(&mut env(&owner, port), &colophon_cli::args::parse(&argv).unwrap()).unwrap();
+        }
+    };
+    e.transport = Box::new(Meddler { way, file: file.clone(), made: false, decided: false, then: Some(off(first)) });
+    let argv = strs(&["agent", "run", "--brief", &crate::file("brief.json"), "--once", "--command", &program()]);
+    let jobs = colophon_cli::commands::run(&mut e, &colophon_cli::args::parse(&argv).unwrap()).unwrap().value["jobs"].clone();
+    assert_eq!(jobs[0], json!({"ok": false, "job": id, "reason": "outdated"}), "{jobs}");
+    assert_eq!((&jobs[1]["ok"], &jobs[1]["job"], jobs.as_array().unwrap().len()), (&json!(true), &json!(next), 2), "{jobs}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}", "nothing is left to carry out");
+    assert_eq!(g.record("plant", "p1")["watered"], true, "by the second request");
+
+    // Stopped between its answer and its first change, and started again: called off before it goes on, or just as it does.
+    let me = {
+        let e = env(&g.agent, g.relay.port);
+        let session = colophon_cli::host::Session::open(&e, colophon_cli::dir::select_member(&g.agent, None).unwrap()).unwrap();
+        session.id().to_string()
+    };
+    let stopped = |id: &str| {
+        let r = json!({"id": id, "text": "The basil goes to the attic", "at": "2026-12-24T12:00:00Z", "status": "working", "by": me,
+            "since": "2026-12-24T12:00:00Z", "reply": "", "left": 0, "changes": {"0": {"form": "done", "kind": "plant", "id": "p2",
+            "label": "Basil: attic", "set": {"place": "attic"}, "was": {"place": "kitchen"}, "quote": "to the attic"}}});
+        let digest = colophon_cli::dir::hex(&sha2::Sha256::digest(colophon_core::v05::encoding::canonical(&r["changes"]).unwrap()));
+        std::fs::write(&file, json!({id: {"changes": digest, "made": {}}}).to_string()).unwrap();
+        g.run(&g.agent, &["write", "garden", "request", &r.to_string()]);
+    };
+    let again = |then: Option<String>| {
+        let mut e = env(&g.agent, g.relay.port);
+        let way = std::mem::replace(&mut e.transport, local_home(ORIGIN, port.try_into().unwrap()));
+        e.transport = Box::new(Meddler { way, file: file.clone(), made: false, decided: false, then: then.map(&off) });
+        colophon_cli::commands::run(&mut e, &colophon_cli::args::parse(&argv).unwrap()).unwrap();
+        g.record("plant", "p2")["place"].clone()
+    };
+    stopped("early");
+    call_off("early");
+    assert_eq!(again(None), "kitchen");
+    stopped("late");
+    assert_eq!(again(Some("late".into())), "kitchen", "it writes to the request before it changes anything");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    stopped("on");
+    assert_eq!(again(None), "attic", "and one nobody called off is carried out");
+    assert_eq!(g.request("on")["status"], "done");
+
+    // Called off while the changes are on their way: too late to stop them, and the person undoes them.
+    g.set("plant", json!({"id": "p1", "watered": false}));
+    let id = g.ask("I watered the fern");
+    let mut e = env(&g.agent, g.relay.port);
+    let way = std::mem::replace(&mut e.transport, local_home(ORIGIN, port.try_into().unwrap()));
+    e.transport = Box::new(Meddler { way, file: file.clone(), made: true, decided: false, then: Some(off(id.clone())) });
+    let jobs = colophon_cli::commands::run(&mut e, &colophon_cli::args::parse(&argv).unwrap()).unwrap().value["jobs"].clone();
+    assert_eq!((&jobs[0]["ok"], &jobs[0]["changes"]["0"]["form"]), (&json!(true), &json!("done")), "{jobs}");
+    assert_eq!(g.record("plant", "p1")["watered"], true);
+    let input = json!({"kind": "request", "id": id}).to_string();
+    let r = g.run(&g.owner, &["query", "garden__get", "--input", &input])["result"]["value"]["value"].clone();
+    assert_eq!((&r["removed"], &r["status"]), (&json!(true), &json!("working")), "the call-off came first: {r}");
+    g.person("undo", &[&format!("{id}.0")]);
+    assert_eq!(g.record("plant", "p1")["watered"], false);
+
+    // What was asked stays as it was, and an agent's record is its own.
+    let refused = |root: &Path, kind: &str, payload: Value| {
+        let e = g.try_run(root, &["write", "garden", kind, &payload.to_string()]).unwrap_err();
+        assert!(e.detail().contains(&format!("kind {kind}: ")), "{e:?}");
+    };
+    let basis = g.request(&next)["basis"].clone();
+    refused(&g.agent, "request", json!({"id": next, "basis": basis, "text": "Throw out the fern"}));
+    let stale = g.try_run(&g.agent, &["write", "garden", "request", &json!({"id": next, "reply": "Hm"}).to_string()]);
+    assert_eq!(stale.unwrap_err().reason(), "outdated", "a write that says nothing of what it was decided on");
+    refused(&second, "agent", json!({"id": me, "label": "Mine now"}));
+    refused(&second, "agent", json!({"id": me, "removed": true}));
+    g.on(&g.agent, "leave", &[]).unwrap();
 }
 
 struct Hook(Child, u16);
@@ -703,19 +856,25 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let again = got(ask("a", true, STANDS, water.clone()));
     assert_eq!(again["result"]["change"], once["result"]["change"], "a request ID counts once: {once} {again}");
     assert_eq!(got(ask("b", false, STANDS, fern.clone()))["result"]["value"]["value"]["watered"], false, "only suggested, though its pairing says it may save");
-    // The person sees which chat app it was.
-    let here = |root: &Path| colophon_cli::dir::list_members(root).unwrap().remove(0);
-    let beside = here(&g.owner).path.with_file_name(here(&g.agent).name);
-    std::fs::create_dir(&beside).unwrap();
-    std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o700)).unwrap();
-    // The server's member kept beside the owner's keys, as on one computer.
-    std::fs::copy(here(&g.agent).path.join("member.json"), beside.join("member.json")).unwrap();
-    std::fs::create_dir(beside.join("mcp-pairings")).unwrap();
-    std::fs::copy(here(&g.agent).path.join("mcp-pairings/suggested.jsonl"), beside.join("mcp-pairings/suggested.jsonl")).unwrap();
+    // The person sees which chat app it was, on a computer that doesn't serve it. This one keeps a note too, for a library from before 1.0.
     let listed = g.run(&g.owner, &["proposals", "--namespace", "garden"]);
-    std::fs::remove_dir_all(&beside).unwrap();
-    let row = listed["proposals"].as_array().unwrap().iter().find(|p| p["id"] == once["result"]["proposal"]).unwrap();
-    assert_eq!(row["chatApp"], json!({"id": "a", "callsItself": "Chat a"}), "{listed}");
+    let of = |id: &Value| listed["proposals"].as_array().unwrap().iter().find(|p| &p["id"] == id).unwrap().clone();
+    assert_eq!(of(&once["result"]["proposal"])["chatApp"]["callsItself"], "Chat a", "{listed}");
+    let here = colophon_cli::dir::list_members(&g.agent).unwrap().remove(0).path.join("mcp-pairings/suggested.jsonl");
+    assert!(std::fs::read_to_string(here).unwrap().contains(once["result"]["proposal"].as_str().unwrap()));
+    // A list in one call, as the app's program asks for it.
+    let watering = json!({"requestId": "l1", "title": "Watering", "groups": [
+        {"calls": [{"tool": "garden__plant", "input": {"id": "p1", "watered": true}, "was": {"watered": false}}, {"tool": "garden__chore", "input": {"title": "Turn the fern"}}]},
+        {"calls": [{"tool": "garden__plant", "input": {"id": "p2", "watered": true}}]},
+    ]});
+    let two = got(ask("a", true, STANDS, json!({"list": watering})));
+    assert_eq!((&two["ok"], &two["published"], two["groups"].as_array().map(Vec::len)), (&json!(true), &json!(true), Some(2)), "{two}");
+    assert_eq!(got(ask("a", true, STANDS, json!({"list": watering})))["groups"], two["groups"], "once");
+    let read = got(ask("b", false, STANDS, json!({"list": watering})));
+    assert_eq!(read["reason"], "outOfScope", "{read}");
+    let mut both = watering.clone();
+    both["tool"] = json!("garden__plant");
+    assert!(got(ask("a", true, STANDS, json!({"list": both})))["error"].as_str().unwrap().contains("or `groups`"));
     let elsewhere = json!({"message": 1, "tool": "garden__get", "input": {"kind": "plant", "id": "p1"}});
     assert_eq!(got(ask("a", true, STANDS, elsewhere))["error"], "`message` is the id of the message being answered");
 
@@ -740,6 +899,32 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let who = got(send(&mut quick, &library, "a", true, STANDS, tool("who", json!({}))).unwrap());
     let cancelled = who["told"].as_array().unwrap().iter().find(|m| m["method"] == "notifications/cancelled").unwrap();
     assert_eq!(cancelled["params"]["requestId"].as_u64().unwrap() + 1, who["id"].as_u64().unwrap(), "nothing came between");
+
+    // A list the time doesn't suffice for: what was made is said and stays, and the same request makes the rest.
+    // How far it comes depends on the computer, so this looks for a time between too short to answer at all and enough.
+    let long = |id: u64| json!({"list": {"requestId": format!("l{id}"), "groups": (0..64).map(|n| json!({"calls": [{"tool": "garden__chore", "input": {"title": format!("Bed {n}")}}]})).collect::<Vec<_>>()}});
+    let (mut short, mut enough, mut ms) = (0, None, 1_500);
+    let (id, part) = (0..12)
+        .find_map(|_| {
+            let mut brief = Through::waiting(&program, Duration::from_millis(ms));
+            let said = got(send(&mut brief, &library, "a", true, STANDS, tool("ask", long(ms))).unwrap());
+            if said["reason"] == "timedOut" {
+                short = ms;
+            } else if said["ok"] == true {
+                enough = Some(ms);
+            } else {
+                return Some((ms, said));
+            }
+            ms = enough.map_or(ms * 2, |enough| (short + enough) / 2);
+            None
+        })
+        .expect("a time that suffices for a part");
+    let made = |v: &Value| v["groups"].as_array().unwrap().iter().filter(|g| g["proposal"].is_string()).count();
+    assert_eq!((&part["ok"], &part["reason"], &part["published"]), (&json!(false), &json!("unfinished"), &json!(false)), "{part}");
+    assert!((1..64).contains(&made(&part)), "{part}");
+    let whole = got(ask("a", true, STANDS, long(id)));
+    assert_eq!((&whole["ok"], &whole["published"], made(&whole)), (&json!(true), &json!(true), 64), "{whole}");
+    assert_eq!(whole["groups"][0], part["groups"][0]);
 
     // A program that asks for the library without end is stopped by the time all the same.
     let started = Instant::now();

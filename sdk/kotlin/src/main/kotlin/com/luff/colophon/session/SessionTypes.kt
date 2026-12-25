@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.CameSecond
 import com.luff.colophon.AccessKind
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountMember
@@ -322,8 +323,10 @@ data class SessionNotices(val notices: Notices, /** Changes of law waiting out t
     /** The account names no home: warn (spec §18). */
     val noHome: Boolean get() = notices.noHome
     val owed: List<Owed> get() = notices.owed
+    /** Changes made on this device that lost to another device's, and what it wrote under them. */
+    val cameSecond: CameSecond? get() = notices.cameSecond
     companion object {
-        val empty = SessionNotices(Notices(listOf(), listOf(), listOf(), listOf(), false, false))
+        val empty = SessionNotices(Notices(listOf(), listOf(), listOf(), listOf(), false, false, null))
     }
 }
 

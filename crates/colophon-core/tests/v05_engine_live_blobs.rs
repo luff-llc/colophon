@@ -764,6 +764,7 @@ fn a_revoked_member_reads_no_blob_and_an_unknown_one_is_unavailable() {
     let mut s = shared(&[NOTES]);
     let id = s.admit(31, terms_for(&[(NOTES, "write")]));
     let reader = s.admit(35, terms_for(&[(NOTES, "read")]));
+    let ro = s.admit(36, terms_for(&[(NOTES, "read")]));
     let ctl_id = s.f.d.clone();
     let mut e = s.engine(&id);
     let d = upload(&mut s, &mut e, NOTES, b"private blob", true);
@@ -793,7 +794,6 @@ fn a_revoked_member_reads_no_blob_and_an_unknown_one_is_unavailable() {
         "revoked: inaccessible, not empty"
     );
     // A read-only member cannot start an upload.
-    let ro = s.admit(36, terms_for(&[(NOTES, "read")]));
     let e = s.engine(&ro);
     assert!(matches!(
         e.begin_blob(NOTES, "text/plain".into(), [3; 32]).unwrap(),

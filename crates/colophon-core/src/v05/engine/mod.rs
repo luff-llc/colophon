@@ -26,13 +26,14 @@
 //! a full judgement; `tests/v05_account_engine.rs` shows it over shuffled arrival orders.
 pub use crate::engine::RecordSource;
 use crate::model::{Denial, LedgerEntry, OperationView, Outcome};
-use crate::v05::account::{Account, Changes, Identity, Incoming, Status};
+use crate::v05::account::{Account, Changes, Identity, Incoming, ListGroup, Status, SuggestList};
 use crate::v05::history::Objects;
 use crate::v05::records::{HeldRecord, OperationHeader};
+use crate::v05::suggest::{self, ChatApp};
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Failure, Reason, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroize;
@@ -752,7 +753,14 @@ impl<S: RecordSource> Engine<S> {
             // judge the same however a medium stores them (a record moved into a pack keeps its memo).
             let mut folds = Vec::new();
             restored = b.index.into_iter().map(|i| (i.path.clone(), i)).collect();
-            if let Some(sv) = saved.take() {
+            // Saved under a history that lost to another device's entry: what it opened and folded may be of keys that
+            // are no longer the library's.
+            let at = usize::try_from(b.head.0).ok().and_then(|seq| seq.checked_sub(1));
+            let stands = at.and_then(|at| account.branch_digests().get(at)) == Some(&b.head.1);
+            if !stands {
+                mode = OpenMode::Invalidated("another device's change stands, so records open cold".into());
+            }
+            if let Some(sv) = saved.take().filter(|_| stands) {
                 // Only the parts the header names, each exactly as it was sealed: a file missing, changed or left
                 // over from another saved state opens what it covered cold, once (the next save writes it again).
                 for name in b.parts.keys().filter(|n| !sv.parts.contains_key(*n)) {
@@ -1511,6 +1519,23 @@ impl<S: RecordSource> Engine<S> {
     pub fn account(&self) -> &Account {
         &self.account
     }
+    /// [`Account::notices`], with only the held records no home is known to have.
+    pub fn notices(&self, shown_seq: u64, shown_transitions: &BTreeSet<String>, local_keys: &[String]) -> crate::v05::account::Notices {
+        let mut out = self.account.notices(shown_seq, shown_transitions, local_keys);
+        if let Some(second) = &mut out.came_second {
+            let here = |p: &&str| match paths::classify(p) {
+                Some(paths::Kind::Op { namespace, .. }) => in_scope(&self.options, &namespace) && !self.exchange.at_a_home(p),
+                _ => false,
+            };
+            second.held = self.account.held_paths().into_iter().filter(here).count() as u64;
+        }
+        out
+    }
+
+    /// See [`Account::answer_came_second`].
+    pub fn answer_came_second(&mut self, changes: impl IntoIterator<Item = String>) {
+        self.account.answer_came_second(changes);
+    }
     /// The account ID.
     pub fn id(&self) -> &crate::v05::ids::AccountId {
         self.account.id()
@@ -1842,27 +1867,31 @@ impl<S: RecordSource> Engine<S> {
         self.written_with_retained(f, retained)
     }
 
+    /// Where an entry is stored: at its seq, or beside the entry that lost to it there. The same body in another
+    /// envelope is at its seq already.
+    fn entry_path(&self, seq: u64, digest: &str, bytes: &[u8]) -> String {
+        let path = format!("authority/{seq:08}.json");
+        let taken = self.ix.have.get(&path).is_some_and(|have| have.sha != sha(bytes))
+            && self.account.lost_entry_at(seq);
+        if taken { paths::beside_path(seq, digest) } else { path }
+    }
+
     /// The stores of a finished action, held as read (they are not read again), and the
     /// result in the shape a write returns.
     fn written_of(&mut self, f: crate::v05::account::Finished) -> Written {
         self.note_local_intake(Default::default(), &f.changes);
-        let paths = f.record_paths();
+        let mut paths = f.record_paths();
+        for ((seq, bytes), path) in f.entries.iter().zip(&mut paths) {
+            if let Ok(entry) = crate::v05::history::parse_entry(bytes) {
+                *path = self.entry_path(*seq, &entry.env.digest, bytes);
+            }
+        }
         let mut bytes: Vec<Vec<u8>> = Vec::new();
         bytes.extend(f.entries.iter().map(|(_, b)| b.clone()));
         bytes.extend(f.pending.iter().cloned());
         bytes.extend(f.records.iter().map(|r| r.bytes.clone()));
         let stores: Vec<(String, Vec<u8>)> = if paths.len() == bytes.len() {
-            let mut stores: Vec<_> = paths.into_iter().zip(bytes).collect();
-            // An entry the history no longer follows may be stored where this one goes.
-            for ((seq, _), (path, bytes)) in f.entries.iter().zip(&mut stores) {
-                let at = usize::try_from(seq.saturating_sub(1)).unwrap_or(usize::MAX);
-                let digest = self.account.branch_digests().get(at);
-                let other = self.ix.have.get(path).is_some_and(|h| h.sha != sha(bytes));
-                if let Some(digest) = digest.filter(|_| other) {
-                    *path = paths::displacing_entry_path(*seq, digest);
-                }
-            }
-            stores
+            paths.into_iter().zip(bytes).collect()
         } else {
             Vec::new()
         };
@@ -1912,7 +1941,48 @@ impl<S: RecordSource> Engine<S> {
         pairing: &str,
         seed: [u8; 32],
     ) -> Result<Outcome<crate::v05::account::ToolCall>> {
-        self.dispatch_tool(tool, input, request_id, Some(pairing), seed)
+        self.begin_chat_proposal(tool, input, request_id, &ChatApp { pairing, name: None }, seed)
+    }
+
+    /// [`Engine::begin_tool_proposal`] for a chat app whose name the suggestion says (`from`), where the library is 1.0.
+    pub fn begin_chat_proposal(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request_id: Option<&str>,
+        from: &ChatApp<'_>,
+        seed: [u8; 32],
+    ) -> Result<Outcome<crate::v05::account::ToolCall>> {
+        self.dispatch_tool(tool, input, request_id, Some(from), seed)
+    }
+
+    /// Reads a list of suggestions ([`Account::plan_list`]), or says why it is none. Nothing is signed.
+    pub fn plan_list(&self, from: &ChatApp<'_>, asked: &Value, offered: &[crate::domain::Spec]) -> Result<std::result::Result<SuggestList, Value>> {
+        self.check_ready()?;
+        self.account.refuse_if_stopped()?;
+        if let Some(d) = self.partial_budget_denial() {
+            return Ok(Err(json!({"ok": false, "reason": d.reason, "detail": d.detail})));
+        }
+        self.account.plan_list(from, asked, offered)
+    }
+
+    /// Prepares one group of a planned list. Sign it, finish it with [`Engine::finish_write`] and store it before the
+    /// next. Its suggestion has the ID given here.
+    pub fn begin_group(&self, group: &ListGroup, seed: [u8; 32]) -> Result<std::result::Result<(String, crate::v05::account::PendingAction), Denial>> {
+        let mut action = match self.begin_write(&group.namespace, suggest::KIND, group.payload.clone(), crate::v05::records::Level::Propose, seed)? {
+            Ok(action) => action,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        for child in suggest::children(&group.payload) {
+            for head in self.heads_to_retain(&group.namespace, child.payload)? {
+                if !action.retained.contains(&head) {
+                    action.retained.push(head);
+                }
+            }
+        }
+        let [step] = action.steps() else { return Err(malformed("a suggestion is one record")) };
+        let id = crate::v05::account::operation_of(step.path()).ok_or_else(|| malformed("a suggestion is one record"))?;
+        Ok(Ok((id.to_owned(), action)))
     }
 
     fn dispatch_tool(
@@ -1920,7 +1990,7 @@ impl<S: RecordSource> Engine<S> {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
-        pairing: Option<&str>,
+        from: Option<&ChatApp<'_>>,
         seed: [u8; 32],
     ) -> Result<Outcome<crate::v05::account::ToolCall>> {
         use crate::v05::account::ToolCall;
@@ -1943,7 +2013,7 @@ impl<S: RecordSource> Engine<S> {
         let payload = input.clone();
         let mut r = self
             .account
-            .dispatch_tool(tool, input, request_id, pairing, seed)?;
+            .dispatch_tool(tool, input, request_id, from, seed)?;
         if let Outcome::Success {
             value: ToolCall::Sign(p),
             ..

@@ -7454,7 +7454,7 @@ fn the_owners_devices_take_turns_at_upkeep() {
     assert!(has_turn(&f, &all[1]));
 }
 
-/// The other device is gone. One that syncs at a fixed interval still meets its own turn soon, wherever it starts.
+/// The other device is gone. One that syncs at a fixed interval still meets its own turn, wherever in a turn it syncs.
 #[test]
 fn a_regular_sync_meets_its_turn_at_upkeep() {
     let mut f = create(&["notes"]);
@@ -7466,18 +7466,18 @@ fn a_regular_sync_meets_its_turn_at_upkeep() {
     let add = f.account.begin_add_slot(&f.d, slot, seed).unwrap();
     run(&mut f.account, &f.host, add);
     for minutes in [10, 20, 30, 60] {
-        for _ in 0..40 {
-            // Start in the other's turn.
-            let start = f.account.upkeep_turn_ms(&gone).unwrap() + 5_000;
-            f.account.advance(start).unwrap();
-            let mut syncs = 1;
-            while !has_turn(&f, &f.d) {
-                f.account.advance(f.account.now_ms() + minutes * 60_000).unwrap();
-                syncs += 1;
+        let (mut met, mut closed) = (0, 0);
+        for i in 0..200 {
+            // Each sync starts a little later in its turn than the one before.
+            f.account.advance(f.account.now_ms() + minutes * 60_000 + 1_000 * (i % 7)).unwrap();
+            match (has_turn(&f, &f.d), has_turn(&f, &gone)) {
+                (true, false) => met += 1,
+                (false, false) => closed += 1,
+                (mine, theirs) => assert!(theirs && !mine, "both at once"),
             }
-            assert!(syncs <= 15, "every {minutes} minutes: {syncs}");
-            f.account.advance(f.account.now_ms() + 7 * 60_000).unwrap();
         }
+        // Half the turns, less the closed minute at the end of each.
+        assert!((60..=100).contains(&met), "every {minutes} minutes: {met} of 200, {closed} closed");
     }
 }
 
@@ -9150,6 +9150,71 @@ fn a_suggestion_of_several_records_keeps_to_its_format_and_its_writer() {
     let mut old = Kitchen::with(plain);
     let refused = old.agent.begin_suggest("kitchen", json!({"children": [item]}), old.f.host.fresh());
     assert!(refused.unwrap_err().to_string().contains("cannotGroup"));
+}
+
+/// A chat app's list is checked whole before anything is signed: also against what the key may still suggest.
+#[test]
+fn a_list_of_suggestions_is_all_checked_first() {
+    use colophon_core::gateway::mcp::pairing_tools;
+    use colophon_core::v05::suggest::ChatApp;
+    let mut k = Kitchen::new();
+    let from = ChatApp { pairing: "0f8fad5b-d9cb-469f-a165-70867728950e", name: Some("Chat\n") };
+    let plan = |a: &Account, asked: &Value| a.plan_list(&from, asked, &pairing_tools(&a.tools(), true, None)).unwrap();
+    let recipe = |text: &str| json!({"calls": [{"tool": "kitchen__recipe", "input": {"text": text}}]});
+    let list = |request: &str, groups: Value| json!({"requestId": request, "groups": groups});
+
+    let two = list("a", json!([recipe("Soup"), recipe("Stew")]));
+    let (first, again) = (plan(&k.agent, &two).unwrap(), plan(&k.agent, &two).unwrap());
+    assert_eq!((&first.id, first.groups[0].payload.clone()), (&again.id, again.groups[0].payload.clone()), "the same request makes the same records");
+    assert_eq!(first.groups[0].payload["from"], json!({"pairing": "0f8fad5bd9cb469fa16570867728950e", "name": "Chat"}));
+    assert_ne!(first.groups[0].ids, first.groups[1].ids);
+    // One group of it is there: the other is still to do. What it held may not change.
+    let id = k.try_suggest(first.groups[1].payload.clone()).unwrap();
+    let rest = plan(&k.agent, &two).unwrap();
+    assert_eq!((rest.groups[0].proposal.clone(), rest.groups[1].proposal.as_ref()), (None, Some(&id)));
+    k.answer(false, &id).unwrap();
+    assert_eq!(plan(&k.agent, &two).unwrap().groups[1].proposal.as_ref(), Some(&id), "a no is not asked again");
+    // One more copy of a group is no other list, and neither is another name of the chat app or another title.
+    k.try_suggest(first.groups[1].payload.clone()).unwrap();
+    let renamed = ChatApp { name: Some("Chat 2"), ..from };
+    let mut titled = two.clone();
+    titled["title"] = json!("Supper");
+    let same = k.agent.plan_list(&renamed, &titled, &pairing_tools(&k.agent.tools(), true, None)).unwrap().unwrap();
+    assert_eq!((same.groups[0].proposal.clone(), same.groups[1].proposal.as_ref()), (None, Some(&id)));
+    for title in ["", "a\u{202e}b", "\u{200b}", "two\nlines"] {
+        titled["title"] = json!(title);
+        assert_eq!(plan(&k.agent, &titled).unwrap_err()["reason"], "invalidList", "{title:?}");
+    }
+    let clash = plan(&k.agent, &list("a", json!([recipe("Soup")]))).unwrap_err();
+    let copy = &clash["groups"][1]["proposal"];
+    assert_eq!((&clash["reason"], &clash["groups"]), (&json!("conflict"), &json!([{"proposal": id, "state": "declined"}, {"proposal": copy, "state": "pending"}])));
+
+    // A key that may make one more suggestion makes none of two.
+    let few = k.f.host.identity(35);
+    let entry = json!([{"namespace": "kitchen", "access": "propose"}]);
+    admit(&mut k.f, &few, "Few", "agent", json!({"records": entry}), json!({"records": entry, "writes": 1}));
+    let few = member_session(&k.f, &few);
+    let short = plan(&few, &two).unwrap_err();
+    assert_eq!((&short["reason"], &short["left"], &short["needed"]), (&json!("budgetSpent"), &json!(1), &json!(2)), "{short}");
+    assert!(plan(&few, &list("a", json!([recipe("Soup")]))).is_ok());
+
+    // Groups may be in two sections, the calls of one not.
+    let book = json!({"tool": "reading.books__addBook", "input": {"title": "Dune", "creator": "Frank Herbert"}});
+    let soup = recipe("Soup")["calls"][0].clone();
+    let across = plan(&k.agent, &list("b", json!([{"calls": [book]}, {"calls": [soup]}]))).unwrap();
+    assert_eq!(across.groups.iter().map(|g| g.namespace.as_str()).collect::<Vec<_>>(), ["reading.books", "kitchen"]);
+    let mixed = plan(&k.agent, &list("b", json!([{"calls": [book, soup]}]))).unwrap_err();
+    assert_eq!((&mixed["reason"], &mixed["wrong"][0]["call"]), (&json!("invalidList"), &json!(1)), "{mixed}");
+    // What the section itself refuses is named by its call.
+    let twice = json!({"calls": [soup, {"tool": "kitchen__recipe", "input": {"text": "x".repeat(100_000)}}]});
+    let long = plan(&k.agent, &list("c", json!([recipe("Tea"), twice]))).unwrap_err();
+    assert_eq!((&long["wrong"][0]["group"], &long["wrong"][0]["call"]), (&json!(1), &json!(1)), "{long}");
+
+    before_v1();
+    let mut plain = kitchen();
+    plain.kinds.retain(|kind| kind["name"] != "plan");
+    let old = Kitchen::with(plain);
+    assert_eq!(plan(&old.agent, &two).unwrap_err()["reason"], "cannotGroup");
 }
 
 /// A module's section takes groups too: a book, its plan and a note share the book's ID and stand in order.

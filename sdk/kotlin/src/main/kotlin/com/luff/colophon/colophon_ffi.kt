@@ -961,6 +961,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_advance(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_answer_came_second(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_apply_live(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_apply_paths(
@@ -1235,11 +1237,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_link(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_list_group(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_abort(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_begin_call(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_history_read(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_finish_list_group(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal(
     ): Int
@@ -1263,7 +1269,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_stream_client(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_list(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_tools(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_books_import_plan(
     ): Int
@@ -1491,6 +1501,10 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_homestream_unsubscribe(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_toollist_answer(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_toollist_kept(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_toolproposal_answer(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_toolproposal_steps(
@@ -1664,6 +1678,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_advance(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_answer_came_second(`ptr`: Long,`changes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_apply_live(`ptr`: Long,`candidates`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_apply_paths(`ptr`: Long,`paths`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1938,12 +1954,16 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_link(`ptr`: Long,`prior`: RustBuffer.ByValue,`toSigning`: RustBuffer.ByValue,`termsJson`: RustBuffer.ByValue,`notBeforeMs`: Long,`expiresMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_list_group(`ptr`: Long,`list`: Long,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_abort(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_begin_call(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`key`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_history_read(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_colophon_ffi_fn_method_accountengine_finish_list_group(`ptr`: Long,`list`: Long,`signatures`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_finish_tool_proposal(`ptr`: Long,`proposal`: Long,`signatures`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_is_locked(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1966,8 +1986,12 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_stream_client(`ptr`: Long,`home`: RustBuffer.ByValue,`config`: RustBuffer.ByValue,`cursor`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_tool_proposal(`ptr`: Long,`tool`: RustBuffer.ByValue,`inputJson`: RustBuffer.ByValue,`pairing`: RustBuffer.ByValue,`requestId`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_tool_list(`ptr`: Long,`tool`: RustBuffer.ByValue,`namespace`: RustBuffer.ByValue,`inputJson`: RustBuffer.ByValue,`pairing`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_tool_proposal(`ptr`: Long,`tool`: RustBuffer.ByValue,`inputJson`: RustBuffer.ByValue,`pairing`: RustBuffer.ByValue,`requestId`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_tools(`ptr`: Long,`body`: RustBuffer.ByValue,`toolsJson`: RustBuffer.ByValue,`mayPropose`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_books_import_plan(`ptr`: Long,`names`: RustBuffer.ByValue,`lengths`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`chosenIdsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_restore_tool_ledger(`ptr`: Long,`ledger`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2264,6 +2288,14 @@ internal object UniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_fn_method_homestream_unsubscribe(`ptr`: Long,`namespace`: RustBuffer.ByValue,`cell`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_clone_toollist(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Long
+    external fun uniffi_colophon_ffi_fn_free_toollist(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_colophon_ffi_fn_method_toollist_answer(`ptr`: Long,`callIdJson`: RustBuffer.ByValue,`reason`: RustBuffer.ByValue,`detail`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_toollist_kept(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_clone_toolproposal(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_free_toolproposal(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -2769,6 +2801,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_advance() and 0xFFFF) != 25292) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_answer_came_second() and 0xFFFF) != 63905) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_apply_live() and 0xFFFF) != 17019) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3057,7 +3092,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_policy() and 0xFFFF) != 6937) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_proposals_json() and 0xFFFF) != 10487) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_proposals_json() and 0xFFFF) != 45553) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_provide_prf() and 0xFFFF) != 42015) {
@@ -3180,6 +3215,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_link() and 0xFFFF) != 48167) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_list_group() and 0xFFFF) != 55733) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_abort() and 0xFFFF) != 46978) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3187,6 +3225,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_history_read() and 0xFFFF) != 36917) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_finish_list_group() and 0xFFFF) != 41913) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal() and 0xFFFF) != 60281) {
@@ -3222,7 +3263,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_stream_client() and 0xFFFF) != 28099) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() and 0xFFFF) != 16928) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_list() and 0xFFFF) != 61368) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() and 0xFFFF) != 8095) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_tools() and 0xFFFF) != 57368) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_books_import_plan() and 0xFFFF) != 17536) {
@@ -3562,6 +3609,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_homestream_unsubscribe() and 0xFFFF) != 16884) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_toollist_answer() and 0xFFFF) != 55886) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_toollist_kept() and 0xFFFF) != 64608) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_toolproposal_answer() and 0xFFFF) != 27118) {
@@ -5291,6 +5344,12 @@ public interface AccountEngineInterface {
     fun `advance`(`nowMs`: kotlin.Long): Changes
     
     /**
+     * The changes that came second (`Notices.came_second`) the person has answered, by ID: they were told, and who a
+     * change would have ended may stay. The host keeps the IDs and gives all of them before the first exchange.
+     */
+    fun `answerCameSecond`(`changes`: List<kotlin.String>)
+    
+    /**
      * Hold live candidates the host fetched (`path`, `bytes`).
      */
     fun `applyLive`(`candidates`: List<Store>): Changes
@@ -5830,7 +5889,9 @@ public interface AccountEngineInterface {
     fun `policy`(): Policy
     
     /**
-     * Open proposals of a namespace (JSON array).
+     * Open proposals of a namespace (JSON array). One of several records (`colophon.suggest`) that a chat app asked for
+     * also has `chatApp` (`id`, and what it `callsItself`: its own claim) and `list` (`id`, `title`) as a person may be
+     * shown them. The same words in its `payload` are as they were signed: never show those.
      */
     fun `proposalsJson`(`namespace`: kotlin.String): kotlin.String
     
@@ -6061,6 +6122,12 @@ public interface AccountEngineInterface {
     fun `beginLink`(`prior`: List<ByteString>, `toSigning`: kotlin.ByteArray, `termsJson`: kotlin.String, `notBeforeMs`: kotlin.Long, `expiresMs`: kotlin.Long): AccountAction
     
     /**
+     * Prepare the next missing group of a list. Sign its steps and pass them to `finish_list_group`. No steps: nothing
+     * is missing, or the list is refused, and `ToolList.answer` is ready.
+     */
+    fun `beginListGroup`(`list`: ToolList, `entropy`: kotlin.ByteArray): List<AccountSigningStep>
+    
+    /**
      * Abort a pass with `home`: the outstanding request is forgotten and a late answer refused.
      */
     fun `exchangeAbort`(`home`: kotlin.String): Report
@@ -6079,6 +6146,11 @@ public interface AccountEngineInterface {
      * Ask when a pass is done, before the next one starts.
      */
     fun `exchangeHistoryRead`(`home`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Finish the group begun last. Store what it returns, then say so with `ToolList.kept`, before the next.
+     */
+    fun `finishListGroup`(`list`: ToolList, `signatures`: List<Signature>): Written
     
     /**
      * Finish a paired suggestion once, with the engine that prepared it.
@@ -6146,11 +6218,25 @@ public interface AccountEngineInterface {
     fun `streamClient`(`home`: kotlin.String, `config`: StreamConfig, `cursor`: kotlin.String?): HomeStream
     
     /**
+     * Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
+     * signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+     * `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
+     */
+    fun `beginToolList`(`tool`: kotlin.String, `namespace`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `name`: kotlin.String): ToolList
+    
+    /**
      * Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
      * are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
-     * otherwise refuse every new one. An ID that was forgotten is new again.
+     * otherwise refuse every new one. An ID that was forgotten is new again. `name` is what the chat app calls
+     * itself: in a 1.0 library the suggestion then says who asked, on every device.
      */
-    fun `beginToolProposal`(`tool`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `requestId`: kotlin.String?, `entropy`: kotlin.ByteArray): ToolProposal
+    fun `beginToolProposal`(`tool`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `requestId`: kotlin.String?, `entropy`: kotlin.ByteArray, `name`: kotlin.String?): ToolProposal
+    
+    /**
+     * [`library_tools_begin`] with this library in view: in a 1.0 library a chat app that may suggest is also offered,
+     * for each section, a tool that suggests several changes at once. Its step has `list`.
+     */
+    fun `beginTools`(`body`: kotlin.ByteArray, `toolsJson`: kotlin.String, `mayPropose`: kotlin.Boolean): ToolsStep
     
     /**
      * The writes that add the books the person kept from an export (`chosen_ids_json`: an array of
@@ -6313,6 +6399,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     }
     )
     }
+    
+
+    
+    /**
+     * The changes that came second (`Notices.came_second`) the person has answered, by ID: they were told, and who a
+     * change would have ended may stay. The host keeps the IDs and gives all of them before the first exchange.
+     */
+    @Throws(AccountException::class)override fun `answerCameSecond`(`changes`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_answer_came_second(
+        it,
+        
+        FfiConverterSequenceString.lower(`changes`),_status)
+}
+    }
+    
     
 
     
@@ -8178,7 +8282,9 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Open proposals of a namespace (JSON array).
+     * Open proposals of a namespace (JSON array). One of several records (`colophon.suggest`) that a chat app asked for
+     * also has `chatApp` (`id`, and what it `callsItself`: its own claim) and `list` (`id`, `title`) as a person may be
+     * shown them. The same words in its `payload` are as they were signed: never show those.
      */
     @Throws(AccountException::class)override fun `proposalsJson`(`namespace`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
@@ -8967,6 +9073,26 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Prepare the next missing group of a list. Sign its steps and pass them to `finish_list_group`. No steps: nothing
+     * is missing, or the list is refused, and `ToolList.answer` is ready.
+     */
+    @Throws(AccountException::class)override fun `beginListGroup`(`list`: ToolList, `entropy`: kotlin.ByteArray): List<AccountSigningStep> {
+            return FfiConverterSequenceTypeAccountSigningStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_list_group(
+        it,
+        
+        FfiConverterTypeToolList.lower(`list`),
+        FfiConverterByteArray.lower(`entropy`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Abort a pass with `home`: the outstanding request is forgotten and a late answer refused.
      */
     @Throws(AccountException::class)override fun `exchangeAbort`(`home`: kotlin.String): Report {
@@ -9021,6 +9147,25 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterString.lower(`home`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Finish the group begun last. Store what it returns, then say so with `ToolList.kept`, before the next.
+     */
+    @Throws(AccountException::class)override fun `finishListGroup`(`list`: ToolList, `signatures`: List<Signature>): Written {
+            return FfiConverterTypeWritten.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_finish_list_group(
+        it,
+        
+        FfiConverterTypeToolList.lower(`list`),
+        FfiConverterSequenceTypeSignature.lower(`signatures`),_status)
 }
     }
     )
@@ -9240,11 +9385,36 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
+     * signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+     * `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
+     */
+    @Throws(AccountException::class)override fun `beginToolList`(`tool`: kotlin.String, `namespace`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `name`: kotlin.String): ToolList {
+            return FfiConverterTypeToolList.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_tool_list(
+        it,
+        
+        FfiConverterString.lower(`tool`),
+        FfiConverterString.lower(`namespace`),
+        FfiConverterString.lower(`inputJson`),
+        FfiConverterString.lower(`pairing`),
+        FfiConverterString.lower(`name`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
      * are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
-     * otherwise refuse every new one. An ID that was forgotten is new again.
+     * otherwise refuse every new one. An ID that was forgotten is new again. `name` is what the chat app calls
+     * itself: in a 1.0 library the suggestion then says who asked, on every device.
      */
-    @Throws(AccountException::class)override fun `beginToolProposal`(`tool`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `requestId`: kotlin.String?, `entropy`: kotlin.ByteArray): ToolProposal {
+    @Throws(AccountException::class)override fun `beginToolProposal`(`tool`: kotlin.String, `inputJson`: kotlin.String, `pairing`: kotlin.String, `requestId`: kotlin.String?, `entropy`: kotlin.ByteArray, `name`: kotlin.String?): ToolProposal {
             return FfiConverterTypeToolProposal.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
@@ -9255,7 +9425,29 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`inputJson`),
         FfiConverterString.lower(`pairing`),
         FfiConverterOptionalString.lower(`requestId`),
-        FfiConverterByteArray.lower(`entropy`),_status)
+        FfiConverterByteArray.lower(`entropy`),
+        FfiConverterOptionalString.lower(`name`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * [`library_tools_begin`] with this library in view: in a 1.0 library a chat app that may suggest is also offered,
+     * for each section, a tool that suggests several changes at once. Its step has `list`.
+     */
+    @Throws(AccountException::class)override fun `beginTools`(`body`: kotlin.ByteArray, `toolsJson`: kotlin.String, `mayPropose`: kotlin.Boolean): ToolsStep {
+            return FfiConverterTypeToolsStep.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_tools(
+        it,
+        
+        FfiConverterByteArray.lower(`body`),
+        FfiConverterString.lower(`toolsJson`),
+        FfiConverterBoolean.lower(`mayPropose`),_status)
 }
     }
     )
@@ -15221,6 +15413,302 @@ public object FfiConverterTypeSessionEndpoint: FfiConverter<SessionEndpoint, Lon
 //
 
 
+/**
+ * A list of suggestions while it is made: `AccountEngine.begin_tool_list` checks all of it, then its groups are signed
+ * and stored one at a time (`begin_list_group`, `finish_list_group`, `kept`), and `answer` is what the chat app gets.
+ */
+public interface ToolListInterface {
+    
+    /**
+     * The answer to the message. A list that stopped halfway says why (`reason`, `detail`) and which groups are there;
+     * the same request again makes the others. With no reason while a group is missing, it is `unfinished`.
+     */
+    fun `answer`(`callIdJson`: kotlin.String, `reason`: kotlin.String?, `detail`: kotlin.String?): kotlin.String
+    
+    /**
+     * The last finished group is stored: the answer may say so. Without this it never does.
+     */
+    fun `kept`()
+    
+    companion object
+}
+
+/**
+ * A list of suggestions while it is made: `AccountEngine.begin_tool_list` checks all of it, then its groups are signed
+ * and stored one at a time (`begin_list_group`, `finish_list_group`, `kept`), and `answer` is what the chat app gets.
+ */
+open class ToolList: Disposable, AutoCloseable, ToolListInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_colophon_ffi_fn_free_toollist(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_colophon_ffi_fn_clone_toollist(handle, status)
+        }
+    }
+
+    
+    /**
+     * The answer to the message. A list that stopped halfway says why (`reason`, `detail`) and which groups are there;
+     * the same request again makes the others. With no reason while a group is missing, it is `unfinished`.
+     */
+    @Throws(AccountException::class)override fun `answer`(`callIdJson`: kotlin.String, `reason`: kotlin.String?, `detail`: kotlin.String?): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_toollist_answer(
+        it,
+        
+        FfiConverterString.lower(`callIdJson`),
+        FfiConverterOptionalString.lower(`reason`),
+        FfiConverterOptionalString.lower(`detail`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The last finished group is stored: the answer may say so. Without this it never does.
+     */
+    @Throws(AccountException::class)override fun `kept`()
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_toollist_kept(
+        it,
+        _status)
+}
+    }
+    
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeToolList: FfiConverter<ToolList, Long> {
+    override fun lower(value: ToolList): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): ToolList {
+        return ToolList(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): ToolList {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: ToolList) = 8UL
+
+    override fun write(value: ToolList, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
 public interface ToolProposalInterface {
     
     /**
@@ -16702,6 +17190,72 @@ public object FfiConverterTypeCallTarget: FfiConverterRustBuffer<CallTarget> {
             FfiConverterSequenceTypeCallOrigin.write(value.`callOrigins`, buf)
             FfiConverterSequenceString.write(value.`controllerPurposes`, buf)
             FfiConverterSequenceString.write(value.`homeEndpoints`, buf)
+    }
+}
+
+
+
+/**
+ * What came of changes made here that lost to another device's. The person makes a change again if they still
+ * want it.
+ */
+data class CameSecond (
+    /**
+     * The changes that did not happen and the person has not answered, oldest first.
+     */
+    val `changes`: List<LostChange>
+    , 
+    /**
+     * The members and keys whose reading these changes ended, and who read on.
+     */
+    val `stillIn`: List<kotlin.String>
+    , 
+    /**
+     * How many records written since are on this device only, for the sections those read. None goes out until the person
+     * ends that reading again, or answers with `answer_came_second`.
+     */
+    val `held`: kotlin.ULong
+    , 
+    /**
+     * How many records this device wrote under a change that came second and that the library can't take. No
+     * other device reads them, and this one doesn't show them.
+     */
+    val `waiting`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeCameSecond: FfiConverterRustBuffer<CameSecond> {
+    override fun read(buf: ByteBuffer): CameSecond {
+        return CameSecond(
+            FfiConverterSequenceTypeLostChange.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: CameSecond) = (
+            FfiConverterSequenceTypeLostChange.allocationSize(value.`changes`) +
+            FfiConverterSequenceString.allocationSize(value.`stillIn`) +
+            FfiConverterULong.allocationSize(value.`held`) +
+            FfiConverterULong.allocationSize(value.`waiting`)
+    )
+
+    override fun write(value: CameSecond, buf: ByteBuffer) {
+            FfiConverterSequenceTypeLostChange.write(value.`changes`, buf)
+            FfiConverterSequenceString.write(value.`stillIn`, buf)
+            FfiConverterULong.write(value.`held`, buf)
+            FfiConverterULong.write(value.`waiting`, buf)
     }
 }
 
@@ -18760,6 +19314,58 @@ public object FfiConverterTypeLiveWritten: FfiConverterRustBuffer<LiveWritten> {
 
 
 /**
+ * One change of the library made here that did not happen.
+ */
+data class LostChange (
+    val `id`: kotlin.String
+    , 
+    /**
+     * What it was, as the library's story names it (`revoked`, `granted`, `law`).
+     */
+    val `event`: kotlin.String
+    , 
+    /**
+     * The same in words, with names.
+     */
+    val `text`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLostChange: FfiConverterRustBuffer<LostChange> {
+    override fun read(buf: ByteBuffer): LostChange {
+        return LostChange(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LostChange) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`event`) +
+            FfiConverterString.allocationSize(value.`text`)
+    )
+
+    override fun write(value: LostChange, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`event`, buf)
+            FfiConverterString.write(value.`text`, buf)
+    }
+}
+
+
+
+/**
  * A namespace whose fold changed, with its new revision.
  */
 data class NamespaceRevision (
@@ -18815,6 +19421,8 @@ data class Notices (
     val `vaultRetiring`: kotlin.Boolean
     , 
     val `noHome`: kotlin.Boolean
+    , 
+    val `cameSecond`: CameSecond?
     
 ){
     
@@ -18837,6 +19445,7 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterSequenceString.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeCameSecond.read(buf),
         )
     }
 
@@ -18846,7 +19455,8 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterSequenceTypeOwed.allocationSize(value.`owed`) +
             FfiConverterSequenceString.allocationSize(value.`controllersWithoutSlot`) +
             FfiConverterBoolean.allocationSize(value.`vaultRetiring`) +
-            FfiConverterBoolean.allocationSize(value.`noHome`)
+            FfiConverterBoolean.allocationSize(value.`noHome`) +
+            FfiConverterOptionalTypeCameSecond.allocationSize(value.`cameSecond`)
     )
 
     override fun write(value: Notices, buf: ByteBuffer) {
@@ -18856,6 +19466,7 @@ public object FfiConverterTypeNotices: FfiConverterRustBuffer<Notices> {
             FfiConverterSequenceString.write(value.`controllersWithoutSlot`, buf)
             FfiConverterBoolean.write(value.`vaultRetiring`, buf)
             FfiConverterBoolean.write(value.`noHome`, buf)
+            FfiConverterOptionalTypeCameSecond.write(value.`cameSecond`, buf)
     }
 }
 
@@ -21595,6 +22206,12 @@ data class ToolsStep (
     , 
     val `propose`: kotlin.Boolean
     , 
+    /**
+     * Several suggestions at once, only from `AccountEngine.begin_tools`: make them with
+     * `begin_tool_list`, not as one proposal.
+     */
+    val `list`: kotlin.Boolean
+    , 
     val `inputJson`: kotlin.String
     , 
     val `requestId`: kotlin.String?
@@ -21621,6 +22238,7 @@ public object FfiConverterTypeToolsStep: FfiConverterRustBuffer<ToolsStep> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
         )
@@ -21634,6 +22252,7 @@ public object FfiConverterTypeToolsStep: FfiConverterRustBuffer<ToolsStep> {
             FfiConverterString.allocationSize(value.`namespace`) +
             FfiConverterString.allocationSize(value.`name`) +
             FfiConverterBoolean.allocationSize(value.`propose`) +
+            FfiConverterBoolean.allocationSize(value.`list`) +
             FfiConverterString.allocationSize(value.`inputJson`) +
             FfiConverterOptionalString.allocationSize(value.`requestId`)
     )
@@ -21646,6 +22265,7 @@ public object FfiConverterTypeToolsStep: FfiConverterRustBuffer<ToolsStep> {
             FfiConverterString.write(value.`namespace`, buf)
             FfiConverterString.write(value.`name`, buf)
             FfiConverterBoolean.write(value.`propose`, buf)
+            FfiConverterBoolean.write(value.`list`, buf)
             FfiConverterString.write(value.`inputJson`, buf)
             FfiConverterOptionalString.write(value.`requestId`, buf)
     }
@@ -25074,6 +25694,38 @@ public object FfiConverterOptionalTypeCallNeed: FfiConverterRustBuffer<CallNeed?
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeCameSecond: FfiConverterRustBuffer<CameSecond?> {
+    override fun read(buf: ByteBuffer): CameSecond? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeCameSecond.read(buf)
+    }
+
+    override fun allocationSize(value: CameSecond?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeCameSecond.allocationSize(value)
+        }
+    }
+
+    override fun write(value: CameSecond?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeCameSecond.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeController: FfiConverterRustBuffer<Controller?> {
     override fun read(buf: ByteBuffer): Controller? {
         if (buf.get().toInt() == 0) {
@@ -26176,6 +26828,34 @@ public object FfiConverterSequenceTypeLiveVerdict: FfiConverterRustBuffer<List<L
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeLiveVerdict.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeLostChange: FfiConverterRustBuffer<List<LostChange>> {
+    override fun read(buf: ByteBuffer): List<LostChange> {
+        val len = buf.getInt()
+        return List<LostChange>(len) {
+            FfiConverterTypeLostChange.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LostChange>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLostChange.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LostChange>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLostChange.write(it, buf)
         }
     }
 }

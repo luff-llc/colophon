@@ -676,6 +676,20 @@ pub(crate) fn notices(n: &acc::Notices) -> Notices {
         controllers_without_slot: n.controllers_without_slot.clone(),
         vault_retiring: n.vault_retiring,
         no_home: n.no_home,
+        came_second: n.came_second.as_ref().map(|c| CameSecond {
+            changes: c
+                .changes
+                .iter()
+                .map(|l| LostChange {
+                    id: l.id.clone(),
+                    event: l.event.clone(),
+                    text: l.text.clone(),
+                })
+                .collect(),
+            still_in: c.still_in.clone(),
+            held: c.held,
+            waiting: c.waiting,
+        }),
     }
 }
 pub(crate) fn denial(d: &colophon_core::model::Denial) -> AccountDenial {

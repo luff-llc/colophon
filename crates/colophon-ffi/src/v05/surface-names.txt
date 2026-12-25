@@ -20,6 +20,7 @@ AccountCreation.take_result
 AccountEngine.accept_seed_transfer
 AccountEngine.access
 AccountEngine.advance
+AccountEngine.answer_came_second
 AccountEngine.apply_live
 AccountEngine.apply_paths
 AccountEngine.approve_statement
@@ -38,6 +39,7 @@ AccountEngine.begin_law_enact
 AccountEngine.begin_law_enact_as_signed
 AccountEngine.begin_law_with_homes
 AccountEngine.begin_link
+AccountEngine.begin_list_group
 AccountEngine.begin_live_write
 AccountEngine.begin_member_link_proof
 AccountEngine.begin_module_kinds
@@ -48,7 +50,9 @@ AccountEngine.begin_resolution
 AccountEngine.begin_resolve
 AccountEngine.begin_rotate_vault
 AccountEngine.begin_take_back
+AccountEngine.begin_tool_list
 AccountEngine.begin_tool_proposal
+AccountEngine.begin_tools
 AccountEngine.begin_unlock_epochs
 AccountEngine.begin_unlock_slot
 AccountEngine.begin_update_kind
@@ -84,6 +88,7 @@ AccountEngine.exchange_next
 AccountEngine.exchange_provide_call
 AccountEngine.exchange_want_blob
 AccountEngine.finish
+AccountEngine.finish_list_group
 AccountEngine.finish_live_write
 AccountEngine.finish_tool_proposal
 AccountEngine.finish_unlock_epochs
@@ -303,6 +308,8 @@ SessionEndpoint.receive
 SessionEndpoint.set_account
 SessionEndpoint.tick
 SessionEndpoint.view_json
+ToolList.answer
+ToolList.kept
 ToolProposal.answer
 ToolProposal.steps
 WebSocketClient.add_header
@@ -643,6 +650,7 @@ object:PairingFailureLimiter
 object:PairingTransferKey
 object:SessionAccountView
 object:SessionEndpoint
+object:ToolList
 object:ToolProposal
 object:WebSocketClient
 record:AccountDenial
@@ -718,6 +726,11 @@ record:CallTarget.audiences
 record:CallTarget.call_origins
 record:CallTarget.controller_purposes
 record:CallTarget.home_endpoints
+record:CameSecond
+record:CameSecond.changes
+record:CameSecond.held
+record:CameSecond.still_in
+record:CameSecond.waiting
 record:Changes
 record:Changes.authority_from_seq
 record:Changes.authority_to_seq
@@ -915,9 +928,14 @@ record:LiveWritten
 record:LiveWritten.changes
 record:LiveWritten.replaces
 record:LiveWritten.stores
+record:LostChange
+record:LostChange.event
+record:LostChange.id
+record:LostChange.text
 record:NamespaceRevision
 record:Notices
 record:Notices.activations
+record:Notices.came_second
 record:Notices.controllers_without_slot
 record:Notices.no_home
 record:Notices.owed
@@ -1174,6 +1192,7 @@ record:ToolsStep.answer
 record:ToolsStep.answered
 record:ToolsStep.call_id_json
 record:ToolsStep.input_json
+record:ToolsStep.list
 record:ToolsStep.name
 record:ToolsStep.namespace
 record:ToolsStep.propose

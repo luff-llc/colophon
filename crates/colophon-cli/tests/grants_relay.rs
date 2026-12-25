@@ -20,6 +20,8 @@ use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
 
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
+use colophon_cli::transport::{HttpRequest, Transport};
+use colophon_core::v05::engine::exchange::{Method, Response};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -385,4 +387,76 @@ fn decode(line: &str) -> Vec<u8> {
 fn encode(v: &Value) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
+}
+
+/// Loses the connection when it would send a change of the library.
+struct CutAtChange(Box<dyn Transport>);
+impl Transport for CutAtChange {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            return Err("no connection".into());
+        }
+        self.0.send(req)
+    }
+}
+
+/// Two computers change the library at once, and one's change gets to the home first. The other takes it
+/// on its next sync and goes on from there.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_computer_whose_change_came_second_goes_on() {
+    let (relay, tmp, account) = library("race");
+    let p = relay.port;
+    let (one, two) = (tmp.join("owner"), tmp.join("second"));
+    let address = format!("{account} {ORIGIN}");
+    let asked = run(&two, p, &["keys", "request", &address, "--label", "Second owner"]);
+    run(&one, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
+    run(&two, p, &["members"]);
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    for label in ["Agent one", "Agent two"] {
+        let asked = run(&tmp.join(label), p, &[
+            "request", "--account", &account, "--home", &home, "--label", label, "--read", "notes",
+        ]);
+        run(&one, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    }
+    run(&two, p, &["sync"]);
+
+    // The first computer removes one agent, and its change doesn't get out.
+    let mut cut = env(&one, p);
+    cut.transport = Box::new(CutAtChange(cut.transport));
+    let argv = args::parse(&strs(&["revoke", "Agent one"])).unwrap();
+    let r = colophon_cli::commands::run(&mut cut, &argv);
+    assert!(r.is_err(), "{:?}", r.map(|r| r.value));
+    // Its device knows of it already, so it doesn't go on as if the agent's access were in order.
+    let say = args::parse(&strs(&["say", "not for Agent one"])).unwrap();
+    assert!(colophon_cli::commands::run(&mut cut, &say).is_err());
+    // The second removes the other, and the home has that.
+    run(&two, p, &["revoke", "Agent two"]);
+
+    // The first is told who is in still, and what it wrote since stays here until that is answered.
+    for command in [vec!["sync"], vec!["say", "not for Agent one"], vec!["sync"], vec!["read", "notes"]] {
+        run(&one, p, &command);
+    }
+    for command in [vec!["changes", "--keep"], vec!["changes"], vec!["changes"]] {
+        let told = &run(&one, p, &command)["cameSecond"];
+        assert_eq!(told["changes"][0]["event"], "revoked", "{told}");
+        assert_eq!(told["stillIn"].as_array().map(Vec::len), Some(1), "{told}");
+    }
+    assert!(try_run(&tmp.join("Agent two"), p, &["read", "notes"]).is_err());
+    for reader in [&tmp.join("Agent one"), &two] {
+        let notes = run(reader, p, &["read", "notes"]).to_string();
+        assert!(!notes.contains("not for Agent one"), "{notes}");
+    }
+    // The removal is done again as any change is, and the rest goes out.
+    run(&one, p, &["revoke", "Agent one"]);
+    run(&one, p, &["read", "notes"]);
+    assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
+    assert!(run(&two, p, &["read", "notes"]).to_string().contains("not for Agent one"));
+    assert_eq!(run(&one, p, &["changes"])["cameSecond"]["stillIn"].as_array().map(Vec::len), Some(0));
+    assert!(run(&one, p, &["changes"])["cameSecond"].is_null());
+    for owner in [&one, &two] {
+        run(owner, p, &["say", "still here"]);
+        run(owner, p, &["sync"]);
+    }
+    assert_eq!(run(&one, p, &["read", "notes"]).to_string().matches("still here").count(), 2);
 }

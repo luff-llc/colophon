@@ -555,7 +555,9 @@ impl MemSource {
     pub fn put(&self, path: &str, bytes: Vec<u8>) {
         let mut i = self.inner.lock().unwrap();
         *i.versions.entry(path.to_string()).or_default() += 1;
-        i.files.insert(path.to_string(), bytes);
+        let old = i.files.insert(path.to_string(), bytes);
+        // An entry is written once, as on any device's storage.
+        assert!(old.is_none_or(|old| !path.starts_with("authority/") || old == i.files[path]), "{path}");
     }
     pub fn get(&self, path: &str) -> Option<Vec<u8>> {
         self.inner.lock().unwrap().files.get(path).cloned()

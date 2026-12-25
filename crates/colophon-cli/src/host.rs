@@ -14,12 +14,17 @@ use colophon_core::v05::account::{
     CallResult, Changes, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
 use colophon_core::v05::engine::exchange::{Fault, Method, Step};
-use colophon_core::v05::engine::{Engine, EngineOptions};
+use colophon_core::v05::encoding::bounds::AUTHORITY_BODY;
+use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
+use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::slots::answer_with_identity;
+use colophon_core::v05::account::ListGroup;
+use colophon_core::v05::suggest::ChatApp;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
 use colophon_core::v05::Failure;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// Files an action makes: the path and the bytes of each.
@@ -218,6 +223,59 @@ pub struct Session {
     lock: Option<MemberLock>,
 }
 
+/// Changes of the library made by its key on this computer hold for its devices here at once, sent or not: one
+/// writes nothing for someone the person has just removed. An entry is taken only where it goes on from one the device
+/// has, since the key's folder can be behind, or on a change that came second.
+fn take_own_changes(dir: &MemberDir, replica: &Replica) -> CliResult<()> {
+    let seq = |path: &str| match paths::classify(path) {
+        Some(paths::Kind::Authority(seq)) => Some(seq),
+        _ => None,
+    };
+    let entry = |bytes: &[u8]| {
+        let envelope = AuthEnvelope::parse(bytes, AUTHORITY_BODY, 2 * AUTHORITY_BODY, false).ok()?;
+        Some((envelope.digest, envelope.value["previous"].as_str().map(String::from)))
+    };
+    let read = |from: &Replica, path: &str| from.read(path).map_err(|e| CliError::local(e.0));
+    let here = replica.listing()?;
+    let last = here.iter().filter_map(|p| seq(p)).max().unwrap_or(0);
+    for owner in crate::dir::list_members(&dir.root)? {
+        if owner.account != dir.account || !MemberFile::load(&owner).is_ok_and(|m| m.controller && m.joined) {
+            continue;
+        }
+        let theirs = Replica::snapshot(&owner)?;
+        let listing = theirs.listing()?;
+        let mut newer: Vec<(u64, &String)> = listing.iter().filter_map(|p| Some((seq(p)?, p))).collect();
+        newer.retain(|(at, _)| *at > last);
+        if newer.is_empty() {
+            continue;
+        }
+        newer.sort();
+        let mut joins = BTreeSet::new();
+        for path in here.iter().filter(|p| seq(p) == Some(last)) {
+            joins.extend(entry(&read(replica, path)?).map(|(digest, _)| digest));
+        }
+        let mut stores = Vec::new();
+        for (_, path) in newer {
+            let bytes = read(&theirs, path)?;
+            if let Some((digest, Some(previous))) = entry(&bytes) {
+                if joins.contains(&previous) {
+                    joins.insert(digest);
+                    stores.push((path.clone(), bytes));
+                }
+            }
+        }
+        if !stores.is_empty() {
+            // What a change waited on, and which homes recorded it, are files beside it.
+            let beside = |p: &&String| matches!(paths::classify(p), Some(paths::Kind::Pending | paths::Kind::Receipt));
+            for path in listing.iter().filter(beside).filter(|p| here.binary_search(p).is_err()) {
+                stores.push((path.clone(), read(&theirs, path)?));
+            }
+            return replica.store_together(&stores);
+        }
+    }
+    Ok(())
+}
+
 /// The engine over a member's replica, unlocked for the parts its file names.
 fn open_engine(
     replica: &Replica,
@@ -238,6 +296,7 @@ fn open_engine(
     };
     let mut engine =
         Engine::open_owned(replica.clone(), replica.listing()?, me, options, saved, now)?;
+    engine.answer_came_second(state.answered_second.iter().cloned());
     if member.controller {
         // A limited approver lets others in and opens nothing itself.
         if crate::second_key::approver_grant(engine.account(), &member.member).is_some() {
@@ -288,6 +347,9 @@ impl Session {
         } else {
             Replica::snapshot(&dir)?
         };
+        if persist && !member.controller {
+            take_own_changes(&dir, &replica)?;
+        }
         let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, env.now())?;
         // The ledger is restored after the records are loaded, so a reservation whose record
         // the replica holds is settled at once.
@@ -383,9 +445,55 @@ impl Session {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
-        pairing: Option<&str>,
+        from: Option<&ChatApp<'_>>,
     ) -> CliResult<CallResult> {
-        self.call_steps(tool, input, request_id, pairing, &mut |_| Ok(()))
+        self.call_steps(tool, input, request_id, from, &mut |_| Ok(()))
+    }
+
+    /// Suggests what is missing of a list ([`colophon_core::v05::account::Account::plan_list`]) and gives the answer.
+    /// Each group is kept whole before the next is signed, and `go_on` is asked before each. One that stops halfway
+    /// says so (`ok` false) with the groups that are there: the same request again makes the others. With the answer
+    /// comes whether there is something to publish, which is the caller's.
+    pub fn suggest_list(
+        &mut self,
+        from: &ChatApp<'_>,
+        asked: &Value,
+        offered: &[Spec],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> CliResult<(Value, bool)> {
+        let mut list = match self.engine.plan_list(from, asked, offered)? {
+            Ok(list) => list,
+            Err(refused) => return Ok((refused, false)),
+        };
+        let mut stopped = None;
+        for group in list.groups.iter_mut().filter(|g| g.proposal.is_none()) {
+            if !go_on() {
+                stopped = Some(CliError::refused("unfinished", "the time for this request is over"));
+                break;
+            }
+            match self.suggest_group(group) {
+                Ok(id) => group.proposal = Some(id),
+                Err(e) => {
+                    stopped = Some(e);
+                    break;
+                }
+            }
+        }
+        let why = stopped.as_ref().map(|why| (why.reason(), why.detail()));
+        match (list.said(why), stopped) {
+            (Some(answer), _) => Ok((answer, list.groups.iter().any(|g| g.proposal.is_some()))),
+            (None, Some(why)) => Err(why),
+            (None, None) => Err(CliError::local("a finished list has no answer")),
+        }
+    }
+
+    fn suggest_group(&mut self, group: &ListGroup) -> CliResult<String> {
+        let (id, action) = self.engine.begin_group(group, fresh()?)?.map_err(|d| CliError::refused(&d.reason, &d.detail))?;
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        self.replica.store(&written.stores)?;
+        self.persist()?;
+        Ok(id)
     }
 
     /// [`Session::call`], stopping at `at` as a crash there would: for tests of what a restart
@@ -417,12 +525,12 @@ impl Session {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
-        pairing: Option<&str>,
+        from: Option<&ChatApp<'_>>,
         at: &mut dyn FnMut(CallStep) -> CliResult<()>,
     ) -> CliResult<CallResult> {
         let seed = fresh()?;
-        let call = match pairing {
-            Some(id) => self.engine.begin_tool_proposal(tool, input, request_id, id, seed)?,
+        let call = match from {
+            Some(from) => self.engine.begin_chat_proposal(tool, input, request_id, from, seed)?,
             None => self.engine.begin_tool_call(tool, input, request_id, seed)?,
         };
         let pending = match call {
@@ -830,6 +938,7 @@ impl Session {
     /// that the home does not. Honours a home's `Retry-After`. The key of the library that made its
     /// latest change then does what is due (`Account::begin_upkeep`) and publishes that too.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
+        let before = self.came_second();
         let mut out = self.exchange(env)?;
         // Access given since this member joined: open those parts too, and read them.
         if out.stopped.is_none() && self.open_new_parts(env)? {
@@ -848,7 +957,19 @@ impl Session {
                     .into(),
             );
         }
+        // Said on the sync that took the other device's change. `colophon changes` tells it until it is seen.
+        let second = self.came_second();
+        if second != before {
+            if let Some(words) = crate::changes::second_words(self, &second) {
+                env.say(&words);
+            }
+        }
         Ok(out)
+    }
+
+    pub(crate) fn came_second(&self) -> colophon_core::v05::account::CameSecond {
+        let told = self.engine.notices(0, &Default::default(), &[]);
+        told.came_second.unwrap_or_default()
     }
 
     /// Whether anything was done. What the library refuses for now, as past the day's limit,

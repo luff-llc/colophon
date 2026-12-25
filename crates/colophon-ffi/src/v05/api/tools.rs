@@ -14,10 +14,15 @@ use super::types::{json, wipe, AccountSigningStep};
 use super::{guard, Cell};
 use colophon_books::exports::{Host, HostError, Options};
 use colophon_core::domain::{Effect, Spec};
-use colophon_core::gateway::mcp::{chat_names, from_chat, pairing_tools, Called, PendingCall, Server, Step, Surface};
+use colophon_core::gateway::mcp::{chat_names, from_chat, list_section, list_tools, pairing_tools, section_list, Called, PendingCall, Server, Step, Surface};
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::{CallResult, ToolCall};
+use colophon_core::v05::engine::{Engine, RecordSource};
+use colophon_core::v05::account::{CallResult, PendingAction, SuggestList, ToolCall};
+use colophon_core::v05::suggest::ChatApp;
 use serde_json::{json, Value};
+
+/// What a step for a list calls its tool.
+const LIST: &str = "suggest";
 
 /// How long a request ID is remembered: 30 days, the command line's default.
 const RECEIPTS_MS: i64 = 30 * 86_400_000;
@@ -48,6 +53,9 @@ record! {
         pub namespace: String,
         pub name: String,
         pub propose: bool,
+        /// Several suggestions at once, only from `AccountEngine.begin_tools`: make them with
+        /// `begin_tool_list`, not as one proposal.
+        pub list: bool,
         pub input_json: String,
         pub request_id: Option<String>,
     }
@@ -76,6 +84,7 @@ fn answered(answer: Option<Value>) -> ToolsStep {
         namespace: String::new(),
         name: String::new(),
         propose: false,
+        list: false,
         input_json: String::new(),
         request_id: None,
     }
@@ -93,13 +102,35 @@ fn pending(call_id_json: &str, tool: &str) -> Result<PendingCall, AccountError> 
 }
 
 /// The step for one message, over the device's tool list.
-pub(crate) fn begin(body: &[u8], device: &[Spec], may_propose: bool) -> ToolsStep {
+pub(crate) fn begin(body: &[u8], device: &[Spec], may_propose: bool, lists: bool) -> ToolsStep {
     let visible = pairing_tools(device, may_propose, None);
-    let offered = chat_names(&visible);
+    let mut all = visible.clone();
+    if lists {
+        all.extend(list_tools(&visible));
+    }
+    let offered = chat_names(&all);
     let call = match Server::initialized(Listed(offered.tools, offered.left_out)).begin(body) {
         Step::Done(answer) => return answered(answer),
         Step::Call(call) => call,
     };
+    if let Some(section) = lists.then(|| list_section(&visible, &call.tool)).flatten() {
+        // No other section's tool can be on it: a relay counted this call for this one.
+        let only = [section];
+        let own = pairing_tools(&visible, true, Some(&only));
+        let [namespace] = only;
+        return ToolsStep {
+            answered: false,
+            answer: String::new(),
+            call_id_json: call.id.to_string(),
+            tool: call.tool,
+            name: LIST.into(),
+            propose: true,
+            list: true,
+            input_json: section_list(&namespace, &own, call.input, call.request_id.as_deref()).to_string(),
+            namespace,
+            request_id: call.request_id,
+        };
+    }
     let Some(spec) = from_chat(&visible, &call.tool) else {
         let called = if from_chat(device, &call.tool).is_some() {
             Called::refused("outOfScope", "This tool is not offered to this pairing")
@@ -117,6 +148,7 @@ pub(crate) fn begin(body: &[u8], device: &[Spec], may_propose: bool) -> ToolsSte
         namespace: namespace.to_string(),
         name: name.to_string(),
         propose: spec.effect.unwrap_or(Effect::Read) != Effect::Read,
+        list: false,
         input_json: call.input.to_string(),
         request_id: call.request_id.clone(),
     }
@@ -129,7 +161,7 @@ free_fn! {
     pub fn library_tools_begin(body: Vec<u8>, tools_json: String, may_propose: bool) -> Result<ToolsStep, AccountError> {
         guard(|| {
             let device: Vec<Spec> = serde_json::from_str(&tools_json).map_err(|_| AccountError::bad("tools JSON"))?;
-            Ok(begin(&body, &device, may_propose))
+            Ok(begin(&body, &device, may_propose, false))
         })
     }
 
@@ -201,6 +233,115 @@ impl ToolProposal {
     }
 }
 
+/// A list of suggestions while it is made: `AccountEngine.begin_tool_list` checks all of it, then its groups are signed
+/// and stored one at a time (`begin_list_group`, `finish_list_group`, `kept`), and `answer` is what the chat app gets.
+#[cfg_attr(feature = "native05", derive(uniffi::Object))]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub struct ToolList {
+    pub(crate) owner: u64,
+    pub(crate) state: Cell<ListState>,
+    tool: String,
+}
+
+pub(crate) struct ListState {
+    /// The list, or the answer that refuses it.
+    list: Result<SuggestList, Value>,
+    group: Group,
+}
+
+/// The group being made: its place in the list and its suggestion's ID.
+enum Group {
+    None,
+    Begun(usize, String, PendingAction),
+    Finished(usize, String),
+}
+
+impl ListState {
+    /// The steps to sign for the next group that is missing: none where all are there, or the list is refused.
+    pub(crate) fn next<S: RecordSource>(&mut self, engine: &Engine<S>, seed: [u8; 32]) -> Result<Vec<AccountSigningStep>, AccountError> {
+        if let Group::Finished(..) = self.group {
+            return Err(AccountError::consumed("store the last group and say so with `kept` first"));
+        }
+        self.group = Group::None;
+        let Ok(list) = &self.list else { return Ok(Vec::new()) };
+        let Some(at) = list.groups.iter().position(|g| g.proposal.is_none()) else { return Ok(Vec::new()) };
+        let (id, action) = engine.begin_group(&list.groups[at], seed)?.map_err(|d| AccountError::denied(&d.reason, &d.detail))?;
+        let steps = cv::steps(action.steps());
+        self.group = Group::Begun(at, id, action);
+        Ok(steps)
+    }
+
+    /// The action that was signed.
+    pub(crate) fn signed(&mut self) -> Result<PendingAction, AccountError> {
+        match std::mem::replace(&mut self.group, Group::None) {
+            Group::Begun(at, id, action) => {
+                self.group = Group::Finished(at, id);
+                Ok(action)
+            }
+            other => {
+                self.group = other;
+                Err(AccountError::consumed("no group was begun"))
+            }
+        }
+    }
+
+    /// The group that was signed is no suggestion after all.
+    pub(crate) fn failed(&mut self) {
+        self.group = Group::None;
+    }
+}
+
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+impl ToolList {
+    /// The last finished group is stored: the answer may say so. Without this it never does.
+    pub fn kept(&self) -> Result<(), AccountError> {
+        guard(|| {
+            let mut state = self.state.lock()?;
+            match std::mem::replace(&mut state.group, Group::None) {
+                Group::Finished(at, id) => {
+                    if let Some(group) = state.list.as_mut().ok().and_then(|l| l.groups.get_mut(at)) {
+                        group.proposal = Some(id);
+                    }
+                    Ok(())
+                }
+                other => {
+                    state.group = other;
+                    Err(AccountError::consumed("no group was finished"))
+                }
+            }
+        })
+    }
+
+    /// The answer to the message. A list that stopped halfway says why (`reason`, `detail`) and which groups are there;
+    /// the same request again makes the others. With no reason while a group is missing, it is `unfinished`.
+    pub fn answer(&self, call_id_json: String, reason: Option<String>, detail: Option<String>) -> Result<String, AccountError> {
+        guard(|| {
+            let state = self.state.lock()?;
+            let called = match &state.list {
+                Err(refused) => Called::Failed(refused.clone()),
+                Ok(list) => {
+                    let missing = list.groups.iter().any(|g| g.proposal.is_none());
+                    let reason = reason.or_else(|| missing.then(|| "unfinished".to_owned()));
+                    let detail = detail.unwrap_or_else(|| "Not all of the list was made".to_owned());
+                    let detail = detail.trim_end_matches('.');
+                    match (list.said(reason.as_deref().map(|r| (r, detail))), &reason) {
+                        (Some(said), Some(_)) => Called::Failed(said),
+                        (Some(said), None) => Called::Reply(said),
+                        (None, reason) => Called::refused(reason.as_deref().unwrap_or("unfinished"), detail),
+                    }
+                }
+            };
+            Ok(Server::<Listed>::finish(pending(&call_id_json, &self.tool)?, called).to_string())
+        })
+    }
+}
+
+#[cfg(feature = "native05")]
+type ListHandle = std::sync::Arc<ToolList>;
+#[cfg(not(feature = "native05"))]
+type ListHandle = ToolList;
+
 #[cfg(feature = "native05")]
 type ProposalHandle = std::sync::Arc<ToolProposal>;
 #[cfg(not(feature = "native05"))]
@@ -209,6 +350,27 @@ type ProposalHandle = ToolProposal;
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 impl AccountEngine {
+    /// [`library_tools_begin`] with this library in view: in a 1.0 library a chat app that may suggest is also offered,
+    /// for each section, a tool that suggests several changes at once. Its step has `list`.
+    pub fn begin_tools(&self, body: Vec<u8>, tools_json: String, may_propose: bool) -> Result<ToolsStep, AccountError> {
+        self.run(|e| {
+            let device: Vec<Spec> = serde_json::from_str(&tools_json).map_err(|_| AccountError::bad("tools JSON"))?;
+            Ok(begin(&body, &device, may_propose, e.account().founded_in_1_0()))
+        })
+    }
+
+    /// Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
+    /// signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+    /// `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
+    pub fn begin_tool_list(&self, tool: String, namespace: String, input_json: String, pairing: String, name: String) -> Result<ListHandle, AccountError> {
+        self.run(|e| {
+            let asked = json(&input_json, "list input")?;
+            let offered = pairing_tools(&e.account().tools(), true, Some(&[namespace]));
+            let list = e.plan_list(&ChatApp { pairing: &pairing, name: Some(&name) }, &asked, &offered)?;
+            Ok(ListHandle::from(ToolList { owner: self.owner, state: Cell::new(ListState { list, group: Group::None }), tool }))
+        })
+    }
+
     /// Restore this member's private ledger after loading records. A reservation
     /// whose record the engine now holds becomes a receipt.
     pub fn restore_tool_ledger(&self, ledger: Vec<u8>) -> Result<(), AccountError> {
@@ -256,7 +418,8 @@ impl AccountEngine {
 
     /// Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
     /// are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
-    /// otherwise refuse every new one. An ID that was forgotten is new again.
+    /// otherwise refuse every new one. An ID that was forgotten is new again. `name` is what the chat app calls
+    /// itself: in a 1.0 library the suggestion then says who asked, on every device.
     pub fn begin_tool_proposal(
         &self,
         tool: String,
@@ -264,6 +427,7 @@ impl AccountEngine {
         pairing: String,
         request_id: Option<String>,
         entropy: Vec<u8>,
+        name: Option<String>,
     ) -> Result<ProposalHandle, AccountError> {
         let mut entropy = entropy;
         let result = self.run(|e| {
@@ -272,7 +436,7 @@ impl AccountEngine {
             let kept_from = e.account().now_ms().saturating_sub(RECEIPTS_MS);
             e.prune_tool_receipts(kept_from);
             let call =
-                e.begin_tool_proposal(&tool, input, request_id.as_deref(), &pairing, seed[0])?;
+                e.begin_chat_proposal(&tool, input, request_id.as_deref(), &ChatApp { pairing: &pairing, name: name.as_deref() }, seed[0])?;
             let call = match call {
                 Outcome::Failure { reason, detail, .. } => {
                     return Err(AccountError::denied(&reason, &detail))
@@ -327,7 +491,7 @@ mod tests {
 
     #[test]
     fn a_read_is_handed_back_and_answered_in_the_cli_shape() {
-        let step = begin(&call("reading.books__list"), &device(), false);
+        let step = begin(&call("reading.books__list"), &device(), false, false);
         assert!(!step.answered);
         assert_eq!(
             (step.namespace.as_str(), step.name.as_str(), step.propose),
@@ -335,7 +499,7 @@ mod tests {
         );
         assert_eq!(step.input_json, r#"{"a":1}"#);
         // The name it was offered under means the same tool.
-        let offered = begin(&call("reading_books__list"), &device(), false);
+        let offered = begin(&call("reading_books__list"), &device(), false, false);
         assert_eq!((&offered.tool, &offered.namespace, &offered.name), (&step.tool, &step.namespace, &step.name));
         let answer: Value = serde_json::from_str(
             &library_tools_read(step.call_id_json, step.tool, "[1]".into()).unwrap(),
@@ -351,16 +515,16 @@ mod tests {
 
     #[test]
     fn an_operation_is_a_proposal_only_when_the_pairing_may_propose() {
-        let step = begin(&call("reading.books__setPlan"), &device(), true);
+        let step = begin(&call("reading.books__setPlan"), &device(), true, false);
         assert!(!step.answered && step.propose);
-        let refused = begin(&call("reading.books__setPlan"), &device(), false);
+        let refused = begin(&call("reading.books__setPlan"), &device(), false, false);
         let answer: Value = serde_json::from_str(&refused.answer).unwrap();
         assert_eq!(
             answer["result"]["structuredContent"]["reason"],
             "outOfScope"
         );
-        assert_eq!(begin(&call("reading_books__setPlan"), &device(), false).answer, refused.answer);
-        let unknown = begin(&call("reading.books__nope"), &device(), true);
+        assert_eq!(begin(&call("reading_books__setPlan"), &device(), false, false).answer, refused.answer);
+        let unknown = begin(&call("reading.books__nope"), &device(), true, false);
         let answer: Value = serde_json::from_str(&unknown.answer).unwrap();
         assert_eq!(answer["error"]["code"], -32602);
     }
@@ -368,19 +532,20 @@ mod tests {
     #[test]
     fn the_list_shows_reads_and_proposals_and_a_notification_needs_nothing() {
         let list = br#"{"jsonrpc":"2.0","id":"l","method":"tools/list"}"#;
-        let step = begin(list, &device(), false);
+        let step = begin(list, &device(), false, false);
         let answer: Value = serde_json::from_str(&step.answer).unwrap();
         assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 1);
         assert_eq!(answer["result"]["tools"][0]["name"], "reading_books__list");
         assert!(answer["result"].get("_meta").is_none(), "nothing is left out");
         let mut twice = device();
         twice.push(Spec { name: "reading_books__list".into(), ..twice[0].clone() });
-        let step = begin(list, &twice, false);
+        let step = begin(list, &twice, false, false);
         assert!(step.answer.contains("colophon/leftOut") && step.answer.contains("reading.books__list: "), "{}", step.answer);
         let note = begin(
             br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
             &device(),
             true,
+            false,
         );
         assert!(note.answered && note.answer.is_empty());
     }

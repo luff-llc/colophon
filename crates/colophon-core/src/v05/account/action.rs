@@ -134,6 +134,8 @@ pub struct PendingAction {
     /// Exact live heads this write will retain under ops/ (0.3 §5.1).
     pub(crate) retained: Vec<(String, Vec<u8>)>,
     account: AccountId,
+    /// The entry it was prepared on.
+    on: Option<String>,
     info: ActionInfo,
     stage: Stage,
 }
@@ -365,8 +367,16 @@ impl Account {
             if self.is_combined_frozen() || record && self.is_closing() {
                 return Err(Failure::Refused(Reason::NotGranted));
             }
-            Ok(())
+            self.refuse_if_replaced(action.on.as_ref())
         }
+    }
+
+    /// `fork` when another device's change took the place of the entry something was prepared on (§8.6).
+    pub(crate) fn refuse_if_replaced(&self, on: Option<&String>) -> Result<()> {
+        if on.is_some_and(|on| !self.d.verdict.branch.contains(on)) {
+            return Err(Failure::Refused(Reason::Fork));
+        }
+        Ok(())
     }
 
     pub(super) fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
@@ -386,7 +396,7 @@ impl Account {
         Ok(())
     }
 
-    fn me_member(&self) -> Result<String> {
+    pub(super) fn me_member(&self) -> Result<String> {
         match &self.me {
             super::Identity::Member(id) => Ok(id.clone()),
             super::Identity::Controller(_) => Err(malformed("this session is a controller")),
@@ -404,6 +414,7 @@ impl Account {
         PendingAction {
             retained: Vec::new(),
             account: self.d.auth.account().clone(),
+            on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
                 name: name.into(),
                 ..ActionInfo::default()
@@ -1102,6 +1113,7 @@ impl Account {
         let action = PendingAction {
             retained: Vec::new(),
             account: self.d.auth.account().clone(),
+            on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
                 name: name.into(),
                 ..ActionInfo::default()
@@ -2033,7 +2045,7 @@ impl Account {
             "the action is for another account",
         )?;
         self.refuse_stale(&action)?;
-        let PendingAction { retained, account, info, stage } = action;
+        let PendingAction { retained, account, info, stage, on } = action;
         let Stage::Sign(mut stage) = stage else {
             return Err(malformed("the PRF assertions have not been provided"));
         };
@@ -2043,7 +2055,7 @@ impl Account {
         self.check_keeps(stage.keeps.as_ref())?;
         stage.work = Work::Signed(batch.finish(signatures)?, records);
         stage.steps.clear();
-        Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage) })
+        Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage), on })
     }
 
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,

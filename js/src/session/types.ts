@@ -3,7 +3,7 @@ import type { SessionError } from './errors.js';
 import type { AsyncKeyProvider } from './keys.js';
 import type { RecordMedium } from './medium.js';
 import type { DeviceSecretStore, PrivateStore } from './private.js';
-import type { AccountMember, ExchangeFault, Home, Notices, Owed, Pending, SeenActivation } from './records.js';
+import type { AccountMember, CameSecond, ExchangeFault, Home, Notices, Owed, Pending, SeenActivation } from './records.js';
 import { FetchHomeTransport, HomeLimits, type HomeIssue, type HomeSyncState, type HomeTransport } from './transport.js';
 import { glue } from './wasm.js';
 
@@ -256,9 +256,11 @@ export interface SessionNotices {
   owed: Owed[];
   controllersWithoutSlot: string[];
   vaultRetiring: boolean;
+  /** Changes made on this device that lost to another device's, and what it wrote under them. */
+  cameSecond?: CameSecond;
 }
 export const emptyNotices: SessionNotices = { pending: [], waiting: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false };
-export const noticesFrom = (n: Notices, waiting: WaitingChange[]): SessionNotices => ({ pending: n.pending, waiting, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring });
+export const noticesFrom = (n: Notices, waiting: WaitingChange[]): SessionNotices => ({ pending: n.pending, waiting, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring, ...(n.cameSecond ? { cameSecond: n.cameSecond } : {}) });
 
 export interface RouteState { home: string; label: string; registered: boolean; detail: string }
 /** The outcome of submitting a veto to every current home (§17.5). */

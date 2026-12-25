@@ -55,8 +55,21 @@ export interface Pending {
 export interface Receipted { home: string; receivedMs: bigint }
 export interface SeenActivation { seq: bigint; transition: string; signers: string[]; components: string[]; receipted: Receipted[] }
 export interface Owed { member: string; namespace: string; epoch: bigint; provisional: boolean; /** This device holds the epoch's key, and so can pass it on. */ held: boolean }
+/** One change of the library made here that did not happen: what it was (`revoked`, `granted`, `law`), and in words. */
+export interface LostChange { id: string; event: string; text: string }
+/** Changes made on this device that lost to another device's. The person makes one again if they still want it. */
+export interface CameSecond {
+  /** The changes that did not happen and the person has not answered, oldest first. */
+  changes: LostChange[];
+  /** The devices and keys whose reading they ended, and who read on. */
+  stillIn: string[];
+  /** How many records this device wrote since for the sections those read. They go nowhere until the person ends that reading again or lets them stay. */
+  held: bigint;
+  /** How many records this device wrote under such a change that the library can't take. No other device reads them, and this one doesn't show them. */
+  waiting: bigint;
+}
 export interface Notices {
-  pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean;
+  pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean; cameSecond?: CameSecond;
 }
 export interface AccountDenial { reason: glue.AccountDenialReason; reasonRaw?: string; detail: string }
 export interface RemovalFollowUp { seq: bigint; anchorSeq: bigint; removed: string[]; members: string[]; controllers: string[] }

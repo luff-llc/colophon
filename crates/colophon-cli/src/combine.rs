@@ -8,8 +8,7 @@ use crate::owner::{
     create_import_destination, library_expiry, split_home, COMBINE_IMPORTER, DEVICE,
 };
 use colophon_core::v05::account::{Account, CloseAsideHost, LawEvidence, PendingAction};
-use colophon_core::v05::encoding::{digest, is_lower_hex};
-use colophon_core::v05::engine::RecordSource;
+use colophon_core::v05::encoding::{decode_base64, digest, is_lower_hex};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -807,8 +806,15 @@ impl CloseAsideHost for LocalClose<'_> {
 
     fn publish_close(&mut self) -> CliResult<()> {
         self.from.sync_required(self.env)?;
-        let branch = self.from.engine.account().branch_digests();
-        let source = self.from.engine.source();
+        let account = self.from.engine.account();
+        let branch = account.branch_digests();
+        let held = |wanted: &String| {
+            account.objects().entries.iter().rev().find(|entry| {
+                let envelope: Option<Value> = serde_json::from_slice(entry).ok();
+                let body = envelope.and_then(|v| decode_base64(v["body"].as_str()?, 1 << 22).ok());
+                body.is_some_and(|body| digest(&body) == *wanted)
+            })
+        };
         // The closed home can acknowledge the upload but no longer produces current heads.
         // Give the source readers we used the already verified closing entries locally.
         for reader in &self.readers {
@@ -816,12 +822,9 @@ impl CloseAsideHost for LocalClose<'_> {
             if prefix.len() < branch.len().saturating_sub(2) || !branch.starts_with(prefix) {
                 continue;
             }
-            for seq in prefix.len() + 1..=branch.len() {
-                let path = format!("authority/{seq:08}.json");
-                let bytes = source
-                    .read(&path)
-                    .map_err(|error| CliError::local(error.to_string()))?;
-                reader.engine.source().store(&[(path, bytes)])?;
+            for (at, wanted) in branch.iter().enumerate().skip(prefix.len()) {
+                let bytes = held(wanted).ok_or_else(|| CliError::local("an entry of the library is missing"))?;
+                reader.engine.source().store(&[(format!("authority/{:08}.json", at + 1), bytes.clone())])?;
             }
         }
         Ok(())
