@@ -265,7 +265,7 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
 - Colophon keeps it running, and sends one `initialize`, `notifications/initialized` and one `tools/list` of its
   own at each start. After that it passes on `tools/list` and `tools/call` only, one at a time, under message IDs
   of its own. It answers each chat app's `initialize` and `ping` itself, and gives the program's `instructions`
-  (the first 8,000 characters) as the app's own words. Answers pass unchanged, `_meta` included, except for the
+  (the first 8,000 characters) as the app's own words, to those that may use one of its tools. Answers pass unchanged, `_meta` included, except for the
   tools left out below.
 - A chat app reaches it at the relay's plain `/mcp`, not at an app's own address (`/<app>/mcp`): the server names no app.
 - Each message says who asks in `params._meta["colophon/caller"]`:
@@ -287,8 +287,9 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   `{"ok": true, "tool", "result", …}`, or `{"ok": false, "reason", "detail"}` for a refusal. A request that isn't of this shape, or
   names another message, gets a JSON-RPC `error`. Every one is answered. Reads are answered; a write is kept as a suggestion of that
   chat app where it may suggest, and refused elsewhere. Nothing is written at once, even when the key could.
-  A request ID counts once for each chat app: asking again with the same one and the same input is safe after a lost answer.
-- `colophon proposals` names the chat app behind a suggestion (`chatApp`: the pairing's `id` and `name`) where the server's
+  A request ID counts once for each chat app: asking again with the same one and the same input is safe after
+  a lost answer. It counts only if the program passes it on: the chat app's own is in `params._meta["colophon/requestId"]`.
+- `colophon proposals` names the chat app behind a suggestion (`chatApp`: the pairing's `id`, and what the app `callsItself`) where the server's
   member is kept in the same Colophon folder. The records don't say it, so a phone or another computer doesn't know.
 - A message has 25 seconds from when it came. If the program hasn't answered by then, the chat app gets the reason `timedOut`, the
   program gets `{"method": "notifications/cancelled", "params": {"requestId": 7, "reason": "…"}}`, its late answer

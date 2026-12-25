@@ -330,7 +330,7 @@ impl Door for AppDoor<'_, '_> {
 /// Which chat app made each suggestion of this member, one JSON line each, beside its pairings. The records
 /// themselves don't say, so only this computer knows.
 const SUGGESTED: &str = "suggested.jsonl";
-/// A suggestion older than so many bytes of newer ones is forgotten here.
+/// More bytes of them than this are too many.
 const MAX_SUGGESTED: usize = 4 << 20;
 
 /// Keeps who made the suggestion `id`, once.
@@ -338,38 +338,36 @@ pub(crate) fn note_suggestion(member: &Path, id: &str, from: &gateway::Paired) -
     if suggestions(member).contains_key(id) {
         return Ok(());
     }
-    let store = Pairings::open(member)?;
-    let path = store.dir.join(SUGGESTED);
-    let mut kept = fs::read(&path).unwrap_or_default();
-    if kept.len() > MAX_SUGGESTED {
-        let half = kept.len() / 2;
-        let from = kept[half..].iter().position(|b| *b == b'\n').map_or(kept.len(), |n| half + n + 1);
-        kept.drain(..from);
-    } else {
-        kept.clear();
+    let mut o = fs::OpenOptions::new();
+    o.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
     }
     let line = format!("{}\n", json!({"proposal": id, "pairing": from.id, "name": from.name}));
-    if kept.is_empty() {
-        let mut o = fs::OpenOptions::new();
-        o.append(true).create(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        o.open(&path)?.write_all(line.as_bytes())?;
+    o.open(Pairings::open(member)?.dir.join(SUGGESTED))?.write_all(line.as_bytes())?;
+    Ok(())
+}
+
+/// Forgets the older half of them once they are many. Only the server does this, as it starts: it holds the member's
+/// lock then.
+fn trim_suggestions(pairings: &Pairings) -> CliResult<()> {
+    let kept = fs::read(pairings.dir.join(SUGGESTED)).unwrap_or_default();
+    if kept.len() <= MAX_SUGGESTED {
         return Ok(());
     }
-    kept.extend(line.into_bytes());
-    GatewayStore::replace(&store, SUGGESTED, &kept).map_err(cli)
+    let half = kept.len() / 2;
+    let newer = kept[half..].iter().position(|b| *b == b'\n').map_or(kept.len(), |n| half + n + 1);
+    GatewayStore::replace(pairings, SUGGESTED, &kept[newer..]).map_err(cli)
 }
 
 /// Suggestions as they are shown, each with the chat app that made it (`chatApp`) where a server on this computer
-/// knows.
+/// knows. Its name is only what it calls itself, and is marked so.
 pub(crate) fn with_chat_apps(env: &Env, account: &str, all: &[colophon_core::v05::account::ProposalInfo]) -> CliResult<Vec<Value>> {
     let mut known = BTreeMap::new();
     if !all.is_empty() {
-        for member in crate::dir::list_members(&env.root)?.into_iter().filter(|m| m.account == account) {
+        for member in crate::dir::list_members(&env.root).unwrap_or_default().into_iter().filter(|m| m.account == account) {
             known.extend(suggestions(&member.path));
         }
     }
@@ -384,12 +382,12 @@ pub(crate) fn with_chat_apps(env: &Env, account: &str, all: &[colophon_core::v05
         .collect()
 }
 
-/// The chat apps behind this member's suggestions, by the suggestion's ID: `{"id", "name"}`.
+/// The chat apps behind this member's suggestions, by the suggestion's ID: `{"id", "callsItself"}`.
 pub(crate) fn suggestions(member: &Path) -> BTreeMap<String, Value> {
     let kept = fs::read_to_string(member.join("mcp-pairings").join(SUGGESTED)).unwrap_or_default();
     kept.lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter_map(|v| Some((v["proposal"].as_str()?.to_string(), json!({"id": v["pairing"], "name": v["name"]}))))
+        .filter_map(|v| Some((v["proposal"].as_str()?.to_string(), json!({"id": v["pairing"], "callsItself": v["name"]}))))
         .collect()
 }
 
@@ -1015,6 +1013,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
     }
     let account = session.member.account.clone();
     let root = env.root.clone();
+    trim_suggestions(&pairings)?;
     let library = Library::start(session, agent, move || Env::process(root, false));
     // The CLI names no app on the relay's paths; it names its library, so a charging relay can
     // ask whether the library pays for chat apps.
@@ -1253,7 +1252,11 @@ impl Wire<'_> {
         let turn = |w: &mut Self| {
             w.answer(ready)?;
             w.beat()?;
-            while w.read(1)? {}
+            for _ in 0..16 {
+                if !w.read(1)? {
+                    break;
+                }
+            }
             Ok(())
         };
         self.broken = turn(self).err();
@@ -1388,7 +1391,10 @@ fn tunnel_loop(
         while let Some((call, came)) = wire.calls.pop_front() {
             let answered = match &mut server.through {
                 // What it doesn't answer at once comes from `step_app`.
-                Some(app) => app.take(call, came),
+                Some(app) => {
+                    let command = app.command().to_string();
+                    app.take(call, came, &mut AppDoor { wire: &mut *wire, command })
+                }
                 None => {
                     let served = namespaces.map(<[String]>::to_vec);
                     let number = call.call;

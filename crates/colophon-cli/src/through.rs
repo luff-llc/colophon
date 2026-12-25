@@ -70,9 +70,9 @@ const WATCH: &str = "while read -r _; do :; done; sleep 2; kill -9 0";
 const MAX_COMMAND: usize = 1_000;
 const BUSY: &str = "The app was still busy with something else, so this wasn't passed on. Nothing was done: ask again.";
 const GAVE_UP: &str = "The app gave no answer in time. What was asked for may still have been done: look before asking again. \
-    With the same request ID, asking again adds nothing twice to the library.";
+    If the app passes the request ID on, asking again with the same one adds nothing twice to the library.";
 const STOPPED: &str = "The app behind this connection stopped. What was asked for may still have been done: look before asking \
-    again. With the same request ID, asking again adds nothing twice to the library.";
+    again. If the app passes the request ID on, asking again with the same one adds nothing twice to the library.";
 /// Before the program's own `instructions`.
 const ABOUT: &str = "From the app behind this connection, in its own words:\n";
 /// The most of them that is passed on, in characters.
@@ -349,7 +349,7 @@ impl Through {
 
     /// Takes a message that came at `at`. The protocol's own messages, and all that is no request, are answered
     /// at once; the others by [`Through::step`].
-    pub fn take(&mut self, call: GatewayCall, at: Instant) -> Option<Answered> {
+    pub fn take(&mut self, call: GatewayCall, at: Instant, door: &mut dyn Door) -> Option<Answered> {
         let step = Server::initialized(NoTools).begin(&call.body);
         let asked: Value = serde_json::from_slice(&call.body).unwrap_or(Value::Null);
         match step {
@@ -357,7 +357,8 @@ impl Through {
             Step::Done(Some(v)) if asked["method"] == "tools/list" && v.get("result").is_some() => {}
             Step::Done(mut v) => {
                 if let (true, Some(about), Some(v)) = (asked["method"] == "initialize", &self.about, &mut v) {
-                    if v.get("result").is_some() {
+                    // One that may use none of its tools has no need of its words.
+                    if v.get("result").is_some() && !door.tools(&call.from.id).is_empty() {
                         v["result"]["instructions"] = json!(format!("{ABOUT}{about}"));
                     }
                 }
@@ -412,7 +413,7 @@ impl Through {
         let mut out = std::mem::take(&mut self.ready);
         self.give_up_late(&mut out);
         for (call, at) in door.meanwhile(out) {
-            let answered = self.take(call, at);
+            let answered = self.take(call, at, door);
             self.ready.extend(answered);
         }
     }

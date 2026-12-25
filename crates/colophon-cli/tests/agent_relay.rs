@@ -562,7 +562,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let all: Vec<String> = ["look", "water", "who", "ask", "die", "sleep", "noise", "deaf", "gone"].iter().map(|n| format!("shed__{n}")).collect();
     let take = |app: &mut Through, n: u64, who: &str, propose: bool, body: &Value| {
         let from = Paired { id: who.into(), name: format!("Chat {who}"), allowed: Allowed { propose, save: vec!["garden".into()] } };
-        app.take(GatewayCall { call: n, from, body: body.to_string().into_bytes() }, Instant::now())
+        app.take(GatewayCall { call: n, from, body: body.to_string().into_bytes() }, Instant::now(), &mut Known { looks: STANDS, tools: all[..usize::from(who != "none")].to_vec(), heard: Vec::new() })
     };
     // Looks until so many answers came. No look waits for the program.
     let pump = |app: &mut Through, library: &Library, door: &mut Known, want: usize| {
@@ -615,6 +615,9 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let greeted = send(&mut app, &library, "b", false, STANDS, hello).unwrap()["result"].clone();
     assert_eq!(greeted["protocolVersion"], "2025-06-18");
     assert_eq!(greeted["instructions"], "From the app behind this connection, in its own words:\nNever call a mushroom safe.");
+    let hello = json!({"jsonrpc": "2.0", "id": 5, "method": "initialize", "params": {}});
+    let stranger = send(&mut app, &library, "none", false, STANDS, hello).unwrap();
+    assert!(stranger["result"].get("instructions").is_none(), "it may use none of the tools: {stranger}");
     assert!(send(&mut app, &library, "b", false, STANDS, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
     let read = json!({"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {}});
     assert_eq!(send(&mut app, &library, "b", false, STANDS, read).unwrap()["error"]["code"], -32601);
@@ -660,7 +663,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let listed = g.run(&g.owner, &["proposals", "--namespace", "garden"]);
     std::fs::remove_dir_all(&beside).unwrap();
     let row = listed["proposals"].as_array().unwrap().iter().find(|p| p["id"] == once["result"]["proposal"]).unwrap();
-    assert_eq!(row["chatApp"], json!({"id": "a", "name": "Chat a"}), "{listed}");
+    assert_eq!(row["chatApp"], json!({"id": "a", "callsItself": "Chat a"}), "{listed}");
     let elsewhere = json!({"message": 1, "tool": "garden__get", "input": {"kind": "plant", "id": "p1"}});
     assert_eq!(got(ask("a", true, STANDS, elsewhere))["error"], "`message` is the id of the message being answered");
 

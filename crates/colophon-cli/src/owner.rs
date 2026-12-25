@@ -4805,7 +4805,7 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         .iter()
         .zip(&value)
         .map(|(p, v)| {
-            let app = v["chatApp"]["name"].as_str().map(|n| format!("  from the chat app {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
+            let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
             format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default())
         })
         .collect();
