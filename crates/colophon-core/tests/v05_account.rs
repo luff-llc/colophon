@@ -5561,6 +5561,8 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
     assert_eq!(plan.operations["notes"]["createNotebook"], 1);
     assert!(host.importer.records().is_empty());
 
+    // It writes on without having heard of the close.
+    let mut unaware = member_session(&host.left, &writer);
     let refusal = Account::combine_run(&mut host, &["Mac".into()]).unwrap_err();
     assert_eq!(refusal.detail(), "interrupted before freeze");
     assert_eq!(host.importer.records().len(), 1);
@@ -5586,8 +5588,7 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
     );
     assert_eq!(draft.combined_into, Some(successor.clone()));
 
-    let mut reader = member_session(&host.left, &writer);
-    let record = write_note(&mut reader, &mut host.left.host, "second", "Second")
+    let record = write_note(&mut unaware, &mut host.left.host, "second", "Second")
         .records
         .remove(0);
     host.left
@@ -5602,7 +5603,7 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
         .unwrap();
 
     // Another device's record reaches the home while the combine runs: it does not close over it.
-    host.arrives = Some(write_note(&mut reader, &mut host.left.host, "third", "Third").records.remove(0));
+    host.arrives = Some(write_note(&mut unaware, &mut host.left.host, "third", "Third").records.remove(0));
     host.reader = Some(member_session(&host.left, &writer));
     host.interrupt_before_freeze = false;
     let refusal = Account::combine_run(&mut host, &["Mac".into()]).unwrap_err();
