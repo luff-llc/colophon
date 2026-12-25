@@ -31,8 +31,8 @@ use crate::mcp::{Called, Library, MemberTools, Server, Surface};
 use crate::through::{Answered, Door, Through};
 use colophon_agent::Brief;
 use colophon_core::domain::Spec;
-use colophon_core::gateway::mcp::{chat_names, from_chat, pairing_tools};
-use colophon_core::v05::suggest;
+use colophon_core::gateway::mcp::{chat_names, from_chat, list_section, pairing_tools, section_list};
+use colophon_core::v05::{names, suggest};
 use colophon_core::gateway::{
     self, AccessState, Allowed, ChatAccess, Deferred, Drbg, GatewayCall, GatewayDevice, GatewayError,
     GatewayEvent, GatewayResult, GatewayStore, Identity,
@@ -365,7 +365,8 @@ fn trim_suggestions(pairings: &Pairings) -> CliResult<()> {
 }
 
 /// Suggestions as they are shown, each with the chat app that made it (`chatApp`) where the suggestion or a server on
-/// this computer says. Its name is only what it calls itself, and is marked so.
+/// this computer says, and the `list` it is on. Its name is only what it calls itself, and is marked so. Whoever
+/// suggests wrote both texts, so they are given as words show them; the `payload` has them as they were signed.
 pub(crate) fn with_chat_apps(env: &Env, account: &str, all: &[colophon_core::v05::account::ProposalInfo]) -> CliResult<Vec<Value>> {
     let mut known = BTreeMap::new();
     if !all.is_empty() {
@@ -377,10 +378,17 @@ pub(crate) fn with_chat_apps(env: &Env, account: &str, all: &[colophon_core::v05
         .map(|p| {
             let mut v = serde_json::to_value(p).map_err(|e| CliError::local(e.to_string()))?;
             // One of several records says itself which chat app it was made for.
-            let from = &p.payload["from"];
-            let said = (p.kind == suggest::KIND && from.is_object()).then(|| json!({"id": from["pairing"], "callsItself": from["name"]}));
-            if let Some(app) = said.or_else(|| known.get(&p.id).cloned()) {
+            let several = (p.kind == suggest::KIND).then_some(&p.payload);
+            let noted = || {
+                let mut app = known.get(&p.id).cloned()?;
+                app["callsItself"] = json!(names::shown_name(app["callsItself"].as_str().unwrap_or_default()));
+                Some(app)
+            };
+            if let Some(app) = several.and_then(suggest::shown_chat_app).or_else(noted) {
                 v["chatApp"] = app;
+            }
+            if let Some(list) = several.and_then(suggest::shown_list) {
+                v["list"] = list;
             }
             Ok(v)
         })
@@ -706,6 +714,7 @@ pub fn command(
             let [id] = positional.as_slice() else {
                 return Err(usage("mcp-revoke <pairing id> (mcp-pairings lists them)"));
             };
+            let id = &whole_id(id);
             let v = pairings.revoke(id, now)?;
             Ok(ok(
                 json!({"ok": true, "pairing": v}),
@@ -723,19 +732,29 @@ pub fn command(
 // What a pairing may call.
 
 /// Answer one authenticated gateway message with that pairing's permissions.
-/// The member session is shared, but the pairing and its approval last one call.
+/// The member session is shared, but the pairing and its approval last one call. No end is set to it here.
 pub fn answer_call(
     member: &mut MemberTools<'_>,
     call: &GatewayCall,
     namespaces: Option<&[String]>,
 ) -> Option<Value> {
-    Server::initialized(PairingTools { member, call, namespaces, left_out: Vec::new() }).handle(&call.body)
+    answer_until(None, member, call, namespaces)
+}
+
+/// [`answer_call`] for a chat app that waits until `end`.
+fn answer_until(end: Option<Instant>, member: &mut MemberTools<'_>, call: &GatewayCall, namespaces: Option<&[String]>) -> Option<Value> {
+    member.env.transport.until(end);
+    let reply = Server::initialized(PairingTools { member: &mut *member, call, namespaces, end, left_out: Vec::new() }).handle(&call.body);
+    member.env.transport.until(None);
+    reply
 }
 
 struct PairingTools<'m, 'env> {
     member: &'m mut MemberTools<'env>,
     call: &'m GatewayCall,
     namespaces: Option<&'m [String]>,
+    /// When the chat app stops waiting.
+    end: Option<Instant>,
     left_out: Vec<String>,
 }
 
@@ -758,8 +777,23 @@ impl Surface for PairingTools<'_, '_> {
         let mut all = self.member.session.tools();
         all.extend(self.member.agent_for(self.call));
         let offered = pairing_tools(&all, self.call.from.allowed.propose, self.namespaces);
+        if let Some(section) = list_section(&offered, tool) {
+            // No other section's tool can be on it: a relay counted this call for this one.
+            let only = [section];
+            let own = pairing_tools(&offered, true, Some(&only));
+            let asked = section_list(&only[0], &own, input, request_id);
+            return self.member.suggest(self.end, &asked, (self.call, Some(&only)));
+        }
         let tool = from_chat(&offered, tool).or_else(|| from_chat(&all, tool)).map_or(tool, |t| t.name.as_str());
         self.member.dispatch(tool, input, request_id, Some((self.call, self.namespaces)))
+    }
+}
+
+/// A pairing's ID with its dashes: suggestions name it without them.
+fn whole_id(id: &str) -> String {
+    match (id.len(), id.is_ascii()) {
+        (32, true) => [&id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]].join("-"),
+        _ => id.to_owned(),
     }
 }
 
@@ -1432,10 +1466,7 @@ fn tunnel_loop(
                     let served = namespaces.map(<[String]>::to_vec);
                     let number = call.call;
                     let reply = server.ask(library, wire, move |member| {
-                        member.env.transport.until(Some(came + crate::through::ANSWER));
-                        let reply = answer_call(member, &call, served.as_deref());
-                        member.env.transport.until(None);
-                        reply
+                        answer_until(Some(came + crate::through::ANSWER), member, &call, served.as_deref())
                     })?;
                     Some((number, reply))
                 }

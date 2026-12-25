@@ -1806,7 +1806,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func policy() throws  -> Policy
     
     /**
-     * Open proposals of a namespace (JSON array).
+     * Open proposals of a namespace (JSON array). One of several records (`colophon.suggest`) that a chat app asked for
+     * also has `chatApp` (`id`, and what it `callsItself`: its own claim) and `list` (`id`, `title`) as a person may be
+     * shown them. The same words in its `payload` are as they were signed: never show those.
      */
     func proposalsJson(namespace: String) throws  -> String
     
@@ -2050,6 +2052,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginLink(prior: [ByteString], toSigning: Data, termsJson: String, notBeforeMs: Int64, expiresMs: Int64) throws  -> AccountAction
     
     /**
+     * Prepare the next missing group of a list. Sign its steps and pass them to `finish_list_group`. No steps: nothing
+     * is missing, or the list is refused, and `ToolList.answer` is ready.
+     */
+    func beginListGroup(list: ToolList, entropy: Data) throws  -> [AccountSigningStep]
+    
+    /**
      * Abort a pass with `home`: the outstanding request is forgotten and a late answer refused.
      */
     func exchangeAbort(home: String) throws  -> Report
@@ -2068,6 +2076,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Ask when a pass is done, before the next one starts.
      */
     func exchangeHistoryRead(home: String) throws  -> Bool
+    
+    /**
+     * Finish the group begun last. Store what it returns, then say so with `ToolList.kept`, before the next.
+     */
+    func finishListGroup(list: ToolList, signatures: [Signature]) throws  -> Written
     
     /**
      * Finish a paired suggestion once, with the engine that prepared it.
@@ -2135,11 +2148,25 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func streamClient(home: String, config: StreamConfig, cursor: String?) throws  -> HomeStream
     
     /**
+     * Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
+     * signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+     * `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
+     */
+    func beginToolList(tool: String, namespace: String, inputJson: String, pairing: String, name: String) throws  -> ToolList
+    
+    /**
      * Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
      * are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
-     * otherwise refuse every new one. An ID that was forgotten is new again.
+     * otherwise refuse every new one. An ID that was forgotten is new again. `name` is what the chat app calls
+     * itself: in a 1.0 library the suggestion then says who asked, on every device.
      */
-    func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data) throws  -> ToolProposal
+    func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data, name: String?) throws  -> ToolProposal
+    
+    /**
+     * [`library_tools_begin`] with this library in view: in a 1.0 library a chat app that may suggest is also offered,
+     * for each section, a tool that suggests several changes at once. Its step has `list`.
+     */
+    func beginTools(body: Data, toolsJson: String, mayPropose: Bool) throws  -> ToolsStep
     
     /**
      * Restore this member's private ledger after loading records. A reservation
@@ -3619,7 +3646,9 @@ open func policy()throws  -> Policy  {
 }
     
     /**
-     * Open proposals of a namespace (JSON array).
+     * Open proposals of a namespace (JSON array). One of several records (`colophon.suggest`) that a chat app asked for
+     * also has `chatApp` (`id`, and what it `callsItself`: its own claim) and `list` (`id`, `title`) as a person may be
+     * shown them. The same words in its `payload` are as they were signed: never show those.
      */
 open func proposalsJson(namespace: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -4231,6 +4260,21 @@ open func beginLink(prior: [ByteString], toSigning: Data, termsJson: String, not
 }
     
     /**
+     * Prepare the next missing group of a list. Sign its steps and pass them to `finish_list_group`. No steps: nothing
+     * is missing, or the list is refused, and `ToolList.answer` is ready.
+     */
+open func beginListGroup(list: ToolList, entropy: Data)throws  -> [AccountSigningStep]  {
+    return try  FfiConverterSequenceTypeAccountSigningStep.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_list_group(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeToolList_lower(list),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Abort a pass with `home`: the outstanding request is forgotten and a late answer refused.
      */
 open func exchangeAbort(home: String)throws  -> Report  {
@@ -4273,6 +4317,20 @@ open func exchangeHistoryRead(home: String)throws  -> Bool  {
     uniffi_colophon_ffi_fn_method_accountengine_exchange_history_read(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(home),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Finish the group begun last. Store what it returns, then say so with `ToolList.kept`, before the next.
+     */
+open func finishListGroup(list: ToolList, signatures: [Signature])throws  -> Written  {
+    return try  FfiConverterTypeWritten_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_finish_list_group(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeToolList_lower(list),
+        FfiConverterSequenceTypeSignature.lower(signatures),uniffiCallStatus
     )
 })
 }
@@ -4434,11 +4492,31 @@ open func streamClient(home: String, config: StreamConfig, cursor: String?)throw
 }
     
     /**
+     * Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
+     * signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+     * `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
+     */
+open func beginToolList(tool: String, namespace: String, inputJson: String, pairing: String, name: String)throws  -> ToolList  {
+    return try  FfiConverterTypeToolList_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_tool_list(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(tool),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(inputJson),
+        FfiConverterString.lower(pairing),
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
      * are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
-     * otherwise refuse every new one. An ID that was forgotten is new again.
+     * otherwise refuse every new one. An ID that was forgotten is new again. `name` is what the chat app calls
+     * itself: in a 1.0 library the suggestion then says who asked, on every device.
      */
-open func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data)throws  -> ToolProposal  {
+open func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data, name: String?)throws  -> ToolProposal  {
     return try  FfiConverterTypeToolProposal_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_begin_tool_proposal(
@@ -4447,7 +4525,24 @@ open func beginToolProposal(tool: String, inputJson: String, pairing: String, re
         FfiConverterString.lower(inputJson),
         FfiConverterString.lower(pairing),
         FfiConverterOptionString.lower(requestId),
-        FfiConverterData.lower(entropy),uniffiCallStatus
+        FfiConverterData.lower(entropy),
+        FfiConverterOptionString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`library_tools_begin`] with this library in view: in a 1.0 library a chat app that may suggest is also offered,
+     * for each section, a tool that suggests several changes at once. Its step has `list`.
+     */
+open func beginTools(body: Data, toolsJson: String, mayPropose: Bool)throws  -> ToolsStep  {
+    return try  FfiConverterTypeToolsStep_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_tools(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(body),
+        FfiConverterString.lower(toolsJson),
+        FfiConverterBool.lower(mayPropose),uniffiCallStatus
     )
 })
 }
@@ -8193,6 +8288,158 @@ public func FfiConverterTypeSessionEndpoint_lift(_ handle: UInt64) throws -> Ses
 #endif
 public func FfiConverterTypeSessionEndpoint_lower(_ value: SessionEndpoint) -> UInt64 {
     return FfiConverterTypeSessionEndpoint.lower(value)
+}
+
+
+
+
+
+
+/**
+ * A list of suggestions while it is made: `AccountEngine.begin_tool_list` checks all of it, then its groups are signed
+ * and stored one at a time (`begin_list_group`, `finish_list_group`, `kept`), and `answer` is what the chat app gets.
+ */
+public protocol ToolListProtocol: AnyObject, Sendable {
+    
+    /**
+     * The answer to the message. A list that stopped halfway says why (`reason`, `detail`) and which groups are there;
+     * the same request again makes the others. With no reason while a group is missing, it is `unfinished`.
+     */
+    func answer(callIdJson: String, reason: String?, detail: String?) throws  -> String
+    
+    /**
+     * The last finished group is stored: the answer may say so. Without this it never does.
+     */
+    func kept() throws 
+    
+}
+/**
+ * A list of suggestions while it is made: `AccountEngine.begin_tool_list` checks all of it, then its groups are signed
+ * and stored one at a time (`begin_list_group`, `finish_list_group`, `kept`), and `answer` is what the chat app gets.
+ */
+open class ToolList: ToolListProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_colophon_ffi_fn_clone_toollist(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_colophon_ffi_fn_free_toollist(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The answer to the message. A list that stopped halfway says why (`reason`, `detail`) and which groups are there;
+     * the same request again makes the others. With no reason while a group is missing, it is `unfinished`.
+     */
+open func answer(callIdJson: String, reason: String?, detail: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_toollist_answer(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(callIdJson),
+        FfiConverterOptionString.lower(reason),
+        FfiConverterOptionString.lower(detail),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The last finished group is stored: the answer may say so. Without this it never does.
+     */
+open func kept()throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_toollist_kept(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeToolList: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = ToolList
+
+    public static func lift(_ handle: UInt64) throws -> ToolList {
+        return ToolList(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: ToolList) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolList {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: ToolList, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolList_lift(_ handle: UInt64) throws -> ToolList {
+    return try FfiConverterTypeToolList.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolList_lower(_ value: ToolList) -> UInt64 {
+    return FfiConverterTypeToolList.lower(value)
 }
 
 
@@ -15647,12 +15894,21 @@ public struct ToolsStep: Equatable, Hashable {
     public let namespace: String
     public let name: String
     public let propose: Bool
+    /**
+     * Several suggestions at once, only from `AccountEngine.begin_tools`: make them with
+     * `begin_tool_list`, not as one proposal.
+     */
+    public let list: Bool
     public let inputJson: String
     public let requestId: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(answered: Bool, answer: String, callIdJson: String, tool: String, namespace: String, name: String, propose: Bool, inputJson: String, requestId: String?) {
+    public init(answered: Bool, answer: String, callIdJson: String, tool: String, namespace: String, name: String, propose: Bool, 
+        /**
+         * Several suggestions at once, only from `AccountEngine.begin_tools`: make them with
+         * `begin_tool_list`, not as one proposal.
+         */list: Bool, inputJson: String, requestId: String?) {
         self.answered = answered
         self.answer = answer
         self.callIdJson = callIdJson
@@ -15660,6 +15916,7 @@ public struct ToolsStep: Equatable, Hashable {
         self.namespace = namespace
         self.name = name
         self.propose = propose
+        self.list = list
         self.inputJson = inputJson
         self.requestId = requestId
     }
@@ -15687,6 +15944,7 @@ public struct FfiConverterTypeToolsStep: FfiConverterRustBuffer {
                 namespace: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 propose: FfiConverterBool.read(from: &buf), 
+                list: FfiConverterBool.read(from: &buf), 
                 inputJson: FfiConverterString.read(from: &buf), 
                 requestId: FfiConverterOptionString.read(from: &buf)
         )
@@ -15700,6 +15958,7 @@ public struct FfiConverterTypeToolsStep: FfiConverterRustBuffer {
         FfiConverterString.write(value.namespace, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterBool.write(value.propose, into: &buf)
+        FfiConverterBool.write(value.list, into: &buf)
         FfiConverterString.write(value.inputJson, into: &buf)
         FfiConverterOptionString.write(value.requestId, into: &buf)
     }
@@ -24247,7 +24506,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_policy() != 6937) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_proposals_json() != 10487) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_proposals_json() != 45553) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_provide_prf() != 42015) {
@@ -24376,6 +24635,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_link() != 48167) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_list_group() != 55733) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_abort() != 46978) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24383,6 +24645,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_history_read() != 36917) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_finish_list_group() != 41913) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal() != 60281) {
@@ -24418,7 +24683,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_stream_client() != 28099) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() != 16928) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_list() != 61368) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() != 8095) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tools() != 57368) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_restore_tool_ledger() != 20310) {
@@ -24755,6 +25026,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_homestream_unsubscribe() != 16884) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_toollist_answer() != 55886) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_toollist_kept() != 64608) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_toolproposal_answer() != 27118) {

@@ -705,6 +705,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static func from(_ name: String, part: String) -> String { "From \(name), in \(part)" }
         /// A suggester the library has no name for.
         public static let unknownSuggester = "an app or agent you let in"
+        /// A chat app that asked through a device or agent. Its name is only what it says.
+        public static func chatApp(_ name: String, through suggester: String) -> String {
+            "a chat app that calls itself “\(name)”, through \(suggester)"
+        }
         /// A row that can't be accepted, with why.
         public static let cannotAccept = "You can decline this suggestion. It can’t be accepted here."
         public static func kind(_ kind: String) -> String {

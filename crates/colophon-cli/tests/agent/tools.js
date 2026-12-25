@@ -2,11 +2,11 @@
 let next = 0, buffered = "", greeted = 0;
 const waiting = new Map(), told = [];
 const say = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
-const library = (of, tool, input, requestId) =>
+const library = (of, tool, input, requestId, list = {}) =>
   new Promise((done) => {
     const id = `lib-${++next}`;
     waiting.set(id, done);
-    say({ id, method: "colophon/call", params: { message: of, tool, input, requestId } });
+    say({ id, method: "colophon/call", params: { message: of, tool, input, requestId, ...list } });
   });
 
 async function answer({ id, method, params }) {
@@ -26,6 +26,7 @@ async function answer({ id, method, params }) {
     case "who": return text({ meta: params._meta, greeted, id, told, secrets: Object.keys(process.env).filter((k) => k.startsWith("COLOPHON_")) });
     case "ask":
       while (a.ever) await library(id, a.tool, a.input);
+      if (a.list) return text(await library(id, undefined, undefined, undefined, a.list));
       return text(await library(a.message ?? id, a.tool, a.input, a.requestId));
     case "die": process.exit(1);
     case "sleep": setTimeout(() => say({ id, result: text({ late: true }) }), a.ms); return null;
