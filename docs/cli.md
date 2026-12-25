@@ -124,8 +124,10 @@ access to `notes` can read the records. Save an inbox cursor to resume after
 that operation in the current fold. `--watch` looks again after 30 seconds and
 waits longer each time nothing came; see "Watching and the call allowance". To use
 `sign`, both `request` and `approve` take `--service <audience> --purposes <p,...>`.
-With namespace flags, approval caps access per namespace. With neither flag it
-allows the requested records at up to read or write. `members` shows the SDK’s
+`approve` gives only what its line names: `--service` alone gives no records, and record flags
+(`--read`, `--propose`, `--write`) alone give no service. Name both to give both. With no flag that
+names access it gives the records as asked, and no service. A key that asked with `--sessions` may
+start short sessions of its own at the service; `--no-sessions` gives the service without them. `members` shows the SDK’s
 aggregate record access.
 
 An agent's or a server's access ends after 30 days unless `approve` names another time
@@ -1145,8 +1147,8 @@ asking. The first command after approval lets it in by itself.
 
 `approve` shows what the request asks for in words (the parts it would change, suggest
 changes to or read, and until when), any kinds outside what agents are offered by default, and
-what it would not give (a service it asked to sign for, unless `--service` names it), then
-asks. A part the library does not keep yet is refused with the exact `namespace add` command.
+what it asked for and would not get, then asks. `--json` answers with `asked`, `granted` and
+`notGiven`. Naming a service, purpose or part the request did not ask for is refused. A part the library does not keep yet is refused with the exact `namespace add` command.
 
 | Command | What it says |
 | --- | --- |
