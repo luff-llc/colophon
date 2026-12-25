@@ -20121,7 +20121,16 @@ public protocol CloseAsideSessionHost: AnyObject, Sendable {
     
     func store(stores: [Store]) throws 
     
+    /**
+     * Sync the closing library with all its homes, and bring its engine up to date with the storage.
+     */
     func publish() throws 
+    
+    /**
+     * Send this upload to the library's home as it is and return the answer. Nothing is stored
+     * before each home has accepted it.
+     */
+    func sendClose(request: HttpRequest) throws  -> HttpAnswer
     
 }
 
@@ -20247,6 +20256,31 @@ fileprivate struct UniffiCallbackInterfaceCloseAsideSessionHost {
                 writeReturn: writeReturn,
                 lowerError: FfiConverterTypeAccountError_lower
             )
+        },
+        sendClose: { (
+            uniffiHandle: UInt64,
+            request: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> HttpAnswer in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCloseAsideSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.sendClose(
+                     request: try FfiConverterTypeHttpRequest_lift(request)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeHttpAnswer_lower($0) }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
         }
     )
 
@@ -20350,7 +20384,17 @@ public protocol CombineSessionHost: AnyObject, Sendable {
     
     func store(kept: Bool, stores: [Store]) throws 
     
+    /**
+     * Sync one library with all its homes. For the closing library, bring its signer and every
+     * reader up to date with the storage afterwards.
+     */
     func publish(kept: Bool) throws 
+    
+    /**
+     * Send this upload to the closing library's home as it is and return the answer. Nothing is
+     * stored before each home has accepted it.
+     */
+    func sendClose(request: HttpRequest) throws  -> HttpAnswer
     
 }
 
@@ -20530,6 +20574,31 @@ fileprivate struct UniffiCallbackInterfaceCombineSessionHost {
 
             
             let writeReturn = { () }
+            uniffiTraitInterfaceCallWithError(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn,
+                lowerError: FfiConverterTypeAccountError_lower
+            )
+        },
+        sendClose: { (
+            uniffiHandle: UInt64,
+            request: RustBuffer,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> HttpAnswer in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceCombineSessionHost.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return try uniffiObj.sendClose(
+                     request: try FfiConverterTypeHttpRequest_lift(request)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeHttpAnswer_lower($0) }
             uniffiTraitInterfaceCallWithError(
                 callStatus: uniffiCallStatus,
                 makeCall: makeCall,
@@ -24565,7 +24634,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_store() != 24528) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_publish() != 47569) {
+    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_publish() != 17201) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_closeasidesessionhost_send_close() != 26962) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_combinesessionhost_sign() != 36131) {
@@ -24583,7 +24655,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_combinesessionhost_store() != 49686) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() != 35896) {
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_publish() != 49430) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_combinesessionhost_send_close() != 8924) {
         return InitializationResult.apiChecksumMismatch
     }
 

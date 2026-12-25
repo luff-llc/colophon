@@ -1492,8 +1492,9 @@ import os
             try await recordClose(source, pair: pair, head: closed)
         } catch {
             Self.trace("close: failed (\(Self.kind(of: error))); reading the earlier library again for a freeze left on disk")
-            // A close writes the earlier library even when it fails (a signed freeze can stay on disk): a reader held
-            // from before doesn't see that, so the next read opens anew. If the freeze survived, offer only its retry.
+            // A close writes the earlier library even when it fails (its successor, or a freeze the home has already
+            // taken): a reader held from before doesn't see that, so the next read opens anew. If the freeze is on
+            // disk, offer only its retry.
             dropAsideReaders()
             _ = try? await reopenKept(pair)
             throw error

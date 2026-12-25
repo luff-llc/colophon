@@ -16,7 +16,8 @@
 //! member's key that it belongs to that library (a `colophon.membership` call for the relay's
 //! checker). A library with no paid access is refused there; `colophon mcp` on this machine needs
 //! no relay and stays free. A pairing reads; with `--propose` it may also suggest changes the
-//! person accepts later. Nothing written through a relay pairing is applied at once: write
+//! person accepts later. With `--through`, an app's own program brings the tools and asks for the library here
+//! ([`crate::through`]). Nothing written through a relay pairing is applied at once: write
 //! tools are never served here.
 //!
 //! The wire contract (paths, headers, the `marginalia-sealed-v1` sealing and the pairing proof)
@@ -27,6 +28,7 @@ use crate::dir::{hex, select_member};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
 use crate::mcp::{Called, MemberTools, Server, Surface};
+use crate::through::{Answered, Door, Through};
 use colophon_agent::Brief;
 use colophon_core::domain::Spec;
 use colophon_core::gateway::{
@@ -216,6 +218,23 @@ impl Pairings {
         }
     }
 
+    /// The tools of the program `command` that the person let this pairing use.
+    fn app_tools(&self, id: &str, command: &str) -> Vec<String> {
+        if !gateway::valid_id(id) {
+            return Vec::new();
+        }
+        let given = self.read_json(&format!("app-{id}")).filter(|v| v["command"] == command);
+        given.map(|v| names(&v["tools"])).unwrap_or_default()
+    }
+
+    fn let_app(&self, id: &str, command: &str, tools: &[String]) -> CliResult<()> {
+        let mut all = self.app_tools(id, command);
+        all.extend(tools.iter().cloned());
+        all.sort();
+        all.dedup();
+        self.write_json(&format!("app-{id}"), &json!({"command": command, "tools": all}))
+    }
+
     /// Ends an approved pairing now.
     pub fn revoke(&self, id: &str, now: i64) -> CliResult<Value> {
         self.core().revoke(id, now).map_err(cli)
@@ -239,6 +258,62 @@ fn writes(dir: &crate::dir::MemberDir, namespace: &str) -> bool {
 /// Said before the person approves, in this program's own words, whatever the relay sends.
 const RELAY_READS: &str = "The relay can read what it asks for and what it gets.";
 
+/// Said beside it while the relay server serves an app's own tools (`--through`).
+fn app_answers(app: Option<&App>) -> String {
+    app.map_or_else(String::new, |a| format!(
+        " It will use the program {:?} on this computer. It can do whatever that program allows, such as changing files or \
+         sending things: what you allow here limits only your library. The relay could ask for it too. Tools: {}. A new tool \
+         needs another yes, but what a tool does can change without one.",
+        a.command,
+        a.tools.as_ref().map_or_else(|| "not known yet".into(), |t| t.join(", ")),
+    ))
+}
+
+/// The person's yes to the program and the tools just shown.
+fn agree(env: &mut Env, yes: bool) -> CliResult<()> {
+    crate::owner::ask(env, yes, "Let this chat app use that program? [y/N] ", "nothing was allowed, and the request still waits")
+}
+
+/// The program whose tools the running relay server serves, from its status.
+struct App {
+    command: String,
+    /// None while it starts.
+    tools: Option<Vec<String>>,
+}
+
+fn names(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+}
+
+impl App {
+    fn of(server: Option<&Value>) -> Option<App> {
+        let v = &server?["through"];
+        Some(App { command: v["command"].as_str()?.to_string(), tools: v["tools"].is_array().then(|| names(&v["tools"])) })
+    }
+
+    /// Its tools that the person hasn't let this pairing use.
+    fn new_tools(&self, pairings: &Pairings, id: &str) -> Vec<String> {
+        let given = pairings.app_tools(id, &self.command);
+        self.tools.iter().flatten().filter(|t| !given.contains(t)).cloned().collect()
+    }
+}
+
+/// What the program behind `--through` may do for a pairing, read again at each look.
+struct AppDoor<'a> {
+    pairings: &'a Pairings,
+    command: String,
+    now: i64,
+}
+
+impl Door for AppDoor<'_> {
+    fn live(&mut self, pairing: &str) -> bool {
+        self.pairings.core().live(pairing, self.now)
+    }
+    fn tools(&mut self, pairing: &str) -> Vec<String> {
+        self.pairings.app_tools(pairing, &self.command)
+    }
+}
+
 /// The relay's own sentence, marked as such.
 fn relay_says(note: &str) -> String {
     if note.is_empty() { String::new() } else { format!(" The relay says: {note:?}.") }
@@ -251,6 +326,11 @@ fn place(returns_to: &str) -> String {
         Some(scheme) => format!("an app on that device ({scheme})"),
         None => returns_to.to_string(),
     }
+}
+
+/// The command that lets a pairing use more tools of a program.
+fn tools_command(tools: &[String], id: &str) -> String {
+    format!("`colophon mcp-approve --tools {} {id}`", tools.join(","))
 }
 
 /// `, may save in …` for a pairing that may.
@@ -282,6 +362,8 @@ pub fn command(
     let mut days = DEFAULT_DAYS;
     let mut wait = None;
     let mut code = None;
+    let mut tools: Option<Vec<String>> = None;
+    let mut yes = false;
     let mut positional = Vec::new();
     let mut it = rest.iter();
     while let Some(a) = it.next() {
@@ -292,7 +374,9 @@ pub fn command(
         };
         match a.as_str() {
             "--propose" => allowed.propose = true,
+            "--yes" => yes = true,
             "--save" => allowed.save = value()?.split(',').map(|n| n.trim().to_string()).collect(),
+            "--tools" => tools = Some(value()?.split(',').map(|n| n.trim().to_string()).collect()),
             "--days" => {
                 days = value()?
                     .parse()
@@ -314,13 +398,20 @@ pub fn command(
             _ => positional.push(a.clone()),
         }
     }
+    let app = App::of(pairings.server().as_ref());
     let mut ends = now + days * DAY_MS;
     if let Some(m) = member_end(&dir) {
         ends = ends.min(m);
     }
     match name {
         "mcp-pairings" => {
-            let list = pairings.list(now);
+            let mut list = pairings.list(now);
+            if let Some(app) = &app {
+                for p in list.iter_mut().filter(|p| p["state"] == "approved") {
+                    let id = p["id"].as_str().unwrap_or_default().to_string();
+                    p["app"] = json!({"command": app.command, "tools": pairings.app_tools(&id, &app.command), "newTools": app.new_tools(&pairings, &id)});
+                }
+            }
             let text = if list.is_empty() {
                 "No chat apps have access.".to_string()
             } else {
@@ -334,7 +425,7 @@ pub fn command(
                             p["code"].as_str().unwrap_or("?")
                         ),
                         _ => format!(
-                            "{}  {}  until {}{}{}",
+                            "{}  {}  until {}{}{}{}",
                             p["name"].as_str().unwrap_or("?"),
                             p["id"].as_str().unwrap_or("?"),
                             p["ends"].as_str().map(crate::words::day_text).unwrap_or_else(|| "?".into()),
@@ -343,10 +434,14 @@ pub fn command(
                             } else {
                                 ""
                             },
-                            saves(p)
+                            if app.is_some() { String::new() } else { saves(p) },
+                            match names(&p["app"]["newTools"]) {
+                                n if n.is_empty() => String::new(),
+                                n => format!("; new tools it can't use yet: {} (allow them with {})", n.join(", "), tools_command(&n, p["id"].as_str().unwrap_or("?"))),
+                            }
                         ),
                     })
-                    .chain(list.iter().any(|p| p["state"] == "pending").then(|| RELAY_READS.to_string()))
+                    .chain(list.iter().any(|p| p["state"] == "pending").then(|| format!("{RELAY_READS}{}", app_answers(app.as_ref()))))
                     .collect::<Vec<_>>()
                     .join("\n")
             };
@@ -357,19 +452,57 @@ pub fn command(
             if let Some(n) = allowed.save.iter().find(|n| !writes(&dir, n)) {
                 return Err(CliError::refused("notGranted", &format!("this key can't change anything in {n} itself, so it can't let a chat app save there")));
             }
+            if !approve && (tools.is_some() || yes) {
+                return Err(usage("mcp-deny takes the code and nothing else"));
+            }
+            if let Some(more) = tools {
+                let [id] = positional.as_slice() else {
+                    return Err(usage("mcp-approve --tools <a,b> <pairing id> (mcp-pairings lists them)"));
+                };
+                if wait.is_some() || code.is_some() || allowed != Allowed::default() {
+                    return Err(usage("--tools adds tools to a chat app that has access, and nothing else"));
+                }
+                let Some(app) = &app else {
+                    return Err(CliError::refused("notRunning", "no relay server with --through is running here"));
+                };
+                let Some(p) = pairings.list(now).into_iter().find(|p| p["id"] == id.as_str() && p["state"] == "approved") else {
+                    return Err(CliError::refused("pairingNotFound", "no chat app with access has that pairing ID"));
+                };
+                if let Some(n) = more.iter().find(|n| !app.tools.iter().flatten().any(|t| t == *n)) {
+                    return Err(CliError::refused("unknownTool", &format!("the program has no tool {n:?}")));
+                }
+                pairings.let_app(id, &app.command, &more)?;
+                return Ok(ok(
+                    json!({"ok": true, "pairing": id, "tools": pairings.app_tools(id, &app.command)}),
+                    format!("\"{}\" may now also use {} of the program {:?}.", p["name"].as_str().unwrap_or("?"), more.join(", "), app.command),
+                ));
+            }
+            if app.as_ref().is_some_and(|a| approve && a.tools.is_none()) {
+                return Err(CliError::refused("notRunning", "the program behind the relay server is still starting, so its tools aren't known yet: try again in a moment"));
+            }
+            if app.is_some() && !allowed.save.is_empty() {
+                return Err(CliError::refused("notGranted", "a chat app can't save through the app this relay server runs (`--through`): it reads and, with --propose, suggests"));
+            }
             let v = match (wait, positional.as_slice()) {
                 (Some(secs), []) if approve => {
                     let p = pairings.next_pending(env, secs)?;
                     env.say(&format!(
-                        "A chat app that returns to {} asks for access. It calls itself {:?} ({}). {RELAY_READS}{} Its code: {}",
+                        "A chat app that returns to {} asks for access. It calls itself {:?} ({}). {RELAY_READS}{}{} Its code: {}",
                         place(colophon_core::gateway::sign_in::returns_to(p["redirect"].as_str().unwrap_or("?"))),
                         p["name"].as_str().unwrap_or("?"),
                         p["clientId"].as_str().unwrap_or("?"),
+                        app_answers(app.as_ref()),
                         relay_says(p["client"].as_str().unwrap_or_default()),
                         p["code"].as_str().unwrap_or("?")
                     ));
                     let shown = match code {
-                        Some(c) => c,
+                        Some(c) => {
+                            // A code given beforehand is no yes to what was just shown.
+                            if app.is_some() {
+                                agree(env, yes)?;
+                            }
+                            c
+                        }
                         None => {
                             eprint!("Type the code the chat app shows: ");
                             let mut line = String::new();
@@ -385,22 +518,32 @@ pub fn command(
                     }
                     pairings.answer(&p, true, &allowed, ends)?
                 }
-                (None, [c]) => pairings.decide(c, approve, &allowed, ends, now)?,
+                (None, [c]) => {
+                    if let Some(app) = app.as_ref().filter(|_| approve) {
+                        env.say(app_answers(Some(app)).trim_start());
+                        agree(env, yes)?;
+                    }
+                    pairings.decide(c, approve, &allowed, ends, env.now())?
+                }
                 _ => {
                     return Err(usage(format!(
                         "{name} <code>, or mcp-approve --wait <seconds> [--code <code>]"
                     )))
                 }
             };
+            if let (true, Some(App { command, tools: Some(all) })) = (approve, &app) {
+                pairings.let_app(v["id"].as_str().unwrap_or_default(), command, all)?;
+            }
             let text = if approve {
                 format!(
-                    "Let \"{}\" in until {}{}.{}",
+                    "Let \"{}\" in until {}{}.{}{}",
                     v["name"].as_str().unwrap_or("?"),
                     v["ends"].as_str().map(crate::words::day_text).unwrap_or_else(|| "?".into()),
                     saves(&v),
                     if allowed.save.is_empty() { "" } else {
                         " The library only has the chat app's word for what you asked: undo what you didn't (`agent undo`), or end it with `mcp-revoke`."
-                    }
+                    },
+                    app_answers(app.as_ref())
                 )
             } else {
                 format!("Didn't let \"{}\" in.", v["name"].as_str().unwrap_or("?"))
@@ -723,6 +866,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
     let mut token_file = None;
     let mut origins: Vec<String> = Vec::new();
     let mut hears = false;
+    let mut through = None;
     let mut it = rest.iter();
     while let Some(a) = it.next() {
         let mut value = || {
@@ -742,6 +886,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
                 )
             }
             "--token-file" => token_file = Some(value()?),
+            "--through" if agent.is_none() => through = Some(crate::through::read(&value()?)?),
             "--save" if agent.is_some() => hears = true,
             "--allow-origin" => origins = value()?.split(',').map(str::to_string).collect(),
             "--namespaces" => {
@@ -758,6 +903,9 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
     }
     if agent.is_some() && namespaces.is_some() {
         return Err(usage("the brief names the namespace; leave --namespaces out"));
+    }
+    if through.is_some() && relay.is_none() {
+        return Err(usage("--through goes with --relay: on this computer an agent can start the program itself"));
     }
     if let Some(port) = http {
         if relay.is_some() {
@@ -798,6 +946,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
         end: None,
         ended: false,
         synced: env.now(),
+        through,
     };
     println!("{}", identity.tunnel());
     server.status(&pairings, false, env.now());
@@ -833,9 +982,39 @@ struct Served {
     ended: bool,
     /// The last catch-up with the home.
     synced: i64,
+    /// The app whose tools are served in place of the member's.
+    through: Option<Through>,
 }
 
 impl Served {
+    fn app(&self) -> Option<App> {
+        self.through.as_ref().map(|t| App { command: t.command().into(), tools: t.tools().map(<[String]>::to_vec) })
+    }
+
+    /// Does what the app's program is ready for, and gives the answers. The tools it has go to the pairing commands,
+    /// and whoever runs this server hears which chat apps can't use one yet.
+    fn step_app(&mut self, member: &mut MemberTools, namespaces: Option<&[String]>, pairings: &Pairings, now: i64) -> Vec<Answered> {
+        let Some(through) = &mut self.through else { return Vec::new() };
+        let known = through.tools().map(<[String]>::to_vec);
+        let out = through.step(member, namespaces, &mut AppDoor { pairings, command: through.command().to_string(), now });
+        if through.tools() != known.as_deref() {
+            self.status(pairings, true, now);
+            if let Some(app) = self.app() {
+                for p in pairings.list(now).iter().filter(|p| p["state"] == "approved") {
+                    let id = p["id"].as_str().unwrap_or_default();
+                    let new = app.new_tools(pairings, id);
+                    if !new.is_empty() {
+                        eprintln!(
+                            "colophon mcp: {:?} can't use these tools of the program before you allow them: {}. Allow them with {}.",
+                            p["name"].as_str().unwrap_or("?"), new.join(", "), tools_command(&new, id)
+                        );
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn status(&self, pairings: &Pairings, connected: bool, since: i64) {
         let access = self.access.as_ref().map(|a| {
             json!({"state": format!("{:?}", a.state), "words": access_words(a), "until": a.until})
@@ -843,7 +1022,7 @@ impl Served {
         let _ = pairings.write_json(
             STATUS,
             &json!({"pid": std::process::id(), "connected": connected,
-                "since": colophon_core::v05::write::format_date(since), "access": access}),
+                "since": colophon_core::v05::write::format_date(since), "access": access, "through": self.through.as_ref().map(|t| json!({"command": t.command(), "tools": t.tools()}))}),
         );
     }
 
@@ -949,6 +1128,10 @@ fn connect_once(
     let tunnel = identity.tunnel();
     let result = tunnel_loop(env, &mut socket, pairings, device, member, namespaces, server, &tunnel);
     server.status(pairings, false, env.now());
+    // Nobody hears the answers to this connection's messages any more.
+    for call in server.through.as_mut().map(Through::forget).unwrap_or_default() {
+        let _ = device.answer(call, None, fresh()?);
+    }
     result
 }
 
@@ -980,7 +1163,6 @@ fn tunnel_loop(
     tunnel: &str,
 ) -> CliResult<()> {
     use tungstenite::Message;
-    set_timeout(socket, 1_000);
     let send = |s: &mut Socket, frames: Vec<String>| -> CliResult<()> {
         for f in frames {
             s.send(Message::text(f))
@@ -1004,6 +1186,16 @@ fn tunnel_loop(
             }
             server.follow_standing(&member.session, pairings, now);
         }
+        let answers = server.step_app(member, namespaces, pairings, env.now());
+        if !answers.is_empty() {
+            for (call, reply) in answers {
+                let frame = device.answer(call, reply, fresh()?).map_err(cli)?;
+                send(socket, vec![frame])?;
+            }
+            server.follow_standing(&member.session, pairings, env.now());
+        }
+        // While the app works, its lines are looked at often; the socket waits no longer than that.
+        set_timeout(socket, if server.through.as_ref().is_some_and(Through::busy) { 20 } else { 1_000 });
         let msg = match socket.read() {
             Ok(m) => m,
             Err(tungstenite::Error::Io(e))
@@ -1021,6 +1213,7 @@ fn tunnel_loop(
             Message::Close(_) => return Err(CliError::transport("the relay closed the tunnel")),
             _ => continue,
         };
+        let came = std::time::Instant::now();
         let out = device.receive(&text, env.now(), pairings, &mut Deferred, fresh()?);
         for event in &out.events {
             match event {
@@ -1032,8 +1225,9 @@ fn tunnel_loop(
                     let _ = pairings.write_json(CODE_REPLY, &json!({"code": c}));
                 }
                 GatewayEvent::PairingRequested { name, client, returns_to, code } => eprintln!(
-                    "colophon mcp: a chat app that returns to {} asks for access. It calls itself {name:?}. {RELAY_READS}{} Its code is {code}. Allow it with `colophon mcp-approve {code}`.",
+                    "colophon mcp: a chat app that returns to {} asks for access. It calls itself {name:?}. {RELAY_READS}{}{} Its code is {code}. Allow it with `colophon mcp-approve {code}`.",
                     place(returns_to),
+                    app_answers(server.app().as_ref()),
                     relay_says(client)
                 ),
                 GatewayEvent::Access(a) => {
@@ -1063,8 +1257,15 @@ fn tunnel_loop(
         send(socket, out.frames)?;
         let called = !out.calls.is_empty();
         for call in out.calls {
-            let reply = answer_call(member, &call, namespaces);
-            let frame = device.answer(call.call, reply, fresh()?).map_err(cli)?;
+            let (call, reply) = match &mut server.through {
+                Some(app) => match app.take(call, came) {
+                    Some(answered) => answered,
+                    // Its answer comes from `step_app`, while the tunnel goes on.
+                    None => continue,
+                },
+                None => (call.call, answer_call(member, &call, namespaces)),
+            };
+            let frame = device.answer(call, reply, fresh()?).map_err(cli)?;
             send(socket, vec![frame])?;
         }
         if called {

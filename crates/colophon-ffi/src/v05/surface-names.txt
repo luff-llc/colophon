@@ -309,12 +309,14 @@ WebSocketClient.tick
 WebSocketClient.write_failed
 WebSocketClient.written
 callback:CloseAsideSessionHost.publish
+callback:CloseAsideSessionHost.send_close
 callback:CloseAsideSessionHost.sign
 callback:CloseAsideSessionHost.sign_law
 callback:CloseAsideSessionHost.store
 callback:CombineSessionHost.import_batches
 callback:CombineSessionHost.prove_key
 callback:CombineSessionHost.publish
+callback:CombineSessionHost.send_close
 callback:CombineSessionHost.sign
 callback:CombineSessionHost.sign_law
 callback:CombineSessionHost.store

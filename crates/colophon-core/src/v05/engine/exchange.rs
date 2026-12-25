@@ -1158,33 +1158,22 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut seq = acked + 1;
         while seq <= verified {
-            let mut entries: Vec<Value> = Vec::new();
             let mut envelopes = Vec::new();
             let from = seq;
-            while seq <= verified && entries.len() < PAGE {
+            while seq <= verified && envelopes.len() < PAGE {
                 let Some(b) = branch
                     .get((seq - 1) as usize)
                     .and_then(|d| by_digest.get(d))
                 else {
                     break;
                 };
-                entries.push(serde_json::from_slice(b).map_err(|e| malformed(e.to_string()))?);
                 envelopes.push(b);
                 seq += 1;
             }
-            if entries.is_empty() {
+            if envelopes.is_empty() {
                 break;
             }
-            let receipts = crate::v05::history::home::authority_receipts(
-                envelopes,
-                &self.account.objects().pending,
-            )
-            .into_iter()
-            .take(PAGE)
-            .map(|bytes| serde_json::from_slice::<Value>(bytes))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|e| malformed(e.to_string()))?;
-            let body = canonical(&json!({"from": from, "entries": entries, "receipts": receipts}))?;
+            let body = self.authority_body(from, &envelopes)?;
             self.enqueue(
                 home,
                 Tag::PushAuthority { last: seq - 1 },
@@ -1195,6 +1184,45 @@ impl<S: RecordSource> Engine<S> {
             );
         }
         Ok(())
+    }
+
+    fn authority_body(&self, from: u64, envelopes: &[&Vec<u8>]) -> Result<Vec<u8>> {
+        let values = |list: Vec<&Vec<u8>>| {
+            list.into_iter()
+                .map(|bytes| serde_json::from_slice::<Value>(bytes))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| malformed(e.to_string()))
+        };
+        let mut receipts = crate::v05::history::home::authority_receipts(
+            envelopes.iter().copied(),
+            &self.account.objects().pending,
+        );
+        receipts.truncate(PAGE);
+        canonical(&json!({"from": from, "entries": values(envelopes.to_vec())?, "receipts": values(receipts)?}))
+    }
+
+    /// The upload, to each home, of an entry this account signed ahead
+    /// ([`crate::v05::account::Account::sign_ahead`]) and has not taken in. A home has it when it
+    /// answers 200. These belong to no pass: their answers are not given to the engine.
+    pub fn send_ahead(&self, action: &crate::v05::account::PendingAction) -> Result<Vec<Request>> {
+        self.check_ready()?;
+        let entries = action.signed_entries();
+        let from = entries.first().ok_or_else(|| malformed("the entry is not signed yet"))?.0;
+        let body = self.authority_body(from, &entries.iter().map(|(_, bytes)| bytes).collect::<Vec<_>>())?;
+        self.exchange_homes()
+            .into_iter()
+            .map(|home| {
+                let endpoint = home.endpoints.first().ok_or_else(|| malformed("the home names no endpoint"))?;
+                Ok(Request {
+                    ticket: 0,
+                    url: format!("{}/authority", base_of(endpoint)),
+                    home: home.id,
+                    method: Method::Post,
+                    headers: json_post(),
+                    body: body.clone(),
+                })
+            })
+            .collect()
     }
 
     /// What `home` is owed (§14 `POST /pending`, §17.5 "Submitting"): the transitions and vetoes
