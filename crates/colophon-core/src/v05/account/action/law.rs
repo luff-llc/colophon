@@ -1063,14 +1063,15 @@ impl Account {
         let whom = |rows: &[Value]| -> std::collections::BTreeSet<String> {
             rows.iter().map(|r| json!([r["member"], r["namespace"], r["level"]]).to_string()).collect()
         };
-        let keys = |rows: &[Value]| -> std::collections::BTreeSet<String> {
+        // In one order of fields: the entry and the draft may list a key's in different ones.
+        let keys = |rows: &[Value]| -> std::collections::BTreeSet<Option<Vec<u8>>> {
             rows.iter()
                 .map(|k| {
                     let mut k = k.clone();
                     if let Some(fields) = k.as_object_mut() {
                         fields.remove("proof");
                     }
-                    k.to_string()
+                    crate::v05::encoding::canonical(&k).ok()
                 })
                 .collect()
         };
