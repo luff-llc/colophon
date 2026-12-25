@@ -2,6 +2,7 @@
 //!
 //! * `world.json`: every account's law and the name this device calls it by, every key's public
 //!   half, and proposals waiting out a delay
+//! * `modules/<digest>.json`, `rules/<digest>.json`: the modules installed and the rules laws name
 //! * `keys/<id>`: the secret half of the keys this device holds (hex, file mode 0600)
 //! * `evidence.jsonl`: one signed, chained entry per act
 //!
@@ -21,8 +22,10 @@ use p256::ecdsa::SigningKey;
 use serde_json::{json, Map, Value};
 
 use crate::evidence::{self, Entry};
-use crate::file::{law_json, parse_json, parse_law, FileError};
+use crate::file::{check_law, law_json, parse_json, parse_law, FileError};
 use crate::model::{AccountId, KeyId, Law, Proposal, Statement, Validator, World};
+use crate::modules::installed::Module;
+use crate::rules::{ask, Question, RuleDocument, Says};
 
 #[derive(Clone, Debug)]
 pub struct KeyInfo {
@@ -40,6 +43,9 @@ pub struct AccountInfo {
     /// id it does not derive (model README, "Rules a reader might not guess")
     pub founding: Law,
     pub nonce: String,
+    /// The modules installed, by name, with the digest of the document each came from. Only a
+    /// note of where grants came from: what a module may do is in the law.
+    pub modules: BTreeMap<String, String>,
 }
 
 /// Names are what people type: letters, digits, `.`, `_` and `-`, so each is a command-line word
@@ -204,6 +210,12 @@ impl Store {
                     kind: text_of(&a["kind"], "an account's kind")?,
                     founding,
                     nonce,
+                    modules: a["modules"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(n, d)| Ok((n.clone(), text_of(d, "a module's digest")?)))
+                        .collect::<Result<_, FileError>>()?,
                 },
             );
         }
@@ -272,7 +284,7 @@ impl Store {
             .iter()
             .map(|(id, law)| {
                 let info = self.accounts.get(id).ok_or_else(|| FileError(format!("account {} has no founding record", short(id))))?;
-                Ok((id.clone(), json!({"name": info.name, "kind": info.kind, "law": law_json(law), "founding": law_json(&info.founding), "nonce": info.nonce})))
+                Ok((id.clone(), json!({"name": info.name, "kind": info.kind, "law": law_json(law), "founding": law_json(&info.founding), "nonce": info.nonce, "modules": info.modules})))
             })
             .collect::<Result<_, FileError>>()?;
         let keys: Map<String, Value> = self
@@ -305,6 +317,66 @@ impl Store {
         let tmp = self.dir.join("world.json.tmp");
         fs::write(&tmp, self.world_text()? + "\n").map_err(io)?;
         fs::rename(tmp, Self::path_world(&self.dir)).map_err(io)
+    }
+
+    /// Keep a document under its digest. A document already there is the same one.
+    fn keep(&self, shelf: &str, digest: &str, document: &Value) -> Result<(), FileError> {
+        let dir = self.dir.join(shelf);
+        fs::create_dir_all(&dir).map_err(io)?;
+        let tmp = dir.join(format!("{digest}.tmp"));
+        fs::write(&tmp, evidence::canonical(document) + "\n").map_err(io)?;
+        fs::rename(tmp, dir.join(format!("{digest}.json"))).map_err(io)
+    }
+
+    fn kept(&self, shelf: &str, digest: &str) -> Option<Value> {
+        let path = self.dir.join(shelf).join(format!("{digest}.json"));
+        parse_json(&fs::read_to_string(path).ok()?).ok()
+    }
+
+    /// Keep a module and the rules it brings.
+    pub fn keep_module(&self, document: &Value) -> Result<Module, FileError> {
+        // what is kept is read back as text one day, which can say less than a value
+        let module = Module::read(&parse_json(&evidence::canonical(document))?)?;
+        for rule in module.rules.values() {
+            self.keep("rules", rule.digest(), &rule.to_json())?;
+        }
+        self.keep("modules", &module.digest, document)?;
+        Ok(module)
+    }
+
+    /// A module by its digest, if this device holds it. The file's name is not trusted.
+    pub fn module(&self, digest: &str) -> Option<Module> {
+        let module = Module::read(&self.kept("modules", digest)?).ok()?;
+        (module.digest == digest).then_some(module)
+    }
+
+    /// A rule's document by its digest, if this device holds it. The file's name is not trusted.
+    pub fn rule(&self, digest: &str) -> Option<RuleDocument> {
+        let rule = RuleDocument::read(&self.kept("rules", digest)?).ok()?;
+        (rule.digest() == digest).then_some(rule)
+    }
+
+    /// What every rule named in this world says about this act on this account.
+    pub fn ask(&self, account: &str, act: &str, at: u64) -> Says {
+        let question = Question {
+            act: act.to_owned(),
+            account: account.to_owned(),
+            at,
+        };
+        ask(self.world.rules(), |digest| self.rule(digest), &question)
+    }
+
+    /// What people call a rule here: `scribe/hours`, after the module that brought it.
+    pub fn rule_name(&self, digest: &str) -> String {
+        fs::read_dir(self.dir.join("modules"))
+            .into_iter()
+            .flatten()
+            .filter_map(|file| self.module(file.ok()?.path().file_stem()?.to_str()?))
+            .find_map(|m| {
+                let (name, _) = m.rules.iter().find(|(_, r)| r.digest() == digest)?;
+                Some(format!("{}/{name}", m.name))
+            })
+            .unwrap_or_else(|| short(digest))
     }
 
     /// Make a key on this device, silently.
@@ -372,6 +444,7 @@ impl Store {
                 "a founding law claims no history: revision 0, every grant stamped 0".into(),
             ));
         }
+        check_law(&founding)?;
         let nonce = evidence::hex(&os_random::<16>()?);
         let id = account_id(&founding, &nonce);
         if self.world.accounts.contains_key(&id) {
@@ -385,6 +458,7 @@ impl Store {
                 kind: kind.to_owned(),
                 founding,
                 nonce,
+                modules: BTreeMap::new(),
             },
         );
         Ok(id)
@@ -477,7 +551,7 @@ impl Store {
             found.push(a.clone());
             if let Some(l) = self.world.law(&a) {
                 let mut next = vec![];
-                for v in [&l.use_, &l.sensitive, &l.amend, &l.veto] {
+                for v in [&l.use_, &l.sensitive, &l.amend, &l.veto, &l.recovery] {
                     walk(v, &mut next);
                 }
                 for g in &l.grants {

@@ -27,7 +27,9 @@ colophon-listening = { path = "../colophon-listening" }
 colophon-notes = { path = "../colophon-notes" }
 colophon-saved = { path = "../colophon-saved" }
 colophon-core = { path = "../colophon-core" }
-colophon-law = { path = "../colophon-law" }
+colophon-law = { path = "../colophon-law", default-features = false }
+colophon-rules = { path = "../colophon-rules" }
+colophon-translate = { path = "../colophon-translate" }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true

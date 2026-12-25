@@ -61,14 +61,14 @@ extension ColophonSession {
 }
 
 extension DomainCommand {
-    /// Writes this app's own `library.app` record.
+    /// This app's own `library.app` record. Only the owner's own device writes one; any other app suggests it (`propose`).
     public static func libraryApp(_ app: LibraryApp) throws -> Self {
         let payload = ["id": app.id, "name": app.name, "publisher": app.publisher, "link": app.link]
         return try Self(namespace: "library", kind: "app", payloadJSON: try JSONSerialization.data(withJSONObject: payload))
     }
 
     /// Makes `appID` the default app for `namespace`. Changes no access by itself: the app also needs write on the
-    /// namespace, given on the approve card.
+    /// namespace, given on the approve card. Written by the owner's own device, or suggested.
     public static func libraryDefault(for namespace: String, app appID: String) throws -> Self {
         let payload = ["id": namespace, "app": appID]
         return try Self(namespace: "library", kind: "default", payloadJSON: try JSONSerialization.data(withJSONObject: payload))

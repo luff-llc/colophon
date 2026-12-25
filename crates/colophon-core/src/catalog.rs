@@ -33,14 +33,24 @@ pub const TIERS: CatalogNamespace = CatalogNamespace {
     kinds_json: include_str!("../../../kinds/library.tiers.kinds.json"),
 };
 
+/// How records of one kind read as records of another, declared when the first translation is
+/// installed.
+pub const TRANSLATIONS: CatalogNamespace = CatalogNamespace {
+    namespace: "library.translations",
+    kinds_json: include_str!("../../../kinds/library.translations.kinds.json"),
+};
+
+/// The apps that have used a library, and which one opens each kind of data.
+pub const LIBRARY: &str = "library";
+
 /// Every catalog namespace.
-pub const ALL: [CatalogNamespace; 7] = [
+pub const ALL: [CatalogNamespace; 8] = [
     CatalogNamespace {
         namespace: "connections",
         kinds_json: include_str!("../../../kinds/connections.kinds.json"),
     },
     CatalogNamespace {
-        namespace: "library",
+        namespace: LIBRARY,
         kinds_json: include_str!("../../../kinds/library.kinds.json"),
     },
     DEVICE_DECISIONS,
@@ -50,6 +60,7 @@ pub const ALL: [CatalogNamespace; 7] = [
         kinds_json: include_str!("../../../kinds/library.purchases.kinds.json"),
     },
     TIERS,
+    TRANSLATIONS,
     CatalogNamespace {
         namespace: "reading.projects",
         kinds_json: include_str!("../../../kinds/reading.projects.kinds.json"),
@@ -57,9 +68,9 @@ pub const ALL: [CatalogNamespace; 7] = [
 ];
 
 /// The namespaces a new library declares, the same set the apps' shared flow declares
-/// (`LibraryCatalog.defaultNamespaces` in Swift): every catalog namespace but display names and tiers.
+/// (`LibraryCatalog.defaultNamespaces` in Swift): every catalog namespace but display names, tiers and translations.
 pub fn default_namespaces() -> impl Iterator<Item = CatalogNamespace> {
-    ALL.into_iter().filter(|n| *n != DISPLAY_NAMES && *n != TIERS)
+    ALL.into_iter().filter(|n| ![DISPLAY_NAMES, TIERS, TRANSLATIONS].contains(n))
 }
 
 /// Look up a catalog namespace by name.
@@ -86,6 +97,18 @@ impl CatalogNamespace {
     }
 }
 
+/// The kinds a new library declares where an older one had `carried`: the catalog's own document
+/// where that is a later version. A library never changes a kind it has declared, so moving to a
+/// new one is when its shared kinds catch up.
+pub fn caught_up(name: &str, carried: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let ours = namespace(name).map(|n| n.kinds()).unwrap_or_default();
+    let version = |kind: &serde_json::Value| kind["version"].as_u64().unwrap_or_default();
+    let later = |had: &serde_json::Value| {
+        ours.iter().find(|k| k["name"] == had["name"] && version(k) > version(had)).cloned()
+    };
+    carried.iter().map(|had| later(had).unwrap_or_else(|| had.clone())).collect()
+}
+
 /// The default catalog namespaces a library's declared namespaces lack, in catalog order.
 /// `declared` is `Account::declared_namespaces()`.
 pub fn missing(declared: &serde_json::Value) -> Vec<CatalogNamespace> {
@@ -101,6 +124,7 @@ pub fn missing(declared: &serde_json::Value) -> Vec<CatalogNamespace> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -118,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_leave_out_display_names_and_tiers() {
+    fn defaults_leave_out_what_is_declared_when_first_used() {
         let names: Vec<_> = default_namespaces().map(|n| n.namespace).collect();
         assert_eq!(
             names,
@@ -130,6 +154,29 @@ mod tests {
                 "reading.projects"
             ]
         );
+    }
+
+    #[test]
+    fn a_new_library_takes_the_later_document_of_a_shared_kind() {
+        let kind = |name: &str, version: u64| serde_json::json!({"name": name, "version": version});
+        let carried = [kind("app", 1), kind("default", 9), kind("mine", 1)];
+        let found = caught_up(LIBRARY, &carried);
+        assert_eq!(found[0], namespace(LIBRARY).unwrap().kinds()[0]);
+        assert_eq!(found[1..], carried[1..]);
+        assert_eq!(caught_up("notes", &carried), carried);
+    }
+
+    #[test]
+    fn every_catalog_file_is_listed() {
+        let kinds = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kinds");
+        let mut files: Vec<String> = std::fs::read_dir(kinds)
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().to_str()?.strip_suffix(".kinds.json").map(Into::into))
+            .collect();
+        files.sort();
+        let mut listed: Vec<&str> = ALL.iter().map(|n| n.namespace).collect();
+        listed.sort_unstable();
+        assert_eq!(files, listed);
     }
 
     #[test]

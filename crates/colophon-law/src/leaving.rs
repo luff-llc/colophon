@@ -34,6 +34,9 @@ impl Law {
     /// installs the law. Another id or another holder makes a new grant, and live.
     /// Lean: `Law.stillLeft`.
     pub fn still_left(&self, new: &Law, account: &str, late: &[Departure]) -> Vec<Departure> {
+        if !self.can_change() {
+            return vec![];
+        }
         let had_left = |id: &str, since: u64| {
             late.iter()
                 .any(|d| d.account == account && d.grant == id && d.since == since)
@@ -69,7 +72,9 @@ pub struct LeaveStatement {
 }
 
 /// May these keys, which signed exactly `s`, end that grant? Only its holder may, and needs
-/// nobody's permission. Lean: `mayLeave`.
+/// nobody's permission. A grant that is held with no key at all is everybody's, however it is
+/// written, and nobody's to end: that is looked up in all the laws in force, so leaving an account
+/// out of `seen` opens nothing. Lean: `mayLeave`.
 pub fn may_leave(
     w: &World,
     left: &[Departure],
@@ -82,9 +87,9 @@ pub fn may_leave(
     }
     let seen = w.restrict(&s.seen);
     seen.after(left).law(&s.target).is_some_and(|law| {
-        law.grants
-            .iter()
-            .any(|g| g.id == s.grant && g.since == s.since && speaks(&seen, keys, &g.holder))
+        let mut named = law.grants.iter().filter(|g| g.id == s.grant && g.since == s.since);
+        named.clone().any(|g| speaks(&seen, keys, &g.holder))
+            && !named.any(|g| speaks(w, &[], &g.holder))
     })
 }
 

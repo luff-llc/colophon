@@ -14,17 +14,57 @@ use crate::engine::{CheckpointPolicy, Namespace};
 use crate::model::{Grant, MemberKind as ModelKind, OperationView};
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{verify_history, MemberRecord, Objects, Persisted, Verdict};
-use crate::v05::kinds::FoldContext;
+use crate::v05::kinds::{FoldContext, Writer};
 use crate::v05::members::MemberKind;
 use crate::v05::records::{
     judge_cached, EpochKeys, HeldRecord, JudgeCache, Judgement, Level, Outcome, ProposalState,
-    RecordAuthority,
+    ProposalStatus, RecordAuthority,
 };
 use crate::v05::terms::Access;
-use crate::v05::{malformed, Failure, Result};
+use crate::v05::{malformed, Failure, Reason, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+
+/// What a fold knows of one operation of a kind, at its position. An accepted proposal folds at its
+/// accept's position, and whoever accepted it stands behind it as its author does.
+fn kind_context<'a>(
+    auth: &'a RecordAuthority,
+    proposals: &'a [ProposalStatus],
+    namespace: &str,
+    view: &OperationView,
+    position: &'a (u64, String, String, String),
+) -> FoldContext<'a> {
+    let kind = projected_kind(auth, namespace, view);
+    let accept = kind
+        .filter(|kind| kind.has_writers() && position.2 != view.id)
+        .and_then(|_| {
+            proposals
+                .iter()
+                .find(|p| p.id == view.id && p.namespace == namespace)
+        })
+        .and_then(|p| match &p.state {
+            ProposalState::Accepted { by, authority, .. } => Some((by.as_str(), *authority)),
+            _ => None,
+        });
+    let controls = |member: &str, seq| auth.state().member_is_controller_at(member, seq);
+    FoldContext {
+        kind,
+        controller: kind.is_some()
+            && (controls(&view.author, view.authority.unwrap_or(0))
+                || accept.is_some_and(|(by, seq)| controls(by, seq))),
+        accepter: accept.map(|(by, _)| by),
+        position: Some(position),
+    }
+}
+
+/// A write decided on an older state of the record can be decided again; any other was never right.
+fn broken_rule(kind: &str, why: &str) -> Failure {
+    match why.starts_with("basis:") {
+        true => Failure::Refused(Reason::Outdated),
+        false => malformed(format!("kind {kind}: {why}")),
+    }
+}
 
 // A single-child import uses the child's kind document at the parent's cited authority.
 fn projected_kind<'a>(
@@ -841,22 +881,8 @@ impl Derived {
                 } else {
                     policy.clone()
                 };
-                let kind = projected_kind(&self.auth, &ns, view);
-                let controller = self
-                    .auth
-                    .state()
-                    .member_is_controller_at(&view.author, view.authority.unwrap_or(0));
-                f.fold.append(
-                    dg,
-                    view,
-                    ctx,
-                    FoldContext {
-                        kind,
-                        controller,
-                        position: Some(pos),
-                    },
-                    &step,
-                );
+                let context = kind_context(&self.auth, &self.judgement.proposals, &ns, view, pos);
+                f.fold.append(dg, view, ctx, context, &step);
                 f.admitted.push(view.clone());
                 f.keys.push(pos.clone());
                 applied += 1;
@@ -1009,6 +1035,7 @@ impl Derived {
         name: &str,
         payload: &Value,
         author: &str,
+        level: Level,
     ) -> Result<()> {
         let state = self.auth.state();
         let seq = self.auth.authority_seq();
@@ -1027,10 +1054,15 @@ impl Derived {
         fold.validate(
             kind,
             payload,
-            author,
-            state.member_is_controller_at(author, seq),
+            Writer {
+                author,
+                accepter: None,
+                controller: state.member_is_controller_at(author, seq),
+                unsettled: level == Level::Propose,
+            },
+            None,
         )
-        .map_err(|why| malformed(format!("kind {name}: {why}")))
+        .map_err(|why| broken_rule(name, &why))
     }
 
     fn check_module_acceptance(&self, ns: &str, proposals: &[String]) -> Result<()> {
@@ -1062,7 +1094,12 @@ impl Derived {
     }
 
     /// Check the signed proposals against the current state before either form of acceptance.
-    pub(super) fn check_acceptance(&self, ns: &str, proposals: &[String]) -> Result<()> {
+    pub(super) fn check_acceptance(
+        &self,
+        ns: &str,
+        proposals: &[String],
+        accepter: &str,
+    ) -> Result<()> {
         if self.auth.kinds(ns).is_none() {
             return if self.auth.modules().module(ns).is_some() {
                 self.check_module_acceptance(ns, proposals)
@@ -1107,8 +1144,14 @@ impl Derived {
             .collect();
         items.sort_by(|a, b| a.0.cmp(&b.0));
         let mut trial = fold.clone();
+        let accepts = self
+            .auth
+            .state()
+            .member_is_controller_at(accepter, self.auth.authority_seq());
         for (position, operation, _, _) in &items {
-            let context = self.kind_context(ns, operation, position);
+            let mut context = self.kind_context(ns, operation, position);
+            context.accepter = Some(accepter);
+            context.controller |= accepts;
             let kind = context
                 .kind
                 .ok_or_else(|| malformed("the namespace declares no such kind"))?;
@@ -1116,10 +1159,10 @@ impl Derived {
                 .validate(
                     kind,
                     &operation.payload,
-                    &operation.author,
-                    context.controller,
+                    context.writer(&operation.author),
+                    Some(&context.source(kind, operation)),
                 )
-                .map_err(|detail| malformed(format!("kind {}: {detail}", kind.name)))?;
+                .map_err(|why| broken_rule(&kind.name, &why))?;
             trial.apply_version(operation, context);
         }
         Ok(())
@@ -1131,14 +1174,7 @@ impl Derived {
         view: &OperationView,
         position: &'a (u64, String, String, String),
     ) -> FoldContext<'a> {
-        let seq = view.authority.unwrap_or(0);
-        let state = self.auth.state();
-        let kind = projected_kind(&self.auth, namespace, view);
-        FoldContext {
-            kind,
-            controller: kind.is_some() && state.member_is_controller_at(&view.author, seq),
-            position: Some(position),
-        }
+        kind_context(&self.auth, &self.judgement.proposals, namespace, view, position)
     }
 
     fn ctx_of(&self, author: &str) -> Option<AuthorContext> {

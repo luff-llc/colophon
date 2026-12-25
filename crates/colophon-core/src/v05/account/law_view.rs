@@ -1,11 +1,13 @@
 //! The law in force, in words and as data, for the drafting tools: the CLI's `colophon law` and
 //! the apps' Access page show the same thing. Nothing here signs or changes the account.
 use super::Account;
+use crate::v05::history::law::willing;
 use colophon_law::file::law_json;
 use colophon_law::show::{mermaid, validator_text, Names};
+use colophon_law::model::speaks;
 use colophon_law::{law_keys, preview_all, warnings, Grant, Law, Level, Validator, Warning, World};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A view of the law: data for an app and the same thing in words for a person.
 #[derive(Clone, Debug, PartialEq)]
@@ -223,6 +225,9 @@ fn warning_text(w: &Warning, n: &Labels) -> String {
         Warning::NamesMissingAccount(a) => {
             format!("it names {a}, which this library does not know")
         }
+        Warning::ChangeWaitsOnRule => {
+            "these rules could change only when an installed rule says yes; if it cannot be run, never".into()
+        }
         Warning::VetoOpen => "anyone at all could cancel a waiting change".into(),
         Warning::LockedOut => {
             "no key anywhere could change or recover these rules: you would be locked out".into()
@@ -230,11 +235,66 @@ fn warning_text(w: &Warning, n: &Labels) -> String {
     }
 }
 
+/// The accounts a change is about: the library, and each other one whose law it brings or changes.
+fn touched<'a>(before: &World, after: &'a World, me: &'a str) -> Vec<&'a str> {
+    let others = after.accounts.iter().filter(|(id, law)| *id != me && before.law(id) != Some(*law));
+    std::iter::once(me).chain(others.map(|(id, _)| id.as_str())).collect()
+}
+
+/// A law's doors, by name and by what they are for.
+fn doors(law: &Law) -> [(&'static str, &'static str, &Validator); 5] {
+    [
+        ("use", "do what the rules ask \"use\" for", &law.use_),
+        ("sensitive", "do what the rules ask \"sensitive\" for", &law.sensitive),
+        ("amend", "change these rules", &law.amend),
+        ("veto", "cancel a waiting change", &law.veto),
+        ("recovery", "recover these rules", &law.recovery),
+    ]
+}
+
+/// The model's warnings, and what it does not count as open: a door of these accounts that installed
+/// rules open to anyone whenever they say yes, by themselves or through an account the door names.
+fn warned(after: &World, me: &str, touched: &[&str], n: &Labels) -> Vec<String> {
+    let mut found: Vec<String> = warnings(after, me).iter().map(|w| warning_text(w, n)).collect();
+    let rules = willing(after.rules());
+    for (account, law) in touched.iter().filter_map(|id| Some((*id, after.law(id)?))) {
+        let grants = law.grants.iter().map(|g| (format!("use grant {} ({})", g.id, g.acts.join(", ")), &g.holder));
+        let doors = doors(law).into_iter().map(|(_, what, door)| (what.to_owned(), door));
+        for (what, door) in doors.chain(grants) {
+            if !door.open() && speaks(after, &rules, door) {
+                let of = if account == me { String::new() } else { format!(" of {}", n.account(account)) };
+                let when = if speaks(after, &[], door) { "" } else { " whenever an installed rule says yes" };
+                found.push(format!("anyone at all could {what}{of}{when}"));
+            }
+        }
+    }
+    found
+}
+
+/// What each door of these accounts asks for, where the change has it ask for something else. An
+/// account the change brings had none.
+fn doors_moved(before: &World, after: &World, me: &str, touched: &[&str], n: &Labels) -> Vec<Value> {
+    let mut moved = Vec::new();
+    for (account, law) in touched.iter().filter_map(|id| Some((*id, after.law(id)?))) {
+        let had = before.law(account).map(doors);
+        for (i, (door, _, now)) in doors(law).into_iter().enumerate() {
+            let was = had.as_ref().map(|had| had[i].2);
+            if was == Some(now) {
+                continue;
+            }
+            let was = was.map(|was| validator_text(was, n));
+            let mut row = json!({"door": door, "was": was, "now": validator_text(now, n)});
+            if account != me {
+                row["account"] = json!(account);
+            }
+            moved.push(row);
+        }
+    }
+    moved
+}
+
 fn check(after: &World, me: &str, n: &Labels) -> LawView {
-    let found: Vec<String> = warnings(after, me)
-        .iter()
-        .map(|w| warning_text(w, n))
-        .collect();
+    let found = warned(after, me, &[me], n);
     let text = if found.is_empty() {
         "No warnings.".to_owned()
     } else {
@@ -397,22 +457,54 @@ fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &
         .collect();
     keys.sort();
     keys.dedup();
+    // Asked twice, as an entry is: by the key alone, and with every installed rule saying yes.
+    let rules: Vec<String> = [before, after]
+        .iter()
+        .flat_map(|world| world.rules())
+        .map(|rule| rule.voice().to_owned())
+        .collect();
     let mut changes = Vec::new();
     let mut text = String::new();
     for k in &keys {
-        for (account, allowed, refused) in
-            preview_all(before, after, std::slice::from_ref(k), &acts)
-        {
-            text.push_str(&format!("{} in {}:", n.key(k), n.account(&account)));
+        let alone = preview_all(before, after, std::slice::from_ref(k), &acts);
+        let with_rules = [std::slice::from_ref(k), &rules].concat();
+        let helped = preview_all(before, after, &with_rules, &acts);
+        let of = |found: &[(String, Vec<String>, Vec<String>)], account: &str| {
+            let one = found.iter().find(|(a, ..)| a == account);
+            one.map_or_else(Default::default, |(_, may, no)| (may.clone(), no.clone()))
+        };
+        let accounts: BTreeSet<&String> = alone.iter().chain(&helped).map(|(a, ..)| a).collect();
+        for account in accounts {
+            let (allowed, lost): (Vec<String>, Vec<String>) = of(&alone, account);
+            let (might, refused): (Vec<String>, Vec<String>) = of(&helped, account);
+            let gained = might.into_iter().filter(|act| !allowed.contains(act));
+            let narrowed = lost.into_iter().filter(|act| !refused.contains(act));
+            let on_rule: Vec<String> = gained.chain(narrowed).collect();
+            text.push_str(&format!("{} in {}:", n.key(k), n.account(account)));
             if !allowed.is_empty() {
                 text.push_str(&format!(" newly may {}.", allowed.join(", ")));
+            }
+            if !on_rule.is_empty() {
+                let acts = on_rule.join(", ");
+                text.push_str(&format!(" may {acts} only when an installed rule says yes."));
             }
             if !refused.is_empty() {
                 text.push_str(&format!(" may no longer {}.", refused.join(", ")));
             }
             text.push('\n');
-            changes.push(json!({"key": k, "label": n.key(k), "account": account, "allowed": allowed, "refused": refused}));
+            changes.push(json!({"key": k, "label": n.key(k), "account": account, "allowed": allowed, "onRule": on_rule, "refused": refused}));
         }
+    }
+    let touched = touched(before, after, me);
+    let doors = doors_moved(before, after, me, &touched, n);
+    for door in &doors {
+        let of = |field: &str| door[field].as_str().unwrap_or_default().to_owned();
+        let whose = door["account"].as_str().map_or_else(String::new, |id| format!(" of {}", n.account(id)));
+        text.push_str(&if door["was"].is_null() {
+            format!("{}{whose}, which is new, will ask for {}.\n", of("door"), of("now"))
+        } else {
+            format!("{}{whose} asked for {}, and will ask for {}.\n", of("door"), of("was"), of("now"))
+        });
     }
     // Who may do what today is not all a change can do: every rule that differs is named, so
     // nobody signs one the lines above can't show.
@@ -425,22 +517,118 @@ fn preview(before: &World, after: &World, law: &Law, draft: &Law, me: &str, n: &
     }
     let asks = validator_text(&law.amend, n);
     text.push_str(&format!("Adopting it needs {asks}."));
-    let warned: Vec<String> = warnings(after, me)
-        .iter()
-        .map(|w| warning_text(w, n))
-        .collect();
+    let warned = warned(after, me, &touched, n);
     for w in &warned {
         text.push_str(&format!("\nWarning: {w}"));
     }
     ok(
-        json!({"changes": changes, "rules": rules, "adoptionNeeds": asks, "warnings": warned}),
+        json!({"changes": changes, "rules": rules, "doors": doors, "adoptionNeeds": asks, "warnings": warned}),
         text,
     )
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    fn world(holder: &Value) -> World {
+        let owner = json!({"key": "owner"});
+        let law = json!({
+            "version": 1, "revision": 0, "defaultLevel": "use",
+            "use": owner, "sensitive": owner, "amend": owner, "levels": {},
+            "amendDelay": 0, "veto": "nobody", "recovery": "nobody", "recoveryDelay": 0,
+            "grants": [{"id": "desk", "holder": holder, "acts": ["notes.write"], "passOn": false, "reach": "use", "since": 0}],
+        });
+        let law = colophon_law::file::parse_law(&law).unwrap();
+        World { accounts: BTreeMap::from([("library".to_owned(), law)]) }
+    }
+
+    #[test]
+    fn a_preview_tells_what_depends_on_an_installed_rule() {
+        let names = Labels { keys: BTreeMap::new(), me: "library".into() };
+        let ruled = json!({"atLeast": 2, "of": [{"key": "agent"}, {"rule": "ab".repeat(32), "with": {}}]});
+        let holders = [json!("nobody"), ruled, json!({"key": "agent"})].map(|h| world(&h));
+        // From one holder to another: what the agent may at once, by a rule, and no longer.
+        for (from, to, expect) in [
+            (0, 1, [0, 1, 0]),
+            (1, 2, [1, 0, 0]),
+            (2, 1, [0, 1, 0]),
+            (1, 0, [0, 0, 1]),
+            (0, 2, [1, 0, 0]),
+            (2, 0, [0, 0, 1]),
+        ] {
+            let (before, after) = (&holders[from], &holders[to]);
+            let (law, draft) = (&before.accounts["library"], &after.accounts["library"]);
+            let view = preview(before, after, law, draft, "library", &names);
+            let changes = view.value["changes"].as_array().unwrap();
+            assert_eq!(changes.len(), 1, "{from} to {to}: {changes:?}");
+            assert_eq!(changes[0]["key"], "agent");
+            let found = ["allowed", "onRule", "refused"].map(|k| changes[0][k].as_array().unwrap().len());
+            assert_eq!(found, expect, "{from} to {to}: {}", view.text);
+        }
+    }
+
+    #[test]
+    fn a_door_that_a_rule_opens_by_itself_is_warned_about() {
+        let names = Labels { keys: BTreeMap::new(), me: "library".into() };
+        let rule = json!({"rule": "ab".repeat(32), "with": {}});
+        let warned = |holder: Value| {
+            let found = check(&world(&holder), "library", &names).value["warnings"].clone();
+            found.as_array().unwrap().iter().filter(|w| w.as_str().unwrap().contains("installed rule")).count()
+        };
+        assert_eq!(warned(rule.clone()), 1);
+        assert_eq!(warned(json!({"either": [{"key": "agent"}, rule]})), 1);
+        assert_eq!(warned(json!({"both": [{"key": "agent"}, rule]})), 0);
+        assert_eq!(warned(json!({"key": "agent"})), 0);
+
+        // Nobody gains anything by name, and the preview still says who may change the rules.
+        let before = world(&json!("nobody"));
+        let mut after = before.clone();
+        let amend = &mut after.accounts.get_mut("library").unwrap().amend;
+        *amend = world(&json!({"either": [{"key": "owner"}, rule]})).accounts["library"].grants[0].holder.clone();
+        let (law, draft) = (&before.accounts["library"], &after.accounts["library"]);
+        let view = preview(&before, &after, law, draft, "library", &names);
+        assert_eq!(view.value["doors"][0]["door"], "amend");
+        assert_eq!(view.value["doors"].as_array().unwrap().len(), 1);
+        let warnings = view.value["warnings"].to_string();
+        assert!(warnings.contains("anyone at all could change these rules whenever"), "{warnings}");
+
+        // Nor does it matter which account names the rule: a new one, or one whose rules change.
+        let holder = |v: Value| world(&v).accounts["library"].grants[0].holder.clone();
+        let mut through = before.clone();
+        through.accounts.get_mut("library").unwrap().sensitive =
+            holder(json!({"either": [{"key": "owner"}, {"account": "desk", "level": "use"}]}));
+        let mut desk = before.accounts["library"].clone();
+        desk.grants.clear();
+        let mut kept = through.clone();
+        kept.accounts.insert("desk".into(), desk.clone());
+        desk.use_ = holder(rule.clone());
+        through.accounts.insert("desk".into(), desk);
+        for (before, rows) in [(&before, 6), (&kept, 1)] {
+            let (law, draft) = (&before.accounts["library"], &through.accounts["library"]);
+            let view = preview(before, &through, law, draft, "library", &names);
+            let desks: Vec<_> = view.value["doors"].as_array().unwrap().iter().filter(|d| d["account"] == "desk").collect();
+            assert_eq!(view.value["doors"].as_array().unwrap().len(), rows, "{}", view.text);
+            assert_eq!((&desks[0]["door"], desks[0]["was"].is_null()), (&json!("use"), rows == 6));
+            let warnings = view.value["warnings"].to_string();
+            for what in ["ask \\\"sensitive\\\" for whenever", "ask \\\"use\\\" for of desk whenever"] {
+                assert!(warnings.contains(what), "{what}: {warnings}");
+            }
+        }
+        // One account further, and round in a circle.
+        let through_two = |last: Value| {
+            let mut far = through.clone();
+            let mut table = far.accounts["desk"].clone();
+            table.use_ = holder(last);
+            far.accounts.insert("table".into(), table);
+            far.accounts.get_mut("desk").unwrap().use_ = holder(json!({"account": "table", "level": "use"}));
+            let (law, draft) = (&before.accounts["library"], &far.accounts["library"]);
+            preview(&before, &far, law, draft, "library", &names).value["warnings"].to_string()
+        };
+        assert!(through_two(rule.clone()).contains("sensitive"));
+        assert!(!through_two(json!({"account": "desk", "level": "use"})).contains("installed rule"));
+    }
 
     fn key(k: &str) -> Validator {
         Validator::Key(k.into())
@@ -472,11 +660,11 @@ mod tests {
         law.levels.insert("shop#pay".into(), Level::Use);
         type Edit = fn(&mut Law);
         let edits: [(&str, Edit); 22] = [
-            ("who may use it: both(Ada, Ben) becomes Ada", |l| l.use_ = key("a")),
-            ("who may do sensitive things: both(Ada, Ben) becomes Ada", |l| l.sensitive = key("a")),
-            ("who may change the rules: both(Ada, Ben) becomes Ada", |l| l.amend = key("a")),
-            ("who may cancel a waiting change, beside those who may change the rules: nobody becomes Ada", |l| l.veto = key("a")),
-            ("who may recover it: nobody becomes Ada", |l| l.recovery = key("a")),
+            ("who may use it: both(key Ada, key Ben) becomes key Ada", |l| l.use_ = key("a")),
+            ("who may do sensitive things: both(key Ada, key Ben) becomes key Ada", |l| l.sensitive = key("a")),
+            ("who may change the rules: both(key Ada, key Ben) becomes key Ada", |l| l.amend = key("a")),
+            ("who may cancel a waiting change, beside those who may change the rules: nobody becomes key Ada", |l| l.veto = key("a")),
+            ("who may recover it: nobody becomes key Ada", |l| l.recovery = key("a")),
             ("a change of the rules waits: no wait becomes 1 day", |l| l.amend_delay = 86_400),
             ("a recovery waits: no wait becomes 90 seconds", |l| l.recovery_delay = 90),
             ("a new key must prove it is held: yes becomes no", |l| l.prove_new_keys = false),
@@ -485,7 +673,7 @@ mod tests {
                 l.levels.insert("wipe".into(), Level::Sensitive);
             }),
             ("\"shop#pay\" needs: the use level becomes no level of its own (the use level)", |l| l.levels.clear()),
-            ("grant g: Ada may read, up to the use level, with no end becomes Ben may", |l| l.grants[0].holder = key("b")),
+            ("grant g: key Ada may read, up to the use level, with no end becomes key Ben may", |l| l.grants[0].holder = key("b")),
             ("may read, write", |l| l.grants[0].acts.push("write".into())),
             ("may pass it on", |l| l.grants[0].pass_on = true),
             ("until 1970-01-02T00:00:00Z", |l| l.grants[0].expires = Some(86_400)),
@@ -493,13 +681,13 @@ mod tests {
             ("at most 5 at a time", |l| l.grants[0].cap = Some(5)),
             ("at most 7 in all", |l| l.grants[0].budget = Some(7)),
             ("grant g ends", |l| l.grants.clear()),
-            ("new grant h: Ada may read", |l| {
+            ("new grant h: key Ada may read", |l| {
                 let mut h = l.grants[0].clone();
                 h.id = "h".into();
                 l.grants.push(h);
             }),
             // Two keys of one name: the change is still said, with the key's own id.
-            ("who may change the rules: both(a, b) becomes both(a, b2)", |l| {
+            ("who may change the rules: both(key a, key b) becomes both(key a, key b2)", |l| {
                 l.amend = Validator::both(key("a"), key("b2"));
             }),
             ("grant g:", |l| l.grants[0].expires = Some(u64::MAX)),

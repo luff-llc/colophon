@@ -747,7 +747,8 @@ impl Maker {
                 ("connections", "connection", json!({"id": self.own("connection"), "from": line(&from), "relation": "supports",
                     "to": {"namespace": PROJECTS, "kind": "project", "id": to}, "reason": r.words()}))
             }
-            11 => ("library", "app", json!({"id": self.id(r, "app"), "name": "An app", "publisher": "Someone", "link": "https://example.org/app"})),
+            // Only the owner's own devices write one.
+            11 if !a.limited => ("library", "app", json!({"id": self.id(r, "app"), "name": "An app", "publisher": "Someone", "link": "https://example.org/app"})),
             _ => ("library.purchases", "purchase", json!({"id": self.own("purchase"), "app": "app", "product": "one", "jws": "a.b.c"})),
         })
     }
@@ -937,7 +938,9 @@ impl Library {
                     if !a.may(ns, kind) {
                         continue;
                     }
-                    let propose = a.ai && ([BOOKS, SAVED].contains(&ns) || (ns != PODCASTS && r.once(4)));
+                    // Which apps open a library is written by the owner's own device alone.
+                    let owners = ns == "library" && !a.s.engine.account().is_controller_member(a.s.id());
+                    let propose = owners || a.ai && ([BOOKS, SAVED].contains(&ns) || (ns != PODCASTS && r.once(4)));
                     if ns == PODCASTS && kind == "position" && !a.limited && payload.get("seek").is_none() {
                         a.live(rig, payload);
                     } else {
@@ -946,7 +949,7 @@ impl Library {
                 }
             }
             if r.once(3) {
-                let [no, yes] = self.actors[0].answer(rig, r, &[BOOKS, SAVED, NOTES, "work"]);
+                let [no, yes] = self.actors[0].answer(rig, r, &[BOOKS, SAVED, NOTES, "work", "library"]);
                 answered = [answered[0] + no, answered[1] + yes];
             }
         }
@@ -968,7 +971,7 @@ impl Library {
             answered[usize::from(accept)] += 1;
         }
         // The first library may not have an open suggestion when it moves. The second one may.
-        let spaces: &[&str] = if self.tag == "a" { &[BOOKS, SAVED, NOTES, "work"] } else { &[SAVED, "work"] };
+        let spaces: &[&str] = if self.tag == "a" { &[BOOKS, SAVED, NOTES, "work", "library"] } else { &[SAVED, "work", "library"] };
         let [no, yes] = self.actors[0].answer(rig, r, spaces);
         answered = [answered[0] + no, answered[1] + yes];
         self.send_all(rig);

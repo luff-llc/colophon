@@ -5,16 +5,19 @@
 //! library ([`Account::law_change_from`]), so it judges the change itself and signs no more
 //! than it was shown. Both then build the same body: the change says when it was made and at
 //! which head, and a copy of the library that is at another head refuses it.
-use super::{authority, Account, LawChange, LawEvidence};
+use super::authority::{self, LAW_AMEND, LAW_RECOVER, LAW_VETO};
+use super::{Account, LawChange, LawEvidence};
 use crate::v05::encoding::decode_base64;
 use crate::v05::encoding::bounds;
 use crate::v05::{malformed, require, Result};
-use colophon_law::{file, model};
+use colophon_law::rules::Answer;
+use colophon_law::file;
 use serde_json::{json, Map, Value};
 
-const FIELDS: [&str; 16] = [
+const FIELDS: [&str; 17] = [
     "account", "seq", "head", "change", "law", "keys", "issued", "accounts", "members", "access",
     "removed", "retained", "by", "founded", "links", "proofs",
+    "rules",
 ];
 
 impl LawEvidence {
@@ -58,32 +61,29 @@ impl Account {
     /// Whether these keys together may make this change.
     pub fn law_votes_suffice(&self, change: &LawChange, keys: &[String]) -> bool {
         let st = self.d.auth.state();
-        let (world, law) = (st.world(), st.law_in_force());
+        let world = st.world();
+        let speaks = |door| st.speaks_at(keys, door, self.now_ms) == Answer::Yes;
         match change {
-            LawChange::Amend(_) | LawChange::Propose(_) => model::speaks(&world, keys, &law.amend),
-            LawChange::ProposeRecovery(_) => model::speaks(&world, keys, &law.recovery),
-            LawChange::Cancel => {
-                model::speaks(&world, keys, &law.amend) || model::speaks(&world, keys, &law.veto)
-            }
+            LawChange::Amend(_) | LawChange::Propose(_) => speaks(LAW_AMEND),
+            LawChange::ProposeRecovery(_) => speaks(LAW_RECOVER),
+            LawChange::Cancel => speaks(LAW_VETO),
             LawChange::End => st.permits_at(keys, authority::MEMBER_REMOVE, self.now_ms),
             LawChange::Admit(name) | LawChange::Act(name) => {
                 st.permits_at(keys, name, self.now_ms)
             }
             LawChange::Together(parts) => {
-                let now = u64::try_from(self.now_ms.max(0)).unwrap_or(0) / 1000;
-                parts.iter().all(|(id, act)| model::permits_at(&world, now, keys, id, act))
+                parts.iter().all(|(id, act)| st.answer_in(id, keys, act, self.now_ms) == Answer::Yes)
             }
             LawChange::Leave { account, grant } => world.law(account).is_some_and(|law| {
-                law.grants
-                    .iter()
-                    .any(|g| &g.id == grant && model::speaks(&world, keys, &g.holder))
+                law.grants.iter().any(|g| &g.id == grant && crate::v05::history::law::may_give_up(&world, keys, &g.holder))
             }),
         }
     }
 
-    /// Whether these keys may sign an entry of this kind now (`keyring`, `rekey`, …).
-    pub fn keys_may(&self, act: &str, keys: &[String]) -> bool {
-        self.d.auth.state().permits_at(keys, act, self.now_ms)
+    /// Whether these keys may sign an entry of this kind now (`keyring`, `rekey`, …). Refused
+    /// when that turns on a rule this version cannot run.
+    pub fn keys_may(&self, act: &str, keys: &[String]) -> Result<bool> {
+        self.d.auth.state().decides_at(keys, act, self.now_ms)
     }
 
     /// Whether each owner, as they are once the act `change` is in force, may do `act` alone.
@@ -119,7 +119,7 @@ impl Account {
             "account": self.id().as_str(), "seq": seq, "head": head,
             "keys": evidence.keys, "issued": evidence.issued_ms, "by": evidence.signers[0],
             "members": c.members, "access": c.access, "links": c.links, "removed": c.removed, "retained": c.retained,
-            "founded": c.founded, "proofs": c.proofs,
+            "founded": c.founded, "proofs": c.proofs, "rules": c.rules,
         });
         let (change, law) = match &evidence.change {
             LawChange::Amend(law) => ("amend", Some(law)),
@@ -216,6 +216,7 @@ impl Account {
                 removed: list("removed")?,
                 retained: list("retained")?,
                 proofs,
+                rules: list("rules")?,
             },
             approved: true,
             copies: Vec::new(),
