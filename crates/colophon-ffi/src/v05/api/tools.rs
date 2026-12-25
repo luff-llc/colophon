@@ -13,7 +13,7 @@ use super::fault::AccountError;
 use super::types::{json, wipe, AccountSigningStep};
 use super::{guard, Cell};
 use colophon_core::domain::{Effect, Spec};
-use colophon_core::gateway::mcp::{pairing_tools, Called, PendingCall, Server, Step, Surface};
+use colophon_core::gateway::mcp::{chat_names, from_chat, pairing_tools, Called, PendingCall, Server, Step, Surface};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{CallResult, ToolCall};
 use serde_json::{json, Value};
@@ -53,13 +53,16 @@ record! {
 }
 
 /// Lists the pairing's tools; calls never reach it ([`Server::begin`] hands them back).
-struct Listed(Vec<Spec>);
+struct Listed(Vec<Spec>, Vec<String>);
 impl Surface for Listed {
     fn list(&mut self) -> Vec<Spec> {
         self.0.clone()
     }
     fn call(&mut self, _: &str, _: Value, _: Option<&str>) -> Called {
         Called::Unknown
+    }
+    fn left_out(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.1)
     }
 }
 
@@ -91,27 +94,25 @@ fn pending(call_id_json: &str, tool: &str) -> Result<PendingCall, AccountError> 
 /// The step for one message, over the device's tool list.
 pub(crate) fn begin(body: &[u8], device: &[Spec], may_propose: bool) -> ToolsStep {
     let visible = pairing_tools(device, may_propose, None);
-    let call = match Server::initialized(Listed(visible.clone())).begin(body) {
+    let offered = chat_names(&visible);
+    let call = match Server::initialized(Listed(offered.tools, offered.left_out)).begin(body) {
         Step::Done(answer) => return answered(answer),
         Step::Call(call) => call,
     };
-    let Some(spec) = visible.iter().find(|s| s.name == call.tool) else {
-        let called = if device.iter().any(|s| s.name == call.tool) {
+    let Some(spec) = from_chat(&visible, &call.tool) else {
+        let called = if from_chat(device, &call.tool).is_some() {
             Called::refused("outOfScope", "This tool is not offered to this pairing")
         } else {
             Called::Unknown
         };
         return answered(Some(Server::<Listed>::finish(call, called)));
     };
-    let (namespace, name) = call
-        .tool
-        .split_once("__")
-        .unwrap_or((call.tool.as_str(), ""));
+    let (namespace, name) = spec.name.split_once("__").unwrap_or((spec.name.as_str(), ""));
     ToolsStep {
         answered: false,
         answer: String::new(),
         call_id_json: call.id.to_string(),
-        tool: call.tool.clone(),
+        tool: spec.name.clone(),
         namespace: namespace.to_string(),
         name: name.to_string(),
         propose: spec.effect.unwrap_or(Effect::Read) != Effect::Read,
@@ -307,6 +308,9 @@ mod tests {
             ("reading.books", "list", false)
         );
         assert_eq!(step.input_json, r#"{"a":1}"#);
+        // The name it was offered under means the same tool.
+        let offered = begin(&call("reading_books__list"), &device(), false);
+        assert_eq!((&offered.tool, &offered.namespace, &offered.name), (&step.tool, &step.namespace, &step.name));
         let answer: Value = serde_json::from_str(
             &library_tools_read(step.call_id_json, step.tool, "[1]".into()).unwrap(),
         )
@@ -329,6 +333,7 @@ mod tests {
             answer["result"]["structuredContent"]["reason"],
             "outOfScope"
         );
+        assert_eq!(begin(&call("reading_books__setPlan"), &device(), false).answer, refused.answer);
         let unknown = begin(&call("reading.books__nope"), &device(), true);
         let answer: Value = serde_json::from_str(&unknown.answer).unwrap();
         assert_eq!(answer["error"]["code"], -32602);
@@ -340,6 +345,12 @@ mod tests {
         let step = begin(list, &device(), false);
         let answer: Value = serde_json::from_str(&step.answer).unwrap();
         assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["result"]["tools"][0]["name"], "reading_books__list");
+        assert!(answer["result"].get("_meta").is_none(), "nothing is left out");
+        let mut twice = device();
+        twice.push(Spec { name: "reading_books__list".into(), ..twice[0].clone() });
+        let step = begin(list, &twice, false);
+        assert!(step.answer.contains("colophon/leftOut") && step.answer.contains("reading.books__list: "), "{}", step.answer);
         let note = begin(
             br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
             &device(),

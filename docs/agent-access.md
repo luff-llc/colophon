@@ -255,9 +255,14 @@ colophon mcp                    # serve the same tools over stdio (tools/list, t
 A chat app or a hosted assistant cannot hold a key file or run `colophon`. It reaches the same
 tools through a hosted MCP endpoint (the relay), where the person signs in and one of their devices
 stays the signer: the relay forwards `tools` and `call` to the device or to a member the person
-has enrolled for that purpose, and never holds a key for the account. Tool names, schemas, effects
+has enrolled for that purpose, and never holds a key for the account. Schemas, effects
 and outcomes are identical to the CLI's because both sit on the core dispatcher. The relay's own
 protocol is outside this document.
+
+A tool's name is the CLI's with `_` for every other character than a letter or digit: `reading.saved__items` is
+offered as `reading_saved__items`, since chat apps refuse dots, some of them the whole connection. The device finds
+the tool in its own list, and takes the CLI's name too. A tool is left out when another one would get the same name
+or the name is longer than 64 characters; the list's `_meta["colophon/leftOut"]` says so.
 
 An app can bring its own tools to that endpoint: `colophon mcp --relay <origin> --through <command>`. The
 command is an MCP server on standard input and output (one JSON-RPC message a line) that holds no key.
