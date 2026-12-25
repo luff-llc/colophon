@@ -88,7 +88,8 @@ import Testing
             let body = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
             let reply = await LibraryTools.answer(session: session, body: body, from: .init(pairing: pairing, name: "Ch\u{202E}at",
                 allowed: .init(propose: true, save: [])))
-            let response = try #require(try JSONSerialization.jsonObject(with: try #require(reply)) as? Object)
+            let data = try #require(reply)
+            let response = try #require(try JSONSerialization.jsonObject(with: data) as? Object)
             return try #require(response["result"] as? Object)
         }
         func suggest(_ session: ColophonSession, _ tool: String = "addBook") async throws -> Object {
@@ -118,7 +119,8 @@ import Testing
         let again = device.relaunch()
         await again.restore()
         let repeated = try await suggest(again)
-        #expect(try #require(repeated["groups"] as? [Object]).compactMap { $0["proposal"] as? String } == made)
+        let found = try #require(repeated["groups"] as? [Object]).compactMap { $0["proposal"] as? String }
+        #expect(found == made)
 
         let waiting = try await again.suggestions(in: "reading.books")
         #expect(Set(waiting.map(\.id)) == Set(made))
