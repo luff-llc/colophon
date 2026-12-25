@@ -1,0 +1,650 @@
+//! `colophon mcp --relay <origin> --through <command>`: an app's own tools for chat apps.
+//!
+//! The command is an MCP server on standard input and output, one JSON-RPC message a line. This machine keeps
+//! what the relay server always kept: the pairing, its end, the sealing and the member's key. The program
+//! brings the tools and holds no key: what it needs from the library it asks Colophon for on the same pipe,
+//! and gets exactly what that chat app may have.
+//!
+//! - **Start.** Colophon keeps the program running while the server runs. It sends one `initialize`, one
+//!   `notifications/initialized` and one `tools/list` of its own (its caller's `pairing` is `colophon`), to know
+//!   the tools. It answers each chat app's `initialize` and `ping` itself, so the program gets only `tools/list`
+//!   and `tools/call`, one at a time.
+//! - **Who asks.** Each carries `params._meta["colophon/caller"]`: `pairing` (never given to another chat app),
+//!   `name` (the chat app chose it: to show, not to decide by) and `allowed.propose` (false too where this
+//!   server's own key can't suggest). Every `colophon/…` key a
+//!   chat app sends is dropped, except `colophon/requestId`. A program refuses a message without a caller.
+//! - **Which tools.** Names are `section__tool`, the section in small letters and the app's own ([`tool_name`]):
+//!   the relay drops other names and goes by the section when it checks payment. A person says yes to a program
+//!   and the tools it has then ([`Door::tools`]); one that appears later is neither listed nor called before
+//!   another yes. What a tool does can change without one.
+//! - **The library.** While it answers message 7, the program may send
+//!   `{"jsonrpc":"2.0","id":"a","method":"colophon/call","params":{"message":7,"tool":"notes__get","input":{},"requestId":"…"}}`.
+//!   The result is what `colophon call` prints. It reads, and where the pairing may suggest, a write is kept as a
+//!   suggestion of that chat app; it never writes, even when the member could. A pairing that ended is refused
+//!   there too, and a request ID counts once for each chat app.
+//! - **Time.** A message has [`ANSWER`] from the moment it came, less than a chat app waits. One still in line
+//!   when a fifth of it is left is refused and never passed on. One the program has gets an error, the program
+//!   `notifications/cancelled`, and its late answer is dropped; after two in a row that weren't
+//!   the home's doing the program is started again.
+//!   No library call begins after that time, and no call is ever repeated from here. [`Through::step`] never
+//!   waits for the program, so the tunnel stays open meanwhile.
+//! - **End.** When the program stops, the open message gets an error, and it is started again after a pause that
+//!   doubles up to a minute. To end it, its input is closed; whatever is left of its process group is killed
+//!   [`GRACE`] later, or as soon as the command itself has ended: it has to stay in the foreground. A second
+//!   process in the group does the same when this server is killed.
+//!
+//! What a tool gives back, its `_meta` included, passes unchanged. What the program does outside the library is
+//! its own: Colophon can't see it. It runs as the same user, so "holds no key" is a rule for it that nothing here
+//! enforces. Its standard error goes to this server's as it is. It needs `/bin/sh`.
+use crate::error::{CliError, CliResult};
+use crate::mcp::{call_result, error, Called, MemberTools, Server, Step, Surface, INVALID_PARAMS, INVALID_REQUEST, MAX_LINE, METHOD_NOT_FOUND, PROTOCOL_VERSIONS, REQUEST_ID_META};
+use colophon_core::domain::{Effect, Spec};
+use colophon_core::gateway::{mcp::pairing_tools, GatewayCall};
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+use std::time::{Duration, Instant};
+
+/// How long a message has, from when it came. The relay gives a chat app's request 30 seconds.
+pub const ANSWER: Duration = Duration::from_secs(25);
+/// How long a program has to end by itself once its input is closed.
+pub const GRACE: Duration = Duration::from_secs(2);
+/// The `_meta` key that says who asks.
+pub const CALLER_META: &str = "colophon/caller";
+/// The pause before a program that stopped is started again: the old one is gone by then. It doubles…
+const PAUSE: Duration = Duration::from_secs(3);
+/// …up to this.
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+/// The names of all its tools together, in bytes: they are kept in small files beside the pairings.
+const MAX_NAMES: usize = 3_000;
+/// How many messages wait at most, and how many bytes of them.
+const MAX_LINE_UP: (usize, usize) = (16, 4 << 20);
+/// Ends its own process group once its input closes, which happens however this server ends.
+const WATCH: &str = "while read -r _; do :; done; sleep 2; kill -9 0";
+/// The longest command.
+const MAX_COMMAND: usize = 1_000;
+const BUSY: &str = "The app was still busy with something else, so this wasn't passed on. Nothing was done: ask again.";
+/// JSON-RPC: the program gave no answer.
+const NO_ANSWER: i64 = -32000;
+
+/// What the relay server knows of a pairing. Each look reads it again: the pairing commands run beside the server.
+pub trait Door {
+    /// Whether the pairing still stands.
+    fn live(&mut self, pairing: &str) -> bool;
+    /// The tools of this program that a person let the pairing use.
+    fn tools(&mut self, pairing: &str) -> Vec<String>;
+}
+
+/// A message's answer: the call's number, and what to send (None for a notification).
+pub type Answered = (u64, Option<Value>);
+
+/// Whether a program may offer a tool of this name: `section__tool`, a section in small letters that is not one
+/// of the shared ones.
+pub fn tool_name(name: &str) -> bool {
+    let Some((section, tool)) = name.split_once("__") else { return false };
+    let plain = |s: &str, ok: fn(u8) -> bool| (1..=64).contains(&s.len()) && s.bytes().all(ok);
+    let first = |n: &str| n.split('.').next() == Some(section);
+    section.starts_with(|c: char| c.is_ascii_lowercase())
+        && plain(section, |c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && plain(tool, |c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        && !matches!(section, "library" | "connections" | "colophon" | "agent")
+        && !crate::modules().namespaces().any(first)
+        && !colophon_core::catalog::default_namespaces().any(|d| first(d.namespace))
+}
+
+/// The program behind the relay server.
+pub struct Through {
+    command: String,
+    answer: Duration,
+    running: Option<Running>,
+    /// The number of the last message sent to the program.
+    last: u64,
+    pause: Duration,
+    not_before: Option<Instant>,
+    /// Messages the program was too late with, in a row.
+    late: u32,
+    /// The longest the library took for one call of the message the program has.
+    home: Duration,
+    line: VecDeque<Open>,
+    /// The program has the first message of the line, under this number.
+    with: Option<u64>,
+    /// The tools seen, once it has said them.
+    tools: Option<Vec<String>>,
+}
+
+/// A chat app's message that waits for its answer.
+struct Open {
+    call: GatewayCall,
+    asked: Value,
+    until: Instant,
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Greeting(u64, Instant),
+    Listing(u64, Instant),
+    Ready,
+}
+
+struct Running {
+    child: Child,
+    /// Runs [`WATCH`]; its input closes with this server.
+    watch: Option<Child>,
+    input: Option<SyncSender<String>>,
+    lines: Receiver<Value>,
+    stage: Stage,
+}
+
+impl Running {
+    fn start(command: &str) -> std::io::Result<Self> {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", command]).stdin(Stdio::piped()).stdout(Stdio::piped());
+        // The program holds no key: it isn't told where this one is, nor any other secret of this server's.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("COLOPHON_") {
+                c.env_remove(name);
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // A group of its own, so that ending it ends what the shell started.
+            c.process_group(0);
+        }
+        let mut child = c.spawn()?;
+        let mut watch = Command::new("/bin/sh");
+        watch.args(["-c", WATCH]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            watch.process_group(i32::try_from(child.id()).unwrap_or(0));
+        }
+        let watch = match watch.spawn() {
+            Ok(w) => Some(w),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        };
+        // Few, since the program has one message at a time: one that doesn't read is ended before this is full.
+        let (input, to_write) = sync_channel::<String>(16);
+        if let Some(mut stdin) = child.stdin.take() {
+            std::thread::spawn(move || {
+                for line in to_write {
+                    if stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        // Bounded: a program that talks when nobody asked is held back, and fills no memory here.
+        let (heard, lines) = sync_channel(16);
+        if let Some(stdout) = child.stdout.take() {
+            std::thread::spawn(move || {
+                let mut from = BufReader::new(stdout);
+                loop {
+                    let mut line = Vec::new();
+                    match from.by_ref().take(MAX_LINE as u64 + 1).read_until(b'\n', &mut line) {
+                        Ok(n) if n > 0 && line.len() <= MAX_LINE => {}
+                        // The end, or a line too long to hold: either way nothing more is heard from it.
+                        _ => return,
+                    }
+                    match serde_json::from_slice::<Value>(&line) {
+                        Ok(v) if v.is_object() => {
+                            if heard.send(v).is_err() {
+                                return;
+                            }
+                        }
+                        _ if line.iter().all(u8::is_ascii_whitespace) => {}
+                        _ => eprintln!("colophon mcp: the program printed a line that is no message; its notes belong on standard error"),
+                    }
+                }
+            });
+        }
+        Ok(Self { child, watch, input: Some(input), lines, stage: Stage::Ready })
+    }
+
+    /// Whether it took the message; one that doesn't has stopped reading.
+    fn send(&self, message: &Value) -> bool {
+        self.input.as_ref().is_some_and(|input| input.try_send(format!("{message}\n")).is_ok())
+    }
+
+    /// Whether the command itself has ended. It is not reaped here, so its group can still be named.
+    fn ended(&self) -> bool {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid() {
+            use rustix::process::{waitid, WaitId, WaitIdOptions};
+            let how = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            return !matches!(waitid(WaitId::Pid(pid), how), Ok(None));
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    fn pid(&self) -> Option<rustix::process::Pid> {
+        i32::try_from(self.child.id()).ok().and_then(rustix::process::Pid::from_raw)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.input = None;
+        let until = Instant::now() + GRACE;
+        while Instant::now() < until && !self.ended() {
+            // What it still prints is read, so that it isn't held back from ending.
+            while self.lines.try_recv().is_ok() {}
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        #[cfg(unix)]
+        if let Some(group) = self.pid() {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(watch) = &mut self.watch {
+            let _ = watch.wait();
+        }
+    }
+}
+
+/// Answers the protocol's own messages; the program's tools never come here.
+struct NoTools;
+
+impl Surface for NoTools {
+    fn list(&mut self) -> Vec<Spec> {
+        Vec::new()
+    }
+    fn call(&mut self, _: &str, _: Value, _: Option<&str>) -> Called {
+        Called::Unknown
+    }
+}
+
+impl Open {
+    fn id(&self) -> Value {
+        self.asked["id"].clone()
+    }
+
+    fn method(&self) -> &str {
+        self.asked["method"].as_str().unwrap_or_default()
+    }
+
+    fn over(self) -> Answered {
+        (self.call.call, Some(error(self.id(), INVALID_REQUEST, "this chat app's access has ended")))
+    }
+
+    fn refuse(self, reason: &str, detail: &str) -> Answered {
+        let id = self.id();
+        let answer = if self.method() == "tools/call" {
+            json!({"jsonrpc": "2.0", "id": id, "result": call_result(Err(&json!({"ok": false, "reason": reason, "detail": detail})))})
+        } else {
+            error(id, NO_ANSWER, detail)
+        };
+        (self.call.call, Some(answer))
+    }
+
+    /// What the program gets: the chat app's parameters with our word on who asks.
+    fn params(&self, propose: bool) -> Value {
+        let mut params = self.asked["params"].as_object().cloned().unwrap_or_default();
+        let mut meta = params.get("_meta").and_then(Value::as_object).cloned().unwrap_or_default();
+        meta.retain(|k, _| !k.starts_with("colophon/") || k == REQUEST_ID_META);
+        let from = &self.call.from;
+        meta.insert(CALLER_META.into(), json!({
+            "pairing": from.id, "name": from.name, "allowed": {"propose": propose && from.allowed.propose},
+        }));
+        params.insert("_meta".into(), Value::Object(meta));
+        Value::Object(params)
+    }
+}
+
+impl Through {
+    /// A program, started by the first [`Through::step`].
+    pub fn new(command: &str) -> Self {
+        Self::waiting(command, ANSWER)
+    }
+
+    /// The same, with another time for each message.
+    pub fn waiting(command: &str, answer: Duration) -> Self {
+        Self {
+            command: command.into(), answer, running: None, last: 0, pause: Duration::ZERO, not_before: None, late: 0, home: Duration::ZERO,
+            line: VecDeque::new(), with: None, tools: None,
+        }
+    }
+
+    /// The command, as it was given.
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
+    /// The tools the program offers, once it has said them.
+    pub fn tools(&self) -> Option<&[String]> {
+        self.tools.as_deref()
+    }
+
+    /// Whether a message waits, or the program is starting: [`Through::step`] is then due every few milliseconds.
+    pub fn busy(&self) -> bool {
+        !self.line.is_empty() || self.running.as_ref().is_some_and(|r| !matches!(r.stage, Stage::Ready))
+    }
+
+    /// Takes a message that came at `at`. The protocol's own messages, and all that is no request, are answered
+    /// at once; the others by [`Through::step`].
+    pub fn take(&mut self, call: GatewayCall, at: Instant) -> Option<Answered> {
+        let step = Server::initialized(NoTools).begin(&call.body);
+        let asked: Value = serde_json::from_slice(&call.body).unwrap_or(Value::Null);
+        match step {
+            Step::Call(_) => {}
+            Step::Done(Some(v)) if asked["method"] == "tools/list" && v.get("result").is_some() => {}
+            Step::Done(v) => return Some((call.call, v)),
+        }
+        let bytes: usize = self.line.iter().map(|o| o.call.body.len()).sum();
+        let full = self.line.len() >= MAX_LINE_UP.0 || bytes + call.body.len() > MAX_LINE_UP.1;
+        let open = Open { call, asked, until: at + self.answer };
+        if full {
+            return Some(open.refuse("busy", BUSY));
+        }
+        self.line.push_back(open);
+        None
+    }
+
+    /// Forgets every message in line, when nobody is left to hear the answers. Gives the calls' numbers.
+    pub fn forget(&mut self) -> Vec<u64> {
+        self.cancel("the chat app is gone");
+        self.line.drain(..).map(|o| o.call.call).collect()
+    }
+
+    /// Does what can be done now without waiting for the program, and gives the answers that are ready. It makes
+    /// at most one call to the library.
+    pub fn step(&mut self, member: &mut MemberTools<'_>, namespaces: Option<&[String]>, door: &mut dyn Door) -> Vec<Answered> {
+        let mut out = Vec::new();
+        self.keep_running(&mut out);
+        self.give_up_late(&mut out);
+        self.pass_on(&mut out, member, namespaces, door);
+        for _ in 0..16 {
+            let Some(program) = &self.running else { break };
+            match program.lines.try_recv() {
+                Ok(line) => {
+                    if self.hear(line, member, namespaces, door, &mut out) {
+                        break;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.stopped(&mut out);
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    fn keep_running(&mut self, out: &mut Vec<Answered>) {
+        let now = Instant::now();
+        if let Some(program) = &self.running {
+            let slow = matches!(program.stage, Stage::Greeting(_, until) | Stage::Listing(_, until) if now >= until);
+            if slow || self.with.is_none() && program.ended() {
+                self.stopped(out);
+            }
+            return;
+        }
+        if self.not_before.is_some_and(|t| now < t) {
+            // It isn't there: say so now, since waiting would help nobody.
+            for open in std::mem::take(&mut self.line) {
+                out.push(open.refuse("appUnavailable", "The app behind this connection has stopped. It is started again in a moment. Nothing was done."));
+            }
+            return;
+        }
+        match Running::start(&self.command) {
+            Ok(program) => {
+                self.running = Some(program);
+                let hello = json!({
+                    "protocolVersion": PROTOCOL_VERSIONS[0], "capabilities": {},
+                    "clientInfo": {"name": "colophon", "version": env!("CARGO_PKG_VERSION")},
+                });
+                let id = self.request("initialize", hello);
+                self.stage(Stage::Greeting(id, now + self.answer));
+            }
+            Err(e) => {
+                eprintln!("colophon mcp: can't start the program behind --through: {e}");
+                self.stopped(out);
+            }
+        }
+    }
+
+    fn give_up_late(&mut self, out: &mut Vec<Answered>) {
+        let now = Instant::now();
+        if self.with.is_some() && self.line.front().is_some_and(|o| now >= o.until) {
+            self.cancel("no answer in time");
+            // A slow home isn't the program's doing.
+            self.late += u32::from(self.home < self.answer / 2);
+            if let Some(open) = self.line.pop_front() {
+                out.push(open.refuse("timedOut", "The app gave no answer in time. What was asked for may still have been done: look before asking again."));
+            }
+            if self.late >= 2 {
+                self.stopped(out);
+            }
+        }
+        // Those behind the first, or all of them while the program has none. One with little time left would only
+        // be begun and given up.
+        let passed = usize::from(self.with.is_some());
+        while self.line.get(passed).is_some_and(|o| now + self.answer / 5 >= o.until) {
+            if let Some(open) = self.line.remove(passed) {
+                out.push(open.refuse("busy", BUSY));
+            }
+        }
+    }
+
+    fn pass_on(&mut self, out: &mut Vec<Answered>, member: &MemberTools<'_>, namespaces: Option<&[String]>, door: &mut dyn Door) {
+        while self.with.is_none() && self.running.as_ref().is_some_and(|r| matches!(r.stage, Stage::Ready)) {
+            let Some(open) = self.line.pop_front() else { return };
+            let from = open.call.from.id.clone();
+            if !door.live(&from) {
+                out.push(open.over());
+                continue;
+            }
+            if open.method() == "tools/call" {
+                let name = open.asked["params"]["name"].as_str().unwrap_or_default();
+                if !tool_name(name) || !door.tools(&from).iter().any(|t| t == name) {
+                    let why = format!("The person hasn't let this chat app use that tool. On the computer that runs it: `colophon mcp-approve --tools <names> {from}`.");
+                    out.push(open.refuse("outOfScope", &why));
+                    continue;
+                }
+            }
+            let (method, params) = (open.method().to_string(), open.params(may_propose(member, namespaces)));
+            self.line.push_front(open);
+            self.home = Duration::ZERO;
+            self.with = Some(self.request(&method, params));
+        }
+    }
+
+    /// One line of the program's. True once it made a call to the library.
+    fn hear(
+        &mut self,
+        line: Value,
+        member: &mut MemberTools<'_>,
+        namespaces: Option<&[String]>,
+        door: &mut dyn Door,
+        out: &mut Vec<Answered>,
+    ) -> bool {
+        let Some(asks) = line["method"].as_str() else {
+            // An answer, maybe a late one to a message given up.
+            if line.get("result").is_some() != line.get("error").is_some() {
+                self.answered(line, may_propose(member, namespaces), door, out);
+            }
+            return false;
+        };
+        let Some(theirs) = line.get("id").cloned() else { return false };
+        let mut called = false;
+        let answer = match asks {
+            "colophon/call" => match self.library(&line["params"], member, namespaces, door) {
+                Ok(v) => {
+                    called = true;
+                    json!({"jsonrpc": "2.0", "id": theirs, "result": v})
+                }
+                Err(why) => error(theirs, INVALID_PARAMS, why),
+            },
+            "ping" => json!({"jsonrpc": "2.0", "id": theirs, "result": {}}),
+            _ => error(theirs, METHOD_NOT_FOUND, &format!("no method `{asks}`")),
+        };
+        if !self.running.as_ref().is_some_and(|r| r.send(&answer)) {
+            self.stopped(out);
+        }
+        called
+    }
+
+    fn library(
+        &mut self,
+        p: &Value,
+        member: &mut MemberTools<'_>,
+        namespaces: Option<&[String]>,
+        door: &mut dyn Door,
+    ) -> Result<Value, &'static str> {
+        let open = match (self.with, self.line.front()) {
+            (Some(id), Some(open)) if p["message"].as_u64() == Some(id) => open,
+            _ => return Err("`message` is the id of the message being answered"),
+        };
+        let tool = p["tool"].as_str().ok_or("a call names its `tool`")?;
+        let input = match &p["input"] {
+            Value::Null => json!({}),
+            v @ Value::Object(_) => v.clone(),
+            _ => return Err("`input` is an object"),
+        };
+        let request_id = match &p["requestId"] {
+            Value::Null => None,
+            Value::String(s) => Some(s.as_str()),
+            _ => return Err("`requestId` is a string"),
+        };
+        if Instant::now() >= open.until {
+            return Err("the time for that message is over");
+        }
+        if !door.live(&open.call.from.id) {
+            return Ok(json!({"ok": false, "reason": "revoked", "detail": "this chat app's access has ended"}));
+        }
+        let began = Instant::now();
+        let called = member.dispatch(tool, input, request_id, Some((&open.call, namespaces)));
+        self.home = self.home.max(began.elapsed());
+        Ok(match called {
+            Called::Reply(v) | Called::Failed(v) => v,
+            Called::Unknown => json!({"ok": false, "reason": "unknownTool", "detail": format!("no tool `{tool}`")}),
+        })
+    }
+
+    fn answered(&mut self, mut line: Value, propose: bool, door: &mut dyn Door, out: &mut Vec<Answered>) {
+        let id = line["id"].as_u64();
+        let Some(stage) = self.running.as_ref().map(|r| r.stage) else { return };
+        match stage {
+            Stage::Greeting(ours, until) if id == Some(ours) => {
+                let sent = line.get("result").is_some()
+                    && self.running.as_ref().is_some_and(|r| r.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})));
+                if !sent {
+                    return self.stopped(out);
+                }
+                let caller = json!({"pairing": "colophon", "name": "Colophon", "allowed": {"propose": propose}});
+                let id = self.request("tools/list", json!({"_meta": {CALLER_META: caller}}));
+                self.stage(Stage::Listing(id, until));
+            }
+            Stage::Listing(ours, _) if id == Some(ours) => {
+                if line.get("result").is_none() {
+                    return self.stopped(out);
+                }
+                self.tools = Some(Vec::new());
+                self.seen(&line["result"]);
+                self.stage(Stage::Ready);
+            }
+            Stage::Ready if id.is_some() && id == self.with => {
+                self.with = None;
+                self.late = 0;
+                self.pause = Duration::ZERO;
+                let Some(open) = self.line.pop_front() else { return };
+                let from = &open.call.from.id;
+                if !door.live(from) {
+                    return out.push(open.over());
+                }
+                if open.method() == "tools/list" {
+                    self.seen(&line["result"]);
+                    let given = door.tools(from);
+                    if let Some(tools) = line["result"]["tools"].as_array_mut() {
+                        tools.retain(|t| t["name"].as_str().is_some_and(|n| tool_name(n) && given.iter().any(|g| g == n)));
+                    }
+                }
+                line["id"] = open.id();
+                out.push((open.call.call, Some(line)));
+            }
+            _ => {}
+        }
+    }
+
+    /// Remembers the tools of a list, and says which can't be offered.
+    fn seen(&mut self, list: &Value) {
+        let known = self.tools.get_or_insert_with(Vec::new);
+        for name in list["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()) {
+            if known.iter().any(|k| k == name) {
+                continue;
+            }
+            if known.iter().map(String::len).sum::<usize>() + name.len() > MAX_NAMES {
+                eprintln!("colophon mcp: left out the tool {name:?}: the names of all tools together are too long");
+            } else if tool_name(name) {
+                known.push(name.to_string());
+            } else {
+                eprintln!("colophon mcp: left out the tool {name:?}: a name is section__tool, the section in small letters and the app's own (kitchen__add_to_list)");
+            }
+        }
+    }
+
+    fn stage(&mut self, stage: Stage) {
+        if let Some(program) = &mut self.running {
+            program.stage = stage;
+        }
+    }
+
+    /// Sends a request and gives its number. One that isn't taken shows as a program that never answers.
+    fn request(&mut self, method: &str, params: Value) -> u64 {
+        self.last += 1;
+        if let Some(program) = &self.running {
+            program.send(&json!({"jsonrpc": "2.0", "id": self.last, "method": method, "params": params}));
+        }
+        self.last
+    }
+
+    fn cancel(&mut self, reason: &str) {
+        if let (Some(id), Some(program)) = (self.with.take(), &self.running) {
+            program.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id, "reason": reason}}));
+        }
+    }
+
+    fn stopped(&mut self, out: &mut Vec<Answered>) {
+        if let Some(program) = self.running.take() {
+            // Ending it can take GRACE, which nobody has to wait for.
+            std::thread::spawn(move || drop(program));
+        }
+        if self.with.take().is_some() {
+            if let Some(open) = self.line.pop_front() {
+                out.push(open.refuse("appUnavailable", "The app behind this connection stopped. What was asked for may still have been done: look before asking again."));
+            }
+        }
+        self.late = 0;
+        self.pause = (self.pause * 2).clamp(PAUSE, LONGEST_PAUSE);
+        self.not_before = Some(Instant::now() + self.pause);
+        eprintln!("colophon mcp: the program behind --through stopped; it is started again in {} s", self.pause.as_secs());
+    }
+}
+
+/// Whether a suggestion can be made here at all: this server's own key may only read, or the sections served may.
+fn may_propose(member: &MemberTools<'_>, namespaces: Option<&[String]>) -> bool {
+    pairing_tools(&member.session.tools(), true, namespaces).iter().any(|t| t.effect == Some(Effect::Propose))
+}
+
+/// Reads `--through`'s value.
+pub(crate) fn read(command: &str) -> CliResult<Through> {
+    if command.trim().is_empty() {
+        return Err(CliError::Usage("--through needs a command: an MCP server on standard input and output".into()));
+    }
+    if cfg!(not(unix)) {
+        return Err(CliError::Usage("--through needs /bin/sh, so it doesn't work on this system".into()));
+    }
+    if command.len() > MAX_COMMAND {
+        return Err(CliError::Usage("--through takes a short command: put a long one in a script".into()));
+    }
+    Ok(Through::new(command))
+}

@@ -49,7 +49,7 @@ use std::io::{BufRead, Write};
 
 // The protocol is the core's, shared with every app that answers chat apps through the gateway.
 pub use colophon_core::gateway::mcp::{
-    call_result, error, tool_json, Called, Server, Surface, INVALID_PARAMS, INVALID_REQUEST,
+    call_result, error, tool_json, Called, Server, Step, Surface, INVALID_PARAMS, INVALID_REQUEST,
     METHOD_NOT_FOUND, PARSE_ERROR, PROTOCOL_VERSIONS, REQUEST_ID_META,
 };
 
