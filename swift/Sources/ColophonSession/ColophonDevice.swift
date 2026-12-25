@@ -121,7 +121,9 @@ public struct DeviceRequest: Sendable {
         do {
             // The first sync may already be refreshing it.
             guard session.phase == .ready || session.phase == .refreshing, let account = session.libraryID else {
-                DeviceLibraryFlow.trace("create: not ready, \(session.phase) \(session.lastError ?? "")")
+                #if DEBUG
+                NSLog("create: not ready, phase %@, %@", String(describing: session.phase), session.lastError ?? "no error")
+                #endif
                 throw SessionError.notReady
             }
             var address = home?.endpoint

@@ -3498,13 +3498,11 @@ actor SessionWorker {
         // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
         if let settled = try await reconcileEngine() {
             if settled.phase.isStopped { throw await stoppedWriteError() }
-            DeviceLibraryFlow.trace("write: not ready, \(settled.phase)")
             throw SessionRefusal(snapshot: settled, error: .notReady)
         }
         guard try await readyForWrite(), let engine, let custody = memberCustody else {
             let built = try await build()
             if built.phase.isStopped { throw await stoppedWriteError() }
-            DeviceLibraryFlow.trace("write: not ready, \(built.phase)")
             throw SessionRefusal(snapshot: built, error: .notReady)
         }
         let current: Bool

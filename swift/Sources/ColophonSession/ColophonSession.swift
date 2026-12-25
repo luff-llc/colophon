@@ -317,6 +317,7 @@ import Observation
             publishAfterWrite(snapshot, lease: observed.context)
             return receipt
         } catch let refusal as SessionRefusal {
+            if case .notReady = refusal.error { DeviceLibraryFlow.trace("write: not ready, phase \(refusal.snapshot.phase)") }
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
             throw refusal.error
         } catch {
