@@ -498,7 +498,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .offline: return Self.notSyncing
         case .refused(.homeFull, _): return "Home full"
         case .refused(.accessEnded, _): return "Read-only at your home"
-        case .refused, .notAccepted: return Self.notSyncing
+        case .refused, .notAccepted, .updateNeeded: return Self.notSyncing
         case .deviceOnly, .synced: break
         }
         // A library with a home is kept there, whoever holds its keys (a device let in to it isn't "this device only").
@@ -521,6 +521,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return since(last) + refusalLine(refusal)
         case .notAccepted(let last):
             return since(last) + "Your home stopped accepting changes from \(thisDevice). They stay here. Open Settings > Library to check your keys and homes."
+        case .updateNeeded(let last):
+            return since(last) + "This version of \(appName) can’t read your library’s latest changes. Yours stay on \(thisDevice) until you update \(appName)."
         }
     }
 

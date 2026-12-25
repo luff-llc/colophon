@@ -86,4 +86,29 @@ class ExchangeCancelTest {
             d.close()
         }
     }
+
+    /** Nothing is sent to a home whose history this version can't read. The pass was called a complete sync before. */
+    @Test(timeout = 60_000) fun aSyncThatStopsAtHistoryThisVersionCannotReadIsNoSync() = runBlocking<Unit> {
+        val endpoint = "https://newer-home.test/v1/accounts/n/"
+        val homeKeys = SoftwareKeys()
+        val home = HomeConfiguration(endpoint, request = { account ->
+            val p = homeKeys.publicKeys()
+            val spec = RequestSpec(account, p.signing, p.agreement, "Fake home", AccountMemberKind.SERVER, "{\"serves\":[\"home\"]}",
+                accountFormatDate(System.currentTimeMillis() - 5_000), null, null, listOf(endpoint))
+            AccountRequest.prepare(spec).use { r -> r.finish(Signature(homeKeys.sign(r.step().body), null, null)).raw }
+        }, transport = HomeTransport { request ->
+            if (request.url.contains("/authority")) HttpAnswer(200u, listOf(), "{\"entries\":[],\"receipts\":[],\"more\":true}".toByteArray())
+            else HttpAnswer(404u, listOf(), ByteArray(0))
+        })
+        val d = Device(homes = listOf(home), createWithoutHome = false)
+        try {
+            d.session.create()
+            d.session.stopSync()
+            assertEquals(SessionPhase.Ready, d.session.phase, d.describe())
+            assertFalse(d.session.syncNow(), "nothing was sent, so this is no sync")
+            assertTrue(d.session.homeFaults.any { it.cannotReadHistory }, "named: ${d.describe()}")
+            assertEquals(HomeSyncState.Error(HomeWords.CANNOT_READ), d.session.state.value.syncState)
+            assertEquals(null, d.session.state.value.lastSyncedMs)
+        } finally { d.close() }
+    }
 }

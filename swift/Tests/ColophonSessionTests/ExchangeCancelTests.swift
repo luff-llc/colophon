@@ -76,4 +76,34 @@ import Testing
         await worker.setNextStepOverride(nil)
         #expect(await device.session.syncNow(), "the next real pass succeeds")
     }
+
+    /// Nothing is sent to a home whose history this version can't read. The pass was called a complete sync before, and the
+    /// library's row said it was synced.
+    @Test func aSyncThatStopsAtHistoryThisVersionCannotReadIsNoSync() async throws {
+        let base = "https://newer-home.test/v1/accounts/n"
+        let home = SimHome(base: base)
+        let make: @Sendable (String) async throws -> Data = { account in
+            home.setAccount(account)
+            return try home.memberRequest(account: account, createdMs: Int64(Date().timeIntervalSince1970 * 1000) - 5000)
+        }
+        let device = Device(homes: [HomeConfiguration(endpoint: URL(string: base + "/")!, request: make, transport: home)], createWithoutHome: false)
+        await device.session.create()
+        device.session.stopSync()
+        try #require(device.session.phase == .ready, "\(device.session.phase)")
+        try #require(await device.session.syncNow())
+        let last = try #require(device.session.lastSynced)
+        home.answer = { request in
+            if request.url.hasSuffix("/head") { return HttpAnswer(status: 404, headers: [], body: Data()) }
+            guard request.method == .get, request.url.contains("/authority?") else { return nil }
+            return HttpAnswer(status: 200, headers: [], body: Data(#"{"entries":[],"receipts":[],"more":true}"#.utf8))
+        }
+        #expect(!(await device.session.syncNow()), "nothing was sent, so this is no sync")
+        #expect(device.session.homeFaults.contains(where: \.cannotReadHistory), "\(device.session.homeFaults)")
+        #expect(device.session.syncState == .error(reason: HomeWords.cannotRead))
+        #expect(device.session.lastSynced == last, "the last sync stays when it was")
+        #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .updateNeeded(lastSynced: last))
+        home.answer = nil
+        #expect(await device.session.syncNow(), "the next pass that can read it is a sync")
+        #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .synced(at: device.session.lastSynced))
+    }
 }

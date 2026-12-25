@@ -237,10 +237,14 @@ public typealias RelaySyncState = HomeSyncState
 public struct HomeFault: Equatable, Sendable {
     public let home: String
     public let fault: ExchangeFault
+    /// The home has entries of the library's history that this version can't read. The engine sends that home nothing until it can.
+    var cannotReadHistory: Bool { fault.kind == .noProgress && fault.feed == "authority" }
 }
 
 /// Words a host may show for a home's state.
 public enum HomeWords {
     /// A connection failed or the home reported that it is unavailable.
     public static let unavailable = "The home is not available right now. This app will try again."
+    /// The home has a change to the library that this version can't read, so nothing is sent.
+    public static let cannotRead = "This app can’t read the library’s latest changes, so it sends nothing. Update the app."
 }

@@ -1667,7 +1667,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                     result.issues.add(HomeIssue(fault.home, HomeProblem.AuthorityDeferred(warning)))
                                     continue
                                 }
-                                result.faults.add(HomeFault(if (peerHead) destination else fault.home, fault))
+                                val named = HomeFault(if (peerHead) destination else fault.home, fault)
+                                result.faults.add(named)
+                                if (named.cannotReadHistory) result.failed = true // Nothing was sent, so the pass is no sync.
                                 if (fault.kind == ExchangeFaultKind.UNAUTHORIZED) result.unauthorized = true
                             }
                             if (report.store.isNotEmpty() || report.changes.reorganized || report.changes.authorityToSeq != report.changes.authorityFromSeq || report.changes.namespaces.isNotEmpty()) {

@@ -624,7 +624,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             // A surviving home may have supplied new records while another still needs a retry.
             val status = when {
                 result.unauthorized -> HomeSyncState.Unauthorized
-                result.failed -> HomeSyncState.Error("A home exchange could not finish.")
+                result.failed -> HomeSyncState.Error(
+                    if (result.faults.any { it.cannotReadHistory }) HomeWords.CANNOT_READ else "A home exchange could not finish.")
                 result.unavailable -> HomeSyncState.Offline(HomeWords.UNAVAILABLE)
                 else -> HomeSyncState.Idle
             }
