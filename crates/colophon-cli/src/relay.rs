@@ -751,7 +751,8 @@ impl Surface for PairingTools<'_, '_> {
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
         // What it is offered comes first: only among those is a name sure to mean one tool.
-        let all = self.member.session.tools();
+        let mut all = self.member.session.tools();
+        all.extend(self.member.agent_for(self.call));
         let offered = pairing_tools(&all, self.call.from.allowed.propose, self.namespaces);
         let tool = from_chat(&offered, tool).or_else(|| from_chat(&all, tool)).map_or(tool, |t| t.name.as_str());
         self.member.dispatch(tool, input, request_id, Some((self.call, self.namespaces)))

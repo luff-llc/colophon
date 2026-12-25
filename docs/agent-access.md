@@ -263,6 +263,9 @@ A tool's name is the CLI's with `_` for every other character than a letter or d
 offered as `reading_saved__items`, since chat apps refuse dots, some of them the whole connection. The device finds
 the tool in its own list, and takes the CLI's name too. A tool is left out when another one would get the same name
 or the name is longer than 64 characters or doesn't begin with a letter; the list's `_meta["colophon/leftOut"]` says so.
+A standing agent's tools get the section of its brief in front, `garden__agent_look`, and reach that section only. An
+agent for two apps is two briefs, each with its own tools. A relay that charges by section must count `reading_saved__`
+as `reading.saved__` before a device offers names without dots.
 
 An app can bring its own tools to that endpoint: `colophon mcp --relay <origin> --through <command>`. The
 command is an MCP server on standard input and output (one JSON-RPC message a line) that holds no key.

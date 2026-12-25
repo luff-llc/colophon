@@ -299,15 +299,17 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
         // A chat app reached through a relay reads this app and no more, unless the person lets it.
         let mut chat = |allowed: &Allowed, tool: &str, input: Value| {
             let from = Paired { id: "a".into(), name: "Chat".into(), allowed: allowed.clone() };
-            let body = if tool == "list" { list.clone() } else { message(tool, input) };
+            let tool = if tool.starts_with("agent_") { format!("garden__{tool}") } else { tool.to_string() };
+            let body = if tool == "list" { list.clone() } else { message(tool.trim_start_matches("plain:"), input) };
             let call = GatewayCall { call: 1, from, body: body.into_bytes() };
             let r = colophon_cli::relay::answer_call(&mut tools, &call, None).unwrap()["result"].clone();
             if tool == "list" { json!(r["tools"].as_array().unwrap().iter().map(|t| t["name"].clone()).collect::<Vec<_>>()) } else { r["structuredContent"].clone() }
         };
-        let agents = |list: Value| list.as_array().unwrap().iter().filter(|n| n.as_str().unwrap().starts_with("agent_")).cloned().collect::<Vec<_>>();
+        let agents = |list: Value| list.as_array().unwrap().iter().filter(|n| n.as_str().unwrap().starts_with("garden__agent_")).cloned().collect::<Vec<_>>();
         let reads = chat(&Allowed::default(), "list", json!({}));
         assert!(reads.as_array().unwrap().iter().all(|n| n.as_str().unwrap().starts_with("garden__")), "{reads}");
         assert!(!reads.to_string().contains("garden__plant"), "no write: {reads}");
+        assert!(!reads.to_string().contains("agent_"), "no work for the agent: {reads}");
         assert_eq!(chat(&Allowed::default(), "agent_look", json!({}))["reason"], "outOfScope");
         let fern = json!({"kind": "plant", "id": "p1"});
         assert_eq!(chat(&Allowed::default(), "garden__get", fern.clone())["result"]["value"]["value"]["name"], "Fern");
@@ -317,7 +319,12 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
 
         // One that may suggest takes no request from the agent that can do it, and does nothing.
         let suggests = Allowed::suggesting();
-        assert_eq!(agents(chat(&suggests, "list", json!({}))), ["agent_look", "agent_answer"]);
+        assert_eq!(agents(chat(&suggests, "list", json!({}))), ["garden__agent_look", "garden__agent_answer"]);
+        // The agent's tools are this app's and no other's, whatever name is called.
+        for other in ["notes__agent_look", "library__agent_look", "garden__notes__agent_look", "garden__agent_other"] {
+            assert_eq!(chat(&suggests, other, json!({}))["reason"], "outOfScope", "{other}");
+        }
+        assert_eq!(chat(&suggests, "plain:agent_look", json!({}))["ok"], true, "the name before");
         for tool in ["agent_next", "agent_give_up", "agent_take"] {
             assert_eq!(chat(&suggests, tool, json!({"job": id, "change": "x.0"}))["reason"], "outOfScope");
         }

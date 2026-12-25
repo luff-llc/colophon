@@ -184,7 +184,7 @@ const MAX_LEFT_OUT: usize = 20;
 pub const LEFT_OUT_META: &str = "colophon/leftOut";
 
 /// The name a chat app is offered for a tool.
-fn chat_name(name: &str) -> String {
+pub fn chat_name(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
 }
 
