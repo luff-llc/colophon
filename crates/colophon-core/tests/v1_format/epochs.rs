@@ -54,7 +54,7 @@ pub(super) fn plain(c: &Case, kind: &str, fields: Value, signers: &[&dyn Signer]
 pub(super) fn adds(epoch: Value) -> Value {
     json!({"namespaces": [{"namespace": epoch["namespace"], "kinds": []}], "epochs": [epoch]})
 }
-fn reads(c: &mut Case, epoch: u64, opens: bool) {
+pub(super) fn reads(c: &mut Case, epoch: u64, opens: bool) {
     c.readers.push(json!({"member": AGENT_K.id, "agreement": b64(&AGENT_A.scalar),
                           "namespace": NS, "epoch": epoch, "opens": opens}));
 }
@@ -87,13 +87,17 @@ pub(super) fn made(c: &mut Case, kind: &str, signers: &[&dyn Signer], at: i64) {
     c.epochs.entry(NS.into()).or_default().push(name);
 }
 /// The agent comes in with these shares.
-fn lets_in(c: &Case, shares: Value, at: i64) -> Value {
+pub(super) fn lets_in(c: &Case, shares: Value, at: i64) -> Value {
     let terms = json!({"records": [{"namespace": NS, "access": "read"}]});
     let item = json!({"request": request(&c.id(), &AGENT_K, &AGENT_A, "agent", terms.clone(), "Agent", None),
                       "terms": terms, "shares": shares});
     let mut e = c.act("admit", "member.add", sg![A], at);
     e.fields["members"] = json!([item]);
     c.sign(&e)
+}
+/// The agent is sent its share of an epoch later.
+pub(super) fn sends(c: &Case, epoch: u64, at: i64) -> Value {
+    plain(c, "renew", json!({"member": AGENT_K.id, "shares": [share(c, epoch, false)]}), sg![A, B], at)
 }
 
 pub fn cases(out: &mut Out) {

@@ -69,11 +69,14 @@ fn kind_context<'a>(
     }
 }
 
-/// A write decided on an older state of the record can be decided again; any other was never right.
-fn broken_rule(kind: &str, why: &str) -> Failure {
-    match why.starts_with("basis:") {
-        true => Failure::Refused(Reason::Outdated),
-        false => malformed(format!("kind {kind}: {why}")),
+/// Why a kind takes no such write. One decided on an older state of the record can be decided again; one with the
+/// kind's shape that breaks another rule can't.
+fn not_taken(kind: &crate::v05::kinds::Kind, payload: &Value, why: &str) -> Failure {
+    let said = |why: &str| format!("kind {}: {why}", kind.name);
+    match kind.check(payload) {
+        Err(shape) => malformed(said(shape)),
+        Ok(()) if why.starts_with("basis:") => Failure::Refused(Reason::Outdated),
+        Ok(()) => Failure::Rule(said(why)),
     }
 }
 
@@ -87,11 +90,12 @@ fn stopped(rows: &[Value]) -> Result<()> {
         return Err(Failure::Refused(Reason::Outdated));
     }
     let (kind, detail) = (&row["kind"], &why["detail"]);
-    Err(malformed(format!(
+    let said = format!(
         "child {at}, {}: {}",
         kind.as_str().unwrap_or_default(),
         detail.as_str().unwrap_or("the section declares no such kind"),
-    )))
+    );
+    Err(if why["code"] == "rule" { Failure::Rule(said) } else { malformed(said) })
 }
 
 // A single-child import uses the child's kind document at the parent's cited authority.
@@ -1090,7 +1094,7 @@ impl Derived {
             },
             None,
         )
-        .map_err(|why| broken_rule(name, &why))
+        .map_err(|why| not_taken(kind, payload, &why))
     }
 
     fn check_module_acceptance(&self, ns: &str, proposals: &[String], accepter: &str) -> Result<()> {
@@ -1321,7 +1325,7 @@ impl Derived {
                     context.writer(&operation.author),
                     Some(&context.source(kind, operation)),
                 )
-                .map_err(|why| broken_rule(&kind.name, &why))?;
+                .map_err(|why| not_taken(kind, &operation.payload, &why))?;
             trial.apply_version(operation, context);
         }
         Ok(())

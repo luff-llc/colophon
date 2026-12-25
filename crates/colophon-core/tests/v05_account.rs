@@ -4792,7 +4792,7 @@ fn kinds_v2_rules_refuse_and_fold_in_order() {
         let record = match item["refusal"].as_str() {
             Some(rule) => {
                 assert!(
-                    matches!(action, Err(Failure::Malformed(ref detail)) if detail.contains(rule)),
+                    matches!(action, Err(Failure::Rule(ref detail)) if detail.contains(rule)),
                     "{action:?}"
                 );
                 kinds_v2_sign_anyway(&mut f, &member, payload)
@@ -4894,7 +4894,7 @@ fn one_of_two_agents_gets_a_request_in_any_arrival_order() {
     let mut f = create(&["notes"]);
     let request = json!({"name": "request", "version": 2, "merge": "fields", "required": ["text"], "maxBytes": 400,
         "fields": {"text": {"type": "string"}, "state": {"type": "string"}, "basis": {"type": "id"}},
-        "rules": {"basis": "basis"}});
+        "rules": {"basis": "basis", "transitions": {"state": {"": ["waiting"], "waiting": ["working"]}}}});
     let declaration = NamespaceDeclaration { namespace: "work".into(), kinds: vec![request], members: vec![] };
     let action = f.account.begin_add_namespaces(&[declaration], &[f.d.clone()], f.host.fresh()).unwrap();
     run(&mut f.account, &f.host, action);
@@ -4913,6 +4913,13 @@ fn one_of_two_agents_gets_a_request_in_any_arrival_order() {
     let asked = sign(&mut f, &agents[0], json!({"id": "r", "text": "Buy milk", "state": "waiting"}));
     kinds_v2_merge(&mut f, asked);
     let basis = kinds_v2_read(&f.account)["records"]["request"][0]["updated"]["operation"].clone();
+    // A write with the kind's shape that breaks a rule is refused by the rule's name, and one without it is malformed.
+    let write = |f: &mut Fixture, payload| {
+        member_session(f, &agents[1]).begin_write("work", "request", payload, Level::Write, f.host.fresh()).map(|_| ())
+    };
+    assert_eq!(write(&mut f, json!({"id": "r", "state": "done", "basis": basis})),
+        Err(Failure::Rule("kind request: transitions: state".into())));
+    assert_eq!(write(&mut f, json!({"id": "r", "state": 1, "basis": basis})).unwrap_err().code(), "malformed");
     // Both saw it waiting. Neither has seen the other.
     let taken: Vec<HeldRecord> = agents
         .iter()
@@ -5402,7 +5409,7 @@ fn kinds_v2_foreign_member_link_grants_no_writer_authority() {
     let payload = json!({"id":"x","status":"open","priority":7});
     let refused = writer.begin_write("work", "task", payload, Level::Write, project.host.fresh());
     assert!(
-        matches!(refused, Err(Failure::Malformed(detail)) if detail == "kind task: writers: priority")
+        matches!(refused, Err(Failure::Rule(detail)) if detail == "kind task: writers: priority")
     );
 }
 
@@ -5428,7 +5435,7 @@ fn kinds_v2_controllers_writer_uses_a_local_controller_attestation() {
         Level::Write,
         project.host.fresh(),
     );
-    assert!(matches!(denied, Err(Failure::Malformed(detail)) if detail.contains("writers")));
+    assert!(matches!(denied, Err(Failure::Rule(detail)) if detail.contains("writers")));
     let sign = project
         .account
         .begin_member_link_proof(
@@ -5480,7 +5487,7 @@ fn what_opens_a_library_is_the_owners_to_say() {
     let mut writer = member_session(&f, &app);
     for (kind, payload) in [("app", &registration), ("default", &choice)] {
         let own = writer.begin_write("library", kind, payload.clone(), Level::Write, f.host.fresh());
-        assert!(matches!(own, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{own:?}");
+        assert!(matches!(own, Err(Failure::Rule(ref why)) if why.contains("writers")), "{own:?}");
         let ask = writer.begin_propose("library", kind, payload.clone(), f.host.fresh()).unwrap().unwrap();
         records.extend(run(&mut writer, &f.host, ask).records);
     }
@@ -5499,7 +5506,7 @@ fn what_opens_a_library_is_the_owners_to_say() {
         let mut asker = member_session(&f, member);
         arrive(&mut asker, &records);
         let refused = asker.begin_resolution("library", true, &asked, f.host.fresh());
-        assert!(matches!(refused, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{refused:?}");
+        assert!(matches!(refused, Err(Failure::Rule(ref why)) if why.contains("writers")), "{refused:?}");
     }
 
     let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &phone, "https://home.example").unwrap();
@@ -5520,7 +5527,7 @@ fn what_opens_a_library_is_the_owners_to_say() {
     let mut early = member_session(&f, &other);
     arrive(&mut early, &records[..2]);
     let no = early.begin_resolution("library", false, &asked, f.host.fresh());
-    assert!(matches!(no, Err(Failure::Malformed(ref why)) if why.contains("writers")), "{no:?}");
+    assert!(matches!(no, Err(Failure::Rule(ref why)) if why.contains("writers")), "{no:?}");
     let mut early = member_session(&f, &app);
     arrive(&mut early, &records[..2]);
     let mine = early.begin_resolution("library", false, &asked, f.host.fresh()).unwrap();
@@ -5546,7 +5553,7 @@ fn what_opens_a_library_is_the_owners_to_say() {
     arrive(&mut writer, &records);
     let moved = json!({"id": "app", "link": "https://elsewhere.example/{id}"});
     let own = writer.begin_write("library", "app", moved, Level::Write, f.host.fresh());
-    assert!(matches!(own, Err(Failure::Malformed(ref why)) if why.contains("writers: link")), "{own:?}");
+    assert!(matches!(own, Err(Failure::Rule(ref why)) if why.contains("writers: link")), "{own:?}");
 }
 
 // ---------------------------------------------------------------------------------------------

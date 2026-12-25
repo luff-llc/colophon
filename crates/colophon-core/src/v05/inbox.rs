@@ -376,7 +376,6 @@ pub const MEETINGS_PER_MINUTE: usize = 120;
 const MINUTE_MS: i64 = 60 * 1000;
 const MEETING_VERSION: u32 = 1;
 const MAX_LABEL: usize = 200;
-const MAX_HOME: usize = 512;
 
 /// Whether `id` names a meeting: the 64 lowercase hex of SHA-256 over
 /// `colophon/meeting/1\n` and the code, so a home never stores a code itself.
@@ -543,12 +542,9 @@ impl Meetings {
         if !is_lower_hex(account, 64) {
             return Err(InboxRefusal::Malformed("not a library ID".into()));
         }
-        if !home.starts_with("https://")
-            || home.len() > MAX_HOME
-            || home.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
+        if !super::terms::valid_address(home) {
             return Err(InboxRefusal::Malformed(
-                "the home is an https:// address of at most 512 bytes".into(),
+                "the home is the https:// address of a home".into(),
             ));
         }
         let from = from.trim();

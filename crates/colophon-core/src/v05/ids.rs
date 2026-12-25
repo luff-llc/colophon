@@ -86,11 +86,11 @@ impl Reference {
                     .into_iter()
                     .map(|v| match v {
                         serde_json::Value::String(h)
-                            if h.starts_with("https://") && h.len() > 8 && h.len() <= 512 =>
+                            if super::terms::valid_address(&h) =>
                         {
                             Ok(h)
                         }
-                        _ => Err(malformed("hints are https:// URLs of at most 512 bytes")),
+                        _ => Err(malformed("hints are https:// addresses of homes")),
                     })
                     .collect::<Result<Vec<_>>>()?;
                 Some(list)

@@ -296,18 +296,8 @@ impl CombinedLibrary {
     pub(crate) const KIND: &str = "library.combined";
 
     pub(crate) fn check_address(address: &str) -> Result<()> {
-        let authority = address
-            .strip_prefix("https://")
-            .unwrap_or_default()
-            .split('/')
-            .next()
-            .unwrap_or_default();
         crate::v05::require(
-            !authority.is_empty()
-                && !authority.contains('@')
-                && address.len() <= 512
-                && !address.contains(['?', '#', '\\'])
-                && !address.chars().any(|c| c.is_control() || c.is_whitespace()),
+            crate::v05::terms::valid_address(address),
             "the kept library needs an HTTPS home address",
         )
     }

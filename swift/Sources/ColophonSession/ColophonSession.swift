@@ -1506,6 +1506,9 @@ import Observation
         case SessionError.leavesBehind: break
         // Nothing was made, and the library is as it was: only that home has to be updated.
         case SessionError.homeNeedsUpdate: lastError = error.localizedDescription
+        case ColophonError.refused(_, "rule", _), ColophonError.refused(_, "outdated", _):
+            // The kind's rules don't take this change. Nothing was signed, and nothing is wrong with the library.
+            lastError = error.localizedDescription
         case is ColophonError, is StorageError, is SessionKeyFailure, is KeyCustodyError:
             commandFailureRevision &+= 1
             fail(error)

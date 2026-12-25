@@ -361,10 +361,10 @@ pub(crate) fn accepted(
             reply.exit = e.exit_code();
         }
     }
-    if let Some(why) = not_accepted(s, namespace, operation) {
-        let outdated = why.starts_with("basis:");
+    if let Some((code, why)) = not_accepted(s, namespace, operation) {
+        let outdated = code == "outdated";
         reply.value["ok"] = json!(false);
-        reply.value["reason"] = json!(if outdated { "outdated" } else { "notAccepted" });
+        reply.value["reason"] = json!(if outdated || code == "rule" { &code } else { "notAccepted" });
         reply.value["detail"] = json!(if outdated {
             "Someone else's change to this record came first, so this one does not count. Read the record again before deciding.".into()
         } else {
@@ -393,12 +393,12 @@ fn has_basis(s: &Session, namespace: &str, kind: &str) -> bool {
 }
 
 /// Why a stored write was refused where it folds, if it was and this key can read it.
-fn not_accepted(s: &Session, namespace: &str, operation: &str) -> Option<String> {
+fn not_accepted(s: &Session, namespace: &str, operation: &str) -> Option<(String, String)> {
     let refused = ask(s, namespace, "invalidOperations");
     let row = refused.as_array()?.iter().find(|r| r["operation"] == operation)?;
     let reason = &row["reason"];
-    let why = reason["detail"].as_str().or(reason["code"].as_str());
-    Some(why.unwrap_or("refused").to_owned())
+    let code = reason["code"].as_str().unwrap_or("refused");
+    Some((code.to_owned(), reason["detail"].as_str().unwrap_or(code).to_owned()))
 }
 
 /// The local write is durable even when its publication fails. Keep the receipt
