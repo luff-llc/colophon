@@ -5556,7 +5556,7 @@ fn what_opens_a_library_is_the_owners_to_say() {
     let own = linked.begin_write("library", "app", registration.clone(), Level::Write, f.host.fresh());
     let no = linked.begin_resolution("library", false, &asked, f.host.fresh());
     for refused in [own.map(|_| ()), no.map(|_| ())] {
-        assert!(matches!(refused, Err(Failure::Malformed(ref why)) if why.contains("linked to a person's own library")), "{refused:?}");
+        assert!(matches!(refused, Err(Failure::Rule(ref why)) if why.contains("linked to a person's own library")), "{refused:?}");
     }
     let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &other, "https://home.example").unwrap();
     let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
