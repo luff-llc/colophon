@@ -7,7 +7,7 @@ use super::epochs::{epoch, fstr_of, library, made, plain, NS};
 use super::*;
 
 const CARRIED: &str = "A law names a rule by the SHA-256 of its document and the settings it is used under. The entry that first brings a law naming it, for the library or an account it owns, carries the document in rules, by that digest. rules holds nothing its laws do not name, and is left out when it would be empty. The history keeps every document it carried. A document is any JSON object that says its format and its engine as text, with whole numbers, in at most 65536 bytes. A law asks at most 64 rules, the same document under other settings being another.";
-const ASKED: &str = "A rule says yes or no to an act on an account at a time: the entry's, or for a recorded act the time its home recorded it. It speaks beside the signers, never in their place unless the law says so. What it says of law.amend, law.recover and law.veto counts for a change of law, when it is proposed and again when it is enacted. A rule that fails says no.";
+const ASKED: &str = "A rule says yes or no to an act on an account at a time: the entry's, or for a recorded act the time its home recorded it. It speaks beside the signers, never in their place unless the law says so. What it says of law.amend, law.recover and law.veto counts for a change of law, when it is proposed and again when it is enacted. Where it says no to an enactment at its time, the change may still take effect after a later entry, at the time of that one. A rule that fails says no.";
 const UNKNOWN: &str = "A reader that cannot run a rule, for its engine or its format is another, never guesses. Where the answer cannot matter it reads on. An entry that turns on it is newerFormat, and the history stops there.";
 const READS: &str = "A rule never makes a reader: whoever makes an epoch or seals one alone must be able to read with every rule saying no.";
 
@@ -265,7 +265,7 @@ fn doors(out: &mut Out) {
     let env = c.sign(&e);
     c.installed(env, &l);
     const LAST: i64 = 32_390;
-    for at in [EARLY, OPEN, OPEN + 10, OPEN + 20, LAST, LAST + 120, LAST + 130] {
+    for at in [EARLY, OPEN, OPEN + 10, OPEN + 20, LAST, LAST + 100, LAST + 130] {
         for act in ["law.amend", "law.recover", "law.veto"] {
             says(&mut c, act, at);
         }
@@ -284,11 +284,16 @@ fn doors(out: &mut Out) {
     let recovery = c.propose("proposeRecovery", &wanted, sg![K1], LAST);
     c.receipts.push(c.receipt(&home, &recovery, LAST));
     // It came due after hours.
-    c.refuse(c.enact(&recovery, LAST + 120), "badSignature");
+    c.refuse(c.enact(&recovery, LAST + 100), "badSignature");
     c.refuse(c.sign(&c.act("cancel", "cancel", sg![K1], LAST + 130)), "badSignature");
     c.now = 200_000;
     let morning = 86_400 + OPEN;
-    c.engine.push(with(&office(), json!({"account": c.id(), "act": "law.recover", "at": T0_SECONDS + morning, "says": "yes"})));
+    for act in ["law.amend", "law.recover"] {
+        c.engine.push(with(&office(), json!({"account": c.id(), "act": act, "at": T0_SECONDS + morning, "says": "yes"})));
+    }
+    c.refuse(c.enact(&recovery, morning), "malformed");
+    let other = c.next(json!({"defaultLevel": "use"}));
+    c.propose("propose", &other, sg![A], morning);
     let env = c.enact(&recovery, morning);
     c.installed(env, &wanted);
     c.write(out, "rule-waiting-change");

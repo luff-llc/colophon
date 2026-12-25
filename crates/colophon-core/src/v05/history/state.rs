@@ -2993,7 +2993,10 @@ pub(crate) fn apply(
             )?;
             let eighths = s.day_eighths(e);
             s.apply_law(e, pending, heads, now_ms).and_then(|mut n| {
-                charge_rate(&mut n, e, Some(eighths))?;
+                // An enactment has one time, so it can't wait for a day with room.
+                if !(s.is_v1() && e.is_enactment()) {
+                    charge_rate(&mut n, e, Some(eighths))?;
+                }
                 Ok(n)
             })
         }
@@ -4917,6 +4920,18 @@ fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> 
             let kx = (dx, ox, kind_rank(&x.kind), x.env.digest.clone());
             let ky = (dy, oy, kind_rank(&y.kind), y.env.digest.clone());
             Some(if kx <= ky { i } else { j })
+        }
+        // One change has one enactment here, unless its home signed two receipts for it with
+        // different times. Then the same one stands for every reader, whatever heads it holds:
+        // the earlier, then the lower digest.
+        (false, false)
+            if s.is_v1()
+                && x.is_enactment()
+                && y.is_enactment()
+                && x.env.value["proposal"] == y.env.value["proposal"] =>
+        {
+            let earlier = (x.issued, &x.env.digest) < (y.issued, &y.env.digest);
+            Some(if earlier { i } else { j })
         }
         (false, false) => {
             let homes: Vec<String> = s

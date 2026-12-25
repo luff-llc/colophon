@@ -204,10 +204,20 @@
       },
       "enact": {
         "required": [
-          "proposal"
+          "proposal",
+          "receipt"
         ],
         "optional": []
       }
+    },
+    "recorded": {
+      "operations": [
+        "act",
+        "propose",
+        "proposeRecovery"
+      ],
+      "by": "colophon/receipt/5",
+      "scope": "The ordering home's receipt says when it recorded the entry, and nothing else does: no head. An act is judged at that time, so its receipt belongs to the history. Whoever keeps or passes on the entries keeps and passes on the receipts of the acts and of the proposals that wait. An enactment carries its proposal's receipt."
     }
   },
   "law": {
@@ -359,8 +369,7 @@
       "cancelNothing": 4,
       "propose": 6,
       "amend": 8,
-      "cancel": 8,
-      "enact": 8
+      "cancel": 8
     }
   },
   "suites": [

@@ -1979,9 +1979,13 @@ fn admit_entry(
         .needs_law_recording()
         .then(|| st.law_recording_home())
         .flatten();
+    // An entry that comes back after another stood in its place keeps the time it was recorded
+    // at: with a second one it could be enacted twice.
+    let recorded = next.pending.iter().filter(|p| p.kind == "receipt" && p.target == env.digest);
     let receipt = recorder.as_ref().and_then(|home| {
         batch
             .iter()
+            .chain(recorded.map(|p| &p.envelope))
             .chain(next.unmatched_receipts.iter().map(|r| &r.envelope))
             .filter_map(|bytes| {
                 st.law_receipt_time(&entry, home, bytes)
@@ -2121,11 +2125,14 @@ fn admit_entry(
     // covers: the primary admitted it in time (its clock is the one the rule is about), and a
     // home that was offline must be able to take what the primary admitted meanwhile.
     let admission_time = if recording { now_ms } else { first_seen };
+    // Whoever writes a 1.0 enactment does not choose its time, and may write it long after.
+    let dated = entry.is_enactment() && st.is_v1();
     // A locally committed successor or freeze must survive a publishing interruption. Both
     // still have to verify over the home's exact current prefix and follow primary ordering.
     if (!recording || full)
         && !covered
         && !completing_combine
+        && !dated
         && entry.issued < admission_time.saturating_sub(WINDOW)
     {
         return Err(Refusal::Late);
@@ -2148,7 +2155,7 @@ fn admit_entry(
                 "by": next.home,
             }))?,
         };
-        next.drafts.insert(env.digest.clone(), draft);
+        next.drafts.entry(env.digest.clone()).or_insert(draft);
     }
     objects.pending = next.pending.iter().map(|p| p.envelope.clone()).collect();
     let checkpoint = match verdict
