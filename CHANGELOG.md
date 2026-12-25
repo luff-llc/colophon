@@ -3,6 +3,7 @@
 ## 0.8.0 (unreleased)
 
 - **Several finishes wait together (Swift).** An `OutboxRule` keeps the heads a waiting change names in step with the changes this device made before it. `PlaybackCompletionRule` does so for `completePlayback`, so episodes that finish while the library is closed are all saved; pass it to `Library(app:settings:ceremonies:outboxRules:)`. A newer place or state from another device still refuses a finish.
+- **An earlier build's bring-in choice survives an update (Swift).** `DeviceLibraryFlow` reads the choice older builds kept beside the library, so the question isn't asked again. A bring-in permission that ended can be asked for again instead of failing with "the libraries changed", and its past end date is no longer shown.
 
 ## 0.7.0 (10 December 2026)
 

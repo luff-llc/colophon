@@ -747,9 +747,14 @@ import ColophonHosts
         #expect(ended.importRequest?.member == saved.member)
         #expect(ended.importRequest?.state == .ended)
         #expect(ended.importRequest?.code == nil)
-        await #expect(throws: SessionError.destinationChanged) {
-            try await reopened.requestImportAccess(pair)
-        }
+        // Allowing it again after the permission ended asks as a new member, never "the libraries changed".
+        let terms = try #require(reopened.bringInTerms(for: ended))
+        if let ends = terms.accessEnds { #expect(ends > clock.date, "a date in the past is never shown") }
+        try await reopened.requestImportAccess(pair)
+        let again = try await reopened.previewCombineAside(pair)
+        let asked = try #require(again.importRequest)
+        #expect(asked.member != saved.member)
+        #expect(asked.state == (remoteOwner ? .needsOwner : .pending))
         #expect(source.combinedInto == nil)
     }
 
@@ -763,7 +768,11 @@ import ColophonHosts
         var file: URL { reader.privateContainer.appendingPathComponent("pair-decisions-unkept.json") }
         var waits: Bool { FileManager.default.fileExists(atPath: file.path) }
 
-        init(_ waiting: PairDecisions) async throws {
+        /// The one-record file that builds before the libraries kept the choice wrote.
+        var earlierFile: URL { reader.privateContainer.appendingPathComponent("library-journey.json") }
+        var earlierWaits: Bool { FileManager.default.fileExists(atPath: earlierFile.path) }
+
+        init(_ waiting: PairDecisions, asEarlierBuild: Bool = false) async throws {
             fixture = try Fixture()
             let sim = fixture.home
             var keptApp = fixture.app("Kept", items: MemoryKeychainItems(), transport: sim)
@@ -794,6 +803,12 @@ import ColophonHosts
             app.keychain = keptApp.keychain
             app.homeTransport = home
             reader = app
+            if asEarlierBuild {
+                let record: [String: Any] = ["source": pair.source, "kept": pair.kept, "working": waiting.side.rawValue,
+                    "choice": try #require(waiting.choice).rawValue, "bringing": waiting.bringing]
+                try JSONSerialization.data(withJSONObject: record).write(to: earlierFile, options: .atomic)
+                return
+            }
             let fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(waiting))
             let rows: [[String: Any]] = [["pair": pair.source + "\u{1F}" + pair.kept, "decisions": fields]]
             try JSONSerialization.data(withJSONObject: rows).write(to: file, options: .atomic)
@@ -840,6 +855,33 @@ import ColophonHosts
         try #require(await device.kept.syncNow())
         #expect(try await device.kept.pairDecisions(device.pair) == waiting)
         #expect(flow.session?.libraryID == device.pair.source)
+    }
+
+    /// An update from a build that wrote the choice beside the library must not ask Found again, whatever was chosen.
+    @Test(arguments: [PairDecisions.Choice.separate, .notNow, .bringIn])
+    func aChoiceFromAnEarlierBuildIsNotAskedAgain(choice: PairDecisions.Choice) async throws {
+        let earlier = PairDecisions(choice: choice, working: .earlier)
+        let device = try await WaitingChoice(earlier, asEarlierBuild: true)
+        defer { device.stop() }
+        var flow = await device.launch()
+        #expect(flow.state == .open(.returning), "\(flow.state)")
+        #expect(flow.session?.libraryID == device.pair.source)
+        #expect(device.earlierWaits, "it stays until a library keeps the choice")
+        await flow.enteredBackground()
+
+        await device.home.answer()
+        flow = await device.launch()
+        await flow.choiceCheckFinished()
+        #expect(flow.state == .open(.returning), "\(flow.state)")
+        #expect(flow.decisions(device.pair) == earlier)
+        #expect(!device.earlierWaits)
+        await flow.enteredBackground()
+
+        flow = await device.launch()
+        await flow.choiceCheckFinished()
+        #expect(flow.state == .open(.returning), "\(flow.state)")
+        #expect(flow.decisions(device.pair) == earlier)
+        await flow.enteredBackground()
     }
 
     /// Bring Them In waits for the kept library's answer before anything is signed. Until it comes the app stays on the
