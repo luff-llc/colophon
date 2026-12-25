@@ -401,7 +401,8 @@ JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its act
 
 * `setApp(app, version)`: call it once after the engine opens, so the home can name this app to the library's other devices.
 * `leftBehindJson(action)`: whom an action would leave behind. Ask it before finishing anything a person started, and show the
-  names. When the person goes ahead, call the action's `leaveBehind()` and finish. Without it the engine refuses with
+  names. One whose `follows` is true (`stillFollows` in Swift and Kotlin) gets everything else and only won't show what this change
+  writes: say that, and never that it stops. When the person goes ahead, call the action's `leaveBehind()` and finish. Without it the engine refuses with
   `unavailable` and `leavesBehind: …` for whoever was here in the last 30 days. Someone silent for longer is in the list but
   doesn't cause the refusal, so the refusal is no substitute for asking.
 * What an app writes by itself is left out when somebody would be left behind, and so is a waiting change that came due: it stays

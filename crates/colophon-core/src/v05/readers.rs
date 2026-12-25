@@ -312,6 +312,8 @@ pub struct LeftBehind {
     pub version: String,
     /// Its last call; none when no home has noted one.
     pub last_ms: Option<i64>,
+    /// It goes on following the library, and only doesn't show what the change wrote ([`GROUPS`]).
+    pub follows: bool,
     /// When it was let in, for one no home has noted.
     #[serde(skip)]
     joined_ms: Option<i64>,
@@ -474,6 +476,7 @@ pub fn left_behind(account: &Account, rows: &[Row], me: &str, need: u32) -> Vec<
                         app: String::new(),
                         version: String::new(),
                         last_ms: None,
+                        follows: false,
                         joined_ms: asked.issued(joined),
                     });
                 }
@@ -491,6 +494,7 @@ pub fn left_behind(account: &Account, rows: &[Row], me: &str, need: u32) -> Vec<
                 app: r.app.clone(),
                 version: r.version.clone(),
                 last_ms: Some(r.at),
+                follows: false,
                 joined_ms: None,
             });
         }
@@ -764,6 +768,7 @@ mod tests {
                 app: String::new(),
                 version: String::new(),
                 last_ms,
+                follows: false,
                 joined_ms,
             }]
         };

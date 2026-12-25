@@ -146,7 +146,7 @@ fn a_change_an_older_device_could_not_read_waits_for_a_person() {
     let action = w.new_home();
     let left = w.owner.left_behind(&action);
     assert_eq!(left.len(), 1, "{left:?}");
-    assert_eq!((&left[0].id, left[0].label.as_str()), (&w.phone, "Phone"));
+    assert_eq!((&left[0].id, left[0].label.as_str(), left[0].follows), (&w.phone, "Phone", false));
     let head = w.owner.account().head();
     let refused = w.finish(false).unwrap_err();
     assert!(matches!(&refused, Failure::Unavailable(m) if m.starts_with("leavesBehind: 1 ")));
@@ -291,6 +291,7 @@ fn the_first_yes_to_several_records_names_who_may_not_show_them() {
         assert!(e.left_behind(&no).is_empty());
         let named: Vec<String> = e.left_behind(&yes).into_iter().map(|l| l.label).collect();
         assert_eq!(named, left);
+        assert!(e.left_behind(&yes).iter().all(|l| l.follows), "it only misses these");
         if !left.is_empty() {
             let signatures = f.host.sign(yes.steps());
             let refused = e.finish_write(yes, signatures).unwrap_err();

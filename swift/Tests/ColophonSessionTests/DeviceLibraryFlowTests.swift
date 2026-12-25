@@ -2688,7 +2688,7 @@ import ColophonHosts
             try await session.resolve([offered], accept: true, observed: session.observedRevision)
             Issue.record("Accepted what an app here may not show, without a word")
         } catch SessionError.leavesBehind(let who) { older = who }
-        #expect(older.map(\.name) == ["Book helper"])
+        #expect(older.map(\.name) == ["Book helper"] && older.allSatisfy { $0.stillFollows })
         try await session.resolve([offered], accept: true, observed: session.observedRevision, leaveBehind: older)
         let brought = try await session.query(namespace: books, name: "book", arguments: JSONEncoder().encode(["id":"two"]))
         #expect(throws: Never.self) { try JSONDecoder().decode(DomainQueryResult<[String: DomainJSON]>.self, from: brought).get() }

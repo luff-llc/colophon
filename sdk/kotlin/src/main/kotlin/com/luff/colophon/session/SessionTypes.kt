@@ -92,14 +92,18 @@ sealed class SessionError(message: String, cause: Throwable? = null) : Exception
     class HomeNeedsUpdate(val home: String) : SessionError("This home needs an update first: $home.")
 }
 
-/** Who a change would leave behind: a device, app, agent or key whose version couldn't follow the library after it. */
-data class LibraryLeftBehind(val id: String, val name: String, val app: String? = null, val version: String? = null, val lastSeenMs: Long? = null) {
+/**
+ * Who a change would leave behind: a device, app, agent or key whose version couldn't follow the library after it.
+ * One that [stillFollows] gets everything else, and only won't show what this change writes.
+ */
+data class LibraryLeftBehind(val id: String, val name: String, val app: String? = null, val version: String? = null, val lastSeenMs: Long? = null,
+                             val stillFollows: Boolean = false) {
     internal companion object {
         /** `leftBehindJson`'s rows. */
         @Suppress("UNCHECKED_CAST")
         fun list(json: String): List<LibraryLeftBehind> = (Json.parse(json) as List<Map<String, Any?>>).map { m ->
             LibraryLeftBehind(m["id"] as String, m["label"] as String, m.string("app")?.ifEmpty { null }, m.string("version")?.ifEmpty { null },
-                (m["lastMs"] as? Number)?.toLong())
+                (m["lastMs"] as? Number)?.toLong(), m["follows"] == true)
         }
     }
 }

@@ -40,11 +40,12 @@ struct LibraryFollowingTests {
     @Test func leftBehindRowsKeepAppsApart() throws {
         let shown = try LeftBehindRow.list("""
         [{"id":"m1","label":"iPad","app":"Tawny","version":"1.2 (3)","lastMs":1000},
-         {"id":"m1","label":"iPad","app":"Fawn","version":"","lastMs":2000},
+         {"id":"m1","label":"iPad","app":"Fawn","version":"","lastMs":2000,"follows":true},
          {"id":"m2","label":"Mac","app":"","version":"","lastMs":null}]
         """).map(\.shown)
         #expect(Set(shown.map(\.id)).count == 3)
         #expect(shown[0].version == "1.2 (3)")
+        #expect(shown.map(\.stillFollows) == [false, true, false])
         #expect(shown[2] == LibraryLeftBehind(id: "m2", name: "Mac"))
     }
 
@@ -153,6 +154,22 @@ struct LibraryFollowingTests {
         let many = words.leavingBehind(LibraryLeavingBehind(who: (1...9).map { LibraryLeftBehind(id: "\($0)", name: "Mac \($0)") }), now: now)
         #expect(many.message.contains("5 more"))
         #expect(!many.message.contains("Mac 5"))
+    }
+
+    /// A device that goes on following the library is never said to stop.
+    @Test @MainActor func aDeviceThatOnlyMissesThisChangeIsToldApart() {
+        let iPad = LibraryLeftBehind(id: "a", name: "iPad", app: "Tawny", stillFollows: true)
+        let mac = LibraryLeftBehind(id: "b", name: "Mac")
+        let one = words.leavingBehind(LibraryLeavingBehind(who: [iPad]), now: now)
+        #expect(one.title == "“iPad” won’t show these changes")
+        #expect(one.message.hasPrefix("Tawny on “iPad” won’t show these changes until the app there is updated."))
+        #expect(!one.message.contains("couldn’t read"))
+        let both = words.leavingBehind(LibraryLeavingBehind(who: [iPad, mac]), now: now)
+        #expect(both.title == "“Mac” would stop getting changes")
+        #expect(both.message.hasPrefix("“Mac” couldn’t read anything new"))
+        #expect(both.message.contains("Tawny on “iPad” won’t show these changes"))
+        #expect(LibraryActionModel.words(for: SessionError.leavesBehind([iPad])) == NoticeWords.wontShow)
+        #expect(LibraryActionModel.words(for: SessionError.leavesBehind([iPad, mac])) == NoticeWords.leavesBehind)
     }
 
     @Test func onlyAppsThatStoppedGetALine() {

@@ -525,6 +525,8 @@ extension SessionError: LocalizedError {
         case .noHome: "This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it."
         case .ownerRequired: "This step needs the account owner's key."
         case .insecureHome: "A home must be reached over HTTPS. This one is not, so it was not used."
+        case .leavesBehind(let who) where !who.isEmpty && who.allSatisfy(\.stillFollows):
+            "Some devices wouldn’t show this change until they are updated, so it was not made."
         case .leavesBehind: "Some devices couldn’t follow the library after this change, so it was not made."
         case .homeNeedsUpdate(let home):
             "\(home.isEmpty ? "The library’s home" : "“\(home)”") needs an update first. It couldn’t read this, so nothing was changed."

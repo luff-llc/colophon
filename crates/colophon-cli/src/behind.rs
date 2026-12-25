@@ -108,13 +108,16 @@ pub(crate) fn shown() -> Vec<LeftBehind> {
 
 /// The list as a person reads it.
 pub(crate) fn text(left: &[LeftBehind]) -> String {
-    let mut out = String::from(
-        "This change needs a newer version than these have. Until they are updated, they don't show the library as it is after it:",
-    );
-    for l in left {
-        out.push_str(&format!("\n  \"{}\" ({})", l.label, seen(&l.app, &l.version, l.last_ms)));
-    }
-    out
+    let list = |follows: bool, words: &str| {
+        let mut out = String::new();
+        for l in left.iter().filter(|l| l.follows == follows) {
+            out.push_str(&format!("\n  \"{}\" ({})", l.label, seen(&l.app, &l.version, l.last_ms)));
+        }
+        (!out.is_empty()).then(|| format!("{words}{out}"))
+    };
+    let stop = "This change needs a newer version than these have. They stop following the library until they are updated:";
+    let miss = "These have a version that won't show what this change writes until they are updated. They get everything else:";
+    [list(false, stop), list(true, miss)].into_iter().flatten().collect::<Vec<_>>().join("\n")
 }
 
 /// `Reader 1.2, last seen 16 Dec 2026, 14:05 UTC`.
@@ -138,7 +141,7 @@ pub(crate) fn app_words(app: &str, version: &str) -> Option<String> {
 pub(crate) fn rows(left: &[LeftBehind]) -> Value {
     left.iter()
         .map(|l| {
-            json!({"id": l.id, "label": l.label, "app": l.app, "version": l.version,
+            json!({"id": l.id, "label": l.label, "app": l.app, "version": l.version, "follows": l.follows,
                    "lastSeenAt": l.last_ms.map(colophon_core::v05::write::format_date)})
         })
         .collect()

@@ -23,7 +23,7 @@ public enum LibraryFollowing: Sendable, Equatable {
     }
 }
 
-/// An app on a device that reads the library now and couldn't read it after a change.
+/// An app on a device that reads the library now and couldn't read it, or wouldn't show all of it, after a change.
 public struct LibraryLeftBehind: Sendable, Equatable, Identifiable {
     public var id: String
     /// The device's name in the library.
@@ -33,8 +33,10 @@ public struct LibraryLeftBehind: Sendable, Equatable, Identifiable {
     public var version: String?
     /// Nil when no home has seen it.
     public var lastSeen: Date?
-    public init(id: String, name: String, app: String? = nil, version: String? = nil, lastSeen: Date? = nil) {
-        self.id = id; self.name = name; self.app = app; self.version = version; self.lastSeen = lastSeen
+    /// It goes on following the library, and only won't show what this change writes.
+    public var stillFollows: Bool
+    public init(id: String, name: String, app: String? = nil, version: String? = nil, lastSeen: Date? = nil, stillFollows: Bool = false) {
+        self.id = id; self.name = name; self.app = app; self.version = version; self.lastSeen = lastSeen; self.stillFollows = stillFollows
     }
 }
 
@@ -111,11 +113,13 @@ struct LeftBehindRow: Decodable, Equatable, Sendable {
     let app: String
     let version: String
     let lastMs: Int64?
+    /// It only wouldn't show what the change writes.
+    let follows: Bool?
 
     var shown: LibraryLeftBehind {
         // Several apps can stand under one ID.
         LibraryLeftBehind(id: app.isEmpty ? id : "\(id)/\(app)", name: label, app: app.isEmpty ? nil : app,
-                          version: version.isEmpty ? nil : version, lastSeen: lastMs.map(DeviceLibraryFlow.date))
+                          version: version.isEmpty ? nil : version, lastSeen: lastMs.map(DeviceLibraryFlow.date), stillFollows: follows ?? false)
     }
     static func list(_ json: String) throws -> [Self] { try JSONDecoder().decode([Self].self, from: Data(json.utf8)) }
 }

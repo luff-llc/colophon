@@ -550,17 +550,29 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static var goAhead: String { "Go Ahead" }
         public static var cancel: String { "Cancel" }
     }
-    /// Asked before a change some devices couldn't follow the library after.
+    /// Asked before a change some devices couldn't follow the library after, or wouldn't show.
     public func leavingBehind(_ change: LibraryLeavingBehind) -> (title: String, message: String) { leavingBehind(change, now: Date()) }
     func leavingBehind(_ change: LibraryLeavingBehind, now: Date) -> (title: String, message: String) {
-        var names: [String] = []
-        for one in change.who where !names.contains(one.name) { names.append(one.name) }
-        let title = names.count == 1 ? "“\(names[0])” would stop getting changes" : "\(names.count) devices would stop getting changes"
+        // A device that really stops is what the question is about; one that only misses these changes comes after it.
+        let stop = change.who.filter { !$0.stillFollows }, miss = change.who.filter(\.stillFollows)
+        func title(_ who: [LibraryLeftBehind], _ what: String) -> String {
+            let names = Set(who.map(\.name))
+            return names.count == 1 ? "“\(who[0].name)” \(what)" : "\(names.count) devices \(what)"
+        }
         // A long list hides the question: the first few, then how many more.
-        let shown = change.who.prefix(4).map { Self.leftBehind($0, now: now) }
-        let more = change.who.count - shown.count
-        let who = Self.andList(shown + (more > 0 ? ["\(more) more"] : []))
-        return (title, "\(who) couldn’t read anything new in your library after this change until the app there is updated. What is already there stays. To keep everyone, cancel, update the app there, then try again.")
+        func list(_ who: [LibraryLeftBehind]) -> String {
+            let shown = who.prefix(4).map { Self.leftBehind($0, now: now) }
+            let more = who.count - shown.count
+            return Self.andList(shown + (more > 0 ? ["\(more) more"] : []))
+        }
+        var message: [String] = []
+        if !stop.isEmpty {
+            message.append("\(list(stop)) couldn’t read anything new in your library after this change until the app there is updated. What is already there stays.")
+        }
+        if !miss.isEmpty { message.append("\(list(miss)) won’t show these changes until the app there is updated. Other changes still arrive.") }
+        message.append(stop.isEmpty ? "To wait, cancel, update the app there, then try again."
+            : "To keep everyone, cancel, update the app there, then try again.")
+        return (stop.isEmpty ? title(miss, "won’t show these changes") : title(stop, "would stop getting changes"), message.joined(separator: " "))
     }
     private static func leftBehind(_ one: LibraryLeftBehind, now: Date) -> String {
         // The build number says nothing to a person.

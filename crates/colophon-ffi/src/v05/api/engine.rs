@@ -1819,7 +1819,7 @@ impl AccountEngine {
         self.run_early(|e| Ok(serde_json::json!(e.readers()).to_string()))
     }
     /// Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
-    /// "version", "lastMs"}`, empty for almost every action. Show them to a person and call the
+    /// "version", "lastMs", "follows"}`, empty for almost every action. Show them to a person and call the
     /// action's `leave_behind` when they go ahead; finishing is refused otherwise
     /// (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead.
     pub fn left_behind_json(&self, action: &AccountAction) -> Result<String, AccountError> {

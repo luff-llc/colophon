@@ -35,7 +35,7 @@ export class SessionError extends Error {
 }
 
 /** Who a change would leave behind: a device, app, agent or key whose version couldn't read the library after it. */
-export interface LeftBehind { id: string; label: string; /** Empty when it did not say. */ app: string; version: string; lastMs: number | null }
+export interface LeftBehind { id: string; label: string; /** Empty when it did not say. */ app: string; version: string; lastMs: number | null; /** It goes on following the library, and only doesn’t show what this change writes. */ follows?: boolean }
 /**
  * `who` reads the library now and couldn't read it after this change. Nothing was signed or changed. Show them to the
  * person, and make the same call again with `{ leaveBehind: error.who }` when they go ahead

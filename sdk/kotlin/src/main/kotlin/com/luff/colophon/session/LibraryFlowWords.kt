@@ -295,13 +295,19 @@ class LibraryFlowWords(
     }
     private fun since(ms: Long?, nowMs: Long): String = ms?.let { " since ${day(it, nowMs)}" } ?: ""
 
-    /** Asked before a change that some devices couldn't follow the library after. */
-    fun leavingBehind(change: LibraryLeavingBehind, nowMs: Long = System.currentTimeMillis()): Screen = Screen(
-        change.who.singleOrNull()?.let { "Leave “${it.name}” behind?" } ?: "Leave ${change.who.size} devices or apps behind?",
-        listOf("After this change, these stop getting new changes to your library until they are updated:") +
-            change.who.map { w ->
-                "“${w.name}”" + (w.app?.let { ", $it${w.version?.let { v -> " $v" } ?: ""}" } ?: "") + (w.lastSeenMs?.let { ", last seen ${day(it, nowMs)}" } ?: "")
-            } + "Nothing they have is lost. You can also update them first, then try again.")
+    /** Asked before a change that some devices couldn't follow the library after, or wouldn't show. */
+    fun leavingBehind(change: LibraryLeavingBehind, nowMs: Long = System.currentTimeMillis()): Screen {
+        val (miss, stop) = change.who.partition { it.stillFollows }
+        fun lines(first: String, who: List<LibraryLeftBehind>) = if (who.isEmpty()) listOf() else listOf(first) + who.map { w ->
+            "“${w.name}”" + (w.app?.let { ", $it${w.version?.let { v -> " $v" } ?: ""}" } ?: "") + (w.lastSeenMs?.let { ", last seen ${day(it, nowMs)}" } ?: "")
+        }
+        return Screen(
+            if (stop.isEmpty()) miss.singleOrNull()?.let { "“${it.name}” won’t show these changes" } ?: "${miss.size} devices or apps won’t show these changes"
+            else stop.singleOrNull()?.let { "Leave “${it.name}” behind?" } ?: "Leave ${stop.size} devices or apps behind?",
+            lines("After this change, these stop getting new changes to your library until they are updated:", stop) +
+                lines("These won’t show what this change adds until they are updated. Other changes still arrive:", miss) +
+                "Nothing they have is lost. You can also update them first, then try again.")
+    }
     object LeavingBehind {
         const val goAhead = "Change Anyway"   // continueLeavingBehind()
         const val cancel = "Not Now"          // keepEveryone()

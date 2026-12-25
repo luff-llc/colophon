@@ -1292,6 +1292,7 @@ impl<S: RecordSource> Engine<S> {
         // An answer to suggestions is a record and never an entry of the history too.
         let mut left = who(readers::GROUPS);
         left.retain(|l| self.account.may_miss_groups(section, &l.id, l.last_ms.is_some()));
+        left.iter_mut().for_each(|l| l.follows = true);
         left
     }
 

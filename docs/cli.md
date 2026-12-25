@@ -1139,7 +1139,9 @@ is due and leaves it.
 ### Changes that leave someone behind
 
 Some changes can't be read by older versions of an app: whoever uses one stops following the
-library until it is updated. Before such a change is signed, the CLI lists who that is, with the
+library until it is updated. The first yes to a suggestion of several records in a section is
+milder: older versions get everything else and only don't show what it wrote (`follows` is true
+in the list). Before such a change is signed, the CLI lists who that is, with the
 app, its version and when it was last seen. On a terminal it asks, and the answer is no unless you
 say yes. Without a terminal the change is refused (exit 2, reason `leavesBehind`, the list as
 `leavesBehind`); `--leave-behind` on the same command goes ahead. `--yes` doesn't. A dry run shows

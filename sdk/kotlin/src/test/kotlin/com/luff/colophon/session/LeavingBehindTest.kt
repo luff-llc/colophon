@@ -184,6 +184,14 @@ class LeavingBehindTest {
             words.followingLine(LibraryFollowing.NeedsUpdate(1), "Tawny")!!, words.followingLine(LibraryFollowing.NeedsUpdate(null), null)!!)
         val change = words.leavingBehind(LibraryLeavingBehind(listOf(LibraryLeftBehind("a", "Old tablet", "Tawny", "1.0", 5), LibraryLeftBehind("b", "Helper"))))
         assertTrue(change.lines.any { "Old tablet" in it && "Tawny 1.0" in it } && change.lines.any { "Helper" in it })
+        // One that goes on following is never said to stop.
+        val misses = LibraryLeftBehind.list("""[{"id":"c","label":"Laptop","app":"Tawny","version":"","lastMs":null,"follows":true}]""")
+        val only = words.leavingBehind(LibraryLeavingBehind(misses))
+        assertEquals("“Laptop” won’t show these changes", only.title)
+        assertTrue(only.lines.none { "stop getting" in it } && only.lines.any { "won’t show" in it })
+        val both = words.leavingBehind(LibraryLeavingBehind(misses + LibraryLeftBehind("a", "Old tablet")))
+        assertEquals("Leave “Old tablet” behind?", both.title)
+        assertTrue(both.lines.indexOf("“Old tablet”") < both.lines.indexOf("“Laptop”, Tawny"))
         val ended = listOf(true, false).flatMap { r -> listOf(true, false).map { words.ownAccessEnded(LibraryOwnAccessEnded(r, 5, it)) } }
         assertEquals(listOf(true, false, true, false), ended.map { it.action != null })
         val behind = words.cannotFollow(5)
@@ -199,7 +207,7 @@ class LeavingBehindTest {
         val plain = words.asking(asking).lines
         val late = (words.asking(asking.copy(needsNewVersion = true)).lines - plain.toSet()).single()
         assertTrue("up to date" in late)
-        val all = said + oldHome + late + change.title + change.lines + (ended + behind + reasons).flatMap { listOf(it.title, it.line) }
+        val all = said + oldHome + late + change.title + change.lines + only.title + only.lines + (ended + behind + reasons).flatMap { listOf(it.title, it.line) }
         for (text in all) for (word in listOf("account", "member", "controller", "grant", "namespace", "authority", "sequence", "—"))
             assertTrue(!text.contains(word, ignoreCase = true), text)
     }
