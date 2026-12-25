@@ -349,8 +349,12 @@ fn open_engine(
         Engine::open_owned(replica.clone(), replica.listing()?, member.identity(), options, saved, now)?;
     engine.answer_came_second(state.answered_second.iter().cloned());
     if member.controller {
-        // A limited approver lets others in and opens nothing itself.
-        if crate::second_key::approver_grant(engine.account(), &member.member).is_some() {
+        // A limited approver lets others in and opens nothing itself. A key that another device removed opens nothing
+        // any more: what is asked of it says so, and what only reads goes through this computer's device.
+        let account = engine.account();
+        if crate::second_key::approver_grant(account, &member.member).is_some()
+            || !account.controllers().iter().any(|c| c.id == member.member)
+        {
             engine.load()?;
         } else {
             unlock_own_slot(&mut engine, identity)?;

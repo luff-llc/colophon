@@ -500,7 +500,7 @@ fn branch_to(objects: &Objects, tip: &str) -> Objects {
         entries.push((*bytes).clone());
         at = entry.previous.clone();
     }
-    Objects { entries, pending: objects.pending.clone(), heads: Vec::new() }
+    Objects { entries, pending: objects.pending.clone(), heads: Vec::new(), libraries: objects.libraries.clone() }
 }
 
 fn held_records(read_on: Vec<(String, String, u64)>) -> HeldRecords {
