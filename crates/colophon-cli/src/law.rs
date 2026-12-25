@@ -98,7 +98,7 @@ impl Session {
         // Where owners decide together, this key's signature starts the change and another
         // owner's completes it: nothing is stored in the library until then.
         let account = self.engine.account();
-        if !account.law_votes_suffice(evidence.change(), evidence.signers()) {
+        if !account.law_votes_suffice(evidence.change(), evidence.signers())? {
             return Err(crate::cosign::ask(self, &evidence, &signature.signature)?);
         }
         let action = account.begin_law(evidence, vec![signature])?;
@@ -322,7 +322,7 @@ pub fn do_acts_after_final_sync(
 }
 
 /// Complete a named act and its read binding before one publication attempt. `seen` is the head the person decided at.
-fn named(
+pub(crate) fn named(
     env: &mut Env,
     s: &mut Session,
     act: &str,
@@ -401,14 +401,27 @@ pub(crate) fn publish_law(env: &mut Env, s: &mut Session) -> CliResult<u64> {
     Ok(account.law_revision())
 }
 
-struct FinalSync {
+pub(crate) struct FinalSync {
     approved: Vec<Value>,
     _writer: Option<Session>,
 }
 
+/// What a change of the rules takes from the person signing it, or from everyone: a person agrees
+/// to each before it is signed.
+fn control_lost(owner: &Session, plan: &LawView) -> Vec<String> {
+    let mut out = Vec::new();
+    if plan.value["losesControl"].as_array().is_some_and(|keys| keys.contains(&json!(owner.id()))) {
+        out.push("You give up control: after this, this computer's key can't change the library's rules by itself.".into());
+    }
+    if plan.value["nobodyControls"] == true {
+        out.push("After this nobody can change the library's rules, so it can't be undone. Only a recovery key could, if the library has one.".into());
+    }
+    out
+}
+
 /// Preview from the locked owner replica before either session contacts a home. Keep
 /// the device lock through publication so a local write cannot slip past its last pass.
-fn sync_before_change(
+pub(crate) fn sync_before_change(
     env: &mut Env,
     owner: &mut Session,
     device: MemberDir,
@@ -420,7 +433,13 @@ fn sync_before_change(
             "the law preview omitted writing permissions",
         ));
     };
+    let costs = control_lost(owner, &plan);
     let device = if approved.is_empty() {
+        if !costs.is_empty() {
+            env.say(&plan.text);
+            costs.iter().for_each(|cost| env.say(cost));
+            crate::owner::agree(env, owner, yes, "Sign this change? [y/N] ", "nothing changed")?;
+        }
         owner.sync_required(env)?;
         None
     } else {
@@ -430,6 +449,7 @@ fn sync_before_change(
                 ["member", "level", "namespace"].map(|k| scope[k].as_str().unwrap_or("?"));
             env.say(&format!("{id} loses permission to {level} in {ns}."));
         }
+        costs.iter().for_each(|cost| env.say(cost));
         env.say("Sync other devices first. Edits still offline there will be excluded.");
         if plan.value["held"] == true {
             env.say("This proposal fixes the approved edits now. If any change during the delay, cancel it and propose again.");

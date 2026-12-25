@@ -89,6 +89,7 @@ keeping a library (in its own --dir):
   changes [--keep]    what is waiting to change in the library (new keys, homes, access) and
                       when each takes effect, and what changed that no key here signed
   changes refuse <id> say no to a waiting change of keys or homes, before its deadline
+  changes let-stay    whoever a change that did not happen would have ended may stay in the library
   purchases           what the library's purchases cover, which app bought each, until when,
                       and whether it is live or ended (no receipt is printed)
   conflicts           what was changed on two devices at once and kept aside (a book's
@@ -99,6 +100,9 @@ keeping a library (in its own --dir):
   proposals [--namespace <part>]
                       what agents suggested, and how each was answered
   accept|decline --namespace <part> <proposal>...
+  accept|decline --namespace <part> --list <list>
+                      answer everything still open of one list; what no longer fits stays
+                      open and is named
   namespace add <part> [--kinds <file>]
                       add a part to the library: a built-in one by its name, or your own with
                       its record kinds (a JSON array of kind documents); this computer's
@@ -236,6 +240,17 @@ commands:
                       (`colophon changes` lists them with their dates). If it ends writing,
                       confirm a check for later edits; --drop-late-writes finishes it as it
                       was signed, without them
+  module list         the modules installed here, who does their work and what each may do
+  module install <file> --for <key> [--into <part>] [--set <rule>.<field>=<value>]...
+                      [--yes] [--dry-run]
+                      put a module in: <key> (as `members` lists it) gets what the module asks
+                      for, held to its rules, and from then on nothing else. --set gives a rule
+                      other settings than the module suggests. Run it again if it stopped
+  module upgrade <file> [--for <key>] [--into <part>] [--set ...] [--yes] [--dry-run]
+                      a later version in place of the one there, done by the same key and set
+                      the same unless you say otherwise
+  module remove <name> [--yes] [--dry-run]
+                      take a module out: its access ends, what it recorded stays
   mcp                 serve this key's tools over MCP on standard input and output; a key
                       still waiting to be let in gets library_status, which says why
   mcp --relay <origin> [--namespaces a,b] [--through <command>]

@@ -311,7 +311,7 @@ impl State {
     }
 
     /// The last record of a member, in or out.
-    pub(super) fn latest_member(&self, id: &str) -> Option<&MemberRecord> {
+    pub(crate) fn latest_member(&self, id: &str) -> Option<&MemberRecord> {
         self.members.iter().rev().find(|m| m.request.member_id() == id)
     }
 

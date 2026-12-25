@@ -1036,7 +1036,7 @@ import ColophonHosts
         let fixture = try Fixture()
         let medium = MemoryMedium()
         let app = fixture.app("Taupe", records: .memory(medium))
-        let roles: [ControllerRole] = cannotReadRecords ? [.control, .approve, .recover] : [.approve, .recover]
+        let roles: [ControllerRole] = cannotReadRecords ? [.control, .approve, .recover] : [.approve]
         let (old, existing) = try await fixture.existingLibrary(in: app, hosted: false, roles: roles)
         defer { old.stopSync(); medium.setFault(.none) }
         let flow = fixture.flow(app, named: "Taupe")
@@ -1608,6 +1608,38 @@ import ColophonHosts
         #expect(other.notice?.kind == .passkeyCancelled, "\(String(describing: other.notice))")
         await flow.session?.lock()
         await other.session?.lock()
+    }
+
+    /// The home takes another device's change just before this one's own: the sign-in reads the library again.
+    @Test func signingInWithAPasskeyGoesOnWhenTheLibraryChangesMeanwhile() async throws {
+        let fixture = try Fixture()
+        let hosted = FlowHome()
+        let passkey = TestPasskey(rp: "example.org")
+        let ceremonies = FlowPasskey(passkey: passkey, handle: nil, admission: hosted)
+        let flow = fixture.flow(fixture.app("First", transport: hosted), named: "First", ceremonies: ceremonies,
+                                homeRequest: { account, address in try await hosted.request(account: account, address: address) })
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        await flow.addPasskey()
+        try #require(await session.syncNow())
+        session.stopSync()
+        let keys = session.libraryKeys.count
+
+        await hosted.beforeNextChange { @MainActor in
+            do {
+                try await session.addController(SoftwareKeys(), label: "Added meanwhile")
+                _ = await session.syncNow()
+            } catch { Issue.record(error) }
+        }
+        let next = fixture.flow(fixture.app("Next", items: MemoryKeychainItems(), transport: hosted), named: "Next",
+                                ceremonies: FlowPasskey(passkey: passkey, handle: await ceremonies.handle))
+        await next.signInWithPasskey()
+        #expect(next.state == .open(.welcomedBack(itemsOnTheirWay: nil)), "\(String(describing: next.lastFailure))")
+        #expect(next.session?.libraryID == account)
+        #expect(next.session?.libraryKeys.count == keys + 1)
+        await next.session?.lock()
+        await session.lock()
     }
 
     @Test func addsAPasskeyToASilentLibraryAndSignsInOnAFreshDevice() async throws {
@@ -2676,6 +2708,21 @@ import ColophonHosts
         try await session.resolve([offered], accept: true, observed: session.observedRevision)
         let brought = try await session.query(namespace: books, name: "book", arguments: JSONEncoder().encode(["id":"two"]))
         #expect(throws: Never.self) { try JSONDecoder().decode(DomainQueryResult<[String: DomainJSON]>.self, from: brought).get() }
+
+        // One change a chat app asked for says who asked, and is still shown and answered here as that change.
+        let one: [String: DomainJSON] = [
+            "from": .object(["pairing": .string(String(repeating: "ab", count: 16)), "name": .string("Chat")]),
+            "children": .array([.object(["kind": .string("addNote"),
+                "payload": .object(["id": .string("asked"), "book": .string("two"), "text": .string("Ask June")])])]),
+        ]
+        await helper.refresh()
+        try await helper.propose(DomainCommand(namespace: books, kind: "colophon.suggest", payload: one), observed: helper.observedRevision)
+        await session.refresh()
+        let asked = try #require(await flow.suggestions().rows.first { $0.from.contains("calls itself “Chat”") })
+        #expect(asked.kind == "addNote" && asked.canAccept && asked.line?.contains("Ask June") == true)
+        await flow.accept(asked)
+        #expect(flow.notice == nil)
+        #expect(await flow.suggestions().rows.allSatisfy { $0.id != asked.id })
         await helper.refresh()
         for id in ["one", "other"] { try await suggest("addNote", ["id": id, "book": "b", "text": "Note \(id)"]) }
         await session.refresh()
@@ -3787,7 +3834,15 @@ import ColophonHosts
         private var lostClose: String?
         func loseCloseAnswer(at address: URL) { lostClose = address.appendingPathComponent("authority").absoluteString }
 
+        /// Runs once, before the home answers the next change of the library.
+        private var beforeChange: (@Sendable () async -> Void)?
+        func beforeNextChange(_ run: @escaping @Sendable () async -> Void) { beforeChange = run }
+
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            if request.method == .post, request.url.hasSuffix("/authority"), let run = beforeChange {
+                beforeChange = nil
+                await run()
+            }
             if request.method == .put, let blockedUploads, request.url.hasPrefix(blockedUploads + "/records/ops/") {
                 throw HomeTransportError.offline("")
             }

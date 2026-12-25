@@ -539,6 +539,24 @@ import Observation
         return try await worker.declaredNamespaces()
     }
 
+    func beginTools(_ body: Data, tools: String, mayPropose: Bool) async throws -> ToolsStep {
+        try await worker.beginTools(body, tools: tools, mayPropose: mayPropose)
+    }
+
+    func suggestList(_ step: ToolsStep, chat: ChatProposal, observed: ObservedRevision, until end: ContinuousClock.Instant) async throws -> String {
+        await restore()
+        guard observed.context == context else { throw SessionError.destinationChanged }
+        do {
+            let (answer, snapshot) = try await worker.suggestList(step, chat: chat, observed: observed.revision, namespaces: observed.namespaces, until: end)
+            publishAfterWrite(snapshot, lease: observed.context)
+            suggestionUpdates &+= 1
+            return answer
+        } catch let refusal as SessionRefusal {
+            if observed.context == context { apply(refusal.snapshot) }
+            throw refusal.error
+        }
+    }
+
     func propose(_ command: DomainCommand, observed: ObservedRevision, chat: ChatProposal?) async throws -> ProposalReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
@@ -911,6 +929,11 @@ import Observation
     /// a waiting change stays in `notices.waiting` until it is cancelled or takes effect.
     public func acknowledgeActivation(seq: UInt64) async {
         do { apply(try await worker.acknowledgeActivation(seq: seq)) } catch { lastError = error.localizedDescription }
+    }
+    /// Records that the person was told of these changes that came second (`notices.cameSecond`, by ID). Who they would
+    /// have ended may stay, so what was held back for that goes out.
+    public func answerCameSecond(_ changes: [String]) async {
+        do { apply(try await worker.answerCameSecond(changes)); requestSync() } catch { lastError = error.localizedDescription }
     }
     /// How many homes hold a verified receipt for a transition, out of how many the account names.
     public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }

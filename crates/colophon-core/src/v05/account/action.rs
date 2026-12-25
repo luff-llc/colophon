@@ -14,8 +14,9 @@ mod home_request;
 pub use home_request::HomeRequestFetched;
 mod law;
 use law::Admitted;
+pub(super) use law::{Asked, Built};
 pub use law::{
-    admitted_request, Admission, LawStatement,
+    admitted_request, check_added_roles, Admission, LawStatement,
     new_key_statement, proven_key, read_offered_key, LawChange, LawEvidence, UnprovenKey,
 };
 #[cfg(feature = "v5-writers")]
@@ -26,7 +27,8 @@ use crate::v05::calls::CallConfig;
 use crate::v05::descriptor::{Controller, MemberRule, Role};
 use crate::v05::encoding::bounds;
 use crate::v05::history::envelope::AuthEnvelope;
-use crate::v05::history::{Objects, Stop};
+use crate::v05::history::{Claim, Objects, Stop};
+use colophon_law::rules::Answer;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::pairing::ConfirmedPairing;
@@ -132,6 +134,8 @@ pub struct PendingAction {
     /// Exact live heads this write will retain under ops/ (0.3 §5.1).
     pub(crate) retained: Vec<(String, Vec<u8>)>,
     account: AccountId,
+    /// The entry it was prepared on.
+    on: Option<String>,
     info: ActionInfo,
     stage: Stage,
 }
@@ -370,8 +374,16 @@ impl Account {
             if self.is_combined_frozen() || record && self.is_closing() {
                 return Err(Failure::Refused(Reason::NotGranted));
             }
-            Ok(())
+            self.refuse_if_replaced(action.on.as_ref())
         }
+    }
+
+    /// `fork` when another device's change took the place of the entry something was prepared on (§8.6).
+    pub(crate) fn refuse_if_replaced(&self, on: Option<&String>) -> Result<()> {
+        if on.is_some_and(|on| !self.d.verdict.branch.contains(on)) {
+            return Err(Failure::Refused(Reason::Fork));
+        }
+        Ok(())
     }
 
     pub(super) fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
@@ -391,7 +403,7 @@ impl Account {
         Ok(())
     }
 
-    fn me_member(&self) -> Result<String> {
+    pub(super) fn me_member(&self) -> Result<String> {
         match &self.me {
             super::Identity::Member(id) => Ok(id.clone()),
             super::Identity::Controller(_) => Err(malformed("this session is a controller")),
@@ -409,6 +421,7 @@ impl Account {
         PendingAction {
             retained: Vec::new(),
             account: self.d.auth.account().clone(),
+            on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
                 name: name.into(),
                 ..ActionInfo::default()
@@ -473,7 +486,7 @@ impl Account {
                     break;
                 }
                 let key = keys.remove(i);
-                if !st.permits_at(&keys, act, self.now_ms) {
+                if st.answer_at(&keys, act, self.now_ms) != Answer::Yes {
                     keys.insert(i, key);
                 }
             }
@@ -812,6 +825,21 @@ impl Account {
         (None, waits)
     }
 
+    /// Whether [`Self::begin_upkeep`] leaves something these signers cannot be told they may do:
+    /// a new epoch, or the epochs a member is owed, which turns on an installed rule this version
+    /// cannot run. Another key, or a newer version, does it.
+    pub fn upkeep_waits_on_rule(&self, signers: &[String]) -> bool {
+        let st = self.d.auth.state();
+        let unknown = |act| st.answer_at(signers, act, self.issue_ms()) == Answer::Unknown;
+        let owed = || self.owed_shares().iter().any(|owed| !owed.provisional);
+        self.require_writable().is_ok()
+            && !self.d.auth.vault_retiring()
+            && ((!self.namespaces_to_rekey().is_empty() && unknown("rekey"))
+                || (owed()
+                    && ["renew", "rekey"].iter().any(|act| unknown(act))
+                    && !["renew", "rekey"].iter().any(|act| st.permits_at(signers, act, self.issue_ms()))))
+    }
+
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and
     /// its epoch 1, sealed to the vault. Open one to an existing member afterwards with `member.access`.
     pub fn begin_add_namespaces(
@@ -904,6 +932,59 @@ impl Account {
     /// An attestation claimed in project history, for verification against the person's history.
     pub fn member_link_proof(&self, member: &str) -> Option<&Value> {
         self.d.auth.state().member_link(member)
+    }
+
+    /// Whether `member` counts as the owner's own, so that it may write what the kinds of `namespace`
+    /// keep for the owner: `notAsked`, where they keep nothing for the owner, as in libraries whose
+    /// kinds are from before 1.0. Else whether the library key `key` can say so (`member.link`): `marked`; `needed`, where
+    /// it was never said or the key that said it no longer changes this library; `elsewhere`, where
+    /// the member is linked to another person's library, which is kept, whichever key asks; or
+    /// `notOwner`, where a link this key signs would not count.
+    pub fn owners_mark(&self, member: &str, key: &str, namespace: &str) -> &'static str {
+        // The same question the history asks of the key that signed a link.
+        let control = Claim::Controller { roles: &[Role::Control], suspended_ok: false };
+        if self.keeps_for_nobody(namespace) {
+            "notAsked"
+        } else if self.is_controller_member(member) {
+            "marked"
+        } else if self.linked_elsewhere(member) {
+            "elsewhere"
+        } else if self.d.auth.state().current_principal(key, control, self.now_ms).is_err() {
+            "notOwner"
+        } else {
+            "needed"
+        }
+    }
+
+    /// The library has `namespace`, and none of its kinds leave a field to the owner's devices.
+    fn keeps_for_nobody(&self, namespace: &str) -> bool {
+        let all = self.declared_namespaces();
+        let declared = all.as_array().and_then(|all| all.iter().find(|d| d["namespace"] == namespace));
+        declared.and_then(|d| d["kinds"].as_array()).is_some_and(|kinds| {
+            !kinds.iter().filter_map(|k| k["rules"]["writers"].as_object()).flat_map(Map::values).any(|who| {
+                who.as_array().is_some_and(|who| who.iter().any(|w| w == "controllers"))
+            })
+        })
+    }
+
+    fn linked_elsewhere(&self, member: &str) -> bool {
+        self.member_link_proof(member).is_some_and(|proof| {
+            crate::v05::member_link::MemberLink::parse(proof).map_or(true, |link| link.person != *self.id())
+        })
+    }
+
+    /// What only some may write is refused by the field's name. A device linked to another person's
+    /// library is refused there for a reason nobody would guess, so it is said with the way out.
+    fn or_linked_elsewhere(&self, refused: Failure, member: &str) -> Failure {
+        match refused {
+            Failure::Rule(why) if why.contains("writers: ") && self.linked_elsewhere(member) => {
+                Failure::Rule(format!(
+                    "{why}. This device is linked to a person's own library, so it doesn't count as this \
+                     library's owner's. The owner can link it to this library instead"
+                ))
+            }
+            other => other,
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -1040,6 +1121,7 @@ impl Account {
         let action = PendingAction {
             retained: Vec::new(),
             account: self.d.auth.account().clone(),
+            on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
                 name: name.into(),
                 ..ActionInfo::default()
@@ -1553,7 +1635,9 @@ impl Account {
                 }
             }
             if !kind.starts_with("colophon.") {
-                self.d.check_kind_write(namespace, kind, &payload, &me, level)?;
+                self.d
+                    .check_kind_write(namespace, kind, &payload, &me, level)
+                    .map_err(|e| self.or_linked_elsewhere(e, &me))?;
             }
         } else if let Some(crate::domain::ProjectionState::Module(state)) = self
             .d
@@ -1691,7 +1775,8 @@ impl Account {
             proposals,
             None,
             seed,
-        )?;
+        )
+        .map_err(|e| self.or_linked_elsewhere(e, &me))?;
         if accept {
             self.d.check_acceptance(namespace, proposals, self.identity().id())?;
         }
@@ -1990,7 +2075,7 @@ impl Account {
             "the action is for another account",
         )?;
         self.refuse_stale(&action)?;
-        let PendingAction { retained, account, info, stage } = action;
+        let PendingAction { retained, account, info, stage, on } = action;
         let Stage::Sign(mut stage) = stage else {
             return Err(malformed("the PRF assertions have not been provided"));
         };
@@ -2000,7 +2085,7 @@ impl Account {
         self.check_keeps(stage.keeps.as_ref())?;
         stage.work = Work::Signed(batch.finish(signatures)?, records);
         stage.steps.clear();
-        Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage) })
+        Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage), on })
     }
 
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,

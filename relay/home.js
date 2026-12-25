@@ -1031,7 +1031,7 @@ export class HomeSlot {
       }
       switch (r.status) {
         case 401: throw new HttpError(401, 'A Colophon call is required', { 'www-authenticate': 'Colophon' });
-        case 403: throw new HttpError(403, 'Forbidden', {}, { result: r.result });
+        case 403: throw new HttpError(403, 'Forbidden', {}, { result: r.result, ...(r.why ? { why: r.why } : {}) });
         case 503: throw new HttpError(503, 'The home is unavailable', {}, { result: r.result });
         case 429: throw new HttpError(429, 'Too many requests', { 'retry-after': String(r.retryAfter ?? 60) }, { result: r.result });
         case 405: throw new HttpError(405, 'Method not allowed', { allow: r.allow });
@@ -1356,7 +1356,7 @@ export class HomeSlot {
         const id = rest === undefined ? undefined : declining ? rest.slice(0, -'/decline'.length) : rest;
         const r = this.wasm.call({
           op: 'inbox', action, state: this.state, inbox: this.inbox, now: this.clock(),
-          ...(posting ? { body: b64(body) } : {}), ...(id ? { id } : {}),
+          ...(posting ? { body: b64(body), caller: this.deps.clientAddress(req) } : {}), ...(id ? { id } : {}),
         });
         if (typeof r.inbox === 'string') {
           await this.writeJson('inbox.json', { inbox: r.inbox });
@@ -1393,7 +1393,7 @@ export class HomeSlot {
   async putRecord(req, res, recordPath, body, digest = sha(body)) {
     const { HttpError, send } = this.deps;
     const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body) });
-    if (!check.allowed) { send(res, 422, { result: check.code }); return; }
+    if (!check.allowed) { send(res, 422, { result: check.code, ...(check.why ? { why: check.why } : {}) }); return; }
     const conditional = req.headers['if-none-match'];
     let status;
     if (conditional === '*') status = await this.slot.putImmutable(recordPath, body, digest);
@@ -1415,8 +1415,9 @@ export class HomeSlot {
       const kind = /^[A-Za-z0-9._-]{1,80}$/.test(r.unreadableKind) ? r.unreadableKind : 'authority entry';
       const upgrade = r.requiredVersion ? `Colophon ${r.requiredVersion} or later` : 'a newer Colophon';
       const storage = r.nothingStored ? 'Nothing was stored.' : 'The refused entry was not stored.';
-      return send(res, 422, { result: r.result }, {
-        'Colophon-Diagnostic': `Home ${new URL(this.base).origin} runs an older Colophon and cannot read this ${kind}. Upgrade the home to ${upgrade}. ${storage} Upload the entry again after upgrading.`,
+      const cannot = r.why ? `cannot judge this ${kind}: ${r.why}` : `runs an older Colophon and cannot read this ${kind}`;
+      return send(res, 422, { result: r.result, ...(r.why ? { why: r.why } : {}) }, {
+        'Colophon-Diagnostic': `Home ${new URL(this.base).origin} ${cannot}. Upgrade the home to ${upgrade}. ${storage} Upload the entry again after upgrading.`,
         ...(r.requiredVersion ? { 'Colophon-Required-Version': r.requiredVersion } : {}),
         ...(Number.isSafeInteger(r.refusedSeq) ? { 'Colophon-Refused-Seq': String(r.refusedSeq) } : {}),
       });

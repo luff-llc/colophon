@@ -121,6 +121,10 @@ pub struct Objects {
     pub pending: Vec<Vec<u8>>,
     /// Head envelopes.
     pub heads: Vec<Vec<u8>>,
+    /// The laws of other libraries this verifier checked itself and judges these entries by, so
+    /// whoever writes over these objects judges as whoever reads them. Never taken from a peer.
+    #[serde(skip)]
+    pub libraries: law::VerifiedLibraries,
 }
 
 /// Locally trusted verifier state (§17.2). Persist atomically; never accept a checkpoint
@@ -328,7 +332,7 @@ impl Persisted {
 
     /// Pair a verifier result with the exact objects and clock it used.
     fn from_verdict(
-        all: Objects,
+        mut all: Objects,
         previous: &Self,
         now_ms: i64,
         verdict: Verdict,
@@ -337,21 +341,23 @@ impl Persisted {
         let high_water = previous
             .high_water
             .clone()
-            .filter(|(seq, _)| *seq >= verdict.branch.len() as u64)
+            .filter(|(seq, _)| verdict.rollback && *seq >= verdict.branch.len() as u64)
             .or_else(|| {
                 verdict
                     .branch
                     .last()
                     .map(|d| (verdict.branch.len() as u64, d.clone()))
             });
+        all.libraries.0.extend(&previous.libraries);
+        let libraries = all.libraries.0.clone();
         Self {
-            libraries: previous.libraries.clone(),
+            libraries: libraries.clone(),
             high_water: high_water.clone(),
             head_marks: previous.head_marks.clone(),
             stop_floor: previous.stop_floor,
             folded_here: !resumed || previous.folded_here,
             checkpoint: Some(SharedCheckpoint(Arc::new(Checkpoint {
-                libraries: previous.libraries.clone(),
+                libraries,
                 version: CHECKPOINT_VERSION,
                 now_ms,
                 state: verdict.state,
@@ -434,7 +440,7 @@ impl Persisted {
 
     /// Restore bytes from the caller's trusted storage, never from the network.
     pub fn from_bytes(bytes: &[u8]) -> crate::v05::Result<Self> {
-        let cp: Checkpoint =
+        let mut cp: Checkpoint =
             serde_json::from_slice(bytes).map_err(|e| crate::v05::malformed(e.to_string()))?;
         crate::v05::require(
             cp.version == CHECKPOINT_VERSION,
@@ -444,6 +450,7 @@ impl Persisted {
             state.check_checkpoint_shape()?;
         }
         check_head_marks(&cp.head_marks)?;
+        cp.objects.libraries.0 = cp.libraries.clone();
         Ok(Self {
             libraries: cp.libraries.clone(),
             high_water: cp.high_water.clone(),
@@ -460,8 +467,12 @@ impl Persisted {
     pub fn rebuild(objects: &Objects, bytes: &[u8], now_ms: i64) -> Self {
         let saved: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
         if saved["version"].as_u64() != Some(u64::from(CHECKPOINT_VERSION)) {
+            // The entry that stopped the reader is on no verified branch, so the store may not
+            // have it. The checkpoint does, and reading it again stops this version or doesn't.
             let previous = Self { libraries: saved_libraries(&saved), ..Self::default() };
-            return Self::checkpoint(objects, &previous, now_ms);
+            let kept = serde_json::from_value(saved["objects"].clone()).unwrap_or_default();
+            let all = with_objects(objects.clone(), &kept);
+            return Self::checkpoint(&all, &previous, now_ms);
         }
         let marks = saved
             .get("head_marks")
@@ -580,7 +591,12 @@ fn check_head_marks(marks: &BTreeMap<String, (u64, String)>) -> crate::v05::Resu
 }
 
 fn merged_objects(objects: &Objects, persisted: &Persisted) -> Objects {
-    let mut all = persisted.objects().cloned().unwrap_or_default();
+    let mut kept = persisted.objects().cloned().unwrap_or_default();
+    kept.libraries.0.extend(&persisted.libraries);
+    with_objects(kept, objects)
+}
+
+fn with_objects(mut all: Objects, objects: &Objects) -> Objects {
     for (dst, src) in [
         (&mut all.entries, &objects.entries),
         (&mut all.pending, &objects.pending),
@@ -593,6 +609,7 @@ fn merged_objects(objects: &Objects, persisted: &Persisted) -> Objects {
             }
         }
     }
+    all.libraries.0.extend(&objects.libraries.0);
     all
 }
 
@@ -907,6 +924,7 @@ fn resume_point<'a>(objects: &Objects, persisted: &'a Persisted, now_ms: i64) ->
         && objects.entries.is_empty()
         && objects.pending.is_empty()
         && objects.heads.is_empty()
+        && persisted.libraries.covers(&objects.libraries.0)
         && !cp.conflicts
         && !cp.law_set_aside
         && cp.held_until.is_none()
@@ -961,6 +979,23 @@ fn finish_verdict(verdict: &mut Verdict, st: Option<State>, persisted: &Persiste
     }
     verdict.state = st;
     verdict.stopped = stopped_at(&verdict.stop);
+}
+
+/// Whether `digest` is a held entry that lost a conflict the verdict settled, or follows one.
+fn lost_conflict(
+    by_seq: &BTreeMap<u64, Vec<Result<Entry, Failure>>>,
+    conflicts: &[(u64, String, Vec<String>)],
+    digest: &str,
+) -> bool {
+    let held = |digest: &str| by_seq.values().flatten().flatten().find(|e| e.env.digest == digest);
+    let mut at = held(digest);
+    while let Some(entry) = at {
+        if conflicts.iter().any(|(seq, _, losers)| *seq == entry.seq && losers.contains(&entry.env.digest)) {
+            return true;
+        }
+        at = entry.previous.as_deref().and_then(held);
+    }
+    false
 }
 
 /// The verifier: every held object parsed and the history folded, resuming from the checkpoint
@@ -1058,6 +1093,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         // Newly supplied receipts can also change the earliest authenticated recording.
         let law_evidence = retained_law || saved.adopted();
         let safe = retained_folded
+            && persisted.libraries.covers(&incoming.libraries.0)
             && (!law_evidence || (persisted.folded_here && incoming.pending.is_empty()))
             && !cp.conflicts
             && !cp.law_set_aside
@@ -1086,7 +1122,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         s.prepared = prepared.clone();
     }
     let folder = Folder {
-        libraries: &persisted.libraries,
+        libraries: &objects.libraries.0,
         prepared,
         by_seq: &by_seq,
         fork_entries: OnceCell::new(),
@@ -1101,6 +1137,11 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         verdict.set_aside.extend(unread);
     }
     finish_verdict(&mut verdict, st, persisted);
+    // The highest entry seen before is still held and lost a conflict (§8.6): nothing was taken back.
+    if verdict.rollback {
+        let highest = persisted.high_water.as_ref();
+        verdict.rollback = !highest.is_some_and(|(_, digest)| lost_conflict(&by_seq, &verdict.conflicts, digest));
+    }
     if verdict.stopped.is_none() {
         verdict.required_version = None;
     }
@@ -1964,7 +2005,13 @@ mod tests {
         let objects = entries(&case["entries"]);
         let saved = Persisted::checkpoint(&objects, &Persisted::from_libraries(&others), now);
         let alone = verify_history(&objects, &Persisted::default(), now);
-        assert_ne!(alone.branch, verify_history(&Objects::default(), &saved, now).branch);
+        let read = verify_history(&Objects::default(), &saved, now);
+        assert_ne!(alone.branch, read.branch);
+        // A writer starts from the objects alone, and judges as that reader does.
+        let writer = crate::v05::records::RecordAuthority::from_objects(saved.objects().unwrap(), now).unwrap();
+        let state = read.state.as_ref().unwrap();
+        assert_eq!(writer.state().law_revision(), state.law_revision());
+        assert_eq!(writer.state().law_in_force(), state.law_in_force());
         let mut old: serde_json::Value = serde_json::from_slice(&saved.to_bytes().unwrap()).unwrap();
         old["version"] = serde_json::json!(CHECKPOINT_VERSION - 1);
         let folded = Persisted::refold_other_format(&serde_json::to_vec(&old).unwrap()).unwrap();
@@ -1987,6 +2034,14 @@ mod tests {
         assert_eq!(cp.stopped(), Some(2));
         let back = Persisted::from_bytes(&cp.to_bytes().unwrap()).unwrap();
         assert_eq!(back.stopped(), Some(2));
+        // So does one of another format, where the store never had the entry it stopped at.
+        let mut old: serde_json::Value = serde_json::from_slice(&cp.to_bytes().unwrap()).unwrap();
+        old["version"] = serde_json::json!(CHECKPOINT_VERSION - 1);
+        let mut stored = objects.clone();
+        stored.entries.retain(|raw| parse_entry(raw).is_ok_and(|entry| entry.seq < 2));
+        assert_eq!(verify_history(&stored, &Persisted::default(), NOW).stopped, None);
+        let rebuilt = Persisted::rebuild(&stored, &serde_json::to_vec(&old).unwrap(), NOW);
+        assert_eq!(rebuilt.stopped(), Some(2));
         // Resuming from the checkpoint stops again at the same entry.
         let again = verify_history(&Objects::default(), &back, NOW);
         assert_eq!(again.stopped, Some(2));

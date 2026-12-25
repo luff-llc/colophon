@@ -1272,6 +1272,7 @@ pub fn prepare_resolve(
         entries: branch.into_iter().map(|(_, b)| b).collect(),
         pending: objects.pending.clone(),
         heads: objects.heads.clone(),
+        libraries: objects.libraries.clone(),
     };
     let state = head_state(&scoped, now_ms)?;
     transition_batch(
@@ -1703,6 +1704,7 @@ fn prepare_activate_resolve(
         entries: branch,
         pending: objects.pending.clone(),
         heads: objects.heads.clone(),
+        libraries: objects.libraries.clone(),
     };
     let state = head_state(&scoped, now_ms)?;
     let receipts = choose_transition_receipts(&state, &objects.pending, &t_bytes)?;
@@ -1994,6 +1996,7 @@ fn chain_to(objects: &Objects, tip: &str) -> Result<Objects> {
         entries,
         pending: objects.pending.clone(),
         heads: objects.heads.clone(),
+        libraries: objects.libraries.clone(),
     })
 }
 

@@ -35,7 +35,8 @@
     {
       "id": "read",
       "acts": [
-        "notes.read"
+        "notes.read",
+        "notes.tidy.read"
       ]
     },
     {

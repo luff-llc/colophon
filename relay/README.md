@@ -25,7 +25,9 @@ a request no longer travels only as a QR code or copied text:
 - `POST {base}/requests`, `Content-Type: application/json`, the device's signed request envelope
   (at most 16 KiB). Open: the envelope is signed by the key it names. 201 when new, 200 for the
   same request again; 403 `otherLibrary` or `notADevice`, 409 `ended`, `stale` or
-  `fromTheFuture`, 429 `tooMany` (30 new requests an hour), 507 `full` (32 held).
+  `fromTheFuture`, 429 `tooMany` (30 new requests an hour from one address), 507 `full`.
+  It holds 32. When it is full, a request from an address with fewer takes the place of the oldest
+  from the address with the most; between addresses with as many, only one held for 10 minutes goes.
 - `GET {base}/requests/<member ID>`: the asking device's answer, `{"state": "waiting" |
   "declined", "askedMs", "endsMs", "declinedMs"}`. Open; no label, terms or key.
 - `GET {base}/requests` and `POST {base}/requests/<member ID>/decline`: for the library's own
@@ -40,7 +42,14 @@ A new device that has no library address yet uses the meeting place, `/v1/meetin
 `id` the SHA-256 hex of `colophon/meeting/1\n` and its short code: `PUT` `{"label"}` opens it
 for 10 minutes, `POST …/answer` `{"account","home","from"}` answers it once (a device of the
 library), `POST …/request` takes the new device's request for the answered library, `GET` reads
-it and `DELETE` (or `POST …/close`, for a client with no `DELETE`) closes it. Meetings are held in memory.
+it and `DELETE` (or `POST …/close`, for a client with no `DELETE`) closes it. Meetings are held in memory, at most
+1,024 and 20 a minute from one address, and a full meeting place makes room as the inbox does
+(3 minutes). Every limit by address counts an IPv6 address by its /64;
+making room counts it by its /48, and an IPv4 address by its /24, which one customer may hold whole.
+**A home behind a proxy or a tunnel must set `clientAddress`** (see "The client address" below): without it every
+request has the proxy's address, so everyone shares one limit and one sender can use it up. Someone who posts from dozens of
+unrelated networks can still keep a full inbox or meeting place full. Joining by a scanned or copied
+request needs neither.
 
 ## Batch record reads
 
@@ -844,7 +853,9 @@ behave as before.
 An account that finalizes a raise above layout 2 stops a 0.5 home. An authenticated
 authority entry at N+1 on the home's head whose verifier verdict is `newerFormat` also
 stops it: the entry passes the header, signature and control-rule checks before its
-unknown content is judged. The home answers 422 `{"result":"newerFormat"}`, stores none
+unknown content is judged. The home answers 422 `{"result":"newerFormat"}` (with `why` where
+the entry turns on an installed rule this version cannot run; a record or a call that does is
+refused in the same words), stores none
 of that entry, and durably saves the stop before answering. Its verified history ends at N.
 Both causes use the same stopped behavior. The home keeps its stored data.
 Public history and the base endpoint remain readable. The base answer lists

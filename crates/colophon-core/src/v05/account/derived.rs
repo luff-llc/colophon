@@ -524,6 +524,13 @@ impl Derived {
             }
         }
         let cache = prior.map_or_else(Default::default, |p| p.cache.clone());
+        if prior.is_some_and(|p| !verdict.branch.starts_with(&p.verdict.branch)) {
+            // What was opened with a key of an entry that lost is not open under the one that stands.
+            cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .forget_opened();
+        }
         let print = auth_print(&verdict, &auth);
         let judgement = {
             let mut c = cache
@@ -1241,6 +1248,11 @@ impl Derived {
 
     /// What a new suggestion of several records would do now, so nobody is asked about one that can't be.
     pub(super) fn check_suggestion(&self, ns: &str, payload: &Value, author: &str) -> Result<()> {
+        stopped(&self.suggestion_rows(ns, payload, author)?)
+    }
+
+    /// The same, as a row for each of its records up to the first that can't be ([`Self::review_suggestion`]).
+    pub(super) fn suggestion_rows(&self, ns: &str, payload: &Value, author: &str) -> Result<Vec<Value>> {
         let (state, authority) = (self.auth.state(), self.auth.authority_seq());
         let clock = self.windex.highest.get(ns).copied().unwrap_or(0) + 1;
         let position = (clock, author.to_owned(), "f".repeat(32), String::new());
@@ -1264,7 +1276,7 @@ impl Derived {
             unsettled: true,
             ..FoldContext::default()
         };
-        stopped(&self.run_group(&mut self.trial(ns)?, &op, context, false))
+        Ok(self.run_group(&mut self.trial(ns)?, &op, context, false))
     }
 
     /// What a yes to a waiting suggestion of several records would do: a row for each child, with its record as it is

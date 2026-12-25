@@ -1503,7 +1503,9 @@ A `propose` record is admitted like a write and not folded as one.
 
 - `colophon.accept` and `colophon.decline` have payload `{"proposals":["<operation ID>", …]}`
   (1–64). Each is a `write` record in the proposals' namespace and resolves a proposal only if
-  its author may `write` the proposal's kind and **its clock exceeds the proposal's**. A resolution
+  its author may `write` the proposal's kind (to accept, also everything in it: its `conditions` hold
+  for the payload, and each record of a batch is of a kind it may write) and **its clock exceeds the
+  proposal's**. A resolution
   is a record of its own kind, so a resolver whose grant lists `kinds` for the namespace MUST list
   the resolution's kind (`colophon.accept` to accept, `colophon.decline` to decline), or that
   resolution is refused `outOfScope`: there is no implicit right to resolve.
@@ -2119,6 +2121,9 @@ stored and MAY keep the new one too (§2.2); which envelopes it keeps never chan
 digest>.json` for pending objects; `receipts/<object digest>/<home member ID>.receipt.json`;
 `heads/<home member ID>.json`, each home's latest head; and `predecessor/authority/<seq, 8
 digits>.json` for a predecessor's entries (§15.1). A receipt is read only under `receipts/`.
+A device whose own entry at a seq lost a conflict (§8.6) keeps it where it is, and stores the entry
+that stands beside it at `authority/<seq, 8 digits>-<body digest>.json`. Every reader of a store
+reads both; the verdict, never the path, says which stands. A home serves no such path.
 
 **A home that holds nothing of the account**, or that holds a first upload not yet appointing
 it, serves nothing it holds: it answers 404 to every request but `GET {base}`, `POST
@@ -2636,6 +2641,21 @@ it. What 0.5 requires is that people learn of pending changes from syncing:
   on this device signed and the person hasn't seen, with when each home receipted it. A recovery
   key is no exception: a person whose only device was stolen learns of the thief's transitions the
   next time they use any recovery key with any host.
+- **A change that came second.** Where an entry held here lost a conflict (§8.6), it did not happen,
+  whoever signed it. Only a history that verifies up to it counts: an envelope alone proves no
+  signer. Once the device holds the entry that stands, the host MUST say which change did not
+  happen, name the members and keys whose reading it ended and who read on, and say how many records
+  of this member the history that stands does not take. It MUST NOT write those again unasked.
+- **What is written after a removal that came second.** A record cites a seq, not an entry, so where
+  the lost entry made no new epoch the history that stands admits what was written under it, and the
+  one it removed holds the key. For each namespace someone reads on in, a session MUST NOT send a home
+  any record or live value that cites the lost seq or later, whoever wrote it and whichever key the
+  session is for, nor a blob chunk of that namespace, until that reading is ended again or the person
+  answers that they may stay. What those who read on wrote themselves is not held. The host keeps the
+  answer and gives it to every session it opens; without one, all of them hold. A folder or medium
+  shared with the one removed gives them the files whatever is held.
+- **A home that refuses a change (409).** It has another history. In that pass a device MUST NOT send
+  it a record or live value that cites a seq it has not acknowledged, nor a blob chunk.
 - **Submitting.** Hosts MUST submit every transition, veto and `suspend` to every current home
   directly, and retry until each has receipted it or 300 s have passed; and publish entries to the
   primary home and then every home.

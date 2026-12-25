@@ -64,6 +64,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         "home" => first != Some("list"),
         "homes" => matches!(first, Some("remove" | "main")) && !rest.iter().any(|a| a == "--dry-run"),
         "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact" | "do")),
+        "module" => crate::module::changes(rest),
         "lookup" => first == Some("covers") && !rest.iter().any(|a| a == "--dry-run" || a == "--check"),
         _ => false,
     }
@@ -244,13 +245,6 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             crate::tiers::cli(env, wanted, &o.positionals, o.yes())
         }
         "read" => read_namespace(env, wanted, rest),
-        "module" => {
-            let o = Opts::parse(rest, &["--into"], &[])?;
-            match o.positionals.as_slice() {
-                [read, file] if read == "read" => crate::module::read(file, o.get("--into")),
-                _ => Err(usage("module read <file> [--into <part>]")),
-            }
-        }
         "law" if changes_library(name, rest) => {
             let (owner, device) = dirs(env, wanted)?;
             let late = crate::cosign::LATE;
@@ -275,6 +269,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             };
             crate::law::run(env, s, rest)
         }
+        "module" => crate::module::cli(env, wanted, rest),
         "lookup" if !crate::lookup::needs_library(rest) => crate::lookup::books(env, rest),
         "lookup" | "import" => {
             let s = acting(env, wanted)?;
@@ -860,7 +855,8 @@ fn create(
             .flat_map(|d| &d.kinds)
             .flat_map(|kind| kind["rules"]["writers"].as_object().into_iter().flatten())
             .any(|(_, who)| who.as_array().is_some_and(|who| who.iter().any(|w| w == "controllers")));
-        if guarded || spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
+        let owned = [names::NAMESPACE, colophon_core::tier::NAMESPACE, colophon_core::catalog::LIBRARY];
+        if guarded || spaces.iter().any(|ns| owned.contains(&ns.as_str())) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
             link_importer(&mut owner, member)?;
         }
@@ -3505,7 +3501,7 @@ fn linked_person(env: &mut Env, s: &Session, member: &str) -> CliResult<Option<V
 }
 
 /// The one member with access that `target` names: its ID, a prefix of it, or its label.
-fn member_with_access(
+pub(crate) fn member_with_access(
     s: &Session,
     target: &str,
 ) -> CliResult<colophon_core::v05::account::MemberInfo> {
@@ -4111,6 +4107,8 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if parsed.key().is_unknown_form() {
         return Err(usage("this version does not know that kind of key: update the CLI"));
     }
+    colophon_core::v05::account::check_added_roles(&parsed)
+        .map_err(|e| CliError::refused("notGranted", &format!("nothing changed: {}", e.detail())))?;
     // Checked before anything else: a proof that is there must be the key's own.
     let proven = key_request_proven(line)?;
     let id = parsed.id();
@@ -4219,8 +4217,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let shared = crate::cosign::together(s.engine.account());
     let standing = match () {
         _ if roles.iter().any(|r| r == "control") => "owner",
-        _ if roles.iter().any(|r| r == "approve") => "approve",
-        _ => "use",
+        _ => "approve",
     };
     let (act, args) = if together {
         ("owner.add", json!({"key": key}))
@@ -4956,6 +4953,19 @@ fn open_device(env: &Env, wanted: Option<&str>) -> CliResult<Session> {
     Session::open(env, device)
 }
 
+/// The suggestions in `spaces` this key may see now: all of a part it reads, else its own.
+pub(crate) fn readable_proposals(s: &Session, spaces: &[String]) -> Vec<colophon_core::v05::account::ProposalInfo> {
+    let account = s.engine.account();
+    let mine = |p: &colophon_core::v05::account::ProposalInfo| p.proposer == s.id();
+    spaces
+        .iter()
+        .flat_map(|n| {
+            let reads = account.may_read(n);
+            account.proposals(n).into_iter().filter(move |p| reads || mine(p))
+        })
+        .collect()
+}
+
 fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--namespace"], &[])?;
     no_more(&o.positionals)?;
@@ -4965,16 +4975,20 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         Some(n) => vec![n.to_string()],
         None => s.member.namespaces.clone(),
     };
-    let all: Vec<_> = spaces.iter().flat_map(|n| s.engine.account().proposals(n)).collect();
+    let all = readable_proposals(&s, &spaces);
     let mut value = crate::relay::with_chat_apps(env, &s.member.account, &all)?;
     let mut lines = Vec::new();
     for (p, v) in all.iter().zip(&mut value) {
         let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
         lines.push(format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default()));
         if p.kind == suggest::KIND && p.state == "pending" {
-            let review = s.engine.account().review_suggestion(&p.namespace, &p.id)?;
-            lines.extend(suggestion_lines(&p.payload, &review));
-            v["review"] = json!(review);
+            let account = s.engine.account();
+            // Its own suggestion is shown to a key that doesn't read the section, without what is there now.
+            let review = account.may_read(&p.namespace).then(|| account.review_suggestion(&p.namespace, &p.id)).transpose()?;
+            lines.extend(suggestion_lines(&p.payload, review.as_deref().unwrap_or_default()));
+            if let Some(review) = review {
+                v["review"] = json!(review);
+            }
         }
     }
     let text = if lines.is_empty() {
@@ -4990,7 +5004,9 @@ fn suggestion_lines(payload: &Value, review: &[Value]) -> Vec<String> {
     let text = |v: &Value| crate::words::plain(&v.as_str().map_or_else(|| v.to_string(), str::to_owned)).replace(['\n', '\t'], " ");
     let mut lines = Vec::new();
     if let title @ Value::String(_) = &payload["list"]["title"] {
-        lines.push(format!("    list: {}", text(title)));
+        lines.push(format!("    list: {}  ({})", text(title), text(&payload["list"]["id"])));
+    } else if let id @ Value::String(_) = &payload["list"]["id"] {
+        lines.push(format!("    list: ({})", text(id)));
     }
     let children = payload["children"].as_array().into_iter().flatten();
     for (at, child) in children.enumerate() {
@@ -5006,13 +5022,91 @@ fn suggestion_lines(payload: &Value, review: &[Value]) -> Vec<String> {
     lines
 }
 
+/// Answers what is open of a list in one section. A yes goes to its groups in turn, since one may change whether the next
+/// still fits: those that don't are left open and named.
+fn resolve_list(env: &mut Env, wanted: Option<&str>, accept: bool, ns: &str, list: &str) -> CliResult<Reply> {
+    let mut s = open_device(env, wanted)?;
+    s.sync_required(env)?;
+    s.require_open()?;
+    let on = |s: &Session| -> Vec<_> {
+        let all = s.engine.account().proposals(ns).into_iter();
+        all.filter(|p| p.kind == suggest::KIND && p.payload["list"]["id"] == list).collect()
+    };
+    let all = on(&s);
+    let Some(first) = all.first() else {
+        return Err(CliError::refused("unavailable", &format!("no list {list} is held in {ns}")));
+    };
+    // Whoever suggests writes the list's ID, so another key may have used the same.
+    if all.iter().any(|p| p.proposer != first.proposer) {
+        return Err(CliError::refused("conflict", "two keys suggested a list of that ID: name the proposals"));
+    }
+    let open: Vec<String> = all.iter().filter(|p| p.state == "pending").map(|p| p.id.clone()).collect();
+    let (mut done, mut accepted, mut left) = (Vec::new(), Vec::new(), Vec::new());
+    if accept {
+        for id in &open {
+            let records = s.engine.account().review_suggestion(ns, id)?;
+            if let Some((at, row)) = records.iter().enumerate().find(|(_, row)| !row["refused"].is_null()) {
+                let (why, record) = (&row["refused"], &row["payload"]["id"]);
+                left.push(json!({"proposal": id, "child": at, "kind": row["kind"], "record": record, "reason": why["code"], "detail": why["detail"]}));
+                continue;
+            }
+            let action = s.engine.account().begin_resolution(ns, true, std::slice::from_ref(id), fresh()?)?;
+            s.act_stored(action)?;
+            accepted.push(json!({"proposal": id, "records": records}));
+            done.push(id.clone());
+        }
+    } else {
+        for some in open.chunks(64) {
+            let action = s.engine.account().begin_resolution(ns, false, some, fresh()?)?;
+            s.act_stored(action)?;
+        }
+        done = open;
+    }
+    let word = if accept { "accepted" } else { "declined" };
+    let mut value = json!({"ok": true, "namespace": ns, "list": list, "resolution": word, "proposals": done, "left": left});
+    if accept {
+        value["accepted"] = json!(accepted);
+    }
+    let mut text = format!("{} {} of the list's suggestions in {ns}.", if accept { "Accepted" } else { "Declined" }, done.len());
+    for row in value["left"].as_array().into_iter().flatten() {
+        let word = |v: &Value| crate::words::plain(v.as_str().unwrap_or_default());
+        text.push_str(&format!("\nLeft open: {}: {} {}", word(&row["proposal"]), word(&row["kind"]), word(&row["detail"])));
+    }
+    let mut reply = ok(value, text);
+    if !done.is_empty() {
+        s.persist()?;
+        if let Err(error) = s.sync_required(env).and_then(|()| s.require_open()) {
+            (reply.value["ok"], reply.value["written"], reply.value["published"]) = (json!(false), json!(true), Value::Null);
+            reply.value["sync"] = error.to_json();
+            reply.text = Some(format!("Decision saved on this device. {}{}", if s.successor().is_none() { "Sync to confirm it. " } else { "" }, error.detail()));
+            reply.exit = error.exit_code();
+            return Ok(reply);
+        }
+        // Another device may have answered first.
+        if let Some(other) = on(&s).iter().find(|p| done.contains(&p.id) && p.state != word) {
+            return Err(CliError::refused("conflict", &format!("proposal {} is {}", other.id, other.state)));
+        }
+    } else if !left.is_empty() {
+        (reply.value["ok"], reply.value["reason"]) = (json!(false), json!("outdated"));
+        reply.value["detail"] = json!("nothing of this list fits any more: `left` says why");
+        reply.exit = crate::error::EXIT_REFUSED;
+    }
+    Ok(reply)
+}
+
 fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -> CliResult<Reply> {
-    let o = Opts::parse(rest, &["--namespace"], &[])?;
+    let o = Opts::parse(rest, &["--namespace", "--list"], &[])?;
     let ns = o
         .get("--namespace")
         .ok_or_else(|| usage("name the proposals' --namespace"))?
         .to_string();
     let ids = &o.positionals;
+    if let Some(list) = o.get("--list") {
+        if !ids.is_empty() {
+            return Err(usage("name a --list or proposals, not both"));
+        }
+        return resolve_list(env, wanted, accept, &ns, list);
+    }
     if !(1..=64).contains(&ids.len()) {
         return Err(usage("name 1 to 64 proposals"));
     }
@@ -5047,6 +5141,15 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
     s.sync_required(env)?;
     s.require_open()?;
     let remaining = pending(&s)?;
+    // What the records of a suggestion of several are now, for an undo.
+    let mut before = Vec::new();
+    if accept {
+        for id in &remaining {
+            if s.engine.account().proposals(&ns).iter().any(|p| &p.id == id && p.kind == suggest::KIND) {
+                before.push(json!({"proposal": id, "records": s.engine.account().review_suggestion(&ns, id)?}));
+            }
+        }
+    }
     if !remaining.is_empty() {
         let action = s
             .engine
@@ -5071,8 +5174,12 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
             ));
         }
     }
+    let mut value = json!({"ok": true, "namespace": ns, "proposals": ids, "resolution": word});
+    if !before.is_empty() {
+        value["accepted"] = json!(before);
+    }
     Ok(ok(
-        json!({"ok": true, "namespace": ns, "proposals": ids, "resolution": word}),
+        value,
         format!(
             "{} {} proposal(s) in {ns}.",
             if accept { "Accepted" } else { "Declined" },

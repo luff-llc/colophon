@@ -1259,6 +1259,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func advance(nowMs: Int64) throws  -> Changes
     
     /**
+     * The changes that came second (`Notices.came_second`) the person has answered, by ID: they were told, and who a
+     * change would have ended may stay. The host keeps the IDs and gives all of them before the first exchange.
+     */
+    func answerCameSecond(changes: [String]) throws 
+    
+    /**
      * Hold live candidates the host fetched (`path`, `bytes`).
      */
     func applyLive(candidates: [Store]) throws  -> Changes
@@ -1362,6 +1368,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Prepare this person's controller signature on a project member-link proof. No entropy.
      */
     func beginMemberLinkProof(project: String, member: String, home: String, entropy: Data) throws  -> AccountAction
+    
+    /**
+     * The next entry that adds kinds of record a module brings and this library lacks, or none.
+     * Do them until there is none, then the act `module.install` or `module.upgrade` by
+     * `begin_law`. It takes that act's arguments. 32 bytes of entropy.
+     */
+    func beginModuleKinds(argsJson: String, signers: [String], entropy: Data) throws  -> AccountAction?
     
     /**
      * A proposal (§11.6). 32 bytes of entropy.
@@ -1715,6 +1728,33 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func missingCovered() throws  -> [String]
     
     /**
+     * The modules installed: `{"modules": [{"name", "account", "keys", "grants"}], "text"}`.
+     */
+    func moduleListJson() throws  -> String
+    
+    /**
+     * What `{"act": "module.install" | "module.upgrade" | "module.remove", "args": {…}}` would
+     * change: as `law_preview_json`, with `kinds`, what `begin_module_kinds` still has to add,
+     * `changesLaw`, whether the act itself is still to be done, and `translations`, what
+     * `module_translations_json` lists: `[{"name", "removed"}]`.
+     */
+    func modulePreviewJson(changeJson: String) throws  -> String
+    
+    /**
+     * What a module's document brings and asks for, before it is installed: `{"name", "about",
+     * "digest", "section", "anySection", "kinds", "rules", "asks", "warnings", "text"}`. It takes
+     * `{"module": document}`, with `into`, the section, for one that leaves that open.
+     */
+    func moduleReadJson(argsJson: String) throws  -> String
+    
+    /**
+     * The payloads of the `translation` records in `library.translations` still to be written for
+     * a change as `module_preview_json` takes it, once the library's law has it: a JSON list, empty
+     * when all is done. One of the owner's devices writes them (`owners_mark`).
+     */
+    func moduleTranslationsJson(changeJson: String) throws  -> String
+    
+    /**
      * Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
      * of each namespace declared with them.
      */
@@ -1747,6 +1787,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func owedShares() throws  -> [Owed]
     
     /**
+     * Whether `member` counts as the owner's own, which some of `namespace` asks of its writer, and
+     * whether the library key `key` can say so (`begin_member_link_proof`): `notAsked`, `marked`,
+     * `needed`, `elsewhere` or `notOwner`.
+     */
+    func ownersMark(member: String, key: String, namespace: String) throws  -> String
+    
+    /**
      * Pending transitions.
      */
     func pending() throws  -> [Pending]
@@ -1757,7 +1804,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func policy() throws  -> Policy
     
     /**
-     * Open proposals of a namespace (JSON array).
+     * Open proposals of a namespace (JSON array). One of several records (`colophon.suggest`) that a chat app asked for
+     * also has `chatApp` (`id`, and what it `callsItself`: its own claim) and `list` (`id`, `title`) as a person may be
+     * shown them. The same words in its `payload` are as they were signed: never show those.
      */
     func proposalsJson(namespace: String) throws  -> String
     
@@ -1988,6 +2037,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginLink(prior: [ByteString], toSigning: Data, termsJson: String, notBeforeMs: Int64, expiresMs: Int64) throws  -> AccountAction
     
     /**
+     * Prepare the next missing group of a list. Sign its steps and pass them to `finish_list_group`. No steps: nothing
+     * is missing, or the list is refused, and `ToolList.answer` is ready.
+     */
+    func beginListGroup(list: ToolList, entropy: Data) throws  -> [AccountSigningStep]
+    
+    /**
      * Abort a pass with `home`: the outstanding request is forgotten and a late answer refused.
      */
     func exchangeAbort(home: String) throws  -> Report
@@ -2006,6 +2061,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Ask when a pass is done, before the next one starts.
      */
     func exchangeHistoryRead(home: String) throws  -> Bool
+    
+    /**
+     * Finish the group begun last. Store what it returns, then say so with `ToolList.kept`, before the next.
+     */
+    func finishListGroup(list: ToolList, signatures: [Signature]) throws  -> Written
     
     /**
      * Finish a paired suggestion once, with the engine that prepared it.
@@ -2073,11 +2133,33 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func streamClient(home: String, config: StreamConfig, cursor: String?) throws  -> HomeStream
     
     /**
+     * Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
+     * signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+     * `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
+     */
+    func beginToolList(tool: String, namespace: String, inputJson: String, pairing: String, name: String) throws  -> ToolList
+    
+    /**
      * Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
      * are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
-     * otherwise refuse every new one. An ID that was forgotten is new again.
+     * otherwise refuse every new one. An ID that was forgotten is new again. `name` is what the chat app calls
+     * itself: in a 1.0 library the suggestion then says who asked, on every device.
      */
-    func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data) throws  -> ToolProposal
+    func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data, name: String?) throws  -> ToolProposal
+    
+    /**
+     * [`library_tools_begin`] with this library in view: in a 1.0 library a chat app that may suggest is also offered,
+     * for each section, a tool that suggests several changes at once. Its step has `list`.
+     */
+    func beginTools(body: Data, toolsJson: String, mayPropose: Bool) throws  -> ToolsStep
+    
+    /**
+     * The writes that add the books the person kept from an export (`chosen_ids_json`: an array of
+     * candidate IDs, or `null` for all), decided by the shared import against this library as it is
+     * now: `{"writes":[{"kind","input"}],"report"}`. `names`, `lengths` and `data` are the export's
+     * files, as [`books_import_preview_files`] takes them. Nothing is written.
+     */
+    func booksImportPlan(names: [String], lengths: [UInt32], data: Data, chosenIdsJson: String) throws  -> String
     
     /**
      * Restore this member's private ledger after loading records. A reservation
@@ -2197,6 +2279,19 @@ open func advance(nowMs: Int64)throws  -> Changes  {
         FfiConverterInt64.lower(nowMs),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * The changes that came second (`Notices.came_second`) the person has answered, by ID: they were told, and who a
+     * change would have ended may stay. The host keeps the IDs and gives all of them before the first exchange.
+     */
+open func answerCameSecond(changes: [String])throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_answer_came_second(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(changes),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -2473,6 +2568,23 @@ open func beginMemberLinkProof(project: String, member: String, home: String, en
         FfiConverterString.lower(project),
         FfiConverterString.lower(member),
         FfiConverterString.lower(home),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The next entry that adds kinds of record a module brings and this library lacks, or none.
+     * Do them until there is none, then the act `module.install` or `module.upgrade` by
+     * `begin_law`. It takes that act's arguments. 32 bytes of entropy.
+     */
+open func beginModuleKinds(argsJson: String, signers: [String], entropy: Data)throws  -> AccountAction?  {
+    return try  FfiConverterOptionTypeAccountAction.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_module_kinds(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(argsJson),
+        FfiConverterSequenceString.lower(signers),
         FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
@@ -3382,6 +3494,64 @@ open func missingCovered()throws  -> [String]  {
 }
     
     /**
+     * The modules installed: `{"modules": [{"name", "account", "keys", "grants"}], "text"}`.
+     */
+open func moduleListJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_module_list_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What `{"act": "module.install" | "module.upgrade" | "module.remove", "args": {…}}` would
+     * change: as `law_preview_json`, with `kinds`, what `begin_module_kinds` still has to add,
+     * `changesLaw`, whether the act itself is still to be done, and `translations`, what
+     * `module_translations_json` lists: `[{"name", "removed"}]`.
+     */
+open func modulePreviewJson(changeJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_module_preview_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(changeJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What a module's document brings and asks for, before it is installed: `{"name", "about",
+     * "digest", "section", "anySection", "kinds", "rules", "asks", "warnings", "text"}`. It takes
+     * `{"module": document}`, with `into`, the section, for one that leaves that open.
+     */
+open func moduleReadJson(argsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_module_read_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(argsJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The payloads of the `translation` records in `library.translations` still to be written for
+     * a change as `module_preview_json` takes it, once the library's law has it: a JSON list, empty
+     * when all is done. One of the owner's devices writes them (`owners_mark`).
+     */
+open func moduleTranslationsJson(changeJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_module_translations_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(changeJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Every declared namespace as JSON: `[{namespace, epoch, kinds}]`, with the kind documents
      * of each namespace declared with them.
      */
@@ -3465,6 +3635,23 @@ open func owedShares()throws  -> [Owed]  {
 }
     
     /**
+     * Whether `member` counts as the owner's own, which some of `namespace` asks of its writer, and
+     * whether the library key `key` can say so (`begin_member_link_proof`): `notAsked`, `marked`,
+     * `needed`, `elsewhere` or `notOwner`.
+     */
+open func ownersMark(member: String, key: String, namespace: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_owners_mark(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(member),
+        FfiConverterString.lower(key),
+        FfiConverterString.lower(namespace),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Pending transitions.
      */
 open func pending()throws  -> [Pending]  {
@@ -3489,7 +3676,9 @@ open func policy()throws  -> Policy  {
 }
     
     /**
-     * Open proposals of a namespace (JSON array).
+     * Open proposals of a namespace (JSON array). One of several records (`colophon.suggest`) that a chat app asked for
+     * also has `chatApp` (`id`, and what it `callsItself`: its own claim) and `list` (`id`, `title`) as a person may be
+     * shown them. The same words in its `payload` are as they were signed: never show those.
      */
 open func proposalsJson(namespace: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -4073,6 +4262,21 @@ open func beginLink(prior: [ByteString], toSigning: Data, termsJson: String, not
 }
     
     /**
+     * Prepare the next missing group of a list. Sign its steps and pass them to `finish_list_group`. No steps: nothing
+     * is missing, or the list is refused, and `ToolList.answer` is ready.
+     */
+open func beginListGroup(list: ToolList, entropy: Data)throws  -> [AccountSigningStep]  {
+    return try  FfiConverterSequenceTypeAccountSigningStep.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_list_group(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeToolList_lower(list),
+        FfiConverterData.lower(entropy),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Abort a pass with `home`: the outstanding request is forgotten and a late answer refused.
      */
 open func exchangeAbort(home: String)throws  -> Report  {
@@ -4115,6 +4319,20 @@ open func exchangeHistoryRead(home: String)throws  -> Bool  {
     uniffi_colophon_ffi_fn_method_accountengine_exchange_history_read(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(home),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Finish the group begun last. Store what it returns, then say so with `ToolList.kept`, before the next.
+     */
+open func finishListGroup(list: ToolList, signatures: [Signature])throws  -> Written  {
+    return try  FfiConverterTypeWritten_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_finish_list_group(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeToolList_lower(list),
+        FfiConverterSequenceTypeSignature.lower(signatures),uniffiCallStatus
     )
 })
 }
@@ -4276,11 +4494,31 @@ open func streamClient(home: String, config: StreamConfig, cursor: String?)throw
 }
     
     /**
+     * Check a list a chat app asked for (a step with `list`) and find which of its groups are there already. Nothing is
+     * signed here, and a list with one fault is refused whole. Pass only what such a step gave (`tool`, `namespace`,
+     * `input_json`): what the chat app may reach was checked there. `name` is what the chat app calls itself.
+     */
+open func beginToolList(tool: String, namespace: String, inputJson: String, pairing: String, name: String)throws  -> ToolList  {
+    return try  FfiConverterTypeToolList_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_tool_list(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(tool),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(inputJson),
+        FfiConverterString.lower(pairing),
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Prepare a proposal for the authenticated pairing, or replay its receipt. Receipts older than 30 days
      * are forgotten first, as the command line does: the ledger holds 4,096 request IDs and would
-     * otherwise refuse every new one. An ID that was forgotten is new again.
+     * otherwise refuse every new one. An ID that was forgotten is new again. `name` is what the chat app calls
+     * itself: in a 1.0 library the suggestion then says who asked, on every device.
      */
-open func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data)throws  -> ToolProposal  {
+open func beginToolProposal(tool: String, inputJson: String, pairing: String, requestId: String?, entropy: Data, name: String?)throws  -> ToolProposal  {
     return try  FfiConverterTypeToolProposal_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_begin_tool_proposal(
@@ -4289,7 +4527,43 @@ open func beginToolProposal(tool: String, inputJson: String, pairing: String, re
         FfiConverterString.lower(inputJson),
         FfiConverterString.lower(pairing),
         FfiConverterOptionString.lower(requestId),
-        FfiConverterData.lower(entropy),uniffiCallStatus
+        FfiConverterData.lower(entropy),
+        FfiConverterOptionString.lower(name),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * [`library_tools_begin`] with this library in view: in a 1.0 library a chat app that may suggest is also offered,
+     * for each section, a tool that suggests several changes at once. Its step has `list`.
+     */
+open func beginTools(body: Data, toolsJson: String, mayPropose: Bool)throws  -> ToolsStep  {
+    return try  FfiConverterTypeToolsStep_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_tools(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(body),
+        FfiConverterString.lower(toolsJson),
+        FfiConverterBool.lower(mayPropose),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The writes that add the books the person kept from an export (`chosen_ids_json`: an array of
+     * candidate IDs, or `null` for all), decided by the shared import against this library as it is
+     * now: `{"writes":[{"kind","input"}],"report"}`. `names`, `lengths` and `data` are the export's
+     * files, as [`books_import_preview_files`] takes them. Nothing is written.
+     */
+open func booksImportPlan(names: [String], lengths: [UInt32], data: Data, chosenIdsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_books_import_plan(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(names),
+        FfiConverterSequenceUInt32.lower(lengths),
+        FfiConverterData.lower(data),
+        FfiConverterString.lower(chosenIdsJson),uniffiCallStatus
     )
 })
 }
@@ -8042,6 +8316,158 @@ public func FfiConverterTypeSessionEndpoint_lower(_ value: SessionEndpoint) -> U
 
 
 
+/**
+ * A list of suggestions while it is made: `AccountEngine.begin_tool_list` checks all of it, then its groups are signed
+ * and stored one at a time (`begin_list_group`, `finish_list_group`, `kept`), and `answer` is what the chat app gets.
+ */
+public protocol ToolListProtocol: AnyObject, Sendable {
+    
+    /**
+     * The answer to the message. A list that stopped halfway says why (`reason`, `detail`) and which groups are there;
+     * the same request again makes the others. With no reason while a group is missing, it is `unfinished`.
+     */
+    func answer(callIdJson: String, reason: String?, detail: String?) throws  -> String
+    
+    /**
+     * The last finished group is stored: the answer may say so. Without this it never does.
+     */
+    func kept() throws 
+    
+}
+/**
+ * A list of suggestions while it is made: `AccountEngine.begin_tool_list` checks all of it, then its groups are signed
+ * and stored one at a time (`begin_list_group`, `finish_list_group`, `kept`), and `answer` is what the chat app gets.
+ */
+open class ToolList: ToolListProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_colophon_ffi_fn_clone_toollist(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_colophon_ffi_fn_free_toollist(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The answer to the message. A list that stopped halfway says why (`reason`, `detail`) and which groups are there;
+     * the same request again makes the others. With no reason while a group is missing, it is `unfinished`.
+     */
+open func answer(callIdJson: String, reason: String?, detail: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_toollist_answer(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(callIdJson),
+        FfiConverterOptionString.lower(reason),
+        FfiConverterOptionString.lower(detail),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The last finished group is stored: the answer may say so. Without this it never does.
+     */
+open func kept()throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_toollist_kept(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeToolList: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = ToolList
+
+    public static func lift(_ handle: UInt64) throws -> ToolList {
+        return ToolList(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: ToolList) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToolList {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: ToolList, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolList_lift(_ handle: UInt64) throws -> ToolList {
+    return try FfiConverterTypeToolList.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToolList_lower(_ value: ToolList) -> UInt64 {
+    return FfiConverterTypeToolList.lower(value)
+}
+
+
+
+
+
+
 public protocol ToolProposalProtocol: AnyObject, Sendable {
     
     /**
@@ -9478,6 +9904,100 @@ public func FfiConverterTypeCallTarget_lift(_ buf: RustBuffer) throws -> CallTar
 #endif
 public func FfiConverterTypeCallTarget_lower(_ value: CallTarget) -> RustBuffer {
     return FfiConverterTypeCallTarget.lower(value)
+}
+
+
+/**
+ * What came of changes made here that lost to another device's. The person makes a change again if they still
+ * want it.
+ */
+public struct CameSecond: Equatable, Hashable {
+    /**
+     * The changes that did not happen and the person has not answered, oldest first.
+     */
+    public let changes: [LostChange]
+    /**
+     * The members and keys whose reading these changes ended, and who read on.
+     */
+    public let stillIn: [String]
+    /**
+     * How many records written since are on this device only, for the sections those read. None goes out until the person
+     * ends that reading again, or answers with `answer_came_second`.
+     */
+    public let held: UInt64
+    /**
+     * How many records this device wrote under a change that came second and that the library can't take. No
+     * other device reads them, and this one doesn't show them.
+     */
+    public let waiting: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The changes that did not happen and the person has not answered, oldest first.
+         */changes: [LostChange], 
+        /**
+         * The members and keys whose reading these changes ended, and who read on.
+         */stillIn: [String], 
+        /**
+         * How many records written since are on this device only, for the sections those read. None goes out until the person
+         * ends that reading again, or answers with `answer_came_second`.
+         */held: UInt64, 
+        /**
+         * How many records this device wrote under a change that came second and that the library can't take. No
+         * other device reads them, and this one doesn't show them.
+         */waiting: UInt64) {
+        self.changes = changes
+        self.stillIn = stillIn
+        self.held = held
+        self.waiting = waiting
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CameSecond: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCameSecond: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CameSecond {
+        return
+            try CameSecond(
+                changes: FfiConverterSequenceTypeLostChange.read(from: &buf), 
+                stillIn: FfiConverterSequenceString.read(from: &buf), 
+                held: FfiConverterUInt64.read(from: &buf), 
+                waiting: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CameSecond, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeLostChange.write(value.changes, into: &buf)
+        FfiConverterSequenceString.write(value.stillIn, into: &buf)
+        FfiConverterUInt64.write(value.held, into: &buf)
+        FfiConverterUInt64.write(value.waiting, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCameSecond_lift(_ buf: RustBuffer) throws -> CameSecond {
+    return try FfiConverterTypeCameSecond.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCameSecond_lower(_ value: CameSecond) -> RustBuffer {
+    return FfiConverterTypeCameSecond.lower(value)
 }
 
 
@@ -11978,6 +12498,79 @@ public func FfiConverterTypeLiveWritten_lower(_ value: LiveWritten) -> RustBuffe
 
 
 /**
+ * One change of the library made here that did not happen.
+ */
+public struct LostChange: Equatable, Hashable {
+    public let id: String
+    /**
+     * What it was, as the library's story names it (`revoked`, `granted`, `law`).
+     */
+    public let event: String
+    /**
+     * The same in words, with names.
+     */
+    public let text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, 
+        /**
+         * What it was, as the library's story names it (`revoked`, `granted`, `law`).
+         */event: String, 
+        /**
+         * The same in words, with names.
+         */text: String) {
+        self.id = id
+        self.event = event
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LostChange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLostChange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LostChange {
+        return
+            try LostChange(
+                id: FfiConverterString.read(from: &buf), 
+                event: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LostChange, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.event, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLostChange_lift(_ buf: RustBuffer) throws -> LostChange {
+    return try FfiConverterTypeLostChange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLostChange_lower(_ value: LostChange) -> RustBuffer {
+    return FfiConverterTypeLostChange.lower(value)
+}
+
+
+/**
  * A namespace whose fold changed, with its new revision.
  */
 public struct NamespaceRevision: Equatable, Hashable {
@@ -12044,16 +12637,18 @@ public struct Notices: Equatable, Hashable {
     public let controllersWithoutSlot: [String]
     public let vaultRetiring: Bool
     public let noHome: Bool
+    public let cameSecond: CameSecond?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(pending: [Pending], activations: [SeenActivation], owed: [Owed], controllersWithoutSlot: [String], vaultRetiring: Bool, noHome: Bool) {
+    public init(pending: [Pending], activations: [SeenActivation], owed: [Owed], controllersWithoutSlot: [String], vaultRetiring: Bool, noHome: Bool, cameSecond: CameSecond?) {
         self.pending = pending
         self.activations = activations
         self.owed = owed
         self.controllersWithoutSlot = controllersWithoutSlot
         self.vaultRetiring = vaultRetiring
         self.noHome = noHome
+        self.cameSecond = cameSecond
     }
 
     
@@ -12077,7 +12672,8 @@ public struct FfiConverterTypeNotices: FfiConverterRustBuffer {
                 owed: FfiConverterSequenceTypeOwed.read(from: &buf), 
                 controllersWithoutSlot: FfiConverterSequenceString.read(from: &buf), 
                 vaultRetiring: FfiConverterBool.read(from: &buf), 
-                noHome: FfiConverterBool.read(from: &buf)
+                noHome: FfiConverterBool.read(from: &buf), 
+                cameSecond: FfiConverterOptionTypeCameSecond.read(from: &buf)
         )
     }
 
@@ -12088,6 +12684,7 @@ public struct FfiConverterTypeNotices: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.controllersWithoutSlot, into: &buf)
         FfiConverterBool.write(value.vaultRetiring, into: &buf)
         FfiConverterBool.write(value.noHome, into: &buf)
+        FfiConverterOptionTypeCameSecond.write(value.cameSecond, into: &buf)
     }
 }
 
@@ -15481,12 +16078,21 @@ public struct ToolsStep: Equatable, Hashable {
     public let namespace: String
     public let name: String
     public let propose: Bool
+    /**
+     * Several suggestions at once, only from `AccountEngine.begin_tools`: make them with
+     * `begin_tool_list`, not as one proposal.
+     */
+    public let list: Bool
     public let inputJson: String
     public let requestId: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(answered: Bool, answer: String, callIdJson: String, tool: String, namespace: String, name: String, propose: Bool, inputJson: String, requestId: String?) {
+    public init(answered: Bool, answer: String, callIdJson: String, tool: String, namespace: String, name: String, propose: Bool, 
+        /**
+         * Several suggestions at once, only from `AccountEngine.begin_tools`: make them with
+         * `begin_tool_list`, not as one proposal.
+         */list: Bool, inputJson: String, requestId: String?) {
         self.answered = answered
         self.answer = answer
         self.callIdJson = callIdJson
@@ -15494,6 +16100,7 @@ public struct ToolsStep: Equatable, Hashable {
         self.namespace = namespace
         self.name = name
         self.propose = propose
+        self.list = list
         self.inputJson = inputJson
         self.requestId = requestId
     }
@@ -15521,6 +16128,7 @@ public struct FfiConverterTypeToolsStep: FfiConverterRustBuffer {
                 namespace: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 propose: FfiConverterBool.read(from: &buf), 
+                list: FfiConverterBool.read(from: &buf), 
                 inputJson: FfiConverterString.read(from: &buf), 
                 requestId: FfiConverterOptionString.read(from: &buf)
         )
@@ -15534,6 +16142,7 @@ public struct FfiConverterTypeToolsStep: FfiConverterRustBuffer {
         FfiConverterString.write(value.namespace, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterBool.write(value.propose, into: &buf)
+        FfiConverterBool.write(value.list, into: &buf)
         FfiConverterString.write(value.inputJson, into: &buf)
         FfiConverterOptionString.write(value.requestId, into: &buf)
     }
@@ -21225,6 +21834,30 @@ fileprivate struct FfiConverterOptionTypeCallNeed: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeCameSecond: FfiConverterRustBuffer {
+    typealias SwiftType = CameSecond?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCameSecond.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCameSecond.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeController: FfiConverterRustBuffer {
     typealias SwiftType = Controller?
 
@@ -22163,6 +22796,31 @@ fileprivate struct FfiConverterSequenceTypeLiveVerdict: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeLostChange: FfiConverterRustBuffer {
+    typealias SwiftType = [LostChange]
+
+    public static func write(_ value: [LostChange], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLostChange.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LostChange] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LostChange]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLostChange.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeNamespaceRevision: FfiConverterRustBuffer {
     typealias SwiftType = [NamespaceRevision]
 
@@ -22947,6 +23605,18 @@ public func deviceHomeRefusal(code: String) -> String  {
 })
 }
 /**
+ * The bring-in journey's step: `{decisions, plan?, importRequest?, needsCatalog, keys, nowMs}` in
+ * (`plan` as `bring_in_plan_json` gave it), `{step, nextCheck, canBringIn, everythingIn}` out.
+ */
+public func deviceJourneyStep(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_journey_step(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
+    )
+})
+}
+/**
  * The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
  * `{kind, id, fields}` out.
  */
@@ -22966,6 +23636,18 @@ public func deviceReasonInfo(reasonJson: String)throws  -> String  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_func_device_reason_info(
         FfiConverterString.lower(reasonJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * A reason as a person reads it: `{reason, place: {app, device, platform, when?, day?}}` in,
+ * `{title, line, action}` out, the same words on every platform.
+ */
+public func deviceReasonWords(inputJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_device_reason_words(
+        FfiConverterString.lower(inputJson),uniffiCallStatus
     )
 })
 }
@@ -23336,6 +24018,36 @@ public func booksImportWritesFiles(names: [String], lengths: [UInt32], data: Dat
 })
 }
 /**
+ * What an automatic fill does with one book (`book_json`, as `books_lookup_wanted` takes it) and
+ * its ranked editions (`books_lookup_rank`'s `editions`): `{"outcome","entry","input"}` with
+ * `outcome` `write` (`input`: the `editBook` payload, blanks only; `entry`: what it sets),
+ * `needsALook` or `doubtful` (`entry`: the book and its best editions), or `settled`.
+ */
+public func booksLookupFill(bookJson: String, editionsJson: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_lookup_fill(
+        FfiConverterString.lower(bookJson),
+        FfiConverterString.lower(editionsJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * The `editBook` payload when a person picks an edition (one of `books_lookup_rank`'s) for a
+ * book (`book_json`: the value `reading.books__book` gave), with the cover at `cover_url` when
+ * they picked that too. The title and author are never in it. `null` when there is nothing to set.
+ */
+public func booksLookupPick(bookJson: String, editionJson: String, coverUrl: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_lookup_pick(
+        FfiConverterString.lower(bookJson),
+        FfiConverterString.lower(editionJson),
+        FfiConverterOptionString.lower(coverUrl),uniffiCallStatus
+    )
+})
+}
+/**
  * The ranked editions for one book from the answers the app fetched (`answers_json`: an
  * array of `{"source","status","body"}`, body as text): `{"editions":[...],"failures":[...]}`,
  * each edition with its covers, the sources' IDs, `confidence` (`sure`, `likely`,
@@ -23363,6 +24075,18 @@ public func booksLookupRequests(queryJson: String, googleKey: String?)throws  ->
     uniffi_colophon_ffi_fn_func_books_lookup_requests(
         FfiConverterString.lower(queryJson),
         FfiConverterOptionString.lower(googleKey),uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether an automatic fill looks up a book (`book_json`: the value `reading.books__book` gave).
+ */
+public func booksLookupWanted(bookJson: String, checkFilled: Bool)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_books_lookup_wanted(
+        FfiConverterString.lower(bookJson),
+        FfiConverterBool.lower(checkFilled),uniffiCallStatus
     )
 })
 }
@@ -23405,6 +24129,31 @@ public func libraryToolsRead(callIdJson: String, tool: String, valueJson: String
         FfiConverterString.lower(callIdJson),
         FfiConverterString.lower(tool),
         FfiConverterString.lower(valueJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * The link that opens a `ref` (JSON) in the app with this `library.app` link template, or
+ * nothing when the ref or the template is not one to follow (`colophon_core::catalog::record_link`).
+ */
+public func recordLink(template: String, refJson: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_record_link(
+        FfiConverterString.lower(template),
+        FfiConverterString.lower(refJson),uniffiCallStatus
+    )
+})
+}
+/**
+ * Whether `ref_json` is a well-formed `ref` (`{"namespace","kind","id","anchor"?}`, the anchor
+ * an object of at most 1024 canonical bytes). Its shape only: a ref gives no access.
+ */
+public func recordRefIsValid(refJson: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_record_ref_is_valid(
+        FfiConverterString.lower(refJson),uniffiCallStatus
     )
 })
 }
@@ -23581,10 +24330,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_device_home_refusal() != 58809) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_device_journey_step() != 6492) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_device_pair_write() != 19408) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_device_reason_info() != 24114) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_device_reason_words() != 30120) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_device_step() != 26101) {
@@ -23662,10 +24417,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_books_import_writes_files() != 23726) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_books_lookup_fill() != 43439) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_lookup_pick() != 9289) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_books_lookup_rank() != 29663) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_books_lookup_requests() != 41521) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_books_lookup_wanted() != 18856) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_begin() != 55329) {
@@ -23675,6 +24439,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_library_tools_read() != 53839) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_record_link() != 6465) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_record_ref_is_valid() != 51845) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_agent_default_kinds() != 15884) {
@@ -23761,6 +24531,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_advance() != 25292) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_answer_came_second() != 63905) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_apply_live() != 17019) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -23810,6 +24583,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_member_link_proof() != 45810) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_module_kinds() != 31111) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_propose() != 18993) {
@@ -24007,6 +24783,18 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_missing_covered() != 53781) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_module_list_json() != 27722) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_module_preview_json() != 30014) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_module_read_json() != 20736) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_module_translations_json() != 62587) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_namespaces_json() != 51895) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24025,13 +24813,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_owed_shares() != 21291) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_owners_mark() != 336) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_pending() != 4481) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_policy() != 6937) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_proposals_json() != 10487) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_proposals_json() != 45553) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_provide_prf() != 42015) {
@@ -24154,6 +24945,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_link() != 48167) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_list_group() != 55733) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_abort() != 46978) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24161,6 +24955,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_history_read() != 36917) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_finish_list_group() != 41913) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_finish_tool_proposal() != 60281) {
@@ -24196,7 +24993,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_stream_client() != 28099) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() != 16928) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_list() != 61368) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tool_proposal() != 8095) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_tools() != 57368) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_books_import_plan() != 17536) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_restore_tool_ledger() != 20310) {
@@ -24533,6 +25339,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_homestream_unsubscribe() != 16884) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_toollist_answer() != 55886) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_toollist_kept() != 64608) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_toolproposal_answer() != 27118) {

@@ -13,7 +13,10 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::encoding::canonical;
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
-use colophon_core::v05::write::format_date;
+use colophon_core::v05::account::CameSecond;
+use colophon_core::v05::records::Level;
+use colophon_core::v05::write::{format_date, SignatureResult};
+use colophon_core::v05::write::records::NamespaceDeclaration;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use support::*;
@@ -387,6 +390,331 @@ fn a_stale_home_serving_a_rollback_is_reported_and_changes_nothing() {
         "{f:?}"
     );
     assert_eq!(state_of(&w.laptop), want, "verified state does not move");
+}
+
+/// Two of an owner's devices change the library on one tip, and the home takes the first. The other
+/// takes what stands at its next sync, however far the home has moved on, and goes on from there.
+#[test]
+fn a_device_that_loses_a_race_takes_the_entry_that_stands() {
+    for (more, own, calls) in [(0, 1, false), (0, 3, true), (3, 2, false), (70, 1, true)] {
+        let mut w = world();
+        w.s.sim.require_calls = calls;
+        let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+        let (one_src, two_src) = (device_source(&w.s), device_source(&w.s));
+        let mut one = controller_engine(&w.s.f, &w.host, &one_src, &d, NOW);
+        let mut two = controller_engine(&w.s.f, &w.host, &two_src, &d, NOW);
+        for (e, src) in [(&mut one, &one_src), (&mut two, &two_src)] {
+            let f = sync_pass(e, src, &home, &mut w.s.sim, &w.host, NOW);
+            assert!(f.is_empty(), "{f:?}");
+        }
+        let rekey = |e: &mut Engine<MemSource>, src: &MemSource, host: &mut Host| {
+            let seed = host.fresh();
+            let action = e.account().begin_rekey(&[LISTEN.to_string()], &[d.clone()], seed).unwrap();
+            engine_finish(e, host, src, action);
+        };
+        rekey(&mut one, &one_src, &mut w.host);
+        for i in 0..own {
+            two.advance(NOW + i * 1_000).unwrap();
+            rekey(&mut two, &two_src, &mut w.host);
+        }
+        assert_ne!(one.account().head(), two.account().head());
+        let mut now = NOW + own * 1_000;
+        one.advance(now).unwrap();
+        for _ in 0..more {
+            let f = sync_pass(&mut one, &one_src, &home, &mut w.s.sim, &w.host, now);
+            assert!(f.is_empty(), "{f:?}");
+            now += 3_600_000;
+            one.advance(now).unwrap();
+            rekey(&mut one, &one_src, &mut w.host);
+        }
+        let f = sync_pass(&mut one, &one_src, &home, &mut w.s.sim, &w.host, now);
+        assert!(f.is_empty(), "{f:?}");
+        let f = sync_pass(&mut two, &two_src, &home, &mut w.s.sim, &w.host, now + 2_000);
+        assert!(f.is_empty(), "{more} {own} {calls}: {f:?}");
+        assert_eq!(state_of(&two), state_of(&one), "{more} {own} {calls}");
+        // It changes the library again, and the other takes that.
+        rekey(&mut two, &two_src, &mut w.host);
+        for (e, src) in [(&mut two, &two_src), (&mut one, &one_src)] {
+            let f = sync_pass(e, src, &home, &mut w.s.sim, &w.host, now + 3_000);
+            assert!(f.is_empty(), "{f:?}");
+        }
+        assert_eq!(state_of(&two), state_of(&one));
+        // Whoever opens its files comes to the same, with nothing it had before missing.
+        let again = controller_engine(&w.s.f, &w.host, &two_src, &d, now + 4_000);
+        assert_eq!(state_of(&again), state_of(&two));
+    }
+}
+
+/// A device changed the library, wrote on under its change, and another device's change came first. The person is told
+/// which change did not happen, who is in still, and how much of what was written waits. Nothing is written again
+/// unasked, a write begun before is refused, and the device goes on.
+#[test]
+fn a_change_that_came_second_is_told_with_what_waits() {
+    for (ours, theirs, more) in [
+        ("rekey", "rekey", 0),
+        ("rekey", "section", 0),
+        ("rekey", "section", 2),
+        ("end", "section", 0),
+        ("end", "section", 1),
+        ("end", "rekey", 1),
+        ("end", "end", 0),
+        ("section", "end", 0),
+    ] {
+        came_second(ours, theirs, more);
+    }
+}
+fn came_second(ours: &str, theirs: &str, more: usize) {
+    let case = format!("{ours}, {theirs}, {more}");
+    let mut w = world();
+    w.s.sim.require_calls = true;
+    let (home, d, laptop, phone) = (w.s.home.clone(), w.s.f.d.clone(), w.laptop_id.clone(), w.phone_id.clone());
+    let (one_src, two_src) = (device_source(&w.s), device_source(&w.s));
+    let mut one = controller_engine(&w.s.f, &w.host, &one_src, &d, NOW);
+    let mut two = controller_engine(&w.s.f, &w.host, &two_src, &d, NOW);
+    let mut member = member_engine(&w.s.f, &w.host, &two_src, &laptop, NOW);
+    for (e, src) in [(&mut one, &one_src), (&mut two, &two_src), (&mut member, &two_src)] {
+        let f = sync_pass(e, src, &home, &mut w.s.sim, &w.host, NOW);
+        assert!(f.is_empty(), "{case}: {f:?}");
+    }
+    let unlock = |e: &mut Engine<MemSource>, host: &Host| {
+        let steps = e.begin_unlock_epochs();
+        e.finish_unlock_epochs(host.answer_epochs(&laptop, steps)).unwrap();
+    };
+    let change = |e: &mut Engine<MemSource>, src: &MemSource, host: &mut Host, what: &str| {
+        let (seed, by) = (host.fresh(), std::slice::from_ref(&d));
+        let action = match what {
+            "rekey" => e.account().begin_rekey(&[LISTEN.to_string()], by, seed).unwrap(),
+            "section" => {
+                let declared = NamespaceDeclaration { namespace: "notes".into(), kinds: vec![], members: vec![] };
+                e.account().begin_add_namespaces(&[declared], by, seed).unwrap()
+            }
+            _ => {
+                let evidence = e.account().begin_end_member(&phone, by).unwrap();
+                engine_finish(e, host, src, evidence);
+                return;
+            }
+        };
+        engine_finish(e, host, src, action);
+    };
+    change(&mut one, &one_src, &mut w.host, theirs);
+    two.advance(NOW + 500).unwrap();
+    change(&mut two, &two_src, &mut w.host, ours);
+    for i in 0..more {
+        two.advance(NOW + 1_000 * (i as i64 + 1)).unwrap();
+        change(&mut two, &two_src, &mut w.host, "rekey");
+    }
+    member.refresh(two_src.listing()).unwrap();
+    member.advance(NOW + 5_000).unwrap();
+    unlock(&mut member, &w.host);
+    for episodes in [json!(["e1"]), json!(["e2", "e1"])] {
+        engine_write(&mut member, &mut w.host, &two_src, LISTEN, "queue", json!({"episodes": episodes}));
+    }
+    engine_blob(&mut member, &mut w.host, &two_src, LISTEN, "text/plain", b"a file", "f", false);
+    let seed = w.host.fresh();
+    let begun = member.begin_write(LISTEN, "queue", json!({"episodes": ["e3"]}), Level::Write, seed).unwrap().unwrap();
+    let begun_signed = w.host.sign(begun.steps());
+    let (seed, sample) = (w.host.fresh(), json!({"id": "e1", "show": "show", "seconds": 7.0}));
+    let live = member.begin_live_write(LISTEN, "position", sample, seed).unwrap().unwrap();
+    let live_signed = SignatureResult { signature: w.host.ids[&laptop].sign(live.step().body()).to_vec(), assertion: None };
+
+    let f = sync_pass(&mut one, &one_src, &home, &mut w.s.sim, &w.host, NOW + 6_000);
+    assert!(f.is_empty(), "{case}: {f:?}");
+    assert!(member.account().notices(0, &Default::default(), &[]).came_second.is_none());
+    let f = sync_pass(&mut member, &two_src, &home, &mut w.s.sim, &w.host, NOW + 7_000);
+    assert!(f.is_empty(), "{case}: {f:?}");
+    let refused = member.finish_write(begun, begun_signed).err().map(|e| e.code());
+    assert_eq!(refused.as_deref(), Some("refused:fork"), "{case}");
+    let refused = member.finish_live_write(live, live_signed).err().map(|e| e.code());
+    assert_eq!(refused.as_deref(), Some("refused:fork"), "{case}");
+
+    // While no key of the section changes on our side, the library takes what is written.
+    let waiting = if ours == "rekey" || more > 0 { 3 } else { 0 };
+    let ended = ours == "end" && theirs != "end";
+    let still_in = if ended { vec![phone.clone()] } else { vec![] };
+    let held = if ended && waiting == 0 { 3 } else { 0 };
+    let told = |e: &Engine<MemSource>| e.notices(0, &Default::default(), &[]).came_second;
+    unlock(&mut member, &w.host);
+    let first = told(&member).unwrap_or_else(|| panic!("{case}: nothing told"));
+    assert_eq!((first.changes.len(), first.waiting, first.held), (usize::from(ours != "rekey"), waiting, held), "{case}");
+    assert_eq!(first.still_in, still_in, "{case}");
+    if ours == "end" {
+        assert_eq!((first.changes[0].event.as_str(), first.changes[0].text.contains("Phone")), ("revoked", true), "{case}: {first:?}");
+    }
+
+    // The one still in is sent nothing of it: not what waits, not what is written next, not a position.
+    let written = |w: &World| w.s.sim.files.keys().filter(|p| p.contains(&laptop) && !p.starts_with("authority")).count();
+    if ended {
+        engine_live(&mut member, &mut w.host, &two_src, json!({"id": "e1", "show": "show", "seconds": 9.0}));
+        let before = written(&w);
+        let f = sync_pass(&mut member, &two_src, &home, &mut w.s.sim, &w.host, NOW + 7_500);
+        assert!(f.is_empty(), "{case}: {f:?}");
+        assert_eq!((before, written(&w)), (0, 0), "{case}");
+        // Nor by the library's key or another member on the same files, which didn't write it.
+        let mut beside = member_engine(&w.s.f, &w.host, &two_src, &phone, NOW + 7_500);
+        for e in [&mut two, &mut beside] {
+            let f = sync_pass(e, &two_src, &home, &mut w.s.sim, &w.host, NOW + 7_500);
+            assert!(f.is_empty(), "{case}: {f:?}");
+            assert_eq!(written(&w), 0, "{case}");
+            assert_eq!(told(e).map(|t| (t.still_in, t.held)), Some((still_in.clone(), held)), "{case}");
+        }
+        let mut theirs = member_engine(&w.s.f, &w.host, &one_src, &phone, NOW + 7_600);
+        let f = sync_pass(&mut theirs, &one_src, &home, &mut w.s.sim, &w.host, NOW + 7_700);
+        assert!(f.is_empty(), "{case}: {f:?}");
+        let steps = theirs.begin_unlock_epochs();
+        theirs.finish_unlock_epochs(w.host.answer_epochs(&phone, steps)).unwrap();
+        let view = serde_json::to_string(&theirs.view(LISTEN).unwrap()).unwrap();
+        assert!(view.contains("The Show") && !view.contains("Laptop\",\"created") && !view.contains("9.0"), "{case}: {view}");
+        // From its files alone it holds as much.
+        let again = member_engine(&w.s.f, &w.host, &two_src, &laptop, NOW + 7_800);
+        assert_eq!(told(&again).map(|t| (t.still_in, t.waiting)), Some((still_in.clone(), waiting)), "{case}");
+    }
+    // The person lets them stay, or there is nobody to answer for.
+    let ids: Vec<String> = first.changes.iter().map(|c| c.id.clone()).collect();
+    member.answer_came_second(ids.clone());
+    let left = CameSecond { waiting, ..Default::default() };
+    assert_eq!(told(&member), (waiting > 0).then_some(left), "{case}");
+
+    // The device goes on, and the others read it.
+    member.advance(NOW + 8_000).unwrap();
+    engine_write(&mut member, &mut w.host, &two_src, LISTEN, "queue", json!({"episodes": ["e9"]}));
+    let f = sync_pass(&mut member, &two_src, &home, &mut w.s.sim, &w.host, NOW + 9_000);
+    assert!(f.is_empty(), "{case}: {f:?}");
+    let mut again = member_engine(&w.s.f, &w.host, &two_src, &laptop, NOW + 10_000);
+    unlock(&mut again, &w.host);
+    assert_eq!(told(&again).map(|t| t.changes), Some(first.changes), "{case}: from its files alone");
+    let mut other = member_engine(&w.s.f, &w.host, &device_source(&w.s), &laptop, NOW);
+    let other_src = MemSource::new();
+    let mut last = Vec::new();
+    for _ in 0..2 {
+        last = sync_pass(&mut other, &other_src, &home, &mut w.s.sim, &w.host, NOW + 11_000);
+        unlock(&mut other, &w.host);
+    }
+    // Its first pass had no key yet to read a position with.
+    assert!(last.is_empty(), "{case}: {last:?}");
+    for e in [&member, &again, &other] {
+        let view = serde_json::to_value(e.view(LISTEN).unwrap()).unwrap()["value"].clone();
+        assert_eq!(view["state"]["queue"]["episodes"], json!(["e9"]), "{case}");
+    }
+    // The change is made again as any is.
+    if !still_in.is_empty() {
+        two.refresh(two_src.listing()).unwrap();
+        two.advance(NOW + 12_000).unwrap();
+        change(&mut two, &two_src, &mut w.host, "end");
+        assert!(told(&two).unwrap().still_in.is_empty(), "{case}");
+    }
+}
+
+/// A home that takes another device's change between this pass's reading and its sending.
+struct Overtaken<'a> {
+    home: &'a mut SimHome,
+    by: Option<(&'a mut Engine<MemSource>, &'a MemSource)>,
+}
+impl Wire for Overtaken<'_> {
+    fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            if let Some((other, src)) = self.by.take() {
+                let id = self.home.id.clone();
+                assert!(sync_pass(other, src, &id, self.home, host, now_ms).is_empty());
+            }
+        }
+        self.home.call(host, req, now_ms)
+    }
+}
+
+/// The home refuses this device's change in the pass that would send what was written under it: none of that goes, and
+/// from the next pass on it is held. Once the person lets them stay it is sent. That answers for this change alone.
+#[test]
+fn a_home_that_refuses_a_change_is_sent_nothing_written_under_it() {
+    let mut w = world();
+    let (home, d, laptop, phone) = (w.s.home.clone(), w.s.f.d.clone(), w.laptop_id.clone(), w.phone_id.clone());
+    let (one_src, two_src) = (device_source(&w.s), device_source(&w.s));
+    let mut one = controller_engine(&w.s.f, &w.host, &one_src, &d, NOW);
+    let mut two = controller_engine(&w.s.f, &w.host, &two_src, &d, NOW);
+    let mut member = member_engine(&w.s.f, &w.host, &two_src, &laptop, NOW);
+    let mut answers = Vec::new();
+    for (round, section) in [(1, "notes"), (2, "more")] {
+        let now = NOW + 100_000 * round;
+        for (e, src) in [(&mut one, &one_src), (&mut two, &two_src), (&mut member, &two_src)] {
+            let f = sync_pass(e, src, &home, &mut w.s.sim, &w.host, now);
+            assert!(f.is_empty(), "{round}: {f:?}");
+        }
+        let sent = |w: &World| w.s.sim.files.keys().filter(|p| p.starts_with(&format!("ops/{laptop}/"))).count();
+        let before = sent(&w);
+        let declared = NamespaceDeclaration { namespace: section.into(), kinds: vec![], members: vec![] };
+        let action = one.account().begin_add_namespaces(&[declared], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+        engine_finish(&mut one, &w.host, &one_src, action);
+        two.advance(now + 500).unwrap();
+        let removal = two.account().begin_end_member(&phone, std::slice::from_ref(&d)).unwrap();
+        engine_finish(&mut two, &w.host, &two_src, removal);
+        member.refresh(two_src.listing()).unwrap();
+        member.advance(now + 1_000).unwrap();
+        engine_write(&mut member, &mut w.host, &two_src, LISTEN, "queue", json!({"episodes": [section]}));
+        engine_blob(&mut member, &mut w.host, &two_src, LISTEN, "text/plain", section.as_bytes(), "f", false);
+
+        let mut race = Overtaken { home: &mut w.s.sim, by: Some((&mut one, &one_src)) };
+        let f = sync_pass(&mut member, &two_src, &home, &mut race, &w.host, now + 2_000);
+        assert!(race.by.is_none(), "{round}: the device sent its change");
+        assert!(f.iter().any(|f| matches!(f, Fault::Conflict { path, .. } if path == "authority")), "{round}: {f:?}");
+        assert_eq!(sent(&w), before, "{round}");
+
+        let f = sync_pass(&mut member, &two_src, &home, &mut w.s.sim, &w.host, now + 3_000);
+        assert!(f.is_empty(), "{round}: {f:?}");
+        assert_eq!(sent(&w), before, "{round}");
+        let told = member.notices(0, &Default::default(), &[]).came_second.unwrap();
+        assert_eq!((told.still_in, told.held, told.changes.len()), (vec![phone.clone()], 2, 1), "{round}");
+
+        answers.extend(told.changes.into_iter().map(|c| c.id));
+        member.answer_came_second(answers.clone());
+        let f = sync_pass(&mut member, &two_src, &home, &mut w.s.sim, &w.host, now + 4_000);
+        assert!(f.is_empty(), "{round}: {f:?}");
+        assert_eq!(sent(&w), before + 2, "{round}");
+        assert_eq!(member.notices(0, &Default::default(), &[]).came_second, None, "{round}");
+    }
+}
+
+/// An envelope only claims who signed it. One put among a device's files, or served by a home, tells the person nothing
+/// and holds nothing back. Nor does it hide a change that did come second, when it claims to go on from it.
+#[test]
+fn an_entry_nobody_signed_is_no_change_that_came_second() {
+    let w = world();
+    let (d, src) = (w.s.f.d.clone(), device_source(&w.s));
+    let forge = |from: &str, to: &str, change: &dyn Fn(&mut Value)| {
+        let mut envelope: Value = serde_json::from_slice(&src.get(from).unwrap()).unwrap();
+        let mut body: Value = serde_json::from_slice(&STANDARD.decode(envelope["body"].as_str().unwrap()).unwrap()).unwrap();
+        change(&mut body);
+        envelope["body"] = json!(b64(&canonical(&body).unwrap()));
+        src.put(to, canonical(&envelope).unwrap());
+    };
+    let told = || {
+        let e = member_engine(&w.s.f, &w.host, &src, &w.laptop_id, NOW);
+        e.account().notices(0, &Default::default(), &[d.clone()]).came_second
+    };
+    let mut two = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    let seq = two.account().head().0;
+    let last = format!("authority/{seq:08}.json");
+    forge(&last, &format!("authority/{seq:08}-{}.json", "a".repeat(64)), &|body| body["issued"] = json!("2026-01-01T00:00:00Z"));
+    assert_eq!(told(), None);
+
+    let seed = [7; 32];
+    let mut one = controller_engine(&w.s.f, &w.host, &device_source(&w.s), &d, NOW + 1);
+    let evidence = two.account().begin_end_member(&w.phone_id, std::slice::from_ref(&d)).unwrap();
+    engine_finish(&mut two, &w.host, &src, evidence);
+    let ours = format!("authority/{:08}.json", seq + 1);
+    let lost = src.get(&ours).unwrap();
+    let action = one.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), seed).unwrap();
+    let stands = MemSource::new();
+    engine_finish(&mut one, &w.host, &stands, action);
+    let mut sim = SimHome::of_account(one.account(), &w.s.home, "https://home.example", NOW + 2);
+    let f = sync_pass(&mut two, &src, &w.s.home, &mut sim, &w.host, NOW + 3);
+    assert!(f.is_empty(), "{f:?}");
+    let first = told().unwrap();
+    assert_eq!((first.changes.len(), first.still_in.clone()), (1, vec![w.phone_id.clone()]));
+    let body = STANDARD.decode(serde_json::from_slice::<Value>(&lost).unwrap()["body"].as_str().unwrap()).unwrap();
+    forge(&ours, &format!("authority/{:08}-{}.json", seq + 2, "b".repeat(64)), &|v| {
+        v["seq"] = json!(seq + 2);
+        v["previous"] = json!(hex(&Sha256::digest(&body)));
+    });
+    assert_eq!(told(), Some(first));
 }
 
 #[test]

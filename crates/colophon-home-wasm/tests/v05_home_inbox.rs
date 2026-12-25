@@ -102,7 +102,7 @@ fn a_device_posts_its_request_and_only_the_librarys_keys_and_devices_list_it() {
     // Posting and reading one's own answer are open: the envelope proves itself.
     assert_eq!(l.access("POST", None, None)["allowed"], true);
     assert_eq!(l.access("GET", Some(&id), None)["allowed"], true);
-    let r = l.inbox(json!({"action": "post", "now": NOW, "body": b(&raw)}));
+    let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&raw)}));
     assert_eq!(r["allowed"], true, "{r}");
     assert_eq!(r["id"], json!(id));
     assert_eq!(r["status"]["state"], "waiting");
@@ -129,7 +129,7 @@ fn a_device_posts_its_request_and_only_the_librarys_keys_and_devices_list_it() {
 fn dont_allow_reaches_the_asking_device_and_is_not_undone_by_a_replay() {
     let mut l = library();
     let (id, raw) = l.asking(61, NOW - 1_000);
-    l.inbox(json!({"action": "post", "now": NOW, "body": b(&raw)}));
+    l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&raw)}));
     let device = l.device.clone();
     assert_eq!(l.access("POST", Some(&format!("{id}/decline")), Some(("member", &device)))["allowed"], true);
     let r = l.inbox(json!({"action": "decline", "now": NOW + 5, "id": id}));
@@ -138,7 +138,7 @@ fn dont_allow_reaches_the_asking_device_and_is_not_undone_by_a_replay() {
     let status = l.inbox(json!({"action": "status", "now": NOW + 10, "id": id}));
     assert_eq!(status["status"]["declinedMs"], NOW + 5);
     // The same request again changes nothing; it is no longer listed as waiting.
-    let again = l.inbox(json!({"action": "post", "now": NOW + 20, "body": b(&raw)}));
+    let again = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW + 20, "body": b(&raw)}));
     assert_eq!(again["status"]["state"], "declined");
     assert_eq!(l.inbox(json!({"action": "list", "now": NOW + 20}))["requests"], json!([]));
     // A week after it was made, it is gone.
@@ -156,9 +156,9 @@ fn the_inbox_refuses_another_librarys_request_and_an_app_request() {
     let foreign = request_for(&other, &host, &id, "iPhone", "device", terms_for(&[(NS, "write")]), NOW).raw;
     let app = request_for(&l.f, &host, &id, "Agent", "agent", terms_for(&[(NS, "read")]), NOW).raw;
     l.f.host = host;
-    let r = l.inbox(json!({"action": "post", "now": NOW, "body": b(&foreign)}));
+    let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&foreign)}));
     assert_eq!((r["status"].clone(), r["result"].clone()), (json!(403), json!("otherLibrary")));
-    let r = l.inbox(json!({"action": "post", "now": NOW, "body": b(&app)}));
+    let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&app)}));
     assert_eq!(r["result"], "notADevice");
     assert!(l.inbox.is_none());
 }
@@ -167,12 +167,12 @@ fn the_inbox_refuses_another_librarys_request_and_an_app_request() {
 fn a_device_let_in_leaves_the_inbox() {
     let mut l = library();
     let (id, raw) = l.asking(63, NOW - 1_000);
-    l.inbox(json!({"action": "post", "now": NOW, "body": b(&raw)}));
+    l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&raw)}));
     // The listed request is one the library's own devices let in with an ordinary grant; once it
     // is a member, the inbox forgets it. (Here: the request of a device already admitted.)
     let device = l.device.clone();
     let held = request_for(&l.f, &l.f.host, &device, "iPad", "device", terms_for(&[(NS, "write")]), NOW).raw;
-    l.inbox(json!({"action": "post", "now": NOW, "body": b(&held)}));
+    l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&held)}));
     let listed = l.inbox(json!({"action": "list", "now": NOW}));
     let ids: Vec<&str> = listed["requests"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
     assert_eq!(ids, vec![id.as_str()]);
@@ -181,9 +181,9 @@ fn a_device_let_in_leaves_the_inbox() {
 #[test]
 fn meetings_go_through_the_module() {
     let id = colophon_core::v05::inbox::meeting_id("K7Q4-MP2X").unwrap();
-    let r = call(json!({"op": "meeting", "action": "open", "now": NOW, "id": id, "label": "iPhone"}));
+    let r = call(json!({"op": "meeting", "action": "open", "now": NOW, "id": id, "label": "iPhone", "caller": "192.0.2.1"}));
     let meetings = r["meetings"].as_str().unwrap().to_string();
-    let again = call(json!({"op": "meeting", "action": "open", "now": NOW, "id": id, "label": "iPhone", "meetings": meetings}));
+    let again = call(json!({"op": "meeting", "action": "open", "now": NOW, "id": id, "label": "iPhone", "caller": "192.0.2.1", "meetings": meetings}));
     assert_eq!(again["status"], 409);
     let read = call(json!({"op": "meeting", "action": "read", "now": NOW, "id": id, "meetings": meetings}));
     assert_eq!(read["meeting"]["label"], "iPhone");

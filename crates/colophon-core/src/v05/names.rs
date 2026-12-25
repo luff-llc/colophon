@@ -53,14 +53,14 @@ pub fn shown(label: &str) -> String {
     label.chars().map(|c| if restyles(c) { ' ' } else { c }).collect()
 }
 
+/// Whether a text shows nothing.
+pub(crate) fn is_blank(text: &str) -> bool {
+    text.chars().all(|c| c.is_whitespace() || invisible(c) || c == '\u{2800}')
+}
+
 /// A double quote other than the straight one, or a sign drawn like it.
 fn doubles(c: char) -> bool {
     matches!(c, '\u{201c}'..='\u{201f}' | '\u{2033}' | '\u{275d}'..='\u{275e}' | '\u{301d}'..='\u{301f}' | '\u{ff02}')
-}
-
-/// Whether a reader sees anything of this text.
-pub(crate) fn shows(text: &str) -> bool {
-    !text.chars().all(|c| c.is_whitespace() || invisible(c) || c == '\u{2800}')
 }
 
 /// A name someone else chose, for a sentence that quotes it: one line of at most 60 characters, or
@@ -71,7 +71,7 @@ pub fn shown_name(name: &str) -> String {
     let words = shown(name).split_whitespace().collect::<Vec<_>>().join(" ");
     let words: String =
         words.chars().map(|c| if doubles(c) { '"' } else { c }).collect();
-    if !shows(&words) {
+    if is_blank(&words) {
         return "(no name)".into();
     }
     if words.chars().count() <= 60 {

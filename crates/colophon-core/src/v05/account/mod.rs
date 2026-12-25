@@ -142,7 +142,11 @@ pub use imports::{BringIn, CombineHost, CombinePlan, CopyPlan, ImportIssue, Impo
 mod upgrade;
 pub use upgrade::{LeftBehind, MergeCheck, NamespaceBefore, NamespaceCheck, UpgradeCheck};
 mod law_view;
+mod lost;
+pub(crate) use lost::HeldRecords;
+pub use lost::{CameSecond, LostChange};
 pub use law_view::LawView;
+mod modules;
 mod create;
 mod derived;
 mod files;
@@ -151,6 +155,9 @@ pub use derived::set_fold_snapshot_interval;
 pub(crate) use derived::wipe_value;
 mod read;
 mod stored;
+mod suggest_list;
+pub(crate) use tool_call::operation_of;
+pub use suggest_list::{list_id, ListGroup, SuggestList, MAX_CALLS, MAX_GROUPS};
 mod tool_call;
 mod unlock;
 
@@ -158,9 +165,9 @@ pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
 pub use action::{
-    admitted_request, new_key_statement, proven_key, read_offered_key, ActionInfo, Admission,
-    CallTarget, Finished, HomeCall, HomeRequestFetched, LawChange, LawEvidence, LawStatement,
-    PendingAction, SignerChoice, UnprovenKey,
+    admitted_request, check_added_roles, new_key_statement, proven_key, read_offered_key, ActionInfo,
+    Admission, CallTarget, Finished, HomeCall, HomeRequestFetched, LawChange, LawEvidence,
+    LawStatement, PendingAction, SignerChoice, UnprovenKey,
 };
 #[cfg(feature = "v5-writers")]
 pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
@@ -483,6 +490,9 @@ pub struct Account {
     tool_ledger: BTreeMap<String, ToolLedgerEntry>,
     /// The seals to this member that do not hold their epoch's key, by epoch: not tried again.
     bad_shares: BTreeSet<(String, u64, Vec<u8>)>,
+    lost: lost::LostCache,
+    /// The changes that came second the person has answered ([`Account::answer_came_second`]).
+    answered: BTreeSet<String>,
 }
 
 impl Account {
@@ -576,7 +586,9 @@ fn union(into: &mut Objects, from: &Objects) -> bool {
         }
         dst.sort();
     }
-    grew
+    let before = into.libraries.clone();
+    into.libraries.extend(&from.libraries);
+    grew || into.libraries != before
 }
 /// Held heads above which the account prunes them ([`prune_heads`]): half of what a view takes
 /// ([`crate::v05::calls::MAX_VIEW_HEADS`]), so pruning, and the replay it costs, is rare.
@@ -955,6 +967,8 @@ impl Account {
             first_seen: BTreeMap::new(),
             tool_ledger: BTreeMap::new(),
             bad_shares: BTreeSet::new(),
+            lost: lost::LostCache::default(),
+            answered: BTreeSet::new(),
         };
         a.note_pending();
         Ok(a)

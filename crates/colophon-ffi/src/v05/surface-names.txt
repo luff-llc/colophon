@@ -20,6 +20,7 @@ AccountCreation.take_result
 AccountEngine.accept_seed_transfer
 AccountEngine.access
 AccountEngine.advance
+AccountEngine.answer_came_second
 AccountEngine.apply_live
 AccountEngine.apply_paths
 AccountEngine.approve_statement
@@ -38,8 +39,10 @@ AccountEngine.begin_law_enact
 AccountEngine.begin_law_enact_as_signed
 AccountEngine.begin_law_with_homes
 AccountEngine.begin_link
+AccountEngine.begin_list_group
 AccountEngine.begin_live_write
 AccountEngine.begin_member_link_proof
+AccountEngine.begin_module_kinds
 AccountEngine.begin_propose
 AccountEngine.begin_rekey
 AccountEngine.begin_renew_shares
@@ -47,7 +50,9 @@ AccountEngine.begin_resolution
 AccountEngine.begin_resolve
 AccountEngine.begin_rotate_vault
 AccountEngine.begin_take_back
+AccountEngine.begin_tool_list
 AccountEngine.begin_tool_proposal
+AccountEngine.begin_tools
 AccountEngine.begin_unlock_epochs
 AccountEngine.begin_unlock_slot
 AccountEngine.begin_update_kind
@@ -58,6 +63,7 @@ AccountEngine.begin_write_claimed
 AccountEngine.blob_availability
 AccountEngine.blob_chunk
 AccountEngine.blob_manifest_json
+AccountEngine.books_import_plan
 AccountEngine.bring_in_batches_json
 AccountEngine.bring_in_plan_json
 AccountEngine.budget_scope_unavailable
@@ -82,6 +88,7 @@ AccountEngine.exchange_next
 AccountEngine.exchange_provide_call
 AccountEngine.exchange_want_blob
 AccountEngine.finish
+AccountEngine.finish_list_group
 AccountEngine.finish_live_write
 AccountEngine.finish_tool_proposal
 AccountEngine.finish_unlock_epochs
@@ -114,6 +121,10 @@ AccountEngine.me
 AccountEngine.member_link_proof_json
 AccountEngine.members
 AccountEngine.missing_covered
+AccountEngine.module_list_json
+AccountEngine.module_preview_json
+AccountEngine.module_translations_json
+AccountEngine.module_read_json
 AccountEngine.namespaces_json
 AccountEngine.notices
 AccountEngine.open
@@ -121,6 +132,7 @@ AccountEngine.open_blob_chunk
 AccountEngine.open_info
 AccountEngine.operation_at_json
 AccountEngine.owed_shares
+AccountEngine.owners_mark
 AccountEngine.pending
 AccountEngine.policy
 AccountEngine.proposals_json
@@ -296,6 +308,8 @@ SessionEndpoint.receive
 SessionEndpoint.set_account
 SessionEndpoint.tick
 SessionEndpoint.view_json
+ToolList.answer
+ToolList.kept
 ToolProposal.answer
 ToolProposal.steps
 WebSocketClient.add_header
@@ -593,12 +607,17 @@ fn:books_import_preview
 fn:books_import_preview_files
 fn:books_import_writes
 fn:books_import_writes_files
+fn:books_lookup_fill
+fn:books_lookup_pick
 fn:books_lookup_rank
 fn:books_lookup_requests
+fn:books_lookup_wanted
 fn:device_decisions
 fn:device_home_refusal
+fn:device_journey_step
 fn:device_pair_write
 fn:device_reason_info
+fn:device_reason_words
 fn:device_step
 fn:library_tools_begin
 fn:library_tools_failed
@@ -607,6 +626,8 @@ fn:now_playing_decode_anchor
 fn:now_playing_decode_presence
 fn:now_playing_projection
 fn:parse_registration
+fn:record_link
+fn:record_ref_is_valid
 fn:session_clock_sample
 fn:session_default_policy
 fn:session_validate_policy
@@ -629,6 +650,7 @@ object:PairingFailureLimiter
 object:PairingTransferKey
 object:SessionAccountView
 object:SessionEndpoint
+object:ToolList
 object:ToolProposal
 object:WebSocketClient
 record:AccountDenial
@@ -704,6 +726,11 @@ record:CallTarget.audiences
 record:CallTarget.call_origins
 record:CallTarget.controller_purposes
 record:CallTarget.home_endpoints
+record:CameSecond
+record:CameSecond.changes
+record:CameSecond.held
+record:CameSecond.still_in
+record:CameSecond.waiting
 record:Changes
 record:Changes.authority_from_seq
 record:Changes.authority_to_seq
@@ -899,9 +926,14 @@ record:LiveWritten
 record:LiveWritten.changes
 record:LiveWritten.replaces
 record:LiveWritten.stores
+record:LostChange
+record:LostChange.event
+record:LostChange.id
+record:LostChange.text
 record:NamespaceRevision
 record:Notices
 record:Notices.activations
+record:Notices.came_second
 record:Notices.controllers_without_slot
 record:Notices.no_home
 record:Notices.owed
@@ -1158,6 +1190,7 @@ record:ToolsStep.answer
 record:ToolsStep.answered
 record:ToolsStep.call_id_json
 record:ToolsStep.input_json
+record:ToolsStep.list
 record:ToolsStep.name
 record:ToolsStep.namespace
 record:ToolsStep.propose

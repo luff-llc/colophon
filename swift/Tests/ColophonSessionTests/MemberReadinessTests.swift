@@ -46,6 +46,8 @@ import Testing
         #expect(try await owner.session.worker.keepUp())
         #expect(try entries() == before + 1)
         #expect(try await owner.session.worker.keepUp() == false)
+        // The worker wrote behind the session's back: the session may see the folder change and be refreshing just now.
+        for _ in 0..<500 where owner.session.phase != .ready { try await Task.sleep(for: .milliseconds(10)) }
         #expect(owner.session.phase == .ready, "\(owner.session.phase)")
     }
 

@@ -180,6 +180,46 @@ class DeviceAppsTest {
     }
 
     /** The shared flow, as an app drives it: the first app opens at once, adds the passkey, a later app asks it once. */
+    /** The home did not answer while the library was made: the next try, or the next launch, finishes that same library. */
+    @Test(timeout = 300_000)
+    fun aStoppedCreationIsFinished() = runBlocking<Unit> {
+        val relay = RelayHome(base)
+        val apps = ArrayList<App>()
+        try {
+            val owner = SoftwareKeys()
+            var answers = false
+            val home = HomeConfiguration("$base/", "Test home", transport = relay.transport(), request = { a ->
+                if (!answers) throw java.io.IOException("no connection")
+                relay.start(a); relay.memberRequest(a)
+            })
+            val taupe = App("Taupe", "notes", apps, relay).also { apps.add(it) }
+            assertFailsWith<SessionError.NotReady> { ColophonDevice.create(taupe.device, home, owner) }
+            val library = DeviceAuthority.localLibrary(taupe.medium, System.currentTimeMillis())
+            assertNotNull(library)
+            assertEquals(null, taupe.notes.read())
+            // A launch goes on with it, and asks for no second library.
+            val step = DeviceMachine().step(DeviceMachine.Events.launch(ColophonDevice.launchFacts(taupe.device, testLibrary = false).facts),
+                System.currentTimeMillis())
+            assertTrue(step.effects.any { it is DeviceMachine.Effect.FinishNote && it.library == library }, "${step.effects}")
+            // Still no connection: nothing is lost by trying.
+            assertFailsWith<SessionError.NotReady> { ColophonDevice.create(taupe.device, home, owner) }
+            answers = true
+            val made = taupe.keep(ColophonDevice.create(taupe.device, home, owner))
+            assertEquals(library, made.libraryId)
+            assertEquals(DeviceNote(library, "$base/", "Test home", null), taupe.notes.read())
+            write(made, "notes", "a")
+            settle(made)
+            assertEquals(1, made.homes.size)
+            made.shutdown()
+            assertIs<Launch.Opened>(launched(taupe.device, owner)).let { taupe.keep(it.session) }
+            // A device in a library makes no second one.
+            assertFailsWith<SessionError.DestinationChanged> { ColophonDevice.create(taupe.device, home, owner) }
+        } finally {
+            apps.forEach { it.close() }
+            relay.stop()
+        }
+    }
+
     @Test(timeout = 600_000)
     fun theSharedFlow() = runBlocking<Unit> {
         val relay = RelayHome(base)
@@ -706,6 +746,29 @@ class DeviceAppsTest {
             made.forEach { it.close() }
             relay.stop()
         }
+    }
+
+    /** The app that holds the library's own key adds the shared kinds as it opens the library, and asks nothing. */
+    @Test(timeout = 60_000)
+    fun openingALibraryDeclaresTheSharedKinds() = runBlocking<Unit> {
+        val passkey = TestPasskey()
+        val passkeys = object : LibraryPasskeys {
+            override suspend fun register(account: String, name: String): RegisteredPasskey = error("Unexpected passkey registration")
+            override fun authenticator(): PasskeyAuthenticator = error("Unexpected passkey assertion")
+            override fun restore(descriptor: ByteArray): AsyncKeyProvider = error("Unexpected passkey restore")
+            override fun isCancellation(error: Throwable): Boolean = false
+        }
+        val settings = LibraryFlowSettings(appName = "Taupe", relyingParty = passkey.rp, homeFor = { "$base/" }, homeLabel = "Test home",
+            homeRequest = { _, _ -> error("Unexpected home request") })
+        val app = App("Taupe", "notes", mutableListOf())
+        val flow = DeviceLibraryFlow(app.device, settings, passkeys, SoftwareKeys())
+        try {
+            flow.start(); flow.startNewLibrary()
+            val session = app.keep(assertIs<LibraryFlowState.Open>(flow.state.value).session)
+            val shared = LibraryCatalog.defaultNamespaces.map { it.namespace }
+            while (session.state.value.members.first { it.id == session.memberId }.grant?.writable?.containsAll(shared) != true) delay(50)
+            assertEquals(null, session.lastError)
+        } finally { app.close() }
     }
 
     @Test(timeout = 60_000)

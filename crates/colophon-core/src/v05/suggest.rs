@@ -4,7 +4,7 @@
 use super::encoding::{digest, record_len, Obj};
 use super::ids::is_key_id;
 use super::kinds::valid_field_name;
-use super::names::{check_label, shows};
+use super::names::{self, check_label};
 use super::terms::valid_kind;
 use super::{require, Result};
 use crate::model::OperationView;
@@ -18,6 +18,43 @@ pub const MAX_CHILDREN: usize = 64;
 pub const MAX_BYTES: usize = 1 << 20;
 /// The longest name or title, in characters.
 pub const MAX_TEXT: usize = 80;
+
+/// The chat app a suggestion is made for.
+#[derive(Clone, Copy, Debug)]
+pub struct ChatApp<'a> {
+    /// Its pairing's ID, as the gateway made it.
+    pub pairing: &'a str,
+    /// What it calls itself. Without a name the suggestion doesn't say who asked.
+    pub name: Option<&'a str>,
+}
+
+/// The chat app that `payload` was suggested for, as a person is shown it: `{"id", "callsItself"}`. The name is its own
+/// claim, and whoever suggests wrote it, so it is given as words show it.
+pub fn shown_chat_app(payload: &Value) -> Option<Value> {
+    let from = payload.get("from").filter(|f| f.is_object())?;
+    Some(json!({"id": from["pairing"], "callsItself": names::shown_name(from["name"].as_str().unwrap_or_default())}))
+}
+
+/// The list that `payload` is on, as a person is shown it: `{"id", "title"?}`.
+pub fn shown_list(payload: &Value) -> Option<Value> {
+    let list = payload.get("list").filter(|l| l.is_object())?;
+    let mut shown = json!({"id": list["id"]});
+    if let Some(title) = list["title"].as_str() {
+        shown["title"] = json!(names::shown(title));
+    }
+    Some(shown)
+}
+
+impl ChatApp<'_> {
+    /// The suggestion's `from`: the pairing's ID in digits alone, and the name as far as the format takes it.
+    pub(crate) fn said(&self) -> Option<Value> {
+        let name: String = self.name?.chars().filter(|c| !names::restyles(*c)).take(MAX_TEXT).collect();
+        let name = Some(name).filter(|n| !names::is_blank(n)).unwrap_or_else(|| "Chat app".into());
+        let digits = self.pairing.replace('-', "");
+        let pairing = if is_key_id(&digits) { digits } else { digest(self.pairing.as_bytes())[..32].to_owned() };
+        Some(json!({"pairing": pairing, "name": name}))
+    }
+}
 
 /// One record a suggestion would write.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,7 +74,7 @@ pub struct Child<'a> {
 /// The children of a suggestion's payload, if it keeps to the format. `declared`: its namespace is one with
 /// declared kinds, which the entry that adds a namespace settles for good. A module compares versions itself.
 pub fn read(payload: &Value, declared: bool) -> Result<Vec<Child<'_>>> {
-    let text = |s: &str| s.chars().count() <= MAX_TEXT && shows(s) && check_label(s).is_ok();
+    let text = |s: &str| s.chars().count() <= MAX_TEXT && !names::is_blank(s) && check_label(s).is_ok();
     let mut o = Obj::new(payload.clone(), "suggestion")?;
     if let Some(mut from) = o.opt_obj("from")? {
         require(is_key_id(&from.string("pairing")?), "suggestion: a pairing ID")?;

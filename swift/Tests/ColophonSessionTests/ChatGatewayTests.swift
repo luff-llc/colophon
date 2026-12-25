@@ -56,8 +56,10 @@ import Testing
         let pending = try await again.suggestions(in: "reading.books")
         #expect(pending.map(\.id) == [operation])
         let suggestion = try #require(pending.first)
+        #expect(suggestion.chatApp?.callsItself == "Chat" && suggestion.kind == "colophon.suggest")
         let payload = try #require(try JSONSerialization.jsonObject(with: suggestion.payload) as? Object)
-        #expect(payload["id"] as? String == objectID)
+        let change = try #require((payload["children"] as? [Object])?.first?["payload"] as? Object)
+        #expect(change["id"] as? String == objectID)
 
         func bookCount() async throws -> Int? {
             let read = try await call(again, 6, [:], tool: "books")
@@ -74,6 +76,56 @@ import Testing
         #expect(second["id"] as? String == other["id"])
         let another = try #require(second["proposal"] as? String)
         #expect(another != operation)
+    }
+
+    @MainActor @Test func aPairedChatSuggestsAWholeListOnce() async throws {
+        let device = Device(namespaces: ["reading.books"])
+        await device.session.create()
+        typealias Object = [String: Any]
+        let pairing = String(repeating: "ab", count: 16)
+
+        func send(_ session: ColophonSession, _ method: String, _ params: Object) async throws -> Object {
+            let body = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
+            let reply = await LibraryTools.answer(session: session, body: body, from: .init(pairing: pairing, name: "Ch\u{202E}at",
+                allowed: .init(propose: true, save: [])))
+            let data = try #require(reply)
+            let response = try #require(try JSONSerialization.jsonObject(with: data) as? Object)
+            return try #require(response["result"] as? Object)
+        }
+        func suggest(_ session: ColophonSession, _ tool: String = "addBook") async throws -> Object {
+            let groups: [Object] = ["Dune", "Emma"].map { title in
+                ["calls": [["tool": tool, "input": ["title": title, "creator": "Someone"]] as Object]]
+            }
+            let result = try await send(session, "tools/call", ["name": "reading_books__suggest",
+                "arguments": ["requestId": "week", "title": "To read", "groups": groups] as Object])
+            return try #require(result["structuredContent"] as? Object)
+        }
+
+        let tools = try #require(try await send(device.session, "tools/list", [:])["tools"] as? [Object])
+        #expect(tools.contains { $0["name"] as? String == "reading_books__suggest" })
+        let wrong = try await suggest(device.session, "addBok")
+        #expect(wrong["reason"] as? String == "invalidList" && (wrong["wrong"] as? [Object])?.count == 2)
+
+        device.medium.setFault(.failWrite(after: 0))
+        #expect(try await suggest(device.session)["ok"] as? Bool == false)
+        device.medium.setFault(.none)
+        await device.session.refresh()
+        #expect(try await device.session.suggestions(in: "reading.books").isEmpty)
+
+        let first = try await suggest(device.session)
+        #expect(first["ok"] as? Bool == true)
+        let made = try #require(first["groups"] as? [Object]).compactMap { $0["proposal"] as? String }
+        #expect(made.count == 2)
+        let again = device.relaunch()
+        await again.restore()
+        let repeated = try await suggest(again)
+        let found = try #require(repeated["groups"] as? [Object]).compactMap { $0["proposal"] as? String }
+        #expect(found == made)
+
+        let waiting = try await again.suggestions(in: "reading.books")
+        #expect(Set(waiting.map(\.id)) == Set(made))
+        #expect(waiting.allSatisfy { $0.chatApp == .init(id: pairing, callsItself: "Chat") && $0.list?.title == "To read" })
+        #expect(waiting.allSatisfy { $0.list?.id == first["list"] as? String })
     }
 
     @Test func theIdentityIsKeptInTheStoreAndReusedNextLaunch() async throws {

@@ -23,20 +23,24 @@ use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod asking;
 mod handing;
 mod leaving;
 mod ruling;
 mod writing;
 
-pub use ruling::{Asked, RULES};
-pub(crate) use ruling::{willing, LAW_AMEND, LAW_RECOVER, LAW_VETO};
+pub(crate) use ruling::{cannot_tell, decided, willing, LAW_AMEND, LAW_RECOVER, LAW_VETO};
 pub(super) use ruling::permitted;
-use ruling::{decided, Rules};
+use ruling::Rules;
+pub use ruling::{Asked, RULES, RULE_NOT_RUN};
 pub(crate) use writing::{Brought, Retained};
 pub use writing::{Scope, Writing, MAX_RETAINED_HEADS};
 
 pub use handing::Via;
 pub use leaving::{joint_statement, leave_statement, EndedGrant};
+
+/// How long a stream stands before an installed rule that gave it is asked again.
+const RULED_STANDING_MS: i64 = 300_000;
 
 /// The longest nonce an owned account's id is derived with.
 pub const MAX_NONCE_BYTES: usize = 128;
@@ -525,7 +529,7 @@ fn either(options: impl IntoIterator<Item = Validator>) -> Validator {
 }
 
 // Use the constitution crate's reader and writer for trusted checkpoints too.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct LawFile(Law);
 impl Serialize for LawFile {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -673,18 +677,39 @@ fn member_grant(m: &MemberRecord) -> Grant {
 
 /// Laws of other libraries verified locally. Only complete, current histories can enter
 /// this snapshot. The target's own law always comes from its state before the candidate.
-#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct LibrarySnapshot {
     accounts: BTreeMap<String, LawFile>,
     /// The rules those laws name.
     rules: Rules,
 }
 
+impl LibrarySnapshot {
+    /// Whether every library `other` holds is here: which laws a history is judged by stays as it
+    /// was first judged.
+    pub(super) fn covers(&self, other: &Self) -> bool {
+        other.accounts.keys().all(|id| self.accounts.contains_key(id))
+    }
+
+    /// Take the libraries of `other` that are not here yet.
+    pub(super) fn extend(&mut self, other: &Self) {
+        for (id, law) in &other.accounts {
+            self.accounts.entry(id.clone()).or_insert_with(|| law.clone());
+        }
+        self.rules.extend(&other.rules);
+    }
+}
+
 /// A snapshot populated only by verifying library histories.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct VerifiedLibraries(pub(super) LibrarySnapshot);
 
 impl VerifiedLibraries {
+    /// Take the libraries of `other` that are not here yet.
+    pub(crate) fn extend(&mut self, other: &Self) {
+        self.0.extend(&other.0);
+    }
+
     /// Verify a library against the supplied local checkpoint and add its law to the snapshot.
     /// A different law at the same revision is a fork.
     pub fn include(&mut self, objects: &Objects, previous: &Persisted, now_ms: i64) -> Result<()> {
@@ -895,24 +920,57 @@ impl State {
         purpose: &str,
         at_ms: i64,
     ) -> bool {
-        if self.adopted() {
-            let id = controller.id();
-            self.signer_directory().get(&id) == Some(controller)
-                && (self.permits_at(std::slice::from_ref(&id), purpose, at_ms)
-                    // Letting someone in is judged on the history and lands at a home, so a key
-                    // that may do it may read and write there. What it wrote is judged as ever.
-                    || (HOME_PURPOSES.contains(&purpose)
-                        && (self.permits_at(std::slice::from_ref(&id), "member.add", at_ms)
-                            // An owner who decides with others still syncs alone.
-                            // What it may read there is still the law's to say.
-                            || (self.controller_in_law(&id)
-                                && self.permits_by_keys(std::slice::from_ref(&id), "read", at_ms))))
-                    // A recovery key reads the history and hands in its change of law, and
-                    // nothing more: the records stay closed to it.
-                    || ([HISTORY_READ, HOME_WRITE].contains(&purpose) && self.recovery_key(&id)))
-        } else {
-            crate::v05::calls::controller_allows_call(controller, controller, audience, purpose)
+        self.controller_answers_call(controller, audience, purpose, at_ms) == Answer::Yes
+    }
+
+    /// The same, as far as this version can tell.
+    pub(crate) fn controller_answers_call(
+        &self,
+        controller: &Controller,
+        audience: &str,
+        purpose: &str,
+        at_ms: i64,
+    ) -> Answer {
+        let known = |yes: bool| if yes { Answer::Yes } else { Answer::No };
+        if !self.adopted() {
+            return known(crate::v05::calls::controller_allows_call(controller, controller, audience, purpose));
         }
+        let id = controller.id();
+        if self.signer_directory().get(&id) != Some(controller) {
+            return Answer::No;
+        }
+        let may = |act: &str| self.answer_at(std::slice::from_ref(&id), act, at_ms);
+        let own = may(purpose);
+        // A recovery key reads the history and hands in its change of law, and
+        // nothing more: the records stay closed to it.
+        if own == Answer::Yes || ([HISTORY_READ, HOME_WRITE].contains(&purpose) && self.recovery_key(&id)) {
+            return Answer::Yes;
+        }
+        if !HOME_PURPOSES.contains(&purpose) {
+            return own;
+        }
+        // An owner who decides with others still syncs alone.
+        // What it may read there is still the law's to say.
+        if self.controller_in_law(&id) && self.permits_by_keys(std::slice::from_ref(&id), "read", at_ms) {
+            return Answer::Yes;
+        }
+        // Letting someone in is judged on the history and lands at a home, so a key
+        // that may do it may read and write there. What it wrote is judged as ever.
+        match may("member.add") {
+            Answer::No => own,
+            letting_in => letting_in,
+        }
+    }
+
+    /// Until when the controller's standing for these calls may be taken as it is now, where an
+    /// installed rule gives it: a rule may answer otherwise at any later time.
+    pub fn controller_call_ends(&self, id: &str, purpose: &str, at_ms: i64) -> Option<i64> {
+        let keys = [id.to_owned()];
+        let by_keys = !self.adopted()
+            || self.permits_by_keys(&keys, purpose, at_ms)
+            || self.permits_by_keys(&keys, "member.add", at_ms)
+            || (self.controller_in_law(id) && self.permits_by_keys(&keys, "read", at_ms));
+        (!by_keys).then(|| at_ms.saturating_add(RULED_STANDING_MS))
     }
 
     /// Descriptor keys that can sign a call on their own for at least one purpose.
@@ -960,13 +1018,8 @@ impl State {
             .chain(grant_holders.map(|grant| &grant.holder))
             .collect();
         candidates
-            .filter(|id| {
-                // With every rule saying yes: a key counts if it may call at some hour.
-                let mut keys = ruling::willing(world.rules());
-                keys.push((*id).clone());
-                let speakers = colophon_law::exact::Speakers::compute(&world, &keys);
-                validators.iter().any(|v| speakers.speaks(&keys, v))
-            })
+            // With every rule saying yes: a key counts if it may call at some hour.
+            .filter(|id| validators.iter().any(|v| asking::might_speak(&world, std::slice::from_ref(*id), v)))
             .collect()
     }
 
@@ -1052,6 +1105,19 @@ impl State {
             .collect()
     }
 
+    /// Whether `m` reads `namespace` at `at_ms`: any `records` entry for it, in force and settled.
+    pub(crate) fn member_reads_at(&self, m: &MemberRecord, namespace: &str, at_ms: i64) -> bool {
+        let id = m.request.member_id();
+        m.terms
+            .records()
+            .is_some_and(|r| r.iter().any(|e| e.namespace == namespace))
+            && self.member_granted_at(&id, false, at_ms)
+            && self.law_allows_records_at(&id, namespace, Access::Read, at_ms)
+            && m.revoked_seq.is_none()
+            && m.provisional.is_none()
+            && m.expires_ms.is_none_or(|e| at_ms <= e)
+    }
+
     /// Whether the law lets member `id` use `namespace` with `need` at `at_ms`, over and above
     /// its terms. A key an owned account (an app or a machine) runs on acts only as that
     /// account: within what the library granted the account, for as long as it does. Any
@@ -1079,6 +1145,20 @@ impl State {
             Access::Read => Answer::No,
             _ => self.answer_at(keys, act, at_ms),
         })
+    }
+
+    /// Whether member `id` may write there at `at_ms`: it is in, and the law lets it.
+    pub(crate) fn member_answers_records_at(
+        &self,
+        id: &str,
+        namespace: &str,
+        need: Access,
+        at_ms: i64,
+    ) -> Answer {
+        if !self.member_granted_at(id, false, at_ms) {
+            return Answer::No;
+        }
+        self.law_answers_records_at(id, namespace, need, at_ms)
     }
 
     fn records_answer(
@@ -1124,6 +1204,11 @@ impl State {
                 .into_iter()
                 .any(|v| v.keys().iter().any(|k| k == id))
         })
+    }
+
+    /// The keys an account this library founded runs on, if it is one.
+    pub(crate) fn owned_keys(&self, account: &str) -> Option<Vec<String>> {
+        self.constitution.owned.get(account).map(|law| law.0.use_.keys())
     }
 
     /// The members whose membership ends if `law` is installed: each had its grant and the

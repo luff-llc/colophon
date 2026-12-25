@@ -20,6 +20,7 @@ use super::encoding::{
 };
 use super::heads::{verify_head, verify_head_ahead, HeadContext};
 use super::history::{Claim, NotCurrent, State};
+use colophon_law::rules::Answer;
 use super::ids::{key_id, AccountId};
 use super::members::MemberKind;
 use super::replay::{ReplayKey, ReplayStore, Reservation, MAX_WINDOW_MS};
@@ -1734,7 +1735,7 @@ fn home_request_with(
                     .path
                     .strip_prefix("/release?generation=")
                     .is_some_and(|generation| super::encoding::is_lower_hex(generation, 32)),
-            combined_history: req.method == "GET"
+            history_read: req.method == "GET"
                 && req.path.split('?').next() == Some("/authority"),
             membership: false,
         },
@@ -1753,21 +1754,28 @@ pub fn is_route_upkeep(method: &str, path: &str) -> bool {
     }
 }
 
-/// Whether a member's grants cover a home write, before checking links and conditions.
+/// Whether a member's grants cover a home write, before checking links and conditions. `law` says
+/// what the library's law lets the member write, which may be less than its terms.
 pub(crate) fn member_allows_home_write(
     id: &str,
     terms: &Terms,
     endpoint: &str,
     writes: &[HomeWrite],
+    law: impl Fn(&str, super::terms::Access) -> bool,
 ) -> bool {
     if terms.allows(endpoint, HOME_WRITE) {
         return true;
     }
     use super::terms::Access;
+    // A path does not say the level a record was written at, and a law may let a member write
+    // without letting it propose. The record itself is judged at its own level.
     let grants = |ns: &str, needed: Access| {
-        terms
-            .records()
-            .is_some_and(|rs| rs.iter().any(|e| e.namespace == ns && e.access >= needed))
+        let held = terms.records().unwrap_or_default();
+        [Access::Propose, Access::Write].into_iter().any(|level| {
+            level >= needed
+                && held.iter().any(|e| e.namespace == ns && e.access >= level)
+                && law(ns, level)
+        })
     };
     !writes.is_empty()
         && writes.iter().all(|w| match w {
@@ -1779,7 +1787,7 @@ pub(crate) fn member_allows_home_write(
             }
             HomeWrite::Blob => terms
                 .records()
-                .is_some_and(|rs| rs.iter().any(|e| e.access >= Access::Propose)),
+                .is_some_and(|rs| rs.iter().any(|e| grants(&e.namespace, Access::Propose))),
         })
 }
 
@@ -1816,7 +1824,8 @@ struct Mode<'a> {
     /// The record paths a batch read serves ([`verify_home_batch`]): the conditions of the
     /// member's and every link's terms must also hold for the `args` a single `GET` of each.
     batch_paths: &'a [String],
-    combined_history: bool,
+    /// A `GET` of the library's history (`/authority`).
+    history_read: bool,
     release_copy: bool,
     /// A membership proof ([`verify_membership_call_parsed`]).
     membership: bool,
@@ -1903,7 +1912,7 @@ fn verify_parsed(
     let combined = view
         .state
         .as_deref()
-        .filter(|state| mode.combined_history && state.combined_frozen());
+        .filter(|state| mode.history_read && state.combined_frozen());
     let closed_release = view
         .state
         .as_deref()
@@ -1938,7 +1947,21 @@ fn verify_parsed(
             false,
         )
     } else {
-        evaluate(view, cfg.now_ms, mode.signer)?
+        match evaluate(view, cfg.now_ms, mode.signer) {
+            // The home's head stands on another entry than ours. Only its history says which of
+            // the two stands (§8.6), so the signer may still ask that home for it.
+            Err(Failure::Refused(Reason::Fork))
+                if mode.signer
+                    && !v.vouched_fork
+                    && mode.history_read
+                    && call.links.is_empty()
+                    && cfg.home_endpoints.iter().any(|e| e == &call.audience) =>
+            {
+                let policy = view.policy_at(held).cloned().ok_or_else(|| malformed("missing policy"))?;
+                (held, policy, false)
+            }
+            judged => judged?,
+        }
     };
     require_refused(
         within(call.created_ms, cfg.now_ms, secs(policy.call_window())),
@@ -1957,6 +1980,7 @@ fn verify_parsed(
     )?;
     // 5. Signer at S, with removals beyond S applied.
     let mut undecidable = false;
+    let mut law_unknown = false;
     let mut member: Option<&ViewMember> = None;
     // A signer behind a home that does not find itself in what it holds cannot know its own
     // standing (an approval it has not fetched yet): it may still ask a home it is behind to read
@@ -2017,7 +2041,10 @@ fn verify_parsed(
                 // Route upkeep is open to any controller at its own home (see `Mode::route_write`).
                 let role_ok = match view.state.as_deref().filter(|st| st.adopted()) {
                     Some(st) => {
-                        st.controller_allows_call(latest, &call.audience, &call.purpose, cfg.now_ms)
+                        let answer =
+                            st.controller_answers_call(latest, &call.audience, &call.purpose, cfg.now_ms);
+                        law_unknown = answer == Answer::Unknown;
+                        answer != Answer::No
                     }
                     None => {
                         (at_home && mode.route_write)
@@ -2134,7 +2161,12 @@ fn verify_parsed(
         Some(m) => {
             let home_read = at_home && call.links.is_empty() && call.purpose != HOME_WRITE;
             let grant_allows = if at_home && call.purpose == HOME_WRITE {
-                member_allows_home_write(&m.id, &m.terms, &call.audience, writes)
+                let law = |ns: &str, need| {
+                    view.state
+                        .as_deref()
+                        .is_none_or(|state| state.may_store(&m.id, ns, need, cfg.now_ms))
+                };
+                member_allows_home_write(&m.id, &m.terms, &call.audience, writes, law)
                     || (mode.route_write && call.links.is_empty())
             } else {
                 m.terms.allows(&call.audience, &call.purpose)
@@ -2184,6 +2216,9 @@ fn verify_parsed(
         return Err(Failure::NewerFormat(
             "the controller's key has an unknown form".into(),
         ));
+    }
+    if law_unknown {
+        return Err(crate::v05::history::law::cannot_tell());
     }
     // A home's binding of the call to the request it arrived on (§14 as the home checks it): a
     // call made for another request is out of its scope, and nothing is reserved for it.

@@ -362,6 +362,17 @@ impl State {
             .find(|until| *until < at_ms && !self.is_over(index, *until) && self.law_lets_write(&id, ns, need, *until))
     }
 
+    /// Whether a home takes what member `id` writes in `ns` under this law. What it wrote before
+    /// its time there ran out may still arrive later.
+    pub(crate) fn may_store(&self, id: &str, ns: &str, need: Access, at_ms: i64) -> bool {
+        self.could_write(id, ns, need, at_ms)
+            || self
+                .members
+                .iter()
+                .rposition(|m| m.request.member_id() == id)
+                .is_some_and(|index| self.ran_out_at(index, ns, need, at_ms).is_some())
+    }
+
     /// Whether the member's terms came to allow this writing after entry `signed`. That it is
     /// an owner's device comes with a change of law, which nothing that waits outlasts.
     fn gained_since(&self, index: usize, ns: &str, level: Writing, signed: u64) -> bool {

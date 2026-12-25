@@ -856,19 +856,25 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let again = got(ask("a", true, STANDS, water.clone()));
     assert_eq!(again["result"]["change"], once["result"]["change"], "a request ID counts once: {once} {again}");
     assert_eq!(got(ask("b", false, STANDS, fern.clone()))["result"]["value"]["value"]["watered"], false, "only suggested, though its pairing says it may save");
-    // The person sees which chat app it was.
-    let here = |root: &Path| colophon_cli::dir::list_members(root).unwrap().remove(0);
-    let beside = here(&g.owner).path.with_file_name(here(&g.agent).name);
-    std::fs::create_dir(&beside).unwrap();
-    std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o700)).unwrap();
-    // The server's member kept beside the owner's keys, as on one computer.
-    std::fs::copy(here(&g.agent).path.join("member.json"), beside.join("member.json")).unwrap();
-    std::fs::create_dir(beside.join("mcp-pairings")).unwrap();
-    std::fs::copy(here(&g.agent).path.join("mcp-pairings/suggested.jsonl"), beside.join("mcp-pairings/suggested.jsonl")).unwrap();
+    // The person sees which chat app it was, on a computer that doesn't serve it. This one keeps a note too, for a library from before 1.0.
     let listed = g.run(&g.owner, &["proposals", "--namespace", "garden"]);
-    std::fs::remove_dir_all(&beside).unwrap();
-    let row = listed["proposals"].as_array().unwrap().iter().find(|p| p["id"] == once["result"]["proposal"]).unwrap();
-    assert_eq!(row["chatApp"], json!({"id": "a", "callsItself": "Chat a"}), "{listed}");
+    let of = |id: &Value| listed["proposals"].as_array().unwrap().iter().find(|p| &p["id"] == id).unwrap().clone();
+    assert_eq!(of(&once["result"]["proposal"])["chatApp"]["callsItself"], "Chat a", "{listed}");
+    let here = colophon_cli::dir::list_members(&g.agent).unwrap().remove(0).path.join("mcp-pairings/suggested.jsonl");
+    assert!(std::fs::read_to_string(here).unwrap().contains(once["result"]["proposal"].as_str().unwrap()));
+    // A list in one call, as the app's program asks for it.
+    let watering = json!({"requestId": "l1", "title": "Watering", "groups": [
+        {"calls": [{"tool": "garden__plant", "input": {"id": "p1", "watered": true}, "was": {"watered": false}}, {"tool": "garden__chore", "input": {"title": "Turn the fern"}}]},
+        {"calls": [{"tool": "garden__plant", "input": {"id": "p2", "watered": true}}]},
+    ]});
+    let two = got(ask("a", true, STANDS, json!({"list": watering})));
+    assert_eq!((&two["ok"], &two["published"], two["groups"].as_array().map(Vec::len)), (&json!(true), &json!(true), Some(2)), "{two}");
+    assert_eq!(got(ask("a", true, STANDS, json!({"list": watering})))["groups"], two["groups"], "once");
+    let read = got(ask("b", false, STANDS, json!({"list": watering})));
+    assert_eq!(read["reason"], "outOfScope", "{read}");
+    let mut both = watering.clone();
+    both["tool"] = json!("garden__plant");
+    assert!(got(ask("a", true, STANDS, json!({"list": both})))["error"].as_str().unwrap().contains("or `groups`"));
     let elsewhere = json!({"message": 1, "tool": "garden__get", "input": {"kind": "plant", "id": "p1"}});
     assert_eq!(got(ask("a", true, STANDS, elsewhere))["error"], "`message` is the id of the message being answered");
 
@@ -893,6 +899,32 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let who = got(send(&mut quick, &library, "a", true, STANDS, tool("who", json!({}))).unwrap());
     let cancelled = who["told"].as_array().unwrap().iter().find(|m| m["method"] == "notifications/cancelled").unwrap();
     assert_eq!(cancelled["params"]["requestId"].as_u64().unwrap() + 1, who["id"].as_u64().unwrap(), "nothing came between");
+
+    // A list the time doesn't suffice for: what was made is said and stays, and the same request makes the rest.
+    // How far it comes depends on the computer, so this looks for a time between too short to answer at all and enough.
+    let long = |id: u64| json!({"list": {"requestId": format!("l{id}"), "groups": (0..64).map(|n| json!({"calls": [{"tool": "garden__chore", "input": {"title": format!("Bed {n}")}}]})).collect::<Vec<_>>()}});
+    let (mut short, mut enough, mut ms) = (0, None, 1_500);
+    let (id, part) = (0..12)
+        .find_map(|_| {
+            let mut brief = Through::waiting(&program, Duration::from_millis(ms));
+            let said = got(send(&mut brief, &library, "a", true, STANDS, tool("ask", long(ms))).unwrap());
+            if said["reason"] == "timedOut" {
+                short = ms;
+            } else if said["ok"] == true {
+                enough = Some(ms);
+            } else {
+                return Some((ms, said));
+            }
+            ms = enough.map_or(ms * 2, |enough| (short + enough) / 2);
+            None
+        })
+        .expect("a time that suffices for a part");
+    let made = |v: &Value| v["groups"].as_array().unwrap().iter().filter(|g| g["proposal"].is_string()).count();
+    assert_eq!((&part["ok"], &part["reason"], &part["published"]), (&json!(false), &json!("unfinished"), &json!(false)), "{part}");
+    assert!((1..64).contains(&made(&part)), "{part}");
+    let whole = got(ask("a", true, STANDS, long(id)));
+    assert_eq!((&whole["ok"], &whole["published"], made(&whole)), (&json!(true), &json!(true), 64), "{whole}");
+    assert_eq!(whole["groups"][0], part["groups"][0]);
 
     // A program that asks for the library without end is stopped by the time all the same.
     let started = Instant::now();
