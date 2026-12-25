@@ -23,6 +23,10 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
     case notSyncing
     case homeRefusedChanges(HomeRefusal)
     case updateRequired
+    /// The library has had changes this app can't read for a while. Everything here still works; an update usually helps.
+    case cannotFollow(since: Date)
+    /// The library is open on this device, but this app may no longer use its own part of it.
+    case appAccessEnded(since: Date?, removed: Bool)
     case keysUnavailable
     case deviceFull
     case storageUnavailable
@@ -59,6 +63,8 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
         case .notSyncing: "notSyncing"
         case .homeRefusedChanges: "homeRefusedChanges"
         case .updateRequired: "updateRequired"
+        case .cannotFollow: "cannotFollow"
+        case .appAccessEnded: "appAccessEnded"
         case .keysUnavailable: "keysUnavailable"
         case .deviceFull: "deviceFull"
         case .storageUnavailable: "storageUnavailable"
@@ -84,7 +90,8 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
 
     /// Every code, for the check that each platform has words for each reason.
     public static let allCodes: [String] = [
-        "offline", "homeBusy", "notSyncing", "homeRefusedChanges", "updateRequired", "keysUnavailable", "deviceFull",
+        "offline", "homeBusy", "notSyncing", "homeRefusedChanges", "updateRequired", "cannotFollow", "appAccessEnded",
+        "keysUnavailable", "deviceFull",
         "storageUnavailable", "homeGone", "testLibraryEnded", "removed", "libraryChanged", "passkeyCancelledMadeLibrary",
         "passkeyLibraryNotReached", "passkeyNotForLibrary", "passkeyForAnotherLibrary", "earlierHomeUnreachable",
         "keptHomeUnreachable", "bringInStopped", "writeRefused", "changedSinceSeen", "forAnotherLibrary", "invalidChange",
@@ -93,7 +100,7 @@ public enum LibraryReason: Error, Equatable, Hashable, Sendable {
 }
 
 extension LibraryReason: Codable {
-    private enum Keys: String, CodingKey { case code, retryAtMs, refusal, endedMs, sinceMs, canStillRead, typeName }
+    private enum Keys: String, CodingKey { case code, retryAtMs, refusal, endedMs, sinceMs, canStillRead, removed, typeName }
 
     private static func date(_ ms: Int64?) -> Date? { ms.map { Date(timeIntervalSince1970: TimeInterval($0) / 1_000) } }
     private static func ms(_ date: Date?) -> Int64? { date.map { Int64(($0.timeIntervalSince1970 * 1_000).rounded()) } }
@@ -107,6 +114,11 @@ extension LibraryReason: Codable {
         case "notSyncing": self = .notSyncing
         case "homeRefusedChanges": self = .homeRefusedChanges(try c.decode(HomeRefusal.self, forKey: .refusal))
         case "updateRequired": self = .updateRequired
+        case "cannotFollow":
+            self = .cannotFollow(since: Self.date(try c.decode(Int64.self, forKey: .sinceMs)) ?? .distantPast)
+        case "appAccessEnded":
+            self = .appAccessEnded(since: Self.date(try c.decodeIfPresent(Int64.self, forKey: .sinceMs)),
+                                   removed: try c.decode(Bool.self, forKey: .removed))
         case "keysUnavailable": self = .keysUnavailable
         case "deviceFull": self = .deviceFull
         case "storageUnavailable": self = .storageUnavailable
@@ -146,6 +158,10 @@ extension LibraryReason: Codable {
         case .removed(let since, let canStillRead):
             try c.encodeIfPresent(Self.ms(since), forKey: .sinceMs)
             try c.encode(canStillRead, forKey: .canStillRead)
+        case .cannotFollow(let since): try c.encode(Self.ms(since), forKey: .sinceMs)
+        case .appAccessEnded(let since, let removed):
+            try c.encodeIfPresent(Self.ms(since), forKey: .sinceMs)
+            try c.encode(removed, forKey: .removed)
         case .unexpected(let typeName): try c.encode(typeName, forKey: .typeName)
         default: break
         }

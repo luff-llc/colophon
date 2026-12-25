@@ -1,0 +1,28 @@
+# Adding something older builds can't read
+
+A build that meets an entry of the history it doesn't know stops there. Its app keeps working on what it holds and hears of
+nothing newer. So a new entry kind, law operation or field goes in together with the number that says who reads it. All of it
+is in [`crates/colophon-core/src/v05/readers.rs`](../crates/colophon-core/src/v05/readers.rs).
+
+In the same change that adds the entry:
+
+1. Raise `READS` by one. It is one number for the whole build, and it only goes up.
+2. Make `needs` answer the new `READS` for the entry, and only for it. For a new field of an old entry, look for the field.
+   What an older build reads must keep its number, or people are asked about devices that are fine.
+3. Add the case to `entries_ask_for_what_reads_them` in the same file.
+
+A debug build stops with an assertion when it folds an entry whose `needs` is above `READS`, so a new kind or operation that
+was not added here fails the first test that writes one. A new field of an old entry is not caught: that one is yours.
+
+For a new storage format, give it a number as `PACKS` has, and write it only when `devices_read` answers true for that number.
+
+What follows by itself:
+
+- An app sends its `READS` with each request, and its home keeps the last word of each key and app.
+- A change some current reader can't read is refused until a person was shown who that is and went ahead
+  (`left_behind`, `leave_behind`, [session.md](session.md#devices-that-cant-follow)).
+- A device that is left behind shows as needing an update to the library's other devices, and says so itself.
+
+What doesn't: builds that say nothing count as 0, which stands for 0.7.0. Development builds after it say nothing either;
+they count as 1 once they followed an entry that asks for it. `needs` follows what 0.7.0 refuses; a build
+older than that may stop at an entry `needs` calls 0.

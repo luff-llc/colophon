@@ -1,6 +1,9 @@
 package com.luff.colophon.session
 
 import com.luff.colophon.AccountPairing
+import com.luff.colophon.Header
+import com.luff.colophon.HttpAnswer
+import com.luff.colophon.accountReadsHeader
 import com.luff.colophon.accountRequestInfo
 import java.io.File
 import java.nio.file.Files
@@ -48,6 +51,9 @@ class Device(
         "phase ${s.phase} error ${s.lastError ?: "-"} issues ${s.homeIssues} faults ${s.homeFaults.map { "${it.fault.kind} ${it.fault.status ?: ""} ${it.fault.code ?: ""}" }}"
     }
 }
+
+/** What a home as new as this build answers for a library it doesn't keep: all an app asks before it gives it one. */
+fun emptyNewHome() = HttpAnswer(404u, listOf(Header("Colophon-Reads", accountReadsHeader("", ""))), ByteArray(0))
 
 /** The number of admitted records in a namespace's fold (`view_json`). */
 suspend fun admitted(session: ColophonSession, namespace: String = "notes"): Int {

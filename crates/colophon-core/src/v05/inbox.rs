@@ -157,6 +157,10 @@ pub struct InboxEntry {
     /// When one of the library's keys or devices answered "Don't Allow".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined_ms: Option<i64>,
+    /// What the app that posted it said it reads ([`super::readers::HEADER`]). The app's own
+    /// word beside its signed request, to warn the person who lets it in and for nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<u32>,
 }
 
 impl InboxEntry {
@@ -258,6 +262,7 @@ impl Inbox {
             posted_ms: now_ms,
             ends_ms,
             declined_ms: None,
+            reads: None,
         };
         let held = self.entries.iter().position(|e| e.id == id);
         if let Some(i) = held {
@@ -290,6 +295,12 @@ impl Inbox {
                 Ok(Posted::New)
             }
         }
+    }
+
+    /// What the app that posts the request of `id` says it reads. True when that is new.
+    pub fn said(&mut self, id: &str, reads: Option<u32>) -> bool {
+        let entry = self.entries.iter_mut().find(|e| e.id == id);
+        entry.is_some_and(|e| std::mem::replace(&mut e.reads, reads) != reads)
     }
 
     /// "Don't Allow": the request stays until its end, so the asking device reads when it was
@@ -427,6 +438,9 @@ pub struct Meeting {
     /// The new device's request for the answered library, standard base64, once sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// What the app that sent it said it reads, as [`InboxEntry::reads`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<u32>,
 }
 
 impl Meeting {
@@ -434,7 +448,7 @@ impl Meeting {
     pub fn view(&self) -> serde_json::Value {
         serde_json::json!({
             "label": self.label, "openedMs": self.opened_ms, "endsMs": self.ends_ms,
-            "answer": self.answer, "request": self.request,
+            "answer": self.answer, "request": self.request, "reads": self.reads,
         })
     }
 }
@@ -512,6 +526,7 @@ impl Meetings {
             ends_ms: now_ms.saturating_add(MEETING_LIFETIME_MS),
             answer: None,
             request: None,
+            reads: None,
         };
         Ok(self.meetings.entry(id.to_string()).or_insert(meeting))
     }
@@ -577,6 +592,12 @@ impl Meetings {
             None => meeting.request = Some(encoded),
         }
         Ok(meeting)
+    }
+    /// What the app that delivers the request says it reads.
+    pub fn said(&mut self, id: &str, reads: Option<u32>) {
+        if let Some(m) = self.meetings.get_mut(id) {
+            m.reads = reads;
+        }
     }
     /// The new device stops asking: its meeting closes. Closing one that is gone is fine.
     pub fn close(&mut self, id: &str) {

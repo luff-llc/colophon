@@ -1,0 +1,240 @@
+//! A command that only reads leaves the library as it is (issue 212): it catches up, and never
+//! renews a key, takes up a key that was let in or signs anything into the library, even when
+//! that is due (here: a member whose access has ended still holds a books key). `sync` does
+//! those and says what it did.
+//!
+//! It needs `bun` and the home module's wasm build, so it runs only when asked:
+//!
+//! ```text
+//! cargo build --target wasm32-unknown-unknown --release -p colophon-home-wasm
+//! COLOPHON_HOME_WASM=<target>/wasm32-unknown-unknown/release/colophon_home_wasm.wasm \
+//!   cargo test -p colophon-cli --test read_only_relay -- --ignored
+//! ```
+#![allow(clippy::unwrap_used)]
+
+mod relay_support;
+use relay_support::{env, start, strs, ORIGIN, TOKEN};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use colophon_cli::args;
+use colophon_cli::error::{CliError, CliResult};
+use colophon_cli::host::Env;
+use colophon_cli::transport::{HttpRequest, Transport};
+use colophon_core::v05::engine::exchange::{Method, Response};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::rc::Rc;
+
+fn run_in(env: &mut Env, argv: &[&str]) -> CliResult<Value> {
+    for _ in 0..10 {
+        match colophon_cli::commands::run(env, &args::parse(&strs(argv))?) {
+            Err(CliError::Transport {
+                retry_after: Some(s),
+                ..
+            }) => std::thread::sleep(std::time::Duration::from_secs(s)),
+            r => {
+                let r = r?;
+                assert_eq!(r.exit, 0, "{argv:?}: {}", r.value);
+                return Ok(r.value);
+            }
+        }
+    }
+    panic!("{argv:?}: the home kept asking to wait");
+}
+
+fn run(root: &Path, port: u16, argv: &[&str]) -> CliResult<Value> {
+    run_in(&mut env(root, port), argv)
+}
+
+/// Every request a command sends, by method.
+struct Recording {
+    inner: Box<dyn Transport>,
+    sent: Rc<RefCell<Vec<String>>>,
+}
+
+impl Transport for Recording {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        self.sent
+            .borrow_mut()
+            .push(format!("{:?} {}", req.method, req.url));
+        self.inner.send(req)
+    }
+}
+
+/// A stand-in while the real transport is moved into the recording one.
+struct Nowhere;
+
+impl Transport for Nowhere {
+    fn send(&mut self, _: &HttpRequest) -> Result<Response, String> {
+        Err("no transport".into())
+    }
+}
+
+/// The library's own files kept under `dir`: its history and records, not what a sync notes.
+fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.components().any(|c| c.as_os_str() == "replica") {
+                out.insert(
+                    p.strip_prefix(dir).unwrap().display().to_string(),
+                    std::fs::read(&p).unwrap(),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Run `argv`, and check that it sent the home nothing but reads and changed no record or entry
+/// here or there.
+fn only_reads(env: &mut Env, sent: &RefCell<Vec<String>>, kept: &[&Path], argv: &[&str]) -> Value {
+    let before: Vec<_> = kept.iter().map(|d| files(d)).collect();
+    sent.borrow_mut().clear();
+    let answer = run_in(env, argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+    let after: Vec<_> = kept.iter().map(|d| files(d)).collect();
+    let writes: Vec<_> = sent
+        .borrow()
+        .iter()
+        .filter(|r| !r.starts_with("Get ") && !r.ends_with("/records/batch") && !r.ends_with("/decline"))
+        .cloned()
+        .collect();
+    assert!(writes.is_empty(), "{argv:?} sent {writes:?}");
+    assert!(before == after, "{argv:?} changed the library's files");
+    answer
+}
+
+fn recorded(root: &Path, port: u16) -> (Env, Rc<RefCell<Vec<String>>>) {
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let mut env = env(root, port);
+    let inner = std::mem::replace(&mut env.transport, Box::new(Nowhere));
+    env.transport = Box::new(Recording { inner, sent: sent.clone() });
+    (env, sent)
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_command_that_reads_leaves_the_library_as_it_is() {
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-read-only-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let p = relay.port;
+    let (owner, second, agent, tablet) =
+        (tmp.join("owner"), tmp.join("second"), tmp.join("agent"), tmp.join("tablet"));
+
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let made = run(&owner, p, &["create", "--home", ORIGIN]);
+    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
+    let account = made.unwrap()["account"].as_str().unwrap().to_string();
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let ask = |dir: &Path, label: &str, role: &str, level: &str| {
+        run(dir, p, &[
+            "request", "--account", &account, "--home", &home, "--role", role, "--label", label, level,
+            "reading.books",
+        ])
+        .unwrap()
+    };
+
+    // A second computer whose key is let in, and has taken nothing up yet.
+    let address = format!("{account} {ORIGIN}");
+    let asked = run(&second, p, &["keys", "request", &address, "--label", "Second"]).unwrap();
+    run(&owner, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]).unwrap();
+    // An agent whose access ends in a minute.
+    let asked = ask(&agent, "Agent", "agent", "--read");
+    let line = asked["request"].as_str().unwrap();
+    run(&owner, p, &["approve", line, "--read", "reading.books", "--expires", "1m", "--yes"]).unwrap();
+    run(&owner, p, &["sync"]).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(65));
+    // A device waiting to be let in.
+    let waits = ask(&tablet, "Tablet", "device", "--write");
+    let waits = waits["memberId"].as_str().unwrap();
+
+    let (mut here, sent) = recorded(&owner, p);
+    let head = |env: &mut Env| {
+        let url = format!("{home}/head");
+        let get = HttpRequest { method: Method::Get, url, headers: Vec::new(), body: Vec::new() };
+        let head: Value = serde_json::from_slice(&env.transport.send(&get).unwrap().body).unwrap();
+        let body = STANDARD.decode(head["body"].as_str().unwrap()).unwrap();
+        serde_json::from_slice::<Value>(&body).unwrap()["authority"].clone()
+    };
+    let at = head(&mut here);
+    let due = Rc::new(RefCell::new(0));
+    let (counted, count) = (due.clone(), "`colophon sync` does that");
+    here.diag = Box::new(move |l| *counted.borrow_mut() += usize::from(l.contains(count)));
+    let both = [owner.as_path(), second.as_path()];
+    let commands: &[&[&str]] = &[
+        &["status"],
+        &["tools"],
+        &["log"],
+        &["members"],
+        &["members", "list"],
+        &["namespaces"],
+        &["homes"],
+        &["homes", "list"],
+        &["keys"],
+        &["requests"],
+        &["requests", "decline", waits],
+        &["purchases"],
+        &["address"],
+        &["proposals"],
+        &["changes"],
+        &["conflicts"],
+        &["tier"],
+        &["cosign"],
+        &["inbox"],
+        &["read", "reading.books"],
+        &["query", "reading.books__books"],
+        &["call", "reading.books__books"],
+        &["law", "show"],
+        &["law", "graph"],
+        &["law", "acts"],
+        &["lookup", "covers", "--check"],
+    ];
+    let as_owner = format!("{account}/owner");
+    for argv in commands {
+        only_reads(&mut here, &sent, &both, argv);
+        // The library's own key is the one with work due.
+        if !matches!(argv[0], "status" | "lookup" | "tier" | "conflicts" | "proposals" | "inbox") {
+            only_reads(&mut here, &sent, &both, &[&["--as", as_owner.as_str()], *argv].concat());
+        }
+        assert_eq!(head(&mut here), at, "{argv:?} moved the library on");
+    }
+    assert!(*due.borrow() > 0, "a command that sees work due names sync");
+
+    // The second computer: status says what sync will do, and does none of it.
+    let (mut there, sent) = recorded(&second, p);
+    let status = only_reads(&mut there, &sent, &both, &["status"]);
+    assert_eq!(status["members"].as_array().unwrap().len(), 1, "{status}");
+    assert_eq!(status["members"][0]["state"], "letIn", "{status}");
+    let refused = run_in(&mut there, &["members"]).unwrap_err();
+    assert!(refused.detail().contains("`colophon sync`"), "{refused}");
+    assert_eq!(head(&mut there), at);
+
+    // Sync does what is due, says so, and only once.
+    let synced = run_in(&mut here, &["--as", &as_owner, "sync"]).unwrap();
+    assert_eq!(
+        synced["upkeep"][0], "Renewed the books key: 1 member whose access ended no longer reads new books.",
+        "{synced}"
+    );
+    assert_ne!(head(&mut here), at);
+    assert_eq!(run_in(&mut here, &["--as", &as_owner, "sync"]).unwrap()["upkeep"], serde_json::json!([]));
+    run_in(&mut there, &["sync"]).unwrap();
+    let members = run_in(&mut there, &["members"]).unwrap();
+    assert!(members.to_string().contains("Second's device"), "{members}");
+    // The home noted who called, and lists it to a key of the library.
+    let members = run_in(&mut here, &["--as", &as_owner, "members"]).unwrap();
+    let seen: Vec<_> = members["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|m| m["seen"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let fine = |s: &Value| s["follows"] == "current" || s["follows"] == "away";
+    assert!(seen.iter().any(|s| s["app"] == "colophon CLI") && seen.iter().all(fine), "{members}");
+}

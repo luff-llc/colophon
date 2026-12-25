@@ -15,12 +15,21 @@ extension DeviceLibraryFlow {
     public var syncStatus: LibrarySyncStatus {
         guard let session, session.hasConfiguredHomes else { return .deviceOnly }
         let last = session.lastSynced
+        // Its homes answer and take this device's changes; only a newer version of the app gets the rest.
+        if cannotFollowSince != nil { return .refused(.updateNeeded, lastSynced: last) }
         if isOffline { return .offline(lastSynced: last) }
         if let refusal = Self.refusal(in: session) { return .refused(refusal, lastSynced: last) }
         switch session.settledSyncState {
         case .unauthorized, .error: return .notAccepted(lastSynced: last)
         default: return .synced(at: last)
         }
+    }
+
+    /// Since when the library has had changes this version of the app can't read. A home between two steps looks the same
+    /// for a moment, so nothing is said for an hour (the core's `STUCK_MS`).
+    public var cannotFollowSince: Date? {
+        guard let since = session?.cannotFollowSince, settings.now().timeIntervalSince(since) >= 3_600 else { return nil }
+        return since
     }
 
     /// A refusal the home gave in the latest exchange that waiting won't fix (one with `Retry-After` is offline), or a

@@ -661,7 +661,7 @@ pub(crate) fn ready(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<
 }
 
 fn serve_stdio(env: &mut Env, wanted: Option<&str>, brief: Brief, hears: bool) -> CliResult<Reply> {
-    let mut session = crate::join::open(env, select_member(&env.root, wanted)?)?;
+    let mut session = crate::relay::open_reading(env, select_member(&env.root, wanted)?)?;
     ready(env, &mut session, &brief)?;
     let tools = MemberTools { env, session, synced_ms: None, agent: Some(brief), hears };
     crate::mcp::run(&mut crate::mcp::Server::new(tools), std::io::stdin().lock(), std::io::stdout().lock())?;

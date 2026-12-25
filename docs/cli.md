@@ -107,6 +107,10 @@ Listing and declining are for the library's key or one of its devices; the MCP s
 `library_requests` tool reads the same list. The request line still works where the home keeps
 no inbox.
 
+An app from before 1.0 can't open a library made with 1.0. `requests` and `approve` say when the
+app that asks is too old (`reads` and `note` with `--json`). A request that came as a line can't
+say what its app reads, so `approve` and `keys add` remind you to update the app first.
+
 `approve`, `access` and `keys add` print what they would do and ask before they sign. With no
 terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
 prints the preview and stops. For `keys add`, the preview checks the device’s proof against the
@@ -187,12 +191,14 @@ The file holds the session's secret (mode 0600) and is all the helper needs.
 ```sh
 colophon keys request "$address" --label 'My other Mac'      # on the second computer; prints a line
 colophon keys add "$line"                                    # where the library was made
-colophon status                                              # on the second: it takes up the key
+colophon sync                                                # on the second: it takes up the key
 ```
 
 The second computer then holds the library's key and a device of its own, as the first does, and
-every owner command works from both. Neither is above the other: each can remove the other's key.
-This is for one person's two computers. Another person joins as below.
+every owner command works from both. Until `sync` (or a command that changes the library) runs
+there, `colophon status` says the key is in and what `sync` will do (state `letIn`). Neither is
+above the other: each can remove the other's key. This is for one person's two computers.
+Another person joins as below.
 
 ## Two owners who decide together
 
@@ -393,7 +399,8 @@ replica of signed records and the sealed engine state. An owner directory holds 
 library's own key, made by `create`) and `device` (the device that writes). Folders are 0700
 and a key is locked while a command runs; a second command as the same key is refused with
 the command and process that hold it. Keep the directory out of Git. `status` reads this
-computer's files, and first asks the home whether a waiting key has been let in. `--json`
+computer's files, and first asks the home whether a waiting key has been let in; it never makes
+or approves a device. `--json`
 emits JSON on stdout and errors on stderr. In watch mode each update is a separate JSON line.
 
 ## A test home on this machine
@@ -767,8 +774,8 @@ matches are at most likely. Only the title, author and ISBN are sent. `lookup co
 fills, for books with no cover, the blank cover (an Open Library `coverID`, or another source's
 image address as `cover`), catalogue key, ISBN, year and pages from a sure or likely match, never
 replacing a value, and lists every write; books without one are listed under `needsALook`.
-`--check` also lists filled covers whose edition no longer matches (`doubtful`); it rewrites
-none. The logic is `colophon-books` (`lookup`); the apps call it through
+`--check` lists filled covers whose edition no longer matches (`doubtful`) beside what a run
+would fill, and writes nothing. The logic is `colophon-books` (`lookup`); the apps call it through
 `books_lookup_requests` and `books_lookup_rank`.
 
 ```sh
@@ -1021,7 +1028,7 @@ asks. A part the library does not keep yet is refused with the exact `namespace 
 | Command | What it says |
 | --- | --- |
 | `status` | per key on this computer: what it can do and until when, changes left, last catch-up; or what it waits for and where; or when its access ended and how to extend it |
-| `members` | every device, app and agent let in, what each can change, suggest or read, and until when; one still waiting is marked |
+| `members` | every device, app and agent let in, what each can change, suggest or read, and until when; one still waiting is marked. Where the library's home keeps it, also when each was last seen, with which app and version, and whether it stopped following the library or needs a newer version, and since when (`seen` in `--json`). `keys` says the same of keys |
 | `revoke <key>` | ends that access; the parts it read get a new key. Where owners decide together, any one of them can do it; anything its key holds together with others stays, and is named with the change that takes it out |
 | `access <key> ...` | changes what one already in may do, in place: `--read`, `--propose` and `--write` give each part named that level, more or less than it has; `--none` takes a part away; `--until` gives an earlier or later end. Less is held by the library's law (`member.limit`): the parts it stops reading get a new key, and writing it loses is closed after this computer's device syncs. The preview says what it may do now and from then on. For an expired grant, use `--until 30d --dry-run` alone to review the access that would return under current limits. Renewal preserves operation restrictions and includes missing history for permitted collections. Review changes to permissions separately |
 | `conflicts` | Lists the versions and who wrote each. Copy the command beside the version you want, `conflicts keep <alternative or current> --review <review> [--yes]`. The review identifies one part of a book or note, its head and the listed alternatives for this library and key. If these change, list them again. Deleting a note and starting another reading are separate actions. Notes with app-specific fields stay open for review in the originating app. |
@@ -1029,6 +1036,44 @@ asks. A part the library does not keep yet is refused with the exact `namespace 
 | `changes` | what is waiting to change (keys, homes, access) and when each takes effect, until when it can be refused, and what changed since the last look that no key here signed; `changes refuse <id>` says no |
 | `address` | the library's address, for Use a Library You Already Have on another device |
 | `leave` | deletes this computer's key; the keeper still ends its access with `revoke` |
+
+### Commands that only read
+
+These catch up with the library's home and change nothing in the library: `status`, `tools`,
+`query`, `log`, `members`, `keys`, `namespaces`, `homes`, `requests`, `purchases`, `address`,
+`proposals`, `changes`, `conflicts`, `read`, `inbox`, `tier` without a new tier, `cosign` alone,
+`law show|graph|check|preview|acts|try`, `lookup books`, `lookup covers --check`, `sign` and
+`check`. `requests decline`, `changes refuse` and `conflicts keep` are a person's own answer:
+declining is one signed call to the home, and the other two change the library. A catch-up still
+sends what an earlier command saved here and couldn't publish.
+
+A library's own key also has work of its own: when someone's access ended, the parts they read
+need a new key, and a member may lack a key it should have. `sync` and the commands that change
+the library do that, and say what they did ("Renewed the books key: 1 member whose access ended no
+longer reads new books."; `upkeep` in the JSON of `sync`). A command that only reads says that it
+is due and leaves it.
+
+### Changes that leave someone behind
+
+Some changes can't be read by older versions of an app: whoever uses one stops following the
+library until it is updated. Before such a change is signed, the CLI lists who that is, with the
+app, its version and when it was last seen. On a terminal it asks, and the answer is no unless you
+say yes. Without a terminal the change is refused (exit 2, reason `leavesBehind`, the list as
+`leavesBehind`); `--leave-behind` on the same command goes ahead. `--yes` doesn't. A dry run shows
+the same list. What `sync` does by itself is left out instead, and an MCP server never goes ahead.
+
+A home that can't read a change has to be updated first (exit 2, reason `homeNeedsUpdate`), and
+`--leave-behind` doesn't pass that: the home would take nothing that comes after it. `create` and
+`home add` ask the home before anything is made there, and stop with the same words.
+
+### When this computer can't follow
+
+When a newer version wrote something this one can't read, `sync` fails (exit 2, reason
+`cannotFollow` or `newerFormat`) and says since when, how old this computer's copy is, and to
+install the newest colophon; `since` and `asOf` are in the JSON, and `status` says it too. The MCP
+server keeps answering reads from the copy it has, with `notFollowing` in each answer, refuses
+writes with the same words, and says it on standard error once and then every hour while it lasts.
+A home that couldn't be reached is exit 4, never this.
 
 ### Changes that wait
 

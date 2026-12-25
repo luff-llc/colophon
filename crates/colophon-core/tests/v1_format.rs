@@ -285,6 +285,8 @@ fn the_bounds_listed_are_the_bounds_read() {
     }
     assert_eq!(format()["founding"]["rateEighths"], shares);
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
+    // What a library of this format asks of its readers, for as long as the format isn't frozen.
+    assert_eq!(format()["reads"], colophon_core::v05::readers::READS);
     let operations: serde_json::Map<String, Value> = OPERATIONS
         .iter()
         .map(|(name, required, optional)| ((*name).into(), json!({"required": required, "optional": optional})))

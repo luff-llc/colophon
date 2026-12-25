@@ -1390,7 +1390,9 @@ pub fn engine_finish(
     src: &MemSource,
     action: impl Signed,
 ) -> colophon_core::v05::engine::Written {
-    let action = action.action(e.account(), host);
+    let mut action = action.action(e.account(), host);
+    // Whom a change leaves behind has tests of its own (`v05_engine_readers`).
+    action.leave_behind();
     let sigs = host.sign(action.steps());
     let w = e.finish_write(action, sigs).unwrap();
     src.publish_stores(&w.stores);

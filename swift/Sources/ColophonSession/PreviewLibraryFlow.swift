@@ -32,6 +32,10 @@ import Observation
     public var waitingRequests: [LibraryJoinRequest] = []
     /// The changes that wait, for a preview of Waiting Changes.
     public var waitingChanges: [LibraryWaitingChange] = []
+    /// Whether the app that asks to come in is new enough, for `read(code:)` and `letIn(shortCode:)`.
+    public var appAge = LibraryAppAge.fine
+    /// The question about devices a change would leave behind, for a preview of it.
+    public var leavingBehind: LibraryLeavingBehind?
     /// The short code From Another Device shows, for a preview of that screen.
     public var anotherDevice: AnotherDeviceCode?
     public private(set) var awaitingCodeFrom: String?
@@ -66,6 +70,7 @@ import Observation
     /// Asked to be let in, and how many times it checked.
     private(set) var checks = 0
     private var approved = false
+    private var allowed: String?
     private var setAside = 0
 
     static let device = "iPhone"
@@ -262,13 +267,23 @@ import Observation
     public func read(code: String) async -> DeviceAsking? {
         calls.append("read")
         guard code.contains("preview-request") else { return nil }
-        return DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+        return sampleAsking()
+    }
+
+    private func sampleAsking() -> DeviceAsking {
+        var asking = DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+        asking.appAge = appAge
+        return asking
     }
 
     public func allow(_ asking: DeviceAsking) async {
         calls.append("allow")
+        allowed = asking.id
         await work { devices.append(LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())) }
     }
+    public func wasAllowed(_ asking: DeviceAsking) -> Bool { allowed == asking.id }
+    public func continueLeavingBehind() async { calls.append("continueLeavingBehind"); leavingBehind = nil }
+    public func keepEveryone() { calls.append("keepEveryone"); leavingBehind = nil }
     public func refuse(_ asking: DeviceAsking) async { calls.append("refuse") }
     public func dontAllow(_ request: LibraryJoinRequest) async {
         calls.append("dontAllow")
@@ -281,7 +296,7 @@ import Observation
             return nil
         }
         letInProblem = nil
-        return DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+        return sampleAsking()
     }
     public func stopAskingAnotherDevice() async {
         calls.append("stopAskingAnotherDevice")

@@ -1,4 +1,4 @@
-import type { SessionError } from './errors.js';
+import type { LeftBehind, SessionError } from './errors.js';
 import type { AsyncKeyProvider } from './keys.js';
 import type { RecordMedium } from './medium.js';
 import type { DeviceSecretStore, PrivateStore } from './private.js';
@@ -159,7 +159,38 @@ export interface SessionConfiguration {
   now?: () => number;
   /** The longest one exchange with one home may take (default `HomeLimits.exchangeTimeMs`). */
   exchangeTimeMs?: number;
+  /** The app's name and version, told to the library's homes so the person can see which app to update. */
+  appName?: string;
+  appVersion?: string;
 }
+
+/** For a change a person makes to the library. */
+export interface ChangeOptions {
+  /** The library's other passkeys, where the change removes a key: those the configuration doesn't name. */
+  keeping?: readonly AsyncKeyProvider[];
+  /** `enactChange`: go ahead as it was signed, without what was written or given since. */
+  asSigned?: boolean;
+  /** The person was shown these (`LeavesBehindError.who`) and goes ahead. Someone who isn't among them still stops the change. */
+  leaveBehind?: readonly LeftBehind[];
+}
+
+/** One app of a device, app, agent or key, as the library's homes last heard from it. */
+export interface LibraryReader {
+  /** The key's ID: a member's, or with `key` one of the library's own keys. */
+  id: string; key: boolean; label: string;
+  /** The app that called and its version; empty when it did not say. */
+  app: string; version: string;
+  lastMs: number;
+  /** How many of the library's changes it has not read, and when the first of them was made. */
+  behind: number; sinceMs: number | null;
+  /**
+   * `away`: not here since the last change; nothing wrong is known, so say when it was last seen and never warn.
+   * `stuck`: it keeps calling and gets no further. `needsUpdate`: what came after asks for a newer version.
+   */
+  follows: 'current' | 'away' | 'stuck' | 'needsUpdate';
+}
+/** How long this app may get no further before a person is told (the core's `STUCK_MS`): a home between two steps passes. */
+export const CANNOT_FOLLOW_MS = 3_600_000;
 
 /**
  * A member's request for access, as an approver sees it. It carries no code: approving it spends a confirmed pairing for
@@ -314,6 +345,8 @@ export interface SessionState {
    * absent for a lasting library. From the history this device verified, never from a home's word.
    */
   testLibraryEndsMs?: number;
+  /** Since when this app has got no further though a home has more. It may pass by itself: say so only after `CANNOT_FOLLOW_MS`. */
+  cannotFollowSinceMs?: number;
 }
 
 /** What the worker hands the facade after each operation. */
@@ -321,6 +354,8 @@ export interface SessionSnapshot {
   phase: SessionPhase; revision: number; namespaceRevisions: Record<string, bigint>; libraryId?: string; memberId?: string;
   members: AccountMember[]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
   testLibraryEndsMs?: number;
+  /** Since when this app has got no further though a home has more. It may pass by itself: say so only after `CANNOT_FOLLOW_MS`. */
+  cannotFollowSinceMs?: number;
 }
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
 export class SessionRefusal extends Error {

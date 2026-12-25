@@ -48,6 +48,8 @@ pub(crate) struct Waiting {
     pub terms: Value,
     pub asked_ms: i64,
     pub ends_ms: i64,
+    /// What the app that posted it said it reads, as the home noted it.
+    pub reads: Option<u32>,
 }
 
 /// Run `requests` with its own options, acting as `session` (a key or device of the library).
@@ -118,6 +120,7 @@ pub(crate) fn waiting(env: &mut Env, s: &mut Session) -> CliResult<Vec<Waiting>>
             raw,
             asked_ms: e["askedMs"].as_i64().unwrap_or_default(),
             ends_ms: e["endsMs"].as_i64().unwrap_or_default(),
+            reads: e["reads"].as_u64().map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
         });
     }
     Ok(out)
@@ -126,12 +129,14 @@ pub(crate) fn waiting(env: &mut Env, s: &mut Session) -> CliResult<Vec<Waiting>>
 /// The listing as `library_requests` (MCP) and `colophon requests` give it.
 pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<Report> {
     let all = waiting(env, s)?;
+    let need = s.engine.library_needs();
     let rows: Vec<Value> = all
         .iter()
         .map(|w| {
             json!({"id": w.id, "label": w.label, "check": w.check, "asks": w.terms,
                    "askedAt": colophon_core::v05::write::format_date(w.asked_ms),
-                   "endsAt": colophon_core::v05::write::format_date(w.ends_ms)})
+                   "endsAt": colophon_core::v05::write::format_date(w.ends_ms),
+                   "reads": w.reads, "note": crate::behind::newcomer_words(need, w.reads)})
         })
         .collect();
     let text = if all.is_empty() {
@@ -139,8 +144,9 @@ pub(crate) fn report(env: &mut Env, s: &mut Session) -> CliResult<Report> {
     } else {
         let mut lines = Vec::new();
         for w in &all {
+            let words = crate::behind::newcomer_words(need, w.reads).map_or(String::new(), |words| format!("\n  {words}"));
             lines.push(format!(
-                "Its check: {} (let it in only if the device shows the same)\n  \"{}\" asks to {}.\n  Asked {}; the request ends {}.\n  Let it in: colophon approve {}\n  Don't allow: colophon requests decline {}",
+                "Its check: {} (let it in only if the device shows the same)\n  \"{}\" asks to {}.\n  Asked {}; the request ends {}.{words}\n  Let it in: colophon approve {}\n  Don't allow: colophon requests decline {}",
                 w.check,
                 crate::words::name(&w.label),
                 crate::join::asks_text(&w.terms),
@@ -170,12 +176,13 @@ fn decline(env: &mut Env, s: &mut Session, id: &str) -> CliResult<Reply> {
     ))
 }
 
-/// The signed request of the device waiting with member ID `id`, for `approve <id>`.
-pub(crate) fn request_of(env: &mut Env, s: &mut Session, id: &str) -> CliResult<Vec<u8>> {
+/// The signed request of the device waiting with member ID `id`, for `approve <id>`, and what its app
+/// said it reads.
+pub(crate) fn request_of(env: &mut Env, s: &mut Session, id: &str) -> CliResult<(Vec<u8>, Option<u32>)> {
     waiting(env, s)?
         .into_iter()
         .find(|w| w.id == id)
-        .map(|w| w.raw)
+        .map(|w| (w.raw, w.reads))
         .ok_or_else(not_waiting)
 }
 

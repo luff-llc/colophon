@@ -479,10 +479,10 @@ describe('a session without a home', () => {
     await device.session.create();
     const worker = device.session.worker;
     const asked: (boolean | undefined)[] = [];
-    worker.enactChange = (_id, _keeping, _signal, asSigned) => { asked.push(asSigned); return worker.currentSnapshot(); };
+    worker.enactChange = (_id, _signal, options) => { asked.push(options?.asSigned); return worker.currentSnapshot(); };
     await device.session.enactChange('change');
-    await device.session.enactChange('change', [], true);
-    expect(asked).toEqual([false, true]);
+    await device.session.enactChange('change', { asSigned: true });
+    expect(asked).toEqual([undefined, true]);
     device.close();
   });
 
@@ -528,7 +528,7 @@ describe('a session without a home', () => {
 
       const third = await add('Third');
       offline = true;
-      await session.enactChange(third, [], true);
+      await session.enactChange(third, { asSigned: true });
       expect(session.notices.waiting.length).toBe(0);
     } finally { device.close(); }
   }, 60_000);

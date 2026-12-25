@@ -88,6 +88,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     internal var refreshWillFinish: (suspend () -> Unit)? = null
     private var retryCreate = false
     private var retryExpiry: LibraryExpirySpec? = null
+    /** Why the last [create] made nothing, when a home has to be updated first. */
+    internal var refusedHome: SessionError.HomeNeedsUpdate? = null
+        private set
     private val submissions = LinkedHashMap<String, Submission>()
     private val syncSignal = Channel<Unit>(Channel.CONFLATED)
     private val syncMutex = Mutex()
@@ -176,6 +179,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         if (phase != SessionPhase.NoLibrary) return@facade
         retryCreate = true
         retryExpiry = expires
+        refusedHome = null
         set { copy(phase = SessionPhase.Creating) }
         val lease = context
         try {
@@ -187,7 +191,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
             if (lease == context) {
-                if (e is SessionError.NoHome) {
+                if (e is SessionError.HomeNeedsUpdate) {
+                    // Nothing was made. [retry] asks the home again.
+                    refusedHome = e
+                    set { copy(lastError = e.message, phase = SessionPhase.NoLibrary) }
+                } else if (e is SessionError.NoHome) {
                     retryCreate = false
                     retryExpiry = null
                     set { copy(lastError = e.message, phase = SessionPhase.NoLibrary) }
@@ -503,7 +511,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * Idempotent: called again after a crash or a `Pending`, it finishes what the account shows is not done, and never adds
      * the key or lets in a home twice. A home's `request` is called only while no current or waiting home names its
      * endpoint; a request that names another account or not that endpoint, or a key already present with another label or
-     * standing, is `InvalidCommand` before anything is signed.
+     * standing, is `InvalidCommand` before anything is signed. A new home that can't read this library is
+     * [SessionError.HomeNeedsUpdate], before it is asked for its request.
      */
     suspend fun appointHomes(homes: List<HomeConfiguration>, adding: AdditionalController? = null): HomesAppointment = facade {
         restore()
@@ -518,6 +527,10 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         if (homesConfigured) try { apply(worker.registerRoutes()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         outcome
     }
+    /** Refuses a home that can't read this library ([SessionError.HomeNeedsUpdate]), for a host that asks it for a place first. */
+    internal suspend fun checkNewHome(home: HomeConfiguration) = facade { restore(); worker.checkNewHomes(listOf(home)) }
+    /** Whether an older version of an app couldn't open this library. */
+    internal suspend fun needsNewVersion(): Boolean = facade { restore(); worker.libraryNeeds() > 0u }
     /** The existing device's half of "add a device": seals the vault seed to the new device. */
     suspend fun transferSeed(pairing: AccountPairing): SealedSeed = facade { restore(); worker.transferSeed(pairing) }
     /** The new device's half: takes the sealed seed and builds this controller's own slot. */
@@ -711,14 +724,16 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         set {
             copy(phase = s.phase, revision = s.revision, namespaceRevisions = s.namespaceRevisions,
                 libraryId = s.libraryId ?: libraryId, memberId = s.memberId ?: memberId, members = s.members, requests = s.requests, combinedInto = s.combinedInto,
-                notices = s.notices, homes = s.homes, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
+                notices = s.notices, homes = s.homes, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }),
+                readers = s.readers, cannotFollowSinceMs = s.cannotFollowSinceMs, lastError = null)
         }
         usable = !lost
         if (!lost) scheduleCheckpoint()
     }
     private fun invalidateContext() {
         usable = false
-        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
+        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf(),
+            readers = listOf(), cannotFollowSinceMs = null) }
     }
     private fun handleCommandError(e: Exception) {
         when (e) {

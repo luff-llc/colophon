@@ -711,10 +711,10 @@ class DeviceAppsTest {
     fun aTestLibrarySyncsAtItsProvisionedAddress() = runBlocking<Unit> {
         val homeBase = "https://localhost/v1/libraries/"
         var relay: RelayHome? = null
-        lateinit var slotTransport: HomeTransport
+        var slotTransport: HomeTransport? = null
         val homeCalls = AtomicInteger()
         val app = App("Reader", "notes", mutableListOf(), transport = HomeTransport { request ->
-            slotTransport.send(request).also { homeCalls.incrementAndGet() }
+            slotTransport?.send(request)?.also { homeCalls.incrementAndGet() } ?: emptyNewHome()
         })
         val settings = LibraryFlowSettings(appName = app.name, relyingParty = "example.org",
             homeFor = { homeBase + it }, homeLabel = "Test home", homeRequest = { account, address ->

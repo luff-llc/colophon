@@ -81,6 +81,15 @@ fn boot(w: &World, root: &Path, base: &str, account: &str, now: i64) -> SimHome 
 
 impl Transport for Net {
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        let mut answer = self.answer(req)?;
+        // As a home of today does, on every answer.
+        answer.headers.push(("Colophon-Reads".into(), colophon_core::v05::readers::READS.to_string()));
+        Ok(answer)
+    }
+}
+
+impl Net {
+    fn answer(&mut self, req: &HttpRequest) -> Result<Response, String> {
         let mut now = self.clock.get();
         let w = &mut *self.world.borrow_mut();
         assert!(!w.silent, "asked {}", req.url);
@@ -121,9 +130,13 @@ impl Transport for Net {
                 body: raw,
             });
         }
-        let (base, account) = w.provisioned.iter()
+        let Some((base, account)) = w.provisioned.iter()
             .find(|(base, _)| req.url.strip_prefix(base.as_str()).is_some_and(|suffix| suffix.starts_with('/') || suffix.is_empty()))
-            .expect("the slot is provisioned first");
+        else {
+            // Asked what it reads before there is a place for the library.
+            assert!(req.method == Method::Get && req.url.ends_with("/head"), "the slot is provisioned first");
+            return Ok(Response { status: 404, headers: vec![], body: b"{}".to_vec() });
+        };
         let base = base.clone();
         if !w.sims.contains_key(&base) {
             w.sims.insert(base.clone(), boot(w, &self.root, &base, account, now));

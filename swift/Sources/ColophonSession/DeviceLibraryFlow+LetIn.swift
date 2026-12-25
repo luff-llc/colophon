@@ -16,9 +16,10 @@ extension DeviceLibraryFlow {
         do {
             let call = try await session.inboxCall(method: "GET", path: "/requests")
             let entries = try await HomeInbox.list(base: call.home, authorization: call.authorization, transport: inboxTransport)
+            let needs = await libraryNeeds(in: session)
             guard session.context == context, self.session === session else { return }
             let now = settings.now()
-            waitingRequests = entries.compactMap { Self.joinRequest($0, library: session.libraryID, now: now) }
+            waitingRequests = entries.compactMap { Self.joinRequest($0, library: session.libraryID, needs: needs, now: now) }
                 .filter { $0.id != session.memberID }
                 .sorted { $0.asked < $1.asked }
         } catch HomeInbox.Failure.notFound {
@@ -39,21 +40,27 @@ extension DeviceLibraryFlow {
 
     /// A request as the inbox keeps it, checked again here: signed by the key it names, a device's, for this library, and
     /// not ended. Anything else is left out, whatever the home says.
-    nonisolated static func joinRequest(_ entry: HomeInbox.Entry, library: String?, now: Date) -> LibraryJoinRequest? {
+    nonisolated static func joinRequest(_ entry: HomeInbox.Entry, library: String?, needs: UInt32 = 0, now: Date) -> LibraryJoinRequest? {
         guard let library, let info = try? accountRequestInfo(raw: entry.request), info.member == entry.id, info.kind == .device,
               OwnRequest.account(entry.request) == library, let ends = requestEnd(entry.request), ends > now else { return nil }
         let asked = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: entry.request)
-        return LibraryJoinRequest(id: info.member, name: info.label, reads: asked.namespaces, changes: asked.writeNamespaces,
-                                  suggests: asked.proposeNamespaces, asked: entry.asked, ends: ends,
-                                  code: SessionWorker.base64url(entry.request))
+        var request = LibraryJoinRequest(id: info.member, name: info.label, reads: asked.namespaces, changes: asked.writeNamespaces,
+                                         suggests: asked.proposeNamespaces, asked: entry.asked, ends: ends,
+                                         code: SessionWorker.base64url(entry.request))
+        request.appReads = entry.reads
+        request.appAge = LibraryAppAge(reads: entry.reads, needs: needs)
+        return request
     }
+
+    /// What an app has to read to open this library; 0 when any version will do, or when that can't be told now.
+    private func libraryNeeds(in session: ColophonSession) async -> UInt32 { (try? await session.worker.libraryNeeds()) ?? 0 }
 
     public func dontAllow(_ request: LibraryJoinRequest) async {
         guard canLetDevicesIn else {
             notice = LibraryNotice(kind: .cannotLetIn)
             return
         }
-        await manage { session in
+        await manage { [self] session in
             if let approval = pendingApproval, approval.asking.id == request.id {
                 pendingApproval = nil
                 try? await session.abandonApproval(approval.scanned.pairing)
@@ -180,7 +187,7 @@ extension DeviceLibraryFlow {
             }
             await HomeInbox.closeMeeting(id: id, place: place, transport: transport)
             guard let request = meeting.request, self.session === session, session.context == context else { return nil }
-            return await read(code: SessionWorker.base64url(request))
+            return await read(code: SessionWorker.base64url(request), appReads: meeting.reads)
         } catch is CancellationError {
             letInProblem = nil
             await HomeInbox.closeMeeting(id: id, place: place, transport: transport)
@@ -197,7 +204,10 @@ extension DeviceLibraryFlow {
         }
     }
 
-    public func read(code: String) async -> DeviceAsking? {
+    public func read(code: String) async -> DeviceAsking? { await read(code: code, appReads: nil) }
+    /// `appReads` is what the asking app said it reads. A code scanned or pasted doesn't say, unless the same device also
+    /// waits at the home.
+    private func read(code: String, appReads: UInt32?) async -> DeviceAsking? {
         guard allowsDeviceLibraryActions, !isWorking, let session else { return nil }
         isWorking = true
         letInProblem = .notARequest
@@ -237,6 +247,8 @@ extension DeviceLibraryFlow {
                                   changes: request.writeNamespaces, suggests: request.proposeNamespaces,
                                   ends: request.requestedEnd)
         asking.services = request.services
+        asking.appAge = LibraryAppAge(reads: appReads ?? waitingRequests.first { $0.id == request.id }?.appReads,
+                                      needs: await libraryNeeds(in: session))
         if kind == .agent {
             guard let records = try? request.readRecords() else {
                 try? await session.abandonApproval(scanned.pairing)
@@ -283,7 +295,7 @@ extension DeviceLibraryFlow {
             notice = LibraryNotice(kind: .cannotLetIn)
             return
         }
-        await manage { session in
+        await manage { [self] session in
             guard let approval = pendingApproval, approval.asking.reviewID == asking.reviewID,
                   approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged
@@ -293,7 +305,17 @@ extension DeviceLibraryFlow {
             let grant = asking.ends.map {
                 RecordGrantOptions(namespaces: nil, access: nil, expires: Self.termsDate($0), writeBudget: nil)
             }
-            try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
+            do {
+                try await session.approve(approval.scanned.request, pairing: approval.scanned.pairing, grant: grant)
+            } catch let error where SessionWorker.leavesOut(error) {
+                // The confirmed code is spent whatever the answer. The same request is read again, so the change can run
+                // again when the person goes ahead, or once a home is updated.
+                if let again = try? await session.scanRequest(approval.scanned.request.record) {
+                    pendingApproval = (approval.asking, again, approval.context)
+                }
+                throw error
+            }
+            allowedReview = asking.reviewID
             waitingRequests.removeAll { $0.id == asking.id }
             if session.hasConfiguredHomes {
                 await session.syncNow()
@@ -303,13 +325,15 @@ extension DeviceLibraryFlow {
         }
     }
 
+    public func wasAllowed(_ asking: DeviceAsking) -> Bool { allowedReview == asking.reviewID }
+
     /// A date as terms write it (spec 0.5 §2: UTC `YYYY-MM-DDTHH:mm:ssZ`).
     nonisolated static func termsDate(_ date: Date) -> String {
         date.formatted(Date.ISO8601FormatStyle())
     }
 
     public func refuse(_ asking: DeviceAsking) async {
-        await manage { session in
+        await manage { [self] session in
             guard let approval = pendingApproval, approval.asking.reviewID == asking.reviewID,
                   approval.asking.id == asking.id, approval.context == session.context else {
                 throw SessionError.destinationChanged

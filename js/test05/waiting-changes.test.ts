@@ -1,7 +1,7 @@
 // Changes that wait out the library's delay: when one takes effect it leaves nothing owed (the reader has the keys, the
 // lock a removed key opened is replaced), and a device that can't store it says so.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { type AdditionalController, glue, HomeTransportError, init, keyIdOf, MemoryMedium, plain, WebCryptoKeyProvider } from '../src/session/index.js';
+import { type AdditionalController, glue, HomeTransportError, init, type LeftBehind, keyIdOf, MemoryMedium, plain, WebCryptoKeyProvider } from '../src/session/index.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { admitted, approveByCode, Device, equal, note, RelayHome, sleep, SoftPasskey } from './support.ts';
@@ -136,6 +136,64 @@ test('a change stays waiting where this device can’t hand out the keys it give
   } finally { glue.AccountEngine.prototype.begin_upkeep = upkeep; Object.defineProperty(glue.Owed.prototype, 'held', held); owner.close(); reader.close(); }
 }, 60_000);
 
+test('a change that someone couldn’t read waits for a person, and one a home couldn’t read for the home', async () => {
+  const { owner, relay, clock, settle, later } = await library();
+  const reader = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes'],
+    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+  const real = glue.AccountEngine.prototype;
+  const { begin_law_enact, begin_upkeep, left_behind_json, home_behind } = real;
+  // A library made by this build leaves nobody behind, so the engine's word on these two writes is set here.
+  const judged = new WeakSet<glue.AccountAction>();
+  const left: LeftBehind[] = [{ id: 'a'.repeat(64), label: 'Old phone', app: 'Notes', version: '1.0', lastMs: 5 }];
+  let home: string | undefined, who = left, owners = 0;
+  const open = owner.owner.sharedSecret.bind(owner.owner);
+  try {
+    await reader.session.restore();
+    reader.session.stopSync();
+    const ends = new Date(Math.floor((clock() + 3_600_000) / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+    await approveByCode(reader.session, owner.session, `{"expires":"${ends}","records":[{"access":"read","namespace":"notes"}]}`);
+    await settle(owner);
+    await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } });
+    await owner.session.addController(await WebCryptoKeyProvider.generate(), 'Tablet', [glue.ControllerRole.Approve]);
+    await settle(owner);
+    later(3_700_000);
+    const id = owner.session.notices.waiting[0]!.id;
+    real.begin_law_enact = function (...args) { const action = begin_law_enact.apply(this, args); judged.add(action); return action; };
+    real.begin_upkeep = function (...args) { const action = begin_upkeep.apply(this, args); if (action) judged.add(action); return action; };
+    real.left_behind_json = function (action) { return judged.has(action) ? JSON.stringify(who) : left_behind_json.call(this, action); };
+    real.home_behind = function (action) { return judged.has(action) ? home : home_behind.call(this, action); };
+    // The owner's key is asked for nothing in the background, however often it looks.
+    owner.owner.sharedSecret = (...args) => { owners++; return open(...args); };
+    const entries = (): number => owner.medium.listing().filter(e => e.path.startsWith('authority/')).length;
+    const before = entries();
+    const waits = async (): Promise<void> => {
+      for (let n = 0; n < 2; n++) {
+        equal((await owner.session.worker.recordDue()).notices.waiting.length, 1, 'it stays waiting');
+        await settle(owner);
+      }
+      equal(entries(), before, 'the new key that is owed waits too');
+      equal([owners, owner.session.lastError, owner.session.phase.kind].join(), '0,,ready', 'and nothing is wrong');
+    };
+    await waits();
+    await expect(owner.session.enactChange(id)).rejects.toMatchObject({ code: 'leavesBehind', who: left });
+    who = []; home = 'Attic';
+    owners = 0;
+    await owner.session.refresh();
+    await waits();
+    await expect(owner.session.enactChange(id, { leaveBehind: left })).rejects.toMatchObject({ code: 'homeNeedsUpdate', home: 'Attic' });
+    equal(owner.session.phase.kind, 'ready', 'the library stays open');
+    home = undefined; who = left;
+    await owner.session.enactChange(id, { leaveBehind: left });
+    equal(owner.session.notices.waiting.length, 0, 'the person was shown who and went ahead');
+    who = [];
+    await settle(owner);
+    equal(owner.session.lastError, undefined, 'without an error');
+  } finally {
+    Object.assign(real, { begin_law_enact, begin_upkeep, left_behind_json, home_behind });
+    owner.owner.sharedSecret = open; owner.close(); reader.close();
+  }
+}, 60_000);
+
 test('a removal that waited takes in what the homes hold first, and stays waiting if the member wrote since', async () => {
   const { owner, relay, clock, settle, later } = await library();
   const phone = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes'],
@@ -256,7 +314,7 @@ test('a removal goes through as signed when the owner says so, whatever the memb
     later(3_700_000);
     const id = owner.session.notices.waiting[0]!.id;
     await expect(owner.session.enactChange(id)).rejects.toThrow();
-    await owner.session.enactChange(id, [], true);
+    await owner.session.enactChange(id, { asSigned: true });
     equal(owner.session.notices.waiting.length, 0, 'the removal is in force');
     await settle(owner);
     equal(await admitted(owner.session), 0, 'without what came late');
@@ -328,7 +386,7 @@ test('a passkey that stays confirms the new lock, and only when the person finis
     equal(change.recorded, true, 'its date is exact');
     await expect(owner.session.enactChange(change.id)).rejects.toThrow('other passkeys');
     equal(passkey.asked, asked, 'nobody was asked');
-    await owner.session.enactChange(change.id, [passkey]);
+    await owner.session.enactChange(change.id, { keeping: [passkey] });
     equal(owner.session.notices.waiting.length, 0, 'the removal is in force');
     equal(owner.session.notices.vaultRetiring, false, 'under a new lock');
     expect(passkey.asked).toBeGreaterThan(asked);

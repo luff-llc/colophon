@@ -32,6 +32,7 @@ use colophon_core::v05::home_stream::{
 };
 use colophon_core::v05::ids::{is_key_id, key_id, AccountId};
 use colophon_core::v05::inbox::{self, Inbox, InboxRefusal, Meetings, Posted};
+use colophon_core::v05::readers;
 use colophon_core::v05::records::{OperationHeader, RecordAuthority};
 use colophon_core::v05::replay::{
     retained, ReplayKey, ReplayState, ReplayStore, Reservation, RETENTION_MS,
@@ -121,6 +122,7 @@ fn run(input: &[u8]) -> R<Value> {
         "member_request" => member_request(&req),
         "provision_access" => provision_access(&req),
         "inbox" => inbox_op(&req),
+        "note_reader" => note_reader(&req),
         "meeting" => meeting_op(&req),
         other => Err(format!("unknown op {other}")),
     }
@@ -264,6 +266,8 @@ fn limits() -> Value {
         "replayRows": DEFAULT_REPLAY_ROWS,
         // `access` takes a principal's replay rows as `signerLive` and `signerOldest` too.
         "replayCounts": true,
+        // What this home reads itself, sent as `readers::HEADER` on every answer (it keeps readers).
+        "reads": readers::READS,
         "authorityPage": 64, "pendingPage": 64, "pendingBatch": 16,
         "authorityBody": bounds::AUTHORITY_BODY,
         "transitionEnvelope": bounds::TRANSITION_ENVELOPE,
@@ -470,7 +474,8 @@ enum Class {
     /// Writes, with what they write.
     Write(Vec<HomeWrite>),
     /// `GET {base}/requests` or `POST {base}/requests/<member ID>/decline`: the inbox of join
-    /// requests, for the library's own keys and devices only (`inbox::may_answer_requests`).
+    /// requests, and `GET {base}/readers`, for the library's own keys and devices only
+    /// (`inbox::may_answer_requests`).
     InboxAnswer,
 }
 
@@ -562,6 +567,11 @@ fn access(req: &Value) -> R<Value> {
                 .is_some_and(|g| colophon_core::v05::encoding::is_lower_hex(g, 32)) => Class::ReleaseCopy,
             "POST" => return answer(400),
             _ => return not_allowed("POST"),
+        },
+        // Who follows the library (`colophon_core::v05::readers`): for its keys and devices.
+        ("readers", None) => match method {
+            "GET" => Class::InboxAnswer,
+            _ => return not_allowed("GET"),
         },
         ("routes", None) => match method {
             "GET" => Class::RecordsRead,
@@ -745,6 +755,22 @@ fn access(req: &Value) -> R<Value> {
         "reserve": {"key": key_text(&vc.replay_key), "signer": signer, "at": now_ms,
                     "digest": vc.call.digest},
     });
+    // How far the signer has read, for `note_reader`. A call through a link says how far its
+    // sender has read, not the signer of the first link, so only a signer's own call is noted.
+    if !vc.call.has_links() {
+        let (reads, app, version) =
+            readers::parse_header(req.get("reads").and_then(Value::as_str).unwrap_or_default());
+        answer["reader"] = json!(readers::Row {
+            signer: signer.clone(),
+            app,
+            version,
+            reads,
+            seq: vc.call.as_of.0,
+            at: now_ms,
+            behind_since: None,
+        });
+        answer["head"] = json!(v.state.history().len());
+    }
     if let Some((_, paths)) = batch {
         // The verified home read also meets the call requirement for members-only history.
         answer["records"] = json!(paths
@@ -2722,6 +2748,7 @@ fn inbox_op(req: &Value) -> R<Value> {
                     let id = colophon_core::v05::members::Request::parse(&body, false)
                         .map(|r| r.member_id())
                         .map_err(|e| e.to_string())?;
+                    changed |= held.said(&id, reads_of(req));
                     let entry = held.entry(&id, now).ok_or("the request was not kept")?;
                     json!({"allowed": true, "created": posted == Posted::New, "id": id, "status": entry.status()})
                 }
@@ -2747,7 +2774,7 @@ fn inbox_op(req: &Value) -> R<Value> {
             let requests: Vec<Value> = held
                 .waiting(now)
                 .map(|e| json!({"id": e.id, "request": e.request, "askedMs": e.asked_ms,
-                                "postedMs": e.posted_ms, "endsMs": e.ends_ms}))
+                                "postedMs": e.posted_ms, "endsMs": e.ends_ms, "reads": e.reads}))
                 .collect();
             json!({"allowed": true, "requests": requests})
         }
@@ -2757,6 +2784,22 @@ fn inbox_op(req: &Value) -> R<Value> {
         out["inbox"] = json!(held.to_json());
     }
     Ok(out)
+}
+
+/// What a caller's `readers::HEADER` (`reads`) says it reads; none without one that reads.
+fn reads_of(req: &Value) -> Option<u32> {
+    let says = readers::parse_header(req.get("reads").and_then(Value::as_str)?).0;
+    (says > 0).then_some(says)
+}
+
+/// `{"readers", "reader", "head"}`: the rows the host keeps, a call's own row and the head it was
+/// judged at (both from `access`). Answers the rows after it, `{"readers"}`.
+fn note_reader(req: &Value) -> R<Value> {
+    let rows = |k: &str| req.get(k).cloned().unwrap_or_default();
+    let mut kept: Vec<readers::Row> = serde_json::from_value(rows("readers")).unwrap_or_default();
+    let row = serde_json::from_value(rows("reader")).map_err(|e| e.to_string())?;
+    readers::note(&mut kept, row, u64_of(req, "head")?);
+    Ok(json!({"readers": kept}))
 }
 
 /// `{"action": "open"|"read"|"answer"|"deliver"|"close", "meetings", "now", "id", …}`: `open`
@@ -2779,7 +2822,13 @@ fn meeting_op(req: &Value) -> R<Value> {
             .map(|m| m.view()),
         "deliver" => {
             let body = bytes_of(req, "body")?;
-            held.deliver(id, &body, now).map(|m| m.view())
+            match held.deliver(id, &body, now) {
+                Ok(_) => {
+                    held.said(id, reads_of(req));
+                    held.get(id, now).map(|m| m.view()).ok_or(InboxRefusal::NotFound)
+                }
+                Err(e) => Err(e),
+            }
         }
         "close" => {
             held.close(id);

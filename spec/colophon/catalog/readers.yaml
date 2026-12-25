@@ -1,0 +1,182 @@
+- id: readers.leaves-behind
+  title: A change some device couldn't read asks first
+  summary: >-
+    A newer version can write a change to the library that an older app, tool or agent can't read; that one then stops
+    following, and nobody hears of it. Before such a change is written, the person is told who would be left behind and
+    decides. What an app writes by itself is left out instead. Someone silent for 30 days is still named, but doesn't
+    hold up what an app writes by itself. The core refuses the change until the host says a person went ahead.
+    Each new kind of change raises one number in the core (docs/older-builds.md).
+  surfaces: [library]
+  interactions:
+    - trigger: The person starts a change that a current device or agent couldn't read
+      result: The devices and agents are named, with their app, version and when they were last seen, before anything is written
+    - trigger: Go ahead
+      result: The same change is written
+    - trigger: Cancel
+      result: Nothing changed
+    - trigger: An app would write such a change by itself
+      result: It is left out, and nobody is asked
+  states: [everyone reads it, somebody would be left behind, no home has said]
+  settings: []
+  data: {reads: [members, readers noted by the homes], writes: [the change]}
+  copy: []
+  accessibility: {label: "", identifier: "", notes: []}
+  design: []
+  depends_on: [readers.following]
+  impact: high
+  applies_to: [core, swift, kotlin, js, cli]
+  platforms:
+    core:
+      status: implemented
+      source: [crates/colophon-core/src/v05/readers.rs#needs, crates/colophon-core/src/v05/readers.rs#left_behind, crates/colophon-core/src/v05/engine/mod.rs#finish_write]
+      tests: [crates/colophon-core/tests/v05_engine_readers.rs#a_change_an_older_device_could_not_read_waits_for_a_person, crates/colophon-core/tests/v05_engine_readers.rs#a_change_everyone_reads_asks_nobody, crates/colophon-core/tests/v05_engine_readers.rs#a_device_silent_for_a_month_is_named_but_holds_up_nothing]
+    swift: {status: partial, source: [swift/Sources/ColophonSession/SessionWorker.swift#finish, swift/Sources/ColophonSession/DeviceLibraryFlow+LeavingBehind.swift#continueLeavingBehind], tests: [swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#aWordCoversOnlyTheChangeItWasGivenFor, swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#theQuestionNamesWhoAndWhatToDo]}
+    kotlin: {status: implemented, source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ColophonEngine.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt], tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LeavingBehindTest.kt#aWriteThatLeavesSomeoneBehindWaitsForThePerson]}
+    js: {status: partial, source: [js/src/session/engine.ts, js/src/session/errors.ts], tests: [js/test05/leaving-behind.test.ts]}
+    cli: {status: implemented, source: [crates/colophon-cli/src/behind.rs, crates/colophon-cli/src/second_key.rs], tests: [crates/colophon-cli/tests/readers.rs#a_change_some_cannot_read_lists_them_and_waits_for_a_yes]}
+  acceptance:
+    - given: A device whose version can't read the change
+      when: The change is finished without the person's word
+      then: It is refused, the library is unchanged, and the device is named
+    - given: The person was shown the device and went ahead
+      when: The change is finished
+      then: It is written, and the device shows as needing an update
+    - given: Every current device reads the change
+      when: The change is finished
+      then: Nobody is asked
+
+- id: readers.following
+  title: A device or agent that stopped following shows as such
+  summary: >-
+    An app says how much of the library's history it reads, and a home keeps the last word of each key and app. The
+    library's keys and devices see who has read everything, who was away since the last change (no problem), who keeps
+    calling and gets no further, and who needs an update. The app that stopped following says so itself after an hour,
+    in plain words with the way on. It is a home's word: shown to people, never used to decide who has access.
+  surfaces: [library]
+  interactions:
+    - trigger: Open the library's devices and access
+      result: A device or agent that stopped following says so, with the app it is about; one that is only away shows when it was last seen
+    - trigger: This app has got no further for an hour
+      result: It says since when, that what is on the device still works, and to update
+  states: [current, away, stuck, needs an update, no home has said]
+  settings: []
+  data: {reads: [readers noted by the homes, verified history], writes: [the home's list]}
+  copy: []
+  accessibility: {label: "", identifier: "", notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [core, swift, kotlin, js, cli]
+  platforms:
+    core:
+      # The home module keeps and lists the rows; the home that stores them is the relay.
+      status: implemented
+      source: [crates/colophon-core/src/v05/readers.rs#readers, crates/colophon-core/src/v05/readers.rs#note, crates/colophon-core/src/v05/engine/exchange.rs#cannot_follow, crates/colophon-core/src/device/reasons.rs#CannotFollow]
+      tests: [crates/colophon-core/tests/v05_engine_readers.rs#an_engine_that_gets_no_further_says_since_when_until_it_does, crates/colophon-core/tests/v05_engine_readers.rs#an_engine_that_meets_an_entry_it_does_not_know_says_so_also_after_a_restart, crates/colophon-core/tests/v05_engine_readers.rs#readers_are_asked_every_ten_minutes_of_a_home_that_keeps_them]
+    swift: {status: partial, source: [swift/Sources/ColophonSession/LibraryFollowing.swift, swift/Sources/ColophonSession/DeviceLibraryFlow+SyncStatus.swift], tests: [swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#oneDeviceShowsItsWorstAppAndItsNewestCall, swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#anAppThatCannotFollowSaysUpdateInsteadOfNotSyncing]}
+    kotlin: {status: implemented, source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowValues.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt], tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LeavingBehindTest.kt#aDeviceStandsWhereItsWorstAppDoes, sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LeavingBehindTest.kt#onlyARealProblemIsAWarning]}
+    js: {status: partial, source: [js/src/session/session.ts, js/src/session/gate.ts], tests: [js/test05/leaving-behind.test.ts]}
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs], tests: [crates/colophon-cli/tests/readers.rs, crates/colophon-cli/tests/read_only_relay.rs#a_command_that_reads_leaves_the_library_as_it_is]}
+  acceptance:
+    - given: An app that meets a change it can't read
+      when: An hour has passed and it still gets no further
+      then: It says since when, also after a restart
+    - given: A home that can't be reached
+      when: The app tries to sync
+      then: Nothing is said about its version
+    - given: A device that has not been here since the last change
+      when: The owner looks at it
+      then: It shows when it was last seen, with no warning
+
+- id: readers.packed-format
+  title: Records are packed only when every device in use can read it
+  summary: >-
+    The packed storage format is written only once a home has kept readers for 30 days and every device and key that called
+    in that time says it reads the format. Without a home, or until each home has said, it is not written.
+  surfaces: [library]
+  interactions:
+    - trigger: A big sync leaves many small files
+      result: They are packed only if every device in use reads the packed format
+  states: [no home has said, home is new to it, an older device in use, everyone reads it]
+  settings: []
+  data: {reads: [readers noted by the homes], writes: [record storage]}
+  copy: []
+  accessibility: {label: "", identifier: "", notes: []}
+  design: []
+  depends_on: [readers.following]
+  impact: high
+  applies_to: [core, swift]
+  platforms:
+    core:
+      status: implemented
+      source: [crates/colophon-core/src/v05/readers.rs#devices_read, crates/colophon-core/src/v05/engine/exchange.rs#may_pack]
+      tests: [crates/colophon-core/tests/v05_engine_readers.rs#the_packed_format_waits_for_every_device_in_use]
+    swift: {status: partial, source: [swift/Sources/ColophonSession/SessionWorker.swift#packRecords], tests: []}
+  acceptance:
+    - given: A device in use that doesn't say it reads the packed format
+      when: Another device syncs
+      then: It writes no packed files
+    - given: A device that was away for months, with an old list
+      when: It opens without its home
+      then: It takes no older device for gone
+
+- id: readers.read-only-commands
+  title: Commands that only show something write nothing
+  summary: >-
+    A command that reads the library neither writes to it nor renews keys, so looking at a library with a newer tool can't
+    leave an older device behind. Issue 212.
+  surfaces: [cli]
+  interactions:
+    - trigger: Run a command that shows something
+      result: The library's history and records are the same before and after
+  states: []
+  settings: []
+  data: {reads: [library], writes: []}
+  copy: []
+  accessibility: {label: "", identifier: "", notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/host.rs], tests: [crates/colophon-cli/tests/read_only_relay.rs#a_command_that_reads_leaves_the_library_as_it_is, crates/colophon-cli/tests/dry_run_relay.rs]}
+  acceptance:
+    - given: A library whose keys are due to be renewed
+      when: A command that only shows something runs
+      then: Nothing is written and no key is renewed
+
+- id: readers.app-access-ended
+  title: An app says when its own access ended
+  summary: >-
+    An app's access to its own part of the library can be taken away or run out while the device stays in the library. The
+    app then says which of the two it was, since when if known, and how to get it back: from a device that holds a key, or
+    here when this device holds one.
+  surfaces: [library]
+  interactions:
+    - trigger: Open the app after its access was taken away or ran out
+      result: It says so, and offers to give the access back when this device holds a key, or says to ask one that does
+  states: [removed, ended]
+  settings: []
+  data: {reads: [verified history], writes: [access]}
+  copy: []
+  accessibility: {label: "", identifier: "", notes: []}
+  design: []
+  depends_on: [foundation.reasons]
+  impact: high
+  applies_to: [core, swift, kotlin, js]
+  platforms:
+    core:
+      # The reason and its way on. Reading it from the history is each session's.
+      status: partial
+      source: [crates/colophon-core/src/device/reasons.rs#AppAccessEnded]
+      tests: [crates/colophon-core/tests/device.rs#the_reason_vectors_match_the_core]
+    swift: {status: partial, source: [swift/Sources/ColophonSession/LibraryFlow.swift#ownAccessEnded, swift/Sources/ColophonSession/DeviceLibraryFlow+EverydayUse.swift#giveOwnAccessBack], tests: [swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#ownAccessEndsOnlyWhenTheLibraryTookIt, swift/Tests/ColophonSessionTests/LibraryFollowingTests.swift#endedAccessOffersTheWayBackOnlyWithAKey]}
+    kotlin: {status: implemented, source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt], tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LeavingBehindTest.kt#theFlowAsksShowsAndGivesBack]}
+    js: {status: missing, source: [], tests: []}
+  acceptance:
+    - given: An app whose access was taken away on a device that is still in the library
+      when: The app opens
+      then: It says its access was taken away, and shows none of what it may no longer use
+    - given: An app whose access ran out
+      when: The app opens on a device that holds a key
+      then: The person can give it back there

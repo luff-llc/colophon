@@ -180,8 +180,12 @@ extension DeviceLibraryFlow {
     /// kept library of a bring-in does), so once this device is let in the journey offers to bring them in, and a
     /// join that fails or is given up only selects the earlier library again. Nothing is moved or set aside.
     func switchLibrary(to target: (account: String, home: URL)) async {
-        var previous: (library: String, records: String)?
-        await manage { session in
+        guard allowsDeviceLibraryActions, !isWorking, let session else { return }
+        isWorking = true
+        notice = nil
+        keepEveryone()
+        let previous: (library: String, records: String)
+        do {
             // The selected library is the open one, or, while a journey works on the earlier library, the kept one: a
             // failed join selects it again.
             guard target.account != session.libraryID, let account = session.libraryID,
@@ -198,9 +202,11 @@ extension DeviceLibraryFlow {
             home = nil
             state = .starting
             previous = (selected, records)
+        } catch {
+            notice = failed(error)
+            isWorking = false
+            return
         }
-        guard let previous else { return }
-        isWorking = true
         defer { isWorking = false }
         do {
             let kept = try keptApp(target.account)
@@ -324,15 +330,16 @@ extension DeviceLibraryFlow {
     func askAtHome(_ request: DeviceRequest) async {
         guard let base = URL(string: request.home) else { return }
         let transport = inboxTransport
+        let reads = accountReadsHeader(app: settings.appName, version: SessionConfiguration.bundleAppVersion)
         var answer: HomeInbox.Status?
         if atHome?.member == request.memberID, atHome?.kept == true {
             answer = try? await HomeInbox.status(memberID: request.memberID, base: base, transport: transport)
         }
-        if answer == nil { answer = try? await HomeInbox.post(request: request.request, base: base, transport: transport) }
+        if answer == nil { answer = try? await HomeInbox.post(request: request.request, base: base, transport: transport, reads: reads) }
         atHome = (request.memberID, answer != nil, answer?.declined)
         if let meeting = answeredMeeting, !meeting.delivered, OwnRequest.account(request.request) == request.account {
             if (try? await HomeInbox.deliverMeeting(id: meeting.id, request: request.request, place: meeting.place,
-                                                     transport: transport)) != nil {
+                                                     transport: transport, reads: reads)) != nil {
                 answeredMeeting?.delivered = true
             }
         }

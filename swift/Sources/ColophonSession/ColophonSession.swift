@@ -40,6 +40,12 @@ import Observation
     }
     private(set) var libraryKeys: [Controller] = []
     private(set) var libraryOwnerSlots: [Set<String>] = []
+    /// Who follows the library, as its homes noted; empty until one has said.
+    private(set) var followers: [LibraryFollower] = []
+    /// Since when this app has got no further though a home has more of the library. It may pass by itself.
+    private(set) var cannotFollowSince: Date?
+    /// Set while this app can't use its own collections though the device is in the library.
+    private(set) var ownAccess: OwnAccess?
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
     public private(set) var context = UUID()
@@ -274,9 +280,13 @@ import Observation
         await create(expires: nil)
     }
 
+    /// Why the last `create` stopped before it made anything.
+    @ObservationIgnored private(set) var refusedCreate: SessionError?
+
     func create(expires: LibraryExpirySpec?) async {
         await restore()
         guard phase == .noLibrary else { return }
+        refusedCreate = nil
         retryCreate = true
         retryExpiry = expires
         phase = .creating
@@ -288,8 +298,13 @@ import Observation
             if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         } catch {
             if lease == context {
-                if case SessionError.noHome = error { retryCreate = false; lastError = error.localizedDescription; phase = .noLibrary }
-                else { fail(error) }
+                switch error {
+                case SessionError.noHome, SessionError.homeNeedsUpdate:
+                    // Nothing was made: this device has no library yet, as before.
+                    retryCreate = false; lastError = error.localizedDescription; phase = .noLibrary
+                    refusedCreate = error as? SessionError
+                default: fail(error)
+                }
             }
         }
     }
@@ -869,9 +884,16 @@ import Observation
     /// unless the change removes a key and `keeping`, the library's other passkeys, must confirm their new lock.
     /// It syncs with every home first, and is refused if it would take back what someone wrote while it waited, or access given to someone since.
     /// Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
-    public func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = [], asSigned: Bool = false) async throws {
+    /// `SessionError.leavesBehind` names the devices that couldn't follow the library after it: once the person agreed to
+    /// leave them, call it again with those as `leaveBehind`. It asks again when another one turned up meanwhile.
+    public func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = [], asSigned: Bool = false,
+                            leaveBehind: [LibraryLeftBehind] = []) async throws {
         await restore()
-        do { apply(try await worker.enactChange(id, keeping: keys, asSigned: asSigned)) } catch { handleCommandError(error); throw error }
+        do {
+            apply(try await LeavingBehindWord.given(leaveBehind) {
+                try await worker.enactChange(id, keeping: keys, asSigned: asSigned)
+            })
+        } catch { handleCommandError(error); throw error }
         await syncNow()
     }
     /// Calls off every waiting change of law.
@@ -1342,6 +1364,10 @@ import Observation
         if snapshot.usable { everydayNamespaces = snapshot.everyday }
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
+        if followers != snapshot.followers { followers = snapshot.followers }
+        let cannotFollow = snapshot.cannotFollowSinceMs.map(DeviceLibraryFlow.date)
+        if cannotFollowSince != cannotFollow { cannotFollowSince = cannotFollow }
+        if ownAccess != snapshot.ownAccess { ownAccess = snapshot.ownAccess }
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
         usable = !lost
         if !lost { scheduleCheckpoint() }
@@ -1363,7 +1389,7 @@ import Observation
         }
     }
     private func invalidateContext() {
-        context = UUID(); usable = false; members = []; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
+        context = UUID(); usable = false; members = []; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; followers = []; cannotFollowSince = nil; ownAccess = nil; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
     }
     /// A read the engine refused as malformed is the caller's mistake (an argument outside the query's
@@ -1384,6 +1410,10 @@ import Observation
                 guard let self, canPublish(lease, generation) else { return }
                 await refresh()
             }
+        // Nothing failed: the change waits for the person's word.
+        case SessionError.leavesBehind: break
+        // Nothing was made, and the library is as it was: only that home has to be updated.
+        case SessionError.homeNeedsUpdate: lastError = error.localizedDescription
         case is ColophonError, is StorageError, is SessionKeyFailure, is KeyCustodyError:
             commandFailureRevision &+= 1
             fail(error)

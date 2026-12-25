@@ -42,6 +42,40 @@ for 10 minutes, `POST …/answer` `{"account","home","from"}` answers it once (a
 library), `POST …/request` takes the new device's request for the answered library, `GET` reads
 it and `DELETE` (or `POST …/close`, for a client with no `DELETE`) closes it. Meetings are held in memory.
 
+## Who follows the library
+
+A home notes how far each key and app has read (`colophon_core::v05::readers`), so that a device
+or agent that stopped following the library is seen, and so that the owner can be asked before a
+change somebody couldn't read:
+
+- Every answer under `/v1/libraries/` carries `Colophon-Reads: <n>`: this home reads that far
+  itself and keeps readers. An app answers it with its own `Colophon-Reads: <n>; <app>/<version>`,
+  and sends that only to a home that said so.
+- Each accepted call by a key's or device's own signature (no links) updates one row per signer and
+  app: the app's name and version, what it reads, the entry it had read to, the time, and since
+  when it has kept calling from there while the home held more. A refused, unsigned or repeated
+  call notes nothing. An open stream keeps the row of an up to date reader fresh.
+- `GET {base}/readers`: `{"since", "readers": [{"signer", "app", "version", "reads", "seq", "at",
+  "behindSince"?}]}`, for the same callers as `GET {base}/requests`. `since` is when this home
+  began keeping them: before it, nothing is known. At most 512 rows, the longest silent dropped.
+
+An app that asks to be let in sends the same header with `POST {base}/requests` and with a
+meeting's request. The home gives the number back beside the request as `reads` (`null` for an app
+that says nothing), so the person who answers can be told that the app is too old for the library.
+It is the app's own unsigned word.
+
+Before a library is made at a home, or a home is added to one, an app reads the header from any
+answer under `/v1/libraries/` (a 404 carries it too) and makes nothing at a home that reads less
+than the library asks.
+
+It is this home's word only: shown to the library's own keys and devices and used to ask a person,
+never to decide who has access. It holds app names and versions, so treat `readers.json` as private.
+New rows and changed places are written at once, the time of the last call at most every five
+minutes; a list that is lost or damaged begins again with a new `since`.
+
+Deploy homes before the apps that use this: an app can warn only about what a home has noted, and
+says what it reads only to a home that asks.
+
 ## Batch record reads
 
 Home batches implement the [proposed Colophon 0.6 W1 exchange](../docs/colophon-0.6-w1-batch.md).
@@ -504,6 +538,7 @@ proposed 0.6 batch read to the 0.3 endpoints (`changes`, `records/...`).
 | --- | --- |
 | `GET {base}` | 200 as 0.3 plus `"home":{"member":"<ID>"}` |
 | `GET {base}/head` | 200 the latest head this home signed, after producing the due one (§13.3); 503 with `Retry-After: 1` when a head is due and cannot be signed yet (the clock has not passed the latest head's `issued`, or the history stops at a fork): the older head is never served in its place; 404 if none. Public. The same at `records/heads/<this home>.json`. |
+| `GET {base}/readers` | Who follows the library. See [Who follows the library](#who-follows-the-library). |
 | `POST {base}/records/batch` | Ordered per-path results under a single `colophon.home.read` call. See [Batch record reads](#batch-record-reads). |
 | `GET {base}/authority?after=&limit=` | 200 `{"entries","receipts","more"}`, 1–64 from `after + 1`, under 13.4; `receipts` holds the receipts of a successor genesis. At a fork: the prefix, then every candidate held from the fork's seq, in seq then digest order |
 | `POST {base}/authority` | `{"from","entries","receipts"}`: 200 `{"head","receipts"}`; 409 with the current head; 421 `{"endpoints"}` from a non-primary home; 422 `{"result"}`. No credential needed. |
@@ -603,6 +638,7 @@ manually removing a lock. Containers also use a [volume lease](../docs/self-host
 <dataDir>/<slot>/forward.json     home slots: what each other home has been sent
 <dataDir>/<slot>/alive.json       home slots: the serving lease's end (serving intervals, §13.1)
 <dataDir>/<slot>/routes.json      home slots: registered notice routes (includes private addresses)
+<dataDir>/<slot>/readers.json    home slots: who follows the library (app names and versions)
 <dataDir>/<slot>/notices.jsonl   home slots: durable queue of public notice metadata
 <dataDir>/<slot>/notice-commit.json  home slots: temporary journal for crash recovery of a queue append
 <dataDir>/<slot>/suspended.json   home slots, only while read-only (the operator API)

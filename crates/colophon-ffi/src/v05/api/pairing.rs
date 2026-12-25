@@ -740,6 +740,22 @@ impl AccountPairing {
     }
 }
 
+/// What an app says it reads, in its or a home's `Colophon-Reads` header: 0 for one that says
+/// nothing. A home where a new library is about to be made needs at least this build's own
+/// (`account_reads_of(account_reads_header(…))`); see `AccountEngine.library_needs` for others.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_reads_of(header: String) -> u32 {
+    colophon_core::v05::readers::parse_header(&header).0
+}
+/// This build's own `Colophon-Reads` header, for the app `app` of `version`: sent with a request
+/// to be let in, so the person who answers can be told when the app is too old.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_reads_header(app: String, version: String) -> String {
+    colophon_core::v05::readers::header_value(&app, &version)
+}
+
 /// What a joining device shows beside its own membership request, for the person to compare with
 /// what the approving device shows (`AccountPairing.relayed_request`): twelve characters in three
 /// groups, such as `K7QF 9M2T XC4D`. It opens the library only once they say the two are the same.

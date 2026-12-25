@@ -12,7 +12,10 @@ import com.luff.colophon.Notices
 import com.luff.colophon.Owed
 import com.luff.colophon.Pending
 import com.luff.colophon.SeenActivation
+import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /** Where the session stands. The engine decides every verdict; the session only chooses what to show. */
 sealed class SessionPhase {
@@ -76,6 +79,77 @@ sealed class SessionError(message: String, cause: Throwable? = null) : Exception
     class OwnerRequired : SessionError("This step needs the account owner's key.")
     /** A configured home's endpoint is not `https`. */
     class InsecureHome : SessionError("A home must be reached over HTTPS. This one is not, so it was not used.")
+    /**
+     * [who] read the library now and couldn't read it after this change. Nothing was signed or changed. Show them to the
+     * person, and run the same change again inside [leavingBehind] when they go ahead (an approval needs a new pairing
+     * for it: each is used once).
+     */
+    class LeavesBehind(val who: List<LibraryLeftBehind>) : SessionError("This change would leave behind: ${who.joinToString { it.name }}.")
+    /**
+     * The home named [home] can't read what this would write there, so nothing was signed or changed. It has to be updated
+     * first: no choice of a person's passes this.
+     */
+    class HomeNeedsUpdate(val home: String) : SessionError("This home needs an update first: $home.")
+}
+
+/** Who a change would leave behind: a device, app, agent or key whose version couldn't follow the library after it. */
+data class LibraryLeftBehind(val id: String, val name: String, val app: String? = null, val version: String? = null, val lastSeenMs: Long? = null) {
+    internal companion object {
+        /** `leftBehindJson`'s rows. */
+        @Suppress("UNCHECKED_CAST")
+        fun list(json: String): List<LibraryLeftBehind> = (Json.parse(json) as List<Map<String, Any?>>).map { m ->
+            LibraryLeftBehind(m["id"] as String, m["label"] as String, m.string("app")?.ifEmpty { null }, m.string("version")?.ifEmpty { null },
+                (m["lastMs"] as? Number)?.toLong())
+        }
+    }
+}
+
+/** Who the person was shown and chose to leave behind, for every write of the change that runs in this context. */
+internal class LeavingBehindChosen(val ids: Set<String>) : AbstractCoroutineContextElement(LeavingBehindChosen) {
+    companion object Key : CoroutineContext.Key<LeavingBehindChosen>
+}
+
+/**
+ * Runs [change] (any call of a [ColophonSession]) after the person was shown [who] it leaves behind and chose to go
+ * ahead. Someone who was not in [who] still stops it, as [SessionError.LeavesBehind]. Only for a person's own choice.
+ */
+suspend fun <T> leavingBehind(who: List<LibraryLeftBehind>, change: suspend () -> T): T =
+    withContext(LeavingBehindChosen(who.map { it.id }.toSet())) { change() }
+
+/** One app of a device, app, agent or key, as the library's homes last heard from it. */
+data class LibraryReader(
+    /** The key's ID: a member's, or with [isKey] one of the library's own keys. */
+    val id: String,
+    val isKey: Boolean,
+    val name: String,
+    /** The app that called and its version; empty when it did not say. */
+    val app: String,
+    val version: String,
+    val lastMs: Long,
+    /** How many of the library's changes it has not read, and when the first of them was made. */
+    val behind: Long,
+    val sinceMs: Long?,
+    val follows: Follows,
+) {
+    enum class Follows {
+        CURRENT,
+        /** Not here since the last change; nothing wrong is known. */
+        AWAY,
+        /** It keeps calling and gets no further. */
+        STUCK,
+        /** What came after asks for a newer version. */
+        NEEDS_UPDATE,
+    }
+    internal companion object {
+        private val names = mapOf("current" to Follows.CURRENT, "away" to Follows.AWAY, "stuck" to Follows.STUCK, "needsUpdate" to Follows.NEEDS_UPDATE)
+        /** `readersJson`'s rows, newest call first. */
+        @Suppress("UNCHECKED_CAST")
+        fun list(json: String): List<LibraryReader> = (Json.parse(json) as List<Map<String, Any?>>).map { m ->
+            LibraryReader(m["id"] as String, m["key"] as Boolean, m["label"] as String, m["app"] as String, m["version"] as String,
+                (m["lastMs"] as Number).toLong(), (m["behind"] as Number).toLong(), (m["sinceMs"] as? Number)?.toLong(),
+                names.getValue(m["follows"] as String))
+        }
+    }
 }
 
 /** A command is bound to the context and revision observed before the person's action began. */
@@ -195,6 +269,9 @@ class SessionConfiguration(
     val headQuorum: Int? = null,
     /** The clock in milliseconds, for tests. Everything the engine judges by time uses it. */
     val now: () -> Long = { System.currentTimeMillis() },
+    /** The app's name and version ("Taupe", "1.4"), told to the library's homes so the person can see which app to update. */
+    val appName: String = "",
+    val appVersion: String = "",
 ) {
     val libraryNamespaces: List<String> = libraryNamespaces ?: namespaces
 }
@@ -370,4 +447,8 @@ data class SessionState(
     val libraryKeys: List<Controller> = listOf(),
     /** The slots that open the library and hold a key that changes keys, each as its keys' IDs. */
     val libraryOwnerSlots: List<Set<String>> = listOf(),
+    /** Who follows the library and how far, as its homes last heard, newest call first. Empty until a home has said. */
+    val readers: List<LibraryReader> = listOf(),
+    /** Since when this app has got no further though a home has more. It may pass by itself: say so only after an hour. */
+    val cannotFollowSinceMs: Long? = null,
 )

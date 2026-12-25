@@ -132,6 +132,8 @@ pub struct PendingAction {
     pub(crate) retained: Vec<(String, Vec<u8>)>,
     account: AccountId,
     info: ActionInfo,
+    /// A person chose to leave behind whoever can't read this change (`super::super::readers`).
+    pub(crate) leaves_behind: bool,
     stage: Stage,
 }
 enum Stage {
@@ -319,6 +321,34 @@ impl PendingAction {
     pub fn account(&self) -> &AccountId {
         &self.account
     }
+    /// What the history entries this action writes ask of their readers (`readers::needs`): 0
+    /// for a record or a call, and while PRF assertions are still needed.
+    pub fn needs(&self) -> u32 {
+        let asked = self.entries_to_sign().map(|b| crate::v05::readers::needs(&b));
+        asked.max().unwrap_or(0)
+    }
+    /// Whether an entry this action writes removes `member`.
+    pub(crate) fn removes(&self, member: &str) -> bool {
+        self.entries_to_sign().any(|b| {
+            let mut removed = b["removed"].as_array().into_iter().flatten();
+            removed.any(|r| r == member || r["member"] == member)
+                || (b["kind"] == "revoke" && b["member"] == member)
+        })
+    }
+    fn entries_to_sign(&self) -> impl Iterator<Item = Value> + '_ {
+        self.steps()
+            .iter()
+            .filter_map(|s| serde_json::from_slice::<Value>(s.body()).ok())
+            .filter(|b| {
+                b["protocol"] == crate::v05::history::law::PROTOCOL
+                    || b["protocol"] == crate::v05::history::BEFORE_V1
+            })
+    }
+    /// Finish this action even though some members can't read what it writes. Only for a person
+    /// who was shown them (`Engine::left_behind`).
+    pub fn leave_behind(&mut self) {
+        self.leaves_behind = true;
+    }
 }
 
 /// What a finished action produced: the bytes to store and publish, and what changed.
@@ -399,6 +429,7 @@ impl Account {
     fn pending_for(&self, name: &str, work: Work, steps: Vec<SigningStep>) -> PendingAction {
         PendingAction {
             retained: Vec::new(),
+            leaves_behind: false,
             account: self.d.auth.account().clone(),
             info: ActionInfo {
                 name: name.into(),
@@ -1029,6 +1060,7 @@ impl Account {
         };
         let action = PendingAction {
             retained: Vec::new(),
+            leaves_behind: false,
             account: self.d.auth.account().clone(),
             info: ActionInfo {
                 name: name.into(),
@@ -1897,7 +1929,7 @@ impl Account {
             "the action is for another account",
         )?;
         self.refuse_stale(&action)?;
-        let PendingAction { retained, account, info, stage } = action;
+        let PendingAction { retained, account, info, leaves_behind, stage } = action;
         let Stage::Sign(mut stage) = stage else {
             return Err(malformed("the PRF assertions have not been provided"));
         };
@@ -1907,7 +1939,7 @@ impl Account {
         self.check_keeps(stage.keeps.as_ref())?;
         stage.work = Work::Signed(batch.finish(signatures)?, records);
         stage.steps.clear();
-        Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage) })
+        Ok(PendingAction { retained, account, info, leaves_behind, stage: Stage::Sign(stage) })
     }
 
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,

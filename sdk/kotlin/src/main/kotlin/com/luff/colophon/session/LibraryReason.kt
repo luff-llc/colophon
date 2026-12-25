@@ -86,6 +86,8 @@ private fun LibraryFlowWords.title(reason: LibraryReason, thisDevice: String): S
         else -> "Your library’s home didn’t take the latest changes"
     }
     "updateRequired" -> "Update $appName to open your library"
+    "cannotFollow" -> "$appName can’t read the newest changes to your library"
+    "appAccessEnded" -> if (reason.fields["removed"] == true) "$appName’s access to your library was removed" else "$appName’s access to your library has ended"
     "keysUnavailable" -> "$appName can’t use $thisDevice’s keys right now"
     "deviceFull" -> "${thisDevice.replaceFirstChar { it.uppercase() }} is full"
     "storageUnavailable" -> "$appName couldn’t read its storage"

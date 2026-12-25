@@ -2172,10 +2172,10 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     assert!(rig.diag.borrow().iter().any(|line| line.contains("can be left out")));
     let mut env = rig.env(&rig.owner_root);
     let clock = rig.clock.clone();
-    env.confirm = Some(Box::new(move |_| {
+    env.confirm = Some(Rc::new(RefCell::new(move |_: &str| {
         clock.set(clock.get() + 5 * 60 * SEC);
         true
-    }));
+    })));
     let slow = colophon_cli::commands::run(&mut env, &args::parse(&strs(&late)).unwrap()).unwrap_err();
     assert!(slow.exit_code() == 1 && slow.detail().contains("four minutes"), "{slow:?}");
     rig.owner_ok(&["law", "enact", proposal, "--drop-late-writes", "--yes"]);
@@ -2391,7 +2391,7 @@ fn an_answer_signs_what_was_shown_and_is_dated_when_it_came() {
     let address = format!("{} {LOOPBACK_ORIGIN}", made["account"].as_str().unwrap());
     let asked = rig.agent_ok(&["keys", "request", &address, "--label", "Second"]);
     rig.owner_ok(&["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
-    rig.agent_ok(&["status"]);
+    rig.agent_ok(&["sync"]);
     let agent = |name: &str| {
         let asked = rig.ok(&rig.agent_root.join(name), &[
             "request", "--account", made["account"].as_str().unwrap(), "--home", made["home"].as_str().unwrap(),
@@ -2406,13 +2406,13 @@ fn an_answer_signs_what_was_shown_and_is_dated_when_it_came() {
         let mut other = rig.env(&rig.agent_root);
         let meanwhile = meanwhile.map(strs);
         let clock = rig.clock.clone();
-        env.confirm = Some(Box::new(move |_| {
+        env.confirm = Some(Rc::new(RefCell::new(move |_: &str| {
             clock.set(clock.get() + minutes * 60 * SEC);
             if let Some(argv) = &meanwhile {
                 colophon_cli::commands::run(&mut other, &args::parse(argv).unwrap()).unwrap();
             }
             true
-        }));
+        })));
         colophon_cli::commands::run(&mut env, &args::parse(&strs(argv)).unwrap())
     };
     let revision = || rig.owner_ok(&["law", "show"])["law"]["revision"].clone();
@@ -2463,10 +2463,11 @@ fn an_owners_device_makes_the_key_that_is_owed_when_the_other_is_gone() {
     ]);
     // The second desk makes the latest change, and the access it gives ends in a day.
     rig.agent_ok(&["approve", agent["request"].as_str().unwrap(), "--expires", "1d", "--yes"]);
-    // What an owner runs syncs first.
+    // A command that only reads leaves it: `sync` does it.
+    let owner = format!("{account}/owner");
     let sync = |root: &Path| {
         rig.diag.borrow_mut().clear();
-        rig.ok(root, &["keys"]);
+        rig.ok(root, &["--as", &owner, "sync"]);
         rig.diag.borrow().join("\n")
     };
     // Turns are by the clock, and no order repeats. This starts in one of the second desk's, which is gone.

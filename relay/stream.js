@@ -123,7 +123,8 @@ export class HomeStream {
     }
     const ticket = randomBytes(32).toString('base64url');
     const until = now + this.o.ticketMs;
-    this.tickets.set(sha(ticket), { ...grant, until });
+    // `reader`: whose list row the ticket's own call noted, so an open connection keeps it seen.
+    this.tickets.set(sha(ticket), { ...grant, reader: allowed.reader, until });
     return { ticket, expires: new Date(until).toISOString(), path: '/stream' };
   }
 
@@ -180,6 +181,7 @@ export class HomeStream {
         principalId: grant.principalId,
         member: grant.principalId.startsWith('member:') ? grant.principalId.slice('member:'.length) : null,
         sessionNonce: grant.sessionNonce,
+        reader: grant.reader,
         expiresAt: minExpiry(grant.expiresAt, standing.expiresAt),
         namespaces: standing.namespaces ?? [],
         ws: null, n: 0, subs: new Set(), lastSeen: Date.now(), live: false,
@@ -528,6 +530,7 @@ export class HomeStream {
 
   pingAll() {
     const now = Date.now();
+    const seen = [];
     for (const conn of [...this.conns]) {
       if (!conn.ws) continue;
       if (now - conn.lastSeen > this.o.idleMs) {
@@ -535,8 +538,10 @@ export class HomeStream {
         this.close(conn, CLOSE.idle, 'Idle timeout');
         continue;
       }
+      if (conn.reader) seen.push({ signer: conn.reader.signer, app: conn.reader.app, at: this.clock() - (now - conn.lastSeen) });
       try { conn.ws.ping(); } catch { conn.ws.terminate(); }
     }
+    this.home.readers?.seen(seen);
   }
 
   /** While streams are open: expired retained frames and tickets go, standing is re-checked at

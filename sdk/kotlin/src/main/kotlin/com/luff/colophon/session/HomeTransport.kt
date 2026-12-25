@@ -5,8 +5,10 @@ import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.HttpRequest
+import com.luff.colophon.accountReadsOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -127,6 +129,31 @@ class HttpHomeTransport(
         } finally {
             connection.disconnect()
         }
+    }
+}
+
+/** Asks a home how much of a library's history it reads, before a library is made there or it is added to one. */
+internal object HomeReads {
+    /** Stands in for a library that has no ID yet: a home says what it reads under any library's address. */
+    val NO_LIBRARY = "0".repeat(64)
+    /** A home silent for this long counts as one that doesn't answer. */
+    private const val WAIT_MS = 10_000L
+
+    /**
+     * Throws [SessionError.HomeNeedsUpdate] when [home] answers that it reads less than [need], or doesn't say. One that
+     * doesn't answer passes, or only what is in front of it does (429, 5xx): what follows meets the same. [library]: the library's address there.
+     */
+    suspend fun check(home: HomeConfiguration, need: UInt, library: String = home.endpoint) {
+        if (need == 0u) return
+        val answer = try {
+            withTimeoutOrNull(WAIT_MS) {
+                home.transport.send(HttpRequest(0uL, "", HttpMethod.GET, library.trimEnd('/') + "/head", listOf(), ByteArray(0)))
+            } ?: return
+        } catch (_: HomeTransportException.Offline) { return }
+        val says = answer.headers.firstOrNull { it.name.equals("colophon-reads", ignoreCase = true) }?.let { accountReadsOf(it.value) } ?: 0u
+        // Something in front of the home answered, not the home.
+        if (says == 0u && (answer.status == 429.toUInt() || answer.status >= 500u)) return
+        if (says < need) throw SessionError.HomeNeedsUpdate(home.label.ifEmpty { try { URI(library).host } catch (_: Exception) { null } ?: library })
     }
 }
 

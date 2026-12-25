@@ -56,9 +56,9 @@ export function sha256(bytes) { return createHash('sha256').update(bytes).digest
 
 // Cross-origin answers (operator behaviour, not protocol). CORS is not access control: no
 // decision about a request reads `Origin`; it only chooses which headers decorate the answer.
-const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate, Colophon-Version, Colophon-Required-Version, Colophon-Refused-Seq, Colophon-Diagnostic';
+const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate, Colophon-Version, Colophon-Required-Version, Colophon-Refused-Seq, Colophon-Diagnostic, Colophon-Reads';
 const CORS_METHODS = 'GET, POST, PUT, OPTIONS';
-const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match';
+const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match, Colophon-Reads';
 const CORS_MAX_AGE = '600';
 const OPTIONS_ALLOW = 'GET, HEAD, POST, PUT, DELETE, OPTIONS';
 const CACHE_CONTROL = 'no-store, no-transform';
@@ -89,12 +89,13 @@ export function corsOrigins(list) {
  * handler runs, and `res.writeHead` (which every answer passes through, an implicit one from a
  * bare `res.end()` included) is wrapped so that the headers a call site passes are merged first
  * and these are set last: no later call site can drop or override them. */
-function enforceAnswerHeaders(req, res, origins) {
+function enforceAnswerHeaders(req, res, origins, reads) {
   const origin = req.headers.origin;
   const listed = typeof origin === 'string' && origins.has(origin);
   const apply = () => {
     res.setHeader('cache-control', CACHE_CONTROL);
     res.setHeader('Colophon-Version', packageInfo.version);
+    if (reads !== undefined && req.url.startsWith('/v1/libraries/')) res.setHeader('Colophon-Reads', String(reads));
     res.removeHeader('content-encoding');
     res.removeHeader('access-control-allow-credentials');
     if (origins.size > 0) {
@@ -834,6 +835,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       const refuse = () => Promise.reject(new Error(`slot ${name} was released`));
       s.released = true;
       await s.home.replayLock(() => s.home.closeReplay());
+      await s.home.readers.flush();
       s.home.lock = refuse; s.home.replayLock = refuse; s.exclusive = refuse;
       s.home.stream.closeAll('released');
       slots.delete(name); opening.delete(name);
@@ -1349,7 +1351,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (action === 'open' || action === 'answer' || action === 'deliver') {
       if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
       const body = await readBody(req, JOIN_REQUEST_BYTES);
-      if (action === 'deliver') fields = { body: body.toString('base64') };
+      if (action === 'deliver') fields = { body: body.toString('base64'), reads: req.headers['colophon-reads'] };
       else {
         let parsed;
         try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)); } catch { throw new HttpError(400, 'Invalid JSON'); }
@@ -1395,7 +1397,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (provisioning.enabled && url.pathname === '/v1/provision') return door(req, res);
     if (url.pathname.startsWith('/v1/operator/')) return operator(req, res, url);
     if (url.pathname.startsWith('/v1/meetings/')) return meeting(req, res, url);
-    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|requests|stream|release)(?:\/(.*))?)?$/.exec(url.pathname);
+    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|requests|readers|stream|release)(?:\/(.*))?)?$/.exec(url.pathname);
     if (!route) throw new HttpError(404, 'Not found');
     const [, name, section, recordPath] = route;
     // The release drains the slot's requests, so it must run outside the slot's work count.
@@ -1410,7 +1412,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     }
     if (!SLOT.test(name)) throw new HttpError(401, 'Unauthorized', { 'www-authenticate': 'Bearer' });
     if (!homeSlots.has(name)) {
-      if (section === 'routes' || section === 'requests' || section === 'stream') throw new HttpError(404, 'Not found');
+      if (section === 'routes' || section === 'requests' || section === 'readers' || section === 'stream') throw new HttpError(404, 'Not found');
       authorize(req, name);
     }
     const s = await slot(name);
@@ -1593,8 +1595,11 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     try { await s.home.upgrade(req, url, connect); } finally { leave(s); }
   }
 
+  // What this home reads itself, on every answer of a library route: it tells a caller that this
+  // home keeps readers (readers.js), and only then is it told what the caller's app reads.
+  const reads = homeModule?.call({ op: 'limits' }).reads;
   const serve = (scope) => function listener(req, res) {
-    const listed = enforceAnswerHeaders(req, res, origins);
+    const listed = enforceAnswerHeaders(req, res, origins, reads);
     const work = { slot: null };
     const settled = handle(req, res, work, scope, listed).catch((error) => {
       if (res.headersSent || res.destroyed) { res.destroy(); return; }
