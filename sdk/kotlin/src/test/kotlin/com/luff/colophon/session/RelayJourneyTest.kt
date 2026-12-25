@@ -356,7 +356,7 @@ class RelayJourneyTest {
             val session = first.session
             fun history() = first.medium.snapshot().keys.filter { it.startsWith("authority/") }.toSet()
             suspend fun add(agent: String) = session.performAct("agent.add",
-                """{"name":"$agent","holder":{"key":"k-$agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}""")
+                """{"name":"$agent","holder":{"key":"${"%032x".format(agent.hashCode())}"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}""")
 
             val before = history()
             next = Upload.REFUSED
