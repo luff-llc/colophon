@@ -2676,6 +2676,8 @@ import ColophonHosts
         try await session.resolve([offered], accept: true, observed: session.observedRevision)
         let brought = try await session.query(namespace: books, name: "book", arguments: JSONEncoder().encode(["id":"two"]))
         #expect(throws: Never.self) { try JSONDecoder().decode(DomainQueryResult<[String: DomainJSON]>.self, from: brought).get() }
+        for id in ["one", "other"] { try await suggest("addNote", ["id": id, "book": "b", "text": "Note \(id)"]) }
+        await session.refresh()
         await helper.lock()
 
         // Another writer declines a pending edit before this device's choice reaches the home.
@@ -2716,6 +2718,15 @@ import ColophonHosts
         let value = try JSONDecoder().decode(DomainQueryResult<[String: DomainJSON]>.self, from: detail).get()
         guard case .object(let book) = value["book"] else { Issue.record("missing book"); return }
         #expect(book["title"] == .string("Old title"))
+        // Several answers at once say for each row what became of it.
+        let notes = await flow.suggestions().rows.filter { $0.kind == "addNote" }
+        try #require(notes.count == 2)
+        let taken = try #require(try await other.session.suggestions(in: books).first { $0.id == notes[0].id })
+        try await other.session.resolve([taken], accept: false, observed: other.session.observedRevision)
+        try #require(await other.session.syncNow())
+        let answers = await flow.answer(notes + [staleEdit], accept: true)
+        #expect(answers == [notes[0].id: .differs(accepted: false), notes[1].id: .settled, staleEdit.id: .notAnswered(nil)])
+        #expect(flow.notice == nil)
         await other.session.lock()
 
         let remaining = try #require(await flow.suggestions().rows.first { $0.kind == "editBook" })
