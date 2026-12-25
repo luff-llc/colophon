@@ -73,6 +73,9 @@ public enum SessionError: Error, Equatable, Sendable {
     case ownerRequired
     /// New in 0.5: a configured home's endpoint is not `https` (see `HomeConfiguration.allowsLoopbackHTTP`).
     case insecureHome
+    /// The library's homes refused the change just made (their code, or `fork` where another device's change came first),
+    /// so this device didn't keep it.
+    case changeRefused(String)
 }
 
 /// A command is bound to the context and revision observed before the user's action began.
@@ -290,16 +293,19 @@ public struct ServiceTerms: Equatable, Hashable, Sendable {
     public init(audience: String, purposes: [String]) { self.audience = audience; self.purposes = purposes }
 }
 
-/// What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3), beside
-/// `RecordGrantOptions`: `services` keeps entries for audiences the request names with purposes it asks (nil: as requested);
-/// `expires` (a §2.2 date) and `conditionsJSON` (a JSON array of §10.4 predicates) are added. A grant wider than the
+/// What an approver grants of a request beside `RecordGrantOptions`, narrowing it (spec §10.1, §10.3): `services` names the
+/// services given, each an audience the request names with purposes it asks (nil: none). Once a service is named, the
+/// request's records are given only when the `RecordGrantOptions` name `namespaces` or an `access`. `sessions: false` gives
+/// the services without letting the member start sessions of its own there. `expires` (a §2.2 date) and `conditionsJSON` (a
+/// JSON array of §10.4 predicates) are added. Importing or serving the library is never given. A grant wider than the
 /// request is `SessionError.invalidCommand`, and nothing is signed.
 public struct ServiceGrant: Equatable, Sendable {
     public let services: [ServiceTerms]?
+    public let sessions: Bool
     public let expires: String?
     public let conditionsJSON: String?
-    public init(services: [ServiceTerms]? = nil, expires: String? = nil, conditionsJSON: String? = nil) {
-        self.services = services; self.expires = expires; self.conditionsJSON = conditionsJSON
+    public init(services: [ServiceTerms]? = nil, sessions: Bool = true, expires: String? = nil, conditionsJSON: String? = nil) {
+        self.services = services; self.sessions = sessions; self.expires = expires; self.conditionsJSON = conditionsJSON
     }
 }
 
@@ -519,14 +525,21 @@ public struct SessionNotices: Equatable, Sendable {
     public let waiting: [WaitingChange]
     /// This device holds a key that may call them off.
     public let mayCancelWaiting: Bool
+    /// Changes the homes refused (`SessionError.changeRefused`) that were made after all, by ID. Nobody should make them
+    /// again. Answered as `cameSecond` is.
+    public let madeAfterAll: [String]
+    /// The code with which the homes refused what this device does for the library by itself. It tries again a day later, or
+    /// when the library changes.
+    public let heldOff: String?
     /// The changes in `waiting` that this app's own session signed. One signed elsewhere with a key this device also holds
     /// (a synced passkey) is not among them.
     package let madeHere: Set<String>
-    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false) {
-        self.init(notices: notices, waiting: waiting, mayCancelWaiting: mayCancelWaiting, madeHere: [])
+    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false, madeAfterAll: [String] = [], heldOff: String? = nil) {
+        self.init(notices: notices, waiting: waiting, mayCancelWaiting: mayCancelWaiting, madeAfterAll: madeAfterAll, heldOff: heldOff, madeHere: [])
     }
-    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeHere: Set<String>) {
-        self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting; self.madeHere = madeHere
+    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeAfterAll: [String] = [], heldOff: String? = nil, madeHere: Set<String>) {
+        self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting
+        self.madeAfterAll = madeAfterAll; self.heldOff = heldOff; self.madeHere = madeHere
     }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }
@@ -568,6 +581,8 @@ extension SessionError: LocalizedError {
         case .invalidCommand(let reason): reason
         case .noHome: "This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it."
         case .ownerRequired: "This step needs the account owner's key."
+        case .changeRefused("fork"): "Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it."
+        case .changeRefused(let code): "The library’s home didn’t take this change (\(code.hasPrefix("refused:") ? String(code.dropFirst(8)) : code)), so this device didn’t keep it either."
         case .insecureHome: "A home must be reached over HTTPS. This one is not, so it was not used."
         }
     }

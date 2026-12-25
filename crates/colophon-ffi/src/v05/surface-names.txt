@@ -42,6 +42,7 @@ AccountEngine.begin_link
 AccountEngine.begin_list_group
 AccountEngine.begin_live_write
 AccountEngine.begin_member_link_proof
+AccountEngine.begin_module_kinds
 AccountEngine.begin_propose
 AccountEngine.begin_rekey
 AccountEngine.begin_renew_shares
@@ -58,10 +59,12 @@ AccountEngine.begin_update_kind
 AccountEngine.begin_upkeep
 AccountEngine.begin_veto
 AccountEngine.begin_write
+AccountEngine.begin_write_again
 AccountEngine.begin_write_claimed
 AccountEngine.blob_availability
 AccountEngine.blob_chunk
 AccountEngine.blob_manifest_json
+AccountEngine.books_import_plan
 AccountEngine.bring_in_batches_json
 AccountEngine.bring_in_plan_json
 AccountEngine.budget_scope_unavailable
@@ -97,6 +100,7 @@ AccountEngine.head_digest
 AccountEngine.head_seq
 AccountEngine.history_json
 AccountEngine.homes
+AccountEngine.homes_hold
 AccountEngine.id
 AccountEngine.identity
 AccountEngine.is_load_deferred
@@ -119,13 +123,19 @@ AccountEngine.me
 AccountEngine.member_link_proof_json
 AccountEngine.members
 AccountEngine.missing_covered
+AccountEngine.module_list_json
+AccountEngine.module_preview_json
+AccountEngine.module_translations_json
+AccountEngine.module_read_json
 AccountEngine.namespaces_json
 AccountEngine.notices
+AccountEngine.offer_change
 AccountEngine.open
 AccountEngine.open_blob_chunk
 AccountEngine.open_info
 AccountEngine.operation_at_json
 AccountEngine.owed_shares
+AccountEngine.owners_mark
 AccountEngine.pending
 AccountEngine.policy
 AccountEngine.proposals_json
@@ -137,6 +147,7 @@ AccountEngine.receipted_by
 AccountEngine.record_due
 AccountEngine.record_verdict
 AccountEngine.refresh
+AccountEngine.refused_stands
 AccountEngine.rejudged
 AccountEngine.removable_blob_chunks
 AccountEngine.removal_follow_up
@@ -199,6 +210,9 @@ AccountPairing.stage
 AccountRequest.finish
 AccountRequest.prepare
 AccountRequest.step
+ChangeOffer.answered
+ChangeOffer.end
+ChangeOffer.next
 HomeStream.attempts
 HomeStream.config
 HomeStream.cursor
@@ -600,12 +614,17 @@ fn:books_import_preview
 fn:books_import_preview_files
 fn:books_import_writes
 fn:books_import_writes_files
+fn:books_lookup_fill
+fn:books_lookup_pick
 fn:books_lookup_rank
 fn:books_lookup_requests
+fn:books_lookup_wanted
 fn:device_decisions
 fn:device_home_refusal
+fn:device_journey_step
 fn:device_pair_write
 fn:device_reason_info
+fn:device_reason_words
 fn:device_step
 fn:library_tools_begin
 fn:library_tools_failed
@@ -614,6 +633,8 @@ fn:now_playing_decode_anchor
 fn:now_playing_decode_presence
 fn:now_playing_projection
 fn:parse_registration
+fn:record_link
+fn:record_ref_is_valid
 fn:session_clock_sample
 fn:session_default_policy
 fn:session_validate_policy
@@ -629,6 +650,7 @@ object:AccountHistoryRead
 object:AccountLiveWrite
 object:AccountPairing
 object:AccountRequest
+object:ChangeOffer
 object:HomeStream
 object:LibraryGateway
 object:NowPlayingCore
@@ -713,6 +735,7 @@ record:CallTarget.call_origins
 record:CallTarget.controller_purposes
 record:CallTarget.home_endpoints
 record:CameSecond
+record:CameSecond.again
 record:CameSecond.changes
 record:CameSecond.held
 record:CameSecond.still_in
@@ -875,6 +898,7 @@ record:Home.label
 record:Home.primary
 record:Home.status
 record:Home.status_raw
+record:HomeHolds
 record:HostRead
 record:HostRead.bytes
 record:HostRead.error
@@ -980,6 +1004,10 @@ record:NowPlayingStep
 record:NowPlayingStep.effects
 record:NowPlayingStep.next_deadline
 record:NowPlayingStep.request
+record:OfferResult
+record:OfferResult.dropped
+record:OfferResult.refused
+record:OfferResult.stores
 record:OpenInfo
 record:Owed
 record:Owed.epoch
@@ -1040,6 +1068,7 @@ record:PrfRequest.rp
 record:PrfRequest.salt
 record:Receipted
 record:RecordVerdict
+record:RefusedChange
 record:RefusedHead
 record:RemovalFollowUp
 record:RemovalFollowUp.anchor_seq

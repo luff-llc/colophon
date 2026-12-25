@@ -357,7 +357,7 @@ fn update_only_law_keeps_answers_and_writes_nothing_at_the_home() {
     let refused = home::admit(&home, &update, &clock);
     assert!(matches!(
         &refused.result,
-        Err(home::Refusal::UnreadableEntry { kind, version: None }) if kind == "law"
+        Err(home::Refusal::UnreadableEntry { kind, version: None, .. }) if kind == "law"
     ));
     assert_eq!(home.to_bytes().unwrap(), refused.state.to_bytes().unwrap());
 

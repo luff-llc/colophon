@@ -390,21 +390,20 @@ import Observation
     /// (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the person saw the same digits on both
     /// devices), by `scanRequest`, or by `relayedRequest` and `confirmPairing`. Any other pairing is refused; a pairing is spent whatever the answer.
     /// This overload omits services. In `grant`, a field left nil inherits the request; a field given must narrow it: an expiry later than a requested
-    /// one or a write budget larger than a requested one is `SessionError.invalidCommand`, and the pairing is not spent.
+    /// one, a write budget larger than a requested one or a namespace the request doesn't name is `SessionError.invalidCommand`, and the pairing is not spent.
     public func approve(_ request: AccessRequest, pairing: AccountPairing, grant: RecordGrantOptions? = nil) async throws {
-        try await approve(request, pairing: pairing, services: ServiceGrant(services: []), grant: grant)
+        try await approve(request, pairing: pairing, services: ServiceGrant(), grant: grant)
     }
-    /// Approves a request that asks for services (spec §10.1), narrowed by `services` (the services granted, an expiry,
-    /// conditions) and, for its records, by `grant`. A grant wider than the request is `SessionError.invalidCommand`, and
+    /// Approves a request that asks for services (spec §10.1), narrowed by `services` (the services it names, an expiry,
+    /// conditions) and, for its records, by `grant`. Once a service is named, records are given only when `grant` names
+    /// `namespaces` or an `access`. A grant wider than the request is `SessionError.invalidCommand`, and
     /// the pairing is not spent.
     public func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: RecordGrantOptions? = nil) async throws {
         try await approve(request, pairing: pairing, terms: {
             // Both are judged against the request as signed, read from the signed bytes and never from the caller's view of
             // them: a substituted request then reaches the core, which refuses it and spends the pairing (§9.1).
             let signed = try accountRequestInfo(raw: request.record).termsJson
-            if let grant { try SessionWorker.checkBounds(requestTerms: signed, options: grant) }
-            let records = grant.map { SessionWorker.narrowed(requestTerms: signed, options: $0) } ?? signed
-            return try SessionWorker.narrowed(requestTerms: records, grant: services)
+            return try SessionWorker.approvalTerms(requestTerms: signed, services: services, grant: grant)
         })
     }
     /// Approves what Let a Device In gives of a request (`SessionWorker.letInTerms`): its records and, of its services,
@@ -934,6 +933,11 @@ import Observation
     /// have ended may stay, so what was held back for that goes out.
     public func answerCameSecond(_ changes: [String]) async {
         do { apply(try await worker.answerCameSecond(changes)); requestSync() } catch { lastError = error.localizedDescription }
+    }
+    /// Writes again, with its date, what this device wrote after a change that came second and the library can't take
+    /// (`cameSecond.again`). Only when the person asks. Files stay.
+    public func writeAgain() async throws {
+        do { let again = try await worker.writeAgain(); apply(again.snapshot); if again.made { requestSync() } } catch { handleCommandError(error); throw error }
     }
     /// How many homes hold a verified receipt for a transition, out of how many the account names.
     public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }
@@ -1491,6 +1495,10 @@ import Observation
         case is ColophonError, is StorageError, is SessionKeyFailure, is KeyCustodyError:
             commandFailureRevision &+= 1
             fail(error)
+        case SessionError.changeRefused:
+            // The homes have something this device doesn't, so it catches up before the person makes the change again.
+            lastError = error.localizedDescription
+            requestSync()
         default: lastError = error.localizedDescription
         }
     }

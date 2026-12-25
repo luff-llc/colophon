@@ -43,6 +43,7 @@ pub mod blobs;
 pub mod checkpoint;
 pub mod exchange;
 pub mod live;
+pub mod offer;
 pub mod paths;
 pub mod seal;
 pub mod snapshot;

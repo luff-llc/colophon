@@ -28,7 +28,8 @@ class GrantedNamespacesTest {
             val add = """{"name":"reader","holder":{"key":"k-agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}"""
             assertTrue(d.session.previewAct("agent.add", add).contains("notes.read"))
             d.session.performAct("agent.add", add)
-            assertEquals(SessionPhase.Ready, d.session.phase, d.describe())
+            // Watching may start another pass at any moment: usable is what counts.
+            assertTrue(d.session.phase in setOf(SessionPhase.Ready, SessionPhase.Refreshing), d.describe())
             assertTrue(d.session.previewAct("agent.remove", """{"name":"reader"}""").contains("notes.read"))
             d.session.performAct("agent.remove", """{"name":"reader"}""")
             assertTrue(runCatching { d.session.performAct("app.default", "{}") }.isFailure)

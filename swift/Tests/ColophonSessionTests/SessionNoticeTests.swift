@@ -20,6 +20,7 @@ import Testing
     func veto(_ transition: String) async throws { vetoed.append(transition) }
     func acknowledgeActivation(seq: UInt64) async { acknowledged += 1; notices = .empty }
     func answerCameSecond(_ changes: [String]) async { acknowledged += changes.count; notices = .empty }
+    func writeAgain() async throws { acknowledged += 1 }
     func cancelChanges() async throws { cancelled += 1 }
     func removeFollowUp(seq: UInt64) async throws { removedFollowUps.append(seq); duties.removals.removeAll { $0.seq == seq } }
     func keepFollowUp(seq: UInt64) async throws { keptFollowUps.append(seq); duties.removals.removeAll { $0.seq == seq } }
@@ -94,17 +95,36 @@ private func activation() -> SeenActivation {
                                                               noHome: false, cameSecond: second)), names: ["2222": "Laptop"])
         }
         let removal = LostChange(id: "ab", event: "revoked", text: "Phone ended Laptop's access.")
-        let card = try #require(cards(CameSecond(changes: [removal], stillIn: ["2222"], held: 2, waiting: 0)).first)
+        let card = try #require(cards(CameSecond(changes: [removal], stillIn: ["2222"], held: 2, waiting: 0, again: 0)).first)
         #expect(card.title == NoticeWords.cameSecond && card.controls.map(\.title) == ["Let Them Stay"])
         #expect(card.lines == [removal.text, "“Laptop” is still in your library.", NoticeWords.held(2), NoticeWords.cameSecondWhy])
         let session = FakeSession(.ready)
         await GateModel.perform(try #require(card.controls.first).action, session: session, model: LibraryActionModel())
         #expect(session.acknowledged == 1)
         let rules = LostChange(id: "cd", event: "law", text: "Phone changed the library's rules.")
-        let told = try #require(cards(CameSecond(changes: [rules], stillIn: [], held: 0, waiting: 1)).first)
+        let told = try #require(cards(CameSecond(changes: [rules], stillIn: [], held: 0, waiting: 1, again: 0)).first)
         #expect(told.controls.map(\.title) == ["I’ve Seen This"] && told.lines == [rules.text, NoticeWords.cameSecondWhy, NoticeWords.waits(1)])
-        let seen = try #require(cards(CameSecond(changes: [], stillIn: [], held: 0, waiting: 1)).first)
+        let seen = try #require(cards(CameSecond(changes: [], stillIn: [], held: 0, waiting: 1, again: 0)).first)
         #expect(seen.title == NoticeWords.writingWaits && seen.lines == [NoticeWords.waits(1)] && seen.controls.isEmpty)
+        let ready = try #require(cards(CameSecond(changes: [], stillIn: [], held: 0, waiting: 2, again: 1)).first)
+        #expect(ready.controls.map(\.title) == ["Write It Again"])
+        await GateModel.perform(try #require(ready.controls.first).action, session: session, model: LibraryActionModel())
+        #expect(session.acknowledged == 2)
+    }
+
+    /// A change the homes refused that the library has after all: that it happened, and that it was seen.
+    @Test func aRefusedChangeThatWasMadeIsTold() async throws {
+        let card = try #require(GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, madeAfterAll: ["ab"])).first)
+        #expect(card.title == NoticeWords.madeAfterAll && card.lines == [NoticeWords.madeAfterAllWhy] && card.controls.map(\.title) == ["I’ve Seen This"])
+        let session = FakeSession(.ready)
+        await GateModel.perform(try #require(card.controls.first).action, session: session, model: LibraryActionModel())
+        #expect(session.acknowledged == 1)
+    }
+
+    /// What this device does by itself and the home refuses is said, with nothing to do about it.
+    @Test func whatTheHomeKeepsRefusingIsTold() throws {
+        let card = try #require(GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, heldOff: "malformed")).first)
+        #expect(card.title == NoticeWords.heldOff && card.lines == [NoticeWords.heldOffWhy] && card.controls.isEmpty)
     }
 
     /// The notices a person must see, as values: words, identifiers, controls.

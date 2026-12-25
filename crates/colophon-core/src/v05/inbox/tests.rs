@@ -78,7 +78,7 @@ fn takes_a_device_request_and_tells_the_device_it_waits() {
     let mut inbox = Inbox::parse(None).expect("empty inbox");
     let sk = key("phone");
     let raw = request(&library(), &sk, NOW - 1000);
-    assert_eq!(inbox.post(&library(), &raw, NOW), Ok(Posted::New));
+    assert_eq!(inbox.post(&library(), &raw, "here", NOW), Ok(Posted::New));
     let id = crate::v05::ids::key_id(&point(&sk));
     let entry = inbox.entry(&id, NOW).expect("inbox entry");
     assert_eq!(entry.request_bytes(), raw);
@@ -101,19 +101,19 @@ fn refuses_a_request_not_signed_by_its_own_key() {
         NOW,
     );
     assert!(matches!(
-        inbox.post(&library(), &raw, NOW),
+        inbox.post(&library(), &raw, "here", NOW),
         Err(InboxRefusal::NotARequest(_))
     ));
     // Unsigned, or signed by a key it does not name.
     assert!(matches!(
-        inbox.post(&library(), b"{}", NOW),
+        inbox.post(&library(), b"{}", "here", NOW),
         Err(InboxRefusal::NotARequest(_))
     ));
     // A byte changed after signing.
     let mut raw = request(&library(), &key("phone"), NOW);
     let at = raw.len() / 2;
     raw[at] ^= 1;
-    assert!(inbox.post(&library(), &raw, NOW).is_err());
+    assert!(inbox.post(&library(), &raw, "here", NOW).is_err());
     assert!(inbox.entries().is_empty());
 }
 
@@ -123,31 +123,33 @@ fn refuses_another_library_an_app_an_ended_request_and_one_from_the_future() {
     let other = digest(b"another library");
     let sk = key("phone");
     assert_eq!(
-        inbox.post(&library(), &request(&other, &sk, NOW), NOW),
+        inbox.post(&library(), &request(&other, &sk, NOW), "here", NOW),
         Err(InboxRefusal::OtherLibrary)
     );
     assert_eq!(
         inbox.post(
             &library(),
             &request_signed(&library(), &sk, &sk, "agent", NOW),
+            "here",
             NOW
         ),
         Err(InboxRefusal::NotADevice)
     );
     assert_eq!(
-        inbox.post(&library(), &request(&library(), &sk, NOW - 7 * DAY), NOW),
+        inbox.post(&library(), &request(&library(), &sk, NOW - 7 * DAY), "here", NOW),
         Err(InboxRefusal::Ended)
     );
     assert_eq!(
         inbox.post(
             &library(),
             &request(&library(), &sk, NOW + INBOX_CLOCK_SKEW_MS + 60_000),
+            "here",
             NOW
         ),
         Err(InboxRefusal::FromTheFuture)
     );
     assert_eq!(
-        inbox.post(&library(), &vec![b' '; INBOX_REQUEST_BYTES + 1], NOW),
+        inbox.post(&library(), &vec![b' '; INBOX_REQUEST_BYTES + 1], "here", NOW),
         Err(InboxRefusal::TooLarge)
     );
     assert!(inbox.entries().is_empty());
@@ -159,7 +161,7 @@ fn a_decline_stays_until_a_newer_request_of_the_same_key() {
     let sk = key("phone");
     let id = crate::v05::ids::key_id(&point(&sk));
     let first = request(&library(), &sk, NOW - 5000);
-    inbox.post(&library(), &first, NOW).expect("post request");
+    inbox.post(&library(), &first, "here", NOW).expect("post request");
     assert_eq!(
         inbox
             .decline(&id, NOW + 1)
@@ -181,7 +183,7 @@ fn a_decline_stays_until_a_newer_request_of_the_same_key() {
         "declined"
     );
     // The same request sent again (by anyone) takes nothing back.
-    assert_eq!(inbox.post(&library(), &first, NOW + 20), Ok(Posted::Same));
+    assert_eq!(inbox.post(&library(), &first, "here", NOW + 20), Ok(Posted::Same));
     assert_eq!(
         inbox.entry(&id, NOW + 20).expect("inbox entry").declined_ms,
         Some(NOW + 1)
@@ -189,13 +191,13 @@ fn a_decline_stays_until_a_newer_request_of_the_same_key() {
     // An older request of the same key cannot replace it either.
     let older = request(&library(), &sk, NOW - 9000);
     assert_eq!(
-        inbox.post(&library(), &older, NOW + 30),
+        inbox.post(&library(), &older, "here", NOW + 30),
         Err(InboxRefusal::Stale)
     );
     // Ask Again: a newer request of the same key waits again.
     let again = request(&library(), &sk, NOW + 40);
     assert_eq!(
-        inbox.post(&library(), &again, NOW + 50),
+        inbox.post(&library(), &again, "here", NOW + 50),
         Ok(Posted::Replaced)
     );
     assert_eq!(
@@ -215,10 +217,10 @@ fn entries_end_with_their_request_declined_or_not() {
     let a = key("a");
     let b = key("b");
     inbox
-        .post(&library(), &request(&library(), &a, NOW), NOW)
+        .post(&library(), &request(&library(), &a, NOW), "here", NOW)
         .expect("post request");
     inbox
-        .post(&library(), &request(&library(), &b, NOW), NOW)
+        .post(&library(), &request(&library(), &b, NOW), "here", NOW)
         .expect("post request");
     inbox
         .decline(&crate::v05::ids::key_id(&point(&b)), NOW)
@@ -237,36 +239,30 @@ fn entries_end_with_their_request_declined_or_not() {
 #[test]
 fn the_inbox_is_capped_in_entries_and_posts_per_hour() {
     let mut inbox = Inbox::parse(None).expect("empty inbox");
-    let spread = |i: usize| NOW + i as i64 * HOUR_MS / 2;
+    // Everyone has one: a new caller waits until the oldest has been there a while.
+    let ask = |inbox: &mut Inbox, i: usize, at: i64| {
+        let raw = request(&library(), &key(&format!("d{i}")), NOW);
+        inbox.post(&library(), &raw, &format!("192.0.2.{i}"), at)
+    };
     for i in 0..INBOX_ENTRIES {
-        inbox
-            .post(
-                &library(),
-                &request(&library(), &key(&format!("d{i}")), NOW),
-                spread(i),
-            )
-            .expect("post request");
+        assert_eq!(ask(&mut inbox, i, NOW), Ok(Posted::New));
     }
-    assert_eq!(
-        inbox.post(
-            &library(),
-            &request(&library(), &key("one more"), NOW),
-            spread(INBOX_ENTRIES)
-        ),
-        Err(InboxRefusal::Full)
-    );
+    assert_eq!(ask(&mut inbox, INBOX_ENTRIES, NOW + 1), Err(InboxRefusal::Full));
+    assert_eq!(ask(&mut inbox, INBOX_ENTRIES, NOW + INBOX_KEPT_MS), Ok(Posted::New));
+    assert_eq!(inbox.entries().len(), INBOX_ENTRIES);
     // Room in the inbox, but the hour's new requests are spent.
     let mut inbox = Inbox::parse(None).expect("empty inbox");
     for i in 0..INBOX_POSTS_PER_HOUR {
         let sk = key(&format!("e{i}"));
         inbox
-            .post(&library(), &request(&library(), &sk, NOW), NOW)
+            .post(&library(), &request(&library(), &sk, NOW), "here", NOW)
             .expect("post request");
         inbox.forget(|_| true);
     }
     let late = inbox.post(
         &library(),
         &request(&library(), &key("late"), NOW),
+        "here",
         NOW + 1000,
     );
     assert!(matches!(late, Err(InboxRefusal::TooMany { retry_after_ms }) if retry_after_ms > 0));
@@ -274,6 +270,7 @@ fn the_inbox_is_capped_in_entries_and_posts_per_hour() {
         inbox.post(
             &library(),
             &request(&library(), &key("late"), NOW),
+            "here",
             NOW + HOUR_MS + 1
         ),
         Ok(Posted::New)
@@ -286,10 +283,10 @@ fn a_meeting_is_answered_once_then_takes_one_request_for_that_library() {
     let id = meeting_id("K7Q4-MP2X").expect("meeting code");
     assert_eq!(meeting_id("k7q4mp2x"), Some(id.clone()));
     assert_eq!(meeting_id("K7Q4"), None);
-    meetings.open(&id, "iPhone", NOW).expect("open meeting");
+    meetings.open(&id, "iPhone", "here", NOW).expect("open meeting");
     assert_eq!(
         meetings
-            .open(&id, "iPhone", NOW)
+            .open(&id, "iPhone", "here", NOW)
             .expect_err("meeting already open"),
         InboxRefusal::Taken
     );
@@ -356,19 +353,116 @@ fn a_meeting_is_answered_once_then_takes_one_request_for_that_library() {
 #[test]
 fn the_meeting_place_is_bounded() {
     let mut meetings = Meetings::parse(None).expect("empty meeting list");
-    assert!(meetings.open("not hex", "iPhone", NOW).is_err());
-    assert!(meetings.open(&digest(b"x"), "", NOW).is_err());
-    assert!(meetings.open(&digest(b"x"), &"a".repeat(201), NOW).is_err());
+    assert!(meetings.open("not hex", "iPhone", "here", NOW).is_err());
+    assert!(meetings.open(&digest(b"x"), "", "here", NOW).is_err());
+    assert!(meetings.open(&digest(b"x"), &"a".repeat(201), "here", NOW).is_err());
     for i in 0..MEETINGS_PER_MINUTE {
         meetings
-            .open(&digest(format!("m{i}").as_bytes()), "iPhone", NOW)
+            .open(&digest(format!("m{i}").as_bytes()), "iPhone", "here", NOW)
             .expect("open meeting");
     }
     assert!(matches!(
-        meetings.open(&digest(b"one more"), "iPhone", NOW),
+        meetings.open(&digest(b"one more"), "iPhone", "here", NOW),
         Err(InboxRefusal::TooMany { .. })
     ));
     meetings
-        .open(&digest(b"one more"), "iPhone", NOW + MINUTE_MS + 1)
+        .open(&digest(b"one more"), "iPhone", "here", NOW + MINUTE_MS + 1)
         .expect("open meeting");
+}
+
+#[test]
+fn one_caller_cannot_keep_the_others_out() {
+    let lib = library();
+    let mut inbox = Inbox::parse(None).expect("empty inbox");
+    // One address fills the inbox, over a little more than an hour.
+    for i in 0..INBOX_ENTRIES {
+        let raw = request(&lib, &key(&format!("flood{i}")), NOW);
+        inbox.post(&lib, &raw, "flood", NOW + i as i64 * 3 * 60_000).expect("post request");
+    }
+    let now = NOW + 2 * HOUR_MS;
+    let phone = key("phone");
+    assert_eq!(inbox.post(&lib, &request(&lib, &phone, now), "home", now), Ok(Posted::New));
+    // It goes on, and only takes its own places from then on.
+    for i in 0..INBOX_POSTS_PER_HOUR {
+        let raw = request(&lib, &key(&format!("more{i}")), now);
+        let at = now + i as i64 * 60_000;
+        let _ = inbox.post(&lib, &raw, "flood", at);
+    }
+    let late = now + HOUR_MS / 2;
+    let id = crate::v05::ids::key_id(&point(&phone));
+    assert_eq!(inbox.entry(&id, late).expect("still waiting").status()["state"], "waiting");
+    assert!(inbox.entries().len() <= INBOX_ENTRIES);
+
+    let mut meetings = Meetings::parse(None).expect("empty meeting list");
+    let code = |s: String| digest(s.as_bytes());
+    let mut refused = 0;
+    for minute in 0..9 {
+        for i in 0..500 {
+            let at = NOW + minute * (MINUTE_MS + 1);
+            let by = format!("flood{}", i % 7);
+            refused += usize::from(meetings.open(&code(format!("{minute}-{i}")), "x", &by, at).is_err());
+        }
+    }
+    assert!(refused > 0);
+    let at = NOW + 9 * (MINUTE_MS + 1);
+    let mine = code("mine".into());
+    meetings.open(&mine, "iPhone", "home", at).expect("open meeting");
+    for i in 0..500 {
+        let _ = meetings.open(&code(format!("last-{i}")), "x", &format!("flood{}", i % 7), at);
+    }
+    assert!(meetings.get(&mine, at).is_some());
+}
+
+#[test]
+fn one_customer_with_many_networks_counts_once_when_there_is_no_room() {
+    let lib = library();
+    let mut inbox = Inbox::parse(None).expect("empty inbox");
+    // Every other one from the same IPv4 /24.
+    let net = |i: usize| match i % 2 {
+        0 => format!("2001:0db8:0001:{i:04x}::/64"),
+        _ => format!("203.0.113.{}", i % 256),
+    };
+    for i in 0..40 {
+        let raw = request(&lib, &key(&format!("flood{i}")), NOW);
+        let _ = inbox.post(&lib, &raw, &net(i), NOW + i as i64);
+    }
+    let phone = key("phone");
+    let raw = request(&lib, &phone, NOW);
+    assert_eq!(inbox.post(&lib, &raw, "2001:0db8:0002:0000::/64", NOW + 100), Ok(Posted::New));
+    for i in 40..80 {
+        let raw = request(&lib, &key(&format!("flood{i}")), NOW);
+        let _ = inbox.post(&lib, &raw, &net(i), NOW + 100 + i as i64);
+    }
+    let id = crate::v05::ids::key_id(&point(&phone));
+    assert!(inbox.entry(&id, NOW + 200).is_some(), "and the phone keeps its place");
+
+    let mut meetings = Meetings::parse(None).expect("empty meeting list");
+    let code = |s: String| digest(s.as_bytes());
+    for i in 0..MEETINGS + 40 {
+        let _ = meetings.open(&code(format!("m{i}")), "x", &net(i), NOW + i as i64);
+    }
+    let mine = code("mine".into());
+    meetings.open(&mine, "iPhone", "198.51.100.1", NOW + 2_000).expect("open meeting");
+    for i in 0..40 {
+        let _ = meetings.open(&code(format!("n{i}")), "x", &net(i + 2_000), NOW + 2_001);
+    }
+    assert!(meetings.get(&mine, NOW + 2_002).is_some());
+}
+
+#[test]
+fn asking_again_does_not_make_a_request_younger() {
+    let lib = library();
+    let mut inbox = Inbox::parse(None).expect("empty inbox");
+    for i in 0..INBOX_ENTRIES {
+        let raw = request(&lib, &key(&format!("old{i}")), NOW);
+        inbox.post(&lib, &raw, &format!("by{i}"), NOW).expect("post request");
+    }
+    let again = NOW + INBOX_KEPT_MS - 60_000;
+    for i in 0..INBOX_ENTRIES {
+        let raw = request(&lib, &key(&format!("old{i}")), again);
+        assert_eq!(inbox.post(&lib, &raw, &format!("by{i}"), again), Ok(Posted::Replaced));
+    }
+    let late = NOW + INBOX_KEPT_MS;
+    let raw = request(&lib, &key("phone"), late);
+    assert_eq!(inbox.post(&lib, &raw, "home", late), Ok(Posted::New));
 }

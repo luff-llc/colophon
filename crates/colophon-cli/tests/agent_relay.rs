@@ -908,14 +908,14 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
         .find_map(|_| {
             let mut brief = Through::waiting(&program, Duration::from_millis(ms));
             let said = got(send(&mut brief, &library, "a", true, STANDS, tool("ask", long(ms))).unwrap());
-            // The time can also end while the home is asked, before the list is begun.
-            let unbegun = said["reason"] == "transport" && said["groups"].is_null();
-            if said["reason"] == "timedOut" || unbegun {
-                short = ms;
-            } else if said["ok"] == true {
+            if said["ok"] == true {
                 enough = Some(ms);
-            } else {
+            } else if said["groups"].is_array() {
                 return Some((ms, said));
+            } else {
+                // Over before the first group: in the program, at the home, or just before it.
+                assert!(["timedOut", "transport", "unfinished"].contains(&said["reason"].as_str().unwrap()), "{said}");
+                short = ms;
             }
             ms = enough.map_or(ms * 2, |enough| (short + enough) / 2);
             None

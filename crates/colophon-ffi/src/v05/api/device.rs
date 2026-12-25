@@ -35,6 +35,28 @@ free_fn! {
 }
 
 free_fn! {
+    /// A reason as a person reads it: `{reason, place: {app, device, platform, when?, day?}}` in,
+    /// `{title, line, action}` out, the same words on every platform.
+    pub fn device_reason_words(input_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let out = colophon_core::device::reason_words_json(input_json.as_bytes()).map_err(AccountError::bad)?;
+            String::from_utf8(out).map_err(|_| AccountError::internal("reason words output"))
+        })
+    }
+}
+
+free_fn! {
+    /// The bring-in journey's step: `{decisions, plan?, importRequest?, needsCatalog, keys, nowMs}` in
+    /// (`plan` as `bring_in_plan_json` gave it), `{step, nextCheck, canBringIn, everythingIn}` out.
+    pub fn device_journey_step(input_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let out = colophon_core::device::journey_step_json(input_json.as_bytes()).map_err(AccountError::bad)?;
+            String::from_utf8(out).map_err(|_| AccountError::internal("journey step output"))
+        })
+    }
+}
+
+free_fn! {
     /// The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
     /// `{kind, id, fields}` out.
     pub fn device_pair_write(input_json: String) -> Result<String, AccountError> {

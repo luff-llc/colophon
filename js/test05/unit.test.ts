@@ -11,7 +11,7 @@ import {
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
 import { libraryAddress, parseAddress } from '../src/session/address.js';
 import { keyIdOf } from '../src/session/keys.js';
-import { decodeSaved, encodeSaved, SavedStateCache, SessionJournal } from '../src/session/private.js';
+import { decodeSavedHeader, encodeSavedHeader, SavedStateCache, SessionJournal } from '../src/session/private.js';
 import { raceAbort } from '../src/session/errors.js';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, Device, note, pairByCode, RelayHome, sleep } from './support.ts';
@@ -337,15 +337,25 @@ describe('private state', () => {
       .toEqual([j.account, j.shownSeq, [9007199254740993n], true, [4n], ['t']]);
     expect(() => SessionJournal.decode(bytes('[1]'))).toThrow(StorageError);
     const saved = { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', bytes: bytes('p') }] };
-    expect(decodeSaved(encodeSaved(saved))).toEqual(saved);
-    expect(() => decodeSaved(encodeSaved(saved).slice(0, 9))).toThrow();
-    const cache = new SavedStateCache(new MemoryPrivateStore());
+    const header = { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', file: 'f' }] };
+    expect(decodeSavedHeader(encodeSavedHeader(header))).toEqual(header);
+    expect(() => decodeSavedHeader(encodeSavedHeader(header).slice(0, 9))).toThrow();
+    const store = new MemoryPrivateStore();
+    const cache = new SavedStateCache(store);
     const books = { namespace: 'reading.books', bytes: bytes('books') };
     const discarded = { namespace: 'reading.saved', bytes: bytes('old') };
     await cache.save(j.account, { ...saved, parts: [...saved.parts, books, discarded], kept: [] });
     const updated = { namespace: 'notes', bytes: bytes('updated') };
+    const files = await store.list('saved-');
     await cache.save(j.account, { ...saved, checkpoint: bytes('next'), parts: [updated], kept: ['notes', 'reading.books'] });
     expect(await cache.load(j.account)).toEqual({ ...saved, checkpoint: bytes('next'), parts: [updated, books] });
+    // The kept part was not written again, and the parts nothing names are gone.
+    expect((await store.list('saved-')).filter(name => files.includes(name) && name.endsWith('.part')).length).toBe(1);
+    expect((await store.list('saved-')).length).toBe(3);
+    // A saved state of another layout is a cache of nothing: it opens cold and leaves no file.
+    await store.write(`saved-${j.account}.bin`, new Uint8Array([0, 0, 0, 1, 9]));
+    expect(await new SavedStateCache(store).load(j.account)).toBeUndefined();
+    expect(await store.list('saved-')).toEqual([]);
   });
 });
 

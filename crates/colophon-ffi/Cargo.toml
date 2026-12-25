@@ -26,6 +26,7 @@ colophon-books = { path = "../colophon-books" }
 colophon-listening = { path = "../colophon-listening" }
 colophon-notes = { path = "../colophon-notes" }
 colophon-saved = { path = "../colophon-saved" }
+colophon-translate = { path = "../colophon-translate" }
 zeroize.workspace = true
 colophon-core = { path = "../colophon-core", version = "=0.8.0-dev" }
 colophon-law = { path = "../colophon-law", default-features = false, version = "=0.7.0" }

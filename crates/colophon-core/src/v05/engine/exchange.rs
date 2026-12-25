@@ -25,6 +25,7 @@
 //! [`Engine::exchange_begin_call`] to prepare the call, signs it with its own keys, and passes it
 //! to [`Engine::exchange_provide_call`].
 use crate::blobs::BlobRead;
+use super::offer::HomeHolds;
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
 use crate::v05::account::{Changes, HeldRecords, Identity, Incoming};
@@ -408,6 +409,8 @@ struct Home {
     /// The home took another history of the library in this pass (409). What stands isn't known here until the
     /// next, so nothing citing an entry the home has not acknowledged goes before that.
     authority_conflict: bool,
+    /// Whether this pass asked for the history though the home's head covers nothing new.
+    asked_past_head: bool,
     /// The request being answered.
     inflight: Option<(u64, Tag)>,
     /// Cursor resets this pass.
@@ -483,6 +486,7 @@ impl Default for Home {
             deferred_authority: None,
             authority_refused: false,
             authority_conflict: false,
+            asked_past_head: false,
             inflight: None,
             stalls: 0,
             halted: false,
@@ -922,6 +926,7 @@ impl<S: RecordSource> Engine<S> {
                 h.refreshed_for_call = false;
                 h.authority_refused = false;
                 h.authority_conflict = false;
+                h.asked_past_head = false;
                 h.pass_pages = 0;
                 h.pass_entries = 0;
                 h.pass_seen.clear();
@@ -1233,16 +1238,41 @@ impl<S: RecordSource> Engine<S> {
         canonical(&json!({"from": from, "entries": values(envelopes.to_vec())?, "receipts": values(receipts)?}))
     }
 
+    /// How much of the library's history each home is known to hold, for [`Engine::offer_from`].
+    pub fn homes_hold(&self) -> Vec<HomeHolds> {
+        let known = |home: String| {
+            let seq = self.exchange.acked(&home);
+            (seq > 0).then_some(HomeHolds { home, seq })
+        };
+        self.exchange_homes().into_iter().filter_map(|home| known(home.id)).collect()
+    }
+
     /// The upload, to each home, of an entry this account signed ahead
     /// ([`crate::v05::account::Account::sign_ahead`]) and has not taken in. A home has it when it
     /// answers 200. These belong to no pass: their answers are not given to the engine.
     pub fn send_ahead(&self, action: &crate::v05::account::PendingAction) -> Result<Vec<Request>> {
         self.check_ready()?;
-        let entries = action.signed_entries();
-        let from = entries.first().ok_or_else(|| malformed("the entry is not signed yet"))?.0;
-        let body = self.authority_body(from, &entries.iter().map(|(_, bytes)| bytes).collect::<Vec<_>>())?;
+        self.uploads(&action.signed_entries().iter().map(|(_, bytes)| bytes).collect::<Vec<_>>(), |_| true)
+    }
+
+    /// As [`Self::send_ahead`], for new entries the account took in and the host has not stored, oldest
+    /// first: to each home that has all before them ([`Engine::offer`]).
+    pub(super) fn offers(&self, entries: &[&Vec<u8>], known: &[HomeHolds]) -> Result<Vec<Request>> {
+        self.check_ready()?;
+        let first = entries.first().ok_or_else(|| malformed("no entry to offer"))?;
+        let before = parse_entry(first)?.seq.saturating_sub(1);
+        self.uploads(entries, |home| {
+            self.exchange.homes.get(home).is_some_and(|h| h.acked == before)
+                || known.iter().any(|h| h.home == home && h.seq == before)
+        })
+    }
+
+    fn uploads(&self, entries: &[&Vec<u8>], to: impl Fn(&str) -> bool) -> Result<Vec<Request>> {
+        let first = entries.first().ok_or_else(|| malformed("the entry is not signed yet"))?;
+        let body = self.authority_body(parse_entry(first)?.seq, entries)?;
         self.exchange_homes()
             .into_iter()
+            .filter(|home| to(&home.id))
             .map(|home| {
                 let endpoint = home.endpoints.first().ok_or_else(|| malformed("the home names no endpoint"))?;
                 Ok(Request {
@@ -1402,7 +1432,9 @@ impl<S: RecordSource> Engine<S> {
                     .strip_prefix("/records/")
                     .and_then(home_record_writes)
                     .unwrap_or_default();
-                member_allows_home_write(identity.id(), &m.terms, endpoint, &writes)
+                member_allows_home_write(identity.id(), &m.terms, endpoint, &writes, |ns, need| {
+                    state.may_store(identity.id(), ns, need, self.account.now_ms())
+                })
             }
             Ok(Principal::Controller(c)) => {
                 state.controller_allows_call(c, endpoint, HOME_WRITE, self.account.now_ms())
@@ -2122,6 +2154,20 @@ impl<S: RecordSource> Engine<S> {
                     h.queue.push_front(item.clone());
                     return Ok(report);
                 }
+            }
+            // A home signs no head over the close of a library and then answers a member nothing but the
+            // history, so the head of this pass can hide the close. Ask once, unless the home said to wait.
+            let hides = matches!(tag, Tag::PullPending | Tag::Changes)
+                && response.status == 403
+                && carried
+                && header(&response, "Retry-After").is_none();
+            if hides && !std::mem::replace(&mut self.home_mut(home).asked_past_head, true) {
+                let h = self.home_mut(home);
+                h.queue.clear();
+                h.accepted_head = None;
+                h.phase = Phase::PushAuthority;
+                self.plan(home, "", Phase::PullAuthority)?;
+                return Ok(report);
             }
             let method = item.map_or(Method::Get, |i| i.1);
             let audience = self
@@ -3994,7 +4040,12 @@ impl<S: RecordSource> Engine<S> {
         // is not a value to compare with.
         let verdict = self.account.preview_live(cand.clone(), false)?;
         // A value this library refuses its writer is no fault of the home, and no position.
-        if matches!(verdict, crate::v05::live::LiveVerdict::Refused(_)) {
+        // So is one that turns on a rule this version cannot run: it is held alone.
+        if matches!(
+            verdict,
+            crate::v05::live::LiveVerdict::Refused(_)
+                | crate::v05::live::LiveVerdict::Quarantined("newerFormat")
+        ) {
             return Ok(());
         }
         let valid = matches!(
@@ -4052,7 +4103,7 @@ impl<S: RecordSource> Engine<S> {
 }
 
 /// The path of a pending object, or `None` for what the engine does not store.
-pub(super) fn verified_pending_path(env: &[u8]) -> Option<String> {
+pub fn verified_pending_path(env: &[u8]) -> Option<String> {
     use crate::v05::encoding::bounds;
     if let Some(path) = checked_receipt_path(env) {
         return Some(path);

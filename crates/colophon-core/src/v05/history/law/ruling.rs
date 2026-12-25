@@ -8,12 +8,12 @@
 //! A rule never makes a key a reader. Who holds a namespace's keys cannot depend on the hour, so
 //! wherever that is asked a rule counts as no.
 
-use super::{model_time, State};
+use super::{asking, model_time, State};
 use crate::v05::{bad_signature, malformed, require, Failure, Result};
 use colophon_law::evidence;
 use colophon_law::leaving::{permits_joint, JointStatement};
 use colophon_law::model::{self, KeyId, Signed, Statement};
-use colophon_law::rules::{ask, settle, Answer, Question, RuleDocument, RuleUse, Says};
+use colophon_law::rules::{Answer, RuleDocument, RuleUse, Says};
 use colophon_law::{Law, Level, Validator, World};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -32,7 +32,7 @@ pub const LAW_RECOVER: &str = "law.recover";
 pub const LAW_VETO: &str = "law.veto";
 
 /// The rules a history carried, by digest. Stored as their documents alone.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Rules(Arc<BTreeMap<String, RuleDocument>>);
 
 impl Rules {
@@ -75,12 +75,15 @@ pub(crate) fn willing(rules: impl IntoIterator<Item = RuleUse>) -> Vec<KeyId> {
     rules.into_iter().map(|rule| rule.voice().to_owned()).collect()
 }
 
-fn cannot_tell() -> Failure {
-    Failure::NewerFormat("it turns on an installed rule this version cannot run".into())
+/// Why a reader cannot tell, for whoever is refused.
+pub const RULE_NOT_RUN: &str = "it turns on an installed rule this version cannot run";
+
+pub(crate) fn cannot_tell() -> Failure {
+    Failure::NewerFormat(RULE_NOT_RUN.into())
 }
 
 /// Yes or no, or a failure where a rule this reader cannot run decides.
-pub(super) fn decided(answer: Answer) -> Result<bool> {
+pub(crate) fn decided(answer: Answer) -> Result<bool> {
     match answer {
         Answer::Yes => Ok(true),
         Answer::No => Ok(false),
@@ -101,34 +104,16 @@ impl State {
         kept.into_iter().find_map(|rules| rules.0.get(digest)).cloned()
     }
 
-    /// What every rule named in `world` says about this act on `account`.
-    fn says_in(&self, world: &World, account: &str, act: &str, at_ms: i64) -> Says {
-        let question = Question {
-            act: act.to_owned(),
-            account: account.to_owned(),
-            at: model_time(at_ms),
-        };
-        ask(world.rules(), |digest| self.rule(digest), &question)
-    }
-
-    /// Whether `holds`, given the voices of the rules that say yes to this act on `account`. They
-    /// are asked only where they can matter: more voices never turn a yes into a no.
+    /// The answer about an ordinary act on `account`, asking only the rules that could turn it.
     fn settled(
         &self,
         world: &World,
-        account: &str,
-        act: &str,
-        at_ms: i64,
+        keys: &[String],
+        (account, act, at_ms): (&str, &str, i64),
         holds: impl Fn(&[KeyId]) -> bool,
     ) -> Answer {
-        if holds(&[]) {
-            return Answer::Yes;
-        }
-        let rules = world.rules();
-        if rules.is_empty() || !holds(&willing(rules.iter().cloned())) {
-            return Answer::No;
-        }
-        settle(rules, &self.says_in(world, account, act, at_ms), holds)
+        let ways = asking::ways(world, account, act);
+        asking::Asking { world, keys, ways, account, act, at_ms }.answer(|digest| self.rule(digest), holds)
     }
 
     /// Whether these keys may do `act` in this library at `at_ms`, as far as this reader can tell.
@@ -139,7 +124,7 @@ impl State {
     /// The same in the library or an account it owns.
     pub(crate) fn answer_in(&self, account: &str, keys: &[String], act: &str, at_ms: i64) -> Answer {
         let world = self.world();
-        self.settled(&world, account, act, at_ms, |rules| {
+        self.settled(&world, keys, (account, act, at_ms), |rules| {
             model::permits_at(&world, model_time(at_ms), &[keys, rules].concat(), account, act)
         })
     }
@@ -173,9 +158,11 @@ impl State {
             LAW_VETO => &law.veto,
             _ => &law.amend,
         };
-        self.settled(world, self.account().as_str(), act, at_ms, |rules| {
-            model::speaks(world, &[keys, rules].concat(), door)
-        })
+        let account = self.account().as_str();
+        asking::Asking { world, keys, ways: vec![door], account, act, at_ms }.answer(
+            |digest| self.rule(digest),
+            |rules| model::speaks(world, &[keys, rules].concat(), door),
+        )
     }
 
     /// Whether the keys may take a waiting change back.
@@ -206,7 +193,8 @@ impl State {
             return Answer::No;
         };
         let world = self.world();
-        self.settled(&world, &s.target, act, at_ms, |rules| {
+        let keys: Vec<KeyId> = signed.iter().map(|one| one.key.clone()).collect();
+        self.settled(&world, &keys, (&s.target, act, at_ms), |rules| {
             let voices = rules.iter().map(|rule| Signed { key: rule.clone(), statement: s.clone() });
             let all: Vec<Signed> = signed.iter().cloned().chain(voices).collect();
             model::permits_statement(&world, model_time(at_ms), evidence::DOMAIN, &all, s)
@@ -222,7 +210,7 @@ impl State {
         let mut all = Answer::Yes;
         for (account, act) in &s.parts {
             let part = JointStatement { parts: vec![(account.clone(), act.clone())], ..s.clone() };
-            let answer = self.settled(&world, account, act, at_ms, |rules| {
+            let answer = self.settled(&world, keys, (account, act, at_ms), |rules| {
                 let keys = [keys, rules].concat();
                 permits_joint(&world, model_time(at_ms), evidence::DOMAIN, &keys, &part)
             });
@@ -251,7 +239,10 @@ impl State {
         if rules.is_empty() || alone.as_ref().ok() == with(willing(rules)).as_ref().ok() {
             return alone;
         }
-        let says = self.says_in(&world, self.account().as_str(), act, at_ms);
+        let account = self.account().as_str();
+        let ways = asking::ways(&world, account, act);
+        let asking = asking::Asking { world: &world, keys: signers, ways, account, act, at_ms };
+        let says = asking.says(|digest| self.rule(digest));
         let sure = with(saying(&says, |a| a == Answer::Yes));
         if says.iter().any(|(_, a)| *a == Answer::Unknown) {
             let might = with(saying(&says, |a| a != Answer::No));

@@ -34,7 +34,9 @@ export interface Controller {
   id: string; label: string; roles: glue.ControllerRole[]; rolesRaw: string[]; key: KeyDescriptor; form: glue.SignForm; verification: boolean;
   holder?: string; hasSlot: boolean; provisional: boolean; suspended: boolean; addedSeq: bigint; addedBy: string[];
 }
-export interface AccountGrant { namespaces: string[]; declaredWritable: string[]; readable: string[]; writable: string[]; proposalOnly: string[]; expires?: string; writeBudget?: bigint; import: boolean }
+export interface AccountGrant { namespaces: string[]; declaredWritable: string[]; readable: string[]; writable: string[]; proposalOnly: string[]; expires?: string; writeBudget?: bigint; import: boolean;
+  /** An owner lowered it on purpose: automatic setup never widens it. */
+  limited: boolean }
 export interface AccountMember {
   id: string; label: string; kind: glue.AccountMemberKind; kindRaw?: string; grant?: AccountGrant; since: bigint; revokedAt?: bigint;
   writes: bigint; expiresMs?: bigint; provisional: boolean; home: boolean; session: bigint; grantedBy: string[]; lastMs?: bigint;
@@ -65,6 +67,8 @@ export interface CameSecond {
   held: bigint;
   /** How many records this device wrote under such a change that the library can't take. No other device reads them, and this one doesn't show them. */
   waiting: bigint;
+  /** How many of those are left to write again (`writeAgain`), at the most: 0 when none can be now. Files are not among them, nor what the library refuses. */
+  again: bigint;
 }
 export interface Notices {
   pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean; cameSecond?: CameSecond;

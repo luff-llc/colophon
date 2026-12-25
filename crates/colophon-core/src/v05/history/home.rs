@@ -35,6 +35,8 @@ pub enum Refusal {
         kind: String,
         /// The first release that reads its declared format, when known.
         version: Option<&'static str>,
+        /// What it turns on, where that is an installed rule and not its format.
+        why: Option<&'static str>,
     },
     /// `refused:early`.
     Early,
@@ -73,16 +75,18 @@ impl From<Failure> for Refusal {
     }
 }
 
-fn unreadable_entry(entry: &super::Entry) -> Refusal {
+fn unreadable_entry(entry: &super::Entry, failure: Option<&Failure>) -> Refusal {
+    let rule = super::law::RULE_NOT_RUN;
     Refusal::UnreadableEntry {
         kind: entry.kind.clone(),
         version: super::entry_format_version(&entry.kind).filter(|v| super::newer_release(v)),
+        why: matches!(failure, Some(Failure::NewerFormat(why)) if why == rule).then_some(rule),
     }
 }
 
 fn set_aside_refusal(entry: &super::Entry, failure: &Failure) -> Refusal {
     match failure {
-        Failure::NewerFormat(_) => unreadable_entry(entry),
+        Failure::NewerFormat(_) => unreadable_entry(entry, Some(failure)),
         failure => failure.clone().into(),
     }
 }
@@ -1853,6 +1857,7 @@ fn refresh_checkpoint(next: &mut HomeState, new_head: Option<&[u8]>, now_ms: i64
         entries: before.entries,
         pending,
         heads,
+        libraries: before.libraries,
     };
     let mut rebuilt = Persisted::rebuild(&objects, &p.to_bytes()?, now_ms);
     let lower = match (&p.high_water, &rebuilt.high_water) {
@@ -1882,7 +1887,7 @@ fn admit_entry(
     let entry = super::entry_from_envelope(env.clone(), incoming)?;
     // A reader passes over a kind it can't read; a home records only what it can judge whole.
     if crate::v05::kinds::declares_newer(&entry.env.value) {
-        return Err(unreadable_entry(&entry));
+        return Err(unreadable_entry(&entry, None));
     }
     let recording = matches!(entry.kind.as_str(), "activate" | "vetoed" | "final");
     // §13.1 Ordering: a non-primary home stores an immediate entry once a primary head covers
@@ -2091,7 +2096,10 @@ fn admit_entry(
                         );
                     }
                 }
-                return Err(unreadable_entry(&entry));
+                let Stop::Failed { failure, .. } = stop else {
+                    return Err(unreadable_entry(&entry, None));
+                };
+                return Err(unreadable_entry(&entry, Some(failure)));
             }
             // The entry making a layout raise final is verified and retained. The next entry
             // will be refused by the stopped-home gate, including in the same upload.
@@ -2361,6 +2369,7 @@ fn admit_candidate(
             entries: chain,
             pending: pending.clone(),
             heads: heads.clone(),
+            ..Default::default()
         },
         &Persisted {
             libraries: persisted.libraries.clone(),
@@ -2673,6 +2682,7 @@ pub(crate) fn verify_branch(
             entries: chain,
             pending: o.pending.clone(),
             heads: o.heads.clone(),
+            ..Default::default()
         },
         &Persisted {
             libraries: persisted.libraries.clone(),

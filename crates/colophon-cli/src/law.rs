@@ -76,6 +76,7 @@ pub struct Done {
 impl Session {
     fn sign_and_install(
         &mut self,
+        env: &mut Env,
         mut evidence: LawEvidence,
         approval: Option<&FinalSync>,
         binding: Option<&mut Done>,
@@ -98,24 +99,24 @@ impl Session {
         // Where owners decide together, this key's signature starts the change and another
         // owner's completes it: nothing is stored in the library until then.
         let account = self.engine.account();
-        if !account.law_votes_suffice(evidence.change(), evidence.signers()) {
+        if !account.law_votes_suffice(evidence.change(), evidence.signers())? {
             return Err(crate::cosign::ask(self, &evidence, &signature.signature)?);
         }
         let action = account.begin_law(evidence, vec![signature])?;
-        self.install_law(action, &[], binding)
+        self.install_law(env, action, &[], binding)
     }
 
     /// Sign and save one named act, before or without a sync: a link, or another that lets nobody
     /// in and ends nobody's access. The waiting change's ID when the law holds it.
-    pub(crate) fn act_by_law(&mut self, act: &str, args: &Value) -> CliResult<Option<String>> {
+    pub(crate) fn act_by_law(&mut self, env: &mut Env, act: &str, args: &Value) -> CliResult<Option<String>> {
         let evidence = self.act_evidence(act, args)?;
-        self.adopt_or_wait(evidence)
+        self.adopt_or_wait(env, evidence)
     }
 
     /// [`Self::adopt`], with the waiting change's ID when the law holds it.
-    pub(crate) fn adopt_or_wait(&mut self, evidence: LawEvidence) -> CliResult<Option<String>> {
+    pub(crate) fn adopt_or_wait(&mut self, env: &mut Env, evidence: LawEvidence) -> CliResult<Option<String>> {
         let waits = matches!(evidence.change(), LawChange::Propose(_));
-        self.adopt(evidence)?;
+        self.adopt(env, evidence)?;
         Ok(waits.then(|| self.engine.account().head().1))
     }
 
@@ -145,15 +146,15 @@ impl Session {
     }
 
     /// Put a held change in force: the law's delay is over.
-    pub(crate) fn enact(&mut self, proposal: &str, done: &mut Done) -> CliResult<()> {
+    pub(crate) fn enact(&mut self, env: &mut Env, proposal: &str, done: &mut Done) -> CliResult<()> {
         let action = self.engine.account().begin_law_enact(proposal)?;
-        self.install_law(action, &[], Some(done))
+        self.install_law(env, action, &[], Some(done))
     }
 
     /// Internal member admission and combine steps handle their own shares.
     /// Only an interactive law change may close a continuing writer's grant.
-    pub(crate) fn adopt(&mut self, evidence: LawEvidence) -> CliResult<()> {
-        self.sign_and_install(evidence, None, None)
+    pub(crate) fn adopt(&mut self, env: &mut Env, evidence: LawEvidence) -> CliResult<()> {
+        self.sign_and_install(env, evidence, None, None)
     }
 
     /// Prepare the change and the new keys it needs on the locked session before the first file
@@ -161,6 +162,7 @@ impl Session {
     /// them now. A proposal has no follow-up until it takes effect.
     pub(crate) fn install_law(
         &mut self,
+        env: &mut Env,
         action: PendingAction,
         others: &[(String, Vec<u8>)],
         binding: Option<&mut Done>,
@@ -246,7 +248,10 @@ impl Session {
         // Store each retained operation before the authority that names it.
         // Keep the original order within each group, including dependent entries.
         stores.sort_by_key(|(path, _)| !path.starts_with("ops/"));
-        self.commit_actions(&stores).map_err(|e| {
+        self.commit_change(env, stores).map_err(|e| {
+            if matches!(e, CliError::Refused { .. }) {
+                return e;
+            }
             e.with_detail(|d| {
                 format!(
                     "{d}. Look at the library before repeating this change: a save that began is finished by the next command."
@@ -311,7 +316,7 @@ pub fn do_acts_after_final_sync(
 }
 
 /// Complete a named act and its read binding before one publication attempt. `seen` is the head the person decided at.
-fn named(
+pub(crate) fn named(
     env: &mut Env,
     s: &mut Session,
     act: &str,
@@ -369,7 +374,7 @@ fn signed(
         ends,
         ..Done::default()
     };
-    s.sign_and_install(evidence, approval, (!held).then_some(&mut done))?;
+    s.sign_and_install(env, evidence, approval, (!held).then_some(&mut done))?;
     done.proposal = held.then(|| s.engine.account().head().1);
     done.revision = publish_law(env, s)?;
     Ok(done)
@@ -390,14 +395,27 @@ pub(crate) fn publish_law(env: &mut Env, s: &mut Session) -> CliResult<u64> {
     Ok(account.law_revision())
 }
 
-struct FinalSync {
+pub(crate) struct FinalSync {
     approved: Vec<Value>,
     _writer: Option<Session>,
 }
 
+/// What a change of the rules takes from the person signing it, or from everyone: a person agrees
+/// to each before it is signed.
+fn control_lost(owner: &Session, plan: &LawView) -> Vec<String> {
+    let mut out = Vec::new();
+    if plan.value["losesControl"].as_array().is_some_and(|keys| keys.contains(&json!(owner.id()))) {
+        out.push("You give up control: after this, this computer's key can't change the library's rules by itself.".into());
+    }
+    if plan.value["nobodyControls"] == true {
+        out.push("After this nobody can change the library's rules, so it can't be undone. Only a recovery key could, if the library has one.".into());
+    }
+    out
+}
+
 /// Preview from the locked owner replica before either session contacts a home. Keep
 /// the device lock through publication so a local write cannot slip past its last pass.
-fn sync_before_change(
+pub(crate) fn sync_before_change(
     env: &mut Env,
     owner: &mut Session,
     device: MemberDir,
@@ -409,7 +427,13 @@ fn sync_before_change(
             "the law preview omitted writing permissions",
         ));
     };
+    let costs = control_lost(owner, &plan);
     let device = if approved.is_empty() {
+        if !costs.is_empty() {
+            env.say(&plan.text);
+            costs.iter().for_each(|cost| env.say(cost));
+            crate::owner::agree(env, owner, yes, "Sign this change? [y/N] ", "nothing changed")?;
+        }
         owner.sync_required(env)?;
         None
     } else {
@@ -419,6 +443,7 @@ fn sync_before_change(
                 ["member", "level", "namespace"].map(|k| scope[k].as_str().unwrap_or("?"));
             env.say(&format!("{id} loses permission to {level} in {ns}."));
         }
+        costs.iter().for_each(|cost| env.say(cost));
         env.say("Sync other devices first. Edits still offline there will be excluded.");
         if plan.value["held"] == true {
             env.say("This proposal fixes the approved edits now. If any change during the delay, cancel it and propose again.");
@@ -593,7 +618,7 @@ pub fn write(
                 ..Done::default()
             };
             let action = enact_action(account, proposal, drop_late)?;
-            s.install_law(action, &[], Some(&mut binding))?;
+            s.install_law(env, action, &[], Some(&mut binding))?;
             let rev = publish_law(env, &mut s)?;
             if rev <= before || s.engine.account().retiring_vault_namespaces().is_some() {
                 return Err(CliError::refused(
@@ -634,7 +659,7 @@ pub fn write(
         }),
         _ => None,
     };
-    s.sign_and_install(evidence, approval.as_ref(), binding.as_mut())?;
+    s.sign_and_install(env, evidence, approval.as_ref(), binding.as_mut())?;
     let proposal = (done == "propose").then(|| s.engine.account().head().1);
     let rev = publish_law(env, &mut s)?;
     if let Some(id) = proposal {

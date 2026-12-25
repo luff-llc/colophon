@@ -1551,4 +1551,30 @@ mod tests {
         assert!(p.list(3).is_empty());
         let _ = fs::remove_dir_all(d);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_proposal_keeps_its_place_and_only_its_own_chat_app() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = std::env::temp_dir().join(format!("colophon-relay-{}", hex(&fresh().unwrap()[..6])));
+        let account = "a".repeat(64);
+        let kept = crate::dir::MemberDir::new(&root, &account, "owner").unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        kept.open(true).unwrap();
+        let member = kept.path;
+        fs::create_dir_all(member.join("mcp-pairings")).unwrap();
+        fs::write(member.join("member.json"), "{}").unwrap();
+        fs::write(member.join("mcp-pairings").join(SUGGESTED), "{\"proposal\":\"p2\",\"pairing\":\"x\",\"name\":\"Chat\"}\n").unwrap();
+        let all: Vec<_> = ["p3", "p2", "p1"]
+            .map(|id| colophon_core::v05::account::ProposalInfo {
+                namespace: "garden".into(), id: id.into(), proposer: "k".into(), kind: "note".into(),
+                payload: Value::Null, state: "pending".into(), by: None, final_: false,
+            })
+            .into();
+        let env = Env::process(root.clone(), false);
+        let told = with_chat_apps(&env, &account, &all).unwrap();
+        let seen: Vec<_> = told.iter().map(|v| (v["id"].as_str().unwrap(), v["chatApp"]["callsItself"].as_str())).collect();
+        assert_eq!(seen, [("p3", None), ("p2", Some("Chat")), ("p1", None)]);
+        let _ = fs::remove_dir_all(root);
+    }
 }

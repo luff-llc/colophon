@@ -689,6 +689,7 @@ pub(crate) fn notices(n: &acc::Notices) -> Notices {
             still_in: c.still_in.clone(),
             held: c.held,
             waiting: c.waiting,
+            again: c.again,
         }),
     }
 }
@@ -763,6 +764,7 @@ pub(crate) fn authority_objects(
         entries: take(o.entries, "an entry")?,
         pending: take(o.pending, "a pending object")?,
         heads: take(o.heads, "a head")?,
+        ..Default::default()
     })
 }
 
