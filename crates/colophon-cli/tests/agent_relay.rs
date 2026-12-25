@@ -908,7 +908,9 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
         .find_map(|_| {
             let mut brief = Through::waiting(&program, Duration::from_millis(ms));
             let said = got(send(&mut brief, &library, "a", true, STANDS, tool("ask", long(ms))).unwrap());
-            if said["reason"] == "timedOut" {
+            // The time can also end while the home is asked, before the list is begun.
+            let unbegun = said["reason"] == "transport" && said["groups"].is_null();
+            if said["reason"] == "timedOut" || unbegun {
                 short = ms;
             } else if said["ok"] == true {
                 enough = Some(ms);
