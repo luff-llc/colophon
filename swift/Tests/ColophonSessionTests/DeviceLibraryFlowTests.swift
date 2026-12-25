@@ -400,6 +400,10 @@ import ColophonHosts
             #expect(complete.asideLibraries == pair)
             #expect(complete.pendingClosePublication == nil)
             await #expect(throws: SessionError.destinationChanged) { try await complete.removeImported(pair) }
+            // Nor can the kept library close before this one has: it would never finish. The app closes only
+            // the library in its own records, which is still this one.
+            await #expect(throws: SessionError.destinationChanged) { _ = try await complete.previewCombineAside(reversed) }
+            await #expect(throws: (any Error).self) { try await complete.closeAside(reversed) }
 
             await home.blockAuthority(at: nil)
             let again = try await complete.previewCombineAside(pair)
