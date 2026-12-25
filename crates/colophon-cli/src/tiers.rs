@@ -4,15 +4,16 @@
 use crate::commands::{ok, publish_write, Reply};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
-use crate::owner::{ask, dirs, effective_scope, held, link_importer, namespace_add};
+use crate::owner::{ask, dirs};
+use crate::owners::{catch_up, keeps, OwnersDevice, Waits};
 use crate::words::part;
 use colophon_core::tier::{self, Tier};
-use colophon_core::v05::member_link::MemberLink;
 use colophon_core::v05::records::Level;
 use colophon_core::v05::terms::valid_namespace;
 use colophon_core::model::Outcome;
 use serde_json::{json, Value};
 
+const DOING: &str = "set tiers";
 const USE: &str = "tier [<part> [local|tailnet|tunnel|public]] [--yes]";
 
 /// Run `tier` with its own options.
@@ -31,14 +32,6 @@ pub(crate) fn cli(
         }
         _ => Err(usage(USE)),
     }
-}
-
-fn keeps(s: &Session, ns: &str) -> bool {
-    s.engine
-        .account()
-        .declared_namespaces()
-        .as_array()
-        .is_some_and(|all| all.iter().any(|d| d["namespace"] == ns))
 }
 
 /// The tier of `ns` as this key reads it. A library that never declared one has every part on
@@ -107,15 +100,6 @@ fn changed(now: Tier) -> CliError {
     )
 }
 
-/// Everything the library's home has, and everything this key holds. A change is signed over this
-/// only, so no tier set before it can stand after it.
-fn catch_up(s: &mut Session, env: &mut Env) -> CliResult<()> {
-    match s.sync_active(env)?.faults.first() {
-        None => Ok(()),
-        Some(fault) => Err(CliError::refused("unavailable", fault)),
-    }
-}
-
 fn write(s: &mut Session, ns: &str, to: Tier) -> CliResult<()> {
     match s
         .engine
@@ -123,23 +107,6 @@ fn write(s: &mut Session, ns: &str, to: Tier) -> CliResult<()> {
     {
         Ok(action) => s.act(action).map(|_| ()),
         Err(denial) => Err(CliError::refused(&denial.reason, &denial.detail)),
-    }
-}
-
-/// Whether the device is marked as belonging to the holder of the library's key. A link to
-/// another person's library says whose the device is, and is kept.
-fn marked(owner: &Session, device: &str) -> CliResult<bool> {
-    let account = owner.engine.account();
-    let elsewhere = account
-        .member_link_proof(device)
-        .is_some_and(|proof| MemberLink::parse(proof).map_or(true, |link| link.person != *account.id()));
-    match account.is_controller_member(device) {
-        true => Ok(true),
-        false if elsewhere => Err(CliError::refused(
-            "outOfScope",
-            "this computer's device is linked to a person's own library, so it can't set tiers here",
-        )),
-        false => Ok(false),
     }
 }
 
@@ -163,38 +130,19 @@ fn set(
     if !keeps(&owner, ns) {
         return Err(unknown(ns));
     }
-    let declared = keeps(&owner, tier::NAMESPACE);
     let mut from = read(&owner, ns)?;
     let old = !owner.engine.account().founded_in_1_0();
-    let device = crate::state::MemberFile::load(&device_dir)?;
-    let mut links = !marked(&owner, &device.member)?;
-    let standing = owner.engine.members().into_iter().find(|m| m.member.id == device.member);
+    // Checked before anything is signed.
+    let device = OwnersDevice::look(&owner, &device_dir, tier::NAMESPACE, DOING)?;
+    let links = device.links;
     drop(owner);
-    let has_part = declared && device.namespaces.iter().any(|n| n == tier::NAMESPACE);
-    let given = standing
-        .as_ref()
-        .and_then(|m| m.member.grant.as_ref())
-        .is_some_and(|g| g.namespaces.iter().any(|n| n == tier::NAMESPACE));
-    let writes = standing
-        .is_some_and(|m| effective_scope(&m).get(tier::NAMESPACE).is_some_and(|level| *level == 2));
-    // Checked before anything is signed: a device that had the tiers and may not change them was
-    // limited on purpose.
-    if declared && (has_part || given) && !writes {
-        return Err(CliError::refused(
-            "notGranted",
-            &format!(
-                "this computer's device may not change `{0}`. Let it with `colophon access {1} --write {0}`",
-                tier::NAMESPACE, device.member,
-            ),
-        ));
-    }
     // The device may hold a tier the home does not have yet, from a change that could not be
     // published. That one goes out first, so this one is signed after it. A device that can't
     // sync is found out here, before the library is changed for it.
     let mut s = Session::open(env, device_dir.clone())?;
     catch_up(&mut s, env)?;
     s.require_open()?;
-    if has_part {
+    if device.has_part {
         from = read(&s, ns)?;
     }
     drop(s);
@@ -234,30 +182,18 @@ fn set(
         (false, false) => {}
     }
 
-    // The record is the device's, so the device needs the namespace and the library's word that
-    // it belongs to the person who holds the library's key. Each step is skipped once done.
-    if !has_part {
-        let added = namespace_add(env, wanted, &["add".into(), tier::NAMESPACE.into()])?;
-        if added.value["held"] == true {
-            return Ok(added);
-        }
-    }
-    if links {
-        let mut owner = Session::open(env, owner_dir)?;
-        catch_up(&mut owner, env)?;
-        links = !marked(&owner, &device.member)?;
-        let waiting = if links { link_importer(env, &mut owner, &device.member)? } else { None };
-        if let Some(id) = waiting {
-            let mut value = json_of(ns, from);
-            value["ok"] = json!(true);
-            let mut waits = held(&owner, value, "marking this computer's device as yours", &id);
-            waits.text = waits.text.map(|text| {
+    match device.make_ready(env, wanted, &owner_dir, DOING)? {
+        None => {}
+        Some(Waits::ForPart(reply)) => return Ok(reply),
+        Some(Waits::ForLink(mut reply)) => {
+            for (key, value) in json_of(ns, from).as_object().into_iter().flatten() {
+                reply.value[key] = value.clone();
+            }
+            reply.text = reply.text.map(|text| {
                 format!("{text}\nThe tier is still {}. Set it again once that is done.", from.name())
             });
-            owner.sync(env)?;
-            return Ok(waits);
+            return Ok(reply);
         }
-        owner.sync(env)?;
     }
 
     let mut s = Session::open(env, device_dir)?;

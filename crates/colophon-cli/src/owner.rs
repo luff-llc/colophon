@@ -64,6 +64,7 @@ fn changes_library(name: &str, rest: &[String]) -> bool {
         "home" => first != Some("list"),
         "homes" => matches!(first, Some("remove" | "main")) && !rest.iter().any(|a| a == "--dry-run"),
         "law" => matches!(first, Some("adopt" | "propose" | "cancel" | "enact" | "do")),
+        "module" => crate::module::changes(rest),
         "lookup" => first == Some("covers") && !rest.iter().any(|a| a == "--dry-run" || a == "--check"),
         _ => false,
     }
@@ -244,13 +245,6 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             crate::tiers::cli(env, wanted, &o.positionals, o.yes())
         }
         "read" => read_namespace(env, wanted, rest),
-        "module" => {
-            let o = Opts::parse(rest, &["--into"], &[])?;
-            match o.positionals.as_slice() {
-                [read, file] if read == "read" => crate::module::read(file, o.get("--into")),
-                _ => Err(usage("module read <file> [--into <part>]")),
-            }
-        }
         "law" if changes_library(name, rest) => {
             let (owner, device) = dirs(env, wanted)?;
             let late = crate::cosign::LATE;
@@ -275,6 +269,7 @@ pub fn run(env: &mut Env, wanted: Option<&str>, name: &str, rest: &[String]) -> 
             };
             crate::law::run(env, s, rest)
         }
+        "module" => crate::module::cli(env, wanted, rest),
         "lookup" if !crate::lookup::needs_library(rest) => crate::lookup::books(env, rest),
         "lookup" | "import" => {
             let s = acting(env, wanted)?;
@@ -862,7 +857,8 @@ fn create(
             .flat_map(|d| &d.kinds)
             .flat_map(|kind| kind["rules"]["writers"].as_object().into_iter().flatten())
             .any(|(_, who)| who.as_array().is_some_and(|who| who.iter().any(|w| w == "controllers")));
-        if guarded || spaces.iter().any(|ns| ns == names::NAMESPACE || ns == colophon_core::tier::NAMESPACE) {
+        let owned = [names::NAMESPACE, colophon_core::tier::NAMESPACE, colophon_core::catalog::LIBRARY];
+        if guarded || spaces.iter().any(|ns| owned.contains(&ns.as_str())) {
             let member = importer.as_ref().map_or(&device_member, |(_, id)| id);
             link_importer(env, &mut owner, member)?;
         }
@@ -3509,7 +3505,7 @@ fn linked_person(env: &mut Env, s: &Session, member: &str) -> CliResult<Option<V
 }
 
 /// The one member with access that `target` names: its ID, a prefix of it, or its label.
-fn member_with_access(
+pub(crate) fn member_with_access(
     s: &Session,
     target: &str,
 ) -> CliResult<colophon_core::v05::account::MemberInfo> {
@@ -4115,6 +4111,8 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if parsed.key().is_unknown_form() {
         return Err(usage("this version does not know that kind of key: update the CLI"));
     }
+    colophon_core::v05::account::check_added_roles(&parsed)
+        .map_err(|e| CliError::refused("notGranted", &format!("nothing changed: {}", e.detail())))?;
     // Checked before anything else: a proof that is there must be the key's own.
     let proven = key_request_proven(line)?;
     let id = parsed.id();
@@ -4223,8 +4221,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let shared = crate::cosign::together(s.engine.account());
     let standing = match () {
         _ if roles.iter().any(|r| r == "control") => "owner",
-        _ if roles.iter().any(|r| r == "approve") => "approve",
-        _ => "use",
+        _ => "approve",
     };
     let (act, args) = if together {
         ("owner.add", json!({"key": key}))
@@ -4960,6 +4957,19 @@ fn open_device(env: &Env, wanted: Option<&str>) -> CliResult<Session> {
     Session::open(env, device)
 }
 
+/// The suggestions in `spaces` this key may see now: all of a part it reads, else its own.
+pub(crate) fn readable_proposals(s: &Session, spaces: &[String]) -> Vec<colophon_core::v05::account::ProposalInfo> {
+    let account = s.engine.account();
+    let mine = |p: &colophon_core::v05::account::ProposalInfo| p.proposer == s.id();
+    spaces
+        .iter()
+        .flat_map(|n| {
+            let reads = account.may_read(n);
+            account.proposals(n).into_iter().filter(move |p| reads || mine(p))
+        })
+        .collect()
+}
+
 fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--namespace"], &[])?;
     no_more(&o.positionals)?;
@@ -4969,16 +4979,20 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         Some(n) => vec![n.to_string()],
         None => s.member.namespaces.clone(),
     };
-    let all: Vec<_> = spaces.iter().flat_map(|n| s.engine.account().proposals(n)).collect();
+    let all = readable_proposals(&s, &spaces);
     let mut value = crate::relay::with_chat_apps(env, &s.member.account, &all)?;
     let mut lines = Vec::new();
     for (p, v) in all.iter().zip(&mut value) {
         let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
         lines.push(format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default()));
         if p.kind == suggest::KIND && p.state == "pending" {
-            let review = s.engine.account().review_suggestion(&p.namespace, &p.id)?;
-            lines.extend(suggestion_lines(&p.payload, &review));
-            v["review"] = json!(review);
+            let account = s.engine.account();
+            // Its own suggestion is shown to a key that doesn't read the section, without what is there now.
+            let review = account.may_read(&p.namespace).then(|| account.review_suggestion(&p.namespace, &p.id)).transpose()?;
+            lines.extend(suggestion_lines(&p.payload, review.as_deref().unwrap_or_default()));
+            if let Some(review) = review {
+                v["review"] = json!(review);
+            }
         }
     }
     let text = if lines.is_empty() {

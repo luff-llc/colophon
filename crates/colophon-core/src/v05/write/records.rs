@@ -33,7 +33,7 @@ use super::authority::{prepare_signed, PendingBatch};
 use super::{format_date, KeptHead, Kind, SignatureResult, SigningStep};
 use crate::crypto::Entropy;
 use crate::v05::encoding::{bounds, canonical, encode_base64};
-use crate::v05::history::law::Carried;
+use crate::v05::history::law::{decided, Carried};
 use crate::v05::history::Objects;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
@@ -1134,10 +1134,12 @@ pub fn prepare_operation(
         Level::Propose => Access::Propose,
     };
     if member.revoked_seq.is_none()
-        && !(auth.state().member_granted_at(spec.author, false, now_ms)
-            && auth
-                .state()
-                .law_allows_records_at(spec.author, spec.namespace, needed, now_ms))
+        && !decided(auth.state().member_answers_records_at(
+            spec.author,
+            spec.namespace,
+            needed,
+            now_ms,
+        ))?
     {
         return Err(Failure::Refused(Reason::NotGranted));
     }
@@ -1350,10 +1352,12 @@ pub(crate) fn prepare_operation_fast_claimed(
         Level::Propose => Access::Propose,
     };
     if member.revoked_seq.is_none()
-        && !(auth.state().member_granted_at(spec.author, false, now_ms)
-            && auth
-                .state()
-                .law_allows_records_at(spec.author, spec.namespace, needed, now_ms))
+        && !decided(auth.state().member_answers_records_at(
+            spec.author,
+            spec.namespace,
+            needed,
+            now_ms,
+        ))?
     {
         return Err(Failure::Refused(Reason::NotGranted));
     }
@@ -1628,10 +1632,7 @@ pub fn prepare_resolution(
         let may = member.terms.records().is_some_and(|rs| {
             rs.iter().any(|e| {
                 e.namespace == namespace
-                    && e.access >= Access::Write
-                    && e.kinds
-                        .as_ref()
-                        .is_none_or(|k| p.records().iter().all(|(kind, _)| k.iter().any(|x| x == kind)))
+                    && crate::v05::records::may_resolve(p, e, &member.terms, accept)
             })
         });
         require_ok(may, Failure::Refused(Reason::NotGranted))?;

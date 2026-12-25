@@ -54,7 +54,7 @@ object AndroidDevice {
         return DeviceApp(appName = appName, deviceLabel = deviceLabel, namespaces = namespaces, libraryNamespaces = libraryNamespaces,
             medium = AndroidSession.medium(app, LIBRARY), privateDirectory = AndroidSession.privateDirectory(app, LIBRARY),
             memberKeys = memberKeys(app), deviceSecrets = AndroidSession.deviceSecrets(app), notes = notes(app),
-            siblings = { siblings(app) }, homeTransport = homeTransport)
+            siblings = { siblings(app) }, homeTransport = homeTransport, scheduler = AndroidLibrary.scheduler())
     }
 
     /** This app's member key: made on first use in Android Keystore (StrongBox first, then the TEE), never exported. */

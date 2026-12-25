@@ -71,7 +71,9 @@ fn kinds_update_and_a_linked_person() {
         ],
     );
     std::env::remove_var("COLOPHON_PROVISION_TOKEN");
-    let account = made.unwrap()["account"].as_str().unwrap().to_string();
+    let made = made.unwrap();
+    let account = made["account"].as_str().unwrap().to_string();
+    let device = made["device"].as_str().unwrap().to_string();
     let personal = mine.unwrap()["account"].as_str().unwrap().to_string();
 
     // An agent in the project, writing notes.
@@ -174,6 +176,25 @@ fn kinds_update_and_a_linked_person() {
         personal.as_str(),
         "{entry}"
     );
+
+    // The owner's own computer, once it is linked to that person, sets no tier here and keeps the link, until the
+    // owner signs a new one.
+    let sign = |by: &std::path::Path| {
+        let proof = run(by, p, &["members", "link", &device, "--project", &account]).unwrap();
+        run(&project, p, &["members", "link", &device, "--proof", proof["proof"].as_str().unwrap()]).unwrap()
+    };
+    let tier = || {
+        let argv = strs(&["tier", "notes", "tunnel", "--yes"]);
+        colophon_cli::commands::run(&mut env(&project, p), &args::parse(&argv).unwrap())
+    };
+    sign(&person);
+    let Err(refused) = tier() else { panic!("a device linked to someone's own library set a tier") };
+    assert!(refused.to_string().contains("linked to a person's own library"), "{refused}");
+    let members = run(&project, p, &["members", "list"]).unwrap();
+    let mine = members["members"].as_array().unwrap().iter().find(|m| m["member"]["id"] == device.as_str()).unwrap();
+    assert_eq!(mine["linkedPerson"]["account"], personal.as_str(), "the link is kept: {mine}");
+    sign(&project);
+    assert_eq!(tier().unwrap().value["tier"], "tunnel");
 
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);

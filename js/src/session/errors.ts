@@ -1,4 +1,5 @@
 /** Errors the session layer raises itself. Engine errors are the glue's `AccountFault` (see `wasm.ts`). */
+import type { WriteReceipt } from './types.js';
 
 export type StorageReason = 'unavailable' | 'invalidPath' | 'conflict' | 'limitExceeded';
 /** A record store failure. `unavailable` is never read as "empty". */
@@ -42,6 +43,13 @@ export class ChangeRefused extends SessionError {
     super('changeRefused', { message: refusal === 'fork'
       ? 'Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it.'
       : `The library’s home didn’t take this change (${refusal.replace(/^refused:/, '')}), so this device didn’t keep it either.` });
+  }
+}
+
+/** A batch that stopped partway: `receipts` are the commands saved before `index`, the one that failed with `cause`. */
+export class BatchInterruption extends Error {
+  constructor(readonly receipts: WriteReceipt[], readonly index: number, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause }); this.name = 'BatchInterruption';
   }
 }
 

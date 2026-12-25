@@ -40,7 +40,11 @@ class LibraryFlowWords(
     }
 
     /** "on 12 Dec 2026" or "today"/"yesterday"/"tomorrow", mid-sentence. */
-    private fun onDay(ms: Long, nowMs: Long): String = day(ms, nowMs).let { if (it in setOf("today", "yesterday", "tomorrow")) it else "on $it" }
+    internal fun onDay(ms: Long, nowMs: Long): String = day(ms, nowMs).let { if (it in setOf("today", "yesterday", "tomorrow")) it else "on $it" }
+
+    /** The next try, mid-sentence: "at 09:14" today, else its day. */
+    internal fun soon(ms: Long, nowMs: Long): String = if (day(ms, nowMs) != "today") onDay(ms, nowMs) else
+        "at " + DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale).withZone(zone).format(Instant.ofEpochMilli(ms))
 
     /** "on 14 Dec 2026, 09:00", mid-sentence; "after the library’s waiting time" when not known. */
     private fun at(ms: Long?): String = ms?.let { "on ${moment(it)}" } ?: "after the library’s waiting time"
@@ -92,8 +96,48 @@ class LibraryFlowWords(
             listOf("What is on $thisDevice stays here, but it no longer syncs. Leave it to start a new library; nothing else is deleted."))
         LibraryFlowState.Unreachable -> Screen("Can’t reach your library yet", listOf("Check that $thisDevice is online. Nothing here is lost."))
         is LibraryFlowState.OtherLibrary -> Screen("$appName has $items from another library", listOf(
-            "$capitalThisDevice opens a different library. Your $items are still here. Check which library is open on your other device, then try again."))
+            "$capitalThisDevice now has your other library too. Your $items are still here, in the library $appName made.",
+            "Bring them into your other library, keep the two separate, or decide later. Nothing changes until you choose."))
         LibraryFlowState.Unavailable -> Screen("Couldn’t open your library", listOf("Nothing here is lost. Try again."))
+    }
+
+    /** Where the journey stands, for its screen and its row in Library. */
+    fun journey(journey: LibraryJourney, nowMs: Long = System.currentTimeMillis()): Screen {
+        val kept = journey.keptName
+        return when (val step = journey.step) {
+            LibraryJourney.Step.Found -> Screen("$appName has $items from another library", listOf("Bring them into $kept, keep the two separate, or decide later."))
+            LibraryJourney.Step.NotNow -> Screen("Your $items are not in $kept yet", listOf("$appName keeps using ${journey.earlierName}. Bring them in whenever you like."))
+            LibraryJourney.Step.Separate -> Screen("Two separate libraries", listOf("$appName uses ${journey.name(journey.working)}. The other stays on $thisDevice."))
+            is LibraryJourney.Step.Approval -> step.approval.let { a ->
+                val names = (a.route as? LibraryApproval.Route.AnotherDevice)?.names.orEmpty().ifEmpty { listOf("a device that has its key") }
+                when {
+                    a.expired -> Screen("The request ran out", listOf("Ask again to bring your $items into $kept."))
+                    a.finishing -> Screen("Almost there", listOf("${names(names).capitalized()} still has to finish letting $thisDevice in."))
+                    a.route is LibraryApproval.Route.AnotherDevice -> Screen("Allow it on ${names(names)}", listOfNotNull(
+                        "$kept needs its key to let $thisDevice add your $items.", a.command?.let { "Run this there: $it" },
+                        "$appName keeps using ${journey.earlierName} until then."))
+                    else -> Screen("Allow $thisDevice to add your $items", listOf(
+                        if (a.atOnce) "It takes effect at once." else "It takes effect after $kept’s waiting time. $appName keeps using ${journey.earlierName} until then."))
+                }
+            }
+            is LibraryJourney.Step.Waiting -> Screen("Your $items come in ${onDay(step.wait.dueMs, nowMs)}", listOf(
+                "$kept waits before it takes them, so its other devices can stop it. $appName keeps using ${journey.earlierName} until then.") +
+                if (step.wait.finishOn.isEmpty()) listOf() else listOf("After that, run the same command again on ${names(step.wait.finishOn)}."))
+            LibraryJourney.Step.Bringing -> Screen("Bringing your $items into $kept", listOf("Nothing is lost if this stops: it goes on the next time $appName opens."))
+            LibraryJourney.Step.BroughtIn -> Screen("Your $items are in $kept", listOf(
+                if (journey.returnPending) "Taking them out again hasn’t finished. Choose Take Them Out Again to finish it."
+                else if (journey.closePending) "${journey.earlierName} is closed on $thisDevice, but its home doesn’t have that yet. Try again."
+                else "$appName uses $kept now. You can take them out again, or close ${journey.earlierName}."))
+        }
+    }
+
+    fun journeyFailure(failure: LibraryJourneyFailure): String = when (failure) {
+        LibraryJourneyFailure.KEPT_UNREACHABLE -> "Your other library’s home isn’t answering. Your $items are safe on $thisDevice. Try again in a moment."
+        LibraryJourneyFailure.EARLIER_UNREADABLE -> "$appName couldn’t open the library it used before. Its records are still on $thisDevice."
+        LibraryJourneyFailure.EARLIER_UNREACHABLE -> "The home of the library $appName used before isn’t answering. It still works on $thisDevice. Try again in a moment."
+        LibraryJourneyFailure.CHANGED -> "Something changed since you looked. Check what would come in, then choose again."
+        LibraryJourneyFailure.KEY_ELSEWHERE -> "This needs a key that isn’t on $thisDevice. Use the device that has it."
+        LibraryJourneyFailure.COULD_NOT_FINISH -> "That didn’t finish. Nothing here is lost. Try again."
     }
 
     /** One library to choose, named by the apps in it ("The library Taupe and Sepia use"). */
@@ -115,6 +159,13 @@ class LibraryFlowWords(
         const val leave = "Leave Library"                      // leave()
         const val tryAgain = "Try Again"                       // start()
         const val dismiss = "Dismiss"                          // dismissNotice()
+        const val useExisting = "Use a Library You Have"       // useExistingLibrary(address) / askForExistingLibrary(address)
+        const val bringIn = "Bring Them In"                    // reviewBringIn(), then bringIn()
+        const val notNow = "Not Now"                           // continueWithoutCombining()
+        const val keepSeparate = "Keep Them Separate"          // keepSeparate(side)
+        const val stopHere = "Stop on This Device"             // continueWithoutCombining()
+        const val takeOut = "Take Them Out Again"              // reviewTakeOut(), then takeOutAgain()
+        const val closeEarlier = "Close the Earlier Library"   // reviewBringIn(), then closeEarlier()
     }
 
     fun notice(kind: LibraryFlowNotice): String = when (kind) {

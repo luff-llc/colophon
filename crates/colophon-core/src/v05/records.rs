@@ -444,6 +444,23 @@ pub fn admit_opened(
     }
 }
 
+/// Whether a member may answer a proposal (§11.6): it may write each kind the proposal holds there, and
+/// to accept it, exactly what the proposal says.
+pub(crate) fn may_resolve(
+    p: &ProposalStatus,
+    entry: &super::terms::RecordsEntry,
+    terms: &super::terms::Terms,
+    accept: bool,
+) -> bool {
+    let unlimited = entry.kinds.is_none() && terms.conditions().is_none();
+    entry.access >= Access::Write
+        && entry.kinds.as_ref().is_none_or(|k| p.records().iter().all(|(kind, _)| k.iter().any(|x| x == kind)))
+        && (!accept
+            || unlimited
+            || admit_opened(&serde_json::json!({"kind": p.kind, "payload": p.payload}), entry, terms)
+                == Admission::Admitted)
+}
+
 /// §11.5 steps 1–8, in order, after the signature, binding, format and path checks.
 pub fn admit(header: &OperationHeader, author: &AuthorView, ns: &NamespaceView) -> Admission {
     let needed = match header.level {
@@ -718,6 +735,38 @@ impl RecordAuthority {
     pub fn with_modules(mut self, modules: crate::domain::ModuleRegistry) -> Self {
         self.modules = modules;
         self
+    }
+
+    /// Whether the law lets this record's author write it at the record's own date, as
+    /// a reader judges it, for a home that stores it. An error where that turns on a rule this
+    /// version cannot run. Yes for what only a reader that holds the other records can judge: one
+    /// that cites a later entry than this history has, and one a change of law may have kept.
+    pub fn law_on_record(&self, header: &OperationHeader) -> Result<bool> {
+        let Some(member) = self.member(&header.author) else {
+            return Ok(false);
+        };
+        let closed = self.state().retained_write(
+            &header.author,
+            &header.namespace,
+            header.level == Level::Propose,
+            header.authority,
+            header.created.1,
+            &header.digest(),
+            |_| None,
+        );
+        if header.authority > self.authority_seq() || member.revoked_seq.is_some() || closed.is_some() {
+            return Ok(true);
+        }
+        let needed = match header.level {
+            Level::Write => Access::Write,
+            Level::Propose => Access::Propose,
+        };
+        super::history::law::decided(self.state().member_answers_records_at(
+            &header.author,
+            &header.namespace,
+            needed,
+            header.created.1,
+        ))
     }
 
     pub(crate) fn modules(&self) -> &crate::domain::ModuleRegistry {
@@ -1891,10 +1940,8 @@ fn judge_candidate(
         Answer::No
     } else if member.revoked_seq.is_some() || interval.is_some() {
         Answer::Yes
-    } else if state.member_granted_at(&hd.author, false, hd.created.1) {
-        state.law_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
     } else {
-        Answer::No
+        state.member_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
     };
     if allowed != Answer::Yes {
         // A record that turns on a rule this version cannot run is held alone.
@@ -3198,12 +3245,8 @@ fn fold_proposals(
                 continue;
             };
             let may_write = auth.member(resolver).is_some_and(|m| {
-                m.record_entry_at(ns, r.authority).is_some_and(|e| {
-                    e.access >= Access::Write
-                        && e.kinds.as_ref().is_none_or(|k| {
-                            p.records().iter().all(|(kind, _)| k.iter().any(|x| x == kind))
-                        })
-                })
+                m.record_entry_at(ns, r.authority)
+                    .is_some_and(|e| may_resolve(p, e, &m.terms, accept))
             });
             let settles = may_settle(auth, p, resolver, accept, r.authority);
             // Its proposer may take it back, which holds until someone who may settles it, either way.

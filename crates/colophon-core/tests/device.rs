@@ -387,6 +387,28 @@ fn journey_follows_the_librarys_decisions_not_app_files() {
     assert_eq!(JourneyStep::BroughtIn.next_check(), None);
 }
 
+/// The journey over JSON, from a plan as the engine writes it: approval, then bringing in once the
+/// device may, then everything in.
+#[test]
+fn the_journey_steps_from_the_engines_plan() {
+    let step = |plan: serde_json::Value| -> serde_json::Value {
+        let input = serde_json::json!({
+            "decisions": {"choice": "bringIn", "bringing": false, "broughtIn": false},
+            "plan": plan, "keys": {"keyDevices": ["MacBook"]}, "nowMs": NOW});
+        let out = colophon_core::device::journey_step_json(&serde_json::to_vec(&input).expect("json"))
+            .expect("steps");
+        serde_json::from_slice(&out).expect("json")
+    };
+    let operations = serde_json::json!({"notes": {"item": 2}, "reading.books": {"item": 1}});
+    let asks = step(serde_json::json!({"operations": operations, "blockers": ["needs access"]}));
+    assert_eq!(asks["step"]["kind"], "approval");
+    assert_eq!(asks["step"]["route"]["names"][0], "MacBook");
+    let may = step(serde_json::json!({"operations": operations, "review": "r", "alreadyImported": 1}));
+    assert_eq!((&may["step"]["kind"], &may["canBringIn"]), (&"bringing".into(), &true.into()));
+    let done = step(serde_json::json!({"operations": operations, "review": "r", "alreadyImported": 3}));
+    assert_eq!(done["step"]["kind"], "broughtIn");
+}
+
 #[test]
 fn the_json_surface_round_trips_the_machine() {
     let input = serde_json::json!({"event": {"kind": "launch", "facts": {"records": {"present": false}}}, "nowMs": NOW});

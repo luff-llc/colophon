@@ -81,6 +81,9 @@ Namespace `machines` (disk care, Pressroom): one `fields` status record per buil
 | `delay.set` | Sets the amend delay and the veto validator | yes | "Make changes wait …" |
 | `namespace.add` | Declares a namespace and its kind documents | yes (it can be emptied, not undeclared) | not shown; done by the app that brings the data |
 | `kind.update` | Replaces a namespace's kind documents under the rules in the 0.6 design | yes | not shown |
+| `module.install` | Grants what a module's document asks for, each grant under the rules it names, to the key that does its work: a key let in gets an account of its own for it, as with `app.add`. The entry carries the rule documents. Kinds of record it brings are added first, by `namespace.add` or `kind.update` | yes, by `module.remove`; its records stay | "Install Scribe" |
+| `module.upgrade` | Puts a new version of the document in the place of the old one: the same key does its work, and settings stay where the new version still has them | yes, by `module.upgrade` again | "Update Scribe" |
+| `module.remove` | Drops the module's grants and its account. New epoch for what it could read. Its records and kinds stay | yes, by installing it again | "Remove Scribe" |
 | `law.adopt` | Any other law file, drafted and previewed with `colophon law draft` / `preview` | depends on the law | "Change the rules" (advanced screen only) |
 
 Guards from the model, applied to every law act:

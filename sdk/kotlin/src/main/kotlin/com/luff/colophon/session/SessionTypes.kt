@@ -89,12 +89,26 @@ sealed class SessionError(message: String, cause: Throwable? = null) : Exception
 /** A command is bound to the context and revision observed before the person's action began. */
 data class ObservedRevision(val context: String, val revision: Long)
 
+/** A record someone suggested ([ColophonSession.propose]), which waits until a person who may write there decides (spec §11.6).
+ * What it holds is the proposer's own words: show any name in it as someone else's, not as the library's. */
+data class Suggestion(val id: String, val namespace: String, val kind: String, val proposer: String, val payloadJson: String)
+
 /** One write: the namespace, the record kind and the JSON object payload, passed to the engine as written. */
 class DomainCommand(val namespace: String, val kind: String, val payloadJson: String) {
     init {
         if (Json.obj(payloadJson) == null) throw SessionError.InvalidCommand()
     }
+    /** Commands with typed payloads are extensions of this. */
+    companion object
 }
+
+/**
+ * A batch [ColophonSession.perform] stopped at the command at [index], which failed with [cause] (what performing it alone
+ * would have thrown). The commands before it are durable, and [receipts] holds theirs in order; that command and every one
+ * after it were not written. Retry from [index], with the session's new `observedRevision`.
+ */
+class BatchInterruption internal constructor(val receipts: List<WriteReceipt>, val index: Int, override val cause: Exception) :
+    Exception(cause.message, cause)
 
 sealed class WriteReceipt {
     /** The signed record is durable in this device's store. Homes receive it on the next exchange. */
@@ -203,6 +217,8 @@ class SessionConfiguration(
     val headQuorum: Int? = null,
     /** The clock in milliseconds, for tests. Everything the engine judges by time uses it. */
     val now: () -> Long = { System.currentTimeMillis() },
+    /** Runs this session's background work, within the app's budget. Null: the session's own, with no budget. */
+    val scheduler: LibraryScheduler? = null,
 ) {
     val libraryNamespaces: List<String> = libraryNamespaces ?: namespaces
 }
@@ -377,6 +393,8 @@ data class SessionState(
     val duties: HostDuties = HostDuties(),
     val syncState: HomeSyncState = HomeSyncState.Disabled,
     val lastSyncedMs: Long? = null,
+    /** When the last exchange that every home took whole began: what was in the library before then is at its homes. */
+    val sentUpToMs: Long? = null,
     val homeFaults: List<HomeFault> = listOf(),
     val homeIssues: List<HomeIssue> = listOf(),
     val combinedInto: LibrarySuccessor? = null,

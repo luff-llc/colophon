@@ -146,6 +146,7 @@ mod lost;
 pub(crate) use lost::HeldRecords;
 pub use lost::{CameSecond, LostChange};
 pub use law_view::LawView;
+mod modules;
 mod create;
 mod derived;
 mod files;
@@ -164,9 +165,9 @@ pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
 pub use action::{
-    admitted_request, new_key_statement, proven_key, read_offered_key, ActionInfo, Admission,
-    CallTarget, Finished, HomeCall, HomeRequestFetched, LawChange, LawEvidence, LawStatement,
-    PendingAction, SignerChoice, UnprovenKey,
+    admitted_request, check_added_roles, new_key_statement, proven_key, read_offered_key, ActionInfo,
+    Admission, CallTarget, Finished, HomeCall, HomeRequestFetched, LawChange, LawEvidence,
+    LawStatement, PendingAction, SignerChoice, UnprovenKey,
 };
 #[cfg(feature = "v5-writers")]
 pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
@@ -580,7 +581,9 @@ fn union(into: &mut Objects, from: &Objects) -> bool {
         }
         dst.sort();
     }
-    grew
+    let before = into.libraries.clone();
+    into.libraries.extend(&from.libraries);
+    grew || into.libraries != before
 }
 /// Held heads above which the account prunes them ([`prune_heads`]): half of what a view takes
 /// ([`crate::v05::calls::MAX_VIEW_HEADS`]), so pruning, and the replay it costs, is rare.

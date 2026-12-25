@@ -2122,15 +2122,19 @@ actor SessionWorker {
         try await runAct("member.link", arguments: arguments, owner: engine, custody: owner.custody, ownerID: owner.keyID)
     }
 
-    /// Which apps open a library, and which is the default, is written only by the owner's own devices
-    /// (`kinds/library.kinds.json`). A device that holds the owner's key says so itself (`member.link`), once, when it is
-    /// about to write that or to answer a suggestion of it. Any other device is refused by the engine, or suggests it.
-    /// A library whose own kinds ask for nobody in particular, as those from before 1.0 do, needs no mark.
-    private func markOwnersDevice(_ engine: ColophonEngine) async throws {
+    /// The sections a library keeps for its owner's devices.
+    private static let owners: Set<String> = ["library", "library.translations"]
+    /// Which apps open a library, which is the default, and its translations are written only by the owner's own devices
+    /// (`kinds/library.kinds.json`). A device that holds the owner's key says so itself (`member.link`) when it is about
+    /// to write that or to answer a suggestion there, yes or no, once for each key: the mark ends with the key that made it.
+    /// Any other device is refused by the engine, or suggests it. A library whose own kinds ask for nobody in particular,
+    /// as those from before 1.0 do, needs no mark.
+    private func markOwnersDevice(_ namespace: String, _ engine: ColophonEngine) async throws {
         guard let member = memberID, let ownerID = try? await KeyCustody.keyID(of: ownerController),
               try await engine.run({ engine in
-                  try Self.ownersWriteApps(engine.namespacesJson()) && engine.memberLinkProofJson(member: member) == nil
-                      && engine.controllers().contains { $0.id == ownerID }
+                  // Where the write would be refused anyway, as in a library that lacks the section, nothing is signed for it.
+                  try engine.writeDenial(namespace: namespace) == nil
+                      && engine.ownersMark(member: member, key: ownerID, namespace: namespace) == "needed"
               }) else { return }
         // A library from before 1.0 needs an address in the link, and one with no home has none to give.
         let home = try await engine.run { try $0.homes().first(where: { $0.primary })?.endpoints.first }.map(Self.base) ?? ""
@@ -3004,15 +3008,6 @@ actor SessionWorker {
         guard !names.contains(where: { $0.isEmpty }) else { throw CocoaError(.coderReadCorrupt) }
         return Set(names)
     }
-    /// Whether the kinds of `library` that this library declared leave a field to the owner's devices.
-    nonisolated static func ownersWriteApps(_ json: String) throws -> Bool {
-        struct Rules: Decodable { let writers: [String: [String]]? }
-        struct Kind: Decodable { let rules: Rules? }
-        struct Declaration: Decodable { let namespace: String; let kinds: [Kind] }
-        return try JSONDecoder().decode([Declaration].self, from: Data(json.utf8))
-            .filter { $0.namespace == "library" }.flatMap(\.kinds)
-            .contains { $0.rules?.writers?.values.contains { $0.contains("controllers") } ?? false }
-    }
     nonisolated static func declarationsJSON(_ catalog: [CatalogNamespace]) throws -> String {
         let items: [[String: Any]] = try catalog.map {
             guard let kinds = try JSONSerialization.jsonObject(with: Data($0.kindsJSON.utf8)) as? [Any] else { throw SessionError.invalidCommand }
@@ -3455,7 +3450,7 @@ actor SessionWorker {
             let change = ingress?.id ?? queued
             if let change, let operation = try stored([change])[change] { return (.saved(operationID: operation), await settled()) }
             let claimedMs = claimed.map { Int64(($0.timeIntervalSince1970 * 1000).rounded(.down)) }
-            if command.namespace == "library" { try await markOwnersDevice(engine) }
+            if Self.owners.contains(command.namespace) { try await markOwnersDevice(command.namespace, engine) }
             let written: Written
             do { written = try await sign(command, claimedMs: claimedMs, engine: engine, custody: custody) }
             catch { if !Self.leavesEngineUnchanged(error) { await discard(engine) }; throw error }
@@ -3876,7 +3871,7 @@ actor SessionWorker {
             let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [namespace])
             guard configuration.namespaces.contains(namespace), configuration.access.contains(.write),
                   !proposals.isEmpty, proposals.count <= 64 else { throw SessionError.invalidCommand }
-            if namespace == "library" { try await markOwnersDevice(engine) }
+            if Self.owners.contains(namespace) { try await markOwnersDevice(namespace, engine) }
             let written: Written
             do {
                 written = try await engine.execute(custody: custody) { engine in

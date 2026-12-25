@@ -28,6 +28,8 @@ export interface RecordMedium {
   write(writes: readonly MediumWrite[]): Promise<void>;
   /** Wake-up hints when something changes (this medium's own writes included). A hint carries nothing: list again. */
   changes(listener: () => void): () => void;
+  /** For a medium that answers from memory: takes in what other tabs stored, before `listing` is believed. */
+  reload?(): Promise<void>;
   close?(): void;
 }
 

@@ -367,6 +367,7 @@ fn answer(case: &Value) -> Value {
         entries: envelopes(case.get("entries")),
         pending: envelopes(case.get("receipts")),
         heads: envelopes(case.get("heads")),
+        ..Objects::default()
     };
     let verdict = verify_history(&objects, &Persisted::from_libraries(&libraries), now);
     // The order in which entries arrive never matters.

@@ -21,9 +21,14 @@ A rule's document, which a law names by the SHA-256 of its canonical text:
 
 It is never told who asks: the law around the rule says that.
 
+For a record, the time of the act is the date the record carries, which its writer sets. A rule about
+time therefore binds a key that dates its records truthfully, and no other. For a call to a home it is
+the home's clock, and for a change of the law the entry's date, which is checked.
+
 The answer is **no** if no policy allows it, if a policy fails while it runs, or past a limit: 4,096
 bytes of source, 512 words and signs, brackets 16 deep, 4,096 bytes of settings, 1,024 bytes of an
 act's or an account's name. A policy with a slot (`?principal`) is a no too. The answer is
-**cannot tell** if the source does not read, because a later Cedar 4 may read it. Cedar is pinned to
+**cannot tell** if the source does not read, because a later Cedar 4 may read it. So it is where more than
+64 rules could turn one question of a law: the core then runs none of them. Cedar is pinned to
 one release. `conformance/cedar-4.json` holds the answers that must not change when that moves; it is
 data any other engine can be tested on.

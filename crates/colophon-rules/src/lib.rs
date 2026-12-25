@@ -43,7 +43,12 @@ pub const MAX_SETTINGS: usize = 4096;
 pub const MAX_NAME: usize = 1024;
 
 /// Enough for any source within the limits, in a debug build too.
+#[cfg(any(debug_assertions, not(target_arch = "wasm32")))]
 const STACK: usize = 32 * 1024 * 1024;
+/// A module's memory never shrinks, and a home drops one that grew too large, so an optimized
+/// module takes no more than several times what the deepest source uses.
+#[cfg(all(not(debug_assertions), target_arch = "wasm32"))]
+const STACK: usize = 4 * 1024 * 1024;
 
 /// What a rule is asked: may this act be done, on this account, now?
 #[derive(Clone, Copy, Debug)]

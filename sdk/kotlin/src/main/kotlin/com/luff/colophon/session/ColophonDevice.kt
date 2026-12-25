@@ -69,7 +69,8 @@ interface DeviceSibling {
 class DeviceSiblingAnswers(private val notes: DeviceNoteStore, private val medium: RecordMedium, private val now: () -> Long = { System.currentTimeMillis() }) {
     fun note(): DeviceNote? = notes.read()
     fun authority(account: String): Map<String, ByteArray> =
-        if (notes.read()?.account == account) DeviceAuthority.files(medium, account, now()) else mapOf()
+        // The records say which library they are. An app that moved on from it still tells the others what became of it.
+        if (notes.read() != null) DeviceAuthority.files(medium, account, now()) else mapOf()
 }
 
 /**
@@ -95,8 +96,19 @@ class DeviceApp(
     val siblings: suspend () -> List<DeviceSibling> = { listOf() },
     val homeTransport: HomeTransport? = null,
     val now: () -> Long = { System.currentTimeMillis() },
+    /** The one owner of the library's background work in this process ([Library] sets its mode). */
+    val scheduler: LibraryScheduler = LibraryScheduler(),
+    /**
+     * Where this app keeps the records of a second library ([DeviceLibraryFlow.useExistingLibrary]) beside its own:
+     * app-private storage, one place per library ID.
+     */
+    val otherLibraryMedium: (String) -> RecordMedium = { library -> FolderMedium(File(File(privateDirectory, "Libraries/$library"), "records")) },
 ) {
     val memberLabel: String get() = "$appName on $deviceLabel"
+
+    /** This app over another library's records on this device: the same key, its own files and note. */
+    internal fun over(medium: RecordMedium, directory: File, notes: DeviceNoteStore) = DeviceApp(appName, deviceLabel, namespaces,
+        libraryNamespaces, medium, directory, memberKeys, deviceSecrets, notes, siblings, homeTransport, now, scheduler, otherLibraryMedium)
 
     /** This app's member key's ID: what the library knows this app by. */
     internal suspend fun memberKeyId(): String = KeyCustody.keyId(memberKeys)
@@ -104,10 +116,12 @@ class DeviceApp(
     internal fun configuration(note: DeviceNote?, owner: AsyncKeyProvider, home: HomeConfiguration? = note?.home?.let {
         HomeConfiguration(it, note.homeLabel, transport = homeTransport) }, recoveryKeys: AsyncKeyProvider? = null,
                                additional: List<AdditionalController> = listOf()) =
-        SessionConfiguration(memberLabel = memberLabel, memberKind = AccountMemberKind.DEVICE, namespaces = namespaces,
-            libraryNamespaces = libraryNamespaces, medium = medium, privateDirectory = privateDirectory, keys = memberKeys,
+        // Every app keeps its own decisions in the library it opens, whatever else it asks for.
+        SessionConfiguration(memberLabel = memberLabel, memberKind = AccountMemberKind.DEVICE,
+            namespaces = (namespaces + DeviceRecordsTerms.DEVICE_NAMESPACE).distinct(),
+            libraryNamespaces = (libraryNamespaces + DeviceRecordsTerms.DEVICE_NAMESPACE).distinct(), medium = medium, privateDirectory = privateDirectory, keys = memberKeys,
             ownerController = owner, recoveryKeys = recoveryKeys, homes = listOfNotNull(home), createWithoutHome = home == null,
-            additionalControllers = additional, deviceSecrets = deviceSecrets, now = now)
+            additionalControllers = additional, deviceSecrets = deviceSecrets, now = now, scheduler = scheduler)
 }
 
 /** What [ColophonDevice.openOwn] found: this app's library open, or this app not let in yet. */
@@ -156,6 +170,7 @@ object ColophonDevice {
             // Each app's own owner key made its library; an app let in by the passkey signs owner steps with it.
             hasOwnerKey = saved?.passkey == null,
             testLibrary = testLibrary,
+            unfinishedLibrary = saved == null && local != null && madeHere(app) == local,
             inLibraries = choices.map { it.note.account to it.apps },
             notAnswering = if (answers.complete) listOf() else answers.silent.ifEmpty { listOf(UNKNOWN_APP) },
             quietPasskeyCheck = false,
@@ -250,7 +265,8 @@ object ColophonDevice {
      * Creates a library with this app as its first member and [owner] as its controller, appointing [home] when given:
      * on Android the creating app's own non-exportable owner key (`AndroidDevice.ownerKeys`), so the library is made
      * without a prompt, as on Apple; the passkey is added after ([addPasskey]), with the library ID as its user handle.
-     * Refused when this app or another LUFF app on the device is already in a library.
+     * Refused when this app or another LUFF app on the device is already in a library. A library this app made whose
+     * set-up stopped, or that has no note yet, is finished instead of a second one being made.
      */
     suspend fun create(app: DeviceApp, home: HomeConfiguration?, owner: AsyncKeyProvider, recoveryKeys: AsyncKeyProvider? = null,
                        additionalControllers: List<AdditionalController> = listOf()): ColophonSession =
@@ -264,25 +280,33 @@ object ColophonDevice {
     internal suspend fun create(app: DeviceApp, home: HomeConfiguration?, owner: AsyncKeyProvider, recoveryKeys: AsyncKeyProvider? = null,
                                 additionalControllers: List<AdditionalController> = listOf(), expires: LibraryExpirySpec?,
                                 evenIfAppsSilent: Boolean = false): ColophonSession {
-        if (app.notes.read() != null || hasAuthority(app.medium)) throw SessionError.DestinationChanged()
-        val answers = answers(app)
-        if (answers.notes.isNotEmpty()) throw SessionError.DestinationChanged()
-        if (!answers.complete && !evenIfAppsSilent) throw AppsNotAnsweringException(answers.silent)
+        if (app.notes.read() != null) throw SessionError.DestinationChanged()
+        val finishing = hasAuthority(app.medium)
+        if (finishing) {
+            if (madeHere(app) != DeviceAuthority.localLibrary(app.medium, app.now())) throw SessionError.DestinationChanged()
+        } else {
+            val answers = answers(app)
+            if (answers.notes.isNotEmpty()) throw SessionError.DestinationChanged()
+            if (!answers.complete && !evenIfAppsSilent) throw AppsNotAnsweringException(answers.silent)
+        }
         if (home != null && !home.isAllowed) throw SessionError.InsecureHome()
         val session = ColophonSession(app.configuration(null, owner, home, recoveryKeys, additionalControllers))
         try {
             session.create(expires)
             val account = session.libraryId
-            // The first sync may already be refreshing it.
-            val made = session.phase == SessionPhase.Ready || session.phase == SessionPhase.Refreshing
-            if (!made || account == null) throw SessionError.NotReady()
+            // Made once its set-up is done: whether the first sync reached the home yet does not matter.
+            if (account == null || session.phase == SessionPhase.NoLibrary || session.setupPending()) throw SessionError.NotReady()
             if (app.notes.read() != null) throw SessionError.DestinationChanged()
             val passkey = if (owner.form == com.luff.colophon.SignForm.WEBAUTHN) KeyCustody.keyId(owner) else null
             val endpoint = if (expires == null) home?.endpoint else {
                 session.homes.singleOrNull()?.endpoints?.singleOrNull() ?: throw SessionError.NoHome()
             }
-            app.notes.write(DeviceNote(account, endpoint, home?.label ?: "", passkey))
-            return session
+            val note = DeviceNote(account, endpoint, home?.label ?: "", passkey)
+            app.notes.write(note)
+            if (!finishing) return session
+            // Opened again by its note, as at every launch from now on.
+            session.shutdown()
+            return restore(app, app.configuration(note, owner), note)
         } catch (e: Exception) {
             session.shutdown()
             throw e
@@ -392,6 +416,10 @@ object ColophonDevice {
     /** The most complete of the notes that name one library. */
     private fun agreedNote(notes: List<DeviceNote>): DeviceNote =
         notes.firstOrNull { it.home != null && it.passkey != null } ?: notes.firstOrNull { it.home != null } ?: notes.first()
+
+    /** The library this app made itself and has not left, from its session journal. */
+    private fun madeHere(app: DeviceApp): String? =
+        SessionJournal.read(SessionJournal.file(app.privateDirectory))?.takeIf { it.madeHere && !it.left }?.account
 
     internal fun hasAuthority(medium: RecordMedium) = medium.listing().any { it.path.startsWith("authority/") }
 
