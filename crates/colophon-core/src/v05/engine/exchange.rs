@@ -2162,7 +2162,7 @@ impl<S: RecordSource> Engine<S> {
             if hides && !std::mem::replace(&mut self.home_mut(home).asked_past_head, true) {
                 let h = self.home_mut(home);
                 h.queue.clear();
-                h.head_seq = None;
+                h.accepted_head = None;
                 h.phase = Phase::PushAuthority;
                 self.plan(home, "", Phase::PullAuthority)?;
                 return Ok(report);

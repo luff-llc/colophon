@@ -31,6 +31,7 @@ use crate::mcp::{Called, Library, MemberTools, Server, Surface};
 use crate::through::{Answered, Door, Through};
 use colophon_agent::Brief;
 use colophon_core::domain::Spec;
+use colophon_core::gateway::mcp::{chat_names, from_chat, pairing_tools};
 use colophon_core::gateway::{
     self, AccessState, Allowed, ChatAccess, Deferred, Drbg, GatewayCall, GatewayDevice, GatewayError,
     GatewayEvent, GatewayResult, GatewayStore, Identity,
@@ -724,21 +725,36 @@ pub fn answer_call(
     call: &GatewayCall,
     namespaces: Option<&[String]>,
 ) -> Option<Value> {
-    Server::initialized(PairingTools { member, call, namespaces }).handle(&call.body)
+    Server::initialized(PairingTools { member, call, namespaces, left_out: Vec::new() }).handle(&call.body)
 }
 
 struct PairingTools<'m, 'env> {
     member: &'m mut MemberTools<'env>,
     call: &'m GatewayCall,
     namespaces: Option<&'m [String]>,
+    left_out: Vec<String>,
 }
 
 impl Surface for PairingTools<'_, '_> {
     fn list(&mut self) -> Vec<Spec> {
-        self.member.offered_to(self.call, self.namespaces)
+        let offered = chat_names(&self.member.offered_to(self.call, self.namespaces));
+        for why in &offered.left_out {
+            self.member.env.say(&format!("a tool this chat app isn't offered: {why}"));
+        }
+        self.left_out = offered.left_out;
+        offered.tools
+    }
+
+    fn left_out(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.left_out)
     }
 
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called {
+        // What it is offered comes first: only among those is a name sure to mean one tool.
+        let mut all = self.member.session.tools();
+        all.extend(self.member.agent_for(self.call));
+        let offered = pairing_tools(&all, self.call.from.allowed.propose, self.namespaces);
+        let tool = from_chat(&offered, tool).or_else(|| from_chat(&all, tool)).map_or(tool, |t| t.name.as_str());
         self.member.dispatch(tool, input, request_id, Some((self.call, self.namespaces)))
     }
 }
@@ -1263,8 +1279,8 @@ impl Wire<'_> {
     }
 }
 
-const OLDER_RELAY: &str = "This relay doesn't say that it knows this Colophon's sign-in, so it may be older. Chat apps that \
-    have access go on. If a new one stops at signing in, the relay has to be updated first.";
+const OLDER_RELAY: &str = "Connected. Chat apps that have access keep working. This relay hasn't announced the newer sign-in yet, \
+    so a new chat app may have to wait for the relay's update before it can finish signing in. Nothing needs fixing here.";
 
 /// The relay's word on paid access, as a person reads it.
 fn access_words(a: &ChatAccess) -> String {
