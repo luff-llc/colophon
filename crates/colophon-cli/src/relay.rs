@@ -32,6 +32,7 @@ use crate::through::{Answered, Door, Through};
 use colophon_agent::Brief;
 use colophon_core::domain::Spec;
 use colophon_core::gateway::mcp::{chat_names, from_chat, pairing_tools};
+use colophon_core::v05::suggest;
 use colophon_core::gateway::{
     self, AccessState, Allowed, ChatAccess, Deferred, Drbg, GatewayCall, GatewayDevice, GatewayError,
     GatewayEvent, GatewayResult, GatewayStore, Identity,
@@ -363,8 +364,8 @@ fn trim_suggestions(pairings: &Pairings) -> CliResult<()> {
     GatewayStore::replace(pairings, SUGGESTED, &kept[newer..]).map_err(cli)
 }
 
-/// Suggestions as they are shown, each with the chat app that made it (`chatApp`) where a server on this computer
-/// knows. Its name is only what it calls itself, and is marked so.
+/// Suggestions as they are shown, each with the chat app that made it (`chatApp`) where the suggestion or a server on
+/// this computer says. Its name is only what it calls itself, and is marked so.
 pub(crate) fn with_chat_apps(env: &Env, account: &str, all: &[colophon_core::v05::account::ProposalInfo]) -> CliResult<Vec<Value>> {
     let mut known = BTreeMap::new();
     if !all.is_empty() {
@@ -375,8 +376,11 @@ pub(crate) fn with_chat_apps(env: &Env, account: &str, all: &[colophon_core::v05
     all.iter()
         .map(|p| {
             let mut v = serde_json::to_value(p).map_err(|e| CliError::local(e.to_string()))?;
-            if let Some(app) = known.get(&p.id) {
-                v["chatApp"] = app.clone();
+            // One of several records says itself which chat app it was made for.
+            let from = &p.payload["from"];
+            let said = (p.kind == suggest::KIND && from.is_object()).then(|| json!({"id": from["pairing"], "callsItself": from["name"]}));
+            if let Some(app) = said.or_else(|| known.get(&p.id).cloned()) {
+                v["chatApp"] = app;
             }
             Ok(v)
         })

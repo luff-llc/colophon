@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ColophonKit
 @testable import ColophonSession
 
 /// The shared catalog: the copy in `LibraryCatalog` matches `kinds/`, and a device holding the library's own key declares
@@ -131,6 +132,29 @@ import Testing
         func grant(_ id: String) throws -> AccountGrant { try #require(owner.session.members.first { $0.id == id }?.grant) }
         #expect(try grant(current).writable.contains(devices), "the other device still gets its own records")
         #expect(try grant(ended).namespaces == ["reading.saved"], "its access ended, so nothing is added")
+    }
+
+    /// A change the kind's rules don't take says nothing about the library: the next one is made as before.
+    @Test func aChangeThatBreaksARuleLeavesTheSessionOpen() async throws {
+        let device = Device(namespaces: ["reading.saved", "connections"], libraryNamespaces: ["reading.saved", "connections"])
+        let session = device.session
+        await session.create()
+        try #require(session.phase == .ready)
+        let kinds = ##"[{"name":"task","version":2,"merge":"fields","maxBytes":120,"required":["status"],"fields":{"status":{"type":"string"}},"rules":{"transitions":{"status":{"":["open"],"open":["done"]}}}}]"##
+        try await session.ensureCatalog([CatalogNamespace(namespace: "connections", kindsJSON: kinds)])
+        func put(_ status: String) async throws {
+            try await session.perform(DomainCommand(namespace: "connections", kind: "task", payload: ["id": "x", "status": status]),
+                                      observed: session.observedRevision)
+        }
+        try await put("open")
+        do {
+            try await put("lost")
+            Issue.record("the rule let it through")
+        } catch ColophonError.refused(_, let reason, _) {
+            #expect(reason == "rule")
+        }
+        #expect(session.hasUsableContent)
+        try await put("done")
     }
 
     @Test func aPasskeyOwnerIsNeverAsked() async throws {

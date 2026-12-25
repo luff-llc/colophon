@@ -44,6 +44,7 @@ use super::history::law::Retained;
 use super::history::{verify_history, MemberRecord, Objects, Persisted, State, Stop};
 use super::ids::{is_key_id, AccountId};
 use super::signature::RawEnvelope;
+use super::suggest;
 use super::terms::{valid_namespace, Access};
 use super::vault::{EcdhOutput, SealedBox, VaultPublic, VaultSeed};
 use super::{bad_signature, malformed, require, Failure, Reason, Result, Unknown};
@@ -400,6 +401,14 @@ pub fn admit_opened(
         .get("kind")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    // A suggestion of several records asks for the right to suggest each of them, and for no other.
+    if kind == suggest::KIND {
+        let each = plaintext["payload"]["children"].as_array().into_iter().flatten();
+        return each
+            .map(|child| admit_opened(child, entry, terms))
+            .find(|admission| *admission != Admission::Admitted)
+            .unwrap_or(Admission::Admitted);
+    }
     if entry
         .kinds
         .as_ref()
@@ -435,8 +444,8 @@ pub fn admit_opened(
     }
 }
 
-/// Whether a member may answer a proposal (§11.6): it may write the proposal's kind there, and to
-/// accept it, exactly what the proposal says.
+/// Whether a member may answer a proposal (§11.6): it may write each kind the proposal holds there, and
+/// to accept it, exactly what the proposal says.
 pub(crate) fn may_resolve(
     p: &ProposalStatus,
     entry: &super::terms::RecordsEntry,
@@ -445,7 +454,7 @@ pub(crate) fn may_resolve(
 ) -> bool {
     let unlimited = entry.kinds.is_none() && terms.conditions().is_none();
     entry.access >= Access::Write
-        && entry.kinds.as_ref().is_none_or(|k| k.contains(&p.kind))
+        && entry.kinds.as_ref().is_none_or(|k| p.records().iter().all(|(kind, _)| k.iter().any(|x| x == kind)))
         && (!accept
             || unlimited
             || admit_opened(&serde_json::json!({"kind": p.kind, "payload": p.payload}), entry, terms)
@@ -1067,7 +1076,7 @@ impl RecordAuthority {
                 .is_some_and(|kind| !kind.readable())
         };
         newer(plaintext)
-            || (plaintext["kind"] == crate::imports::BATCH_KIND
+            || ([crate::imports::BATCH_KIND, suggest::KIND].iter().any(|kind| plaintext["kind"] == *kind)
                 && plaintext["payload"]["children"]
                     .as_array()
                     .is_some_and(|children| children.iter().any(newer)))
@@ -1636,6 +1645,15 @@ pub struct ProposalStatus {
     /// not write the kind, or its clock does not exceed the proposal's).
     pub ignored: Vec<String>,
 }
+impl ProposalStatus {
+    /// Each record it would write, by kind and payload: those of a suggestion of several, or its own.
+    pub fn records(&self) -> Vec<(&str, &Value)> {
+        if self.kind == suggest::KIND {
+            return suggest::children(&self.payload).into_iter().map(|child| (child.kind, child.payload)).collect();
+        }
+        vec![(&self.kind, &self.payload)]
+    }
+}
 /// A resolution naming a proposal the reader lacks: held for it (§11.6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldResolution {
@@ -2062,6 +2080,14 @@ fn judge_candidate(
                             if auth.state.is_v1()
                                 && pt["kind"] == crate::imports::BATCH_KIND
                                 && crate::imports::read_batch(&hd.namespace, hd.level == Level::Propose, &pt["payload"]).is_err() =>
+                        {
+                            j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
+                        }
+                        Some(pt)
+                            if auth.state.is_v1()
+                                && pt["kind"] == suggest::KIND
+                                && (hd.level != Level::Propose
+                                    || suggest::read(&pt["payload"], auth.kinds(&hd.namespace).is_some()).is_err()) =>
                         {
                             j.outcome = Outcome::Refused(Reason::InvalidPayload.as_str());
                         }
@@ -3141,9 +3167,11 @@ pub(crate) fn may_settle(
         controller: state.member_is_controller_at(resolver, authority),
         unsettled: false,
     };
-    state
-        .kind_at(&p.namespace, &p.kind, authority)
-        .is_none_or(|kind| kind.may_settle(&p.payload, by))
+    p.records().iter().all(|(kind, payload)| {
+        state
+            .kind_at(&p.namespace, kind, authority)
+            .is_none_or(|kind| kind.may_settle(payload, by))
+    })
 }
 
 /// The §11.6 fold over the admitted, authenticated records.

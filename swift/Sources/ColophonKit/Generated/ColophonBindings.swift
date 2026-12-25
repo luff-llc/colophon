@@ -1878,6 +1878,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func resealBlobChunk(namespace: String, digest: String, index: UInt64, plaintext: Data) throws  -> BlobChunk
     
     /**
+     * What a yes to a waiting suggestion of several records (`colophon.suggest`) would do now (JSON array): a row
+     * for each record in order, with `id`, `kind`, `payload`, `before` (the record as it is, for an undo) and
+     * `skipped`. Where one can't be, its row is the last and says why in `refused`; a yes is then refused too.
+     */
+    func reviewSuggestionJson(namespace: String, id: String) throws  -> String
+    
+    /**
      * The revision of a namespace's fold.
      */
     func revision(namespace: String) throws  -> UInt64
@@ -3817,6 +3824,22 @@ open func resealBlobChunk(namespace: String, digest: String, index: UInt64, plai
         FfiConverterString.lower(digest),
         FfiConverterUInt64.lower(index),
         FfiConverterData.lower(plaintext),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What a yes to a waiting suggestion of several records (`colophon.suggest`) would do now (JSON array): a row
+     * for each record in order, with `id`, `kind`, `payload`, `before` (the record as it is, for an undo) and
+     * `skipped`. Where one can't be, its row is the last and says why in `refused`; a yes is then refused too.
+     */
+open func reviewSuggestionJson(namespace: String, id: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_review_suggestion_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(namespace),
+        FfiConverterString.lower(id),uniffiCallStatus
     )
 })
 }
@@ -24346,6 +24369,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_reseal_blob_chunk() != 61503) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_review_suggestion_json() != 39135) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_revision() != 44890) {

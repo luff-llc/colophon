@@ -559,6 +559,12 @@ import Observation
     public func suggestions(in namespace: String) async throws -> [Suggestion] {
         await restore(); return try await worker.suggestions(namespace: namespace)
     }
+    /// What accepting a suggestion of several records (its kind is `colophon.suggest`) would do now, as a JSON array: a
+    /// row for each record in order, with `id`, `kind`, `payload`, `before` (the record as it is, for an undo) and
+    /// `skipped`. If one can't be, its row is the last and says why in `refused`, and accepting is refused too.
+    public func review(_ suggestion: Suggestion) async throws -> Data {
+        await restore(); return try await worker.review(suggestion)
+    }
     /// Accepts or declines `suggestions` (all in one namespace) with this member's write access. Accepting folds each as the
     /// suggester's own change; declining leaves it unfolded. Either way it no longer waits.
     public func resolve(_ suggestions: [Suggestion], accept: Bool, observed: ObservedRevision) async throws {
@@ -1456,6 +1462,9 @@ import Observation
                 guard let self, canPublish(lease, generation) else { return }
                 await refresh()
             }
+        case ColophonError.refused(_, "rule", _), ColophonError.refused(_, "outdated", _):
+            // The kind's rules don't take this change. Nothing was signed, and nothing is wrong with the library.
+            lastError = error.localizedDescription
         case is ColophonError, is StorageError, is SessionKeyFailure, is KeyCustodyError:
             commandFailureRevision &+= 1
             fail(error)

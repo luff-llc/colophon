@@ -36,6 +36,7 @@ use colophon_core::v05::member_link::{verify_at_home, MemberLink};
 use colophon_core::v05::names;
 use colophon_core::v05::pairing::{check_of_request, request_check, scanned_request, FailureLimiter};
 use colophon_core::v05::slots::SlotPlan;
+use colophon_core::v05::suggest;
 use colophon_core::v05::terms::valid_namespace;
 use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::format_date;
@@ -4977,21 +4978,48 @@ fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<
         None => s.member.namespaces.clone(),
     };
     let all = readable_proposals(&s, &spaces);
-    let value = crate::relay::with_chat_apps(env, &s.member.account, &all)?;
-    let lines: Vec<String> = all
-        .iter()
-        .zip(&value)
-        .map(|(p, v)| {
-            let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
-            format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default())
-        })
-        .collect();
+    let mut value = crate::relay::with_chat_apps(env, &s.member.account, &all)?;
+    let mut lines = Vec::new();
+    for (p, v) in all.iter().zip(&mut value) {
+        let app = v["chatApp"]["callsItself"].as_str().map(|n| format!("  from a chat app that calls itself {n:?} ({})", v["chatApp"]["id"].as_str().unwrap_or("?")));
+        lines.push(format!("{}  {}  {}  {}{}", p.id, p.namespace, p.kind, p.state, app.unwrap_or_default()));
+        if p.kind == suggest::KIND && p.state == "pending" {
+            let account = s.engine.account();
+            // Its own suggestion is shown to a key that doesn't read the section, without what is there now.
+            let review = account.may_read(&p.namespace).then(|| account.review_suggestion(&p.namespace, &p.id)).transpose()?;
+            lines.extend(suggestion_lines(&p.payload, review.as_deref().unwrap_or_default()));
+            if let Some(review) = review {
+                v["review"] = json!(review);
+            }
+        }
+    }
     let text = if lines.is_empty() {
         "No proposals.".to_string()
     } else {
         lines.join("\n")
     };
     Ok(ok(json!({"ok": true, "proposals": value}), text))
+}
+
+/// A waiting suggestion of several records, as a person reads it before answering: its list, each record in order, and what stops it now. The suggester wrote every text in it.
+fn suggestion_lines(payload: &Value, review: &[Value]) -> Vec<String> {
+    let text = |v: &Value| crate::words::plain(&v.as_str().map_or_else(|| v.to_string(), str::to_owned)).replace(['\n', '\t'], " ");
+    let mut lines = Vec::new();
+    if let title @ Value::String(_) = &payload["list"]["title"] {
+        lines.push(format!("    list: {}", text(title)));
+    }
+    let children = payload["children"].as_array().into_iter().flatten();
+    for (at, child) in children.enumerate() {
+        let row = review.get(at).unwrap_or(&Value::Null);
+        let note = match (&row["refused"], row["skipped"] == true, row["before"].is_object()) {
+            (why, ..) if !why.is_null() => format!("  stops it all: {} {}", text(&why["code"]), text(&why["detail"])),
+            (_, true, _) => "  there already, left as it is".to_owned(),
+            (_, _, true) => format!("  was {}", text(&row["before"]["value"])),
+            _ => String::new(),
+        };
+        lines.push(format!("    {}. {}  {}{note}", at + 1, text(&child["kind"]), text(&child["payload"])));
+    }
+    lines
 }
 
 fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -> CliResult<Reply> {

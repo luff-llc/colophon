@@ -1636,10 +1636,10 @@ pub fn prepare_resolution(
             })
         });
         require_ok(may, Failure::Refused(Reason::NotGranted))?;
-        require(
+        require_ok(
             (!accept && p.proposer == author)
                 || may_settle(&auth, p, author, accept, auth.authority_seq()),
-            "writers: this member may not answer a proposal for what others write",
+            Failure::Rule("writers: this member may not answer a proposal for what others write".into()),
         )?;
         highest_named = highest_named.max(p.clock);
     }

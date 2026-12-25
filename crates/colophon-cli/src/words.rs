@@ -140,6 +140,7 @@ pub fn reason(code: &str) -> Option<&'static str> {
                       COLOPHON_PROVISION_TOKEN to the code from the page where you rent the home, \
                       and run this again.",
         "conflict" => "Something else changed the same thing at the same time. Look again, then retry.",
+        "outdated" => "Someone else changed this record first. Read it again before deciding.",
         "invalidPayload" => "That isn't in the shape this part of the library takes.",
         "malformed" => "That isn't something this program can read.",
         "awaitingApproval" => "This key is still waiting to be let in.",

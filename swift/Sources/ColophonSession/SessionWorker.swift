@@ -3370,7 +3370,7 @@ actor SessionWorker {
         try await gated {
             let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [command.namespace])
             guard configuration.proposeNamespaces.contains(command.namespace) || configuration.namespaces.contains(command.namespace),
-                  command.payload.count <= 256 * 1024 else { throw SessionError.invalidCommand }
+                  command.payload.count <= (command.kind == "colophon.suggest" ? 1024 : 256) * 1024 else { throw SessionError.invalidCommand }
             if let chat {
                 let proposal = try await proposeTool(command, chat: chat, engine: engine, custody: custody)
                 return (.paired(proposal), await settled())
@@ -3673,6 +3673,11 @@ actor SessionWorker {
             let payload = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys])
             return Suggestion(id: id, namespace: namespace, kind: kind, proposer: proposer, payload: payload)
         }
+    }
+    func review(_ suggestion: Suggestion) async throws -> Data {
+        guard let engine else { throw SessionError.notReady }
+        let (namespace, id) = (suggestion.namespace, suggestion.id)
+        return Data(try await engine.run { try $0.reviewSuggestionJson(namespace: namespace, id: id) }.utf8)
     }
     /// Accepts or declines proposals in one namespace with one `colophon.accept` or `colophon.decline` write (§11.6). An
     /// accepted proposal is then folded as the proposer's write.
