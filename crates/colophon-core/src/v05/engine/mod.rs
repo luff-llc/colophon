@@ -1768,7 +1768,8 @@ impl<S: RecordSource> Engine<S> {
 
     /// [`Engine::begin_write`] with an optional claimed date for the operation's `created`
     /// ([`crate::v05::account::Account::begin_write_claimed`]): an import keeps each item's
-    /// original date. Later than the engine's clock is refused; everything else is unchanged.
+    /// original date. Later than the engine's clock is refused, and in a 1.0 library a date before
+    /// its last change; everything else is unchanged.
     pub fn begin_write_claimed(
         &self,
         namespace: &str,

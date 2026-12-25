@@ -17,8 +17,10 @@ use support::*;
 
 const NOW: i64 = T0 + 3 * HOUR;
 const LISTEN: &str = "listening.podcasts";
+/// A little before the write, and after the library's last change.
+const CLAIMED: i64 = NOW - 10;
 /// 2019-03-04T05:06:07.890Z: years before the account existed.
-const CLAIMED: i64 = 1_551_675_967_890;
+const BEFORE: i64 = 1_551_675_967_890;
 
 fn q(e: &Engine<MemSource>, name: &str, args: Value) -> Value {
     match e.query(LISTEN, name, args).unwrap() {
@@ -75,7 +77,7 @@ fn a_claimed_date_is_the_operations_created_and_nothing_else_changes() {
     assert_eq!(a["created"], json!(format_date(NOW)), "without: the clock");
     assert_eq!(
         b["created"],
-        json!("2019-03-04T05:06:07.890Z"),
+        json!(format_date(CLAIMED)),
         "with: the claim"
     );
     for field in [
@@ -100,7 +102,7 @@ fn a_claimed_date_is_the_operations_created_and_nothing_else_changes() {
     src.publish_stores(&w.stores);
     assert_eq!(
         stored_header(&w.stores)["created"],
-        json!("2019-03-04T05:06:07.890Z")
+        json!(format_date(CLAIMED))
     );
     // A later write without a claim takes the next clock and the real time: the claim moved
     // nothing for what follows.
@@ -121,12 +123,12 @@ fn a_claimed_date_is_the_operations_created_and_nothing_else_changes() {
     // the later edit applied.
     let laptop = member_engine(&s.f, &host, &src, &laptop_id, NOW + 1_000);
     let row = q(&laptop, "note", json!({"id": "n1"}));
-    assert_eq!(row["note"]["created"], json!("2019-03-04T05:06:07.890Z"));
+    assert_eq!(row["note"]["created"], json!(format_date(CLAIMED)));
     assert!(row.to_string().contains("An old thought, edited"), "{row}");
     let list = q(&laptop, "notes", json!({"episode": "e1"}));
     let first = &list["rows"][0];
     assert_eq!(first["id"], json!("n1"), "{list}");
-    assert_eq!(first["created"], json!("2019-03-04T05:06:07.890Z"));
+    assert_eq!(first["created"], json!(format_date(CLAIMED)));
 }
 
 #[test]
@@ -166,18 +168,12 @@ fn a_claimed_date_later_than_now_is_refused_and_now_itself_is_not() {
             .begin_write_claimed(LISTEN, "addNote", note(), Level::Write, Some(ms), seed)
             .is_err());
     }
-    let year_one = phone
-        .begin_write_claimed(
-            LISTEN,
-            "addNote",
-            note(),
-            Level::Write,
-            Some(-62_135_596_800_000),
-            seed,
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(header(&year_one)["created"], json!("0001-01-01T00:00:00Z"));
+    // Nor is a record older than the entry it cites, in a 1.0 library.
+    for ms in [BEFORE, -62_135_596_800_000] {
+        let older = phone.begin_write_claimed(LISTEN, "addNote", note(), Level::Write, Some(ms), seed);
+        let why = older.err().unwrap().to_string();
+        assert!(why.contains("not before the library's last change"), "{why}");
+    }
     let at_now = phone
         .begin_write_claimed(LISTEN, "addNote", note(), Level::Write, Some(NOW), seed)
         .unwrap()
@@ -204,10 +200,11 @@ fn an_expired_member_cannot_write_by_claiming_an_earlier_date() {
     src.store_account(&f.account);
     let mut host = std::mem::replace(&mut f.host, Host::new());
     // Before the expiry, a claimed date writes.
+    const HERE: i64 = 10;
     let early = member_engine(&f, &host, &src, &id, expires - HOUR);
     let seed = host.fresh();
     early
-        .begin_write_claimed(LISTEN, "addNote", note(), Level::Write, Some(CLAIMED), seed)
+        .begin_write_claimed(LISTEN, "addNote", note(), Level::Write, Some(expires - HOUR - HERE), seed)
         .unwrap()
         .unwrap();
     // After it, the plain write is refused and so is the same write claiming a date before it.
@@ -216,7 +213,7 @@ fn an_expired_member_cannot_write_by_claiming_an_earlier_date() {
     let plain = late.begin_write(LISTEN, "addNote", note(), Level::Write, seed);
     assert!(!matches!(plain, Ok(Ok(_))), "the plain write is refused");
     let claimed =
-        late.begin_write_claimed(LISTEN, "addNote", note(), Level::Write, Some(CLAIMED), seed);
+        late.begin_write_claimed(LISTEN, "addNote", note(), Level::Write, Some(expires - HOUR - HERE), seed);
     assert!(
         !matches!(claimed, Ok(Ok(_))),
         "a claim before the expiry does not reopen it"

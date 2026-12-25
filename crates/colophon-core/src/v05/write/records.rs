@@ -891,7 +891,7 @@ pub fn removed_member(
         }
     }
     let most = room / DIGEST_BYTES;
-    let (reached, _) = revocation_reach(&headers, member, &[], &heads);
+    let (reached, _) = revocation_reach(&headers, member, &[], &heads, auth.state().is_v1());
     let mut listed: Vec<&HeaderInfo> =
         headers.iter().filter(|h| !reached.contains(&h.digest)).collect();
     listed.sort_by(|a, b| (a.clock, &a.digest).cmp(&(b.clock, &b.digest)));
@@ -957,7 +957,7 @@ pub fn prepare_revoke(
                 .iter()
                 .map(|h| (h.namespace.clone(), h.digest.clone()))
                 .collect();
-            let (reached, _) = revocation_reach(&headers, member, &[], &pairs0);
+            let (reached, _) = revocation_reach(&headers, member, &[], &pairs0, auth.state().is_v1());
             let mut kept: Vec<String> = headers
                 .iter()
                 .filter(|h| h.live && !reached.contains(&h.digest))
@@ -1001,7 +1001,7 @@ pub fn prepare_revoke(
         .iter()
         .map(|h| (h.namespace.clone(), h.digest.clone()))
         .collect();
-    let (_, walk_incomplete) = revocation_reach(&headers, member, &kept, &pairs);
+    let (_, walk_incomplete) = revocation_reach(&headers, member, &kept, &pairs, auth.state().is_v1());
     let readable: Vec<String> = m
         .terms
         .records()
@@ -1196,6 +1196,8 @@ pub fn prepare_operation(
             .any(|h| h.namespace == spec.namespace && h.epoch == epoch && h.nonce == nonce),
         "that nonce is already used under this epoch key: pass a fresh seed",
     )?;
+    // Not before the entry it cites, though this clock may be behind who made that.
+    let now_ms = if auth.state().is_v1() { now_ms.max(auth.state().last_issued_ms()) } else { now_ms };
     let created = format_date(now_ms);
     let v1 = auth.state().is_v1();
     let mut plain = json!({
@@ -1326,6 +1328,8 @@ pub(crate) fn prepare_operation_fast_claimed(
     let member = auth
         .member(spec.author)
         .ok_or(Failure::Refused(Reason::NotGranted))?;
+    // Not before the entry it cites, though this clock may be behind who made that.
+    let now_ms = if auth.state().is_v1() { now_ms.max(auth.state().last_issued_ms()) } else { now_ms };
     let created_ms = match claimed_ms {
         None => now_ms,
         Some(ms) => {
@@ -1343,6 +1347,10 @@ pub(crate) fn prepare_operation_fast_claimed(
             if member.expires_ms.is_some_and(|e| now_ms > e) {
                 return Err(Failure::Refused(Reason::Expired));
             }
+            require(
+                !auth.state().is_older_than_cited(auth.authority_seq(), ms),
+                "a claimed date is not before the library's last change: a record is not older than the entry it cites",
+            )?;
             ms
         }
     };
@@ -1637,9 +1645,10 @@ pub fn prepare_resolution(
             })
         });
         require_ok(may, Failure::Refused(Reason::NotGranted))?;
+        let seq = auth.authority_seq();
         require_ok(
             (!accept && p.proposer == author)
-                || may_settle(&auth, p, author, accept, auth.authority_seq()),
+                || may_settle(&auth, p, author, accept, seq, auth.state().member_is_controller_at(author, seq)),
             Failure::Rule("writers: this member may not answer a proposal for what others write".into()),
         )?;
         highest_named = highest_named.max(p.clock);

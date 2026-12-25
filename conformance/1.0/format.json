@@ -493,6 +493,17 @@
     "optional": ["from", "list"],
     "child": { "required": ["kind", "payload"], "optional": ["was", "ifThere"] }
   },
+  "retained": {
+    "row": ["member", "namespace", "level", "digests", "heads"],
+    "levels": ["write", "propose", "owner"],
+    "heads": 16,
+    "digests": 15405
+  },
+  "import": {
+    "output": "colophon/import-output/1",
+    "outputOf": ["the first 32 hex digits of the library's ID", "section", "key", "child"],
+    "written": ["author", "label", "kind", "created"]
+  },
   "record": {
     "protocol": "colophon/operation/5",
     "id": "colophon/operation-id/3",

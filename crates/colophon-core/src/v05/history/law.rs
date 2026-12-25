@@ -32,8 +32,8 @@ pub use ruling::{Asked, RULES};
 pub(crate) use ruling::{willing, LAW_AMEND, LAW_RECOVER, LAW_VETO};
 pub(super) use ruling::permitted;
 use ruling::{decided, Rules};
-pub(crate) use writing::Retained;
-pub use writing::MAX_RETAINED_HEADS;
+pub(crate) use writing::{Brought, Retained};
+pub use writing::{Scope, Writing, MAX_RETAINED_HEADS};
 
 pub use handing::Via;
 pub use leaving::{joint_statement, leave_statement, EndedGrant};
@@ -241,6 +241,16 @@ pub struct Carried {
     /// Documents of the rules the laws here name. The entry carries those the library does not
     /// have yet.
     pub rules: Vec<Value>,
+}
+impl Carried {
+    /// The members `access` gives a later end, each with it.
+    pub(crate) fn later_ends(&self) -> Vec<(String, i64)> {
+        let end = |change: &Value| {
+            let end = crate::v05::encoding::parse_date(change["expires"].as_str()?)?;
+            Some((change["member"].as_str()?.to_owned(), end))
+        };
+        self.access.iter().filter_map(end).collect()
+    }
 }
 
 /// [`signed_body`] for a change that also founds or replaces the laws of accounts this
@@ -2148,7 +2158,9 @@ impl State {
                 brought = self.carried_rules(rules.as_ref(), std::iter::once(&*law).chain(founded.values()))?;
                 if proposal.needs_law_recording() && !enact {
                     let preview = self.preview_law(&law, &founded);
-                    self.check_writing(&preview, proposal.issued, entry.seq, entry.seq, retained)?;
+                    let ends = later_ends(&access);
+                    let given = Brought { law: true, links: &links, access: &ends };
+                    self.check_writing(&preview, given, proposal.issued, entry.seq, entry.seq, retained)?;
                     if self.is_v1() {
                         self.check_removed(&removed, &self.members_ended(&law, &founded))?;
                         // Whoever holds the entry could open them before it is in force.
@@ -2337,7 +2349,11 @@ impl State {
         self.check_removed(&removed, &ended)?;
         // The voters signed the proposal's snapshot. Its boundary is the installation,
         // so a waiting or cancelled proposal never changes record admission.
-        for (index, change) in self.check_writing(&next, proposal.issued, entry.seq, proposal.seq, retained)? {
+        let ends = later_ends(&access);
+        let given = Brought { law: true, links: &links, access: &ends };
+        for (index, change) in
+            self.check_writing(&next, given, proposal.issued, entry.seq, proposal.seq, retained)?
+        {
             next.members[index].writing.push(change);
         }
         // A key the change admits is a member from here on: the law's grant says it belongs,
@@ -2502,6 +2518,11 @@ fn shares_in(items: &Option<Value>) -> bool {
                 .as_array()
                 .is_some_and(|shares| !shares.is_empty())
         })
+}
+
+/// The later ends among them, each with its member.
+fn later_ends(access: &[AccessChange]) -> Vec<(String, i64)> {
+    access.iter().filter_map(|a| Some((a.member.clone(), a.expires_ms?))).collect()
 }
 
 /// What an entry gives members already in (`access`).
@@ -2725,6 +2746,9 @@ impl State {
             )?;
         }
         self.members[index] = m;
+        if expires_ms.is_some() && self.is_v1() {
+            self.open_writing(index, entry);
+        }
         Ok(())
     }
 

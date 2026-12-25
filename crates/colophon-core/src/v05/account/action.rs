@@ -1443,7 +1443,8 @@ impl Account {
     /// operation's signed `created` (§11.2) is that date instead of the account's clock, so an
     /// app importing old data keeps each item's original date. Only `created` changes: the
     /// clock, the cited authority, the budget and every check run at the real time. A claimed
-    /// date later than the account's clock is refused, and so is a write by a member whose
+    /// date later than the account's clock is refused, in a 1.0 library one before the library's
+    /// last change too, for a record is not older than the entry it cites, and so is a write by a member whose
     /// grant has expired by the real time.
     pub fn begin_write_claimed(
         &self,

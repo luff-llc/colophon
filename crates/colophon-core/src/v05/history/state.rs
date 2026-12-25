@@ -44,7 +44,7 @@ pub(super) struct WriteChange {
     pub(super) seq: u64,
     pub(super) issued_ms: i64,
     pub(super) namespace: String,
-    pub(super) proposal: bool,
+    pub(super) level: super::law::Writing,
     pub(super) digests: Option<Vec<String>>,
     /// The newest approved headers of the member's chains here: each keeps itself and every
     /// header its chain reaches back to, so a long history is named by a few digests.
@@ -863,6 +863,15 @@ impl State {
         Ok(())
     }
 
+    /// Whether a member linked by this key, or by the one it has, is one of the owner's devices.
+    pub(super) fn links_an_owners(&self, member: &str, link: Option<(&AccountId, &str)>) -> bool {
+        let key = match link {
+            Some((person, key)) => (*person == self.account).then_some(key),
+            None => self.local_link_signers.get(member).map(String::as_str),
+        };
+        key.is_some_and(|key| self.controller_in_law(key))
+    }
+
     fn record_controller_member(&mut self, member: String, seq: u64, at: i64) {
         let active = self.local_link_signers.get(&member).is_some_and(|id| {
             self.current_principal(
@@ -1298,6 +1307,8 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
     if e.seq != 1 || e.kind != "genesis" {
         return Err(malformed("seq 1 must be a genesis").into());
     }
+    // The law counts seconds from 1970, and before that no grant would ever end.
+    crate::v05::require(!e.is_v1() || e.issued >= 0, "a library is not founded before 1970")?;
     let v = &e.env.value;
     // Step 1 reads the keyring's controllers to bind the signer.
     let keyring = Keyring::parse(v.get("keyring").cloned().unwrap_or(Value::Null), 1)?;

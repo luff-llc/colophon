@@ -186,6 +186,11 @@ fn words(s: &Session, evidence: &LawEvidence) -> CliResult<(Value, String)> {
         said.push(format!("Ends the access of \"{}\".", name(&r["member"])));
     }
     for r in carried["retained"].as_array().into_iter().flatten() {
+        if r["level"] == "owner" {
+            let section = r["namespace"].as_str().unwrap_or("?");
+            said.push(format!("\"{}\" is no longer one of the owner's devices in {section}.", name(&r["member"])));
+            continue;
+        }
         said.push(format!(
             "\"{}\" may no longer {} in {}; {} of its records are kept.",
             name(&r["member"]),

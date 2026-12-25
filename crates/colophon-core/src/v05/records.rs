@@ -1087,6 +1087,25 @@ impl RecordAuthority {
             _ => true,
         })
     }
+    /// What the fold would silently leave out of an import into a 1.0 library, for whoever wrote it
+    /// or for the shape of what it brings, is refused before it takes a place or a slot. A section
+    /// without kinds is read by its module, which only the fold has.
+    fn admit_import(&self, header: &OperationHeader, plaintext: &Value, terms: &super::terms::Terms) -> Admission {
+        if plaintext["kind"] != crate::imports::BATCH_KIND {
+            return Admission::Admitted;
+        }
+        // Nor does the fold take one from a member held to conditions.
+        if !terms.import() || terms.conditions().is_some() {
+            return Admission::Refused(Reason::NotGranted);
+        }
+        let child = &plaintext["payload"]["children"][0];
+        let kind = child["kind"].as_str().unwrap_or_default();
+        let declared = self.state.kind_at(&header.namespace, kind, header.authority);
+        let has_shape = self.kinds(&header.namespace).is_none()
+            || crate::imports::blob_kind(kind)
+            || crate::imports::check_declared(&header.namespace, declared, &child["payload"]).is_ok();
+        if has_shape { Admission::Admitted } else { Admission::Refused(Reason::InvalidPayload) }
+    }
     /// Whether a record this version cannot read holds up nothing but itself: what is new is in
     /// the record, and it is only a suggestion or an agent wrote it. Whoever may only suggest
     /// could otherwise keep the library from being closed, or an import from being taken back.
@@ -1488,6 +1507,8 @@ pub struct Judged {
     pub epoch: u64,
     /// The header's nonce.
     pub nonce: Vec<u8>,
+    /// Its author was one of the owner's devices at the entry it cites, and it counts as from one.
+    pub(crate) owners: bool,
 }
 impl Judged {
     fn invalid(path: &str, why: Failure) -> Self {
@@ -1509,6 +1530,7 @@ impl Judged {
             authority: 0,
             epoch: 0,
             nonce: Vec::new(),
+            owners: false,
         }
     }
 }
@@ -1571,6 +1593,7 @@ pub(crate) fn kept_set(
     heads: &[(String, String)],
     member: &str,
     held: &BTreeMap<String, Walk>,
+    v1: bool,
 ) -> KeptSet {
     let mut digests = kept.clone();
     let mut incomplete = false;
@@ -1584,7 +1607,9 @@ pub(crate) fn kept_set(
         // An item names a header of this member in that namespace that is not live-stamped;
         // anything else (another author's or namespace's header, or a retained live copy,
         // which is outside the author chain) starts no walk and is not an error (§9.5).
-        if start.author != member || &start.namespace != namespace || start.live {
+        let of_the_chain =
+            |w: &Walk| w.author == member && &w.namespace == namespace && !w.live;
+        if !of_the_chain(start) {
             continue;
         }
         let mut cur_digest = digest.clone();
@@ -1594,6 +1619,8 @@ pub(crate) fn kept_set(
             match &cur.previous {
                 None => break,
                 Some(p) => match held.get(p) {
+                    // Nothing further is of this chain, whatever its writer says came before.
+                    Some(next) if v1 && !of_the_chain(next) => break,
                     Some(next) => {
                         cur_digest = p.clone();
                         cur = next;
@@ -1627,8 +1654,10 @@ pub enum ProposalState {
         by: String,
         /// The accept's fold position `(clock, author, id)`: where the proposal is folded.
         at: (u64, String, String),
-        /// The authority entry the accept cites: it decides the accepter's standing.
+        /// The authority entry the accept cites.
         authority: u64,
+        /// Whether the accept counts as from one of the owner's devices.
+        owners: bool,
     },
     /// The first valid resolution is a `decline`.
     Declined {
@@ -1687,6 +1716,11 @@ pub struct Judgement {
     pub proposals: Vec<ProposalStatus>,
     /// Resolutions held for a proposal the reader lacks.
     pub held_resolutions: Vec<HeldResolution>,
+    /// The digests of the records that count as from one of the owner's devices.
+    pub(crate) owners: BTreeSet<String>,
+}
+fn owners_records<'a>(records: impl Iterator<Item = &'a Arc<Judged>>) -> BTreeSet<String> {
+    records.filter(|j| j.owners).filter_map(|j| j.digest.clone()).collect()
 }
 
 /// Parse a resolution payload (§11.6): `{"proposals": [<operation ID>, …]}`, 1–64.
@@ -1926,6 +1960,9 @@ fn judge_candidate(
         authority: hd.authority,
         epoch: hd.epoch,
         nonce: hd.nonce.clone(),
+        owners: auth.state().as_an_owners(&hd.author, &hd.namespace, hd.authority, &c.digest, |index| {
+            env.kept.get(&(hd.author.clone(), Some(index)))
+        }),
     };
     if early {
         j.outcome = Outcome::Refused("notGranted");
@@ -1979,6 +2016,10 @@ fn judge_candidate(
             Answer::Unknown => Outcome::NewerFormat,
             _ => Outcome::Refused("notGranted"),
         };
+        return j;
+    }
+    if state.is_older_than_cited(hd.authority, hd.created.1) {
+        j.outcome = Outcome::Refused("notGranted");
         return j;
     }
     let entry = member.record_entry_at(&hd.namespace, hd.authority);
@@ -2112,6 +2153,7 @@ fn judge_candidate(
                                 {
                                     Admission::NewerFormat
                                 }
+                                Admission::Admitted if auth.state.is_v1() => auth.admit_import(hd, &pt, &member.terms),
                                 scope => scope,
                             };
                             match scope {
@@ -2153,6 +2195,7 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
         .filter(|id| auth.revokes.contains_key(id))
         .collect();
     let retained = auth.state().retained_heads();
+    let v1 = auth.state().is_v1();
     if owners.is_empty() && retained.is_empty() {
         return BTreeMap::new();
     }
@@ -2174,11 +2217,11 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
         .into_iter()
         .filter_map(|id| {
             let info = auth.revokes.get(&id)?;
-            let set = kept_set(&info.kept, &info.heads, &id, &walkable);
+            let set = kept_set(&info.kept, &info.heads, &id, &walkable, v1);
             Some(((id, None), set))
         })
         .chain(retained.into_iter().map(|(id, index, heads)| {
-            let set = kept_set(&BTreeSet::new(), &heads, &id, &walkable);
+            let set = kept_set(&BTreeSet::new(), &heads, &id, &walkable, v1);
             ((id, Some(index)), set)
         }))
         .collect()
@@ -2200,7 +2243,7 @@ pub(crate) fn kept_by_removal<'a>(
             live: j.live,
         })))
         .collect();
-    Some(kept_set(&info.kept, &info.heads, member, &walkable))
+    Some(kept_set(&info.kept, &info.heads, member, &walkable, auth.state().is_v1()))
 }
 
 /// What the cache remembers of one held record's stage one, with what it was valid for.
@@ -2836,6 +2879,7 @@ fn judge_with_prepared(
         .collect();
     let (proposals, held_resolutions) = fold_proposals(auth, &records);
     Judgement {
+        owners: owners_records(records.iter()),
         records,
         proposals,
         held_resolutions,
@@ -3107,6 +3151,7 @@ pub(crate) fn judge_extend(
         judged_new.push((at, Arc::new(jd)));
     }
     judged_new.sort_by_key(|(at, _)| *at);
+    let new_owners = owners_records(judged_new.iter().map(|(_, jd)| jd));
     let proposals_refolded = judged_new.iter().any(|(_, jd)| {
         jd.level == Some(Level::Propose)
             || jd
@@ -3144,6 +3189,7 @@ pub(crate) fn judge_extend(
         }
         j.records = merged;
     }
+    j.owners.extend(new_owners);
     if proposals_refolded {
         let (proposals, held_resolutions) = fold_proposals(auth, &j.records);
         j.proposals = proposals;
@@ -3172,13 +3218,14 @@ pub(crate) fn may_settle(
     resolver: &str,
     accept: bool,
     authority: u64,
+    owners: bool,
 ) -> bool {
     let state = auth.state();
     let by = super::kinds::Writer {
         // Who may write it needs only a yes; a no is the answer of whoever gives it.
         author: if accept { &p.proposer } else { resolver },
         accepter: Some(resolver),
-        controller: state.member_is_controller_at(resolver, authority),
+        controller: owners,
         unsettled: false,
     };
     p.records().iter().all(|(kind, payload)| {
@@ -3273,7 +3320,7 @@ fn fold_proposals(
                         })
                 })
             });
-            let settles = may_settle(auth, p, resolver, accept, r.authority);
+            let settles = may_settle(auth, p, resolver, accept, r.authority, r.owners);
             // Its proposer may take it back, which holds until someone who may settles it, either way.
             let takes_back = !settles
                 && !accept
@@ -3295,6 +3342,7 @@ fn fold_proposals(
                         by: resolver.clone(),
                         at: (r.clock, resolver.clone(), rid.clone()),
                         authority: r.authority,
+                        owners: r.owners,
                     }
                 } else {
                     ProposalState::Declined {
@@ -3394,6 +3442,7 @@ pub fn revocation_reach(
     member: &str,
     kept: &[String],
     heads: &[(String, String)],
+    v1: bool,
 ) -> (BTreeSet<String>, bool) {
     let held: BTreeMap<String, Walk> = headers
         .iter()
@@ -3409,7 +3458,7 @@ pub fn revocation_reach(
             )
         })
         .collect();
-    let set = kept_set(&kept.iter().cloned().collect(), heads, member, &held);
+    let set = kept_set(&kept.iter().cloned().collect(), heads, member, &held, v1);
     (set.digests, set.incomplete)
 }
 impl Outcome {

@@ -2,7 +2,7 @@
 // the Rust core. It reads a genesis, law entries, the entries that make and share epoch keys,
 // receipts and heads.
 //
-// Not read here: vault slots, `access` and `retained` in a law entry, shares in a change of law,
+// Not read here: vault slots, `access` in a law entry,
 // and every other entry kind. Records are read in records.mjs. A history that needs any of these throws `NotRead`: it is never
 // guessed at.
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
@@ -357,6 +357,7 @@ function readSlots(slots, controllers) {
 function genesis(e, now) {
   if (e.body.protocol !== MARKER) throw new NotRead("a library founded before 1.0");
   need(e.body.kind === "genesis", "a history starts with a genesis");
+  need(e.issued >= 0, "founded before 1970, from when the law counts its seconds");
   const later = [];
   open(e.body, [...HEADER, "label", "namespaces", "keyring"], later);
   const ring = e.body.keyring;
@@ -388,7 +389,7 @@ function genesis(e, now) {
   return {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
     keys: new Map(controllers.map((c) => [c.id, c.value])), added: new Map(controllers.map((c) => [c.id, 1])),
-    links: new Map(), points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
+    links: new Map(), owners: [], closed: [], points, members: new Map(), known: new Set(), proposals: new Map(), ended: [],
     vault: keyId(bytes(ring.vault.signing)), opens: ring.slots.flatMap((slot) => slot?.controllers ?? []), retiring: false,
     putOut: new Map(), kinds: {}, epochs: {}, sent: [], adopted: false,
     rate: ring.policy.rate, day: [], headQuorum: ring.policy.headQuorum,
@@ -674,27 +675,88 @@ function changeKind(s, e, world) {
 
 /** Does the law let a member read, propose in or write a namespace its terms list? Its own grant may
  * hold it to less, and a key that an owned account runs on has only what the library lets that account do. */
-function mayUseRecords(s, world, id, namespace, need, at) {
+export function mayUseRecords(s, world, id, namespace, need, at, voices = []) {
   const own = lawOf(s).grants.find((g) => g.id === id && g.acts.includes("member"));
   if (own?.acts.some((a) => /.\.(read|propose|write|accept)$/s.test(a)) && !own.acts.includes(`${namespace}.${need}`)) return false;
   const runs = Object.values(s.owned).some((l) => [...keysOf(l.use), ...keysOf(l.sensitive)].includes(id));
-  return !runs || permits(world, [id], s.library, `${namespace}.${need}`, seconds(at));
+  return !runs || permits(world, [id, ...voices], s.library, `${namespace}.${need}`, seconds(at));
 }
 
-/** A change that leaves a member in and takes writing from it says what it keeps, which is not read here. */
-function takesNoWriting(s, next, libraries, at) {
-  const [before, after] = [worldOf(s, libraries), worldOf(next, libraries)];
-  const may = (state, world, id, ns, need) =>
-    memberGranted(state, world, id, at) && mayUseRecords(state, world, id, ns, need, at);
-  for (const { id, home, reads } of next.members.values()) {
-    if (home || !s.members.has(id)) continue;
-    for (const { namespace, access } of reads)
-      for (const need of ["write", "propose"].filter((n) => ACCESS.indexOf(n) <= ACCESS.indexOf(access)))
-        if (may(s, before, id, namespace, need) && !may(next, after, id, namespace, need))
-          throw new NotRead("writing that ends");
-  }
-  return next;
+/** Is the member linked by a key that speaks for the library, so one of the owner's devices? */
+function isOwners(s, id, libraries) {
+  const link = s.links.get(id);
+  return link !== undefined && link.person === s.library && controllers(s, worldOf(s, libraries)).has(link.by);
 }
+
+/** Does the law let a member write or suggest somewhere at this time, if every rule says yes? */
+const mayAt = (s, world, m, ns, need, at) =>
+  memberGranted(s, world, m.id, at) && mayUseRecords(s, world, m.id, ns, need, at, rulesOfAll(world).map(voiceOf));
+/** When it last could, where only the end of a grant or of its terms took that away. */
+function ranOutAt(s, world, m, ns, need, at) {
+  const ends = Object.values(world).flatMap((law) => law.grants).flatMap((g) => (g.expires === undefined ? [] : [g.expires * 1000 + 999]));
+  return [...ends, ...(m.ends === undefined ? [] : [m.ends])].filter((end) => end < at && !(end > m.ends)).sort((a, b) => b - a)
+    .find((end) => mayAt(s, world, m, ns, need, end));
+}
+
+/**
+ * What an entry closes of the writing of members it leaves in: a permission it takes away; with a
+ * change of law, one that ran out before; and that a member is one of the owner's devices. It says
+ * in `retained` what is kept of each, in order, unless its signers could not know of that. */
+function closes(s, next, retained, libraries, { at, seq, signed, law }) {
+  const [before, after] = [worldOf(s, libraries), worldOf(next, libraries)];
+  const rows = retained === undefined ? [] : retained;
+  need(Array.isArray(rows) && (retained === undefined || rows.length > 0), "an empty retained is left out");
+  // What closed since a change was signed is settled: its own entry said what is kept.
+  const since = (row) => (s.gone?.get(row?.member) ?? 0) > signed || s.closed.some((c) =>
+    c.seq > signed && !c.opens && c.member === row?.member && c.namespace === row.namespace && c.level === row.level);
+  const waiting = rows.filter((row) => !since(row));
+  const out = [];
+  for (const id of [...next.members.keys()].filter((id) => s.members.has(id)).sort()) {
+    const m = s.members.get(id);
+    if (m.home) continue;
+    for (const { namespace, access } of [...m.reads].sort((a, b) => byCodePoint(a.namespace, b.namespace))) {
+      const over = m.ends !== undefined && at > m.ends;
+      for (const level of WRITING.filter((l) => ACCESS.indexOf(l === "owner" ? "propose" : l) <= ACCESS.indexOf(access))) {
+        const c = { member: id, namespace, level, seq, at };
+        if (level === "owner") {
+          if (isOwners(s, id, libraries) && !isOwners(next, id, libraries)) out.push(c);
+          continue;
+        }
+        const could = !over && mayAt(s, before, m, namespace, level, at);
+        const can = !over && mayAt(next, after, m, namespace, level, at);
+        const last = s.closed.findLast((c) => c.member === id && c.namespace === namespace && c.level === level);
+        const until = could || (last && !last.opens) ? undefined : ranOutAt(s, before, m, namespace, level, at);
+        if (could && !can) out.push(c);
+        else if (!could && can) out.push({ ...c, opens: true, until });
+        else if (!could && !can && law && until !== undefined) out.push({ ...c, until });
+      }
+    }
+  }
+  let named = 0;
+  for (const c of out.filter((c) => !c.opens)) {
+    const [row] = waiting;
+    const isRow = row?.member === c.member && row.namespace === c.namespace && row.level === c.level;
+    if (s.members.get(c.member).seq > signed || (!isRow && s.endedAt?.some((at) => at > signed))) {
+      Object.assign(c, { digests: [], heads: [] });
+      continue;
+    }
+    need(isRow, "retained names exactly what closes, in order");
+    closed(waiting.shift(), ["member", "namespace", "level", "digests", "heads"]);
+    for (const list of [row.digests, row.heads])
+      need(Array.isArray(list) && list.every((d, i) => DIGEST.test(d) && (i === 0 || list[i - 1] < d)), "digests that rise");
+    need(row.heads.length <= RETAINED.heads, "too many heads");
+    named += row.digests.length;
+    need(named <= RETAINED.digests, "too many digests");
+    Object.assign(c, { digests: row.digests, heads: row.heads });
+  }
+  need(waiting.length === 0, "retained names more than closes");
+  return { ...next, closed: [...s.closed, ...out] };
+}
+/** What a row of `retained` is about, in the order the rows of one section have, and its bounds. */
+export const RETAINED = { levels: ["write", "propose", "owner"], heads: 16, digests: 15405 };
+const WRITING = RETAINED.levels;
+/** Was the member one of the owner's devices at that entry? */
+export const ownersAt = (s, id, seq) => s.owners.findLast((o) => o.member === id && o.seq <= seq)?.is === true;
 
 /** `library.combined`: the library that keeps this one's records from here on. */
 function combine(s, e, world) {
@@ -822,21 +884,18 @@ function readMembers(s, items, admits, issued) {
     need(covered(terms, asked), "more than was asked for");
     for (const p of points) need(!s.points.has(p.toString("hex")) && !s.points.has(keyId(p)), "a key is used twice");
     need(reads.every((g) => Object.hasOwn(s.epochs, g.namespace)), "a namespace that was not added");
-    if (terms.imports) {
-      need(["device", "app"].includes(b.kind) && reads.length > 0 && reads.every((g) => g.access === "write") &&
-        ends !== undefined && ends > issued, "an importer writes until some time");
-      throw new NotRead("an importer");
-    }
+    if (terms.imports)
+      need(!admits && ["device", "app"].includes(b.kind) && reads.length > 0 && reads.every((g) => g.access === "write") &&
+        ends !== undefined && ends > issued, "an importer comes in by a change of law, and writes until some time");
     need(!home || b.kind !== "agent", "an agent is no home");
     need(Array.isArray(item.shares), "shares");
-    if (!admits && (reads.length > 0 || item.shares.length > 0)) throw new NotRead("records in a change of law");
     const sent = readShares(s, item.shares, id, reads, terms.unknown);
     // Said last: whatever else is wrong with the entry comes first.
     need(known && terms.unknown.length === 0 && Object.keys(item).length === 3, "something this version does not have", "newerFormat");
     need(!home || (reads.length === 0 && terms.services.length === 0), "a home's terms");
     if (terms.conditions || terms.writes !== undefined || terms.depth > 0 || reads.some((g) => g.kinds))
       throw new NotRead("terms with conditions or limits");
-    return { id, ends, point: points[0], points, home, item, reads, sent };
+    return { id, ends, point: points[0], points, home, item, reads, sent, imports: terms.imports };
   });
   // Whether an `admit` may let each of them in is asked first.
   const brought = admitted.flatMap((m) => m.points.map((p) => p.toString("hex")));
@@ -1049,7 +1108,7 @@ function applyLaw(s, e, evidence, now) {
   }
   const signers = votes(source, keys);
   // Only who signed it makes this reader give up.
-  if (b.access !== undefined || b.retained !== undefined) throw new NotRead("record access");
+  if (b.access !== undefined) throw new NotRead("record access");
   newKeys(s, brought, b);
   let unread; // from a newer format, if its signers may do this at all
   const known = (read) => {
@@ -1111,7 +1170,8 @@ function applyLaw(s, e, evidence, now) {
       need(!s.members.get(id).home, "a home goes by a change of law");
     }
     const grants = lawOf(s).grants.filter((g) => removed.includes(g.id));
-    return takesNoWriting(s, endGrants(s, grants.map(endedIn(s.library)), removed, e.body.seq), evidence.libraries, e.issued);
+    const next = endGrants(s, grants.map(endedIn(s.library)), removed, e.body.seq);
+    return closes(s, next, undefined, evidence.libraries, { at: e.issued, seq: e.body.seq, signed: e.body.seq });
   }
   if (operation === "cancel") {
     need(statement.act === "cancel", "a cancellation");
@@ -1144,9 +1204,13 @@ function applyLaw(s, e, evidence, now) {
   s = { ...s, rules: carriedRules(s, b.rules, [b.law, ...Object.values(owned)]) };
   const links = readLinks(s, b.links);
   const carried = { keys, brought, points, owned, admitted, removed, links, signed: source.body.seq, entry: e };
+  const when = { at: source.issued, seq: e.body.seq, signed: source.body.seq, law: true };
   if (operation !== "amend" && !enact) {
     const without = change(s, b.law, { ...carried, admitted: [], links: [] }); // for what it ends
-    takesNoWriting(s, without, evidence.libraries, source.issued);
+    const linked = new Map([...s.links, ...links.map((l) => [l.body.member, l.body])]);
+    closes(s, { ...without, links: linked }, b.retained, evidence.libraries, when);
+    // Whoever holds the entry could open them before it is in force.
+    need(admitted.every((m) => m.sent.length === 0), "a change that waits carries no shares");
     broughtInByLaw(without, evidence.libraries, admitted, source.issued);
     waitsOnAHome(without, evidence.libraries, admitted);
     const theirs = [...brought, ...admitted].flatMap((c) => c.points).map((p) => p.toString("hex"));
@@ -1159,8 +1223,7 @@ function applyLaw(s, e, evidence, now) {
     if (now < e.issued) throw new Held("not yet");
   } else need(s.law.amendDelay === 0, "this law waits: propose it", "badSignature");
   const next = broughtInByLaw(change(s, b.law, carried), evidence.libraries, admitted, e.issued);
-  takesNoWriting(s, next, evidence.libraries, source.issued);
-  return waitsOnAHome(next, evidence.libraries);
+  return waitsOnAHome(closes(s, next, b.retained, evidence.libraries, when), evidence.libraries);
 }
 
 /**
@@ -1189,7 +1252,6 @@ function applyTogether(s, e, statement, world, evidence, now) {
       [m.id, { key: { form: "raw", signing: m.point.toString("base64") } }]);
     const removed = readRemoved(b.removed);
     const signers = votes(e, new Map([...theirs, ...s.keys]));
-    if (b.retained !== undefined) throw new NotRead("record access");
     allHere();
     allowed(statement.domain === DOMAIN && seenHolds(world, statement.seen, true), "domain or seen");
     const g = own(seen, target)?.grants.find((g) => g.id === leave.grant && g.since === leave.since);
@@ -1205,7 +1267,7 @@ function applyTogether(s, e, statement, world, evidence, now) {
     const holds = (id) => next.members.has(id) || ruling(s.law).includes(id) || grantsOf(next).some(([, h]) =>
       keysOf(h.holder).includes(id) || speakersOf(next, h.holder)?.has(id));
     for (const id of signers) if (!holds(id)) next.putOut.set(id, e.body.seq);
-    return takesNoWriting(s, next, evidence.libraries, e.issued);
+    return closes(s, next, b.retained, evidence.libraries, { at: e.issued, seq: e.body.seq, signed: e.body.seq });
   }
   const signers = votes(e, s.keys);
   allHere();
@@ -1371,6 +1433,7 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
   for (const m of admitted) {
     m.points.forEach((p) => take(points, p));
     next.members.set(m.id, { ...m, seq: entry.body.seq });
+    next.sent = [...next.sent, ...m.sent];
     next.known = new Set([...next.known, m.id]);
   }
   next.links = new Map(s.links);
@@ -1429,7 +1492,10 @@ function apply(s, e, evidence, now) {
     day: isEnactment(e) ? s.day : charged(s, e),
   }));
   if (e.issued > now + LEAD) throw new Held("issued ahead of this clock");
-  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued, prior: s };
+  const owners = [...next.links.keys()].map((member) => ({ member, seq: e.body.seq, is: isOwners(next, member, evidence.libraries) }))
+    .filter((o) => o.is !== ownersAt(s, o.member, e.body.seq));
+  return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued, dates: [...(s.dates ?? [s.issued]), e.issued],
+    owners: [...s.owners, ...owners], prior: s };
 }
 
 /** Do these keys meet the law's `amend` in this state? */
@@ -1452,7 +1518,7 @@ function step(s, e, evidence, now) {
 
 /** Who first wrote an imported record: `evidence.written` of an import batch. */
 export function readWritten(written) {
-  const { author, label, kind, created } = closed(written, ["author", "label", "kind", "created"]);
+  const { author, label, kind, created } = closed(written, IMPORT.written);
   need(typeof author === "string" && KEY_ID.test(author), "the author's member ID");
   need(typeof label === "string" && Buffer.byteLength(label) <= 200 && isPlainLine(label), "label");
   need(["device", "app", "agent", "server"].includes(kind), "kind");
@@ -1485,6 +1551,11 @@ export function readFile(kind, payload) {
 
 const IMPORT_BATCH = 1024 * 1024;
 const HEX = (value, length) => typeof value === "string" && value.length === length && /^[0-9a-f]+$/.test(value);
+
+/** How the output of an import is named, and what `written` says of who wrote it first. */
+export const IMPORT = { output: "colophon/import-output/1", outputOf: ["the first 32 hex digits of the library's ID", "section", "key", "child"],
+  written: ["author", "label", "kind", "created"] };
+export const outputID = (library, section, key, child) => sha(canonical([IMPORT.output, library.slice(0, 32), section, key, child])).slice(0, 32);
 
 /** One operation of another library, brought into `namespace`: the payload of an import batch. */
 export function readBatch(payload, { namespace, suggested }) {

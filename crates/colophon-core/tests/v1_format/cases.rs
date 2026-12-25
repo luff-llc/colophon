@@ -2,6 +2,8 @@
 //!
 //! Nothing here calls the verifier or the law crate. The expected law after each accepted entry
 //! is computed by [`install`] below, from the rule alone.
+mod bringing;
+mod closing;
 mod combined;
 mod ending;
 mod epochs;
@@ -621,6 +623,8 @@ pub fn build(format: &Value) -> Out {
     joint_acts(&mut out);
     departures(&mut out);
     departures_while_waiting(&mut out);
+    bringing::cases(&mut out);
+    closing::cases(&mut out);
     combined::cases(&mut out);
     ending::cases(&mut out);
     epochs::cases(&mut out);

@@ -7010,14 +7010,60 @@ fn stop_writing(f: &mut Fixture, member: &str) -> Value {
         .approve_final_sync(ends.as_array().unwrap())
         .unwrap();
     sign_law(f, evidence);
+    let kept = retained(f);
+    assert_eq!(kept.len(), 1);
+    kept[0][0].clone()
+}
+
+/// The rows of each entry that has any: what an entry keeps of the writing it closes.
+fn retained(f: &Fixture) -> Vec<Value> {
     let bodies = f.account.objects().entries.iter().map(|entry| {
         let entry: Value = serde_json::from_slice(entry).unwrap();
         let body = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
         serde_json::from_slice::<Value>(&body).unwrap()
     });
-    let kept: Vec<Value> = bodies.filter_map(|body| body.get("retained").cloned()).collect();
-    assert_eq!(kept.len(), 1);
-    kept[0][0].clone()
+    bodies.filter_map(|body| body.get("retained").cloned()).collect()
+}
+
+/// Taking out the key a device was linked by names what that device wrote as the owner's, unasked.
+#[test]
+fn a_replaced_owners_key_names_what_its_devices_wrote() {
+    let (mut f, writer) = with_writer();
+    let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &writer, "https://home.example").unwrap();
+    let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
+    let proof: Value = serde_json::from_slice(&proof).unwrap();
+    assert!(!do_act(&mut f, "member.link", json!({"proof": proof})));
+    member_writes(&mut f, &writer, "b2", "Second");
+    let clock = |r: &&HeldRecord| OperationHeader::parse(&r.bytes).unwrap().0.clock;
+    let newest = digest_of(&f.account.records().iter().max_by_key(clock).unwrap().bytes);
+
+    let id = f.host.identity(61);
+    let descriptor = f.host.raw_controller(&id, "Tablet", &["approve"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": descriptor, "standing": "owner"})));
+    assert_eq!(retained(&f), [] as [Value; 0], "the key it was linked by is still an owner's");
+    let first = json!({"key": f.d});
+    assert!(!do_act(&mut f, "device.remove", first));
+    // The first was written before it was linked, so there is nothing of it to keep.
+    let row = json!({"member": writer, "namespace": "notes", "level": "owner", "digests": [newest], "heads": []});
+    assert_eq!(retained(&f), [json!([row])]);
+    // It stays a member and writes on, as one.
+    member_writes(&mut f, &writer, "b3", "Third");
+    f.account = member_session(&f, &writer);
+    assert_eq!(shown(&f), [true; 3]);
+}
+
+/// The next change of the rules, whatever it is about, closes a permission whose time ran out.
+#[test]
+fn a_change_after_a_time_limit_ran_out_names_what_was_written_in_time() {
+    let (mut f, writer) = with_writer_out_of_time();
+    let before = retained(&f).len();
+    let id = f.host.identity(61);
+    let key = f.host.raw_controller(&id, "Tablet", &["approve"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": key, "standing": "owner"})));
+    let rows = retained(&f);
+    assert_eq!(rows.len(), before + 1);
+    assert_eq!((&rows[before][0]["member"], &rows[before][0]["level"]), (&json!(writer), &json!("write")));
+    assert_eq!(shown(&f), [true, true, false]);
 }
 
 #[test]

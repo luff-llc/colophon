@@ -150,7 +150,7 @@
             "card": [
               {
                 "id": "a",
-                "operation": "9be8f4e99f2ce36a6cdf76e0f9d7f5f3",
+                "operation": "f8715f9b252c66911456ce32924db778",
                 "value": {
                   "more": "now"
                 }
@@ -159,7 +159,7 @@
             "stamp": [
               {
                 "id": "a",
-                "operation": "54550a61a79d7fee1a160669941c65bf",
+                "operation": "cd0ec88d9013ca20f6461bdcf7f41e77",
                 "value": {
                   "title": "now"
                 }
@@ -195,12 +195,12 @@
       "signature": "KpCTghUbilUo4wUO/FUbnu24xajylTp43t3taeAvGuOu46N0x7c9uwOboAV+/dNE6UyanP18iDKzH9x6YAukJw=="
     },
     {
-      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImF1dGhvciI6IjFjMjAwOTc5MzQyZjQ5NDAzNzZjYWFjMjQ0MTFlODJkIiwiYXV0aG9yaXR5IjoxMCwiY2lwaGVydGV4dCI6IlhrQS9iamtYTzVyek5Kb0psdzRIdXRvU09vclN2Qm1BMmxWenB1YkNzbklVVGw5YWNJMWNjK0RhaG42YzYxOHljdE9PZGVUdEI5UnRZTjBSWEJpS0tpWGxuZEFoZ2VvNnQvazQ2Qlgya3luT2VPcmwwbGJhNU1iZjhJc0h5YzFpaW44T2FGYW1DcGRsbUJWdGhMRTVnOVNSN0hZcXVxd3FKaWhmZmYyd0J6RXErUHc2TzdYMEVxSW9EcHRuV1owb2pFZkxTMGMweHV0dTlnS1g4alVqMC8zSk00ZE0zV1RWVXc9PSIsImNsb2NrIjozLCJjcmVhdGVkIjoiMjAyNi0xMS0xMVQwODowMTo0MFoiLCJlcG9jaCI6MSwiaWQiOiI5YmU4ZjRlOTlmMmNlMzZhNmNkZjc2ZTBmOWQ3ZjVmMyIsImxldmVsIjoid3JpdGUiLCJuYW1lc3BhY2UiOiJub3RlcyIsIm5vbmNlIjoiYTVqMXFRKy9iZXVwVHc0QiIsInByZXZpb3VzIjpudWxsLCJwcm90b2NvbCI6ImNvbG9waG9uL29wZXJhdGlvbi81In0=",
-      "signature": "dzYsyEiDW5j2bnN7brCLa+KRlpyBfOfnKfXl0oSeDqKz0vSh6TVa7muslR2UVmJGYTXGwpkpr6XnUEY9L0erFw=="
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImF1dGhvciI6IjFjMjAwOTc5MzQyZjQ5NDAzNzZjYWFjMjQ0MTFlODJkIiwiYXV0aG9yaXR5IjoxMCwiY2lwaGVydGV4dCI6IlhrQS9iamtYTzVyek5Kb0psdzRIdXRvU09vclN2Qm1BMmxWenB1YkNzbklVVGw5YWNJMWNjK0RhaG42YzYxOHljdE9PZGVUdEJ0VnRZTjBSWEJpS0tpVzZ4NElvMHJobTdQSnI2QldsbGlhZWY3MjBnZ0tKc3NTQSs5dFV6Yzh6Z1g4T2FGYW1DcGRsbUJWdGhMRTVnOVNSN0hZcXVxd3FKaWhmZmYyd0J6RXErUHc2TzdYMEVxSW9EcHRuV1owb2pFZkxTMGMweHV0dTBKeU5teHBaRVR6K1lKOXpma2NhelE9PSIsImNsb2NrIjozLCJjcmVhdGVkIjoiMjAyNi0xMS0xMVQwODowMTo1MVoiLCJlcG9jaCI6MSwiaWQiOiJmODcxNWY5YjI1MmM2NjkxMTQ1NmNlMzI5MjRkYjc3OCIsImxldmVsIjoid3JpdGUiLCJuYW1lc3BhY2UiOiJub3RlcyIsIm5vbmNlIjoiYTVqMXFRKy9iZXVwVHc0QiIsInByZXZpb3VzIjpudWxsLCJwcm90b2NvbCI6ImNvbG9waG9uL29wZXJhdGlvbi81In0=",
+      "signature": "qt+nGXBZ9EDA8chro/wTvfT1tgO+BqBgDiXrnJdc8H0UT+XwXMLMw96L8nSshchse4Wh1bRGaK02rEuDxcEo1w=="
     },
     {
-      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImF1dGhvciI6IjFjMjAwOTc5MzQyZjQ5NDAzNzZjYWFjMjQ0MTFlODJkIiwiYXV0aG9yaXR5IjoxMCwiY2lwaGVydGV4dCI6IkpKVW4vNTg2Y21XS2o4RjZJK3EyR2dLck1aYUUvS1Z6MVNTb2hpczJPa3M3Q1lMY1F6TTA2U1RiSHEwSjJkWWdQZVo2QTNJSHMydjNnNWJWVmVVMlVNOFd6SDBXSTdyeXBLNW44WGJRYWVTcVp3bHUxdzY5S0I0R1FlVmV6RlkyRTh3NU96U3JMK25oTUgrQ21UV1crYkg4dDd5aXVCZmhPTVFmRVVoV3oxSE5GS1lTVTB5bHkwNzlBZG8zQklIWGVWRG9Qa3lsWFJSWDk4WW1VNjV2RlF2dnhabkkyNGpqYnJFayIsImNsb2NrIjo0LCJjcmVhdGVkIjoiMjAyNi0xMS0xMVQwODowMTo0MFoiLCJlcG9jaCI6MSwiaWQiOiI1NDU1MGE2MWE3OWQ3ZmVlMWExNjA2Njk5NDFjNjViZiIsImxldmVsIjoid3JpdGUiLCJuYW1lc3BhY2UiOiJub3RlcyIsIm5vbmNlIjoiSWxodG44Ym50cnk0S05GeSIsInByZXZpb3VzIjpudWxsLCJwcm90b2NvbCI6ImNvbG9waG9uL29wZXJhdGlvbi81In0=",
-      "signature": "pfOK2/1UZUEfRPXSgB1uaaTwUV1m0eU/OXzHx9WhU1ZPuewPv1OYuAA79HNq+wJAXRd9pfnHUPuO0myZdb9ogQ=="
+      "body": "eyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsImF1dGhvciI6IjFjMjAwOTc5MzQyZjQ5NDAzNzZjYWFjMjQ0MTFlODJkIiwiYXV0aG9yaXR5IjoxMCwiY2lwaGVydGV4dCI6IkpKVW4vNTg2Y21XS2o4RjZJK3EyR2dLck1aYUUvS1Z6MVNTb2hpczJPa3M3Q1lMY1F6TTA2U1RiSHEwSjJkWWdQZVo2QTNJSHNtcjNnNWJWVmVVMlVNOUFuSGhHY09QODhmWmcrU0dFYnJQL01GNXIxdy9wZWtSWlFySUp5d1pqUXN3NU96U3JMK25oTUgrQ21UV1crYkg4dDd5aXVCZmhPTVFmRVVoV3oxSE5GS1lTVTB5bHkwNzlBZG8zQklIWGVWRG9Qa3lsWFJSWDk4YTd6OTFOWWw4cDY2SHNqWVFaaFJDaiIsImNsb2NrIjo0LCJjcmVhdGVkIjoiMjAyNi0xMS0xMVQwODowMTo1MVoiLCJlcG9jaCI6MSwiaWQiOiJjZDBlYzg4ZDkwMTNjYTIwZjY0NjFiZGNmN2Y0MWU3NyIsImxldmVsIjoid3JpdGUiLCJuYW1lc3BhY2UiOiJub3RlcyIsIm5vbmNlIjoiSWxodG44Ym50cnk0S05GeSIsInByZXZpb3VzIjpudWxsLCJwcm90b2NvbCI6ImNvbG9waG9uL29wZXJhdGlvbi81In0=",
+      "signature": "YRLBn3J5GHxzymQIv1LRmdmNUQchxIbj+ZzmXKsD1DA/dqqkeGfQac/4Fmc0u/tySptevWqfLZYCZROv5wAhOg=="
     }
   ],
   "rule": "A record cites the history it was written under, and is read by the documents its kind and the kinds of a suggestion's children had there.",

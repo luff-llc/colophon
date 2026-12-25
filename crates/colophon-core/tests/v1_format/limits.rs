@@ -231,6 +231,8 @@ pub fn founding(format: &Value) -> Vec<u8> {
     add("another key signs", &good, &*B, "badSignature");
     add("dated 60 seconds ahead", &edit("/issued", json!(ts(now + 60))), &*A, "ok");
     add("dated 61 seconds ahead", &edit("/issued", json!(ts(now + 61))), &*A, "held");
+    add("dated as 1970 starts", &edit("/issued", json!("1970-01-01T00:00:00Z")), &*A, "ok");
+    add("dated before 1970, from when the law counts its seconds", &edit("/issued", json!("1969-12-31T23:59:59.999Z")), &*A, "malformed");
     let ranges = format["founding"]["policy"].as_object().unwrap().iter().map(|(f, r)| (format!("/{f}"), r));
     let rates = format["founding"]["rate"].as_object().unwrap().iter().flat_map(|(who, limits)| {
         limits.as_object().unwrap().iter().map(move |(f, r)| (format!("/rate/{who}/{f}"), r))

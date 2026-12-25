@@ -1,6 +1,7 @@
 //! Signed and sealed records of a section with declared kinds: what each one is, and what they
 //! make together. They arrive in the order the case lists them, which is never the one they fold in.
 
+use super::bringing::{batch, library_of, MOVER, OTHER};
 use super::epochs::{check, epoch, epoch_key, plain, sealed, NS};
 use super::*;
 use crate::damage::Dice;
@@ -9,13 +10,13 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use std::sync::LazyLock;
 
 /// The owner's own device, linked as one.
-static PHONE: LazyLock<Key> = LazyLock::new(|| derived("v1/records/phone"));
+pub(super) static PHONE: LazyLock<Key> = LazyLock::new(|| derived("v1/records/phone"));
 static PHONE_A: LazyLock<Key> = LazyLock::new(|| derived("v1/records/phone/agreement"));
 /// Someone else's device, which writes.
-static ANN: LazyLock<Key> = LazyLock::new(|| derived("v1/records/ann"));
+pub(super) static ANN: LazyLock<Key> = LazyLock::new(|| derived("v1/records/ann"));
 static ANN_A: LazyLock<Key> = LazyLock::new(|| derived("v1/records/ann/agreement"));
 /// An agent that writes, and one that only suggests.
-static HELPER: LazyLock<Key> = LazyLock::new(|| derived("v1/records/helper"));
+pub(super) static HELPER: LazyLock<Key> = LazyLock::new(|| derived("v1/records/helper"));
 static HELPER_A: LazyLock<Key> = LazyLock::new(|| derived("v1/records/helper/agreement"));
 
 const FORMAT: &str = "A record is a header its author signs, whose ciphertext opens with the key of the epoch to a plaintext of exactly id, kind, v, clock, authority, created and payload. The plaintext is the canonical bytes of its value. Every number in it is a double, spelled as JavaScript spells it (RFC 8785, 3.2.2.3): 15 and not 15.0, 0.000001 and not 1e-6, 1e+21, no -0, and no whole number that a double doesn't hold. Its ID is the first 32 hex digits of the SHA-256 over the canonical JSON of the purpose colophon/operation-id/3, the namespace, the author, the epoch, the nonce's twelve octets and the plaintext with an empty id. A plaintext that says anything another way is refused as an invalid payload.";
@@ -31,9 +32,13 @@ pub fn reader() -> Value {
 }
 
 fn lets_in(c: &mut Case, who: (&Key, &Key), kind: &str, access: &str, at: i64) {
+    lets_in_until(c, who, kind, access, at, json!({}));
+}
+/// The same with more in the terms.
+pub(super) fn lets_in_until(c: &mut Case, who: (&Key, &Key), kind: &str, access: &str, at: i64, more: Value) {
     let (key, agreement) = who;
     let seal = sealed(c, NS, 1, &key.id, &agreement.point, epoch_key(1, false));
-    let terms = json!({"records": [{"namespace": NS, "access": access}]});
+    let terms = with(&json!({"records": [{"namespace": NS, "access": access}]}), more);
     let item = json!({"request": request(&c.id(), key, agreement, kind, terms.clone(), kind, None), "terms": terms,
         "shares": [{"namespace": NS, "epoch": 1, "seals": {key.id.clone(): seal}}]});
     let mut e = c.act("admit", "member.add", sg![A], at);
@@ -64,31 +69,38 @@ fn library(title: &'static str, rule: &'static str, kinds: Value) -> Case {
     c
 }
 
-fn text(payload: &Value) -> String {
+pub(super) fn text(payload: &Value) -> String {
     String::from_utf8(canonical(payload)).unwrap()
 }
 
 /// One record before it is signed. `payload` and `more` are JSON text, spelled as the case wants it.
-struct Draft<'a> {
-    by: &'a Key,
-    level: &'a str,
-    clock: u64,
-    kind: &'a str,
-    payload: String,
-    v: u64,
+pub(super) struct Draft<'a> {
+    pub by: &'a Key,
+    pub level: &'a str,
+    pub clock: u64,
+    pub kind: &'a str,
+    pub payload: String,
+    pub v: u64,
     /// More fields of the plaintext, each with a comma after it.
-    more: &'a str,
-    header: Value,
+    pub more: &'a str,
+    pub header: Value,
+    /// The entry it cites and its date, where they aren't the last one and the first the case has
+    /// for a record that cites that.
+    pub authority: Option<usize>,
+    pub at: Option<i64>,
+    /// The digest of the writer's record before it.
+    pub previous: Option<String>,
 }
-fn draft<'a>(by: &'a Key, clock: u64, kind: &'a str, payload: impl Into<String>) -> Draft<'a> {
+pub(super) fn draft<'a>(by: &'a Key, clock: u64, kind: &'a str, payload: impl Into<String>) -> Draft<'a> {
     let level = if by.id == AGENT_K.id { "propose" } else { "write" };
-    Draft { by, level, clock, kind, payload: payload.into(), v: 1, more: "", header: json!({}) }
+    Draft { by, level, clock, kind, payload: payload.into(), v: 1, more: "", header: json!({}), authority: None, at: None, previous: None }
 }
 impl Draft<'_> {
     /// The envelope, and the record's ID.
     fn seal(&self, c: &Case) -> (Value, String) {
-        let authority = c.chain.envs.len();
-        let created = ts(100);
+        let authority = self.authority.unwrap_or(c.chain.envs.len());
+        let cited = fstr(&c.chain.envs[authority.min(c.chain.envs.len()) - 1], "issued");
+        let created = self.at.map_or_else(|| ts(100).max(cited), ts);
         let nonce = &sha_raw(format!("{} {} {} {}{}", self.by.id, self.clock, self.kind, self.payload, self.header).as_bytes())[..12];
         let plaintext = |id: &str| {
             format!(
@@ -102,7 +114,7 @@ impl Draft<'_> {
         );
         let id = sha(over.as_bytes())[..32].to_owned();
         let aad = json!({"protocol": "colophon/operation/5", "account": c.id(), "namespace": NS, "author": self.by.id, "epoch": 1,
-            "id": id, "clock": self.clock, "authority": authority, "created": created, "level": self.level, "previous": null});
+            "id": id, "clock": self.clock, "authority": authority, "created": created, "level": self.level, "previous": self.previous});
         let nonce: [u8; 12] = nonce.try_into().unwrap();
         let plaintext = plaintext(&id);
         let sealed = Aes256Gcm::new(&epoch_key(1, false).into())
@@ -118,41 +130,41 @@ impl Draft<'_> {
 }
 
 /// The records of a case, and what it says of them.
-struct Records {
-    c: Case,
+pub(super) struct Records {
+    pub c: Case,
     verdicts: Vec<&'static str>,
-    proposals: Map<String, Value>,
+    pub proposals: Map<String, Value>,
 }
 impl Records {
-    fn new(title: &'static str, rule: &'static str, kinds: Value) -> Self {
+    pub(super) fn new(title: &'static str, rule: &'static str, kinds: Value) -> Self {
         Self { c: library(title, rule, kinds), verdicts: vec![], proposals: Map::new() }
     }
-    fn add(&mut self, record: &Draft<'_>, verdict: &'static str) -> String {
+    pub(super) fn add(&mut self, record: &Draft<'_>, verdict: &'static str) -> String {
         let (env, id) = record.seal(&self.c);
         self.c.records.push(env);
         self.verdicts.push(verdict);
         id
     }
-    fn write(&mut self, by: &Key, clock: u64, kind: &str, payload: Value) -> String {
+    pub(super) fn write(&mut self, by: &Key, clock: u64, kind: &str, payload: Value) -> String {
         self.add(&draft(by, clock, kind, text(&payload)), "admitted")
     }
     /// The agent's suggestion, and what becomes of it.
-    fn suggest(&mut self, clock: u64, kind: &str, payload: Value, becomes: &str) -> String {
+    pub(super) fn suggest(&mut self, clock: u64, kind: &str, payload: Value, becomes: &str) -> String {
         let id = self.write(&AGENT_K, clock, kind, payload);
         self.proposals.insert(id.clone(), json!(becomes));
         id
     }
-    fn answer(&mut self, by: &Key, clock: u64, yes: bool, ids: &[&String]) -> String {
+    pub(super) fn answer(&mut self, by: &Key, clock: u64, yes: bool, ids: &[&String]) -> String {
         self.write(by, clock, if yes { "colophon.accept" } else { "colophon.decline" }, json!({"proposals": ids}))
     }
     /// `records` by kind, and how many admitted ones had no effect.
-    fn done(mut self, out: &mut Out, name: &str, records: Value, without_effect: usize) {
+    pub(super) fn done(mut self, out: &mut Out, name: &str, records: Value, without_effect: usize) {
         self.c.made = json!({"verdicts": self.verdicts, "sections": {NS: {
             "records": records, "proposals": self.proposals, "withoutEffect": without_effect}}});
         self.c.write(out, name);
     }
 }
-fn row(id: &str, operation: &str, value: Value) -> Value {
+pub(super) fn row(id: &str, operation: &str, value: Value) -> Value {
     json!({"id": id, "operation": operation, "value": value})
 }
 
@@ -167,7 +179,7 @@ pub fn cases(out: &mut Out) {
     versions(out);
 }
 
-fn card() -> Value {
+pub(super) fn card() -> Value {
     json!({"name": "card", "version": 1, "merge": "fields", "required": [], "maxBytes": 4096,
         "fields": {"title": {"type": "string", "max": 200}, "note": {"type": "string"}, "data": {"type": "json"}}})
 }
@@ -452,12 +464,33 @@ pub fn drawn(dice: &mut Dice) -> Value {
     let rules = json!({"transitions": {"state": {"": ["open"], "open": ["done"]}}, "writers": {"title": ["maker", "controllers"]},
         "once": ["owner"], "requiredWhen": {"state=done": ["title"]}});
     let based = json!({"basis": "seen", "basisFree": ["title"], "writers": {"owner": ["controllers"]}});
-    let mut c = library("Records drawn at random", ORDER, json!([
+    let kinds = json!([
         kind("based", 2, "fields", based), kind("card", 1, "fields", json!(null)), kind("line", 1, "append", json!(null)),
-        kind("ruled", 2, "fields", rules.clone()), kind("whole", 2, "replace", rules),
-    ]));
+        kind("ruled", 2, "fields", rules.clone()),
+        json!({"name": "tally", "version": 1, "language": 2, "merge": "counter"}),
+        kind("whole", 2, "replace", rules),
+    ]);
+    let mut c = library_of("Records drawn at random", ORDER, kinds).c;
+    let (then, mut digests) = (c.chain.envs.len(), vec!["9".repeat(64)]);
     let mut ids: Vec<String> = vec!["0".repeat(32)];
     for n in 0..60 {
+        // The owner's key goes, and with it what any of the owner's devices is. Some of what they
+        // wrote is named, some by a chain that may go anywhere, and some isn't.
+        if n == 45 {
+            let next = c.next(json!({"use": key(&*B), "sensitive": key(&*B), "amend": key(&*B)}));
+            let mut e = c.change("amend", &next, sg![A], 120);
+            e.keys = vec![descriptor(&*B, "New key")];
+            let mut some = |most: usize| {
+                let named: BTreeSet<&String> = (0..dice.below(most + 1)).map(|_| dice.pick(&digests)).collect();
+                json!(named)
+            };
+            let mut rows: Vec<Value> = [&*PHONE, &*MOVER].iter().map(|k| json!({"member": k.id, "namespace": NS,
+                "level": "owner", "digests": some(5), "heads": some(4)})).collect();
+            rows.sort_by_key(|row| row["member"].as_str().unwrap().to_owned());
+            e.fields["retained"] = json!(rows);
+            let env = c.sign(&e);
+            c.installed(env, &next);
+        }
         if n == 30 {
             let mut next = kind("card", 2, "fields", json!(null));
             next["fields"]["more"] = json!({"type": "integer"});
@@ -487,9 +520,14 @@ pub fn drawn(dice: &mut Dice) -> Value {
             }
             (kind, payload)
         };
-        let by = *dice.pick(&[&*PHONE, &*ANN, &*HELPER, &*AGENT_K]);
-        let suggests = by.id == AGENT_K.id || dice.one_in(3);
-        let (kind, payload) = if suggests && dice.one_in(3) {
+        let by = *dice.pick(&[&*PHONE, &*ANN, &*HELPER, &*AGENT_K, &*MOVER, &*OTHER]);
+        let imports = dice.one_in(if [&MOVER.id, &OTHER.id].contains(&&by.id) { 2 } else { 20 });
+        let suggests = !imports && (by.id == AGENT_K.id || dice.one_in(3));
+        let (kind, payload) = if imports {
+            let (kind, payload) = write(dice, &ids);
+            let first = *dice.pick(&[&*PHONE, &*ANN, &*HELPER]);
+            ("colophon.importBatch", batch(&c, dice.below(8) as u64, kind, first, payload).0)
+        } else if suggests && dice.one_in(3) {
             let children = (0..=dice.below(3)).map(|_| {
                 let (kind, payload) = write(dice, &ids);
                 let mut child = json!({"kind": kind, "payload": payload});
@@ -510,8 +548,12 @@ pub fn drawn(dice: &mut Dice) -> Value {
         };
         let level = if suggests { "propose" } else { "write" };
         let v = if dice.one_in(40) { 2 } else { 1 };
-        let (env, id) = Draft { level, v, ..draft(by, 1 + dice.below(12) as u64, kind, text(&payload)) }.seal(&c);
+        let made = draft(by, 1 + dice.below(12) as u64, kind, text(&payload));
+        let authority = dice.one_in(3).then_some(then);
+        let previous = dice.one_in(2).then(|| dice.pick(&digests).clone());
+        let (env, id) = Draft { level, v, authority, previous, ..made }.seal(&c);
         if !ids.contains(&id) {
+            digests.push(sha(&body_of(&env)));
             c.records.push(env);
             ids.push(id);
         }

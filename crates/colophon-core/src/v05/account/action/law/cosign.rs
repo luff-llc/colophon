@@ -237,7 +237,7 @@ impl Account {
                 proofs,
                 rules: list("rules")?,
             },
-            approved: true,
+            to_approve: Vec::new(),
             copies: Vec::new(),
             left_out: 0,
             as_made: false,

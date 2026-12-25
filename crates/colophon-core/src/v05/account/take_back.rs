@@ -29,6 +29,8 @@ struct Removal {
     namespace: String,
     signer: String,
     authority: u64,
+    /// Whether it counts as from one of the owner's devices.
+    owners: bool,
     clock: u64,
 }
 
@@ -59,6 +61,7 @@ impl Removals {
             namespace: namespace.clone(),
             source: source.into(),
             authority: record.authority,
+            owners: record.owners,
             clock: record.clock,
         });
         for digest in digests {
@@ -87,7 +90,7 @@ impl Removals {
                     auth,
                     &request.signer,
                     record.author.as_ref() == Some(&request.signer),
-                    request.authority,
+                    (request.authority, request.owners),
                     &request.namespace,
                     &plain["payload"],
                 )
@@ -101,7 +104,7 @@ fn may_remove(
     auth: &RecordAuthority,
     signer: &str,
     made: bool,
-    seq: u64,
+    (seq, linked): (u64, bool),
     namespace: &str,
     batch: &Value,
 ) -> bool {
@@ -111,7 +114,6 @@ fn may_remove(
     let Some(scope) = member.record_entry_at(namespace, seq) else {
         return false;
     };
-    let linked = auth.state().member_is_controller_at(signer, seq);
     matches!(member.request.kind, MemberKind::App | MemberKind::Device)
         && batch["children"].as_array().is_some_and(|children| {
             children.iter().all(|child| {
@@ -193,6 +195,7 @@ impl Account {
             if bound != crate::records::digest(&bytes) {
                 continue;
             }
+            let seq = self.d.auth.authority_seq();
             if self
                 .authorize(ns, crate::v05::terms::Access::Write)
                 .is_some()
@@ -200,7 +203,7 @@ impl Account {
                     &self.d.auth,
                     self.identity().id(),
                     record.author.as_deref() == Some(self.identity().id()),
-                    self.d.auth.authority_seq(),
+                    (seq, self.d.auth.state().member_is_controller_at(self.identity().id(), seq)),
                     ns,
                     batch,
                 )

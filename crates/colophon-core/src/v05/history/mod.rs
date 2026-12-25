@@ -168,7 +168,9 @@ pub struct Persisted {
 /// 26: kinds with a `basis` or a `maker`, which an earlier build refused.
 /// 27: a 1.0 library settles a fork by a law entry, and what a member signs for itself alone gives
 /// way to an entry judged by the law.
-const CHECKPOINT_VERSION: u32 = 27;
+/// 28: what an owner's device wrote is closed when it stops being one, and writing that ran out by the
+/// next change of law.
+const CHECKPOINT_VERSION: u32 = 28;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()

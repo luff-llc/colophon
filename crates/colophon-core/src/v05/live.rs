@@ -167,7 +167,7 @@ fn judge_one(
     // from what was written while it stood, whatever the history says next.
     let written_in_time = state.member_granted_at(&hd.author, false, hd.created.1)
         && state.law_allows_records_at(&hd.author, &hd.namespace, Access::Write, hd.created.1);
-    if closed.is_none() && !written_in_time {
+    if (closed.is_none() && !written_in_time) || state.is_older_than_cited(hd.authority, hd.created.1) {
         return Err(LiveVerdict::Refused("notGranted"));
     }
     // What a permission that only ran out was used for in time stands until an entry closes it.

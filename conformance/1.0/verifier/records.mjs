@@ -1,12 +1,12 @@
 // The records of a section with declared kinds: what each is, and what they make together, in
 // whatever order they arrive.
 //
-// Not read here: sections whose module reads the records itself, live values, imports and what
-// takes them back, a writer whose access ended, and a section with more than one epoch.
+// Not read here: sections whose module reads the records itself, live values, what takes
+// imports back, a writer who is out, and a section with more than one epoch.
 import { createDecipheriv } from "node:crypto";
 import { openEpoch, isNamespace } from "./epochs.mjs";
-import { NotRead, bytes, memberGranted, readBody, readBatch, readFile, sha, signed } from "./history.mjs";
-import { KIND, SUGGESTION, foldGroups, kindAt, kindsNow, readSuggestion } from "./kinds.mjs";
+import { NotRead, bytes, mayUseRecords, memberGranted, outputID, ownersAt, readBody, readBatch, readFile, sha, signed } from "./history.mjs";
+import { KIND, SUGGESTION, foldGroups, hasShape, kindAt, kindsNow, readSuggestion } from "./kinds.mjs";
 import { Refused, canonical, closed, isObject, isShallow, need, own } from "./law.mjs";
 import { ACCESS, date } from "./terms.mjs";
 
@@ -106,12 +106,49 @@ function readOwnKind({ h }, { kind, payload }, declared) {
   return true;
 }
 
-/** Is the member linked as one of the owner's at that entry of the history? */
-const controls = (s, id, seq) => {
-  const link = s.links.get(id);
-  return link !== undefined && link.person === s.library && link.since <= seq;
-};
-const written = (op) => (op.plain.kind === SUGGESTION.kind ? op.plain.payload.children : [op.plain]);
+/** What an entry that closed some writing kept of it: what it lists, and what its heads reach back
+ *  to, over the headers held. `missing`: a header on the way is not held. A chain is of one author
+ *  in one section, and of no live value: at any other header it ends. */
+function keptBy({ digests, heads, member, namespace }, held) {
+  const kept = new Set(digests);
+  let missing = false;
+  for (const head of heads)
+    for (let at = head; at !== null; ) {
+      const op = held.get(at);
+      missing ||= op === undefined;
+      if (!op || op.h.author !== member || op.h.namespace !== namespace || op.h.live) break;
+      kept.add(at);
+      at = op.h.previous;
+    }
+  return { kept, missing };
+}
+
+/** What a later entry said of a record: "kept", "lost", "unavailable" while a header between a
+ *  head and it may be missing, "in time" where the permission only ran out; undefined for nothing. */
+function closedSince(s, { h, digest, member }, held) {
+  const created = date(h.created);
+  let [closed, inTime] = [false, false];
+  for (const c of s.closed.filter((c) => c.member === h.author && c.namespace === h.namespace && c.level === h.level)) {
+    if (c.seq > h.authority) {
+      if (c.opens && c.until !== undefined && !closed && created <= c.until) inTime = true;
+      if (c.opens && inTime) continue;
+      if (closed || member.seq > h.authority || created > (c.until ?? c.at) || c.opens) return "lost";
+      const { kept, missing } = keptBy(c, held);
+      return kept.has(digest) ? "kept" : missing && !h.live ? "unavailable" : "lost";
+    }
+    closed = !c.opens;
+  }
+  return inTime ? "in time" : closed ? "lost" : undefined;
+}
+
+/** Does a record count as from one of the owner's devices? Its author was one at the entry it
+ *  cites, and the entry after which it was one no longer, if there is one, keeps it. */
+function isOwners(s, { h, digest }, held) {
+  const close = s.closed.find((c) => c.seq > h.authority && c.member === h.author && c.namespace === h.namespace && c.level === "owner");
+  return ownersAt(s, h.author, h.authority) && (!close || keptBy(close, held).kept.has(digest));
+}
+const IMPORTED = "colophon.importBatch";
+const written = (op) => ([SUGGESTION.kind, IMPORTED].includes(op.plain.kind) ? op.plain.payload.children : [op.plain]);
 
 /** Whether an answer counts: where a rule says who may write a field, only they settle a suggestion
  *  with it. A yes stands for who suggested and who says so, a no for who says so alone. */
@@ -122,7 +159,7 @@ function maySettle(s, proposal, answer, yes) {
     const document = kindAt(s.kinds[h.namespace] ?? [], kind, h.authority);
     return Object.entries(document?.rules?.writers ?? {}).every(([field, who]) =>
       (document.merge !== "replace" && !Object.hasOwn(payload, field)) ||
-      who.some((w) => w === "any" || w === "maker" || by.includes(w) || (w === "controllers" && controls(s, h.author, h.authority))));
+      who.some((w) => w === "any" || w === "maker" || by.includes(w) || (w === "controllers" && answer.owners)));
   });
 }
 
@@ -150,6 +187,7 @@ const inOrder = (a, b) => {
   const at = a.findIndex((x, i) => x !== b[i]);
   return at < 0 ? 0 : a[at] < b[at] ? -1 : 1;
 };
+const isFile = (op) => op.plain.payload.children[0].kind.startsWith("colophon.blob");
 const place = ({ h, digest }) => [h.clock, h.author, h.id, digest];
 
 export function readRecords(s, { records, reader }) {
@@ -172,12 +210,13 @@ export function readRecords(s, { records, reader }) {
     }
   });
   read.sort((a, b) => inOrder(place(a), place(b)));
+  const held = new Map(read.map((op) => [op.digest, op]));
   const sections = [...new Set(read.map((op) => op.h.namespace))].sort();
-  const out = Object.fromEntries(sections.map((name) => [name, readSection(s, name, read.filter((op) => op.h.namespace === name), reader, say)]));
+  const out = Object.fromEntries(sections.map((name) => [name, readSection(s, name, read.filter((op) => op.h.namespace === name), held, reader, say)]));
   return { verdicts, sections: out };
 }
 
-function readSection(s, name, read, reader, say) {
+function readSection(s, name, read, held, reader, say) {
   const documents = own(s.kinds, name);
   if (!documents || s.epochs[name].length !== 1) throw new NotRead("a section without kinds, or with several epochs");
   const key = openEpoch(s, { ...reader, namespace: name, epoch: 1 });
@@ -187,13 +226,30 @@ function readSection(s, name, read, reader, say) {
   const ops = [];
   for (const op of read) {
     const { h, member } = op;
-    if (h.epoch !== 1 || h.authority > s.branch.length || !memberGranted(s, world, member.id, date(h.created)))
-      throw new NotRead("a record under an authority that is not in force");
+    const created = date(h.created);
+    if (h.epoch !== 1) throw new NotRead("a record of another epoch");
+    const since = closedSince(s, op, held);
+    if (since === "unavailable") {
+      say(op.at, "held:unavailable");
+      continue;
+    }
+    const allowed = since !== "lost" && (since !== undefined ||
+      (memberGranted(s, world, member.id, created) && mayUseRecords(s, world, member.id, name, h.level, created)));
     const access = member.reads.find((r) => r.namespace === name)?.access;
-    if (ACCESS.indexOf(access) < ACCESS.indexOf(h.level)) {
+    // A record relies on the entry it cites, so it is not older.
+    if (!allowed || created < s.dates[h.authority - 1] || member.seq > h.authority || ACCESS.indexOf(access) < ACCESS.indexOf(h.level)) {
       say(op.at, "refused:notGranted");
       continue;
     }
+    if (created > member.ends) {
+      say(op.at, "refused:expired");
+      continue;
+    }
+    if (h.authority > s.branch.length) {
+      say(op.at, "held:authorityBehind");
+      continue;
+    }
+    op.owners = isOwners(s, op, held);
     if (h.clock > highest + RECORD.clockAhead) {
       say(op.at, "refused:clockJump");
       continue;
@@ -208,27 +264,43 @@ function readSection(s, name, read, reader, say) {
       need(known === undefined || !live, "a section with kinds has no live values");
       const kinds = known ? written(op).map((r) => kindAt(documents, r.kind, h.authority)) : [];
       need(known && kinds.every((kind) => (kind?.language ?? 1) <= KIND.language), "something this version does not have", "newerFormat");
+      if (op.plain.kind === IMPORTED) {
+        need(member.imports, "an import by who may not import", "notGranted");
+        need(kinds[0] ? hasShape(kinds[0], op.plain.payload.children[0].payload) : isFile(op), "a record its kind does not have");
+      }
       need(!seen.has(`${h.author} ${h.id}`), "an ID used twice", "duplicateID");
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
-      say(op.at, { malformed: "refused:invalidPayload", duplicateID: "refused:duplicateID" }[error.code] ?? error.code);
+      say(op.at, { malformed: "refused:invalidPayload", notGranted: "refused:notGranted", duplicateID: "refused:duplicateID" }[error.code] ?? error.code);
       continue;
     }
     seen.add(`${h.author} ${h.id}`);
     say(op.at, "admitted");
-    if (["colophon.takeBack", "colophon.importBatch"].includes(op.plain.kind)) throw new NotRead("imports");
+    if (op.plain.kind === "colophon.takeBack") throw new NotRead("what takes imports back");
     ops.push(op);
   }
   const proposals = answered(s, ops);
   const writes = [];
+  const bound = new Set();
   for (const op of ops) {
     const { h, plain } = op;
+    if (plain.kind === IMPORTED) {
+      const { key, evidence, children: [child] } = plain.payload;
+      // The first batch with a key has it. The same again does nothing, and neither does another.
+      if (bound.has(key)) continue;
+      bound.add(key);
+      // It is made by who wrote it first, at the importer's place, and counts as an owner's
+      // device's if the importer is one.
+      if (!isFile(op)) writes.push({ id: outputID(s.library, name, key, child.key), kind: child.kind,
+        author: evidence.written?.author ?? h.author, controller: op.owners, authority: h.authority, payload: child.payload, place: place(op) });
+      continue;
+    }
     if (plain.kind.startsWith("colophon.") && plain.kind !== SUGGESTION.kind) continue;
     const p = proposals.get(h.id);
     if (h.level === "propose" && p.state !== "accepted") continue;
     // A suggestion is made by who suggested it, and takes effect where the yes to it stands.
     const by = h.level === "propose" ? p.by : undefined;
-    const controller = controls(s, h.author, h.authority) || (by !== undefined && controls(s, by.h.author, by.h.authority));
+    const controller = op.owners || by?.owners === true;
     writes.push({ id: h.id, kind: plain.kind, author: h.author, accepter: by?.h.author, controller, authority: h.authority,
       payload: plain.payload, place: [...place(by ?? op).slice(0, 3), op.digest] });
   }

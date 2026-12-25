@@ -805,12 +805,13 @@ fn a_revoked_member_reads_no_blob_and_an_unknown_one_is_unavailable() {
 // Imports.
 
 #[test]
-fn an_import_batch_needs_the_import_term_in_the_engine_and_in_the_fold() {
+fn an_import_batch_needs_the_import_term_by_either_way_to_write_it() {
     // `begin_approve` cannot grant `import` (§9.3: "a home or import grant is a transition"),
     // and the account has no builder for a transition's `grant` component with its shares, so
     // the positive path (a member whose terms carry `import`) cannot be driven from here: see
     // the report. What can be shown: the engine refuses the batch of a member without the term,
-    // and a batch such a member writes anyway (through the plain write path) has no effect.
+    // also through the plain write path. What a reader does with one that was signed anyway is
+    // the format's case `record-import-refused`.
     let mut s = shared(&[NOTES]);
     let plain = s.admit(32, terms_for(&[(NOTES, "write")]));
     let batch = colophon_core::imports::ImportBatch {
@@ -829,22 +830,12 @@ fn an_import_batch_needs_the_import_term_in_the_engine_and_in_the_fold() {
     let mut e = s.engine(&plain);
     let err = e.begin_import(NOTES, &batch, [4; 32]).unwrap_err();
     assert_eq!(err.code(), "refused:notGranted", "no import term");
-    // Around the engine's gate: the batch is an ordinary record, admitted, and the fold does
-    // not apply it for a writer without the import role.
-    engine_write(
-        &mut e,
-        &mut s.host,
-        &s.src,
-        NOTES,
-        "colophon.importBatch",
-        serde_json::to_value(&batch).unwrap(),
-    );
-    let r = s.engine(&plain);
-    let nb = match r.query(NOTES, "notebooks", json!({})).unwrap() {
-        Outcome::Success { value, .. } => value.to_string(),
-        o => panic!("{o:?}"),
-    };
-    assert!(!nb.contains("imported"), "no import role, no effect: {nb}");
+    let batch = serde_json::to_value(&batch).unwrap();
+    let level = colophon_core::v05::records::Level::Write;
+    let action = e.begin_write(NOTES, "colophon.importBatch", batch, level, [5; 32]).unwrap().unwrap();
+    let signed = s.host.sign(action.steps());
+    let refused = e.finish_write(action, signed).unwrap_err();
+    assert_eq!(refused.code(), "refused:notGranted", "an ordinary write brings nothing in either");
 }
 
 #[test]

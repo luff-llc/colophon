@@ -5,7 +5,7 @@
 //! A later law that repeats the grant as it was keeps the `since`, so it stays ended.
 
 use super::{
-    carries_member, evidence, removed_members, Entry, Level, MemberRecord, Obj,
+    carries_member, evidence, removed_members, Brought, Entry, Level, MemberRecord, Obj, Scope,
     State,
 };
 use crate::v05::descriptor::Controller;
@@ -374,15 +374,14 @@ impl State {
 
     /// What ends with one grant: the members, and the writing permissions continuing members
     /// lose, as [`State::writing_lost`] gives them.
-    #[allow(clippy::type_complexity)]
     pub(crate) fn ends_with(
         &self,
         s: &LeaveStatement,
         at_ms: i64,
-    ) -> Result<(Vec<String>, Vec<(String, String, bool)>)> {
+    ) -> Result<(Vec<String>, Vec<Scope>)> {
         let grant = (s.target.clone(), s.grant.clone(), s.since);
         let (next, ended) = self.without([grant], self.seq() + 1)?;
-        Ok((ended, self.writing_lost_in(&next, at_ms)))
+        Ok((ended, self.writing_lost_in(&next, Brought::default(), at_ms)))
     }
 
     /// End these grants, each named by its account, id and `since`, and with them the members
@@ -399,7 +398,7 @@ impl State {
         let seq = entry.seq;
         let (mut next, ended) = self.without(grants, seq)?;
         self.check_removed(removed, &ended)?;
-        for (index, change) in self.check_writing(&next, entry.issued, seq, seq, retained)? {
+        for (index, change) in self.check_writing(&next, Brought::default(), entry.issued, seq, seq, retained)? {
             next.members[index].writing.push(change);
         }
         Ok(next)
