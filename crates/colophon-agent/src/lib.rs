@@ -30,6 +30,11 @@
 //! An agent makes its own `agent` record: nobody else's can be changed by it, and one that comes back with another
 //! key makes another. An owner's device puts the old one away.
 //!
+//! An undo takes away what a change put where nothing was. Some fields can't be taken away: a required one, and one
+//! the app's kind has under `once` or `transitions`. The write is refused whole then, the record's other fields too,
+//! so don't let an agent touch such a field where it may be unset. An offer to fill a field is gone once someone has
+//! filled it, also when they emptied it again in an app that writes `""` for empty: that is a value someone set.
+//!
 //! These rules came with `request` 4 and `agent` 2. A library that has an older version of the two kinds can't take
 //! them: an app that has records there makes new kinds, or a new section, and moves what it wants to keep.
 //!
