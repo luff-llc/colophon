@@ -6,7 +6,7 @@
 //! signs, finishes and stores for a member.
 use crate::dir::{lock, MemberDir, MemberLock, Replica};
 use crate::error::{CliError, CliResult};
-use crate::state::{self, KeyFile, MemberFile, SavedState, StateFile};
+use crate::state::{self, KeyFile, MemberFile, RefusedChange, SavedState, StateFile};
 use crate::transport::{home_result, retry_after, HttpRequest, Transport};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::model::Outcome;
@@ -17,6 +17,7 @@ use colophon_core::v05::engine::exchange::{Fault, Method, Step, PAGE};
 use colophon_core::v05::encoding::bounds::AUTHORITY_BODY;
 use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
 use colophon_core::v05::history::envelope::AuthEnvelope;
+use colophon_core::v05::records::OperationHeader;
 use colophon_core::v05::slots::answer_with_identity;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
@@ -555,7 +556,11 @@ impl Session {
 
     pub(crate) fn commit_change(&mut self, env: &mut Env, mut stores: Stores) -> CliResult<()> {
         let refused = self.offer(env, &mut stores)?;
-        if let Some(refused) = refused {
+        if let Some((dropped, refused)) = refused {
+            // Noted before anything else: only this tells what to say if one of them comes back.
+            let mut noted = state::refused_changes(&self.dir)?;
+            noted.extend(dropped);
+            state::keep_refused_changes(&self.dir, &noted)?;
             if !stores.is_empty() {
                 self.replica.store_together(&stores)?;
             }
@@ -566,54 +571,116 @@ impl Session {
     }
 
     /// Send the homes the entries in `stores`, which nothing here has kept yet. Every later change goes on from the
-    /// one before, so one that is kept and that no home takes would stop them all. The answer is why no home took
-    /// them, and `stores` then holds only what one did take. Where none can be asked they are kept and sent later.
-    fn offer(&self, env: &mut Env, stores: &mut Stores) -> CliResult<Option<CliError>> {
-        let seq = |path: &str| match paths::classify(path) {
-            Some(paths::Kind::Authority(seq)) => Some(seq),
-            _ => None,
-        };
-        let mut entries: Vec<(u64, &Vec<u8>)> = stores.iter().filter_map(|(p, b)| Some((seq(p)?, b))).collect();
-        entries.sort();
-        entries.truncate(PAGE);
-        let Some(first) = entries.first().map(|(at, _)| *at) else { return Ok(None) };
-        let entries: Vec<&Vec<u8>> = entries.into_iter().map(|(_, bytes)| bytes).collect();
-        let mut refused = None;
+    /// one before, so one that is kept and that no home takes would stop them all. The answer is what no home took
+    /// (the seq and digest of each) and why, and `stores` then holds only the rest. A home whose answer is lost or
+    /// unclear may have them, so then they are kept and sent later, as where none can be asked.
+    ///
+    /// A longer change than one upload holds is offered up to there, and the sync that follows sends the rest.
+    fn offer(&self, env: &mut Env, stores: &mut Stores) -> CliResult<Option<(Vec<RefusedChange>, CliError)>> {
+        let mut all = Vec::new();
+        for (path, bytes) in stores.iter() {
+            if let Some(paths::Kind::Authority(seq)) = paths::classify(path) {
+                all.push((seq, AuthEnvelope::parse(bytes, AUTHORITY_BODY, AUTHORITY_BODY.saturating_mul(2), false)?, bytes));
+            }
+        }
+        all.sort_by_key(|(seq, ..)| *seq);
+        let entries: Vec<&Vec<u8>> = all.iter().take(PAGE).map(|(.., bytes)| *bytes).collect();
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let (mut refused, mut unclear) = (None, false);
+        // The newest a home has. A refusing home may have taken the entries before the one it refused.
+        let mut taken = 0;
         for r in self.engine.offer(&entries)? {
             let base = r.url.trim_end_matches("/authority").to_owned();
             let req = HttpRequest { method: r.method, url: r.url, headers: r.headers, body: r.body };
-            let Ok(answer) = env.send(&req) else { continue };
+            let Ok(answer) = env.send(&req) else {
+                unclear = true;
+                continue;
+            };
             let code = home_result(&answer);
             match answer.status {
                 200 => return Ok(None),
                 409 => {
-                    refused = Some((0, CliError::refused(
+                    refused = Some(CliError::refused(
                         "fork",
-                        "Another device changed the library at the same moment, so this change was not made. \
-                         Look at the library and do it again if you still want it.",
-                    )));
+                        "Another device changed the library at the same moment, so the library's home didn't take this \
+                         change. Look at the library and do it again if you still want it.",
+                    ));
+                    continue;
                 }
-                // One it can't read yet is sent again once the home is updated.
-                403 | 422 if code.as_deref() != Some("newerFormat") => {
+                // It takes the change only after the library's first home.
+                421 => {}
+                403 | 422 if code.as_deref().is_some_and(may_pass) => {}
+                403 | 422 => {
                     let code = code.unwrap_or_else(|| "refused".into());
                     let why = crate::words::home_refused("this change of the library", &code);
-                    let error = CliError::refused(code.strip_prefix("refused:").unwrap_or(&code), &format!("{why} It was not made."));
-                    // It may have taken the ones before the one it refused.
-                    let get = HttpRequest { method: Method::Get, url: format!("{base}/head"), headers: vec![], body: vec![] };
-                    let head = if entries.len() == 1 { Some(0) } else { env.send(&get).ok().and_then(|head| head_seq(&head.body)) };
-                    let Some(head) = head else { return Ok(None) };
-                    refused = Some((head, error));
+                    refused = Some(CliError::refused(
+                        code.strip_prefix("refused:").unwrap_or(&code),
+                        &format!("{why} This computer didn't keep it either."),
+                    ));
                 }
-                _ => {}
+                _ => unclear = true,
+            }
+            if entries.len() > 1 && !unclear {
+                let get = HttpRequest { method: Method::Get, url: format!("{base}/head"), headers: vec![], body: vec![] };
+                match env.send(&get).ok().and_then(|head| head_seq(&head.body)) {
+                    Some(head) => taken = taken.max(head),
+                    None => unclear = true,
+                }
             }
         }
-        let Some((head, error)) = refused else { return Ok(None) };
-        if head < first {
-            stores.clear();
-        } else {
-            stores.retain(|(path, _)| seq(path).is_none_or(|at| at <= head));
+        let Some(error) = refused.filter(|_| !unclear) else { return Ok(None) };
+        let (kept, dropped): (Vec<_>, Vec<_>) = all.iter().partition(|(seq, ..)| *seq <= taken);
+        if dropped.is_empty() {
+            return Ok(None); // It has them all, whatever it answered.
         }
-        Ok(Some(error))
+        let names = |entries: &[&(u64, AuthEnvelope, &Vec<u8>)], digest: &str| {
+            entries.iter().any(|(_, entry, _)| entry.value.to_string().contains(digest))
+        };
+        let gone: BTreeSet<String> = stores
+            .iter()
+            .filter(|(path, bytes)| match paths::classify(path) {
+                Some(paths::Kind::Authority(seq)) => seq > taken,
+                // A record made permanent for an entry goes with it.
+                Some(paths::Kind::Op { .. }) => OperationHeader::parse(bytes)
+                    .map(|(_, record)| colophon_core::v05::encoding::digest(&record.body))
+                    .is_ok_and(|digest| names(&dropped, &digest) && !names(&kept, &digest)),
+                _ => false,
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        let dropped = dropped.iter().map(|(seq, entry, _)| RefusedChange { seq: *seq, digest: entry.digest.clone() }).collect();
+        let nothing = kept.is_empty();
+        stores.retain(|(path, _)| !nothing && !gone.contains(path));
+        Ok(Some((dropped, error)))
+    }
+
+    /// Say it where a change that a home had refused to any key or device here stands after all: that home, or
+    /// another, had it.
+    fn refused_that_stand(&self, env: &mut Env) -> CliResult<()> {
+        let branch = self.engine.account().branch_digests();
+        let stands = |c: &RefusedChange| {
+            usize::try_from(c.seq).ok().and_then(|seq| branch.get(seq.checked_sub(1)?)) == Some(&c.digest)
+        };
+        let mut told = false;
+        for dir in crate::dir::list_members(&env.root)?.into_iter().filter(|dir| dir.account == self.dir.account) {
+            let mut noted = state::refused_changes(&dir)?;
+            let before = noted.len();
+            noted.retain(|c| !stands(c));
+            if noted.len() == before {
+                continue;
+            }
+            if !told {
+                env.say(
+                    "A change of the library that its home had refused was made after all, so don't make it again. \
+                     `colophon log` and `colophon members` show the library as it is now.",
+                );
+            }
+            told = true;
+            state::keep_refused_changes(&dir, &noted)?;
+        }
+        Ok(())
     }
 
     /// Open the engine again over what this computer has, without what was not kept.
@@ -969,7 +1036,9 @@ impl Session {
     /// latest change then does what is due (`Account::begin_upkeep`) and publishes that too.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
         let before = self.came_second();
-        let mut out = self.exchange(env)?;
+        let caught_up = self.exchange(env);
+        self.refused_that_stand(env)?;
+        let mut out = caught_up?;
         // Access given since this member joined: open those parts too, and read them.
         if out.stopped.is_none() && self.open_new_parts(env)? {
             out = self.exchange(env)?;
@@ -1450,7 +1519,17 @@ pub fn standing_json(s: &Standing) -> Option<Value> {
     }
 }
 
-/// The seq a home's signed head names.
+/// Whether a home that refuses a change for this may take the same change later.
+fn may_pass(code: &str) -> bool {
+    matches!(
+        code.strip_prefix("refused:").unwrap_or(code),
+        "newerFormat" | "early" | "window" | "overQuota" | "historyQuota" | "pendingFull" | "proposerFull" | "vetoFull"
+            | "subscriptionLapsed"
+    )
+}
+
+/// The seq a home's signed head names. The signature is not checked on purpose: it only decides how much of a change
+/// is kept, and a home that says too much is found out by the next sync.
 fn head_seq(head: &[u8]) -> Option<u64> {
     use base64::Engine as _;
     let head: Value = serde_json::from_slice(head).ok()?;

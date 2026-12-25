@@ -507,7 +507,7 @@ fn a_change_the_home_refuses_is_not_kept() {
     let before = revision(&one);
     let revoke = args::parse(&strs(&["revoke", "Agent one"])).unwrap();
     for (instead, words) in [
-        (Instead::Refuse, "It was not made"),
+        (Instead::Refuse, "This computer didn't keep it either"),
         (Instead::Overtake(two.clone(), p), "Another device changed the library"),
     ] {
         let mut env = env(&one, p);
@@ -515,7 +515,7 @@ fn a_change_the_home_refuses_is_not_kept() {
         let refused = colophon_cli::commands::run(&mut env, &revoke).map(|r| r.value).unwrap_err();
         assert!(refused.detail().contains(words), "{refused:?}");
         assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_ok());
-        if words.starts_with("It") {
+        if words.starts_with("This") {
             assert_eq!(revision(&one), before);
         }
     }
@@ -526,4 +526,94 @@ fn a_change_the_home_refuses_is_not_kept() {
     }
     run(&two, p, &["say", "still here"]);
     assert!(run(&one, p, &["read", "notes"]).to_string().contains("still here"));
+}
+
+const SECOND: &str = "https://home-s.example";
+
+/// What becomes of the next upload of a change to a home.
+enum Upload {
+    /// The home takes it, and its answer is lost.
+    Lost,
+    /// The home answers this and takes nothing.
+    Answers(u16, &'static str),
+    /// The home takes it, and then answers this.
+    TakesAndAnswers(u16, &'static str),
+}
+struct TwoHomes([(Box<dyn Transport>, Option<Upload>); 2]);
+impl Transport for TwoHomes {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        let (home, next) = &mut self.0[usize::from(req.url.starts_with(SECOND))];
+        if req.method != Method::Post || !req.url.ends_with("/authority") {
+            return home.send(req);
+        }
+        let answers = |status, result: &str| {
+            Ok(Response { status, headers: vec![], body: format!(r#"{{"result":"{result}"}}"#).into_bytes() })
+        };
+        match next.take() {
+            None => home.send(req),
+            Some(Upload::Lost) => home.send(req).and(Err("the answer was lost".into())),
+            Some(Upload::Answers(status, result)) => answers(status, result),
+            Some(Upload::TakesAndAnswers(status, result)) => home.send(req).and_then(|_| answers(status, result)),
+        }
+    }
+}
+
+/// One home's refusal is not the end of a change that another home may have. What a home refused and had all the same
+/// is told when it comes back.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_change_one_home_refuses_and_another_may_have_is_kept() {
+    let (first, tmp, account) = library("two-homes");
+    let second = relay_support::start_at(&tmp.join("relay-2"), SECOND, None);
+    let owner = tmp.join("owner");
+    let act = |root: &Path, uploads: [Option<Upload>; 2], words: &[&str]| {
+        let said = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let home = |origin, port: u16| colophon_cli::transport::local_home(origin, port.try_into().unwrap());
+        let mut e = env(root, first.port);
+        let [one, two] = uploads;
+        e.transport = Box::new(TwoHomes([(home(ORIGIN, first.port), one), (home(SECOND, second.port), two)]));
+        let to = said.clone();
+        e.diag = Box::new(move |line| to.borrow_mut().push_str(line));
+        let done = colophon_cli::commands::run(&mut e, &args::parse(&strs(words)).unwrap()).map(|r| r.value);
+        let said = said.borrow().clone();
+        (done, said)
+    };
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let let_in = |label: &str| {
+        let ask = ["request", "--account", &account, "--home", &home, "--label", label, "--read", "notes"];
+        let asked = act(&tmp.join(label), [None, None], &ask).0.unwrap();
+        act(&owner, [None, None], &["approve", asked["request"].as_str().unwrap(), "--yes"]).0.unwrap();
+    };
+    let reads = |label: &str| act(&tmp.join(label), [None, None], &["read", "notes"]).0.is_ok();
+
+    // One home, which may take the change a little later: it is kept, and the sync after it sends it.
+    for label in ["One", "Two", "Three"] {
+        let_in(label);
+    }
+    act(&owner, [Some(Upload::Answers(403, "refused:window")), None], &["revoke", "One"]).0.unwrap();
+    assert!(!reads("One"));
+
+    // A home that has what it says it refused. Its head shows it for a change of more than one entry.
+    let takes = || [Some(Upload::TakesAndAnswers(422, "malformed")), None];
+    act(&owner, takes(), &["revoke", "Two"]).0.unwrap();
+    assert!(!reads("Two"));
+    // For one entry it is told once, when the change comes back.
+    let add = ["namespace", "add", "reading.saved"];
+    let refused = act(&owner, takes(), &add).0.unwrap_err();
+    assert!(refused.detail().contains("This computer didn't keep it either"), "{refused:?}");
+    assert!(act(&owner, [None, None], &["sync"]).1.contains("was made after all"));
+    assert!(!act(&owner, [None, None], &["sync"]).1.contains("was made after all"));
+
+    // Two homes. Where both answer that they didn't take it, it is not kept.
+    act(&owner, [None, None], &["home", "add", SECOND]).0.unwrap();
+    let refuses = || Some(Upload::Answers(422, "malformed"));
+    let refused = act(&owner, [refuses(), None], &["revoke", "Three"]).0.unwrap_err();
+    assert!(refused.detail().contains("This computer didn't keep it either"), "{refused:?}");
+    assert!(reads("Three"));
+
+    // The first has the change and its answer is lost, and the other refuses it. (These two can't reach one another, so
+    // the second doesn't get what the first took, and the command says that it isn't at every home yet.)
+    let kept = act(&owner, [Some(Upload::Lost), refuses()], &["revoke", "Three"]).0.unwrap_err();
+    assert!(kept.detail().contains("Saved locally"), "{kept:?}");
+    assert!(!reads("Three"));
 }

@@ -8,7 +8,7 @@
 //!
 //! Order everywhere: records go to the replica first, then [`commit`], then anything is
 //! published to a home.
-use crate::dir::{MemberDir, KEY_FILE, MEMBER_FILE, STATE_FILE};
+use crate::dir::{MemberDir, KEY_FILE, MEMBER_FILE, REFUSED_FILE, STATE_FILE};
 use crate::error::{CliError, CliResult};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::account::ToolLedgerEntry;
@@ -312,6 +312,32 @@ pub struct StateFile {
     /// The changes that came second the person has answered (`Account::answer_came_second`).
     #[serde(default)]
     pub answered_second: std::collections::BTreeSet<String>,
+}
+
+/// An authority entry signed here that a home refused, so that nothing here kept it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RefusedChange {
+    /// Its place in the library's history.
+    pub seq: u64,
+    /// Its digest.
+    pub digest: String,
+}
+
+/// Refused changes a key or device remembers, the newest.
+const REFUSED_KEPT: usize = 64;
+
+/// The changes of this key or device that a home refused, oldest first. A home can have one all the same. They have a
+/// file of their own, because whichever key or device here learns of one tells it.
+pub fn refused_changes(dir: &MemberDir) -> CliResult<Vec<RefusedChange>> {
+    let Some(bytes) = dir.open(false)?.read(REFUSED_FILE, 1 << 20)? else { return Ok(Vec::new()) };
+    serde_json::from_slice(&bytes).map_err(|_| CliError::local("refused.json is damaged"))
+}
+
+/// Replace them.
+pub fn keep_refused_changes(dir: &MemberDir, changes: &[RefusedChange]) -> CliResult<()> {
+    let newest = &changes[changes.len().saturating_sub(REFUSED_KEPT)..];
+    let bytes = serde_json::to_vec(newest).map_err(|e| CliError::local(e.to_string()))?;
+    dir.open(true)?.write_atomic(REFUSED_FILE, &bytes)
 }
 
 /// Read the state file; none yet is an empty state.
