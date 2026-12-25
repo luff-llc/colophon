@@ -1018,8 +1018,8 @@ impl AccountEngine {
         Ok(self.upkeep_inner(signers, entropy)?.map(Arc::new))
     }
     /// Write again the oldest thing this member wrote that the library can't take since a change came second, as it
-    /// was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
-    /// it until there is none. 32 bytes of entropy.
+    /// was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+    /// Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
     pub fn begin_write_again(&self, entropy: Vec<u8>) -> Result<Option<Arc<AccountAction>>, AccountError> {
         Ok(self.write_again_inner(entropy)?.map(Arc::new))
     }
@@ -1056,8 +1056,8 @@ impl AccountEngine {
         self.upkeep_inner(signers, entropy)
     }
     /// Write again the oldest thing this member wrote that the library can't take since a change came second, as it
-    /// was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
-    /// it until there is none. 32 bytes of entropy.
+    /// was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+    /// Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
     pub fn begin_write_again(&self, entropy: Vec<u8>) -> Result<Option<AccountAction>, AccountError> {
         self.write_again_inner(entropy)
     }

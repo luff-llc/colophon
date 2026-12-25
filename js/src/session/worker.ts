@@ -520,7 +520,14 @@ export class SessionWorker {
       const engine = this.engine, custody = this.memberCustody;
       if (!engine || !custody || this.lockedFlag) throw new SessionError('notReady');
       let made = false;
-      while (await engine.execute(custody, e => withEntropy(32, entropy => e.begin_write_again(entropy)), this.persistOn(), this.waiting(signal))) made = true;
+      // Each round leaves fewer waiting. One that doesn't is the last.
+      for (let before: bigint | number = Infinity; ;) {
+        const told = plain<Notices>(engine.run(e => e.notices(0n, [], []))).cameSecond;
+        if (!told || told.again === 0n || told.waiting >= before) break;
+        before = told.waiting;
+        if (!await engine.execute(custody, e => withEntropy(32, entropy => e.begin_write_again(entropy)), this.persistOn(), this.waiting(signal))) break;
+        made = true;
+      }
       return { made, snapshot: await this.build() };
     });
   }

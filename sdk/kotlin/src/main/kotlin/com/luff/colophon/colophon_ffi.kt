@@ -2817,7 +2817,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_write() and 0xFFFF) != 50503) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_write_again() and 0xFFFF) != 37023) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_write_again() and 0xFFFF) != 41031) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_write_claimed() and 0xFFFF) != 39144) {
@@ -5427,8 +5427,8 @@ public interface AccountEngineInterface {
     
     /**
      * Write again the oldest thing this member wrote that the library can't take since a change came second, as it
-     * was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
-     * it until there is none. 32 bytes of entropy.
+     * was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+     * Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
      */
     fun `beginWriteAgain`(`entropy`: kotlin.ByteArray): AccountAction?
     
@@ -6895,8 +6895,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     
     /**
      * Write again the oldest thing this member wrote that the library can't take since a change came second, as it
-     * was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
-     * it until there is none. 32 bytes of entropy.
+     * was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+     * Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
      */
     @Throws(AccountException::class)override fun `beginWriteAgain`(`entropy`: kotlin.ByteArray): AccountAction? {
             return FfiConverterOptionalTypeAccountAction.lift(
@@ -16903,8 +16903,9 @@ data class CameSecond (
     val `waiting`: kotlin.ULong
     , 
     /**
-     * How many of those can be written again now with `begin_write_again`. Not among them are files, what
-     * names one, and a section where someone reads on that a change would have ended.
+     * How many of those are left to write again with `begin_write_again`, at the most: 0 when none can be
+     * now. Not among them are files, what names one, what the library refuses, and a section where someone
+     * reads on that a change would have ended.
      */
     val `again`: kotlin.ULong
     

@@ -1440,8 +1440,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * Write again the oldest thing this member wrote that the library can't take since a change came second, as it
-     * was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
-     * it until there is none. 32 bytes of entropy.
+     * was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+     * Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
      */
     func beginWriteAgain(entropy: Data) throws  -> AccountAction?
     
@@ -2717,8 +2717,8 @@ open func beginWrite(namespace: String, kind: String, payloadJson: String, entro
     
     /**
      * Write again the oldest thing this member wrote that the library can't take since a change came second, as it
-     * was and with its date, or none. Only when the person asks (`CameSecond.again` says how many there are). Call
-     * it until there is none. 32 bytes of entropy.
+     * was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+     * Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
      */
 open func beginWriteAgain(entropy: Data)throws  -> AccountAction?  {
     return try  FfiConverterOptionTypeAccountAction.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -9744,8 +9744,9 @@ public struct CameSecond: Equatable, Hashable {
      */
     public let waiting: UInt64
     /**
-     * How many of those can be written again now with `begin_write_again`. Not among them are files, what
-     * names one, and a section where someone reads on that a change would have ended.
+     * How many of those are left to write again with `begin_write_again`, at the most: 0 when none can be
+     * now. Not among them are files, what names one, what the library refuses, and a section where someone
+     * reads on that a change would have ended.
      */
     public let again: UInt64
 
@@ -9767,8 +9768,9 @@ public struct CameSecond: Equatable, Hashable {
          * other device reads them, and this one doesn't show them.
          */waiting: UInt64, 
         /**
-         * How many of those can be written again now with `begin_write_again`. Not among them are files, what
-         * names one, and a section where someone reads on that a change would have ended.
+         * How many of those are left to write again with `begin_write_again`, at the most: 0 when none can be
+         * now. Not among them are files, what names one, what the library refuses, and a section where someone
+         * reads on that a change would have ended.
          */again: UInt64) {
         self.changes = changes
         self.stillIn = stillIn
@@ -24561,7 +24563,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write() != 50503) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write_again() != 37023) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write_again() != 41031) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_write_claimed() != 39144) {

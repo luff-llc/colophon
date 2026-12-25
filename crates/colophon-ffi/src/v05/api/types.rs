@@ -590,8 +590,9 @@ record! {
         /// How many records this device wrote under a change that came second and that the library can't take. No
         /// other device reads them, and this one doesn't show them.
         pub waiting: u64,
-        /// How many of those can be written again now with `begin_write_again`. Not among them are files, what
-        /// names one, and a section where someone reads on that a change would have ended.
+        /// How many of those are left to write again with `begin_write_again`, at the most: 0 when none can be
+        /// now. Not among them are files, what names one, what the library refuses, and a section where someone
+        /// reads on that a change would have ended.
         pub again: u64,
     }
 }

@@ -1186,9 +1186,14 @@ actor SessionWorker {
             try await unlockIfPossible()
             guard let engine, let custody = memberCustody, !locked, !combining else { throw SessionError.notReady }
             var made = false
-            while let written = try await engine.executeIfAny(custody: custody, { account in
-                try withEntropy(32) { try account.beginWriteAgain(entropy: $0) }
-            }) {
+            // Each round leaves fewer waiting. One that doesn't is the last.
+            var before = UInt64.max
+            while let told = try await engine.run({ try $0.notices(shownSeq: 0, shownTransitions: [], localKeys: []) }).cameSecond,
+                  told.again > 0, told.waiting < before {
+                before = told.waiting
+                guard let written = try await engine.executeIfAny(custody: custody, { account in
+                    try withEntropy(32) { try account.beginWriteAgain(entropy: $0) }
+                }) else { break }
                 try await persist(written, on: engine)
                 made = true
             }

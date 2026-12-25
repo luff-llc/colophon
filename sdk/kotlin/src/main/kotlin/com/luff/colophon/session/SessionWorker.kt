@@ -534,7 +534,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val engine = engine; val custody = memberCustody
         if (engine == null || custody == null || locked) throw SessionError.NotReady()
         var made = false
-        while (true) { engine.executeIfAny(custody, persistOn(null)) { e -> withEntropy(32) { e.beginWriteAgain(it) } } ?: break; made = true }
+        // Each round leaves fewer waiting. One that doesn't is the last.
+        var before = ULong.MAX_VALUE
+        while (true) {
+            val told = engine.run { it.notices(0uL, emptyList(), emptyList()).cameSecond } ?: break
+            if (told.again == 0uL || told.waiting >= before) break
+            before = told.waiting
+            engine.executeIfAny(custody, persistOn(null)) { e -> withEntropy(32) { e.beginWriteAgain(it) } } ?: break
+            made = true
+        }
         made to build()
     }
 

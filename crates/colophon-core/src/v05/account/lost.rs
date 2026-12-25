@@ -13,7 +13,7 @@ use super::{Account, Identity};
 use crate::v05::history::home::verify_branch;
 use crate::v05::history::{parse_entry, Entry, Objects, State};
 use crate::v05::records::{EpochKeys, OperationHeader, Outcome, RecordAuthority};
-use crate::v05::Result;
+use crate::v05::{Failure, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,8 +45,9 @@ pub struct CameSecond {
     /// How many records this member wrote under a change that came second and that the library can't take. No
     /// other device reads them, and this one doesn't show them.
     pub waiting: u64,
-    /// How many of those can be written again now ([`Account::begin_write_again`]). Not among them are files,
-    /// what names one, and a section where someone reads on that a change would have ended.
+    /// How many of those are left to write again ([`Account::begin_write_again`]), at the most: 0 when none can be
+    /// now. Not among them are files, what names one, what the library refuses, and a section where someone reads
+    /// on that a change would have ended.
     #[serde(default)]
     pub again: u64,
 }
@@ -237,7 +238,8 @@ impl Account {
         let waiting = self.waiting_records(&histories, false);
         let (done, again) = self.to_write_again(&waiting, &histories);
         out.waiting = (waiting.len() - done) as u64;
-        out.again = again.len() as u64;
+        // What is made here only to see that it can be is dropped.
+        out.again = self.next_again(again, [0; 32]).map_or(0, |(_, left)| left as u64);
         (!out.changes.is_empty() || out.waiting > 0).then_some(out)
     }
 
@@ -271,11 +273,33 @@ impl Account {
         out
     }
 
-    /// What `w` says, where a key held here opens it.
-    fn open_waiting(&self, w: &OperationHeader) -> Option<Value> {
-        let keys = self.lost_keys.iter().map(|(_, keys)| keys).chain([&self.d.keys]);
-        let mut keys = keys.filter_map(|k| k.get(&w.account, &w.namespace, w.epoch));
-        keys.find_map(|k| k.open(w).ok())
+    /// What `w` says, where a key held here opens it, and which: 0 is one of the history that stands.
+    fn open_waiting(&self, w: &OperationHeader) -> Option<(Value, usize)> {
+        let keys = [&self.d.keys].into_iter().chain(self.lost_keys.iter().map(|(_, keys)| keys)).enumerate();
+        let mut keys = keys.filter_map(|(at, k)| Some((at, k.get(&w.account, &w.namespace, w.epoch)?)));
+        keys.find_map(|(at, k)| Some((k.open(w).ok()?, at)))
+    }
+
+    /// Whether what `w` says was written again and refused: this member has it twice, and one is sealed with a key of
+    /// the history that stands.
+    fn refused_again(&self, w: &OperationHeader, operation: &Value, renamed: &BTreeMap<String, String>) -> bool {
+        let (mut times, mut stands) = (0, false);
+        for (j, r) in self.d.judgement.records.iter().zip(&self.records) {
+            let same = j.outcome != Outcome::Admitted
+                && !j.live
+                && j.author.as_ref() == Some(&w.author)
+                && j.namespace.as_ref() == Some(&w.namespace)
+                && j.created_ms == w.created.1
+                && j.level == Some(w.level);
+            let Some((header, _)) = same.then(|| OperationHeader::parse(&r.bytes).ok()).flatten() else { continue };
+            let Some((mut said, key)) = self.open_waiting(&header) else { continue };
+            rename(&mut said["payload"], renamed);
+            if said["kind"] == operation["kind"] && said["payload"] == operation["payload"] {
+                times += 1;
+                stands |= key == 0;
+            }
+        }
+        times > 1 && stands
     }
 
     /// The keys that lost and may have sealed one of `waiting`, by the history that made them.
@@ -325,8 +349,8 @@ impl Account {
         Ok(true)
     }
 
-    /// How many of `waiting` were written again, and what of the rest this device can write again, as it goes by now:
-    /// what it names that was written again has another ID.
+    /// How many of `waiting` need nothing more, and what of the rest is left to write again, as it goes by now: what
+    /// it names that was written again has another ID.
     fn to_write_again<'b>(
         &self,
         waiting: &'b [OperationHeader],
@@ -335,17 +359,28 @@ impl Account {
         let sections = held_records(self.read_on(histories));
         let (mut done, mut out) = (0, Vec::new());
         let mut taken: BTreeSet<&str> = BTreeSet::new();
-        let mut renamed: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+        // What was written again can come second too, and says the same under another key or seq. Two that say the
+        // same under one key and seq are two.
+        let mut said: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut times: BTreeMap<(String, u64, usize), usize> = BTreeMap::new();
         // Files are sealed with the key that lost too, and what names one goes with it.
         let mut left: BTreeSet<String> = BTreeSet::new();
         for w in waiting {
-            let Some(mut operation) = self.open_waiting(w) else { continue };
-            let payload = &mut operation["payload"];
-            each_string(payload, &mut |s| {
-                if let Some(new) = renamed.get(s.as_str()) {
-                    *s = (*new).to_string();
-                }
-            });
+            let Some((mut operation, key)) = self.open_waiting(w) else {
+                left.insert(w.id.clone());
+                continue;
+            };
+            rename(&mut operation["payload"], &renamed);
+            let says = format!("{} {:?} {} {} {}", w.namespace, w.level, w.created.1, operation["kind"], operation["payload"]);
+            let nth = times.entry((says.clone(), w.authority, key)).or_default();
+            let same = said.entry(says).or_default();
+            *nth += 1;
+            if let Some(id) = same.get(*nth - 1) {
+                renamed.insert(w.id.clone(), id.clone());
+                done += 1;
+                continue;
+            }
             // What was written again carries the date of the first.
             let again = self.d.judgement.records.iter().find(|j| {
                 j.outcome == Outcome::Admitted
@@ -357,18 +392,16 @@ impl Account {
                     && !taken.contains(j.path.as_str())
                     && j.plaintext.as_ref().is_some_and(|p| p["kind"] == operation["kind"] && p["payload"] == operation["payload"])
             });
-            if let Some(j) = again {
+            if let Some((j, new)) = again.and_then(|j| Some((j, j.id.as_ref()?))) {
                 taken.insert(&j.path);
-                if let Some(new) = &j.id {
-                    renamed.insert(w.id.as_str(), new.as_str());
-                }
+                renamed.insert(w.id.clone(), new.clone());
+                same.push(new.clone());
                 done += 1;
                 continue;
             }
+            same.push(w.id.clone());
             let file = names_a_file(&operation);
-            let mut stays = file || sections.section(&w.namespace);
-            each_string(&mut operation["payload"], &mut |s| stays |= left.contains(s.as_str()));
-            if !stays {
+            if !(file || sections.section(&w.namespace) || names(&operation, &left) || self.refused_again(w, &operation, &renamed)) {
                 out.push((w, operation));
                 continue;
             }
@@ -385,20 +418,34 @@ impl Account {
         (done, out)
     }
 
+    /// The first of `again` that this member may write now, and how many are left with it. What the library would
+    /// refuse is passed over, and what names it. An error is what kept the first of the others from being tried.
+    fn next_again(&self, again: Vec<(&OperationHeader, Value)>, seed: [u8; 32]) -> Result<(Option<PendingAction>, usize)> {
+        if !again.is_empty() {
+            self.require_writable()?;
+        }
+        let (mut passed, mut failed) = (BTreeSet::new(), None);
+        for (at, (w, operation)) in again.iter().enumerate() {
+            if !names(operation, &passed) {
+                let (kind, payload) = (operation["kind"].as_str().unwrap_or_default(), operation["payload"].clone());
+                match self.prepare_record(&w.namespace, kind, payload, w.level, Some(w.created.1), seed) {
+                    Ok(Ok(action)) => return Ok((Some(action), again.len() - at)),
+                    Ok(Err(_)) | Err(Failure::Refused(_) | Failure::Malformed(_)) => {}
+                    Err(e) => failed = failed.or(Some(e)),
+                }
+            }
+            passed.insert(w.id.clone());
+        }
+        failed.map_or(Ok((None, 0)), Err)
+    }
+
     /// Write again the oldest thing this member wrote that the library can't take since a change came second, as it was
     /// and with its date. `None` when there is nothing, or none of it is this member's to write any more. Only when the
-    /// person asks. Call it again after each.
+    /// person asks. Call it again after each, while fewer wait than before.
     pub fn begin_write_again(&self, seed: [u8; 32]) -> Result<Option<PendingAction>> {
         let histories = self.lost_histories();
         let waiting = self.waiting_records(&histories, false);
-        for (w, operation) in self.to_write_again(&waiting, &histories).1 {
-            let (Some(kind), created) = (operation["kind"].as_str(), Some(w.created.1)) else { continue };
-            let payload = operation["payload"].clone();
-            if let Ok(Ok(action)) = self.prepare_record(&w.namespace, kind, payload, w.level, created, seed) {
-                return Ok(Some(action));
-            }
-        }
-        Ok(None)
+        Ok(self.next_again(self.to_write_again(&waiting, &histories).1, seed)?.0)
     }
 }
 
@@ -406,6 +453,25 @@ impl Account {
 fn names_a_file(operation: &Value) -> bool {
     let of = |v: &Value| v["kind"].as_str().is_some_and(|k| k.starts_with("colophon.blob"));
     of(operation) || operation["payload"]["children"].as_array().is_some_and(|all| all.iter().any(of))
+}
+
+/// Whether `operation` names one of `ids`.
+fn names(operation: &Value, ids: &BTreeSet<String>) -> bool {
+    match operation {
+        Value::String(s) => ids.contains(s),
+        Value::Array(items) => items.iter().any(|v| names(v, ids)),
+        Value::Object(fields) => fields.values().any(|v| names(v, ids)),
+        _ => false,
+    }
+}
+
+/// Every string that is an old ID becomes the new one. An ID is a digest, so no other text is one.
+fn rename(payload: &mut Value, renamed: &BTreeMap<String, String>) {
+    each_string(payload, &mut |s| {
+        if let Some(new) = renamed.get(s.as_str()) {
+            s.clone_from(new);
+        }
+    });
 }
 
 fn each_string(value: &mut Value, f: &mut impl FnMut(&mut String)) {
