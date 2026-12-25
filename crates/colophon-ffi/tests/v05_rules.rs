@@ -5,7 +5,7 @@
 //! replaced strings (identity, kinds, verdicts, status, controllers).
 #![allow(clippy::unwrap_used, dead_code)]
 mod v05_support;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 /// The wait limit is process-wide: the two tests that set it take turns.
@@ -489,5 +489,75 @@ impl CloneSpec for ControllerSpec {
             holder: self.holder.clone(),
             audiences: self.audiences.clone(),
         }
+    }
+}
+
+#[test]
+fn a_chat_app_suggests_a_whole_list_and_the_same_call_again_makes_only_what_is_missing() {
+    let mut host = Host::new();
+    let (src, account, _d, m) = world(&mut host);
+    let open_member = |host: &mut Host| {
+        let me = open(&src, &account, &format!("member:{m}"));
+        me.finish_unlock_epochs(host.answer_epochs(&m, &me.begin_unlock_epochs().unwrap())).unwrap();
+        me
+    };
+    let me = open_member(&mut host);
+    let tools = me.tools_json().unwrap();
+    let message = |method: &str, params: Value| json!({"jsonrpc": "2.0", "id": 9, "method": method, "params": params}).to_string().into_bytes();
+    let said = |text: String| serde_json::from_str::<Value>(&text).unwrap()["result"]["structuredContent"].clone();
+
+    let listed = me.begin_tools(message("tools/list", json!({})), tools.clone(), true).unwrap().answer;
+    assert!(listed.contains("\"notes__suggest\""), "{listed}");
+    assert!(!me.begin_tools(message("tools/list", json!({})), tools.clone(), false).unwrap().answer.contains("notes__suggest"));
+    assert!(!library_tools_begin(message("tools/list", json!({})), tools.clone(), true).unwrap().answer.contains("notes__suggest"));
+
+    let call = |tool: &str| {
+        let group = |id: &str| json!({"calls": [{"tool": tool, "input": {"id": id, "title": id}}]});
+        message("tools/call", json!({"name": "notes__suggest", "arguments":
+            {"requestId": "week", "title": "This week", "groups": [group("a"), group("b")]}}))
+    };
+    let step = me.begin_tools(call("createNotebook"), tools.clone(), true).unwrap();
+    assert!(!step.answered && step.propose && step.list && step.namespace == "notes");
+    let begin = |me: &AccountEngine, step: &ToolsStep| {
+        me.begin_tool_list(step.tool.clone(), step.namespace.clone(), step.input_json.clone(), "ab".repeat(16), "Ch\u{202e}at".into()).unwrap()
+    };
+
+    // A list with one fault signs nothing.
+    let bad = me.begin_tools(call("nope"), tools.clone(), true).unwrap();
+    let refused = begin(&me, &bad);
+    assert!(me.begin_list_group(refused.clone(), host.fresh(32)).unwrap().is_empty());
+    let answer = said(refused.answer(bad.call_id_json, None, None).unwrap());
+    assert_eq!((&answer["reason"], answer["wrong"].as_array().unwrap().len()), (&json!("invalidList"), 2), "{answer}");
+
+    // The first group is kept; the second is signed and lost, as when the storage fails.
+    let list = begin(&me, &step);
+    let steps = me.begin_list_group(list.clone(), host.fresh(32)).unwrap();
+    let written = me.finish_list_group(list.clone(), host.sign(&steps)).unwrap();
+    assert!(me.begin_list_group(list.clone(), host.fresh(32)).is_err(), "the last one isn't stored yet");
+    src.store(&written.stores);
+    list.kept().unwrap();
+    assert!(list.kept().is_err());
+    let steps = me.begin_list_group(list.clone(), host.fresh(32)).unwrap();
+    me.finish_list_group(list.clone(), host.sign(&steps)).unwrap();
+    let half = said(list.answer(step.call_id_json.clone(), Some("unavailable".into()), Some("The disk is full.".into())).unwrap());
+    assert_eq!((&half["ok"], &half["reason"], &half["groups"][1]["proposal"]), (&json!(false), &json!("unavailable"), &Value::Null), "{half}");
+    let first = half["groups"][0]["proposal"].clone();
+    assert!(first.is_string());
+
+    let me = open_member(&mut host);
+    let list = begin(&me, &step);
+    let steps = me.begin_list_group(list.clone(), host.fresh(32)).unwrap();
+    src.store(&me.finish_list_group(list.clone(), host.sign(&steps)).unwrap().stores);
+    list.kept().unwrap();
+    assert!(me.begin_list_group(list.clone(), host.fresh(32)).unwrap().is_empty(), "only one was missing");
+    let whole = said(list.answer(step.call_id_json.clone(), None, None).unwrap());
+    assert_eq!((&whole["ok"], &whole["groups"][0]["proposal"]), (&json!(true), &first), "{whole}");
+    assert_eq!(begin(&me, &step).answer(step.call_id_json, None, None).map(said).unwrap(), whole);
+
+    let rows: Vec<Value> = serde_json::from_str(&me.proposals_json("notes".into()).unwrap()).unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["chatApp"]["callsItself"], "Chat", "{row}");
+        assert_eq!((&row["list"]["title"], &row["list"]["id"]), (&json!("This week"), &whole["list"]));
     }
 }

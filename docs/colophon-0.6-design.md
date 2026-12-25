@@ -127,7 +127,8 @@ tested against the owner's own library.
      in one namespace of a 1.0 library, so one accept or decline names all of it:
      `{"from"?: {"pairing", "name"}, "list"?: {"id", "title"?}, "children": [{"kind", "payload",
      "was"?, "ifThere"?}]}`, with 1 to 64 children and at most 1 MiB. `from` is the chat app's own
-     claim; what the library knows is the member. A member may suggest only kinds it could suggest
+     claim; what the library knows is the member. A reader takes `list.id` and the records' IDs as they stand and never
+     computes them again: whoever writes a list may choose others. A member may suggest only kinds it could suggest
      alone, and none that begins with `colophon.`. Accepted, the children take effect at the place of
      the accept, in their order, each under an ID of its own: 30 hex digits of
      SHA-256(`colophon/suggest-child/1`, a line break, the suggestion's ID), then its place in two.

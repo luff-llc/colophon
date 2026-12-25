@@ -3389,6 +3389,49 @@ actor SessionWorker {
         }
     }
 
+    /// Suggests what is missing of a list a chat app asked for (`step.list`), and gives the answer to its message. Each
+    /// group is stored before the next is signed. A list that stops halfway, also at `end`, says which groups are there:
+    /// their records say so themselves, so the same request makes only the others, after a relaunch too.
+    func suggestList(_ step: ToolsStep, chat: ChatProposal, observed: UInt64, namespaces: [String: UInt64]?,
+                     until end: ContinuousClock.Instant) async throws -> (String, Result<SessionSnapshot, any Error>) {
+        try await gated {
+            let (engine, custody) = try await writable(observed: observed, namespaces: namespaces, touched: [step.namespace])
+            guard configuration.proposeNamespaces.contains(step.namespace) || configuration.namespaces.contains(step.namespace) else {
+                throw SessionError.invalidCommand
+            }
+            let list = try await engine.run {
+                try $0.beginToolList(tool: step.tool, namespace: step.namespace, inputJson: step.inputJson, pairing: chat.pairing, name: chat.name)
+            }
+            var stopped: (any Error)?
+            do {
+                // A batch that failed late closes the engine, though its group is stored.
+                while ContinuousClock.now < end, self.engine === engine {
+                    let steps = try await engine.run { account in
+                        try withEntropy(32) { try account.beginListGroup(list: list, entropy: $0) }
+                    }
+                    if steps.isEmpty { break }
+                    let signatures = try await custody.sign(steps)
+                    let written = try await engine.run { try $0.finishListGroup(list: list, signatures: signatures) }
+                    observeAuthorityChanges(written.changes, from: engine)
+                    try await persistWrite(written.stores)
+                    try list.kept()
+                }
+            } catch {
+                if !Self.leavesEngineUnchanged(error) { await discard(engine) }
+                stopped = error
+            }
+            let text = try list.answer(callIdJson: step.callIdJson, reason: stopped.map(LibraryTools.reason(of:)),
+                                       detail: stopped.map(LibraryTools.words(for:)))
+            return (text, await settled())
+        }
+    }
+
+    /// The answer to a chat app's message, or the call it needs (`AccountEngine.begin_tools`).
+    func beginTools(_ body: Data, tools: String, mayPropose: Bool) async throws -> ToolsStep {
+        guard let engine else { throw SessionError.notReady }
+        return try await engine.run { try $0.beginTools(body: body, toolsJson: tools, mayPropose: mayPropose) }
+    }
+
     private static let toolsLog = Logger(subsystem: "works.luff.colophon", category: "chat")
     private static let storageLog = Logger(subsystem: "works.luff.colophon", category: "library-flow")
 
@@ -3432,7 +3475,7 @@ actor SessionWorker {
             try withEntropy(32) { entropy in
                 try account.beginToolProposal(tool: command.namespace + "__" + command.kind,
                                               inputJson: String(decoding: command.payload, as: UTF8.self),
-                                              pairing: chat.pairing, requestId: chat.requestID, entropy: entropy)
+                                              pairing: chat.pairing, requestId: chat.requestID, entropy: entropy, name: chat.name)
             }
         }
         let steps = try proposal.steps()
@@ -3676,7 +3719,13 @@ actor SessionWorker {
                   let proposer = entry["proposer"] as? String, let kind = entry["kind"] as? String,
                   let value = entry["payload"] else { throw SessionError.notReady }
             let payload = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys])
-            return Suggestion(id: id, namespace: namespace, kind: kind, proposer: proposer, payload: payload)
+            let app = (entry["chatApp"] as? [String: Any]).flatMap { app in
+                (app["id"] as? String).map { Suggestion.ChatApp(id: $0, callsItself: app["callsItself"] as? String ?? "") }
+            }
+            let list = (entry["list"] as? [String: Any]).flatMap { list in
+                (list["id"] as? String).map { Suggestion.List(id: $0, title: list["title"] as? String) }
+            }
+            return Suggestion(id: id, namespace: namespace, kind: kind, proposer: proposer, payload: payload, chatApp: app, list: list)
         }
     }
     func review(_ suggestion: Suggestion) async throws -> Data {

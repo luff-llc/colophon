@@ -21,7 +21,8 @@
 //!   `{"jsonrpc":"2.0","id":"a","method":"colophon/call","params":{"message":7,"tool":"notes__get","input":{},"requestId":"…"}}`.
 //!   The result is what `colophon call` prints. It reads, and where the pairing may suggest, a write is kept as a
 //!   suggestion of that chat app; it never writes, even when the member could. A pairing that ended is refused
-//!   there too, and a request ID counts once for each chat app.
+//!   there too, and a request ID counts once for each chat app. With `groups` in place of `tool` and `input` it
+//!   suggests a whole list at once ([`colophon_core::v05::account::Account::plan_list`]).
 //! - **Time.** A message has [`ANSWER`] from the moment it came, less than a chat app waits. One still in line
 //!   when a fifth of it is left is refused and never passed on. One the program has gets an error, the program
 //!   `notifications/cancelled`, and its late answer is dropped; after two in a row that weren't
@@ -547,7 +548,11 @@ impl Through {
             (Some(id), Some(open)) if p["message"].as_u64() == Some(id) => (open.call.clone(), open.until),
             _ => return Ok(Err("`message` is the id of the message being answered")),
         };
-        let Some(tool) = p["tool"].as_str().map(str::to_string) else { return Ok(Err("a call names its `tool`")) };
+        let list = p.get("groups").is_some();
+        if list && p.get("tool").is_some() {
+            return Ok(Err("a call has a `tool`, or `groups` for a list of suggestions"));
+        }
+        let Some(tool) = p["tool"].as_str().or(list.then_some("")).map(str::to_string) else { return Ok(Err("a call names its `tool`")) };
         let input = match &p["input"] {
             Value::Null => json!({}),
             v @ Value::Object(_) => v.clone(),
@@ -568,7 +573,12 @@ impl Through {
         let end = until.checked_sub(self.answer / 12).unwrap_or(until);
         let (with, before, began) = (self.with, self.home, Instant::now());
         let (named, served) = (tool.clone(), namespaces.map(<[String]>::to_vec));
+        let mut asked = p.clone();
+        asked.as_object_mut().and_then(|all| all.remove("message"));
         let work = move |member: &mut MemberTools<'_>| {
+            if list {
+                return member.suggest(Some(end), &asked, (&call, served.as_deref()));
+            }
             member.dispatch_until(end, &tool, input, request_id.as_deref(), (&call, served.as_deref()))
         };
         let called = library.ask(work, &mut || {

@@ -151,6 +151,9 @@ pub use derived::set_fold_snapshot_interval;
 pub(crate) use derived::wipe_value;
 mod read;
 mod stored;
+mod suggest_list;
+pub(crate) use tool_call::operation_of;
+pub use suggest_list::{list_id, ListGroup, SuggestList, MAX_CALLS, MAX_GROUPS};
 mod tool_call;
 mod unlock;
 
