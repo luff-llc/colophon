@@ -1001,6 +1001,9 @@ pub struct ChatAccess {
     pub kinds: Vec<String>,
     /// The origin a membership proof is signed for, when the relay asks for one.
     pub checker: Option<String>,
+    /// The relay sends what a chat app's sign-in asks for, which the code is made from (`"signIn": 1`). One that
+    /// doesn't say so may be too old for this device, and its sign-ins then stop.
+    pub sign_in: bool,
 }
 
 impl ChatAccess {
@@ -1036,6 +1039,7 @@ impl ChatAccess {
                 .collect(),
             checker: text("checker")
                 .filter(|c| relay_origin(c).is_ok_and(|o| o.starts_with("https://"))),
+            sign_in: m["signIn"].as_u64().is_some_and(|v| v >= 1),
         }
     }
 }
@@ -1687,8 +1691,12 @@ mod tests {
                 until: Some(99),
                 kinds: vec!["podcasts".into()],
                 checker: Some("https://checker.example".into()),
+                sign_in: false,
             })]
         );
+        let newer = json!({"type": "entitlement", "active": true, "signIn": 1}).to_string();
+        let out = device.receive(&newer, 1, &store, &mut tools, [3; 32]);
+        assert!(matches!(&out.events[0], GatewayEvent::Access(a) if a.sign_in));
         let old = json!({"type": "entitlement", "active": true, "by": "home"}).to_string();
         let out = device.receive(&old, 1, &store, &mut tools, [2; 32]);
         assert!(
