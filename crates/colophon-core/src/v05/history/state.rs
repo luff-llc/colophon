@@ -4768,7 +4768,10 @@ pub(super) fn covered_by_home_head(
     heads.heads.iter().any(|h| {
         h.by == home
             && h.seq >= y.seq
-            && (!s.is_v1() || (h.closed && h.account == s.account().as_str()))
+            && (!s.is_v1()
+                || (h.closed
+                    && h.account == s.account().as_str()
+                    && all.iter().any(|e| e.seq == h.seq && e.env.digest == h.digest)))
             && m.expires_ms.is_none_or(|e| h.issued <= e)
             && branch.contains(&h.digest)
             && s.prepared

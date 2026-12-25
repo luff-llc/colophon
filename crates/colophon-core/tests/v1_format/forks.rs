@@ -330,6 +330,8 @@ fn heads_first(out: &mut Out) {
     let head = one.head_at(&home, 5, 90);
     let mut unknown = head.clone();
     unknown["authority"]["digest"] = json!("0".repeat(64));
+    let mut displaced = head.clone();
+    displaced["authority"]["seq"] = json!(6);
     let mut wider = head.clone();
     wider["authority"]["note"] = json!("more");
     c.heads = vec![
@@ -340,6 +342,7 @@ fn heads_first(out: &mut Out) {
         envelope(&with(&head, json!({"note": "more"})), &home),
         envelope(&with(&head, json!({"protocol": "colophon/head/6"})), &home),
         envelope(&unknown, &home),
+        envelope(&displaced, &home),
         envelope(&wider, &home),
         // Over what both sides share.
         envelope(&one.head_at(&home, 3, 90), &home),
