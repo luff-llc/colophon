@@ -48,7 +48,7 @@ const size = (text) => utf8.encode(text).length;
 
 // ---- kinds ------------------------------------------------------------------------------------
 
-const isNamespace = (v) => typeof v === "string" && /^(?=.{1,128}$)[a-z0-9][a-z0-9_]*(\.[a-z0-9][a-z0-9_]*)*$/.test(v);
+const isNamespace = (v) => typeof v === "string" && /^(?=.{1,128}$)[a-z0-9]+([._][a-z0-9]+)*$/.test(v);
 const isKindName = (v) => typeof v === "string" && /^(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*)*$/.test(v);
 const isId = (v) => isText(v) && v !== "" && size(v) <= 256 && !/\p{Cc}/u.test(v);
 const LARGEST = 262144;
