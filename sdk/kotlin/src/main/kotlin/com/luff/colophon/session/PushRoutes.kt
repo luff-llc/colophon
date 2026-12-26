@@ -11,16 +11,42 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.net.URI
+
+/** How pushes of changes that wait stand in this app ([Library.pushState]). */
+enum class PushState {
+    /** The app registered no address in this process, or turned pushes off. */
+    OFF,
+    /** Registered, but no home could be told yet: it goes on once the library is open, or after the next sync. */
+    WAITING,
+    /** A home has the address and sends to its push service. */
+    ON,
+    /** No home of the library sends such pushes, or none took this address. */
+    NO_HOME,
+    /** The home pushes with another key than the address was made with: ask the push service for one with [Library.pushKey]. */
+    OTHER_KEY,
+    /** The home doesn't send to the address's push service. Whoever runs the home can add it. */
+    NO_SERVICE,
+}
 
 /**
  * What this app last asked of pushes in this process: the address a push service gave it ([endpoint], made for the home's
- * [key]), or none (turned off). In memory only: the app hands it over at every start.
+ * [key]), or none (turned off). In memory only: the app hands it over at every start. Without an [app], every address
+ * this app's member has at a home is meant.
  */
-internal class PushRequest(app: String, val endpoint: String?, val key: String?) {
-    /** The label of this app's address, which a home lists without the address. A home takes at most 128 bytes. */
-    val reaches = app.take(32).ifBlank { "app" }
+internal class PushRequest(app: String?, val endpoint: String?, val key: String?) {
+    /** The label of this app's address, which a home lists without the address: at most 32 characters, as a home takes 128 bytes. */
+    val reaches = app?.run { substring(0, offsetByCodePoints(0, minOf(32, codePointCount(0, length)))).ifBlank { "app" } }
+    /** The push service's host, null for an address no home sends to: homes take only `https` at its own port. */
+    private val host = endpoint?.let { try { URI(it) } catch (_: Exception) { null } }
+        ?.takeIf { it.scheme.equals("https", ignoreCase = true) && it.port in setOf(-1, 443) && it.rawUserInfo == null && it.rawFragment == null }?.host?.lowercase()
+    /** Whether [services], hosts or `*.` and the end of one, has this address's. */
+    fun isAt(services: List<Any?>) = host != null && services.any { it is String && if (it.startsWith("*.")) host.endsWith(it.drop(1)) else host == it }
 }
 
 /** A home the session may reach, the one that orders the library's changes first. [paused]: it asked for time. */
@@ -30,9 +56,10 @@ internal class PushHome(val id: String, val configured: HomeConfiguration, val p
  * The address for pushes of changes that wait, at the library's homes (docs/colophon-0.6-stream.md §6), as Swift's
  * `Library.registerForPush` has it. A home first says, to an unsigned request, which key it pushes with; only then is
  * anything signed. A home that can't be asked is asked after the next sync, and one that refuses twice is left alone.
+ * It gets only an address made with its key at a push service it sends to.
  */
 internal class PushRoutes private constructor(private val worker: SessionWorker) {
-    private enum class Answer { REGISTERED, ABSENT, REFUSED }
+    private enum class Answer { REGISTERED, ABSENT, REFUSED, OTHER_KEY, NO_SERVICE }
     private class Refused(status: Int) : Exception("the home answered $status")
     private class Asked(val push: PushRequest) {
         val answers = HashMap<String, Answer>()
@@ -43,11 +70,15 @@ internal class PushRoutes private constructor(private val worker: SessionWorker)
     @Volatile private var running: Deferred<Unit>? = null
     /** One round at a time, so turning off always comes after a registration under way. */
     private val turn = Mutex()
+    private val _state = MutableStateFlow<PushState?>(null)
+    /** Null until something is asked. */
+    val state: StateFlow<PushState?> = _state.asStateFlow()
 
     /** Whether each home did it. */
     suspend fun set(push: PushRequest): Boolean {
         val mine = Asked(push)
         asked = mine
+        _state.value = if (push.endpoint == null) PushState.OFF else PushState.WAITING
         running?.cancel()
         round()
         val homes = worker.pushHomes() ?: return false
@@ -70,20 +101,36 @@ internal class PushRoutes private constructor(private val worker: SessionWorker)
     val registered: PushRequest? get() = asked?.push?.takeIf { it.endpoint != null }
 
     private suspend fun ask(now: Asked) {
-        for (home in worker.pushHomes() ?: return) {
+        val homes = worker.pushHomes() ?: return
+        for (home in homes) {
             if (home.paused || home.id in now.answers) continue
             try { now.answers[home.id] = settle(now.push, home) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 val refused = e is Refused || e is AccountException.Refused || e is AccountException.Denied
                 if (refused && !now.refusals.add(home.id)) now.answers[home.id] = Answer.REFUSED
             }
         }
+        if (now.push.endpoint != null && asked === now) _state.value = standing(homes.map { now.answers[it.id] })
+    }
+    /** [answers] in the order of the homes; null for one that hasn't answered. */
+    private fun standing(answers: List<Answer?>): PushState = when {
+        Answer.REGISTERED in answers -> PushState.ON
+        null in answers -> PushState.WAITING
+        else -> when (answers.firstOrNull { it == Answer.OTHER_KEY || it == Answer.NO_SERVICE }) {
+            Answer.OTHER_KEY -> PushState.OTHER_KEY
+            Answer.NO_SERVICE -> PushState.NO_SERVICE
+            else -> PushState.NO_HOME
+        }
     }
 
-    /** Makes one home hold exactly this address for this app, or none. What an earlier start registered is deleted. */
+    /** Makes one home hold exactly this address for this app, or none where it can't send to it. What an earlier start registered is deleted. */
     private suspend fun settle(push: PushRequest, home: PushHome): Answer {
-        val kept = push.endpoint?.let { endpoint ->
-            if (key(home) != push.key) return Answer.ABSENT
-            val body = Json.write(mapOf("kind" to "push", "address" to "web:$endpoint", "reaches" to push.reaches)).toByteArray()
+        var answer = Answer.ABSENT
+        if (push.endpoint != null) {
+            val offer = offer(home) ?: return Answer.ABSENT
+            answer = if (offer.key != push.key) Answer.OTHER_KEY else if (!push.isAt(offer.services)) Answer.NO_SERVICE else Answer.REGISTERED
+        }
+        val kept = if (answer != Answer.REGISTERED) null else {
+            val body = Json.write(mapOf("kind" to "push", "address" to "web:${push.endpoint}", "reaches" to push.reaches)).toByteArray()
             fields(send(home, "POST", "/routes", body)).string("id")?.takeIf(ID::matches) ?: throw Refused(200)
         }
         val by = "member:${worker.memberId ?: throw SessionError.NotReady()}"
@@ -92,17 +139,21 @@ internal class PushRoutes private constructor(private val worker: SessionWorker)
         for (row in routes) {
             @Suppress("UNCHECKED_CAST") val route = row as? Map<String, Any?> ?: continue
             val id = route.string("id")?.takeIf(ID::matches) ?: continue
-            if (id != kept && route.string("kind") == "push" && route.string("by") == by && route.string("reaches") == push.reaches) send(home, "DELETE", "/routes/$id")
+            if (id != kept && route.string("kind") == "push" && route.string("by") == by && (push.reaches == null || route.string("reaches") == push.reaches))
+                send(home, "DELETE", "/routes/$id")
         }
-        return if (kept == null) Answer.ABSENT else Answer.REGISTERED
+        return answer
     }
 
-    /** The key [home] pushes with by the Web Push standard; null when it doesn't. */
-    private suspend fun key(home: PushHome): String? = fields(send(home, "GET", "")).obj("push")?.string("web")?.takeIf(KEY::matches)
+    private class Offer(val key: String, val services: List<Any?>)
+    /** The key [home] pushes with by the Web Push standard and the push services it sends to; null when it doesn't push. */
+    private suspend fun offer(home: PushHome): Offer? = fields(send(home, "GET", "")).obj("push")?.let { push ->
+        push.string("web")?.takeIf(KEY::matches)?.let { Offer(it, push.list("services").orEmpty()) }
+    }
 
     /** The key an address is to be made with: that of the first home that has one. Throws when a home before it couldn't be asked. */
     suspend fun key(): String? {
-        for (home in worker.pushHomes() ?: throw SessionError.NotReady()) key(home)?.let { return it }
+        for (home in worker.pushHomes() ?: throw SessionError.NotReady()) offer(home)?.let { return it.key }
         return null
     }
 

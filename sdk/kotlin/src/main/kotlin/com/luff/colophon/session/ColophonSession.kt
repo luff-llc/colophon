@@ -18,7 +18,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -522,9 +524,12 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun testLibraryEndMs(): Long? = facade { try { worker.testLibraryEndMs() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
 
     /** Leaves locally; does not revoke the member or delete the person's records. */
-    suspend fun leave() = facade {
+    suspend fun leave() = leave(endsPushes = true)
+    /** [endsPushes]: the library's homes delete this app's push address first. False when they were just asked to. */
+    internal suspend fun leave(endsPushes: Boolean) = facade {
         restore()
-        val pushed = forgetPush()
+        val pushed = push.registered
+        if (endsPushes) endPush()
         try { worker.leave() } catch (e: Exception) { pushed?.let { scope.launch { push.set(it) } }; throw e }
         stopSync(); invalidateContext(); set { copy(phase = SessionPhase.NoLibrary) }
     }
@@ -803,14 +808,24 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     internal suspend fun setPush(asked: PushRequest): Boolean = facade { restore(); push.set(asked) }
     /** The key an address for pushes is to be made with. */
     internal suspend fun pushKey(): String? = facade { restore(); push.key() }
-    /** The person leaves this library: its homes delete the address. One that doesn't answer within 5 seconds keeps nobody in. Returns what was registered, for a leave that then fails. */
-    internal suspend fun forgetPush(): PushRequest? {
-        val registered = push.registered ?: return null
-        endPush(registered.reaches)
-        return registered
+    /** How pushes stand; null until this session was asked for any. */
+    internal val pushState: StateFlow<PushState?> get() = push.state
+    /**
+     * This app is done with the library: its homes delete every address this app has there, also one an earlier start
+     * registered. Never fails, and is over after 5 seconds whatever a home does: a blocked request can't be cancelled, so
+     * it is left to end by itself.
+     */
+    internal suspend fun endPush() {
+        val pass = scope.async {
+            try {
+                // A home takes no call that names an old head of its own: a library just opened may have to sync first.
+                if (!setPush(PushRequest(null, null, null))) { syncNow(); push.round() }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { /* a home that can't be told keeps the address */ }
+        }
+        try { withTimeoutOrNull(5_000) { pass.await() } }
+        catch (_: CancellationException) { currentCoroutineContext().ensureActive() /* else only the session ended */ }
+        finally { pass.cancel() }
     }
-    /** Every home of this library that answers within 5 seconds deletes the address [app] has there, also one an earlier start registered. */
-    internal suspend fun endPush(app: String) { withTimeoutOrNull(5_000) { setPush(PushRequest(app, null, null)) } }
 
     // Exchange with the homes
 

@@ -1134,14 +1134,15 @@ class DeviceLibraryFlow(
             journeys.choose(PairDecisions.Choice.SEPARATE, LibrarySide.KEPT)
             return
         }
-        session?.forgetPush()
-        session?.shutdown()
+        val open = session
+        open?.endPush()
+        open?.shutdown()
         keyWatch?.cancel()
         waitingKeyFile.delete()
         approvalAsked.value = null
-        if (app !== original || state.value is LibraryFlowState.OtherLibrary) { journeys.leaveKept(); app = original }
+        if (app !== original || state.value is LibraryFlowState.OtherLibrary) { journeys.leaveKept(endsPushes = open == null); app = original }
         else {
-            ColophonDevice.leave(app)
+            ColophonDevice.leave(app, endsPushes = open == null)
             descriptorFile.delete()
             unsurePasskeyFile.delete()
         }

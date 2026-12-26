@@ -394,13 +394,15 @@ object ColophonDevice {
      * This app leaves the library on this device: its session leaves and its note is forgotten. Other apps stay in. It
      * does not remove the app's member; another device or the passkey does.
      */
-    suspend fun leave(app: DeviceApp) {
+    suspend fun leave(app: DeviceApp) = leave(app, endsPushes = true)
+    /** [endsPushes] as [ColophonSession.leave] has it. */
+    internal suspend fun leave(app: DeviceApp, endsPushes: Boolean) {
         val note = app.notes.read()
         val local = DeviceAuthority.localLibrary(app.medium, app.now())
         if (local != null && note != null) {
             if (local != note.account) throw SessionError.DestinationChanged()
             val session = ColophonSession(app.configuration(note, NoOwner))
-            try { session.leave() } finally { session.shutdown() }
+            try { session.leave(endsPushes) } finally { session.shutdown() }
         }
         note?.let { app.deviceSecrets.remove(it.account) }
         app.notes.clear()

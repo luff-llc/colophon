@@ -36,6 +36,8 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null) {
         @Volatile var online = true
         /** What this phone hears instead of its home's answer; null: the answer itself. */
         @Volatile var heard: (HttpRequest) -> HttpAnswer? = { null }
+        /** What this phone makes of its home's answer. */
+        @Volatile var answered: (HttpRequest, HttpAnswer) -> HttpAnswer = { _, answer -> answer }
         /** What this phone sent, as "METHOD path". */
         val sent: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
         /** The app's records, in storage of its own making. While [storageFull] nothing can be stored there. */
@@ -73,7 +75,7 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null) {
                 before(r)
                 heard(r)?.let { return@HomeTransport it }
                 // The meeting place is the home's own, beside its libraries.
-                if (!r.url.startsWith("https://phones.test/v1/meetings/")) home.send(r) else {
+                if (!r.url.startsWith("https://phones.test/v1/meetings/")) answered(r, home.send(r)) else {
                     relay.touch()
                     plain.send(HttpRequest(r.ticket, r.home, r.method, r.url.replace("https://phones.test", "http://127.0.0.1:${relay.port}"), r.headers, r.body))
                 }

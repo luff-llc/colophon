@@ -183,13 +183,17 @@ library.turnOffPush()                        // the person turned them off; end 
 ```
 
 - `registerForPush` returns at once. An offline home is asked again after the next sync. An address works with one key only,
-  so a home that pushes with another key isn't told of it: compare `pushKey()` at each start with the key you used, and ask
-  for a new endpoint when it differs.
+  so a home that pushes with another key isn't told of it, and deletes the one it had: compare `pushKey()` at each start with
+  the key you used, and ask for a new endpoint when it differs.
+- `library.pushState` says how it stands. Show pushes as on only at `ON`: a home has the address and sends to its push
+  service. `WAITING`: no home answered yet. `NO_HOME`: no home sends such pushes. `OTHER_KEY`: ask for a new endpoint with
+  `pushKey()`. `NO_SERVICE`: the home doesn't send to this push service; say so, and that whoever runs the home can add it.
 - On a push, call `library.backgroundRefresh()`. The push has no content, may be late and may never come, so keep
   `refreshRegularly` too.
 - `turnOffPush` returns false when a home couldn't be asked. It is asked again after the next sync while the app runs.
-  Leaving the library deletes the address as well, and waits at most 5 seconds for that. Keeping two libraries separate does
-  the same at the homes of the one the app doesn't work on. A home that is offline then keeps the address: end the endpoint at
+  Leaving the library deletes the address as well, also one an earlier start registered, and waits at most 5 seconds for that.
+  Keeping two libraries separate, bringing one into the other and taking it out again do the same at the homes of the library
+  the app no longer works on. A home that is offline then keeps the address: end the endpoint at
   its service, and register the new one, when that matters.
 - The home needs `push.web` in its settings, and pushes only to the push services it knows: the browsers' own, Google's among
   them. For another UnifiedPush server the operator adds its host to `push.web.services` (relay/README.md).

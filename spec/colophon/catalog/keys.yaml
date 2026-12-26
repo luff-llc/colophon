@@ -277,12 +277,17 @@
         "source": [
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt#registerForPush",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt#turnOffPush",
-          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/PushRoutes.kt#PushRoutes"
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/PushRoutes.kt#PushRoutes",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/PushRoutes.kt#PushState"
         ],
         "tests": [
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#anAddressIsRegisteredReplacedAndDeleted",
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#leavingDeletesTheAddress",
-          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#keepingThemSeparateEndsThePushesOfTheEarlierLibrary"
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#leavingAfterARelaunchDeletesTheAddress",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#leavingEndsWithoutTheHome",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#anAddressTheHomeCannotSendToIsNotOn",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#keepingThemSeparateEndsThePushesOfTheEarlierLibrary",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#onlyTheLibraryTheAppWorksOnPushesAfterABringIn"
         ]
       },
       "js": {

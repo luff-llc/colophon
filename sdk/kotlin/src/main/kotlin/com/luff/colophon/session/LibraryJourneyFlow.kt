@@ -403,12 +403,13 @@ internal class LibraryJourneyFlow(
         checking = false
         openSide(pair, side)
         keep(pair, decided.copy(choice = choice, working = side))
-        // This app is done with the other library: its homes push no more of that library's changes here.
-        if (choice == PairDecisions.Choice.SEPARATE)
-            quietly { side(pair, LibrarySide.entries.first { it != side }).endPush(settings.appName) }
+        if (choice == PairDecisions.Choice.SEPARATE) doneWith(pair, LibrarySide.entries.first { it != side })
         change { copy(step = restoredStep(decided), failure = null) }
         releaseAsides()
     }
+
+    /** This app doesn't work on [side] any more: its homes push no more of that library's changes here. */
+    private suspend fun doneWith(pair: LibraryPair, side: LibrarySide) { quietly { side(pair, side).endPush() } }
 
     /** Reads both libraries again for the review. */
     suspend fun review() = step { checking = false; preview(pair()) }
@@ -530,6 +531,7 @@ internal class LibraryJourneyFlow(
                 throw e
             }
             change { copy(step = LibraryJourney.Step.BroughtIn, failure = null) }
+            doneWith(pair, LibrarySide.EARLIER)
             releaseAsides()
         } catch (e: Throwable) {
             if (locked && host.session === working) withContext(NonCancellable) { working?.unlock() }
@@ -590,6 +592,7 @@ internal class LibraryJourneyFlow(
         openSide(pair, LibrarySide.EARLIER)
         keep(pair, PairDecisions(PairDecisions.Choice.NOT_NOW, working = LibrarySide.EARLIER))
         change { copy(step = LibraryJourney.Step.NotNow, returnPending = false, failure = null) }
+        doneWith(pair, LibrarySide.KEPT)
         releaseAsides()
     }
 
@@ -756,7 +759,7 @@ internal class LibraryJourneyFlow(
     }
 
     /** This app leaves the kept library on this device and goes back to having only its own. */
-    suspend fun leaveKept() {
+    suspend fun leaveKept(endsPushes: Boolean) {
         val pair = pair()
         releaseAsides()
         val note = original.notes.read()?.takeIf { it.account == pair.kept } ?: throw SessionError.DestinationChanged()
@@ -764,7 +767,7 @@ internal class LibraryJourneyFlow(
         leaving.notes.write(note)
         original.notes.write(earlierNotes.read()?.takeIf { it.account == pair.source } ?: DeviceNote(pair.source, null, "", null))
         earlierNotes.clear()
-        ColophonDevice.leave(leaving)
+        ColophonDevice.leave(leaving, endsPushes)
         passkeyFile(leaving).delete()
         _journey.value = null
         current = null; decided = PairDecisions(); reviewed = null; removal = null; checking = false
