@@ -1197,7 +1197,8 @@ fn shown(verb: &str, rest: &[String]) -> CliResult<Reply> {
     if verb == "area" {
         rule("area", &json!({"area": document})).map_err(|e| usage(format!("{path}: {e}")))?;
         let tools = rule("areaTools", &json!({"area": document, "page": o.get("--page")})).map_err(usage)?;
-        let mut said = format!("{} ({})\n", one_line(&text(&document, "name")), text(&document, "section"));
+        let library = document["library"].as_str().map(|l| format!(", works in {l}")).unwrap_or_default();
+        let mut said = format!("{} ({}{library})\n", one_line(&text(&document, "name")), text(&document, "section"));
         for tool in tools.as_array().into_iter().flatten() {
             said.push_str(&format!("  {}\n    {}\n", text(tool, "name"), one_line(&text(tool, "description"))));
         }

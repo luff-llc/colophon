@@ -400,9 +400,21 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
   `by: agent`, never that the person took it. Show it so: "Chat says you said yes". `replay` says `person` only of an answer that a member who is no agent wrote: pass the `answer`
   records with their `author` (`updated.author`), and `agents`, the IDs of all `agent` records and the request's `by`. Without these every yes is `reported`. An agent and
   a person who share one key look the same, so give the agent its own.
-- **The page of an area** goes only to the actions that look, since a chat app may open a page anew at each call of a tool that names one. An app
-  whose own tool opens the card with a whole list names the page there, and asks for the area's tools without it. The open card
-  calls a look action itself to see what the agent changed.
+- **The page of an area** goes only to the actions that open a card (`card: true`), or to those that look where no action says so: a chat app
+  may open a page anew at each call of a tool that names one. The open card calls a look action itself to see what the agent changed.
+- **A whole list in one press**: an input of the type `list` says in `of` what each item has, and in `most` how many there may be (at most 200). A press holds 256 KiB in
+  all; more goes in several. What is wrong in an item is named by its place (`links.3.url`, the first item is 0). A web address has the type `address`, up to 8,192 characters.
+  The rule checks how it is written; whether to open it is the app's to judge.
+- **The section of the library** (`library: reading.saved`) says where the area's records are, since the names of its tools can't have a dot. Each tool carries
+  it as `_meta["colophon/section"]`, for a relay to charge by and to show when it asks for the person's yes. It gives no access: what a chat app may
+  read or suggest is its pairing's. A relay takes it from the device's list of tools, never from a chat app, and charges a page as the tool that names it.
+- **A card whose server keeps nothing** is fine, for a person who has no library yet. The call that opens the card holds the whole list, and the card keeps it. When something is
+  ticked, the card tells the chat app all that is ticked now (`ui/update-model-context`: the last one replaces those before). Such an area has the
+  action that opens the card and no `draft` that changes an open one: to change the list the agent opens a new card. What the card says there comes
+  from a page, so nobody may take it for the person's press.
+- **Opening the app's own page** (`does: open`) is the person's. In a chat app the card does it without a tool (`ui/open-link`). Put what it hands over after a `#` in the
+  address, which browsers don't send to a server, and let the page ask before it saves: anyone can make such an address.
+- **In a chat app's card** use a button, not a form, which the chat app's frame may not let a page send. In `ui/message`, `content` is a list of blocks.
 - **Light up the control** whose identifier is `control` while the action runs, and say in words that the agent did it. The identifier is
   the one the app gives its accessibility tools. Use it for that control only, and keep it when the label changes.
 - **`does` is the app's word.** Colophon checks that an agent gets no action that says `save`. It can't check that a `draft` saves nothing.
