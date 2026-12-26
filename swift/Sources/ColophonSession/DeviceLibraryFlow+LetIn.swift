@@ -126,7 +126,8 @@ extension DeviceLibraryFlow {
                     // The same join as a typed address: what this device holds is set aside, and put back if it fails.
                     // It runs outside this watch: the screen that watches goes away as the join starts, and its task's
                     // cancellation would cancel the join's requests, which then read as "not online".
-                    await Task { await self.switchLibrary(to: target) }.value
+                    // The home chose this answer, so the library opens only once the person has compared the check.
+                    await Task { await self.switchLibrary(to: target, comparesCheck: true) }.value
                     if case .waiting = state { return }
                     answeredMeeting = nil
                     await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)

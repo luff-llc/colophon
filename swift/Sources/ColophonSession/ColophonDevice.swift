@@ -74,6 +74,10 @@ public struct DeviceRequest: Sendable {
             case .admitted(let history):
                 let member = try accountRequestInfo(raw: history.request).member
                 guard try app.keychain.account() == note else { throw SessionError.destinationChanged }
+                if note.comparesCheck == true {
+                    // Let in, but maybe by another library than the person's: nothing of it is kept before the check is compared.
+                    return .waiting(DeviceRequest(account: note.account, home: home.absoluteString, memberID: member, request: history.request))
+                }
                 try await ColophonJoin.store(history.files, request: history.request, member: member, medium: medium)
             }
             return try await restore(app, note: note, configuration: configuration)
@@ -147,6 +151,11 @@ public struct DeviceRequest: Sendable {
     }
 
     public static func join(_ app: DeviceApp, account: String, home: URL, homeLabel: String) async throws -> DeviceOpening {
+        try await join(app, account: account, home: home, homeLabel: homeLabel, comparesCheck: false)
+    }
+
+    /// `comparesCheck`: a home named the library, not the person, so it opens only after `DeviceLibraryFlow.confirmJoinCheck()`.
+    static func join(_ app: DeviceApp, account: String, home: URL, homeLabel: String, comparesCheck: Bool) async throws -> DeviceOpening {
         if let note = try app.keychain.account() {
             guard note.account == account else { throw SessionError.destinationChanged }
             return try await open(app)
@@ -158,6 +167,7 @@ public struct DeviceRequest: Sendable {
         _ = try await join.request()
         var note = DeviceAccount(account: account, home: home, homeLabel: homeLabel)
         note.memberID = try await join.memberID()
+        if comparesCheck { note.comparesCheck = true }
         try app.keychain.setAccountForOpening(note)
         return try await open(app)
     }

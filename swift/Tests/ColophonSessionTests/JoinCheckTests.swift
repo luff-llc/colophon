@@ -165,9 +165,24 @@ import Testing
 
         await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
         #expect(world.owner.notice == nil && world.owner.devices.contains { $0.id == asking.id })
+        // Let in, but the home named the library: this device compares too, also after a check, before it opens anything.
         await world.joiner.checkAgain()
+        #expect(try Self.waiting(world.joiner).comparesCheck && world.joiner.session == nil)
+        await world.joiner.confirmJoinCheck()
         // It opened, and offers to bring in what this device had.
         #expect(world.joiner.journey?.pair == LibraryPair(source: world.own, kept: world.library), "\(world.joiner.state)")
+        await world.lock()
+    }
+
+    /// The other device shows something else, as when a home named another library: this device has its own back.
+    @Test func aJoiningDeviceWhoseCheckDiffersKeepsItsOwnLibrary() async throws {
+        let world = try await World()
+        let (asking, _) = try await world.meet()
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        await world.joiner.checkAgain()
+        #expect(try Self.waiting(world.joiner).comparesCheck)
+        await world.joiner.joinCheckDoesNotMatch()
+        #expect(world.joiner.session?.libraryID == world.own, "\(world.joiner.state)")
         await world.lock()
     }
 

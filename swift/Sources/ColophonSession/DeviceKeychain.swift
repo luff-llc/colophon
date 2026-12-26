@@ -16,6 +16,9 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
     /// While this device asks to join this library: the library it was in before (its ID) and where its records were
     /// set aside, so a failed or stopped join puts that library back.
     var joiningInsteadOf: String?
+    /// A home named this library in answer to a short code, and nobody has said yet that the device that lets this one in
+    /// shows the same check: until then the library is not opened here.
+    var comparesCheck: Bool?
 
     public init(account: String, home: URL?, homeLabel: String) {
         self.account = account; self.home = home; self.homeLabel = homeLabel
