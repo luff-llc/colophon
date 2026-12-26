@@ -142,6 +142,7 @@ AccountEngine.proposals_json
 AccountEngine.provide_prf
 AccountEngine.query_json
 AccountEngine.query_saved_json
+AccountEngine.ran_out
 AccountEngine.read_blob
 AccountEngine.receipted_by
 AccountEngine.record_due
