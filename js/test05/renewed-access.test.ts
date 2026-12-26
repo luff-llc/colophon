@@ -18,7 +18,8 @@ for (const [name, late, removed] of [
   ['a member renewed after its end works again after a sync', true, false],
   ['a member renewed in time while it was away works again after a sync', false, false],
   ['a member removed after its end is told that it was removed', true, true],
-  ['a member removed before its end is told that it was removed', false, true],
+  ['a member that the rules ended is told so, and that it was removed once it is', false, true],
+  ['a member removed while its time runs is told that it was removed', false, 'in time'],
 ] as const) {
   test(name, async () => {
     let now = T0;
@@ -66,12 +67,12 @@ for (const [name, late, removed] of [
           return [...app.session.state.homeIssues.map(i => i.problem), removedAtHome(app.session.state)];
         };
         if (late) now = end + 1;
-        else {
+        else if (removed !== 'in time') {
           // The library's rules end it sooner than its terms, while it is away: that is an end, by its home's word.
           const sooner = T0 + 300_000;
           await owner.session.performAct('member.limit', { member: app.session.memberId, scope: { notes: 'write' }, expires: sooner / 1000 });
           await sync(owner, clean(owner));
-          now = sooner + 1001;
+          now = Math.max(now, sooner + 1001);
           expect(await told()).toEqual([{ kind: 'remoteCallRefused', code: 'refused:expired' }, false]);
           // With an older home it reads as removed. So the home is updated before the app.
           old = true;

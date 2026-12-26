@@ -1685,7 +1685,10 @@ A verifier MUST, in order (the pipeline of §1):
      grant or in the one it came in through, is an end too; without such a grant, or once it was
      changed or taken away, the member is `refused:revoked`. A member that can't fetch the history has
      only this word to tell an end from a removal. It is given before the key is checked (step 6), so
-     whoever knows an account and a member ID can learn from it which of the two that member is.
+     whoever knows an account and a member ID can learn from it which of the two that member is. The
+     same words answer a member that may still read a library combined into another, there and when it
+     joins at a head. A home that has accepted a call may still answer `refused:revoked` when the
+     member's standing ends before the answer, such as a stream, opens; the next call gets the right word.
 6. **Chain.** First the bindings, for every link from the member outward: it verifies under the
    previous key and has this `account` and `from`; then the acting `key` equals the last link's
    `to.signing` (no links: the member's key). Any failure: `badSignature`. Then, link by link:

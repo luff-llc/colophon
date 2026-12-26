@@ -1218,7 +1218,7 @@ fn a_member_whose_approver_ran_out_has_ended_and_one_whose_approver_is_gone_is_r
         }
         let other = f.host.identity(34);
         admit(&mut f, &other, "Tablet", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
-        let at = ends.max(END) + 1_000;
+        let at = if first == First::ApproverRemoved { ends } else { END } + 1_000;
         let mut home_w = CallingHome::new(SimHome::new(&f, &home, BASE, at), false);
         let mut host = std::mem::replace(&mut f.host, Host::new());
         pass(&mut e, &src, &home, &mut home_w, &mut host, &a, at);
