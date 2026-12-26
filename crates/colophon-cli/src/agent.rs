@@ -1011,7 +1011,7 @@ fn pipe(argv: &[String], input: &[u8]) -> CliResult<Vec<u8>> {
 }
 
 /// `6h`, `30m`, `20s`, `1d` in seconds.
-fn seconds(text: &str) -> CliResult<i64> {
+pub(crate) fn seconds(text: &str) -> CliResult<i64> {
     let bad = || usage(format!("{text} is not a time: give 20s, 30m, 6h or 1d"));
     let unit = match text.chars().last() {
         Some('s') => 1,
