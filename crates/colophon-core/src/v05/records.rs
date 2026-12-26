@@ -3666,6 +3666,30 @@ mod cache_tests {
     }
 
     #[test]
+    fn an_entry_that_keeps_nothing_by_an_earlier_law_answers_no() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/0.5/records/proposal-missing/records/authority");
+        let mut entries: Vec<_> = std::fs::read_dir(root)
+            .expect("authority")
+            .map(|e| e.expect("entry").path())
+            .collect();
+        entries.sort();
+        let objects = Objects {
+            entries: entries.iter().map(|p| std::fs::read(p).expect("entry bytes")).collect(),
+            ..Objects::default()
+        };
+        let now = 1_795_132_800_000;
+        let mut auth = RecordAuthority::from_objects(&objects, now).expect("authority");
+        let author = "f17697d3f071101fdd021f98f624dcfb";
+        let ask = |auth: &RecordAuthority, seq| auth.answers_before(seq, author, "notes", Access::Propose, now);
+        assert!(matches!(ask(&auth, None), Answer::Yes), "today's law allows it");
+        let seq = auth.authority_seq();
+        assert!(matches!(ask(&auth, Some(seq)), Answer::No), "no entry keeps anything so");
+        auth.before.insert(seq, std::sync::OnceLock::from(None));
+        assert!(matches!(ask(&auth, Some(seq)), Answer::Yes), "the law before it refused nothing");
+    }
+
+    #[test]
     fn imported_plaintexts_survive_empty_and_partial_reopen() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../conformance/0.5/records/proposal-missing");
