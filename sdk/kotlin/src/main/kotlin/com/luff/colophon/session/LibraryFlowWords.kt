@@ -60,8 +60,11 @@ class LibraryFlowWords(
     private fun readOnly(reads: List<String>, changes: List<String>, suggests: List<String>): List<String> =
         reads - changes.toSet() - suggests.toSet()
 
-    /** The screen for a state; null for [LibraryFlowState.Open] and [LibraryFlowState.Starting]. */
-    fun screen(state: LibraryFlowState, nowMs: Long = System.currentTimeMillis()): Screen? = when (state) {
+    /**
+     * The screen for a state; null for [LibraryFlowState.Open] and [LibraryFlowState.Starting]. [reason]: `flow.reason`, for
+     * a library that can't open: an update, a full phone, a home that no longer has it. [cannotOpenWays] has its buttons.
+     */
+    fun screen(state: LibraryFlowState, nowMs: Long = System.currentTimeMillis(), reason: LibraryReason? = null): Screen? = when (state) {
         LibraryFlowState.Starting, is LibraryFlowState.Open -> null
         LibraryFlowState.FirstOpen -> Screen("Your library", listOf(
             "Already have a library on another device? Use it here with your passkey, or ask that device to let $thisDevice in.",
@@ -86,7 +89,7 @@ class LibraryFlowWords(
             "Asked on ${moment(state.askedAtMs)}. The request can be allowed until ${moment(state.endsMs)}.") +
             listOfNotNull(state.check?.let { if (state.comparesCheck) "Your other device should show $it before it lets $thisDevice in. Choose ${Check.match} here when it does, and ${Check.differ} when it shows anything else."
                 else "$capitalThisDevice is $it. If your other device shows anything else, don’t allow it there." },
-                waitingOffline.takeIf { state.cannotReachHome }))
+                waitingOffline.takeIf { state.cannotReachHome }, waitingChecked(state.checkedAtMs, nowMs)))
         is LibraryFlowState.ChooseLibrary -> Screen("Choose your library", listOf(
             "The LUFF apps on $thisDevice use different libraries. Choose the one $appName opens.") +
             state.choices.map { choice(it) })
@@ -102,11 +105,25 @@ class LibraryFlowWords(
         is LibraryFlowState.TestLibraryEnded -> Screen(
             state.endedMs?.let { "This test library ended ${onDay(it, nowMs)}" } ?: "This test library has ended",
             listOf("What is on $thisDevice stays here, but it no longer syncs. Leave it to start a new library; nothing else is deleted."))
-        LibraryFlowState.Unreachable -> Screen("Can’t reach your library yet", listOf("Check that $thisDevice is online. Nothing here is lost."))
+        LibraryFlowState.Unreachable -> if (reason?.code == "homeBusy") reason(reason, nowMs).let { Screen(it.title, listOf(it.line)) } else Screen("Can’t reach your library yet", listOf("Check that $thisDevice is online. Nothing here is lost."))
         is LibraryFlowState.OtherLibrary -> Screen("$appName has $items from another library", listOf(
             "$capitalThisDevice now has your other library too. Your $items are still here, in the library $appName made.",
             "Bring them into your other library, keep the two separate, or decide later. Nothing changes until you choose."))
-        LibraryFlowState.Unavailable -> Screen("Couldn’t open your library", listOf("Nothing here is lost. Try again."))
+        LibraryFlowState.Unavailable -> reason?.takeIf { !it.info.bug }?.let { r -> reason(r, nowMs).let { Screen(it.title, listOf(it.line)) } }
+            ?: Screen("Couldn’t open your library", listOf("Nothing here is lost. Try again."))
+    }
+
+    /** What a person can do on the screen of a library that can't open, in order. Leaving is never offered where waiting or an update helps. */
+    enum class WayOn { UPDATE, LEAVE, TRY_AGAIN }
+    fun cannotOpenWays(state: LibraryFlowState, reason: LibraryReason?): List<WayOn> = when (state) {
+        LibraryFlowState.Unreachable -> listOf(WayOn.TRY_AGAIN)
+        is LibraryFlowState.TestLibraryEnded -> listOf(WayOn.LEAVE)
+        LibraryFlowState.Unavailable -> when {
+            reason?.info?.wayOn == "update" -> listOf(WayOn.UPDATE, WayOn.TRY_AGAIN)
+            reason?.info?.wayOn == "leaveLibrary" || reason?.info?.bug == true -> listOf(WayOn.LEAVE, WayOn.TRY_AGAIN)
+            else -> listOf(WayOn.TRY_AGAIN)
+        }
+        else -> listOf()
     }
 
     /** Where the journey stands, for its screen and its row in Library. */
@@ -266,6 +283,40 @@ class LibraryFlowWords(
     /** The waiting line while the library's home can't be reached. */
     val waitingOffline: String get() = "Not online. $capitalThisDevice keeps asking when it’s back."
 
+    /** Under the code: when the home last answered whether this device was let in. */
+    fun waitingChecked(atMs: Long?, nowMs: Long = System.currentTimeMillis()): String? =
+        atMs?.let { if (nowMs - it < 60_000) "Checked just now" else "Checked ${soon(it, nowMs)}" }
+
+    /** The Library row: where the library is kept, or what stops it syncing. */
+    fun rowStatus(status: LibrarySyncStatus, home: LibraryHome?): String = when (status) {
+        is LibrarySyncStatus.Refused -> when (status.refusal) {
+            LibraryRefusal.HOME_FULL -> "Home full"
+            LibraryRefusal.ACCESS_ENDED -> "Read-only at your home"
+            else -> "Not syncing"
+        }
+        LibrarySyncStatus.DeviceOnly, is LibrarySyncStatus.Synced -> if (home == null) "On $thisDevice only" else "Kept at ${home.name}"
+        else -> "Not syncing"
+    }
+
+    /** Under the Library page's header, and over the content when something is wrong: when it last synced and what to do. Null: nothing to say. */
+    fun syncLine(status: LibrarySyncStatus, nowMs: Long = System.currentTimeMillis()): String? {
+        fun since(ms: Long?) = ms?.let { "Not synced since ${if (day(it, nowMs) == "today") soon(it, nowMs).removePrefix("at ") else moment(it)}. " } ?: ""
+        return when (status) {
+            LibrarySyncStatus.DeviceOnly -> null
+            is LibrarySyncStatus.Synced -> status.atMs?.let { if (nowMs - it < 60_000) "Synced just now" else "Synced ${soon(it, nowMs)}" }
+            is LibrarySyncStatus.Offline -> since(status.lastSyncedMs) + "Changes stay on $thisDevice until your home answers; $appName tries again by itself."
+            is LibrarySyncStatus.HomeBusy -> since(status.lastSyncedMs) + "Your home can’t take changes right now. They stay on $thisDevice; $appName tries again by itself."
+            is LibrarySyncStatus.Refused -> since(status.lastSyncedMs) + when (status.refusal) {
+                LibraryRefusal.HOME_FULL -> "Your home is full, so new changes stay on $thisDevice only. Remove some $items or add a bigger home."
+                LibraryRefusal.NOT_PAID_FOR -> "Your library’s home isn’t paid for $items from $appName, so they stay on $thisDevice. Add access in $appName > Settings > Library."
+                LibraryRefusal.ACCESS_ENDED -> "Your home’s access ended, so your library can be read there but not changed. Renew it to sync again; changes stay on $thisDevice until then."
+                LibraryRefusal.OTHER -> "Your home didn’t accept $thisDevice’s latest changes. They stay on $thisDevice."
+            }
+            is LibrarySyncStatus.NotAccepted -> since(status.lastSyncedMs) + "Your home stopped accepting changes from $thisDevice. They stay here. Open Settings > Library to check your keys and homes."
+            is LibrarySyncStatus.UpdateNeeded -> since(status.lastSyncedMs) + "This version of $appName can’t read your library’s latest changes. Yours stay on $thisDevice until you update $appName."
+        }
+    }
+
     fun notice(kind: LibraryFlowNotice, nowMs: Long = System.currentTimeMillis()): String = when (kind) {
         LibraryFlowNotice.PasskeyCancelled -> "No passkey was used. Nothing changed."
         LibraryFlowNotice.PasskeyNotHere -> "No passkey for your library is on $thisDevice. Use the device where you made it, or ask another device instead."
@@ -302,6 +353,7 @@ class LibraryFlowWords(
         LibraryFlowNotice.ChangeNotFinishedHere -> "$capitalThisDevice can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         is LibraryFlowNotice.AccessWaiting -> "The new access for ${kind.name} takes effect ${at(kind.untilMs)}."
         LibraryFlowNotice.PasskeyNotForLibrary -> "That passkey isn’t a library passkey, so it can’t open a library. Library passkeys are named “LUFF library, made in …”. If your library has none, choose ${Controls.askAnother} instead."
+        LibraryFlowNotice.PasskeyLibraryNotReached -> "Your passkey’s library couldn’t be reached. Check that $thisDevice is online and try again, or start a new library here. You can open your other library later from Library."
         LibraryFlowNotice.AlreadyThisLibrary -> "That passkey opens the library you’re using now."
         is LibraryFlowNotice.JoinFailed -> when (kind.problem) {
             JoinProblem.OFFLINE -> "Not online. Try again when $thisDevice is online."

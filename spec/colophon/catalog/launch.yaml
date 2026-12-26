@@ -4,6 +4,8 @@
     On a device with no library the flow tries a passkey quietly once per launch. Whatever happens after the system
     sheet (cancelled, Face ID failed, the passkey's library gone or offline) the app makes its own library and says why.
     A launch killed between writing the new library's records and its device note finishes the note on the next launch.
+    Android has no quiet passkey check, so there the app asks first: a new library, or the one the person has. A passkey
+    that is cancelled, or whose library can't be reached, leaves that choice up and says why.
   surfaces: [library]
   interactions:
     - trigger: First open, a passkey sheet comes up by itself and the person cancels it or a later sheet
@@ -27,7 +29,10 @@
       status: implemented
       source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#launch, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#finishUnfinishedLibrary]
       tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#quietPasskeyFailureStillCreatesTheLibrary]
-    kotlin: {status: missing, source: [], tests: []}
+    kotlin:
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#startNewLibrary, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ColophonDevice.kt#unfinishedLibrary]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#theFirstOpenNeverStartsASecondLibraryByItself]
     js: {status: not-applicable, source: [], tests: []}
   acceptance:
     - given: No library on the device and a passkey for a library in the keychain
@@ -71,7 +76,10 @@
       status: implemented
       source: [swift/Sources/ColophonSession/LibraryFlow.swift#LibraryProblem, swift/Sources/ColophonSession/LibraryFlowScreen.swift#decide, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#problem]
       tests: [swift/Tests/ColophonSessionTests/LibraryFlowScreenTests.swift#everyFullScreenIsAFewSentencesAndAButton]
-    kotlin: {status: missing, source: [], tests: []}
+    kotlin:
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#cannotOpenWays, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceMachine.kt#fault, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#launchPass]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#aWaitingPhoneKeepsItsCodeAndALibraryThatIsGoneSaysSo]
     js:
       status: implemented
       source: [js/src/session/library-problem.ts#libraryProblem, js/src/session/library-problem.ts#problemFor, js/src/session/library-words.ts#cannotOpen, js/src/session/web-library.ts#unreachable]
@@ -107,7 +115,10 @@
       status: implemented
       source: [swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#checkAgain]
       tests: []
-    kotlin: {status: missing, source: [], tests: []}
+    kotlin:
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#watchWaiting, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#waitingChecked]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#aWaitingPhoneKeepsItsCodeAndALibraryThatIsGoneSaysSo]
     js:
       status: implemented
       source: [js/src/session/web-library.ts#checkedLine, js/src/session/join-wait.ts#checkedMs]
@@ -141,7 +152,10 @@
       status: implemented
       source: [swift/Sources/ColophonSession/DeviceLibraryFlow+SyncStatus.swift#syncStatus, swift/Sources/ColophonSession/LibraryFlowWords.swift#syncLine]
       tests: []
-    kotlin: {status: missing, source: [], tests: []}
+    kotlin:
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibrarySyncStatus.kt#syncStatus, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#syncLine]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#theSyncStatusSaysWhatIsWrongAndSinceWhen]
     js:
       status: implemented
       source: [js/src/session/sync-status.ts#librarySyncStatus, js/src/session/library-flow.ts#syncStatus, js/src/session/library-words.ts#syncLine]

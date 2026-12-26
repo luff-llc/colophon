@@ -72,7 +72,7 @@ class JoinCheckTest {
             new.launch().start()
             asksStill(cannotReachHome = true)
             new.heard = { null }
-            new.flow.checkAgain()
+            new.flow.checkWaiting()
             asksStill()
             // A request let in has no end to wait for.
             phones.pass(DeviceLibraryFlow.REQUEST_LIFETIME_MS)
@@ -181,7 +181,7 @@ class JoinCheckTest {
             new.before = {}
             assertTrue(stopped)
             new.launch().start()
-            new.flow.checkExistingLibrary()
+            new.flow.checkWaiting()
             assertTrue(request().comparesCheck && request().wasLetIn)
             assertEquals(listOf(), keptOfIt())
             assertNull(new.flow.journey.value)

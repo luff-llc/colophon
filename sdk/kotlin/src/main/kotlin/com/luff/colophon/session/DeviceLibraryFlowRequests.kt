@@ -51,6 +51,9 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
     @Volatile private var atHome: AtHome? = null
     /** The request the library's home says was allowed, while the person hasn't compared its check. */
     @Volatile var letInCode: String? = null
+    /** The request last checked and when the home answered. */
+    @Volatile private var lastCheck: Pair<String, Long>? = null
+    fun checked(code: String) { lastCheck = code to settings.now() }
 
     private val transport: HomeTransport get() = app().homeTransport ?: ownTransport
     private val ownTransport by lazy { HttpHomeTransport() }
@@ -65,7 +68,8 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
     fun shown(waiting: LibraryFlowState.Waiting) = LibraryFlowState.Waiting(waiting.code, waiting.askedAtMs, waiting.address,
         waiting.cannotReachHome, atHome = said(waiting.code)?.kept ?: false, declinedAtMs = said(waiting.code)?.declinedAtMs,
         answeredBy = codes.answeredBy(waiting.address.libraryId), wasLetIn = waiting.code == letInCode,
-        comparesCheck = waiting.comparesCheck && said(waiting.code)?.declinedAtMs == null)
+        comparesCheck = waiting.comparesCheck && said(waiting.code)?.declinedAtMs == null,
+        checkedAtMs = lastCheck?.takeIf { it.first == waiting.code }?.second)
 
     /**
      * Puts this app's request in its library's home's inbox, so the library's devices see it without scanning, and reads

@@ -110,14 +110,15 @@ enum class LibraryJourneyFailure {
 /** Asking another device to let this app into a library beside the one it has: show [code] as [LibraryFlowState.Waiting] does. */
 data class ExistingLibraryRequest(val address: LibraryAddress, val code: String, val askedAtMs: Long, val atHome: Boolean = false,
                                   val declinedAtMs: Long? = null, val answeredBy: String? = null,
-                                  val wasLetIn: Boolean = false, val comparesCheck: Boolean = false) {
+                                  val wasLetIn: Boolean = false, val comparesCheck: Boolean = false,
+                                  val cannotReachHome: Boolean = false, val checkedAtMs: Long? = null) {
     /** This app's request's check: the device that lets it in shows the same. */
     val check: String? get() = waiting().check
     val endsMs: Long get() = DeviceLibraryFlow.requestEnds(code, askedAtMs)
     /** Whether it ended unanswered at [nowMs]: show Ask Again ([DeviceLibraryFlow.askAgainForExistingLibrary]) and Stop Asking, as when it was declined. */
     fun hasEnded(nowMs: Long): Boolean = waiting().hasEnded(nowMs)
     /** The same as the waiting screen shows it: for [LibraryFlowWords.screen]. */
-    fun waiting() = LibraryFlowState.Waiting(code, askedAtMs, address, false, atHome, declinedAtMs, answeredBy, wasLetIn, comparesCheck)
+    fun waiting() = LibraryFlowState.Waiting(code, askedAtMs, address, cannotReachHome, atHome, declinedAtMs, answeredBy, wasLetIn, comparesCheck, checkedAtMs)
 }
 
 /** The words the journey's screens use: library, key, passkey, device, home. The twin of Swift's `LibraryJourneyWords`. */

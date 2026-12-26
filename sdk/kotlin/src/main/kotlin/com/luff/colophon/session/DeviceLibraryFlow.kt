@@ -24,6 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -138,7 +139,7 @@ sealed class LibraryFlowState {
      * or `colophon approve`, with [askedAtMs]. [DeviceLibraryFlow.checkAgain] opens the library once it is let in;
      * [DeviceLibraryFlow.stopAsking] goes back to [FirstOpen]. [cannotReachHome]: the last check didn't reach the
      * library's home; the code stays up and checking goes on. [atHome]: the home holds the request, so the library's devices
-     * list it. [declinedAtMs]: one of them chose Don't Allow; show Ask Again ([DeviceLibraryFlow.askAgain]) and Start Over
+     * list it. [checkedAtMs]: when the home last answered a check. [declinedAtMs]: one of them chose Don't Allow; show Ask Again ([DeviceLibraryFlow.askAgain]) and Start Over
      * ([DeviceLibraryFlow.stopAsking]). [answeredBy]: the device that answered this one's short code.
      *
      * [comparesCheck]: this app asked by a short code, so a home named the library. Ask whether the other device shows
@@ -148,7 +149,7 @@ sealed class LibraryFlowState {
      */
     class Waiting(val code: String, val askedAtMs: Long, val address: LibraryAddress, val cannotReachHome: Boolean = false,
                   val atHome: Boolean = false, val declinedAtMs: Long? = null, val answeredBy: String? = null,
-                  val wasLetIn: Boolean = false, val comparesCheck: Boolean = false) : LibraryFlowState() {
+                  val wasLetIn: Boolean = false, val comparesCheck: Boolean = false, val checkedAtMs: Long? = null) : LibraryFlowState() {
         /** This app's request's check: the device that lets it in shows the same. */
         val check: String? = runCatching { accountRequestCheck(java.util.Base64.getUrlDecoder().decode(code)) }.getOrNull()
         /** When the request stops being one a device can allow ([DeviceLibraryFlow.REQUEST_LIFETIME_MS] after it was made). */
@@ -447,6 +448,25 @@ class DeviceLibraryFlow(
         requests.codes.stopWaiting()
     }
 
+    /**
+     * What a waiting screen runs while it is in front: asks every [everyMs] whether this app was let in, for
+     * [LibraryFlowState.Waiting] and [existingLibraryRequest]. The code stays, with when the home last answered
+     * (`checkedAtMs`) or that it couldn't be asked (`cannotReachHome`), and no notice. Ends when the caller is cancelled.
+     */
+    suspend fun watchWaiting(everyMs: Long = 4_000) {
+        while (true) { checkWaiting(); delay(everyMs) }
+    }
+    internal suspend fun checkWaiting() = lock.withLock {
+        val waiting = state.value as? LibraryFlowState.Waiting
+        val beside = existingLibraryRequest.value
+        if (waiting != null) { if (!waiting.hasEnded(settings.now())) launch() }
+        else if (beside != null && !beside.hasEnded(settings.now())) {
+            val pair = try { journeys.checkAsked(::wasLetIn).also { if (it == null) journeys.checked(settings.now()) } }
+                catch (e: CancellationException) { throw e } catch (_: Exception) { journeys.checked(null); return@withLock }
+            if (pair != null) beginJourney() else existingAtHome()
+        }
+    }
+
     /** Asks for the same second library again once the last request ended or was declined: a new request takes its place. */
     suspend fun askAgainForExistingLibrary() = act {
         val asked = existingLibraryRequest.value?.takeIf { it.declinedAtMs != null || it.hasEnded(settings.now()) }
@@ -707,7 +727,7 @@ class DeviceLibraryFlow(
                 val note = app.notes.read()
                 _state.value = when {
                     note == null -> LibraryFlowState.Unavailable
-                    else -> askedFor(note.account, state.cannotReachHome) ?: run { needsPasskey(note); return }
+                    else -> askedFor(note.account, state.cannotReachHome, checked = !state.cannotReachHome) ?: run { needsPasskey(note); return }
                 }
             }
             is DeviceMachine.State.Removed -> {
@@ -773,7 +793,7 @@ class DeviceLibraryFlow(
      * Opens the library at [address] (the line a Library page shows) with the person's passkey: one system prompt. The
      * passkey must be one of the library's; nothing is made when it is not.
      */
-    suspend fun signInWithPasskey(address: String) = act { signIn(choosable(address) ?: return@act, passkeys.authenticator()) }
+    suspend fun signInWithPasskey(address: String) = act { choosable(address)?.let { reaching { signIn(it, passkeys.authenticator()) } } }
 
     /**
      * Opens the person's library with its passkey alone: the passkey names the library, and [LibraryFlowSettings.locate]
@@ -783,9 +803,18 @@ class DeviceLibraryFlow(
     suspend fun signInWithPasskey() = act {
         if (!canUseAnotherLibrary) throw SessionError.DestinationChanged()
         val (target, passkey) = libraryOfPasskey() ?: run { _notice.value = LibraryFlowNotice.PasskeyNotForLibrary; return@act }
-        if (state.value !is LibraryFlowState.Open) return@act signIn(target, passkey)
+        if (state.value !is LibraryFlowState.Open) return@act reaching { signIn(target, passkey) }
         if (target.libraryId == session?.libraryId) { _notice.value = LibraryFlowNotice.AlreadyThisLibrary; return@act }
         beside { journeys.joinWithPasskey(target, passkey); beginJourney() }
+    }
+
+    /** Nothing opened yet and the passkey's library can't be reached: the person tries again, or starts one here. */
+    private suspend fun reaching(signIn: suspend () -> Unit) {
+        val first = state.value is LibraryFlowState.FirstOpen
+        try { signIn() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (!first || joinProblem(e) !in setOf(JoinProblem.OFFLINE, JoinProblem.HOME_UNREACHABLE)) throw e
+            _notice.value = LibraryFlowNotice.PasskeyLibraryNotReached
+        }
     }
 
     private suspend fun signIn(target: LibraryAddress, passkey: PasskeyAuthenticator) {
@@ -976,10 +1005,12 @@ class DeviceLibraryFlow(
     }
 
     /** The request this app is waiting on for [account], when it asked one. */
-    private fun askedFor(account: String, cannotReachHome: Boolean = false): LibraryFlowState.Waiting? {
+    private fun askedFor(account: String, cannotReachHome: Boolean = false, checked: Boolean = false): LibraryFlowState.Waiting? {
         val note = app.notes.read()?.takeIf { it.account == account } ?: return null
         val asked = note.asked ?: return null
-        return requests.shown(LibraryFlowState.Waiting(asked.code, asked.askedAtMs, LibraryAddress(account, note.home ?: return null), cannotReachHome,
+        val home = note.home ?: return null
+        if (checked) requests.checked(asked.code)
+        return requests.shown(LibraryFlowState.Waiting(asked.code, asked.askedAtMs, LibraryAddress(account, home), cannotReachHome,
             comparesCheck = asked.mustCompare))
     }
 
@@ -1185,6 +1216,7 @@ class DeviceLibraryFlow(
             unsentItemsIfLeft = session?.let(::unsentItems),
             accessParts = app.namespaces,
             becomeKey = becomeKey(sessionState),
+            sync = sessionState.syncStatus,
             removedDeviceKeys = keys.filter { it.removedDevice != null },
         )
     }

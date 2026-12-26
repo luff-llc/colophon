@@ -53,7 +53,7 @@ internal suspend fun DeviceLibraryFlow.beside(join: suspend () -> Unit) {
     }
 }
 
-private fun joinProblem(error: Exception): JoinProblem {
+internal fun joinProblem(error: Exception): JoinProblem {
     val chain = generateSequence<Throwable>(error) { it.cause }.toList()
     return when {
         chain.any { it is HomeTransportException.Offline } -> JoinProblem.OFFLINE

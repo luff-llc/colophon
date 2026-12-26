@@ -434,4 +434,6 @@ data class SessionState(
     val libraryKeys: List<Controller> = listOf(),
     /** The slots that open the library and hold a key that changes keys, each as its keys' IDs. */
     val libraryOwnerSlots: List<Set<String>> = listOf(),
+    /** [syncState] as the last exchange left it: never [HomeSyncState.Syncing]. */
+    val settledSyncState: HomeSyncState = syncState,
 )

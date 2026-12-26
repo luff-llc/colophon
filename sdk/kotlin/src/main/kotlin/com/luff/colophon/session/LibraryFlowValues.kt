@@ -60,6 +60,8 @@ sealed class LibraryFlowNotice {
     data class AccessWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** The passkey the person chose names no library. */
     data object PasskeyNotForLibrary : LibraryFlowNotice()
+    /** On the first open, the library of the passkey the person chose can't be reached. Nothing was made. */
+    data object PasskeyLibraryNotReached : LibraryFlowNotice()
     /** The library the passkey opens is the one open here. */
     data object AlreadyThisLibrary : LibraryFlowNotice()
     /** Joining a library beside the one here did not finish. The one here is as it was. */
@@ -374,6 +376,8 @@ data class LibraryPageFacts(
     val accessParts: List<String>,
     /** How this app's own key can become a key of the library; null when it is one, or its change waits. */
     val becomeKey: BecomeKey? = null,
+    /** How the sync stands: `words.rowStatus` and `words.syncLine` say it. */
+    val sync: LibrarySyncStatus = LibrarySyncStatus.DeviceOnly,
     /** Those of [keys] whose device was removed and that are still keys, as the library says it: `words.removedDeviceKey` over the page, until they are gone. */
     val removedDeviceKeys: List<LibraryKey> = listOf(),
 )

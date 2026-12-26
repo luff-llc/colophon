@@ -33,8 +33,10 @@ flow.addPasskey()        // Open with hasPasskey == false: the nudge; makes the 
 flow.leave()             // this app only; the other apps stay in
 ```
 
-`flow.state` is `Starting`, `Open(session, hasPasskey)`, `NeedsPasskey(note)` or `Unavailable`; `flow.notice` says what
-went wrong (`PASSKEY_CANCELLED`, `NO_PASSKEY_YET`, `PENDING`, `COULD_NOT_FINISH`). Underneath, `ColophonDevice.open`,
+`flow.state` says where the app is and `flow.notice` what went wrong in the last step; `LibraryFlowWords.screen` and `notice` have
+the words. A library that can't open is `Unreachable` (offline, or its home is busy: it tries again by itself) or
+`Unavailable`: show `words.screen(state, reason = flow.reason.value)` with the buttons of `words.cannotOpenWays`. The home that
+no longer has it offers `leave()`; an update or a full phone never does. Underneath, `ColophonDevice.open`,
 `letIn`, `create`, `addPasskey` and `leave` are public for an app that needs them directly.
 
 `ColophonDevice.leave(app)` takes only this app out on this device; the other apps stay in. Removing an app's member
@@ -53,6 +55,9 @@ flow.checkAgain()   // Open once let in. Not online: Waiting.cannotReachHome, th
 flow.askAgain()     // once waiting.declinedAtMs is set or waiting.hasEnded(now): a new request takes its place
 flow.stopAsking()   // the request is forgotten, and the first choice shows again
 ```
+
+While the waiting screen shows, keep `flow.watchWaiting()` running: it checks every 4 seconds, for a library asked for beside
+the one here too. The code stays; `checkedAtMs` says when the home last answered.
 
 Without the address at hand, a short code finds the library:
 
@@ -134,6 +139,12 @@ val typed = flow.letInByShortCode("k7q4 mp2x")                   // as from read
   `joinRequests` changes. Only a device that can change the library's keys answers; the others can show `joinRequests`. Both kinds of
   row are read with `flow.read(row)`, always as relayed.
 - Listing and declining are `colophon.home.read` calls by this app's own key (`ColophonSession.inboxListCall`, `inboxDeclineCall`).
+
+## Sync status
+
+`facts(…).sync` (`SessionState.syncStatus`) tells the last exchange: synced, offline, the home busy, refused and why (full, not
+paid for, access ended), not accepted, or an update needed, each with the last sync. `words.rowStatus` is the Library row and
+`words.syncLine` the line under it. A home that refused this phone's changes did not sync them, so `lastSyncedMs` stays.
 
 ## Keys that wait
 

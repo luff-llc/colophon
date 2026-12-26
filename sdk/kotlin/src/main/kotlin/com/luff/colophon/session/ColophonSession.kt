@@ -122,7 +122,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     }
 
     internal val context: String get() = _state.value.context
-    private inline fun set(change: SessionState.() -> SessionState) = _state.update(change)
+    private inline fun set(change: SessionState.() -> SessionState) = _state.update { st ->
+        st.change().let { if (it.syncState == HomeSyncState.Syncing) it else it.copy(settledSyncState = it.syncState) }
+    }
 
     internal suspend fun <T> facade(body: suspend () -> T): T = withContext(lane) { body() }
 
@@ -825,7 +827,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
                 else -> HomeSyncState.Idle
             }
             set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), syncState = status,
-                lastSyncedMs = if (status == HomeSyncState.Idle) System.currentTimeMillis() else lastSyncedMs,
+                // A home that took none of this device's changes did not sync them: the last sync stays when it was.
+                lastSyncedMs = if (status == HomeSyncState.Idle && !keepsLastSync(result.issues.toList(), result.faults.toList())) worker.configuration.now() else lastSyncedMs,
                 sentUpToMs = if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) started else sentUpToMs) }
             if (result.changed || phase != SessionPhase.Ready) refresh(true)
             else try { apply(worker.currentSnapshot()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}

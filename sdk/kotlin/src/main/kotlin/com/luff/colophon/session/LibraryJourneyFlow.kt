@@ -695,7 +695,7 @@ internal class LibraryJourneyFlow(
 
     /** What the library's home said about the request [code], and the device that answered this one's short code. */
     fun homeSaid(code: String, said: DeviceLibraryRequests.AtHome?, answeredBy: String?, letIn: Boolean) {
-        _asked.value = readAsked()?.let {
+        _asked.value = readAgain()?.let {
             if (it.code == code) it.copy(atHome = said?.kept ?: false, declinedAtMs = said?.declinedAtMs, answeredBy = answeredBy, wasLetIn = letIn,
                 comparesCheck = it.comparesCheck && said?.declinedAtMs == null) else it
         }
@@ -703,7 +703,14 @@ internal class LibraryJourneyFlow(
 
     /** The person said that both devices show the check of [shown]. False: this app doesn't wait on that request any more. */
     fun checkMatches(shown: ExistingLibraryRequest): Boolean =
-        ColophonDevice.checkMatches(joining(shown.address.libraryId), shown.code).also { _asked.value = readAsked() }
+        ColophonDevice.checkMatches(joining(shown.address.libraryId), shown.code).also { _asked.value = readAgain() }
+
+    /** A check ended: the home answered at [atMs], or couldn't be asked (null). */
+    fun checked(atMs: Long?) { _asked.value = _asked.value?.let { it.copy(cannotReachHome = atMs == null, checkedAtMs = atMs ?: it.checkedAtMs) } }
+    /** The request as noted, with what its last check said. */
+    private fun readAgain(): ExistingLibraryRequest? = readAsked()?.let { new ->
+        _asked.value?.takeIf { it.code == new.code }?.let { new.copy(cannotReachHome = it.cannotReachHome, checkedAtMs = it.checkedAtMs) } ?: new
+    }
 
     /** The two libraries once the other device let this app in; null while it hasn't, or the check wasn't compared ([letIn] says which). */
     suspend fun checkAsked(letIn: (code: String, Boolean) -> Unit): LibraryPair? {

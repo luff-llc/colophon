@@ -18,7 +18,7 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null) {
     val relay = RelayHome(base, clockSource = now::get)
     val passkey = TestPasskey()
     val securityKey = TestPasskey(rp = "keys.example.com", credential = byteArrayOf(4, 5, 6))
-    /** The person closes the next security key prompt instead of touching the key. */
+    /** The person closes the next prompt (a security key's, or any passkey's) instead of answering it. */
     @Volatile var closesPrompt = false
     private class PromptClosed : Exception("closed")
     private val phones = ArrayList<Phone>()
@@ -90,7 +90,12 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null) {
                             return securityKey.assert(challenge, prfSalt)
                         }
                     } else passkey
-                override fun authenticator(): PasskeyAuthenticator = passkey.authenticator()
+                override fun authenticator(): PasskeyAuthenticator = object : PasskeyAuthenticator by passkey.authenticator() {
+                    override suspend fun get(challenge: String, credential: ByteArray?): PasskeyGet {
+                        if (closesPrompt) { closesPrompt = false; throw PromptClosed() }
+                        return passkey.authenticator().get(challenge, credential)
+                    }
+                }
                 override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
                 override fun isCancellation(error: Throwable) = error is PromptClosed
             }
