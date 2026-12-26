@@ -783,6 +783,7 @@ function isOwners(s, id, libraries) {
 /** Does the law let a member write or suggest somewhere at this time, if every rule says yes? */
 const mayAt = (s, world, m, ns, need, at) =>
   memberGranted(s, world, m.id, at) && mayUseRecords(s, world, m.id, ns, need, at, rulesOfAll(world).map(voiceOf));
+const isAbout = (row, c) => row?.member === c.member && row.namespace === c.namespace && row.level === c.level;
 /** When it last could, where only the end of a grant or of its terms took that away. */
 function ranOutAt(s, world, m, ns, need, at) {
   const ends = Object.values(world).flatMap((law) => law.grants).flatMap((g) => (g.expires === undefined ? [] : [g.expires * 1000 + 999]));
@@ -793,14 +794,16 @@ function ranOutAt(s, world, m, ns, need, at) {
 /**
  * What an entry closes of the writing of members it leaves in: a permission it takes away; with a
  * change of law, one that ran out before; and that a member is one of the owner's devices. It says
- * in `retained` what is kept of each, in order, unless its signers could not know of that. */
+ * in `retained` what is kept of each, in order, unless its signers could not know of that. Among
+ * them a change of law may have a row for a permission that stays where a rule gives it, whose rules it may
+ * have changed: that closes nothing. */
 function closes(s, next, retained, libraries, { at, seq, signed, law }) {
   const [before, after] = [worldOf(s, libraries), worldOf(next, libraries)];
   const rows = retained === undefined ? [] : retained;
   need(Array.isArray(rows) && (retained === undefined || rows.length > 0), "an empty retained is left out");
   // What closed since a change was signed is settled: its own entry said what is kept.
   const since = (row) => (s.gone?.get(row?.member) ?? 0) > signed || s.closed.some((c) =>
-    c.seq > signed && !c.opens && c.member === row?.member && c.namespace === row.namespace && c.level === row.level);
+    c.seq > signed && !c.opens && !c.stays && c.member === row?.member && c.namespace === row.namespace && c.level === row.level);
   const waiting = rows.filter((row) => !since(row));
   const out = [];
   for (const id of [...next.members.keys()].filter((id) => s.members.has(id)).sort()) {
@@ -816,9 +819,11 @@ function closes(s, next, retained, libraries, { at, seq, signed, law }) {
         }
         const could = !over && mayAt(s, before, m, namespace, level, at);
         const can = !over && mayAt(next, after, m, namespace, level, at);
-        const last = s.closed.findLast((c) => c.member === id && c.namespace === namespace && c.level === level);
+        const last = s.closed.findLast((c) => !c.stays && c.member === id && c.namespace === namespace && c.level === level);
         const until = could || (last && !last.opens) ? undefined : ranOutAt(s, before, m, namespace, level, at);
-        if (could && !can) out.push(c);
+        const byRule = () => !mayUseRecords(next, after, id, namespace, level, at);
+        if (law && could && can && waiting.some((row) => isAbout(row, c)) && byRule()) out.push({ ...c, stays: true });
+        else if (could && !can) out.push(c);
         else if (!could && can) out.push({ ...c, opens: true, until });
         else if (!could && !can && law && until !== undefined) out.push({ ...c, until });
       }
@@ -827,8 +832,8 @@ function closes(s, next, retained, libraries, { at, seq, signed, law }) {
   let named = 0;
   for (const c of out.filter((c) => !c.opens)) {
     const [row] = waiting;
-    const isRow = row?.member === c.member && row.namespace === c.namespace && row.level === c.level;
-    if (s.members.get(c.member).seq > signed || (!isRow && s.endedAt?.some((at) => at > signed))) {
+    const isRow = isAbout(row, c);
+    if (!c.stays && (s.members.get(c.member).seq > signed || (!isRow && s.endedAt?.some((at) => at > signed)))) {
       Object.assign(c, { digests: [], heads: [] });
       continue;
     }
@@ -1154,6 +1159,9 @@ export const answer = (s, world, act, account, asked, holds) => settle(
   asked.lasting ? [] : rulesOfAll(world), (r) => says(s, r, act, account, asked), holds);
 const rulesOfAll = (world) =>
   [...new Map(Object.values(world).flatMap(rulesIn).map((r) => [voiceOf(r), r])).values()];
+/** The same of a member's writing at a time: what the rules there say then. */
+export const mayWrite = (s, world, id, namespace, need, ms) =>
+  answer(s, world, `${namespace}.${need}`, s.library, ms, (voices) => mayUseRecords(s, world, id, namespace, need, ms, voices));
 const decided = (said, why) => {
   if (said === "unknown") throw new Stopped("it turns on a rule this reader cannot run");
   need(said === "yes", why, "badSignature");

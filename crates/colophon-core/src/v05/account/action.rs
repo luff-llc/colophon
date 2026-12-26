@@ -262,7 +262,7 @@ pub(super) enum Keeps {
     /// What the waiting change says, now put in force.
     Proposal(String),
     /// The rows the change itself carries.
-    Listed { removed: Vec<Value>, retained: Vec<Value>, laws: usize },
+    Listed { removed: Vec<Value>, retained: Vec<Value>, laws: usize, after: Option<Box<crate::v05::history::State>> },
 }
 
 impl std::fmt::Debug for PendingAction {
@@ -2043,7 +2043,9 @@ impl Account {
     fn check_keeps(&self, keeps: Option<&Keeps>) -> Result<()> {
         match keeps {
             Some(Keeps::Proposal(id)) => self.keeps_all(id),
-            Some(Keeps::Listed { removed, retained, laws }) => self.keeps(removed, retained, *laws).map(drop),
+            Some(Keeps::Listed { removed, retained, laws, after }) => {
+                self.keeps(removed, retained, *laws, after.as_deref()).map(drop)
+            }
             None => Ok(()),
         }
     }

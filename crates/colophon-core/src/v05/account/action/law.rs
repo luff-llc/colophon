@@ -8,12 +8,13 @@
 //! signers are checked again, and the home records it.
 use super::{Account, Keeps, PendingAction};
 use crate::v05::descriptor::{Controller, Role};
-use crate::v05::history::law::{self as authority, Writing};
+use crate::v05::history::law::{self as authority, Retained, Writing};
 use crate::v05::live::LiveHead;
 use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
 use crate::v05::history::{Objects, State};
 use crate::v05::write::authority::{kept_side, prepare_law, PendingBatch};
-use crate::v05::write::records::CARRIED_BYTES;
+use crate::v05::write::records::{CARRIED_BYTES, MAX_KEPT_DIGESTS};
+use crate::v05::terms::Access;
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, require, Failure, Reason, Result};
 use colophon_law::modules::{grants, named, places};
@@ -475,11 +476,9 @@ impl Account {
                 st.check_can_come_due(law, &carried, recovery, issued_ms)?;
             }
             let scopes = self.writing_scopes(law, &carried);
-            if !scopes.is_empty() {
-                to_approve = self.taken_away(&scopes);
-                let kept = self.final_writes(scopes)?;
-                (carried.retained, copies, left_out) = (kept.rows, kept.copies, kept.left_out);
-            }
+            to_approve = self.taken_away(&scopes);
+            let kept = self.final_writes(scopes, &st.preview_law(law, &carried.accounts))?;
+            (carried.retained, copies, left_out) = (kept.rows, kept.copies, kept.left_out);
             // A member the change ends keeps what this device holds of its writing.
             let kept = self.kept_of(&st.members_ended(law, &carried.accounts), laws)?;
             carried.removed = kept.rows;
@@ -492,11 +491,14 @@ impl Account {
             }
         }
         if let Signable::Leave(leave) = &statement {
-            let (ended, scopes) = st.ends_with(leave, issued_ms)?;
-            if !scopes.is_empty() {
-                let kept = self.final_writes(scopes)?;
-                (carried.retained, copies, left_out) = (kept.rows, kept.copies, kept.left_out);
-            }
+            let (ended, scopes, next) = st.ends_with(leave, issued_ms)?;
+            let kept = self.final_writes(scopes, &next)?;
+            // Only a change of the rules may keep anything for them.
+            require(
+                !kept.rows.iter().any(|row| next.row_stays(row, issued_ms)),
+                "without this grant the rules refuse something written under it: an owner can end it and keep that",
+            )?;
+            (carried.retained, copies, left_out) = (kept.rows, kept.copies, kept.left_out);
             let kept = self.kept_of(&ended, laws)?;
             carried.removed = kept.rows;
             copies.extend(kept.copies);
@@ -550,7 +552,7 @@ impl Account {
             require(
                 wrote
                     .flat_map(|m| m.terms.records().unwrap_or_default())
-                    .all(|e| e.access < crate::v05::terms::Access::Propose || !st.namespaces().contains(&e.namespace) || scope.contains(&e.namespace)),
+                    .all(|e| e.access < Access::Propose || !st.namespaces().contains(&e.namespace) || scope.contains(&e.namespace)),
                 "open every part of the library the member could write first: what it wrote elsewhere would be lost",
             )?;
         }
@@ -583,13 +585,32 @@ impl Account {
     /// have their own signed lists and must not grow on a later narrowing. Nothing a member
     /// writes stops the change: what this device can't judge yet is listed, to be judged later,
     /// and what no reader could take (dated far ahead, or citing entries nobody made) is left out.
+    ///
+    /// `scopes` are what the change closes. A permission that stays under other rules gets a row
+    /// too where the rules of `next` would refuse something accepted so far.
     fn final_writes(
         &self,
         scopes: Vec<authority::Scope>,
+        next: &State,
     ) -> Result<Kept> {
         let st = self.d.auth.state();
         let issued_ms = self.issue_ms();
+        let asked_anew = st.writing_asked_anew(next, issued_ms);
         let mut rows = BTreeMap::new();
+        let stays = |id: &str, ns: &str, level: Writing| asked_anew.iter().any(|(m, n, l)| m == id && n == ns && *l == level);
+        // What the new rules would refuse of those that stay. Nothing else needs a word.
+        let mut refused: BTreeSet<&str> = BTreeSet::new();
+        for (id, ns, level) in &asked_anew {
+            require(
+                self.scope.as_ref().is_none_or(|scope| scope.contains(ns)),
+                "the change puts other rules on who writes in a part of the library that isn't open here: \
+                 open it first, or what was written there could be lost",
+            )?;
+            rows.insert((id.as_str(), ns.as_str(), *level), BTreeSet::new());
+        }
+        if scopes.is_empty() && rows.is_empty() {
+            return Ok(Kept::default());
+        }
         for scope in &scopes {
             let (id, ns, level) = scope;
             require(
@@ -616,7 +637,7 @@ impl Account {
             ) else {
                 continue; // malformed, unsigned or unreadable header
             };
-            if !r.live && scopes.iter().any(|(m, n, _)| m == id && n == ns) {
+            if !r.live && scopes.iter().chain(&asked_anew).any(|(m, n, _)| m == id && n == ns) {
                 chains.insert(digest, r);
             }
             let proposal = level == Level::Propose;
@@ -626,15 +647,30 @@ impl Account {
                     continue;
                 };
                 // An earlier close already decides it, or it never counted as an owner's.
+                let said = st.retained_write(id, ns, proposal, r.authority, r.created_ms, digest, |_| None);
                 let decided = if of == Writing::Owner {
                     r.live || !st.still_an_owners(id, ns, r.authority)
                 } else {
-                    st.retained_write(id, ns, proposal, r.authority, r.created_ms, digest, |_| None)
-                        .is_some_and(|decided| decided != authority::Retained::InTime)
+                    said.is_some_and(|said| !matches!(said, Retained::InTime | Retained::MaybeKept))
                 };
                 if decided {
                     settled.insert((digest, of));
                     continue;
+                }
+                if stays(id, ns, of) {
+                    let need = if proposal { Access::Propose } else { Access::Write };
+                    // Nothing the rules refuse, or can't be asked about here, is let in by this.
+                    if said != Some(Retained::InTime)
+                        && st.member_answers_records_at(id, ns, need, r.created_ms) != Answer::Yes
+                    {
+                        continue;
+                    }
+                    if next.member_answers_records_at(id, ns, need, r.created_ms) != Answer::Yes {
+                        refused.insert(digest);
+                    } else if r.created_ms > issued_ms {
+                        // The new rules take it: a clock a little ahead holds nothing up.
+                        continue;
+                    }
                 }
                 match r.outcome {
                     Outcome::Admitted | Outcome::NewerFormat => {}
@@ -672,10 +708,24 @@ impl Account {
                     header.created.1 <= issued_ms,
                     "check the playback device clock before reducing access",
                 )?;
+                if stays(&head.author, &head.namespace, Writing::Write) {
+                    let at = header.created.1;
+                    if next.member_answers_records_at(&head.author, &head.namespace, Access::Write, at) == Answer::Yes {
+                        continue;
+                    }
+                    refused.insert(head.digest.as_str());
+                }
                 digests.insert(head.digest.as_str());
                 copies.push(stored_position(head));
             }
         }
+        let reached = with_those_before(&chains, refused);
+        for ((id, ns, level), digests) in &mut rows {
+            if stays(id, ns, *level) {
+                digests.retain(|digest| reached.contains(digest));
+            }
+        }
+        rows.retain(|(id, ns, level), digests| !(digests.is_empty() && stays(id, ns, *level)));
         let mut named = Vec::new();
         for ((id, ns, level), digests) in &mut rows {
             named.push(if st.is_v1() {
@@ -684,9 +734,12 @@ impl Account {
                 Vec::new()
             });
         }
+        if st.is_v1() {
+            let clock = |digest: &str| chains.get(digest).map_or(0, |r| r.clock);
+            left_out.extend(leave_out_the_newest(&mut rows, MAX_KEPT_DIGESTS, clock));
+        }
         require(
-            rows.values().map(BTreeSet::len).sum::<usize>()
-                <= crate::v05::write::records::MAX_KEPT_DIGESTS,
+            rows.values().map(BTreeSet::len).sum::<usize>() <= MAX_KEPT_DIGESTS,
             "too many records for one change of access: narrow fewer permissions at once",
         )?;
         let rows = rows
@@ -1166,8 +1219,21 @@ impl Account {
             && c.members.is_empty() && c.access.is_empty() && c.links.is_empty() && c.accounts.is_empty() && c.founded.is_empty()
             && keys(&rows("keys")) == keys(&would.keys)
             && whom(&rows("removed")) == whom(&c.removed)
-            && whom(&rows("retained")) == whom(&c.retained)
+            && whom(&self.closed_rows(new, &c.accounts, rows("retained"))) == whom(&self.closed_rows(new, &c.accounts, c.retained.clone()))
             && bare(&law) == bare(new)
+    }
+
+    /// The `retained` rows of a change to this law that close something: not those for what only
+    /// gets other rules.
+    pub(crate) fn closed_rows(
+        &self,
+        next: &Law,
+        accounts: &BTreeMap<String, Law>,
+        mut rows: Vec<Value>,
+    ) -> Vec<Value> {
+        let next = self.d.auth.state().preview_law(next, accounts);
+        rows.retain(|row| !next.row_stays(row, self.issue_ms()));
+        rows
     }
 
     /// The members let in while the change `id` waited, whom it would put out: [`Account::begin_law_enact`] refuses it.
@@ -1312,10 +1378,11 @@ impl Account {
         let batch = prepare_law(&objects, self.now_ms, body, &evidence_for.signers)?;
         let name = evidence_for.change.name();
         let laws = evidence_for.law_bytes();
+        let after = self.state_after(&evidence_for)?.map(Box::new);
         let mut action = self.batch_with_records(name, batch, evidence_for.copies);
         if !evidence_for.as_made {
             let authority::Carried { removed, retained, .. } = evidence_for.carried;
-            action.only_if(Keeps::Listed { removed, retained, laws });
+            action.only_if(Keeps::Listed { removed, retained, laws, after });
         }
         Ok(action)
     }
@@ -1367,7 +1434,21 @@ impl Account {
         if evidence.as_made {
             return Ok(());
         }
-        self.keeps(&evidence.carried.removed, &evidence.carried.retained, evidence.law_bytes()).map(drop)
+        let after = self.state_after(evidence)?;
+        self.keeps(&evidence.carried.removed, &evidence.carried.retained, evidence.law_bytes(), after.as_ref())
+            .map(drop)
+    }
+
+    /// The library once a change that says what is kept of writing is in force.
+    fn state_after(&self, evidence: &LawEvidence) -> Result<Option<State>> {
+        let st = self.d.auth.state();
+        Ok(match (&evidence.change, &evidence.statement) {
+            (LawChange::Amend(law) | LawChange::Propose(law) | LawChange::ProposeRecovery(law), _) => {
+                Some(st.preview_law(law, &evidence.carried.accounts))
+            }
+            (LawChange::Leave { .. }, Signable::Leave(leave)) => Some(st.ends_with(leave, evidence.issued_ms)?.2),
+            _ => None,
+        })
     }
 
     /// Whether these rows still name everything this device holds of whom they are about, and
@@ -1377,6 +1458,7 @@ impl Account {
         removed: &[Value],
         retained: &[Value],
         laws: usize,
+        after: Option<&State>,
     ) -> Result<Vec<HeldRecord>> {
         let ended: Vec<String> =
             removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)).collect();
@@ -1385,11 +1467,12 @@ impl Account {
             current == removed,
             "a member this removes wrote since the change was made: make it again to keep that, and cancel it first if it waits",
         )?;
-        if retained.is_empty() {
+        let Some(after) = after else {
             return Ok(copies);
-        }
+        };
         let scopes = retained
             .iter()
+            .filter(|row| !after.row_stays(row, self.issue_ms()))
             .map(|row| {
                 let id = row["member"]
                     .as_str()
@@ -1401,7 +1484,7 @@ impl Account {
                 Ok((id.to_owned(), ns.to_owned(), level.ok_or_else(|| malformed("missing level"))?))
             })
             .collect::<Result<Vec<_>>>()?;
-        let Kept { rows: current, copies: more, .. } = self.final_writes(scopes)?;
+        let Kept { rows: current, copies: more, .. } = self.final_writes(scopes, after)?;
         copies.extend(more);
         // A device that is the owner's no longer loses no record it wrote since, so its writing
         // holds up no change: a new key would wait for as long as it writes.
@@ -1410,7 +1493,7 @@ impl Account {
         };
         require(
             about(&current) == about(retained),
-            "someone who loses access wrote since the change was made: make it again to keep that, and cancel it first if it waits",
+            "someone who loses access, or whose rules it changes, wrote since the change was made: make it again to keep that, and cancel it first if it waits",
         )?;
         Ok(copies)
     }
@@ -1462,6 +1545,52 @@ impl Account {
         stands.extend(live.heads.iter().map(|head| head.digest.as_str()));
         Ok(taken || self.live_heads().iter().any(|head| !stands.contains(head.digest.as_str())))
     }
+}
+
+/// Take the newest from the longest rows until all together list at most `most`, so that nobody
+/// holds up a change, or crowds out what another wrote, by writing a lot. What it took is returned.
+fn leave_out_the_newest<'a, K>(
+    rows: &mut BTreeMap<K, BTreeSet<&'a str>>,
+    most: usize,
+    clock: impl Fn(&str) -> u64,
+) -> Vec<&'a str> {
+    let mut lengths: Vec<usize> = rows.values().map(BTreeSet::len).collect();
+    lengths.sort_unstable();
+    let (mut room, mut left, mut cap) = (most, lengths.len(), usize::MAX);
+    for length in lengths {
+        if length > room / left {
+            cap = room / left;
+            break;
+        }
+        room -= length;
+        left -= 1;
+    }
+    let mut out = Vec::new();
+    for digests in rows.values_mut().filter(|digests| digests.len() > cap) {
+        let mut oldest_first: Vec<&str> = digests.iter().copied().collect();
+        oldest_first.sort_by_key(|digest| (clock(digest), *digest));
+        for digest in oldest_first.split_off(cap) {
+            digests.remove(digest);
+            out.push(digest);
+        }
+    }
+    out
+}
+
+/// These records and every one of the same writer there that their chains reach back to.
+fn with_those_before<'a>(chains: &BTreeMap<&'a str, &'a Judged>, of: BTreeSet<&'a str>) -> BTreeSet<&'a str> {
+    let mut out = BTreeSet::new();
+    for first in of {
+        let mut at = Some(first);
+        while let Some(digest) = at.filter(|digest| out.insert(*digest)) {
+            at = chains.get(digest).and_then(|r| {
+                let before = chains.get(r.previous.as_deref()?)?;
+                let same = before.author == r.author && before.namespace == r.namespace;
+                before.digest.as_deref().filter(|_| same)
+            });
+        }
+    }
+    out
 }
 
 /// The heads that name `approved` records of one member by their chains, taking what they reach
@@ -1523,4 +1652,20 @@ fn name_chains<'a>(
         approved.remove(digest);
     }
     heads
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_writes_a_lot_crowds_nobody_out() {
+        let of = |digests: &[&'static str]| digests.iter().copied().collect::<BTreeSet<_>>();
+        let clock = |digest: &str| digest[1..].parse().unwrap_or(0);
+        let mut rows = BTreeMap::from([("few", of(&["a1", "a2"])), ("many", of(&["b1", "b10", "b2", "b3", "b9"]))]);
+        assert!(leave_out_the_newest(&mut rows, 7, clock).is_empty());
+        assert_eq!(leave_out_the_newest(&mut rows, 5, clock), ["b9", "b10"]);
+        assert_eq!(rows, BTreeMap::from([("few", of(&["a1", "a2"])), ("many", of(&["b1", "b2", "b3"]))]));
+        assert_eq!(leave_out_the_newest(&mut rows, 3, clock), ["a2", "b2", "b3"]);
+    }
 }

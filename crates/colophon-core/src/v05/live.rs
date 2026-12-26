@@ -165,6 +165,8 @@ fn judge_one(
         &body,
         |_| None,
     );
+    // Chains reach back to durable records only.
+    let closed = closed.filter(|c| *c != Retained::MaybeKept);
     // At its own date, as a durable record is judged: a grant that ends later takes nothing back
     // from what was written while it stood, whatever the history says next.
     if closed.is_none() {
