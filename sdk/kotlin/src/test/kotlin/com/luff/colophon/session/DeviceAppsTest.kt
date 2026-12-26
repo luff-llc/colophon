@@ -608,8 +608,10 @@ class DeviceAppsTest {
             assertFalse(scanned.comparesCheck)
             assertEquals(third.check, scanned.check)
             owner.refuse(scanned)
-            repeat(4) { assertNotNull(owner.read(third.code, RequestSource.RELAYED)) }
-            assertEquals(null, owner.read(third.code, RequestSource.RELAYED))
+            // The one turned down is asked anew: its device shows another.
+            val (_, fourth) = ask("Fern")
+            repeat(4) { assertNotNull(owner.read(fourth.code, RequestSource.RELAYED)) }
+            assertEquals(null, owner.read(fourth.code, RequestSource.RELAYED))
             assertEquals(LetInProblem.TooManyRequests, owner.letInProblem.value)
         } finally {
             flows.forEach { it.session?.shutdown() }

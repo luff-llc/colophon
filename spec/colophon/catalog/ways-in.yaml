@@ -1072,6 +1072,7 @@
         "source": [
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/HomeInbox.kt#HomeInbox",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowRequests.kt#askAtHome",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowRequests.kt#wasTurnedDown",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#refreshRequests",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#dontAllow"
         ],

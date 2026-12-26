@@ -8,11 +8,12 @@ import com.luff.colophon.accountShownName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 
 /**
  * A device waiting at the library's home to be let in: who asks, what for, when it asked and when the request ends.
- * Allow is `read(code, RequestSource.RELAYED)`, comparing the check, then `allow`; Don't Allow is
+ * Allow is [DeviceLibraryFlow.read] with this, comparing the check, then `allow`; Don't Allow is
  * [DeviceLibraryFlow.dontAllow].
  */
 data class LibraryJoinRequest(
@@ -29,8 +30,8 @@ data class LibraryJoinRequest(
     val asksForMore: Boolean = false,
     val askedMs: Long,
     val endsMs: Long,
-    /** Its request as one line, for `read(code, RequestSource.RELAYED)`: the home carried it. */
-    val code: String,
+    /** Its request as one line. */
+    internal val code: String,
 )
 
 /**
@@ -39,8 +40,11 @@ data class LibraryJoinRequest(
  */
 internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, private val app: () -> DeviceApp, private val now: () -> Long) {
     val joinRequests = MutableStateFlow<List<LibraryJoinRequest>>(listOf())
+    val list = MutableStateFlow(JoinRequestList.NOT_READ)
     /** The requests answered on this device: a list the home gave just before doesn't bring them back. */
     private val answeredCodes: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    /** The requests the home was told, or says, a device of the library turned down. */
+    private val turnedDownCodes: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     /** What the home said about the request [code]. [kept]: it holds the request, so the library's devices list it. */
     class AtHome(val code: String, val kept: Boolean, val declinedAtMs: Long?)
@@ -68,9 +72,11 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
         val before = said(code)
         try {
             val held = if (before?.kept != true) null
-                else try { HomeInbox.status(app().memberKeyId(), address.home, transport) } catch (_: HomeInbox.Failure.NotFound) { null }
-            val status = held ?: HomeInbox.post(request, address.home, transport)
-            atHome = AtHome(code, kept = true, declinedAtMs = status.declinedMs)
+                else try { HomeInbox.status(app().memberKeyId(), address.home, transport = transport) } catch (_: HomeInbox.Failure.NotFound) { null }
+            val status = held ?: HomeInbox.post(request, address.home, transport = transport)
+            // Only the home's word: never before the request was made, nor later than now.
+            val made = DeviceLibraryFlow.requestMade(request) ?: 0
+            atHome = AtHome(code, kept = true, declinedAtMs = status.declinedMs?.coerceIn(made, maxOf(made, now())))
         } catch (e: CancellationException) { throw e } catch (_: HomeInbox.Failure.NotFound) {
             atHome = AtHome(code, kept = false, declinedAtMs = null)
         } catch (_: Exception) {
@@ -79,24 +85,33 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
     }
 
     /** The library is closed here: nothing of its requests stays on a screen. */
-    fun clear() { joinRequests.value = listOf(); atHome = null; answeredCodes.clear() }
+    fun clear() {
+        joinRequests.value = listOf(); list.value = JoinRequestList.NOT_READ
+        atHome = null; answeredCodes.clear(); turnedDownCodes.clear()
+    }
 
     // Devices waiting at the home
 
     suspend fun refresh() {
         val session = flow.session
         val library = session?.libraryId
-        if (session == null || library == null || !session.homesConfigured) { joinRequests.value = listOf(); return }
+        if (session == null || library == null || !session.homesConfigured) {
+            joinRequests.value = listOf(); list.value = JoinRequestList.NOT_READ
+            return
+        }
         try {
             val entries = held(session)
             if (flow.session !== session) return
             joinRequests.value = entries.mapNotNull { joinRequest(it, library, now()) }
                 .filter { it.id != session.memberId && it.code !in answeredCodes }.sortedBy { it.askedMs }
+            list.value = JoinRequestList.READ
         } catch (e: CancellationException) { throw e } catch (_: HomeInbox.Failure.NotFound) {
+            if (flow.session !== session) return
             // The home keeps no inbox: requests come by code only.
-            joinRequests.value = listOf()
+            joinRequests.value = listOf(); list.value = JoinRequestList.NO_LIST
         } catch (_: Exception) {
-            // Offline or refused: the last list stays until a read succeeds.
+            // Offline, refused or not a list: the last rows stay until a read succeeds.
+            if (flow.session === session) list.value = JoinRequestList.FAILED
         }
     }
 
@@ -105,15 +120,43 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
     }
 
     private suspend fun held(session: ColophonSession): List<HomeInbox.Entry> {
-        val call = session.inboxCall("GET", "/requests")
-        return HomeInbox.list(call.home, call.authorization, transport)
+        val call = session.inboxListCall()
+        return HomeInbox.list(call.home, call.authorization, transport = transport)
     }
 
-    /** Declines [id] at the home. One the home no longer holds has nothing left to decline. */
-    suspend fun decline(id: String, session: ColophonSession) {
-        val call = session.inboxCall("POST", "/requests/$id/decline")
-        try { HomeInbox.decline(id, call.home, call.authorization, transport) } catch (_: HomeInbox.Failure.NotFound) {}
+    /** Declines [request] at the home. False: its device asked again since, and that newer request is on the list now, unanswered. */
+    suspend fun decline(request: LibraryJoinRequest, session: ColophonSession): Boolean {
+        if (declineHeld(request.id, request.code, session)) { turnedDownCodes.add(request.code); return true }
+        refresh()
+        return false
+    }
+
+    /** Declines the request [code] of [id] where the home holds exactly that one. One the home no longer holds has nothing left to decline. */
+    private suspend fun declineHeld(id: String, code: String, session: ColophonSession): Boolean {
+        val held = held(session).firstOrNull { it.id == id }
+        if (held != null && P256.base64url(held.request) != code) return false
+        if (held != null) {
+            val call = session.inboxDeclineCall(id)
+            try { HomeInbox.decline(id, call.home, call.authorization, transport = transport) } catch (_: HomeInbox.Failure.NotFound) {}
+            turnedDownCodes.add(code)
+        }
         answered(id)
+        return true
+    }
+
+    /**
+     * Whether a device of the library turned [request] down, as far as this device was told: its own no at the home, or the
+     * home's word about this very request. A home that can't be asked just now says neither, and the check is compared as ever.
+     */
+    suspend fun wasTurnedDown(id: String, request: ByteArray, session: ColophonSession): Boolean {
+        val code = P256.base64url(request)
+        if (code in turnedDownCodes) return true
+        val home = app().notes.read()?.home?.takeIf { session.homesConfigured } ?: return false
+        val status = try { withTimeoutOrNull(HOME_ANSWERS_WITHIN_MS) { HomeInbox.status(id, home, transport = transport) } }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: return false
+        if (status.declinedMs == null || status.askedMs != DeviceLibraryFlow.requestMade(request)) return false
+        turnedDownCodes.add(code)
+        return true
     }
 
     /**
@@ -122,7 +165,7 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
      */
     suspend fun turnedDown(id: String, record: ByteArray, session: ColophonSession) {
         if (!session.homesConfigured) return
-        try { if (held(session).any { it.id == id && it.request.contentEquals(record) }) decline(id, session) }
+        try { declineHeld(id, P256.base64url(record), session) }
         catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
@@ -133,6 +176,8 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
     }
 
     companion object {
+        private const val HOME_ANSWERS_WITHIN_MS = 5_000L
+
         /**
          * A request as the inbox keeps it, checked again here: signed by the key it names, a device's, for this library, not
          * ended, and one whose words can be shown as they are. Anything else is left out, whatever the home says.

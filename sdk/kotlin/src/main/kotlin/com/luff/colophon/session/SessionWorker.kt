@@ -134,6 +134,10 @@ internal class SessionRefusal(val snapshot: SessionSnapshot, val error: SessionE
  * stores a finish returned: the engine is never ahead of the disk when another operation reads it. A port of the
  * Swift SDK's `SessionWorker`, with the same names.
  */
+/** Nothing was signed: the person said no before the approval was. */
+internal class ApprovalStopped : Exception("The request was turned down.")
+private val MEMBER_ID = Regex("[0-9a-f]{32}")
+
 internal class SessionWorker(val configuration: SessionConfiguration) {
     @Suppress("OPT_IN_USAGE")
     private val lane: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1, "colophon-session")
@@ -866,7 +870,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
 
     /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused. Signing the approval spends it. */
-    suspend fun approve(request: AccessRequest, pairing: AccountPairing, terms: String?): SessionSnapshot = gated {
+    suspend fun approve(request: AccessRequest, pairing: AccountPairing, terms: String?, stopped: () -> Boolean = { false }): SessionSnapshot = gated {
         if (engine == null) reconcile()
         // The confirmed pairing gave its reservation back; keep the ledger whatever comes of the approval (a lost write
         // only leaves it counted).
@@ -878,7 +882,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         withOwner { owner, custody, ownerId ->
             val asked = terms ?: narrowed(request.termsJson)
             val t = if (declared == null) asked else DeviceRecordsTerms.droppingUndeclaredDeviceRecords(asked, declared)
-            approveByLaw(owner, custody, ownerId, request.record, t, pairing)
+            approveByLaw(owner, custody, ownerId, request.record, t, pairing, stopped)
         }
         reconcile()
     }
@@ -886,9 +890,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private suspend fun vote(custody: KeyCustody, signer: String, form: SignForm, statement: ByteArray, possession: Boolean = false): Signature =
         custody.sign(statement, signer, form, P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(statement)), possession)
     /** Lets in the key that signed the request [raw], spending [pairing]. */
-    @JvmSynthetic internal suspend fun approveByLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, raw: ByteArray, terms: String, pairing: AccountPairing) {
+    @JvmSynthetic internal suspend fun approveByLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, raw: ByteArray, terms: String, pairing: AccountPairing, stopped: () -> Boolean = { false }) {
         val statement = owner.run { it.approveStatement(raw, terms, listOf(ownerId)) }
         val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
+        // The person may have said no while a key was asked.
+        if (stopped()) throw ApprovalStopped()
         owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginApprove(raw, terms, listOf(ownerId), listOf(vote), pairing, it) } }
     }
     /**
@@ -2178,15 +2184,17 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
 
     /**
-     * A `colophon.home.read` call for `method path` with no body at this session's first home, signed by this device's
-     * member key with no links and judged by the core first: what the home's inbox of join requests takes to list the
-     * waiting requests and decline one ([HomeInbox]). The call's bytes, and the home's endpoint.
+     * A `colophon.home.read` call at this session's first home, signed by this device's member key with no links and judged
+     * by the core first: what the home's inbox of join requests takes to list the waiting requests, or to decline the one
+     * of [declining] ([HomeInbox]). The call's bytes, and the home's endpoint.
      */
-    suspend fun inboxCall(method: String, path: String): Pair<ByteArray, String> = gated {
+    suspend fun inboxCall(declining: String?): Pair<ByteArray, String> = gated {
         if (engine == null) reconcile()
         val engine = engine; val custody = memberCustody; val id = memberId; val home = homeConfigurations.firstOrNull()
         if (engine == null || custody == null || id == null || home == null) throw SessionError.NotReady()
-        if (path != "/requests" && !path.startsWith("/requests/")) throw SessionError.InvalidCommand()
+        if (declining != null && !MEMBER_ID.matches(declining)) throw SessionError.InvalidCommand()
+        val method = if (declining == null) "GET" else "POST"
+        val path = if (declining == null) "/requests" else "/requests/$declining/decline"
         val audience = base(home.endpoint)
         val signing = custody.provider(id).publicKeys().signing
         val at = nowMs

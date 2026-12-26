@@ -358,6 +358,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * spends it. The default omits services. `termsJson` supplies explicit grant terms.
      */
     suspend fun approve(request: AccessRequest, pairing: AccountPairing, termsJson: String? = null) = owner { worker.approve(request, pairing, termsJson) }
+    /** [approve], unless [stopped] when nothing is left but to sign: then nothing is signed, and [ApprovalStopped] is thrown. */
+    @JvmSynthetic internal suspend fun approve(request: AccessRequest, pairing: AccountPairing, termsJson: String, stopped: () -> Boolean) =
+        owner { worker.approve(request, pairing, termsJson, stopped) }
     /**
      * Approves a request that asks for services (spec §10.1), narrowed by `grant`: the services and records it names,
      * an expiry, conditions. A grant wider than the request is `SessionError.InvalidCommand`, and the pairing is not spent.
@@ -403,14 +406,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** What [HomeInbox.list] and [HomeInbox.decline] take: the `Authorization` value, and the library's place at its home. */
     class InboxCall(val authorization: String, val home: String)
 
-    /**
-     * Signs a call to this library's home for its inbox of devices asking to join: `GET /requests`, or
-     * `POST /requests/<member ID>/decline`. Sign a fresh one for each request. A session with no home, or a path outside
-     * `/requests`, throws.
-     */
-    suspend fun inboxCall(method: String, path: String): InboxCall = facade {
+    /** Signs one reading of the devices asking to join at this library's home. Sign a fresh one for each request. A session with no home throws. */
+    suspend fun inboxListCall(): InboxCall = inboxCall(null)
+    /** Signs one Don't Allow for the waiting request of the device [memberId], as [inboxListCall]. */
+    suspend fun inboxDeclineCall(memberId: String): InboxCall = inboxCall(memberId)
+
+    private suspend fun inboxCall(declining: String?): InboxCall = facade {
         restore()
-        val (call, home) = worker.inboxCall(method, path)
+        val (call, home) = worker.inboxCall(declining)
         InboxCall("Colophon " + P256.base64url(call), home)
     }
 

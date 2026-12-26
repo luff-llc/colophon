@@ -12,7 +12,9 @@ import com.luff.colophon.HttpRequest
  * - A device asking to join posts its own signed request ([post]) and reads its answer ([status]): waiting, or declined
  *   with the date. Both are open; the envelope proves itself.
  * - The library's keys and devices list the waiting requests ([list]) and decline one ([decline]), each with a
- *   `colophon.home.read` call by their own key ([ColophonSession.inboxCall]).
+ *   `colophon.home.read` call by their own key ([ColophonSession.inboxListCall], [ColophonSession.inboxDeclineCall]).
+ *
+ * `allowingLoopbackHttp` is the testing option of [HomeConfiguration.allowsLoopbackHttp]: a home on this computer.
  *
  * A failure to reach the home is a [HomeTransportException]; the home's own refusal is a [Failure].
  */
@@ -28,14 +30,15 @@ object HomeInbox {
         class NotFound : Failure("notFound")
         /** The home refused: [code] is its word (`otherLibrary`, `ended`, `taken`, …). */
         class Refused(val status: Int, val code: String?) : Failure("refused $status ${code ?: ""}")
+        /** The home answered something that isn't a list of requests: who is waiting isn't known. */
+        class Unreadable : Failure("unreadable")
     }
 
     private const val MOST_BYTES = 1 shl 20
 
     private suspend fun send(transport: HomeTransport, method: HttpMethod, url: String, authorization: String? = null,
-                             body: ByteArray = ByteArray(0)): HttpAnswer {
-        // A loopback home over plain http is a test's; [HttpHomeTransport] refuses it unless it was allowed there.
-        if (!HomeLimits.isAllowed(url, allowingLoopbackHttp = true)) throw HomeTransportException.InsecureEndpoint(url)
+                             body: ByteArray = ByteArray(0), allowingLoopbackHttp: Boolean): HttpAnswer {
+        if (!HomeLimits.isAllowed(url, allowingLoopbackHttp)) throw HomeTransportException.InsecureEndpoint(url)
         val headers = listOfNotNull(
             if (method != HttpMethod.GET) Header("Content-Type", "application/json") else null,
             authorization?.let { Header("Authorization", it) })
@@ -65,21 +68,21 @@ object HomeInbox {
     // The inbox
 
     /** Posts this device's signed request to its library's home ([base], the library's place there). */
-    suspend fun post(request: ByteArray, base: String, transport: HomeTransport): Status =
-        status(send(transport, HttpMethod.POST, base.trimEnd('/') + "/requests", body = request), 200, 201)
+    suspend fun post(request: ByteArray, base: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport): Status =
+        status(send(transport, HttpMethod.POST, base.trimEnd('/') + "/requests", body = request, allowingLoopbackHttp = allowingLoopbackHttp), 200, 201)
 
     /**
      * The home's answer to this device's request. [Failure.NotFound] when the home holds none (it ended, or the home
      * keeps no inbox).
      */
-    suspend fun status(memberId: String, base: String, transport: HomeTransport): Status =
-        status(send(transport, HttpMethod.GET, base.trimEnd('/') + "/requests/" + memberId), 200)
+    suspend fun status(memberId: String, base: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport): Status =
+        status(send(transport, HttpMethod.GET, base.trimEnd('/') + "/requests/" + memberId, allowingLoopbackHttp = allowingLoopbackHttp), 200)
 
-    /** The waiting requests, read with [authorization] (`Colophon <call>` for `GET /requests`). */
-    suspend fun list(base: String, authorization: String, transport: HomeTransport): List<Entry> {
-        val answer = send(transport, HttpMethod.GET, base.trimEnd('/') + "/requests", authorization)
+    /** The waiting requests, read with [authorization] (`Colophon <call>` for `GET /requests`). An answer without a list throws. */
+    suspend fun list(base: String, authorization: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport): List<Entry> {
+        val answer = send(transport, HttpMethod.GET, base.trimEnd('/') + "/requests", authorization, allowingLoopbackHttp = allowingLoopbackHttp)
         if (answer.status.toInt() != 200) throw failure(answer)
-        return fields(answer).list("requests").orEmpty().mapNotNull { row ->
+        return (fields(answer).list("requests") ?: throw Failure.Unreadable()).mapNotNull { row ->
             @Suppress("UNCHECKED_CAST") val o = row as? Map<String, Any?> ?: return@mapNotNull null
             Entry(o.string("id") ?: return@mapNotNull null, bytes(o.string("request")) ?: return@mapNotNull null,
                 o.ms("askedMs") ?: return@mapNotNull null, o.ms("endsMs") ?: return@mapNotNull null)
@@ -87,7 +90,6 @@ object HomeInbox {
     }
 
     /** "Don't Allow" for the request of [id], with [authorization] for `POST /requests/<id>/decline`. */
-    suspend fun decline(id: String, base: String, authorization: String, transport: HomeTransport): Status =
-        status(send(transport, HttpMethod.POST, base.trimEnd('/') + "/requests/$id/decline", authorization), 200)
-
+    suspend fun decline(id: String, base: String, authorization: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport): Status =
+        status(send(transport, HttpMethod.POST, base.trimEnd('/') + "/requests/$id/decline", authorization, allowingLoopbackHttp = allowingLoopbackHttp), 200)
 }

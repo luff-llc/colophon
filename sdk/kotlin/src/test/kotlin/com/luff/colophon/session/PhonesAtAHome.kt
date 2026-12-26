@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpRequest
 import java.io.File
 import java.nio.file.Files
@@ -19,9 +20,15 @@ class PhonesAtAHome(name: String) {
     inner class Phone(val name: String) {
         val dir: File = Files.createTempDirectory("colophon-phone-").toFile()
         private val memberKeys = SoftwareKeys()
-        private val ownerKeys = SoftwareKeys()
+        /** Runs while this app's owner key is asked to sign, as a prompt would. */
+        @Volatile var signing: suspend () -> Unit = {}
+        private val ownerKeys = SoftwareKeys().let { keys -> object : AsyncKeyProvider by keys {
+            override suspend fun sign(body: ByteArray): ByteArray { signing(); return keys.sign(body) }
+        } }
         private val secrets = MemoryDeviceSecrets()
         @Volatile var online = true
+        /** What this phone hears instead of its home's answer; null: the answer itself. */
+        @Volatile var heard: (HttpRequest) -> HttpAnswer? = { null }
         /** What this phone sent, as "METHOD path". */
         val sent: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
         /** The app's records, in storage of its own making. While [storageFull] nothing can be stored there. */
@@ -45,6 +52,7 @@ class PhonesAtAHome(name: String) {
                 if (!online) throw HomeTransportException.Offline("offline")
                 sent.add("${r.method} ${r.url.removePrefix("https://phones.test")}")
                 before(r)
+                heard(r)?.let { return@HomeTransport it }
                 // The meeting place is the home's own, beside its libraries.
                 if (!r.url.startsWith("https://phones.test/v1/meetings/")) home.send(r) else {
                     relay.touch()

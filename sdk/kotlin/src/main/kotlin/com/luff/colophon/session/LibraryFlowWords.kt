@@ -73,7 +73,7 @@ class LibraryFlowWords(
                 "${names(state.apps).capitalized()} has your library but no passkey yet. Open ${names(state.apps)}, add a passkey in Library, then come back here.")
             else listOf("${names(state.apps).capitalized()} already uses your library on $thisDevice. Use your passkey once to open it in $appName."))
         is LibraryFlowState.Waiting -> if (state.declinedAtMs != null) Screen("Not let in ${onDay(state.declinedAtMs, nowMs)}", listOf(
-            "A device that has your library didn’t let $thisDevice in. If that was a mistake, ask again and allow the new request there. Or start over on $thisDevice."))
+            "Your library’s home says that a device with your library didn’t let $thisDevice in. If that was a mistake, ask again and allow the new request there. Or start over on $thisDevice."))
         else if (state.hasEnded(nowMs)) Screen("Your other device didn’t let $thisDevice in", listOf(
             "The request ended ${onDay(state.endsMs, nowMs)} before a device that has your library allowed it. Ask again for a new code, or stop asking."))
         else Screen("Let $thisDevice in", listOf(
@@ -182,7 +182,8 @@ class LibraryFlowWords(
     /** Let a Device In: the devices waiting at the home. */
     object LetIn {
         const val waitingTitle = "Asking to join"
-        const val allow = "Allow"                              // read(request.code, RELAYED), compare the check, then allow()
+        const val listFailed = "The devices asking can’t be read now. More may be waiting."   // joinRequestList FAILED
+        const val allow = "Allow"                              // read(request), compare the check, then allow()
         const val refuse = "Don’t Allow"                       // dontAllow(request)
         const val cannotAnswer = "Only a device that can change your library’s keys can let a device in. You can see who is asking here."
         const val show = "Show"                                // the Library page's notice opens Let a Device In
@@ -236,6 +237,8 @@ class LibraryFlowWords(
         LibraryFlowNotice.CannotLetIn -> "Only a device that can change your library’s keys lets another device in. Use the device where you made your library, or its passkey."
         is LibraryFlowNotice.CompareCheckFirst -> "Not let in yet. First check that “${kind.name}” shows the same as $thisDevice."
         is LibraryFlowNotice.CheckTooLate -> "“${kind.name}” wasn’t let in: more than 10 minutes passed. Choose Let a Device In and start again."
+        is LibraryFlowNotice.RequestTurnedDown -> "“${kind.name}” wasn’t let in: another device turned this request down. To let it in, ask again there and allow the new request."
+        is LibraryFlowNotice.AskedAnew -> "“${kind.name}” has asked again. Nothing was answered: look at the new request first."
         is LibraryFlowNotice.ChecksDiffered -> "“${kind.name}” wasn’t let in: the two devices didn’t show the same. Don’t let it in if it asks again this way. Scan the code on the other device with this camera instead. If it showed nothing to compare, " +
             (if (kind.kind == DeviceAsking.Kind.AGENT) "update the colophon command there" else "update it") + " and ask again."
         LibraryFlowNotice.NeedsHomeFirst -> "Add a passkey first: it gives your library a home, which a security key needs."
@@ -429,6 +432,7 @@ class LibraryFlowWords(
         LetInProblem.NotARequest -> "That code isn’t a request to use a library. On the other device, show the code again and scan it."
         LetInProblem.OtherLibrary -> "That request is for a different library, so it can’t be let in here."
         LetInProblem.ThisDevice -> "That is $thisDevice’s own request. Scan the code on the device that is asking."
+        LetInProblem.TurnedDown -> "That request was turned down. On the other device, ask again for a new code."
         LetInProblem.AnotherBeingChecked -> "Another request is being checked on this device. Finish that one first, or try again in 10 minutes."
         LetInProblem.TooManyRequests -> "Too many requests were read on this device without being let in. Try again in an hour."
         LetInProblem.OnlyServices -> "That request asks only to use other services with your library, which can’t be allowed here. The computer that has your library’s key takes it with colophon."

@@ -35,6 +35,9 @@ class HomeInboxTest {
             answer(200, "requests" to listOf(row, mapOf("id" to "no request")))
         }
         assertContentEquals("{}".toByteArray(), rows.single().request)
+        // An answer without a list doesn't say that nobody waits, and a plain address is asked nothing.
+        assertFailsWith<HomeInbox.Failure.Unreadable> { HomeInbox.list(home, "Colophon x") { answer(200) } }
+        assertFailsWith<HomeTransportException.InsecureEndpoint> { HomeInbox.list("http://127.0.0.1:1/a", "Colophon x") { answer(200, "requests" to listOf<Any>()) } }
         assertFailsWith<HomeInbox.Failure.NotFound> { HomeInbox.status("a", home) { answer(404) } }
         val refused = assertFailsWith<HomeInbox.Failure.Refused> { HomeInbox.post(ByteArray(0), home) { answer(409, "result" to "stale") } }
         assertEquals(409 to "stale", refused.status to refused.code)
@@ -70,6 +73,7 @@ class HomeInboxTest {
             fun devices() = old.session.state.value.members.count { it.kind == AccountMemberKind.DEVICE }
             old.flow.refreshRequests()
             assertEquals(listOf(), old.flow.joinRequests.value)
+            assertEquals(JoinRequestList.READ, old.flow.joinRequestList.value)
             val new = phones.Phone("New phone")
             new.flow.start()
             new.flow.askAnotherDevice(address)
@@ -82,8 +86,15 @@ class HomeInboxTest {
             assertEquals("Taupe on New phone", first.name)
             assertEquals(new.waiting.code, first.code)
             assertEquals(new.waiting.endsMs, first.endsMs)
-            assertEquals(listOf(first.id), old.flow.facts(old.session.state.value).devicesAsking.map { it.id })
-            val asking = assertNotNull(old.flow.read(first.code, RequestSource.RELAYED), "${old.flow.letInProblem.value}")
+            // A read that fails says so and leaves the row.
+            old.online = false
+            old.flow.refreshRequests()
+            old.online = true
+            assertEquals(JoinRequestList.FAILED to first, old.flow.joinRequestList.value to old.flow.joinRequests.value.single())
+            // The Library page's row is the same request, read the same way.
+            val listed = old.flow.facts(old.session.state.value).devicesAsking.single()
+            assertTrue(assertNotNull(old.flow.read(listed)).comparesCheck)
+            val asking = assertNotNull(old.flow.read(first), "${old.flow.letInProblem.value}")
             assertEquals(new.waiting.check, asking.check)
             old.flow.allow(asking)
             assertEquals(LibraryFlowNotice.CompareCheckFirst(first.name), old.flow.notice.value)
@@ -94,6 +105,20 @@ class HomeInboxTest {
             new.flow.checkAgain()
             val declined = assertNotNull(new.waiting.declinedAtMs)
             assertNull(new.flow.notice.value)
+            // The day is the home's word: never shown as before the request was made, or as later than now.
+            val made = new.waiting.endsMs - DeviceLibraryFlow.REQUEST_LIFETIME_MS
+            for ((said, shown) in listOf(1L to made, Long.MAX_VALUE to phones.now.get())) {
+                new.heard = { if ("/requests/" in it.url) answer(200, "askedMs" to made, "endsMs" to new.waiting.endsMs, "declinedMs" to said) else null }
+                new.flow.checkAgain()
+                assertEquals(shown, new.waiting.declinedAtMs)
+            }
+            new.heard = { null }
+            new.flow.checkAgain()
+            assertEquals(declined, new.waiting.declinedAtMs)
+            // The no holds for this request, also on a device that hasn't heard it and reads it with its camera.
+            old.launch().start()
+            assertNull(old.flow.read(new.waiting.code, RequestSource.CAMERA))
+            assertEquals(LetInProblem.TurnedDown, old.flow.letInProblem.value)
             assertEquals("Not let in today", words.screen(new.waiting, phones.now.get())!!.title)
             new.online = false
             new.flow.checkAgain()
@@ -106,11 +131,21 @@ class HomeInboxTest {
             new.flow.askAgain()
             assertNull(new.waiting.declinedAtMs)
             assertNotEquals(first.code, new.waiting.code)
-            // The request turned down here is the earlier one: the one that took its place still waits.
-            old.flow.checksDiffer(assertNotNull(old.flow.read(first.code, RequestSource.RELAYED)))
+            // A no to the earlier request, from its row or its review, leaves the one that took its place waiting.
+            old.flow.refreshRequests()
+            val earlier = old.flow.joinRequests.value.single()
+            val review = assertNotNull(old.flow.read(earlier))
+            phones.pass(2_000)
+            assertTrue(ColophonDevice.askAgain(new.app, new.waiting.code))
+            new.launch().start()
+            old.flow.checksDiffer(review)
             new.flow.checkAgain()
             assertNull(new.waiting.declinedAtMs)
-            old.flow.refreshRequests()
+            old.flow.dontAllow(earlier)
+            assertEquals(LibraryFlowNotice.AskedAnew(earlier.name), old.flow.notice.value)
+            assertEquals(new.waiting.code, old.flow.joinRequests.value.single().code)
+            new.flow.checkAgain()
+            assertNull(new.waiting.declinedAtMs)
             old.flow.dontAllow(old.flow.joinRequests.value.single())
             assertNull(old.flow.notice.value)
             new.flow.checkAgain()
@@ -121,14 +156,14 @@ class HomeInboxTest {
             new.flow.askAgain()
             old.flow.refreshRequests()
             val row = old.flow.joinRequests.value.single()
-            val late = assertNotNull(old.flow.read(row.code, RequestSource.RELAYED))
+            val late = assertNotNull(old.flow.read(row))
             assertTrue(old.flow.confirmCheck(late))
             phones.pass(10 * 60_000)
             old.flow.allow(late)
             assertEquals(LibraryFlowNotice.CheckTooLate(row.name), old.flow.notice.value)
             assertEquals(1, devices())
 
-            val right = assertNotNull(old.flow.read(row.code, RequestSource.RELAYED), "${old.flow.letInProblem.value}")
+            val right = assertNotNull(old.flow.read(row), "${old.flow.letInProblem.value}")
             assertTrue(old.flow.confirmCheck(right))
             old.flow.allow(right)
             assertNull(old.flow.notice.value)
@@ -149,7 +184,7 @@ class HomeInboxTest {
             val others = listOf("New phone", "Other phone").map { name -> phones.Phone(name).also { it.flow.start(); it.flow.askAnotherDevice(address) } }
             old.flow.refreshRequests()
             val (new, other) = others.map { phone -> old.flow.joinRequests.value.single { it.code == phone.waiting.code } }
-            val asking = assertNotNull(old.flow.read(new.code, RequestSource.RELAYED))
+            val asking = assertNotNull(old.flow.read(new))
             val reached = CompletableDeferred<Unit>()
             val goOn = CompletableDeferred<Unit>()
             old.before = { if (it.url.endsWith("/requests/${other.id}/decline")) { reached.complete(Unit); goOn.await() } }
@@ -163,6 +198,24 @@ class HomeInboxTest {
             assertEquals(listOf(), old.flow.joinRequests.value)
             others.first().flow.checkAgain()
             assertNotNull(others.first().waiting.declinedAtMs)
+
+            // The same while the key that lets the device in is asked: nothing is signed after the no.
+            val late = phones.Phone("Late phone")
+            late.flow.start(); late.flow.askAnotherDevice(address)
+            old.flow.refreshRequests()
+            val last = assertNotNull(old.flow.read(old.flow.joinRequests.value.single()))
+            assertTrue(old.flow.confirmCheck(last))
+            var refused: kotlinx.coroutines.Job? = null
+            old.signing = { if (refused == null) refused = launch(start = CoroutineStart.UNDISPATCHED) { old.flow.refuse(last) } }
+            old.flow.allow(last)
+            assertNotNull(refused).join()
+            assertEquals(1, old.session.state.value.members.count { it.kind == AccountMemberKind.DEVICE })
+            late.flow.checkAgain()
+            assertNotNull(late.waiting.declinedAtMs)
+            // A home that keeps no list is its own answer.
+            old.heard = { if ("/requests" in it.url) answer(404) else null }
+            old.flow.refreshRequests()
+            assertEquals(JoinRequestList.NO_LIST, old.flow.joinRequestList.value)
         } finally { phones.close() }
     }
 

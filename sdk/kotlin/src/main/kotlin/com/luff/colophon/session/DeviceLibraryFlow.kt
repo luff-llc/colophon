@@ -228,6 +228,8 @@ class DeviceLibraryFlow(
     private val requests = DeviceLibraryRequests(this, { app }, settings.now)
     /** The devices waiting at the library's home to be let in, as last read ([refreshRequests]). */
     val joinRequests: StateFlow<List<LibraryJoinRequest>> = requests.joinRequests.asStateFlow()
+    /** Whether [joinRequests] is what the home has now. An empty list says "nobody asks" only when it is [JoinRequestList.READ]. */
+    val joinRequestList: StateFlow<JoinRequestList> = requests.list.asStateFlow()
     /** The core's device machine: every launch decision is its (`colophon_core::device`); this flow performs and shows. */
     private val machine = DeviceMachine()
     /** The libraries other apps here are in, from the last launch's facts: what Needs Passkey and Choose Library name. */
@@ -1145,6 +1147,11 @@ class DeviceLibraryFlow(
         if (!knowsTerms(terms)) { _letInProblem.value = LetInProblem.UnknownTerms; return@withLock null }
         // Let In gives records only, so a request for nothing but services has nothing to allow here.
         if ((terms["records"] as? List<*>).isNullOrEmpty()) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
+        // Also one read by this camera: the no was about this request, whoever shows it.
+        if (info.kind == AccountMemberKind.DEVICE && requests.wasTurnedDown(info.member, envelope, session)) {
+            _letInProblem.value = LetInProblem.TurnedDown
+            return@withLock null
+        }
         val r: AccessRequest
         val pairing: AccountPairing
         val check: String
@@ -1177,6 +1184,12 @@ class DeviceLibraryFlow(
         pendingApproval = PendingApproval(asking, r, pairing, began)
         asking
     }
+
+    /** Reads a request waiting at the library's home ([joinRequests]). The home carried it, so its check is compared before [allow]. */
+    suspend fun read(request: LibraryJoinRequest): DeviceAsking? = read(request.code, RequestSource.RELAYED)
+
+    /** Reads a request from the Library page ([LibraryPageFacts.devicesAsking]). This phone's camera didn't, so its check is compared before [allow]. */
+    suspend fun read(request: LibraryDeviceRequest): DeviceAsking? = read(request.code, RequestSource.RELAYED)
 
     /**
      * They Match: the person says the asking device shows the same [DeviceAsking.check], and [allow] may let it in.
@@ -1238,10 +1251,18 @@ class DeviceLibraryFlow(
         if (approval.pairing.stage() == PairingStage.CODE) { _notice.value = LibraryFlowNotice.CompareCheckFirst(asking.name); return@act }
         val asked = approval.asking.askedEndMs
         if (asked != null && (asking.endsMs == null || asking.endsMs > asked)) throw SessionError.InvalidCommand()
-        pendingApproval = null
         val terms = shownTerms(approval.request.termsJson)
         asking.endsMs?.let { terms["expires"] = com.luff.colophon.accountFormatDate(it) }
-        session.approve(approval.request, approval.pairing, Json.write(terms))
+        if (approval.asking.kind == DeviceAsking.Kind.DEVICE && requests.wasTurnedDown(asking.id, approval.request.record, session)) {
+            dropApproval()
+            _notice.value = LibraryFlowNotice.RequestTurnedDown(asking.name)
+            return@act
+        }
+        try { session.approve(approval.request, approval.pairing, Json.write(terms)) { approval.turnedAway } }
+        // The no that stopped it is next, and says so.
+        catch (_: ApprovalStopped) { return@act }
+        catch (e: Exception) { withContext(NonCancellable) { dropApproval() }; throw e }
+        pendingApproval = null
         requests.answered(asking.id)
         // The other device reads its admission from the home: until the change is there, it keeps waiting.
         val sent = session.homes.isEmpty() || session.syncNow()
@@ -1282,7 +1303,7 @@ class DeviceLibraryFlow(
 
     // Devices waiting at the home (DeviceLibraryFlowRequests.kt)
 
-    /** Reads the devices waiting at the library's home into [joinRequests]. Offline, the last list stays. */
+    /** Reads the devices waiting at the library's home into [joinRequests]. When that fails the last list stays, and [joinRequestList] says so. */
     suspend fun refreshRequests() = requests.refresh()
 
     /** [refreshRequests] now and every [everyMs], until the caller is cancelled. */
@@ -1299,7 +1320,7 @@ class DeviceLibraryFlow(
             if (pendingApproval?.asking?.id == request.id) dropApproval()
             // Allowed or turned down while this waited: that answer stands.
             if (listed && joinRequests.value.none { it.id == request.id }) return@act
-            requests.decline(request.id, session)
+            if (!requests.decline(request, session)) _notice.value = LibraryFlowNotice.AskedAnew(request.name)
         }
     }
 
@@ -1589,6 +1610,9 @@ class DeviceLibraryFlow(
             if (value?.string("kind") != "device") null
             else value.string("created")?.let { Instant.parse(it).toEpochMilli() + REQUEST_LIFETIME_MS }
         } catch (_: IllegalArgumentException) { null } catch (_: java.time.format.DateTimeParseException) { null }
+
+        /** When a device's request (an envelope) was made, as it says itself. */
+        internal fun requestMade(raw: ByteArray): Long? = requestEnd(raw)?.let { it - REQUEST_LIFETIME_MS }
 
         /** The end of the request in [code]; from [askedAtMs] when it doesn't say when it was made. */
         internal fun requestEnds(code: String, askedAtMs: Long): Long =
