@@ -1622,6 +1622,54 @@ fn an_answer_counts_only_from_who_may_write_what_the_proposal_holds() {
     }
 }
 
+/// One answer may name several proposals. Each is judged by itself: what whoever answers could
+/// not have written stays waiting, whatever else the answer names.
+#[test]
+fn one_yes_to_several_proposals_counts_only_for_those_its_author_could_write() {
+    let mut w = World::new(T0 + 120 * SEC);
+    let (proposer, by_words, by_kind) = (person(10), person(20), person(30));
+    w.grant(&proposer, "agent", terms("propose"));
+    let mut words = terms("write");
+    words["conditions"] = json!([{"not": {"eq": ["text", "secret"]}}]);
+    w.grant(&by_words, "device", words);
+    let mut kinds = terms("write");
+    kinds["records"][0]["kinds"] = json!(["addNote", "colophon.accept"]);
+    w.grant(&by_kind, "device", kinds);
+    let propose = |w: &mut World, kind: &str, payload: Value| {
+        let p = w.write(&proposer, "notes", Level::Propose, kind, payload);
+        op_id(w, &p)
+    };
+    let open = propose(&mut w, "addNote", json!({"text": "idea"}));
+    let secret = propose(&mut w, "addNote", json!({"text": "secret"}));
+    let other = propose(&mut w, "renameNote", json!({"text": "idea"}));
+    let before = w.held.clone();
+    for (author, outside) in [(&by_words, &secret), (&by_kind, &other)] {
+        for named in [[&open, outside], [outside, &open]] {
+            // Written as a device that does not check would write it.
+            let spec = OperationSpec {
+                namespace: "notes",
+                author: &author.sign.id,
+                level: Level::Write,
+                kind: "colophon.accept",
+                payload: json!({"proposals": named}),
+                clock: None,
+            };
+            let made = prepare_operation(&w.objects, &before, &w.keys, w.now, &spec, [0xB1; 32]).unwrap();
+            let sig = signature_of(&author.sign, made.step());
+            let done = made.finish(sig).unwrap();
+            w.held = before.clone();
+            w.held.push(HeldRecord { path: done.path, bytes: done.envelope });
+            for p in w.judge().proposals {
+                match &p.state {
+                    ProposalState::Accepted { by, .. } => assert!(p.id == open && *by == author.sign.id),
+                    state => assert!(*state == ProposalState::Pending && p.id != open),
+                }
+                assert_eq!(p.ignored.len(), usize::from(p.id == *outside));
+            }
+        }
+    }
+}
+
 #[test]
 fn prepare_refuses_a_resolution_the_fold_would_not_count() {
     let (mut w, proposer, owner) = proposal_world();

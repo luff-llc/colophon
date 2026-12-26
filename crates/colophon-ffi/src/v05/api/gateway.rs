@@ -357,11 +357,12 @@ impl LibraryGateway {
         })
     }
     /// The answer to a tool call (the JSON-RPC response, or none for a notification): the frame
-    /// to send.
+    /// to send. A pairing that was removed or ended while the call waited is told so instead.
     pub fn answer(
         &self,
         call: u64,
         reply_json: Option<String>,
+        now_ms: i64,
         random: Vec<u8>,
     ) -> Result<String, AccountError> {
         self.with(|s| {
@@ -378,7 +379,7 @@ impl LibraryGateway {
                 }
             };
             s.device
-                .answer(call, reply, seed(&random)?)
+                .answer(call, reply, now_ms, &s.store, seed(&random)?)
                 .map_err(gateway_error)
         })
     }

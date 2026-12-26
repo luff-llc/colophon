@@ -725,6 +725,8 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
     ]);
     let tools = replies[0]["result"]["tools"].as_array().unwrap();
     assert!(!tools.iter().any(|t| t["name"] == "combine"));
+    let steps: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).filter(|n| n.starts_with("combine")).collect();
+    assert_eq!(steps, ["combine_bring_in", "combine_take_back"]);
     let first = &replies[1]["result"]["structuredContent"];
     assert_eq!(first["operations"]["notes"]["createNotebook"], 1);
     // Records, not changes: one notebook arrives, and the kept library has none yet.
@@ -806,6 +808,15 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
         "{applied}"
     );
     assert!(read().contains("One"));
+    // A library is closed for good, so a person does it: an agent can't, also with the review.
+    let review = cli(&close)["review"].clone();
+    for arguments in [json!({"from": left}), json!({"from": left, "yes": true, "review": review})] {
+        let asked = mcp(&[json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
+            "name":"combine_close","arguments":arguments}})]).remove(0);
+        assert!(asked["error"].is_object() || asked["result"]["isError"] == true, "{asked}");
+        assert!(asked["result"]["structuredContent"].get("review").is_none(), "{asked}");
+    }
+    assert_eq!(rig.world.borrow().sims[source_home].head_seq(), before_close);
     let combined = apply(&close, &cli(&close)).unwrap().value;
     assert_eq!(combined["combinedInto"]["into"], kept);
     let world = rig.world.borrow();
@@ -1936,6 +1947,205 @@ fn a_write_that_names_its_basis_moves() {
     let state = rig.owner_ok(&["--as", &format!("{new}/device"), "read", "work"])["value"]["state"].clone();
     assert!(state.to_string().contains(r#""state":"done""#), "{state:#}");
     assert!(!state.to_string().contains(&taken), "it names the write that is here: {state:#}");
+}
+
+/// The new library gets its private name once it was found the same. A run that stopped with the name
+/// written goes on with that library, and does not call the name a difference.
+#[test]
+fn an_upgrade_stopped_as_it_gives_the_name_goes_on() {
+    let run = |rig: &Rig, old: &str| {
+        let preview = rig.owner_ok(&["upgrade", "--from", old]);
+        rig.owner(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]).unwrap()
+    };
+    let named = || {
+        let rig = Rig::new();
+        let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+        let old = made["account"].as_str().unwrap().to_owned();
+        let (device, this) = (format!("{old}/device"), made["device"].as_str().unwrap());
+        rig.owner_ok(&["namespace", "add", "library.names", "--kinds",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../kinds/library.names.kinds.json")]);
+        let proof = rig.owner_ok(&["members", "link", this, "--project", &old]);
+        rig.owner_ok(&["members", "link", this, "--proof", proof["proof"].as_str().unwrap()]);
+        rig.owner_ok(&["--as", &device, "rename", &old, "Private name"]);
+        rig.owner_ok(&["--as", &device, "write", "notes", "createNotebook", r#"{"id":"one","title":"One"}"#]);
+        (rig, old)
+    };
+    let names = |rig: &Rig, id: &str| rig.owner_ok(&["--as", &format!("{id}/device"), "read", "library.names"]).to_string();
+    // The name is the last record that a move sends.
+    let (rig, old) = named();
+    let moved = run(&rig, &old).value;
+    assert!(names(&rig, moved["into"].as_str().unwrap()).contains("Private name"));
+    let last = rig.home_ops() - 1;
+
+    let (rig, old) = named();
+    rig.world.borrow_mut().stop_at_ops = Some(last);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&rig, &old)));
+    assert!(stopped.is_err() && rig.home_ops() == last, "it stopped as the name was sent");
+    rig.world.borrow_mut().stop_at_ops = None;
+    let into = rig.owner_ok(&["upgrade", "--from", &old])["into"].as_str().unwrap().to_owned();
+    let again = run(&rig, &old);
+    assert_eq!((again.exit, &again.value["into"]), (0, &json!(into)), "{:#}", again.value);
+    assert!(names(&rig, &into).contains(&format!(r#""{into}":"Private name""#)), "{}", names(&rig, &into));
+    assert_eq!(rig.home_ops(), last + 1);
+}
+
+/// Two devices that were offline both take the one step a kind allows. The later one was refused,
+/// and stays behind: the move is whole without it.
+#[test]
+fn an_upgrade_is_whole_without_a_change_that_a_kind_refused() {
+    let rig = Rig::new();
+    let kinds = rig.owner_root.with_extension("steps.json");
+    std::fs::write(&kinds, json!([{"name": "task", "version": 2, "merge": "fields", "maxBytes": 400,
+        "required": [], "fields": {"state": {"type": "string"}}, "rules": {"transitions": {"state": {"": ["open", "shut"]}}}}]).to_string()).unwrap();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let old = made["account"].as_str().unwrap();
+    let owner = format!("{old}/owner");
+    rig.owner_ok(&["--as", &owner, "namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
+    std::fs::remove_file(&kinds).unwrap();
+    let asked = rig.owner_ok(&["--as", "phone", "request", "--account", old, "--home", made["home"].as_str().unwrap(),
+        "--role", "device", "--label", "Phone", "--write", "work"]);
+    rig.owner_ok(&["--as", &owner, "approve", asked["request"].as_str().unwrap(), "--yes"]);
+    let device = format!("{old}/device");
+    for who in ["phone", &device] {
+        rig.owner_ok(&["--as", who, "sync"]);
+    }
+    for (who, state) in [("device", "open"), ("phone", "shut")] {
+        rig.clock.set(rig.clock.get() + SEC);
+        let dir = colophon_cli::dir::MemberDir::new(&rig.owner_root, old, who).unwrap();
+        let mut s = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), dir).unwrap();
+        let offline = s.engine.account().begin_write("work", "task", json!({"id": "t", "state": state}),
+            colophon_core::v05::records::Level::Write, colophon_cli::host::fresh().unwrap()).unwrap().unwrap();
+        s.act(offline).unwrap();
+    }
+    for who in ["phone", &device, "phone", &device] {
+        rig.owner_ok(&["--as", who, "sync"]);
+    }
+    let state = |id: &str| rig.owner_ok(&["--as", &format!("{id}/device"), "read", "work"])["value"]["state"].clone();
+    let before = state(old);
+    assert_eq!(before["invalid"], 1, "one of the two was refused: {before:#}");
+
+    let rehearsed = rig.owner(&["upgrade", "--from", old, "--rehearse"]).unwrap();
+    assert_eq!((rehearsed.exit, &rehearsed.value["ok"]), (0, &json!(true)), "{:#}", rehearsed.value);
+    let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    let moved = rig.owner(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]).unwrap();
+    assert_eq!((moved.exit, &moved.value["ok"]), (0, &json!(true)), "{:#}", moved.value);
+    let after = state(moved.value["into"].as_str().unwrap());
+    assert_eq!(after["records"]["task"][0]["value"], before["records"]["task"][0]["value"], "{after:#}");
+    assert!(after["invalid"].is_null() || after["invalid"] == 0, "{after:#}");
+}
+
+/// A key that was asked for here and approved since is not taken up by a rehearsal, which asks no
+/// home and leaves the folder as it is.
+#[test]
+fn a_rehearsal_leaves_a_key_that_was_let_in_as_it_is() {
+    fn files(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
+            if entry.file_type().unwrap().is_dir() {
+                files(&entry.path(), out);
+            } else {
+                out.insert(entry.path(), std::fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
+    let old = made["account"].as_str().unwrap();
+    let asked = rig.agent_ok(&["keys", "request", &format!("{old} {LOOPBACK_ORIGIN}"), "--label", "Second"]);
+    rig.owner_ok(&["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
+    let folder = || {
+        let mut all = BTreeMap::new();
+        files(&rig.agent_root, &mut all);
+        all
+    };
+    let before = folder();
+    let entries = rig.world.borrow().sims.values().map(|s| s.head_seq()).collect::<Vec<_>>();
+    rig.world.borrow_mut().silent = true;
+    // The only key here can read nothing yet, so there is nothing to rehearse with.
+    let _ = rig.agent(&["upgrade", "--from", old, "--rehearse"]);
+    rig.world.borrow_mut().silent = false;
+    assert!(folder() == before, "the folder changed");
+    assert_eq!(rig.world.borrow().sims.values().map(|s| s.head_seq()).collect::<Vec<_>>(), entries);
+    // Any other command takes it up.
+    rig.agent_ok(&["status"]);
+    assert!(folder() != before);
+}
+
+/// Lines for a server that is running. Something may happen elsewhere before each of them.
+struct Between<'a>(std::collections::VecDeque<(Box<dyn FnOnce() + 'a>, Value)>);
+impl std::io::Read for Between<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some((happens, line)) = self.0.pop_front() else { return Ok(0) };
+        happens();
+        let line = format!("{line}\n");
+        buf[..line.len()].copy_from_slice(line.as_bytes());
+        Ok(line.len())
+    }
+}
+
+/// An agent's server keeps running when the owner takes something from it or time runs out. From then
+/// on it answers from no copy it kept, neither through a part's tools nor the library's.
+#[test]
+fn a_running_server_answers_nothing_that_was_taken_from_it() {
+    const DAY: i64 = 86_400 * SEC;
+    type Happens<'a> = Box<dyn FnOnce() + 'a>;
+    for how in ["revoked", "narrowed", "ended", "unreachable"] {
+        let rig = Rig::new();
+        let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes,reading.books"]);
+        let (library, device) = (made["account"].as_str().unwrap(), format!("{}/device", made["account"].as_str().unwrap()));
+        rig.owner_ok(&["--as", &device, "write", "reading.books", "addBook", r#"{"id":"b","title":"Emma","creator":"Jane Austen"}"#]);
+        rig.owner_ok(&["--as", &device, "write", "notes", "createNotebook", r#"{"id":"n","title":"Garden"}"#]);
+        rig.owner_ok(&["--as", &device, "write", "reading.books", "addBook", r#"{"id":"p","title":"Persuasion","creator":"Jane Austen"}"#, "--propose"]);
+        rig.owner_ok(&["--as", &device, "write", "notes", "createNotebook", r#"{"id":"k","title":"Kitchen"}"#, "--propose"]);
+        let asked = rig.agent_ok(&["--as", "reader", "request", "--account", library, "--home", made["home"].as_str().unwrap(),
+            "--role", "agent", "--label", "Reader", "--read", "reading.books,notes"]);
+        let let_in = rig.owner_ok(&["approve", asked["request"].as_str().unwrap(), "--expires", "1d", "--yes"]);
+        let member = let_in["approved"].as_str().unwrap();
+        rig.agent_ok(&["--as", "reader", "sync"]);
+
+        // Each tool, what it shows, and what of that a key that still reads the books goes on seeing.
+        let calls: [(&str, &[&str], &[&str]); 4] = [
+            ("reading.books__books", &["Emma"], &["Emma"]),
+            ("notes__notebooks", &["Garden"], &[]),
+            ("library_proposals", &["Persuasion", "Kitchen"], &["Persuasion"]),
+            ("library_homes", &[ORIGIN], &[ORIGIN]),
+        ];
+        let line = |id: usize| {
+            let name = calls[id % calls.len()].0;
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": {}}})
+        };
+        let nothing = || -> Happens { Box::new(|| {}) };
+        let mut lines: std::collections::VecDeque<_> = [(nothing(), json!({"jsonrpc": "2.0", "id": "i", "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "journey", "version": "1"}}}))].into();
+        for id in 0..calls.len() {
+            lines.push_back((nothing(), line(id)));
+        }
+        let rig = &rig;
+        let taken: Happens = Box::new(move || match how {
+            "revoked" => drop(rig.owner_ok(&["revoke", member])),
+            "narrowed" => drop(rig.owner_ok(&["access", member, "--none", "notes", "--yes"])),
+            "ended" => rig.clock.set(rig.clock.get() + 2 * DAY),
+            _ => {
+                rig.clock.set(rig.clock.get() + 2 * DAY);
+                rig.world.borrow_mut().cut = true;
+            }
+        });
+        lines.push_back((taken, line(calls.len())));
+        for id in calls.len() + 1..2 * calls.len() {
+            lines.push_back((nothing(), line(id)));
+        }
+        let mut out = Vec::new();
+        colophon_cli::mcp::serve(&mut rig.env(&rig.agent_root), Some("reader"),
+            std::io::BufReader::new(Between(lines)), &mut out).unwrap();
+        let replies: Vec<Value> = serde_json::Deserializer::from_slice(&out).into_iter().map(Result::unwrap).skip(1).collect();
+        assert_eq!(replies.len(), 2 * calls.len(), "{replies:#?}");
+        for (id, reply) in replies.iter().enumerate() {
+            let text = reply.to_string();
+            let (_, shows, kept) = calls[id % calls.len()];
+            let expected: &[&str] = if id < calls.len() { shows } else if how == "narrowed" { kept } else { &[] };
+            let seen: Vec<_> = shows.iter().copied().filter(|word| text.contains(word)).collect();
+            assert_eq!(seen, expected, "{how}, {}: {text}", line(id));
+        }
+    }
 }
 
 /// The new library exists from the moment it is whole here: a run cut off before its home has any

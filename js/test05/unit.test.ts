@@ -1082,6 +1082,39 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
     return kind === glue.ExchangeStepKind.Waiting;
   };
 
+  test('a creation stopped as the library is written is finished, or starts afresh, at the next launch', async () => {
+    for (const stopped of ['before the library', 'after the library'] as const) {
+      const member = await WebCryptoKeyProvider.generate(); const owner = await WebCryptoKeyProvider.generate();
+      const secrets = new MemoryDeviceSecrets(); const medium = new MemoryMedium(); const privateStore = new MemoryPrivateStore();
+      const write = medium.write.bind(medium);
+      let closed = false;
+      medium.write = async writes => {
+        if (closed) throw new Error('the page is closed');
+        if (stopped === 'after the library') await write(writes);
+        closed = true;
+        throw new Error('the page is closed');
+      };
+      // The page is gone: nothing it would still write is kept.
+      const keep = privateStore.update.bind(privateStore), put = privateStore.write.bind(privateStore);
+      privateStore.update = async (name, decide) => { if (closed) throw new Error('the page is closed'); return keep(name, decide); };
+      privateStore.write = async (name, value) => { if (closed) throw new Error('the page is closed'); return put(name, value); };
+      const first = await Device.make({ medium, member, owner, secrets, privateStore });
+      await first.session.create();
+      expect([stopped, first.session.phase.kind]).toEqual([stopped, 'failed']);
+      first.close();
+      medium.write = write; privateStore.update = keep; privateStore.write = put;
+
+      const next = await Device.make({ medium, member, owner, secrets, privateStore });
+      await next.session.restore();
+      expect([stopped, next.session.phase.kind]).toEqual([stopped, stopped === 'after the library' ? 'failed' : 'noLibrary']);
+      if (stopped === 'after the library') await next.session.retry(); else await next.session.create();
+      next.session.stopSync();
+      expect([stopped, next.session.phase.kind, next.session.state.setupPending]).toEqual([stopped, 'ready', false]);
+      await note(next.session, 'after setup');
+      next.close();
+    }
+  }, 60_000);
+
   test('a creation whose home setup fails is finished by retry: no account is left that nobody can enter', async () => {
     for (const failAt of ['home request', 'member request'] as const) {
       const relay = await RelayHome.make(host, `https://home.test/v1/accounts/setup-${crypto.randomUUID().slice(0, 8)}`);

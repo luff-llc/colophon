@@ -12,6 +12,7 @@
 //! Only a book's title, author and ISBN are sent. Google Books is asked only when
 //! `COLOPHON_GOOGLE_BOOKS_KEY` is set, and WeRead only when `COLOPHON_WEREAD_SEARCH` names the
 //! person's own search; both are read from the environment, never stored.
+use colophon_core::v05::names::shown;
 use crate::commands::Reply;
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
@@ -104,8 +105,8 @@ pub fn books(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
             "{}. [{}] {} / {} {} {} covers: {}\n",
             i + 1,
             e.confidence.name(),
-            j["title"].as_str().unwrap_or(""),
-            j["creator"].as_str().unwrap_or("?"),
+            shown(j["title"].as_str().unwrap_or("")),
+            shown(j["creator"].as_str().unwrap_or("?")),
             j["year"]
                 .as_i64()
                 .map(|y| y.to_string())

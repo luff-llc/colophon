@@ -991,10 +991,9 @@ pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> crate::comm
 /// The one home `target` names: its address (or the start of it, with or without
 /// `https://`), its label, or the start of its ID.
 fn find_home(
-    s: &Session,
+    homes: &[colophon_core::v05::account::HomeInfo],
     target: &str,
 ) -> CliResult<colophon_core::v05::account::HomeInfo> {
-    let homes = s.engine.account().homes();
     let bare = |e: &str| {
         e.trim_start_matches("https://")
             .trim_start_matches("http://")
@@ -1004,7 +1003,7 @@ fn find_home(
     let t = bare(target);
     let exact: Vec<_> = homes
         .iter()
-        .filter(|h| h.id == target || h.label == target || h.endpoints.iter().any(|e| bare(e) == t))
+        .filter(|h| h.id == target || h.label == shown(target) || h.endpoints.iter().any(|e| bare(e) == t))
         .collect();
     let found: Vec<_> = if exact.is_empty() {
         homes
@@ -1045,7 +1044,7 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync_required(env)?;
-    let home = find_home(&s, target)?;
+    let home = find_home(&s.engine.account().homes(), target)?;
     let address = home.endpoints.first().cloned().unwrap_or_else(|| home.id.clone());
     let account = s.engine.account();
     let is_main = account.main_home().as_deref() == Some(home.id.as_str());
@@ -2471,7 +2470,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if unchecked && (o.yes() || env.confirm.is_none()) {
         return Err(needs_check());
     }
-    let question = if unchecked {
+    // A line that was sent or pasted can be another's too, so a person is asked about the check for either.
+    let question = if o.get("--check").is_none() {
         format!("Does the device show {check}, and do you want to let it in? [y/N] ")
     } else {
         "Let it in? [y/N] ".to_string()
@@ -3228,8 +3228,8 @@ fn inbox(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Repl
         format!(
             "{} {}: {}",
             m["at"].as_str().unwrap_or(""),
-            m["fromLabel"].as_str().unwrap_or("?"),
-            m["text"].as_str().unwrap_or("")
+            shown(m["fromLabel"].as_str().unwrap_or("?")),
+            crate::words::set_in(m["text"].as_str().unwrap_or(""))
         )
     };
     let (mut found, mut cursor) = messages(&s, o.get("--since"))?;
@@ -3256,7 +3256,7 @@ fn inbox(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Repl
             idle = FIRST_MS;
         }
         for m in found.drain(..) {
-            println!("{}", m);
+            println!("{}", crate::words::json(&m));
         }
         let wait = match s.sync(env) {
             Ok(_) => {
@@ -4395,13 +4395,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(
-        env,
-        &mut s,
-        o.yes(),
-        "Make it a key of this library? [y/N] ",
-        "nothing changed",
-    )?;
+    let question = if o.get("--check").is_none() {
+        format!("Does the device show {check}, and do you want to make it a key of this library? [y/N] ")
+    } else {
+        "Make it a key of this library? [y/N] ".to_string()
+    };
+    agree(env, &mut s, o.yes(), &question, "nothing changed")?;
     let done = crate::law::do_act(env, &mut s, act, &args)?;
     if let Some(proposal) = done.proposal {
         return Ok(held(&s, waits, &what, &proposal));
@@ -5390,6 +5389,24 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A list shows a home's name without what can't be printed, so two names can look the same.
+    #[test]
+    fn a_name_two_homes_are_shown_by_picks_neither() {
+        let home = |id: &str, name: &str, at: &str| colophon_core::v05::account::HomeInfo {
+            id: id.into(),
+            label: super::shown(name),
+            status: "home".into(),
+            endpoints: vec![at.into()],
+            primary: false,
+        };
+        let homes = [home("aaaa1", "My\u{200e}study", "https://one.example/v1"), home("bbbb2", "My\u{202e}study", "https://two.example/v1")];
+        let found = |target: &str| super::find_home(&homes, target).map(|h| h.id);
+        assert_eq!(homes[0].label, homes[1].label);
+        assert!(found("My study").unwrap_err().detail().contains("several homes"));
+        assert!(found("My\u{202e}study").is_err());
+        assert_eq!((found("two.example/v1").unwrap(), found("aaaa").unwrap()), ("bbbb2".into(), "aaaa1".into()));
+    }
+
     #[test]
     fn a_read_without_an_answer_fails_with_the_reason_it_was_given() {
         use super::Outcome;

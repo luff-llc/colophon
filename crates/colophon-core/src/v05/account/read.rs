@@ -560,7 +560,7 @@ impl Account {
             .map(|c| ControllerInfo {
                 id: c.id(),
                 key: c.key().clone(),
-                label: c.label().to_string(),
+                label: shown(c.label()),
                 roles: c
                     .roles()
                     .iter()
@@ -1016,7 +1016,7 @@ impl Account {
                 Some(MemberInfo {
                     member: Member {
                         id: id.clone(),
-                        label: m.request.label.clone(),
+                        label: shown(&m.request.label),
                         kind: model_kind(&m.request.kind),
                         grant: Some(grant_of(m)),
                         since: m.granted_seq,
@@ -1212,7 +1212,7 @@ impl Account {
             })
             .map(|m| HomeInfo {
                 id: m.request.member_id(),
-                label: m.request.label.clone(),
+                label: shown(&m.request.label),
                 status: match m.home {
                     HomeStatus::RevocationPending(_) => "revocationPending".into(),
                     _ => "home".into(),

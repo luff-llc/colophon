@@ -319,6 +319,19 @@ fn recovers(out: &mut Out) {
     c.waiting.push(sha(&body_of(&env)));
     c.accept(env);
     c.write(out, "founded-with-recovery");
+
+    let mut c = Case::founded(
+        "A recovery before any other change",
+        "The recovery keys of the first entry are heard from the second one on, while the library has no home yet.",
+        &A,
+        &["approve", "control", "recover"],
+        Kr { rt: 1, policy: Some(policy_with(&[("recoveryDelay", json!(200))])), ..Kr::default() },
+    );
+    let waits = c.change("proposeRecovery", &c.law.clone(), sg![A], 60);
+    let env = c.sign(&waits);
+    c.waiting.push(sha(&body_of(&env)));
+    c.accept(env);
+    c.write(out, "founded-then-recovered");
 }
 
 fn given_twice(out: &mut Out) {
@@ -369,6 +382,9 @@ fn named_like_code(out: &mut Out) {
     c.refuse(c.sign(&e), "malformed");
     c.answer(sg![B], "constructor", 70, false);
     c.answer(sg![A], "constructor", 70, true);
+    // This one is no namespace's name, for any reader.
+    let name = "__proto__";
+    c.refuse(plain(&c, "namespace.add", adds(epoch_in(&c, name, 1)), sg![A], 75), "malformed");
     // One entry adds a namespace, and the next makes its second epoch.
     {
         let (name, at) = ("constructor", 80);
@@ -444,6 +460,10 @@ fn waits_need_a_home(out: &mut Out) {
     let gone = slow["grants"].clone();
     c.refuse(c.sign(&c.change("propose", &ends(c.law.clone(), &home), sg![A], 120)), "malformed");
     c.refuse(c.sign(&c.change("propose", &c.next(json!({"grants": gone})), sg![A], 120)), "malformed");
+    // Nor may a change take the home's membership out of reach while it stays.
+    let mut out_of_reach = c.law.clone();
+    out_of_reach["levels"]["member"] = json!("amend");
+    c.refuse(c.sign(&c.change("propose", &out_of_reach, sg![A], 121)), "malformed");
     // Another home may take its place, if it is one that stays.
     let swaps = |c: &Case, terms: Value, edit: &dyn Fn(Value, &Key) -> Value| {
         let (other, agree) = (derived("v1/other-home"), derived("v1/other-home/agreement"));

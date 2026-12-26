@@ -122,6 +122,11 @@ test('a granted service call is verified, reserved durably, and refused when sta
     }
     expect((await requestCallArgs(AUDIENCE, { method: 'GET', url: AUDIENCE + '/tasks/a%2Fb/v1..2?next=../x' })).path)
       .toBe('/tasks/a%2Fb/v1..2?next=../x');
+    // A backslash is never sent as it is; a URL parser turns it into a slash.
+    const backslash = { method: 'POST', url: AUDIENCE + '/tasks\\..\\admin' };
+    await expect(signRequest(member.session, AUDIENCE, PURPOSE, backslash)).rejects.toThrow(TypeError);
+    await expect(verifier.verify({ ...backslash, headers: { Authorization: `Colophon ${call}` } }, authority))
+      .rejects.toMatchObject({ code: 'requestMismatch', message: 'Could not bind the HTTP request' });
     const unbound = await member.session.signCall(AUDIENCE, PURPOSE, { path: PATH });
     await expect(verifier.verify(request(unbound), authority)).rejects.toMatchObject({ code: 'requestMismatch' });
     const caller = await verifier.verify(request(call), authority);
