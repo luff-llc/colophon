@@ -318,8 +318,8 @@ impl DomainModule for ReadingSaved {
         Box::new(SavedState::default())
     }
 
-    fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
-        Ok(Box::new(serde_json::from_value::<SavedState>(checkpoint)?))
+    fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
+        Ok(Box::new(serde_json::from_str::<SavedState>(checkpoint)?))
     }
 
     fn identity_category(&self, kind: &str) -> &'static str {

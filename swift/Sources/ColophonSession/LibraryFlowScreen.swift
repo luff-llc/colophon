@@ -8,6 +8,8 @@ public enum LibraryFlowAction: Hashable, Sendable {
     /// when the records do not say which items reached a home (the screens then say some may not have been sent).
     case setAside(unsent: Int?)
     case tryAgain
+    /// Open the library that can be read, without the one that holds the person's decision. Records nothing.
+    case openWithoutUnread
     case leave
     case stopWaiting
     /// Open the app's page in the App Store (or TestFlight). The screen does this; the flow has nothing to do.
@@ -104,6 +106,7 @@ public enum LibraryFlowScreen: Equatable, Sendable {
             case .deviceFull: ("library.problem.full", "externaldrive.badge.xmark")
             case .homeGone: ("library.problem.homeGone", "house.slash")
             case .testLibraryEnded: ("library.problem.testEnded", "calendar.badge.clock")
+            case .choiceUnread: ("library.problem.choiceUnread", "books.vertical")
             case .other: ("library.problem", "books.vertical")
             }
             switch problem {
@@ -115,6 +118,11 @@ public enum LibraryFlowScreen: Equatable, Sendable {
                 // Waiting won't bring the home back: leaving is the way on, and the library stays readable aside.
                 return .message(LibraryFlowMessage(identifier: identifier, symbol: symbol, title: text.title, lines: text.lines,
                     primary: leave, secondary: tryAgain, alternative: nil))
+            case .choiceUnread:
+                return .message(LibraryFlowMessage(identifier: identifier, symbol: symbol, title: text.title, lines: text.lines,
+                    primary: tryAgain,
+                    secondary: LibraryFlowControl(.openWithoutUnread, C.openWithoutUnread, "library.problem.openWithout"),
+                    alternative: nil))
             case .keysUnavailable, .deviceFull, .other:
                 return .message(LibraryFlowMessage(identifier: identifier, symbol: symbol, title: text.title, lines: text.lines,
                     primary: tryAgain, secondary: leave, alternative: nil))
@@ -131,6 +139,7 @@ extension LibraryFlowAction {
         case .askAnotherDevice: await flow.askAnotherDevice()
         case .setAside: await flow.setAsideAndContinue()
         case .tryAgain: await flow.start()
+        case .openWithoutUnread: await flow.openWithoutUnread()
         case .leave: await flow.leave()
         case .stopWaiting: await flow.stopWaiting()
         case .update: return

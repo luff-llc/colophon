@@ -169,6 +169,8 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
     }
 
     private static func label(namespace: String, kind: String, known: [String: Set<String>]?) -> String {
+        // The store's own records about files: named by what a person has, never by the kind.
+        if kind == "colophon.blobPublish" || kind == "colophon.blobReference" { return "stored files" }
         if let known, known[namespace]?.contains(kind) != true { return kind }
         return switch namespace {
         case "reading.books": "books"
