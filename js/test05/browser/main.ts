@@ -3,7 +3,7 @@
 // server on request and reached through its same-origin proxy (the relay sends no CORS headers).
 import {
   ColophonSession, FetchHomeTransport, glue, IndexedDBMedium, IndexedDBPrivateStore, init, keyIdOf, Library, LibraryFlow, LibraryOutbox, MemoryMedium, mountWebLibrary, PasskeyProvider, requestCheck,
-  WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore, type HomeConfiguration, type KeyDescriptor, type WebLibraryScreen,
+  WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore, type HomeConfiguration, type KeyDescriptor, type PurchaseProof, type WebLibraryScreen,
 } from '../../src/session/index.js';
 import { privateClaimStore } from '../../src/hosts/index.js';
 import { journey, journeys } from '../journey.ts';
@@ -358,6 +358,42 @@ async function main(): Promise<void> {
     library.close();
     owner.close();
     localStorage.removeItem(`${prefix}.library`);
+  });
+
+  await run('Find My Library asks the app’s service with the purchase, and asks the library it names to let this browser in', async () => {
+    const prefix = `find-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [], main = document.createElement('main');
+    const account = 'ab'.repeat(32), home = `${location.origin}/nobody/v1/libraries/${account}`, real = globalThis.fetch, asked: string[] = [];
+    let purchase: PurchaseProof | undefined, answer: Response | undefined;
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      if (!String(input instanceof Request ? input.url : input).endsWith('/v1/locate')) return real(input, init);
+      asked.push(input instanceof Request ? await input.text() : new TextDecoder().decode(init!.body as Uint8Array<ArrayBuffer>));
+      if (!answer) throw new TypeError('offline');
+      return answer;
+    }, { preconnect: () => {} });
+    try {
+      await mountWebLibrary(main, {
+        appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', hosted: { origin: 'https://service.example', purchase: async () => purchase },
+        wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+        renderer: { screen: view => { views.push(view); return document.createElement('div'); }, status: () => document.createElement('div'), page: () => document.createElement('div') },
+        content: () => ({ root: document.createElement('div'), refresh: () => {}, dispose: () => {} }),
+      });
+      const find = async (until: string): Promise<WebLibraryScreen> => {
+        const landing = views.at(-1)!;
+        landing.actions.find(a => a.id === 'join.findLibrary')!.run();
+        for (let n = 0; n < 200 && (views.at(-1)! === landing || views.at(-1)!.id !== until); n++) await sleep(25);
+        equal(views.at(-1)!.id, until, 'after Find My Library');
+        return views.at(-1)!;
+      };
+      assert((await find('join.landing')).notice.textContent!.includes('no purchase here'), 'no purchase is said');
+      equal(asked.length, 0, 'nothing is asked without one');
+      purchase = { store: 'site', siteGrant: 'grant' };
+      assert((await find('join.landing')).notice.textContent!.includes('Couldn’t look'), 'no answer never says that there is none');
+      answer = new Response(JSON.stringify({ found: true, library: account, homes: [home] }));
+      await find('join.waiting');
+      equal(asked.at(-1)!, '{"proof":{"store":"site","siteGrant":"grant"}}', 'the purchase is passed on as it is');
+      const saved = JSON.parse(localStorage.getItem(`${prefix}.library`)!) as { account: string; home: string };
+      equal(`${saved.account} ${saved.home}`, `${account} ${home}`, 'it asks the library that was named');
+    } finally { globalThis.fetch = real; Library.shared?.close(); localStorage.removeItem(`${prefix}.library`); }
   });
 
   await run('a browser with no address shows a short code, and the device that types it lets it in after the check', async () => {

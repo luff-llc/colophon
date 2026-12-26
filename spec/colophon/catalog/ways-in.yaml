@@ -595,9 +595,17 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "partial",
+        "gap": "A browser has no passkey sign-in yet, which would use the lookup by ID (locateLibrary); Find My Library uses the lookup by purchase.",
+        "source": [
+          "js/src/session/locate.ts#locateLibrary",
+          "js/src/session/locate.ts#findHostedLibrary",
+          "js/src/session/web-library.ts#findLibrary"
+        ],
+        "tests": [
+          "js/test05/locate.test.ts#a locate answer gives only the https home of the library that was asked for",
+          "js/test05/locate.test.ts#a purchase finds the library it pays for, and an unanswered lookup never says there is none"
+        ]
       },
       "cli": {
         "status": "missing",

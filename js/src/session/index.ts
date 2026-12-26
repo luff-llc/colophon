@@ -41,6 +41,7 @@ export { servicesLeftOut, type AskedOperations, type CodeSource, type DeviceAski
 export { meetingId, MeetingPlace, newShortCode, ShortCode, type Meeting, type ShortCodeState } from './short-code.js';
 export { signRequest, type RequestToSign } from './request.js';
 export { mountWebLibrary, requestCheck, requestText, webLibraryWords, type WebButtonVariant, type WebLibraryAction, type WebLibraryContent, type WebLibraryHandle, type WebLibraryMember, type WebLibraryOptions, type WebLibraryPage, type WebLibraryRenderer, type WebLibraryScreen, type WebLibraryStatus, type WebLibraryTone } from './web-library.js';
+export { findHostedLibrary, locateLibrary, type HostedLookup, type LocatedLibrary, type LookupFailure, type PurchaseProof } from './locate.js';
 export { LibraryOutbox, type OutboxChange, type OutboxFate, type OutboxItem, type OutboxOptions, type OutboxTicket } from './outbox.js';
 export { closedReason, faultFor, faultReason, homeRefusalOf, reasonFor, reasonInfo, reasonWords, removedAtHome, type LibraryFault, type LibraryHomeRefusal, type LibraryReason, type LibraryReasonInfo, type LibraryReasonWords, type LibraryWayOn } from './reasons.js';
 export { attachPageEvents, LibraryJob, libraryBudgetMs, LibraryScheduler, type JobNext, type JobRun, type JobTrigger, type LibraryMode, type PageEventsOptions } from './scheduler.js';

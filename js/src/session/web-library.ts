@@ -15,6 +15,7 @@ import { JoinWait, type JoinWaitState } from './join-wait.js';
 import { base64url, WebCryptoKeyProvider } from './keys.js';
 import { Library, type LibraryWriteOptions } from './library.js';
 import { LetInWords } from './library-words.js';
+import { findHostedLibrary, type LookupFailure, type PurchaseProof } from './locate.js';
 import { LibraryOutbox, type OutboxItem, type OutboxTicket } from './outbox.js';
 import { reasonWords } from './reasons.js';
 import { ColophonSession } from './session.js';
@@ -115,6 +116,11 @@ export interface WebLibraryOptions {
    * Device, and `renderer` must draw `WebLibraryScreen.shortCode`. The same address as in the apps that will type the code.
    */
   meetingHome?: string;
+  /**
+   * The app's service that keeps the libraries its purchases pay for (`https://home.example.org`), and the purchase the
+   * person has here: the first screen then offers Find My Library. The library's own devices still let this browser in.
+   */
+  hosted?: { origin: string; purchase(): Promise<PurchaseProof | undefined> };
   /** Draws the request as a code another device scans; absent, the request is shown as text only. */
   requestCode?(text: string): Node;
   content(session: ColophonSession, library: WebLibraryHandle): WebLibraryContent;
@@ -142,6 +148,14 @@ export function webLibraryWords(appName: string, items: string) {
     addressHint: 'On a device that has your library, open a LUFF app, go to Settings › Library and copy the address. It is a long code, a space and an https address.',
     addressInvalid: 'That isn’t a whole library address. Copy the full line from Settings › Library on a device that has your library.',
     ask: 'Ask for Access',
+    findLibrary: 'Find My Library',
+    findingLibrary: 'Looking for the library your purchase pays for…',
+    lookup: (why: LookupFailure): string => ({
+      notFound: 'No library was found for that purchase. Ask a device that has your library, or paste your library’s address.',
+      unreachable: 'Couldn’t look for your library. Check that this device is online, then try again.',
+      noPurchase: `${appName} found no purchase here that pays for a library. Ask a device that has your library, or paste your library’s address.`,
+      codeUsed: 'That setup code has already been used. Ask for a new one where you got it.',
+    })[why],
     anotherDevice: 'From Another Device',
     codeTitle: 'Type this code on your other device',
     shortCodeLabel: 'Code',
@@ -714,13 +728,28 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
         onSubmit: text => {
           const parsed = parseAddress(text);
           if (!parsed) { notice.textContent = words.addressInvalid; return; }
-          const locator: Locator = { id: crypto.randomUUID(), account: parsed.libraryId, home: parsed.home };
-          try { save(locator); } catch { notice.textContent = words.savingFailed; return; }
-          void open(locator).catch(error => failed(locator, error));
+          ask(parsed.libraryId, parsed.home);
         },
       },
-      actions: options.meetingHome ? [action(words.anotherDevice, () => { void showCode(options.meetingHome!); }, 'tinted', 'join.anotherDevice')] : [],
+      actions: [...(options.hosted ? [action(words.findLibrary, () => { void findLibrary(options.hosted!); }, 'tinted', 'join.findLibrary')] : []), ...(options.meetingHome ? [action(words.anotherDevice, () => { void showCode(options.meetingHome!); }, 'tinted', 'join.anotherDevice')] : [])],
     });
+  }
+
+  /** Find My Library: the app's service says where the library is that the purchase pays for, and this browser asks there. */
+  async function findLibrary({ origin, purchase }: NonNullable<WebLibraryOptions['hosted']>) {
+    let over = false;
+    screen({ id: 'join.finding', tone: 'working', title: words.findLibrary, lines: [words.findingLibrary], busy: true,
+      actions: [action(words.cancel, () => { over = true; landing(); }, 'plain', 'join.finding.cancel')] });
+    const lookup = await purchase().then(proof => findHostedLibrary(origin, proof), () => ({ kind: 'failed', why: 'unreachable' }) as const);
+    if (over) return;
+    if (lookup.kind === 'failed') { landing(); notice.textContent = words.lookup(lookup.why); return; }
+    ask(lookup.library.libraryId, lookup.library.home);
+  }
+  /** Asks the library at `home` to let this browser in. */
+  function ask(account: string, home: string) {
+    const locator: Locator = { id: crypto.randomUUID(), account, home };
+    try { save(locator); } catch { notice.textContent = words.savingFailed; return; }
+    void open(locator).catch(error => failed(locator, error));
   }
 
   /** From Another Device: a short code to type on a device of the library, which answers with the library's address. */

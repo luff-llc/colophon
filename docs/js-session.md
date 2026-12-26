@@ -29,6 +29,7 @@ the engine's; the session only chooses what to show and what to call next.
 | `books.ts`, `books-lookup.ts`, `books-import.ts` | `setBookPlace`, `changedBooks` (what a sync reads again, from the heads in one list), `lookupBook`, `pickEdition`, `fillBookCovers`, `previewBooksImport` and `addImportedBooks`. The core builds and ranks a lookup and decides every write; the page fetches and signs. |
 | `gate.ts` | `gateContent` (what a library screen shows for each phase), `GateActionWords` (each action's button), `attachPageLifecycle` (lock when the page is hidden). A screen's `message` is always the SDK's words; the engine's own text is only in `detail`. |
 | `address.ts` | `parseAddress`, `parseHome`, `libraryAddress`: a library address (`<library ID> <home>`) by the same rule as Swift and the CLI; a home given as its origin is `<origin>/v1/libraries/<library ID>`. |
+| `locate.ts` | `findHostedLibrary` and `locateLibrary`: where a hosted library lives, by the purchase that pays for it or by its ID, as the app's service answers it. A place to look and nothing more. |
 | `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it, when it was asked and when it ends, waiting, Not let in and an ended request with Ask Again and Check, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
 | `home-inbox.ts` | `listRequests`, `declineRequest`: a home's inbox for a device of the library. `postRequest`, `requestStatus`: the same from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
 | `short-code.ts` | `ShortCode` and `MeetingPlace`: a short code in place of a scan. The home sees a hash of the code, and the code lets nobody in. |
@@ -371,6 +372,14 @@ and stores and opens nothing; then `session.join`. The answer is kept in this br
 counts after a reload and in every tab of the site, and a new request is compared again. They Don't Match closes the
 meeting, forgets the request with its key and goes back to the first screen. An address the person typed or pasted, or one
 from a purchase, is not asked about. An app that uses `ShortCode` without these screens does the same.
+
+### Finding a hosted library
+
+`await findHostedLibrary(origin, proof)` asks the app's service at `origin` which library a purchase pays for: `found` with
+its ID and https home, or `failed` with why. `unreachable` means that nobody knows, so never say that there is none. The
+answer is only a place to look: ask that library with `session.requestJoin`, and a device of the library lets this browser
+in. `locateLibrary(origin, id)` gives the home of a library that is known by its ID. `mountWebLibrary` offers Find My
+Library when it is given `hosted`, the service and the purchase. The service has to allow the app's origin (CORS).
 
 ### Keys and waiting changes, on your own screens
 
