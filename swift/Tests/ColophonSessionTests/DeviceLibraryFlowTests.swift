@@ -1918,6 +1918,51 @@ import ColophonHosts
         await later.session?.lock()
     }
 
+    /// The library's passkey lets a removed device in again; another library's doesn't, and closing the prompt leaves it asking.
+    @Test func thePasskeyLetsARemovedDeviceInAgain() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let other = fixture.flow(fixture.app("Other", items: MemoryKeychainItems(), transport: home), named: "Other",
+                                 ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await other.signInWithPasskey()
+        let owner = try #require(other.session, "\(String(describing: other.lastFailure))")
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8))
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let door = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = door
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.signInWithPasskey()
+        var member = try #require(flow.session?.memberID, "\(String(describing: flow.lastFailure))")
+
+        // The passkey, another library's passkey, and a closed prompt.
+        let foreign = String(repeating: account.first == "a" ? "b" : "a", count: 64)
+        for (handle, notice) in [(account, nil), (foreign, .passkeyForAnotherLibrary), (nil, .passkeyCancelled)]
+            as [(String?, LibraryNotice.Kind?)] {
+            #expect(await owner.syncNow())
+            try await owner.revoke(memberID: member, publish: true)
+            door.remove(member)
+            _ = await flow.session?.syncNow()
+            try #require(flow.session?.removedAtHome == true)
+            await ceremonies.arrive(handle.map { Data($0.utf8) })
+            await flow.askToBeLetInAgain(withPasskey: true)
+            #expect(flow.notice?.kind == notice)
+            #expect(await ceremonies.allowedRequests.last == [passkey.credential])
+            let new = try await KeyCustody.keyID(of: app.keychain.keys)
+            #expect(new != member)
+            if handle != account {
+                guard case .waiting = flow.state else { Issue.record("expected to go on asking: \(flow.state)"); return }
+                #expect(try app.keychain.account()?.account == account)
+                await ceremonies.arrive(Data(account.utf8))
+                await flow.signInWithPasskey()
+            }
+            #expect(flow.session?.libraryID == account && flow.session?.memberID == new, "\(flow.state)")
+            member = new
+        }
+        await flow.session?.lock()
+        await owner.lock()
+    }
+
     @Test func cancellingThePasskeySheetKeepsThePreviousState() async throws {
         let fixture = try Fixture()
         let app = fixture.app("New")

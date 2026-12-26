@@ -16,25 +16,44 @@ class ComeBackTest {
         override suspend fun publicKeys() = held.publicKeys()
         override suspend fun sign(body: ByteArray) = held.sign(body)
         override suspend fun sharedSecret(peer: ByteArray) = held.sharedSecret(peer)
-        override suspend fun replace() { held = SoftwareKeys() }
+        /** The app is stopped here instead, this many times. */
+        var stops = 0
+        override suspend fun replace() {
+            if (stops > 0) { stops--; throw IllegalStateException("stopped") }
+            held = SoftwareKeys()
+        }
     }
 
-    private class Phone(name: String, relay: RelayHome, passkey: TestPasskey, base: String) {
+    private class Closed : Exception()
+
+    private class Phone(private val name: String, private val relay: RelayHome, private val passkey: TestPasskey, private val base: String,
+                        private val closes: () -> Boolean = { false }) {
         val dir: File = Files.createTempDirectory("colophon-come-back-").toFile()
         val keys = Keys()
         val medium = MemoryMedium()
-        val flow = DeviceLibraryFlow(
+        /** The person picks this one instead of the library's. */
+        var picks: TestPasskey? = null
+        var online = true
+        private val transport = relay.transport()
+        private val line = object : HomeTransport by transport {
+            override suspend fun send(request: com.luff.colophon.HttpRequest) =
+                if (online) transport.send(request) else throw HomeTransportException.Offline("test")
+        }
+        var flow = made(); private set
+        /** The app starts again. */
+        suspend fun restart() { runCatching { flow.session?.shutdown() }; flow = made(); flow.start() }
+        private fun made() = DeviceLibraryFlow(
             DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf("notes"), medium = medium,
                 privateDirectory = File(dir, "session"), memberKeys = keys, deviceSecrets = MemoryDeviceSecrets(),
-                notes = FileDeviceNote(File(dir, "note.json")), homeTransport = relay.transport()),
+                notes = FileDeviceNote(File(dir, "note.json")), homeTransport = line),
             LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { "$base/" }, homeLabel = "Test home",
                 homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }),
             object : LibraryPasskeys {
                 override suspend fun register(account: String, name: String) =
                     RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
-                override fun authenticator() = passkey.authenticator()
+                override fun authenticator() = if (closes()) throw Closed() else (picks ?: passkey).authenticator()
                 override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
-                override fun isCancellation(error: Throwable) = false
+                override fun isCancellation(error: Throwable) = error is Closed
             }, SoftwareKeys())
         fun open(): ColophonSession = assertIs<LibraryFlowState.Open>(flow.state.value, "${flow.state.value} ${flow.notice.value}").session
     }
@@ -50,8 +69,10 @@ class ComeBackTest {
     private class World(base: String) {
         val relay = RelayHome(base)
         private val passkey = TestPasskey()
+        /** The person closes the next passkey prompts. */
+        var closesPrompts = false
         val owner = Phone("Taupe", relay, passkey, base)
-        val asker = Phone("Sepia", relay, passkey, base)
+        val asker = Phone("Sepia", relay, passkey, base) { closesPrompts }
         lateinit var address: String
         val library: ColophonSession get() = owner.open()
 
@@ -128,13 +149,161 @@ class ComeBackTest {
         asker.open().refresh()
         asker.flow.noticeRemoved()
         assertIs<LibraryFlowState.Removed>(asker.flow.state.value, "${asker.flow.notice.value}")
-        asker.flow.askAgain()
+        asker.flow.askToBeLetInAgain()
         assertNotEquals(removed, asker.keys.id)
         letIn()
         settled(library)
         asker.flow.checkAgain()
         assertEquals(library.libraryId, asker.open().libraryId)
         assertNull(member(asker.keys.id).revokedAt)
+    }
+
+    /** One call from the open library, once its home says that this app was removed. */
+    @Test(timeout = 300_000)
+    fun anAppAsksFromTheOpenLibrary() = inWorld {
+        val removed = asker.keys.id
+        asker.flow.askToBeLetInAgain()
+        assertEquals(library.libraryId, asker.open().libraryId, "an app that wasn't removed has nothing to ask")
+        assertEquals(removed, asker.keys.id)
+        library.revoke(removed)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.flow.askToBeLetInAgain()
+        assertNotEquals(removed, asker.keys.id)
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        assertEquals(library.libraryId, asker.open().libraryId)
+        note(asker.open(), "after")
+        settled(asker.open())
+        assertNull(member(asker.keys.id).revokedAt)
+        assertNotNull(member(removed).revokedAt)
+    }
+
+    /** The person's passkey lets the app in at once, with its new key. */
+    @Test(timeout = 300_000)
+    fun thePasskeyLetsARemovedAppInAgain() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.flow.askToBeLetInAgain(withPasskey = true)
+        assertEquals(library.libraryId, asker.open().libraryId)
+        val back = asker.keys.id
+        assertNotEquals(removed, back)
+        settled(asker.open())
+        settled(library)
+        assertNull(member(back).revokedAt)
+        assertNotNull(member(removed).revokedAt)
+
+        // The person closes the prompt: the app has asked, and waits.
+        library.revoke(back)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        closesPrompts = true
+        asker.flow.askToBeLetInAgain(withPasskey = true)
+        assertEquals(LibraryFlowNotice.PasskeyCancelled, asker.flow.notice.value)
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        assertEquals(library.libraryId, asker.open().libraryId)
+        assertNotEquals(back, asker.keys.id)
+    }
+
+    /** The app is stopped before it has its new key, once by itself and once more at the next start: it goes on asking. */
+    @Test(timeout = 300_000)
+    fun anInterruptedAskGoesOn() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.keys.stops = 2
+        asker.flow.askToBeLetInAgain()
+        assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value)
+        asker.restart()
+        assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value, "no other library is made, and the removed key isn't used")
+        assertEquals(removed, asker.keys.id)
+        asker.online = false
+        asker.restart()
+        assertNotEquals(removed, asker.keys.id)
+        asker.online = true
+        asker.restart()
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        assertEquals(library.libraryId, asker.open().libraryId)
+        assertNull(member(asker.keys.id).revokedAt)
+        assertEquals(listOf(removed), asker.flow.earlierMembers)
+    }
+
+    /** Leaving after a removal owes a new key too, and nothing but that. */
+    @Test(timeout = 300_000)
+    fun anInterruptedLeaveMakesTheNewKeyLater() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.keys.stops = 1
+        asker.flow.leave()
+        assertEquals(removed, asker.keys.id)
+        asker.restart()
+        assertNotEquals(removed, asker.keys.id)
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
+    }
+
+    /** The home doesn't answer when it is asked once more: the library stays open and the key stays. */
+    @Test(timeout = 300_000)
+    fun aHomeThatDoesNotAnswerChangesNothing() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.online = false
+        asker.flow.askToBeLetInAgain()
+        assertEquals(LibraryFlowNotice.HomeNotAnswering, asker.flow.notice.value)
+        assertEquals(library.libraryId, asker.open().libraryId)
+        assertTrue(asker.open().hasUsableContent)
+        assertEquals(removed, asker.keys.id)
+    }
+
+    /** What the app wrote after it was removed never reaches the library, stays here, and doesn't hold up what comes next. */
+    @Test(timeout = 300_000)
+    fun aChangeMadeAfterTheRemovalStaysHere() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        note(asker.open(), "late")
+        val late = asker.medium.listing().map { it.path }.filter { it.startsWith("ops/$removed/") }
+        assertTrue(late.isNotEmpty())
+        assertFalse(asker.open().syncNow())
+        val before = owner.medium.listing().map { it.path }.filter { it.startsWith("ops/$removed/") }
+        assertTrue(before.size < late.size)
+        asker.flow.askToBeLetInAgain()
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        note(asker.open(), "after")
+        settled(asker.open())
+        settled(library)
+        val there = owner.medium.listing().map { it.path }
+        assertTrue(there.any { it.startsWith("ops/${asker.keys.id}/") }, "what the new key wrote arrives")
+        assertEquals(before, there.filter { it.startsWith("ops/$removed/") })
+        assertEquals(late, asker.medium.listing().map { it.path }.filter { it.startsWith("ops/$removed/") })
+    }
+
+    /** Another library's passkey doesn't let the app in: it goes on asking. */
+    @Test(timeout = 300_000)
+    fun aForeignPasskeyLeavesTheAppAsking() = inWorld {
+        library.revoke(asker.keys.id)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.picks = TestPasskey(credential = byteArrayOf(7, 8, 9))
+        asker.flow.askToBeLetInAgain(withPasskey = true)
+        assertNotNull(asker.flow.notice.value)
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        assertEquals(library.libraryId, asker.open().libraryId)
     }
 
     /** Leaving is this app's own choice: the library still lists the device, so it comes back with nobody's yes. */
@@ -155,8 +324,7 @@ class ComeBackTest {
         asker.flow.checkAgain()
         assertTrue(asker.open().state.value.removedAtHome, "what it kept opens, and its home lets it no further")
         assertFalse(asker.open().syncNow())
-        asker.flow.leave()
-        asker.flow.askAnotherDevice(address)
+        asker.flow.askToBeLetInAgain()
         letIn()
         settled(library)
         asker.flow.checkAgain()
@@ -165,3 +333,4 @@ class ComeBackTest {
         assertNotEquals(key, asker.keys.id)
     }
 }
+

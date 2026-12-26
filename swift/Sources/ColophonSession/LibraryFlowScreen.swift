@@ -9,6 +9,8 @@ public enum LibraryFlowAction: Hashable, Sendable {
     case setAside(unsent: Int?)
     case tryAgain
     case leave
+    /// A removed device asks its library to let it in again.
+    case askToBeLetInAgain
     case stopWaiting
     /// Open the app's page in the App Store (or TestFlight). The screen does this; the flow has nothing to do.
     case update
@@ -82,11 +84,11 @@ public enum LibraryFlowScreen: Equatable, Sendable {
                 secondary: canAskAnotherDevice ? setAside : nil, alternative: nil))
         case .otherLibrary: return .journey
         case .removed(let removed):
-            let text = words.removed(removed, canAskAnotherDevice: canAskAnotherDevice)
+            let text = words.removed(removed)
             // Leaving opens a new, empty library here: the button says so.
             let leave = LibraryFlowControl(.leave, C.startNewHere, "library.removed.leave")
             let comeBack = removed.canUsePasskey ? LibraryFlowControl(.usePasskey, C.comeBackWithPasskey, "library.removed.passkey") : nil
-            let ask = canAskAnotherDevice ? LibraryFlowControl(.askAnotherDevice, C.askToRejoin, "library.removed.rejoin") : nil
+            let ask = removed.canAskAgain ? LibraryFlowControl(.askToBeLetInAgain, C.askToRejoin, "library.removed.rejoin") : nil
             return .message(LibraryFlowMessage(identifier: "library.removed", symbol: "rectangle.portrait.slash", title: text.title, lines: text.lines,
                 primary: comeBack ?? ask ?? leave, secondary: comeBack == nil && ask == nil ? nil : leave,
                 alternative: comeBack == nil ? nil : ask))
@@ -132,6 +134,7 @@ extension LibraryFlowAction {
         case .setAside: await flow.setAsideAndContinue()
         case .tryAgain: await flow.start()
         case .leave: await flow.leave()
+        case .askToBeLetInAgain: await flow.askToBeLetInAgain(withPasskey: false)
         case .stopWaiting: await flow.stopWaiting()
         case .update: return
         }

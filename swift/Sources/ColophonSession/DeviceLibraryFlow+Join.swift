@@ -141,7 +141,7 @@ extension DeviceLibraryFlow {
             // The ended request is this device's own, unanswered: a new one (a new `created`) takes its place, for every
             // app here. Another app may have asked again already: that request is the one to show.
             let ended = Self.requestEnvelope(waiting.code)
-            let new = try await OwnRequest.make(app.configuration(home: nil), keys: app.keychain.keys, account: note.account,
+            let new = try await OwnRequest.make(app.configuration(home: nil), keys: app.keychain.keys(for: note), account: note.account,
                                                 nowMs: Int64((settings.now().timeIntervalSince1970 * 1000).rounded()))
             try app.keychain.askAgain(for: note.account, ended: ended, new: new)
             try await launch(tryQuietPasskey: false, expires: nil)

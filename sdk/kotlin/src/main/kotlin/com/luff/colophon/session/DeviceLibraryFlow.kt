@@ -150,7 +150,7 @@ sealed class LibraryFlowState {
     class AppsNotAnswering(val apps: List<String>) : LibraryFlowState()
     /**
      * This app was removed from the library by another device or the passkey. [session] still reads what this device
-     * holds. Ways on: [DeviceLibraryFlow.askAgain] (the same library) or [DeviceLibraryFlow.leave] then a new one.
+     * holds. Ways on: [DeviceLibraryFlow.askToBeLetInAgain] (the same library) or [DeviceLibraryFlow.leave] then a new one.
      */
     class Removed(val session: ColophonSession, val sinceMs: Long? = null, val unsentItems: Int? = null) : LibraryFlowState()
     /**
@@ -204,6 +204,16 @@ class DeviceLibraryFlow(
     private val asking get() = File(app.privateDirectory, "library-asking.json")
     /** The key this app is still adding (its ID, name and kind), while its change waits: Keys shows it as waiting. */
     private val waitingKeyFile get() = File(app.privateDirectory, "library-key-waiting.json")
+    /**
+     * A library removed this app's key: which one, and the library to ask again (none when the app only leaves). Written
+     * before anything changes and gone once the rest is done, so an app stopped in between never goes on with that key.
+     */
+    private val owedFile get() = File(original.privateDirectory, "library-key-removed.json")
+    /** The keys this app had before the one it has now, oldest first: what they wrote is this app's own. */
+    private val earlierKeysFile get() = File(original.privateDirectory, "library-earlier-keys.json")
+    internal val earlierMembers: List<String>
+        get() = if (!earlierKeysFile.isFile) listOf()
+            else (Json.obj(earlierKeysFile.readText())?.get("members") as? List<*>)?.filterIsInstance<String>() ?: listOf()
     /** This app's own owner key's ID in the library, once known. */
     private var deviceOwnerId: String? = null
     /** The key the open session signs changes of the library with: this app's own, or the passkey. */
@@ -446,6 +456,7 @@ class DeviceLibraryFlow(
     suspend fun wake() = act { _wake.value = null; drive(DeviceMachine.Events.wake) }
 
     private suspend fun launch() {
+        settleRemoval()
         drive(DeviceMachine.Events.launch(gather()))
         followJourney()
     }
@@ -702,16 +713,67 @@ class DeviceLibraryFlow(
         drive(DeviceMachine.Events.choseLibrary(account))
     }
 
-    /** From [LibraryFlowState.Removed]: this app asks the same library to let it in again. */
-    suspend fun askAgain() = act {
-        val removed = state.value as? LibraryFlowState.Removed ?: throw SessionError.DestinationChanged()
-        val note = app.notes.read() ?: throw SessionError.DestinationChanged()
+    /**
+     * This app was removed, and asks the same library to let it in again, with a new key: from [LibraryFlowState.Removed],
+     * or from the open library once its home says so (`SessionState.removedAtHome`). It ends in [LibraryFlowState.Waiting],
+     * or with the library open when [withPasskey] and the person's passkey lets it in at once. If the passkey doesn't,
+     * the app waits. Nothing written here is deleted. While this device holds two libraries of this app it is refused:
+     * the other one opens only with the key this app has, so the person leaves one of them first.
+     */
+    suspend fun askToBeLetInAgain(withPasskey: Boolean = false) {
+        var asks = false
+        act { askAfterRemoval(); asks = true }
+        if (!asks) return
+        // From here a failure doesn't lead back to the library: it is closed, and Try Again goes on asking.
+        act { settleRemoval() }
+        // Asked first: a passkey that isn't used leaves the app waiting, not without a library.
+        if (withPasskey && state.value is LibraryFlowState.Waiting)
+            act { letInWithPasskey(app.notes.read() ?: throw SessionError.DestinationChanged()) }
+    }
+    private suspend fun askAfterRemoval() {
+        val removed = when (val current = state.value) {
+            is LibraryFlowState.Removed -> current.session
+            is LibraryFlowState.Open -> current.session.takeIf { it.state.value.removedAtHome }
+            else -> null
+        } ?: throw SessionError.DestinationChanged()
+        if (app !== original || journeys.hasPair) throw SessionError.DestinationChanged()
+        if (!app.canReplaceMemberKey) throw KeyCustodyException.Unsupported()
+        val note = app.notes.read()?.takeIf { it.account == removed.libraryId } ?: throw SessionError.DestinationChanged()
         val home = note.home ?: throw SessionError.NoHome()
-        removed.session.shutdown()
-        ColophonDevice.leave(app)
-        app.replaceMemberKey()
+        if (removed.phase != SessionPhase.Denied) {
+            // Only the home's word so far: it must say so again now.
+            removed.syncNow()
+            // Without an answer the state still holds the refusal of the exchange before.
+            (removed.state.value.syncState as? HomeSyncState.Offline)?.let { throw HomeTransportException.Offline(it.reason) }
+            if (removed.phase != SessionPhase.Denied && !removed.state.value.removedAtHome) throw SessionError.DestinationChanged()
+        }
+        owe(app.memberKeyId(), LibraryAddress(note.account, home))
+        removed.shutdown()
+        pendingApproval = null
+        candidate = null
+        _entryDates.value = mapOf()
+        machine.reset()
+        _state.value = LibraryFlowState.Starting
+    }
+
+    private fun owe(member: String, asks: LibraryAddress?) =
+        AtomicFile.write(owedFile, Json.write(mapOf("member" to member, "account" to asks?.libraryId, "home" to asks?.home)).toByteArray())
+
+    /** Finishes what [owedFile] says, from wherever it stopped: the app leaves, takes a new key, and asks again. */
+    private suspend fun settleRemoval() {
+        if (!owedFile.isFile) return
+        val owed = Json.obj(owedFile.readText())
+        val member = owed?.string("member") ?: throw SessionError.NotReady()
+        ColophonDevice.leave(original)
+        AtomicFile.write(earlierKeysFile, Json.write(mapOf("members" to earlierMembers - member + member)).toByteArray())
+        if (original.memberKeyId() == member) original.replaceMemberKey()
         descriptorFile.delete()
-        ask(LibraryAddress(note.account, home))
+        waitingKeyFile.delete()
+        asking.delete()
+        val account = owed.string("account")
+        val home = owed.string("home")
+        if (account != null && home != null) ask(LibraryAddress(account, home))
+        owedFile.delete()
     }
 
     /**
@@ -851,9 +913,10 @@ class DeviceLibraryFlow(
         waitingKeyFile.delete()
         if (app !== original || state.value is LibraryFlowState.OtherLibrary) { journeys.leaveKept(); app = original }
         else {
+            // A library never lets a removed key in again, so the launch below makes a new one.
+            if (removed && app.canReplaceMemberKey) owe(app.memberKeyId(), null)
             ColophonDevice.leave(app)
             descriptorFile.delete()
-            if (removed) app.replaceMemberKey()
         }
         pendingApproval = null
         _testLibraryEndsMs.value = null

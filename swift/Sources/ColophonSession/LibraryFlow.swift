@@ -323,6 +323,8 @@ public struct RemovedDevice: Sendable, Equatable {
     /// The library has a passkey this device could use to come back in (`signInWithPasskey()` from `.removed`): a fresh
     /// key for this device, let in by the passkey.
     public var canUsePasskey = false
+    /// The library has a home, so this device can ask to be let in again (`askToBeLetInAgain(withPasskey:)`).
+    public var canAskAgain = false
     public init(since: Date?, canStillRead: Bool) { self.since = since; self.canStillRead = canStillRead }
     public init(since: Date?, canStillRead: Bool, canUsePasskey: Bool) {
         self.init(since: since, canStillRead: canStillRead)
@@ -997,6 +999,10 @@ public enum SuggestionAnswer: Sendable, Equatable {
     func setAsideAndContinue() async
     /// Leaves the library on this device. Records that never reached a home are kept aside.
     func leave() async
+    /// This device was removed, and asks the same library to let it in again, with a new key: from `.removed`, or from the
+    /// open library once its home says so (`ColophonSession.removedAtHome`). It ends in `.waiting`, or with the library
+    /// open when `withPasskey` and the person's passkey lets it in at once. Nothing written here is deleted.
+    func askToBeLetInAgain(withPasskey: Bool) async
     /// Asks to join the library named by `address` (`<library ID> <home address>`, as Copy Library Address and the
     /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
     /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).

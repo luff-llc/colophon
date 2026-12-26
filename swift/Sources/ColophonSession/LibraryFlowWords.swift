@@ -120,13 +120,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         return ("This is your library from another device", lines)
     }
-    func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
+    func removed(_ removed: RemovedDevice) -> (title: String, lines: [String]) {
         var title = "\(capitalThisDevice) was removed from your library"
         if let since = removed.since { title += " \(Self.onDay(since))" }
         var lines: [String] = []
         if removed.canUsePasskey {
             lines.append("If that was a mistake, use your library’s passkey to come back: \(thisDevice) gets a new key, and the passkey lets it in.")
-        } else if canAskAnotherDevice {
+        } else if removed.canAskAgain {
             lines.append("You can ask a device that has your library to let \(thisDevice) back in.")
         }
         let stays = removed.canStillRead ? "What is already here stays on \(thisDevice). " : ""

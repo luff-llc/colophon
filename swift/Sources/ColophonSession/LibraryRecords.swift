@@ -33,6 +33,25 @@ struct LibraryRecords: Sendable {
         return (records, entries)
     }
 
+    /// The furthest entry of the history here that one of the library's homes signed for: a home that serves less of the
+    /// history, or another one, serves what it did not have.
+    @concurrent static func homeHead(_ location: StorageLocation, now: Date) async throws -> KnownHead? {
+        struct Signed: Decodable {
+            struct Position: Decodable { let seq: UInt64; let digest: String }
+            let authority: Position
+        }
+        let medium = try location.resolve()
+        let files = try DeviceAuthorityCopy.files(in: medium, entries: medium.listing())
+        guard let report = try DeviceAuthorityCopy.verify(files, now: now), report.kind == .ok else { return nil }
+        let heads = files.filter { $0.key.hasPrefix("heads/") }.values.compactMap { bytes -> KnownHead? in
+            guard let fields = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any], let text = fields["body"] as? String,
+                  let body = Data(base64Encoded: text), let head = try? JSONDecoder().decode(Signed.self, from: body).authority,
+                  head.seq >= 1, head.seq <= UInt64(report.branch.count), report.branch[Int(head.seq - 1)] == head.digest else { return nil }
+            return KnownHead(seq: head.seq, digest: head.digest)
+        }
+        return heads.max { $0.seq < $1.seq }
+    }
+
     /// The credential IDs of the passkeys of `rp` that this device's copy of the library history names as current
     /// controllers. The device needs no key to read them: the history is public within the library and verified here
     /// by the core. Empty when there are none or the history does not verify, so the caller falls back to offering

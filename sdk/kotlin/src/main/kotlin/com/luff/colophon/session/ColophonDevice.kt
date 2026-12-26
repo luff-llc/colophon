@@ -119,8 +119,13 @@ class DeviceApp(
     /** Opens the records of a library this app left, to ask it again. */
     internal suspend fun rejoin(session: ColophonSession) = session.rejoin(memberKeys)
 
+    /** Whether this app can go on with a new key once its library removed the one it has. */
+    internal val canReplaceMemberKey: Boolean get() = memberKeys is ReplaceableKeyProvider
+
     /** This app was removed and has left: it goes on with a new key. */
-    internal suspend fun replaceMemberKey() { (memberKeys as? ReplaceableKeyProvider)?.replace() }
+    internal suspend fun replaceMemberKey() {
+        (memberKeys as? ReplaceableKeyProvider ?: throw KeyCustodyException.Unsupported()).replace()
+    }
 
     internal fun configuration(note: DeviceNote?, owner: AsyncKeyProvider, home: HomeConfiguration? = note?.home?.let {
         HomeConfiguration(it, note.homeLabel, transport = homeTransport) }, recoveryKeys: AsyncKeyProvider? = null,
