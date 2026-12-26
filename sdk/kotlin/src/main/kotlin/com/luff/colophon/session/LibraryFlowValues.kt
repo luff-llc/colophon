@@ -50,6 +50,11 @@ sealed class LibraryFlowNotice {
     data object CannotLetIn : LibraryFlowNotice()
     /** The checks on the two devices haven't been compared yet ([DeviceLibraryFlow.confirmCheck]). */
     data class CompareCheckFirst(val name: String) : LibraryFlowNotice()
+    /**
+     * The person said that this phone, which asked by a short code, and the other device show different checks: it stopped
+     * asking. [keptLibrary]: it has a library of its own, which is as it was.
+     */
+    data class JoiningCheckDiffered(val keptLibrary: Boolean) : LibraryFlowNotice()
     /** More than ten minutes passed since [name]'s request was read: it is read again before anyone is let in. */
     data class CheckTooLate(val name: String) : LibraryFlowNotice()
     /** [name]'s request was turned down on another device: only a new one from it can be allowed. */

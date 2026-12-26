@@ -49,6 +49,8 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
     /** What the home said about the request [code]. [kept]: it holds the request, so the library's devices list it. */
     class AtHome(val code: String, val kept: Boolean, val declinedAtMs: Long?)
     @Volatile private var atHome: AtHome? = null
+    /** The request the library's home says was allowed, while the person hasn't compared its check. */
+    @Volatile var letInCode: String? = null
 
     private val transport: HomeTransport get() = app().homeTransport ?: ownTransport
     private val ownTransport by lazy { HttpHomeTransport() }
@@ -62,7 +64,8 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
     /** [waiting] with what the home said about its request. */
     fun shown(waiting: LibraryFlowState.Waiting) = LibraryFlowState.Waiting(waiting.code, waiting.askedAtMs, waiting.address,
         waiting.cannotReachHome, atHome = said(waiting.code)?.kept ?: false, declinedAtMs = said(waiting.code)?.declinedAtMs,
-        answeredBy = codes.answeredBy(waiting.address.libraryId))
+        answeredBy = codes.answeredBy(waiting.address.libraryId), wasLetIn = waiting.code == letInCode,
+        comparesCheck = waiting.comparesCheck && said(waiting.code)?.declinedAtMs == null)
 
     /**
      * Puts this app's request in its library's home's inbox, so the library's devices see it without scanning, and reads
@@ -72,6 +75,8 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
      */
     suspend fun askAtHome(code: String, address: LibraryAddress) {
         val request = DeviceLibraryFlow.requestEnvelope(code) ?: return
+        // Let in already: the home lists it no more, and asking again would only list it once more.
+        if (code == letInCode) { atHome = null; return codes.deliver(request, address.libraryId) }
         val before = said(code)
         try {
             val held = if (before?.kept != true) null
@@ -91,7 +96,7 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
     /** The library is closed here: nothing of its requests stays on a screen. */
     fun clear() {
         joinRequests.value = listOf(); list.value = JoinRequestList.NOT_READ
-        atHome = null; answeredCodes.clear(); turnedDownCodes.clear(); codes.clear()
+        atHome = null; letInCode = null; answeredCodes.clear(); turnedDownCodes.clear(); codes.clear()
     }
 
     // Devices waiting at the home

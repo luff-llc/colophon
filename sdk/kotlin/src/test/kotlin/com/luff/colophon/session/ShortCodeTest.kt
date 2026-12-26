@@ -65,7 +65,7 @@ class ShortCodeTest {
             assertTrue(old.flow.confirmCheck(asking))
             old.flow.allow(asking)
             assertNull(old.flow.notice.value)
-            new.flow.checkAgain()
+            new.flow.joiningCheckMatches(new.waiting)
             assertIs<LibraryFlowState.Open>(new.flow.state.value, "${new.flow.notice.value}")
         } finally { phones.close() }
     }
@@ -87,7 +87,7 @@ class ShortCodeTest {
             new.online = true
             val typed = async { old.flow.letInByShortCode(code) }
             old.flow.awaitingCodeFrom.first { it != null }
-            assertEquals("Taupe on New phone", old.flow.awaitingCodeFrom.value)
+            assertEquals("New phone", old.flow.awaitingCodeFrom.value)
             assertNull(old.flow.letInByShortCode(code))
             assertEquals(LetInProblem.CodeNotFound, old.flow.letInProblem.value)
             watch.join()

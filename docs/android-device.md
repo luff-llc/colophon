@@ -62,7 +62,18 @@ flow.watchAnotherDevice(everyMs = 2_000) // while the code shows; once a device 
 flow.stopAskingAnotherDevice()          // Cancel
 ```
 
-The join that starts then is the one a typed address starts, and runs to its end when the screen that watched goes away.
+The join that starts then runs to its end when the screen that watched goes away; Cancel while the code still shows stops
+it. A home named the library, not the person, so nothing of it is stored or opened before the person said that both
+devices show the same:
+
+```kotlin
+if (waiting.comparesCheck) { /* They Match */ flow.joiningCheckMatches(waiting) /* They Don't Match */ flow.joiningCheckDiffers(waiting) }
+```
+
+`waiting.wasLetIn` says that only this answer is missing. The question stays after a restart, comes again for the request
+`askAgain` makes, and isn't asked where the address was typed or scanned, or came with a passkey or a purchase. They Don't
+Match stops asking and forgets the request. `existingLibraryRequest` has the same two fields and calls. Its
+`waiting()` is what `LibraryFlowWords.screen` takes.
 
 A library asked for beside the one here (`askForExistingLibrary`) has the same: `existingLibraryRequest` with `atHome`,
 `declinedAtMs` and `hasEnded(now)`, `checkExistingLibrary()`, `askAgainForExistingLibrary()` and `stopAskingForExistingLibrary()`. The words are

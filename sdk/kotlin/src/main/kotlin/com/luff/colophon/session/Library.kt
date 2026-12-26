@@ -166,9 +166,12 @@ class Library(
         return ticket
     }
 
-    /** Null when it isn't known before the library opens (this app holds two): the change goes into the one that opens. */
+    /**
+     * Null when it isn't known before the library opens: this app holds two, or a home named the one it asks for and the
+     * person hasn't compared the check. The change goes into the one that opens.
+     */
     private fun workingLibrary(): String? = flow.session?.libraryId ?:
-        if (flow.holdsTwoLibraries) null else try { app.notes.read()?.account } catch (_: Exception) { null }
+        if (flow.holdsTwoLibraries) null else try { app.notes.read()?.takeIf { it.asked?.mustCompare != true }?.account } catch (_: Exception) { null }
 
     /** Opens for what waits. Why it can't is in [LibraryOutbox.status] and the flow's state, so no one is told here. */
     private suspend fun openQuietly() { try { ready() } catch (_: LibraryUnavailable) {} }

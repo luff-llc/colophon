@@ -66,7 +66,7 @@ class DeviceAppsTest {
         if (step.effects.any { it is DeviceMachine.Effect.OpenLibrary }) {
             return when (val opening = ColophonDevice.openOwn(app, owner)) {
                 is OwnOpening.Opened -> Launch.Opened(opening.session)
-                OwnOpening.NotLetIn -> Launch.NotLetIn
+                is OwnOpening.NotLetIn -> Launch.NotLetIn
             }
         }
         return when (val state = step.state) {

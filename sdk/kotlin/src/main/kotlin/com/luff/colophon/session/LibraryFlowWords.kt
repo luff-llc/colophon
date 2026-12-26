@@ -76,12 +76,16 @@ class LibraryFlowWords(
             "Your library’s home says that a device with your library didn’t let $thisDevice in. If that was a mistake, ask again and allow the new request there. Or start over on $thisDevice."))
         else if (state.hasEnded(nowMs)) Screen("Your other device didn’t let $thisDevice in", listOf(
             "The request ended ${onDay(state.endsMs, nowMs)} before a device that has your library allowed it. Ask again for a new code, or stop asking."))
+        else if (state.wasLetIn && state.comparesCheck) Screen(Check.title, listOfNotNull(state.check,
+            "A library answered and says it let $thisDevice in. It opens here once you say that your other device shows the same.",
+            "If your other device shows anything else, or shows nothing like this, choose ${Check.differ}."))
         else Screen("Let $thisDevice in", listOfNotNull(state.answeredBy?.let { "“$it” answered $thisDevice’s code." }) + listOf(
             if (state.atHome) "On a device that has your library, open a LUFF app and choose Let a Device In in Library: $thisDevice is listed there. Or scan this code."
             else "On a device that has your library, open a LUFF app, choose Let a Device In in Library, and scan this code.",
             "On a computer that has your library’s key, run colophon approve with the request.",
             "Asked on ${moment(state.askedAtMs)}. The request can be allowed until ${moment(state.endsMs)}.") +
-            listOfNotNull(state.check?.let { "$capitalThisDevice is $it. If your other device shows anything else, don’t allow it there." },
+            listOfNotNull(state.check?.let { if (state.comparesCheck) "Your other device should show $it before it lets $thisDevice in. Choose ${Check.match} here when it does, and ${Check.differ} when it shows anything else."
+                else "$capitalThisDevice is $it. If your other device shows anything else, don’t allow it there." },
                 waitingOffline.takeIf { state.cannotReachHome }))
         is LibraryFlowState.ChooseLibrary -> Screen("Choose your library", listOf(
             "The LUFF apps on $thisDevice use different libraries. Choose the one $appName opens.") +
@@ -198,6 +202,13 @@ class LibraryFlowWords(
     /** A short code spelled out for a screen reader, one character at a time. */
     fun spokenCode(code: String): String = code.filter { it != '-' }.toList().joinToString(" ")
 
+    /** The person compares what both devices show: on the device that lets the other in, and on the one that joins by a short code. */
+    object Check {
+        const val title = "Do both devices show this?"
+        const val match = "They Match"                         // joiningCheckMatches(shown), or confirmCheck(asking)
+        const val differ = "They Don’t Match"                  // joiningCheckDiffers(shown), or checksDiffer(asking)
+    }
+
     /** Let a Device In: the devices waiting at the home, and a short code. */
     object LetIn {
         const val waitingTitle = "Asking to join"
@@ -263,6 +274,9 @@ class LibraryFlowWords(
             if (kind.sent) "" else " It gets in once $thisDevice syncs."
         LibraryFlowNotice.CannotLetIn -> "Only a device that can change your library’s keys lets another device in. Use the device where you made your library, or its passkey."
         is LibraryFlowNotice.CompareCheckFirst -> "Not let in yet. First check that “${kind.name}” shows the same as $thisDevice."
+        is LibraryFlowNotice.JoiningCheckDiffered -> "The two devices didn’t show the same, so $thisDevice stopped asking. " +
+            (if (kind.keptLibrary) "Your library here is as it was. " else "") +
+            "Don’t let $thisDevice in on the other device. To try again, scan $thisDevice’s code with the other device’s camera."
         is LibraryFlowNotice.CheckTooLate -> "“${kind.name}” wasn’t let in: more than 10 minutes passed. Choose Let a Device In and start again."
         is LibraryFlowNotice.RequestTurnedDown -> "“${kind.name}” wasn’t let in: another device turned this request down. To let it in, ask again there and allow the new request."
         is LibraryFlowNotice.AskedAnew -> "“${kind.name}” has asked again. Nothing was answered: look at the new request first."
@@ -307,8 +321,8 @@ class LibraryFlowWords(
         const val copyAddress = "Copy Address"
         const val allow = "Let In"
         const val refuse = "Don’t Let In"
-        const val checksMatch = "They Match"                   // confirmCheck(asking)
-        const val checksDiffer = "They Don’t Match"            // checksDiffer(asking)
+        const val checksMatch = Check.match                    // confirmCheck(asking)
+        const val checksDiffer = Check.differ                  // checksDiffer(asking)
         const val scan = "Scan Code"
         const val pasteCode = "Paste Code"
         const val checkCode = "Check Code"

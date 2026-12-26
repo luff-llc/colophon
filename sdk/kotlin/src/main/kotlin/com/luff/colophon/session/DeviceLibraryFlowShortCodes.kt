@@ -2,7 +2,9 @@ package com.luff.colophon.session
 
 import com.luff.colophon.accountShownName
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
@@ -37,6 +39,10 @@ internal class DeviceLibraryShortCodes(private val flow: DeviceLibraryFlow, priv
     private class Answered(val meeting: Open, val library: String, val from: String) { @Volatile var delivered = false }
     @Volatile private var answered: Answered? = null
 
+    /** The join an answer started, for as long as the code still shows: until then Cancel stops it. */
+    private class Joining(val job: Job, val library: String)
+    private val joining = AtomicReference<Joining?>(null)
+
     private val place: String? get() = HomeInbox.meetingPlace(settings.homeFor("0".repeat(64)))
     private suspend fun close(open: Open) = HomeInbox.closeMeeting(open.id, open.place, transport = transport())
 
@@ -45,15 +51,15 @@ internal class DeviceLibraryShortCodes(private val flow: DeviceLibraryFlow, priv
     /** Opens a meeting under a new code. The code shown before, if any, is closed. */
     suspend fun show() {
         val place = place ?: throw SessionError.NoHome()
-        stop()
+        drop()
         // A code already showing elsewhere is taken (409): another one is drawn.
         repeat(3) {
             val code = HomeInbox.newCode()
             val id = HomeInbox.meetingId(code) ?: return@repeat
             try {
-                val opened = HomeInbox.openMeeting(id, app().memberLabel, place, transport = transport())
+                val opened = HomeInbox.openMeeting(id, app().deviceLabel, place, transport = transport())
                 meeting.set(Open(id, place))
-                anotherDevice.value = AnotherDeviceCode(code, opened.endsMs)
+                anotherDevice.value = AnotherDeviceCode(code, minOf(opened.endsMs, settings.now() + LASTS_MS))
                 return
             } catch (e: HomeInbox.Failure.Refused) { if (e.status != 409) throw e }
         }
@@ -73,7 +79,10 @@ internal class DeviceLibraryShortCodes(private val flow: DeviceLibraryFlow, priv
                 val target = LibraryAddress.parse("${answer.account} ${answer.home}") ?: return ended(open)
                 if (!meeting.compareAndSet(open, null)) return
                 // The screen that watches goes away as soon as the join starts: its cancellation must not cancel the join.
-                withContext(NonCancellable) { join(open, target, accountShownName(answer.from)) }
+                val job = flow.begin { join(open, target, accountShownName(answer.from)) }
+                joining.set(Joining(job, target.libraryId))
+                job.start()
+                job.join()
                 return
             }
             if (meeting.get() !== open) return
@@ -87,6 +96,8 @@ internal class DeviceLibraryShortCodes(private val flow: DeviceLibraryFlow, priv
         val answer = Answered(open, target.libraryId, from)
         answered = answer
         val asked = flow.askAnswered(target)
+        // From here the screen shows what was asked, with its own way to stop.
+        if (joining.getAndSet(null) == null) return
         anotherDevice.value = null
         if (!asked && answered === answer) { answered = null; close(open) }
     }
@@ -95,11 +106,24 @@ internal class DeviceLibraryShortCodes(private val flow: DeviceLibraryFlow, priv
         if (meeting.compareAndSet(open, null)) anotherDevice.value = anotherDevice.value?.copy(hasEnded = true)
     }
 
-    /** Cancel: the code no longer finds this device. */
-    suspend fun stop() {
+    /** The code no longer finds this device, before another way to the library begins. */
+    suspend fun drop() {
         val open = meeting.getAndSet(null)
+        val started = joining.getAndSet(null)
+        started?.job?.cancel()
         anotherDevice.value = null
         open?.let { close(it) }
+        if (started != null) stopWaiting()
+    }
+
+    /** Cancel. The answer may have come while the code still showed: then what it asked for is given up too. */
+    suspend fun stop() = withContext(NonCancellable) {
+        joining.getAndSet(null)?.let {
+            it.job.cancelAndJoin()
+            flow.stopAsking(it.library)
+            stopWaiting()
+        }
+        drop()
     }
 
     /** The device that answered this one's code with [library]. */
@@ -135,10 +159,12 @@ internal class DeviceLibraryShortCodes(private val flow: DeviceLibraryFlow, priv
         val open = Open(id, place)
         var awaiting = false
         val request = try {
+            // However long the home says: a code lasts ten minutes.
+            val last = settings.now() + LASTS_MS
             var met = HomeInbox.answerMeeting(id, account, home, app().deviceLabel, place, transport = transport())
             awaiting = true
             awaitingCodeFrom.value = accountShownName(met.label)
-            while (met.request == null && met.endsMs > settings.now()) {
+            while (met.request == null && minOf(met.endsMs, last) > settings.now()) {
                 delay(REQUEST_CHECK_MS)
                 met = HomeInbox.readMeeting(id, place, transport = transport())
             }
@@ -159,5 +185,9 @@ internal class DeviceLibraryShortCodes(private val flow: DeviceLibraryFlow, priv
         return flow.read(P256.base64url(request), RequestSource.RELAYED)
     }
 
-    private companion object { const val REQUEST_CHECK_MS = 2_000L }
+    private companion object {
+        const val REQUEST_CHECK_MS = 2_000L
+        /** How long a code lasts (`inbox::MEETING_LIFETIME_MS`). */
+        const val LASTS_MS = 10 * 60_000L
+    }
 }

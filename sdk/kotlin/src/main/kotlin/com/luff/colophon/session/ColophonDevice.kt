@@ -37,13 +37,18 @@ data class DeviceNote(val account: String, val home: String?, val homeLabel: Str
 
 /**
  * This app's request to join the library of its [DeviceNote], kept with the note from its first write: one write makes it,
- * puts a new one in its place or gives it up. [code]: the signed request as one base64url line.
+ * puts a new one in its place or gives it up. [code]: the signed request as one base64url line. [comparesCheck]: a home's
+ * meeting place named the library, so nothing of it is stored or opened before the person said that both devices show the
+ * same ([compared], for this request).
  */
-data class JoinAsked(val code: String, val askedAtMs: Long) {
-    internal fun fields(): Map<String, Any?> = mapOf("code" to code, "askedAtMs" to askedAtMs)
+data class JoinAsked(val code: String, val askedAtMs: Long, val comparesCheck: Boolean = false, val compared: Boolean = false) {
+    /** The person hasn't said yet that both devices show the same. */
+    val mustCompare: Boolean get() = comparesCheck && !compared
+    internal fun fields(): Map<String, Any?> = mapOf("code" to code, "askedAtMs" to askedAtMs, "comparesCheck" to comparesCheck, "compared" to compared)
     internal companion object {
         fun of(o: Map<String, Any?>?): JoinAsked? {
-            return JoinAsked(o?.string("code") ?: return null, o.long("askedAtMs") ?: return null)
+            return JoinAsked(o?.string("code") ?: return null, o.long("askedAtMs") ?: return null,
+                o["comparesCheck"] as? Boolean ?: return null, o["compared"] as? Boolean ?: return null)
         }
     }
 }
@@ -89,11 +94,11 @@ interface DeviceSibling {
 
 /** What an app answers another LUFF app on the device; the platform transport calls it after checking the caller. */
 class DeviceSiblingAnswers(private val notes: DeviceNoteStore, private val medium: RecordMedium, private val now: () -> Long = { System.currentTimeMillis() }) {
-    /** The request this app may still wait on is its own. */
-    fun note(): DeviceNote? = notes.read()?.copy(asked = null)
+    /** The request this app may still wait on is its own, and a library the person hasn't confirmed yet is not one this phone is in. */
+    fun note(): DeviceNote? = notes.read()?.takeIf { it.asked?.mustCompare != true }?.copy(asked = null)
     fun authority(account: String): Map<String, ByteArray> =
         // The records say which library they are. An app that moved on from it still tells the others what became of it.
-        if (notes.read() != null) DeviceAuthority.files(medium, account, now()) else mapOf()
+        if (note() != null) DeviceAuthority.files(medium, account, now()) else mapOf()
 }
 
 /**
@@ -150,7 +155,8 @@ class DeviceApp(
 /** What [ColophonDevice.openOwn] found: this app's library open, or this app not let in yet. */
 internal sealed class OwnOpening {
     class Opened(val session: ColophonSession) : OwnOpening()
-    data object NotLetIn : OwnOpening()
+    /** [letIn]: its home says it was, and the person hasn't compared the check yet ([JoinAsked.mustCompare]): nothing was stored. */
+    class NotLetIn(val letIn: Boolean = false) : OwnOpening()
 }
 
 /**
@@ -206,19 +212,20 @@ object ColophonDevice {
      */
     internal suspend fun openOwn(app: DeviceApp, owner: AsyncKeyProvider): OwnOpening {
         val known = app.notes.read() ?: throw SessionError.DestinationChanged()
+        if (known.asked?.mustCompare == true) return OwnOpening.NotLetIn(letIn = isLetIn(app, known, known.asked))
         val siblings = answers(app).siblings
         val note = caughtUp(app, known, siblings)
         if (DeviceAuthority.localLibrary(app.medium, app.now()) == null) {
             val home = note.home ?: run {
                 adoptAuthority(app, note, siblings)
-                return OwnOpening.NotLetIn
+                return OwnOpening.NotLetIn()
             }
             // Let in from another device meanwhile: the home serves this app's own key the history.
             val join = ColophonJoin.recovery(app.configuration(note, owner), note.account, home)
             // The note says which request is asked now; the records follow it.
             note.asked?.let { asked -> DeviceLibraryFlow.requestEnvelope(asked.code)?.let { OwnRequest.keep(it, app.medium, join.memberId()) } }
             when (val history = join.fetchDeviceHistory()) {
-                is JoinHistory.NotAdmitted -> return OwnOpening.NotLetIn
+                is JoinHistory.NotAdmitted -> return OwnOpening.NotLetIn()
                 is JoinHistory.Admitted -> {
                     // Given up or asked anew while its home answered: that stands.
                     if (app.notes.read() != note) throw SessionError.DestinationChanged()
@@ -234,10 +241,18 @@ object ColophonDevice {
             }
         }
         val session = restore(app, app.configuration(note, owner), note)
-        if (session.phase == SessionPhase.WaitingForApproval) { session.shutdown(); return OwnOpening.NotLetIn }
+        if (session.phase == SessionPhase.WaitingForApproval) { session.shutdown(); return OwnOpening.NotLetIn() }
         // Let in and open: nothing waits any more.
         if (note.asked != null && !app.notes.replace(note, note.copy(asked = null))) { session.shutdown(); throw SessionError.DestinationChanged() }
         return OwnOpening.Opened(session)
+    }
+
+    /** Whether the library's home lets this app read, asked without keeping anything of what it answers. */
+    private suspend fun isLetIn(app: DeviceApp, note: DeviceNote, asked: JoinAsked): Boolean {
+        val home = note.home ?: return false
+        val join = ColophonJoin.recovery(app.configuration(note, NoOwner), note.account, home)
+        DeviceLibraryFlow.requestEnvelope(asked.code)?.let { OwnRequest.keep(it, app.medium, join.memberId()) }
+        return join.fetchDeviceHistory() is JoinHistory.Admitted
     }
 
     /** The first verified history another app holds for a library without a home, stored here; false when none has one. */
@@ -266,6 +281,8 @@ object ColophonDevice {
      */
     suspend fun letIn(app: DeviceApp, passkey: PasskeyAuthenticator, owner: (OwnerPasskey) -> AsyncKeyProvider): ColophonSession {
         val note = app.notes.read() ?: throw SessionError.DestinationChanged()
+        // A library a home named: the person compares the check first, whatever keys that library says are its own.
+        if (note.asked?.mustCompare == true) throw SessionError.DestinationChanged()
         if (DeviceAuthority.localLibrary(app.medium, app.now())?.let { it != note.account } == true)
             throw SessionError.DestinationChanged()
         val home = note.home
@@ -416,9 +433,10 @@ object ColophonDevice {
     /**
      * Asks the library at [address] to let this app in from another device: the note names that library, and the
      * signed request is returned for Let a Device In or `colophon approve` (one base64url line). [open] finds this app
-     * admitted once it is; [leave] forgets the request.
+     * admitted once it is; [leave] forgets the request. [comparesCheck]: a home's meeting place gave the address, not the
+     * person ([JoinAsked.comparesCheck]).
      */
-    suspend fun askToJoin(app: DeviceApp, address: LibraryAddress): ByteArray {
+    suspend fun askToJoin(app: DeviceApp, address: LibraryAddress, comparesCheck: Boolean = false): ByteArray {
         if (app.notes.read() != null || hasAuthority(app.medium)) throw SessionError.DestinationChanged()
         val home = HomeConfiguration(address.home, "", transport = app.homeTransport)
         if (!home.isAllowed) throw SessionError.InsecureHome()
@@ -427,7 +445,7 @@ object ColophonDevice {
         val stored = try { app.medium.read(OwnRequest.path(app.memberKeyId())) } catch (_: StorageException) { null }
             ?.takeIf { raw -> OwnRequest.account(raw) == note.account && (DeviceLibraryFlow.requestEnd(raw) ?: 0) > app.now() }
         val request = stored ?: newRequest(app, note)
-        app.notes.write(note.copy(asked = JoinAsked(P256.base64url(request), app.now())))
+        app.notes.write(note.copy(asked = JoinAsked(P256.base64url(request), app.now(), comparesCheck)))
         OwnRequest.keep(request, app.medium, app.memberKeyId())
         return request
     }
@@ -447,10 +465,18 @@ object ColophonDevice {
     internal suspend fun askAgain(app: DeviceApp, code: String): Boolean {
         val note = waitingOn(app, code) ?: return false
         val request = newRequest(app, note)
-        if (!app.notes.replace(note, note.copy(asked = JoinAsked(P256.base64url(request), app.now())))) return false
+        // It has another check, so an answer about the earlier one doesn't count for it.
+        val asked = JoinAsked(P256.base64url(request), app.now(), comparesCheck = note.asked?.comparesCheck == true)
+        if (!app.notes.replace(note, note.copy(asked = asked))) return false
         // The note has it: records that can't take it now take it when the app next looks.
         try { OwnRequest.keep(request, app.medium, app.memberKeyId()) } catch (_: StorageException) {}
         return true
+    }
+
+    /** The person said that both devices show the check of the request [code]. False, and nothing changed: this app doesn't wait on it any more. */
+    internal fun checkMatches(app: DeviceApp, code: String): Boolean {
+        val note = waitingOn(app, code) ?: return false
+        return app.notes.replace(note, note.copy(asked = note.asked?.copy(compared = true)))
     }
 
     /** Gives up the request [code] and the library it asks for, in one write. False, and nothing changed: this app doesn't wait on [code] any more. */
