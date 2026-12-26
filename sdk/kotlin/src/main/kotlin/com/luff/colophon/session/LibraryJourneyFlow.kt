@@ -654,16 +654,19 @@ internal class LibraryJourneyFlow(
     /** Lets this app into the library at [target] with its passkey, beside the one it has. */
     suspend fun joinWithPasskey(target: LibraryAddress): LibraryPair {
         val own = ownLibrary(target)
-        val app = joining(target.libraryId)
-        val before = app.notes.read()
-        val attempt = DeviceNote(target.libraryId, target.home, settings.homeLabel, before?.takeIf { it.home == target.home }?.passkey)
-        app.notes.write(attempt)
-        val session = try { signIn(app) } catch (e: Exception) {
-            // A request this app still waits on stays as it was asked.
-            if (before?.asked != null) app.notes.replace(attempt, before)
-            throw e
-        }
-        return joined(own, app, session)
+        val noted = joining(target.libraryId)
+        val before = noted.notes.read()
+        // A request this app still waits on stays noted as it was asked until this app is in, also when it is stopped at a prompt.
+        val app = if (before?.asked == null) noted else keptApp(target.libraryId, NoteOfOneAttempt())
+        app.notes.write(DeviceNote(target.libraryId, target.home, settings.homeLabel, before?.takeIf { it.home == target.home }?.passkey))
+        return joined(own, app, signIn(app))
+    }
+    /** The note of a sign-in that may not get in: nothing of it outlives the attempt. */
+    private class NoteOfOneAttempt : DeviceNoteStore {
+        private var note: DeviceNote? = null
+        @Synchronized override fun read() = note
+        @Synchronized override fun write(note: DeviceNote) { this.note = note }
+        @Synchronized override fun clear() { note = null }
     }
     private suspend fun signIn(app: DeviceApp): ColophonSession =
         (if (ColophonDevice.hasAuthority(app.medium)) quietly { ColophonDevice.openOwn(app, libraryOwner(app)) as? OwnOpening.Opened }?.session else null)
@@ -729,7 +732,7 @@ internal class LibraryJourneyFlow(
         if (!usable || note == null || library != note.account) throw SessionError.NotReady()
         earlierNotes.write(original.notes.read() ?: DeviceNote(own, null, "", null))
         original.notes.write(note)
-        app.notes.clear()
+        joining(note.account).notes.clear()
         askedFile.delete()
         _asked.value = null
         return LibraryPair(own, library)

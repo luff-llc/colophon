@@ -173,6 +173,13 @@ class JoinCheckTest {
             new.online = false
             new.flow.useExistingLibrary(address)
             new.online = true
+            // Stopped by the system in the middle of the next one, as by a crash: nothing runs that could put the note back.
+            class Stopped : Error()
+            var stopped = false
+            new.before = { stopped = true; throw Stopped() }
+            try { new.flow.useExistingLibrary(address) } catch (_: Stopped) {}
+            new.before = {}
+            assertTrue(stopped)
             new.launch().start()
             new.flow.checkExistingLibrary()
             assertTrue(request().comparesCheck && request().wasLetIn)
