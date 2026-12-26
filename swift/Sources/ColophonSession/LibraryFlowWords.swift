@@ -189,7 +189,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         if let check = waiting.check {
             lines.append(waiting.comparesCheck
-                ? "Your other device shows \(check) before it lets \(thisDevice) in. Choose \(Check.match) here when it does, and \(Check.differ) when it shows anything else."
+                ? "Your other device should show \(check) before it lets \(thisDevice) in. Choose \(Check.match) here when it does, and \(Check.differ) when it shows anything else."
                 : "\(capitalThisDevice) is \(check). If your other device shows anything else, don’t allow it there.")
         }
         if let ends = waiting.ends { lines.append("This request ends \(Self.when(ends, now: now)).") }

@@ -235,11 +235,12 @@ public struct DeviceKeychain: Sendable {
     }
 
     /// `new` takes the place of the request that ended or was declined, for every app here. Another app may have asked
-    /// again already: its request stands. A check compared before was the earlier request's, so it is compared again.
+    /// again already: its request stands. So does a library that an app here opened since, which has no request any more.
+    /// A check compared before was the earlier request's, so it is compared again.
     func askAgain(for id: String, ended: Data?, new: Data) throws {
         try changeNote { note in
             guard var asked = note.selected, asked.account == id else { throw SessionError.destinationChanged }
-            guard asked.joiningRequest == nil || asked.joiningRequest == ended else { return }
+            guard let ended, asked.joiningRequest == ended else { return }
             asked.joiningRequest = new
             if asked.comparesCheck == true || asked.comparedCheck == true {
                 asked.comparesCheck = true

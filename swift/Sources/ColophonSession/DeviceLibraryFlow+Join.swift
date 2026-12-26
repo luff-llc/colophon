@@ -244,7 +244,7 @@ extension DeviceLibraryFlow {
             return
         }
         guard canUseAnotherLibrary else { return unavailableAction() }
-        await switchLibrary(to: target)
+        await switchLibrary(to: target, comparesCheck: false) // the person gave the address
     }
 
     /// Whether `text` has the shape of a library address (`<library ID> <https home>`), for a screen to check as it is typed.
@@ -254,7 +254,7 @@ extension DeviceLibraryFlow {
     /// kept library of a bring-in does), so once this device is let in the journey offers to bring them in, and a
     /// join that fails or is given up only selects the earlier library again. Nothing is moved or set aside.
     /// `comparesCheck`: the address came from a home's meeting place, so nothing opens before `joiningCheckMatches`.
-    func switchLibrary(to target: (account: String, home: URL), comparesCheck: Bool = false) async {
+    func switchLibrary(to target: (account: String, home: URL), comparesCheck: Bool) async {
         var previous: (library: String, records: String)?
         await manage { session in
             // The selected library is the open one, or, while a journey works on the earlier library, the kept one: a

@@ -311,6 +311,55 @@ import Testing
         await world.lock()
     }
 
+    /// The request was declined, asked again and let in on one app. Another app here that still shows the declined one
+    /// asks for nothing: the library stays open, and nobody is asked about a check no device shows.
+    @Test func askingAgainOnAStaleScreenKeepsTheOpenLibrary() async throws {
+        let world = try await World()
+        let (asking, first) = try await world.meet()
+        await world.owner.checkDoesNotMatch(of: asking)
+        let sibling = world.sibling()
+        await sibling.start()
+        await sibling.checkAgain()
+        #expect(try Self.waiting(sibling).declined != nil)
+        try await Task.sleep(for: .milliseconds(1100)) // a request's time is in whole seconds
+        await world.joiner.checkAgain()
+        await world.joiner.askAgain()
+        let second = try Self.waiting(world.joiner)
+        #expect(second.code != first.code)
+        await world.joiner.joiningCheckMatches(second)
+        let again = try #require(await world.owner.read(code: second.code, from: .relayed), "\(String(describing: world.owner.letInProblem))")
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: again)))
+        await world.joiner.checkAgain()
+        #expect(world.joiner.journey?.pair.kept == world.library, "\(world.joiner.state)")
+        let opened = try #require(try world.joinerApp.keychain.account())
+        #expect(opened.joiningRequest == nil && opened.comparedCheck == nil)
+
+        await sibling.askAgain()
+        let after = try #require(try world.joinerApp.keychain.account(), "still the library this device is in")
+        #expect(after.account == world.library && after.joiningRequest == nil && after.comparesCheck != true)
+        #expect(sibling.session?.libraryID == world.library, "\(sibling.state)")
+        await sibling.session?.lock()
+        await world.lock()
+    }
+
+    /// Any app here answers for all of them until the library opens: Stop Asking counts after an early They Match too, and
+    /// an answer to a request that isn't asked any more counts for nothing.
+    @Test func anyAppStopsAskingUntilTheLibraryOpens() async throws {
+        let world = try await World()
+        let (asking, waiting) = try await world.meet()
+        let sibling = world.sibling()
+        await sibling.start()
+        await world.joiner.joiningCheckMatches(waiting)
+        #expect(try world.joinerApp.keychain.account()?.account == world.library)
+        await sibling.stopWaiting()
+        #expect(try world.joinerApp.keychain.account()?.account == world.own)
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        await world.joiner.checkAgain()
+        #expect(world.joiner.session?.libraryID == world.own, "\(world.joiner.state)")
+        await sibling.session?.lock()
+        await world.lock()
+    }
+
     /// Let in, and the app is closed before the person compared: the question is still there, and nothing was kept.
     @Test func letInBeforeComparingStillAsksAfterARelaunch() async throws {
         let world = try await World()
@@ -359,6 +408,8 @@ import Testing
         #expect(second.comparesCheck && second.declined == nil && second.check != first.check)
         await world.joiner.joiningCheckMatches(first)
         #expect(try Self.waiting(world.joiner).comparesCheck)
+        await world.joiner.joiningCheckDiffers(first)
+        #expect(try Self.waiting(world.joiner).code == second.code)
         await world.lock()
     }
 
@@ -614,7 +665,7 @@ import Testing
         await world.joiner.useLibrary(address: try #require(world.owner.libraryAddress))
         let code = try Self.waiting(world.joiner).code
         _ = try #require(await world.owner.read(code: code, from: .relayed))
-        await world.owner.switchLibrary(to: (account: world.own, home: try #require(URL(string: "https://elsewhere.example"))))
+        await world.owner.switchLibrary(to: (account: world.own, home: try #require(URL(string: "https://elsewhere.example"))), comparesCheck: false)
         #expect(world.owner.pendingApproval == nil)
         if case .waiting = world.owner.state { await world.owner.stopWaiting() }
         #expect(world.owner.session?.libraryID == world.library, "\(world.owner.state)")

@@ -124,7 +124,7 @@ import Testing
         guard case .waiting(let waiting) = screen(flow) else { Issue.record("not waiting: \(flow.state)"); return }
         #expect(waiting.approvers == ["Sam’s iPad"] && waiting.link != nil)
         #expect(words.waiting(waiting).lines == ["Open Tawny on Sam’s iPad, choose Let a Device In in Library, and point it at this code.",
-                                                 "Your other device shows K7QF 9M2T XC4D before it lets this iPhone in. Choose They Match here when it does, and They Don’t Match when it shows anything else."])
+                                                 "Your other device should show K7QF 9M2T XC4D before it lets this iPhone in. Choose They Match here when it does, and They Don’t Match when it shows anything else."])
         await flow.checkAgain()
         #expect(screen(flow) == .waiting(waiting), "still waiting until the other device allows")
         flow.approveFromOtherDevice()

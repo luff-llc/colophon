@@ -125,7 +125,7 @@ public struct DeviceRequest: Sendable {
         if note.home == nil, session.hasUsableContent, session.batchTask != nil {
             await session.flushExternalChanges()
         }
-        guard try app.keychain.selected()?.account == note.account else {
+        guard let current = try app.keychain.selected(), current.account == note.account, current.comparesCheck != true else {
             session.stopSync()
             throw SessionError.destinationChanged
         }
@@ -133,9 +133,9 @@ public struct DeviceRequest: Sendable {
             session.stopSync()
             throw SessionError.notReady
         }
-        // Let in and open: no waiting screen of another app here may still stop this join.
-        if note.joiningRequest != nil {
-            do { try app.keychain.updateAccount(note.account) { $0.joiningRequest = nil } }
+        // Let in and open: no waiting screen of another app here may still stop this join or ask again.
+        if current.joiningRequest != nil || current.comparedCheck != nil {
+            do { try app.keychain.updateAccount(note.account) { $0.joiningRequest = nil; $0.comparedCheck = nil } }
             catch { session.stopSync(); throw error }
         }
         return .opened(session)
