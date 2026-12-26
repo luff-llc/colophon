@@ -161,7 +161,7 @@ fn a_change_is_heard_at_once_and_other_commands_run_beside_it() {
     g.run(&g.owner, &["revoke", status["members"][0]["memberId"].as_str().unwrap()]);
     assert_eq!(watch.ends(15), Some(3));
     let last = watch.line(1);
-    assert_eq!((&last["ok"], &last["reason"]), (&json!(false), &json!("notGranted")), "{last}");
+    assert_eq!((&last["ok"], &last["reason"]), (&json!(false), &json!("revoked")), "{last}");
 }
 
 /// Passes everything on to `port`, but no stream. While `down` it lets nothing through and answers like something that is

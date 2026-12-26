@@ -21,16 +21,16 @@ export class Device {
   static async make(options: {
     medium?: RecordMedium; member?: AsyncKeyProvider; owner?: AsyncKeyProvider; homes?: HomeConfiguration[]; createWithoutHome?: boolean;
     additional?: AdditionalController[]; namespaces?: string[]; services?: ServiceTerms[]; libraryNamespaces?: string[]; now?: () => number; history?: HistoryAccess; headQuorum?: number; secrets?: DeviceSecretStore;
-    privateStore?: PrivateStore; exchangeTimeMs?: number;
+    privateStore?: PrivateStore; exchangeTimeMs?: number; memberKind?: glue.AccountMemberKind; label?: string;
   } = {}): Promise<Device> {
     const medium = options.medium ?? new MemoryMedium();
     const member = options.member ?? await WebCryptoKeyProvider.generate();
     const owner = options.owner ?? await WebCryptoKeyProvider.generate();
     const session = new ColophonSession({
-      memberLabel: 'Test device', namespaces: options.namespaces ?? ['notes'], services: options.services, libraryNamespaces: options.libraryNamespaces, now: options.now, medium, privateStore: options.privateStore ?? new MemoryPrivateStore(),
+      memberLabel: options.label ?? 'Test device', namespaces: options.namespaces ?? ['notes'], services: options.services, libraryNamespaces: options.libraryNamespaces, now: options.now, medium, privateStore: options.privateStore ?? new MemoryPrivateStore(),
       keys: member, ownerController: owner, homes: options.homes ?? [], createWithoutHome: options.createWithoutHome ?? (options.homes === undefined),
       additionalControllers: options.additional ?? [], deviceSecrets: options.secrets ?? new MemoryDeviceSecrets(), history: options.history,
-      headQuorum: options.headQuorum, exchangeTimeMs: options.exchangeTimeMs,
+      headQuorum: options.headQuorum, exchangeTimeMs: options.exchangeTimeMs, memberKind: options.memberKind,
     });
     return new Device(medium, member, owner, session);
   }
@@ -56,13 +56,16 @@ export class SoftPasskey implements AsyncKeyProvider {
   }
   async sign(): Promise<Uint8Array> { throw new Error('a passkey signs no raw bytes'); }
   async sharedSecret(): Promise<SecretBytes> { throw new Error('a passkey agrees on no secret'); }
-  async assert(challenge: string, prfSalt?: Uint8Array): Promise<KeyAssertion> {
+  assert(challenge: string, prfSalt?: Uint8Array): Promise<KeyAssertion> { return this.answer(challenge, prfSalt); }
+  /** An answer that says only that someone was there, not who. */
+  assertUnverified(challenge: string): Promise<KeyAssertion> { return this.answer(challenge, undefined, 1); }
+  private async answer(challenge: string, prfSalt?: Uint8Array, flags = 5): Promise<KeyAssertion> {
     this.asked++;
     const sha = async (...parts: Uint8Array[]): Promise<Uint8Array> =>
       new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(parts.flatMap(p => [...p]))));
     const text = (value: string): Uint8Array => new TextEncoder().encode(value);
     const clientData = text(JSON.stringify({ challenge, origin: 'https://id.example.com', type: 'webauthn.get' }));
-    const authenticatorData = new Uint8Array([...await sha(text('id.example.com')), 5, 0, 0, 0, 0]);
+    const authenticatorData = new Uint8Array([...await sha(text('id.example.com')), flags, 0, 0, 0, 0]);
     const signed = new Uint8Array([...authenticatorData, ...await sha(clientData)]);
     const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, this.keys.privateKey, signed));
     // An authenticator answers in DER.
@@ -76,6 +79,7 @@ export class SoftPasskey implements AsyncKeyProvider {
     return { signature: new Uint8Array([0x30, body.length, ...body]), authenticatorData, clientData,
       prf: prfSalt && SecretBytes.adopt(await sha(text('test-prf'), prfSalt)) };
   }
+  async prf(salt: Uint8Array): Promise<SecretBytes> { return (await this.assert('AAAA', salt)).prf!; }
 }
 
 /** The number of admitted records in a namespace's fold (`view_json`). */
@@ -175,6 +179,17 @@ export class RelayHome {
         return answer;
       },
     };
+  }
+  /** The transport to anything at this relay's origin, such as its meeting place, and to the library's place on it. */
+  originTransport(): HomeTransport {
+    const inner = new FetchHomeTransport({ allowingLoopbackHttp: true }), library = this.transport();
+    const from = new URL(this.base).origin, to = new URL(this.host.local(this.port)).origin;
+    return { send: async (request, signal) => {
+      if (request.url.startsWith(this.base)) return library.send(request, signal);
+      await this.touch();
+      assert(request.url.startsWith(`${from}/`), `a request for another host: ${request.url}`);
+      return inner.send({ ...request, url: to + request.url.slice(from.length) }, signal);
+    } };
   }
   /** This relay's door (`POST /v1/provision`) as this runtime reaches it. */
   get door(): string { return this.host.local(this.port).replace(/\/v1\/libraries\/home$/, '/v1/provision'); }
