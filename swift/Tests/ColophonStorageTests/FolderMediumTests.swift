@@ -323,7 +323,7 @@ struct FolderMediumTests {
     }
 
     /// Handed no loose records, a run merges the packs that are there and packs none: apps that can't read a pack may share
-    /// the folder (`mayPack`). The merged pack is one any build that read the small ones reads.
+    /// the folder (`SessionWorker.makesPacks`). The merged pack is one any build that read the small ones reads.
     @Test func aRunHandedNoLooseRecordsOnlyMerges() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let medium = FolderMedium(folder: root, coordinated: false)

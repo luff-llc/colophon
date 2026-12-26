@@ -10,6 +10,8 @@ In the same change that adds the entry:
 2. Make `needs` answer the new `READS` for the entry, and only for it. For a new field of an old entry, look for the field.
    What an older build reads must keep its number, or people are asked about devices that are fine.
 3. Add the case to `entries_ask_for_what_reads_them` in the same file.
+4. Leave `V1_ASKS` alone unless the 1.0 format itself changed (`reads` in `conformance/1.0/format.json`, the same number). It is
+   what every 1.0 library asks of a newcomer, whatever is in it; once the format is frozen it stays, and `READS` goes on without it.
 
 A debug build stops with an assertion when it folds an entry whose `needs` is above `READS`, so a new kind or operation that
 was not added here fails the first test that writes one. A new field of an old entry is not caught: that one is yours.
@@ -17,14 +19,16 @@ was not added here fails the first test that writes one. A new field of an old e
 A record isn't an entry, so `needs` never sees it. A new kind of record that older builds would show wrongly takes a level too,
 and whoever makes older builds show the library wrongly asks for it, in `Engine::left_behind`. For suggestions of several records
 (`GROUPS`, also what a chat app suggests in a 1.0 library) that is the person who accepts the first one in a section: a waiting one shows nowhere as fact, and an agent that suggests
-has nobody to ask. Only those who can open that section are named. A home reads no records, so none is asked of it. Until the 1.0
-format is frozen, `library_needs` asks newcomers for the newest level anyway; after that it must also ask for this one in a library
-that holds an accepted suggestion.
+has nobody to ask. Only those who can open that section are named. A home reads no records, so none is asked of it. A newcomer to a 1.0
+library is asked for `V1_ASKS`, which covers this one. A later level of this sort needs a rule of its own in `library_needs`.
 
 For a new storage format, give it a number as `PACKS` has, and write it only when `devices_read` answers true for that number:
 every current member, device or agent, is listed with it, on lists no older than `LIST_FRESH_MS` (24 hours).
 
 An entry that only takes access away must never wait for a reader: if a new one does, add its kind to `PendingAction::asks`.
+For a change of law `only_takes` decides, and only what is plainly less counts: each rule is the old one without the keys that
+went, and each grant and account is as it was or provably says less. One that does anything else beside is an ordinary change. So
+is taking out one of two owners who decide together: the other decides alone from then on, which is more than either had.
 
 What follows by itself:
 

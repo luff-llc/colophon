@@ -1286,7 +1286,8 @@ A home that can't read a change has to be updated first (exit 2, reason `homeNee
 is a change that only takes access away (`revoke`, `keys remove`, `homes remove`, an earlier end or
 less access, new keys after that): no device or app holds it up, and a home that can't read it is
 listed under `leavesBehind` with `home` true. `--leave-behind` goes ahead, and until that home is
-updated it takes neither this change nor a later one, and may still answer whoever lost access. New
+updated it takes neither this change nor a later one, and may still answer whoever lost access.
+Taking out one of two owners who decide together is no such change, since the other then decides alone. New
 keys that `sync` makes after a removal wait for nobody. `create` and
 `home add` ask the home before anything is made there, and stop with the same words.
 

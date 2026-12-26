@@ -412,7 +412,8 @@ JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its act
 * A change that only takes access away (someone's or something's access ends or gets less, a key goes, new keys after that) is
   held up by no device or app. Its list names only homes that can't read it (`home` is true, `isHome` in Swift and Kotlin):
   such a home takes neither this change nor a later one until it is updated, and may still answer whoever lost access. Say that,
-  and let the person go ahead as above. New keys the engine makes by itself (`beginUpkeep`) name nobody.
+  and let the person go ahead as above. New keys the engine makes by itself (`beginUpkeep`) name nobody. A change that does anything
+  else beside, or leaves a decision to fewer people (one of two owners who decide together goes), waits like any other.
 * Anything else an app writes by itself is left out when somebody would be left behind, and so is a waiting change that came due: it stays
   in `notices.waiting` for `enactChange`, and the next sync looks again. Never call `leaveBehind()` for it.
 * `homeBehind(action)`: the name of a home that can't read what an action writes. Finishing is refused with `unavailable` and
@@ -428,7 +429,7 @@ JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its act
   reached, or that hands over nothing or something broken, never sets it, however long that lasts.
 * `mayPack()`: whether every member, device or agent, reads the packed storage format by lists its homes gave in the last 24
   hours. False while a current member is on no list. Write that format only when it is true. Packs
-  a folder already holds may be merged either way.
+  a folder already holds may be merged either way. The Swift session doesn't write packs yet, whatever this says.
 
 The reason `appAccessEnded` is for an app that may no longer use its own part of a library that is still open on the device:
 someone took its access away, or it ran out. A device that holds a key can give it back.

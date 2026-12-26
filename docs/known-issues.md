@@ -65,6 +65,8 @@ A change that some devices couldn't read now waits for a person ([session.md](se
   older than 0.7.0 may stop at a change that asks nothing of 0.7.0, and no one is told beforehand.
 - **For a week after an app is updated** its earlier version, which gave no name, still shows beside it: apps on a device
   can share one key, so the two can't be told apart sooner.
+- **The Swift session packs nothing yet**, also when every member reads packs: an app from before that may share the folder and
+  be on no list. The next two are for a host that does pack.
 - **Packing waits 30 days** after a home starts to keep readers, and for every device that called in the last 30 days.
 - **Packing waits for every member too.** A device or agent that is still in the library but on no home's list keeps the
   packed format off until it calls or is removed, and so does a list older than 24 hours.

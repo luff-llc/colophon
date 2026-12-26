@@ -57,6 +57,12 @@ struct LibraryFollowingTests {
         #expect(SessionConfiguration.appVersion(short: nil, build: nil) == "")
     }
 
+    /// Released apps that may share the folder can't read a pack, and an old one may be on no list: turning this on is a
+    /// decision of its own, not something `mayPack` brings.
+    @Test func noLooseRecordsArePackedYet() {
+        #expect(!SessionWorker.makesPacks)
+    }
+
     // MARK: This app's own access
 
     @Test func ownAccessEndsOnlyWhenTheLibraryTookIt() {

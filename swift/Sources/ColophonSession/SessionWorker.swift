@@ -399,14 +399,19 @@ actor SessionWorker {
     /// left (`FolderMedium.pack`; cheap when there is nothing to do). Between
     /// the worker's other steps, never inside them; a failure leaves every record where it was and is tried on the next trigger.
     static let packBatch = 1_000
+    /// Whether loose records are packed at all. Off until every app version that can open the same folder reads packs: some
+    /// released ones don't, and `mayPack` can miss them, since an older app in the same folder with the same device key may be
+    /// on no list. Packs are always read, and the small ones a folder already has are merged.
+    static let makesPacks = false
     func packRecords() async {
         looseWrites = 0
         guard let open = engine else { return }
-        // Loose records are packed only once every member of the library reads packed records (`mayPack`, the one rule): the
+        // Once this app makes packs (`makesPacks`), only when every member of the library reads them too (`mayPack`): the
         // folder may be shared with an app that doesn't, and with the library's own history packed some released ones take it
         // for records no passkey opens. Packs already here are merged either way, which shuts out nobody else, and
         // the saved state is this app's own.
-        let mayPack = (try? await open.run { try $0.mayPack() }) == true
+        let mayPack: Bool
+        if Self.makesPacks { mayPack = (try? await open.run { try $0.mayPack() }) == true } else { mayPack = false }
         // In short batches, off the worker: packing never changes what the engine reads (a record keeps its bytes; only
         // its version token moves), so it needs the folder's own lock, not this worker's gate. Run through the gate, the
         // batches held every worker step behind them (a load waited 4.9 s at 40,000). Each batch holds the folder's lock
