@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.Pending
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -481,6 +482,59 @@ class DeviceAppsTest {
         val only = LibraryWaitingChange("c", party("Laptop"), LibraryWaitingChange.Effects(removesKeys = listOf(party("Tablet")), mayDoMore = false),
             isRecorded = true, dueMs = 1, finish = LibraryWaitingChange.Finish.NOW)
         assertEquals(listOf("Removes “Tablet” as a key.", "Made by “Laptop”.", "Its wait is over."), words.waitingChange(only, 2).lines)
+    }
+
+    /** A key change that a version from before libraries had a law signed still shows as waiting after the update. */
+    @Test(timeout = 300_000)
+    fun anEarlierVersionsKeyChangeStillShowsAsWaiting() = runBlocking<Unit> {
+        val relay = RelayHome(base)
+        val app = App("Taupe", "notes", mutableListOf(), relay)
+        val passkeys = object : LibraryPasskeys {
+            override suspend fun register(account: String, name: String) = fail("no passkey is asked for")
+            override fun authenticator() = fail("no passkey is asked for")
+            override fun restore(descriptor: ByteArray): AsyncKeyProvider = fail("no passkey is asked for")
+            override fun isCancellation(error: Throwable) = false
+        }
+        val flow = DeviceLibraryFlow(app.device, LibraryFlowSettings(appName = "Taupe", relyingParty = "keys.test", homeFor = { "$base/" },
+            homeLabel = "Test home", homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }), passkeys, SoftwareKeys())
+        try {
+            flow.start()
+            flow.startNewLibrary()
+            val state = assertIs<LibraryFlowState.Open>(flow.state.value).session.state.value
+            val held = state.libraryKeys.single().id
+            File(app.device.privateDirectory, "library-key-waiting.json").writeText("""{"id":"new","name":"Desk key","kind":"SECURITY_KEY"}""")
+            fun keys(due: Long?, waiting: List<WaitingChange> = listOf()): List<LibraryKey> {
+                val earlier = Pending(digest = "ab", by = held, signers = listOf(), issuedMs = 1, anchorSeq = 1uL, firstSeenSeq = 1uL, dueMs = due,
+                    vetoDeadlineMs = null, fullSet = false, components = listOf("keyring"), removes = listOf(held), adds = listOf("new"),
+                    vetoes = listOf(), vetoable = false)
+                return flow.facts(state.copy(notices = SessionNotices(state.notices.notices.copy(pending = listOf(earlier)), waiting))).keys
+            }
+            val due = System.currentTimeMillis() + 60_000
+            val shown = keys(due)
+            assertEquals(due, shown.single { it.id == "new" }.waitingUntilMs)
+            val removed = shown.single { it.id == held }
+            assertTrue(removed.isBeingRemoved)
+            assertEquals(due, removed.removingAtMs)
+            assertFalse(removed.isRemovedWithMore)
+
+            // Until its time is known it still shows as waiting, without a date.
+            val undated = keys(null)
+            assertEquals(null, undated.single { it.id == "new" }.waitingUntilMs)
+            assertTrue(undated.single { it.id == held }.isBeingRemoved)
+            assertEquals(null, undated.single { it.id == held }.removingAtMs)
+
+            // A change of law about the same key comes first.
+            val change = WaitingChange(id = "cd", by = held, issuedMs = 1, recorded = true, dueMs = due + 1, recovery = false, admits = listOf(),
+                removes = listOf(), endsWriting = false, widens = listOf(), addsKeys = listOf(), addsOwners = listOf(), addsLimited = listOf(),
+                dropsKeys = listOf(held), removesKeyOnly = true, homes = false, homeEndpoints = listOf())
+            assertEquals(due + 1, keys(due, listOf(change)).single { it.id == held }.removingAtMs)
+
+            assertFalse(flow.facts(state).keys.any { it.isBeingRemoved })
+        } finally {
+            (flow.state.value as? LibraryFlowState.Open)?.session?.shutdown()
+            app.close()
+            relay.stop()
+        }
     }
 
     /**
