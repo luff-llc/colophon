@@ -124,11 +124,15 @@ import Testing
         guard case .waiting(let waiting) = screen(flow) else { Issue.record("not waiting: \(flow.state)"); return }
         #expect(waiting.approvers == ["Sam’s iPad"] && waiting.link != nil)
         #expect(words.waiting(waiting).lines == ["Open Tawny on Sam’s iPad, choose Let a Device In in Library, and point it at this code.",
-                                                 "This iPhone is K7QF 9M2T XC4D. If your other device shows anything else, don’t allow it there."])
+                                                 "Your other device shows K7QF 9M2T XC4D before it lets this iPhone in. Choose They Match here when it does."])
         await flow.checkAgain()
         #expect(screen(flow) == .waiting(waiting), "still waiting until the other device allows")
         flow.approveFromOtherDevice()
         await flow.checkAgain()
+        guard case .waiting(let letIn) = screen(flow) else { Issue.record("not waiting: \(flow.state)"); return }
+        #expect(letIn.wasLetIn && words.waiting(letIn).title == LibraryFlowWords.Check.title)
+        #expect(words.waiting(letIn).lines == ["K7QF 9M2T XC4D", "This iPhone was let in. Your library opens here once you say that both devices show the same."])
+        await flow.joiningCheckMatches(letIn)
         #expect(screen(flow) == .content(.welcomedBack(itemsOnTheirWay: 743)))
         #expect(flow.checks == 2)
     }
@@ -292,6 +296,7 @@ import Testing
                                          .homeFull, .notALibraryAddress,
                                          .joinFailed(.offline, restored: true), .joinFailed(.homeUnreachable, restored: false),
                                          .joinStopped(restored: true), .joinStopped(restored: false),
+                                         .joiningCheckDiffered(restored: true), .joiningCheckDiffered(restored: false),
                                          .checkNotCompared(name: "iPad"), .checkTooLate(name: "iPad"), .checkDiffered(name: "iPad", kind: .device), .checkDiffered(name: "Sepia", kind: .agent),
                                          .letInNotSent(name: "iPad"), .letInWithLess(name: "iPad", sent: false), .noServiceAllowed(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
                                          .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),

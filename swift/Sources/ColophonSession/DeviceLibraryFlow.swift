@@ -2517,6 +2517,9 @@ import os
     /// arrives, and a check that can't reach the home leaves it waiting.
     func performLaunch(settingAside: Bool = false, quietPasskey: Bool = true, expires: Duration? = nil,
                        checking: Bool = false) async {
+        do {
+            if try leftWaiting() { return await performLaunch(quietPasskey: false) }
+        } catch { Self.trace(error) }
         let previous = state
         isWorking = true
         notice = nil
@@ -2728,7 +2731,7 @@ import os
                 return
             }
             // Offline or busy while waiting: the code stays on screen and its line says the home can't be reached.
-            waiting.cannotReachHome = cannotReachHome
+            waiting.cannotReachHome = cannotReachHome || pendingRequest?.cannotReachHome == true
             state = .waiting(waiting)
         case .removed(let sinceMs, let canStillRead):
             if case .open = state {
@@ -2890,7 +2893,18 @@ import os
         case .none: provider = NoOwnerHere()
         }
         launchMember = try await KeyCustody.keyID(of: app.keychain.keys)
-        switch try await OpenTiming.measure("launch.deviceOpen", { try await ColophonDevice.open(app, owner: provider, listing: listing) }) {
+        let opening: DeviceOpening
+        do {
+            opening = try await OpenTiming.measure("launch.deviceOpen") { try await ColophonDevice.open(app, owner: provider, listing: listing) }
+        } catch where !(error is CancellationError) {
+            // While the check isn't compared, whatever that home answers or doesn't, the person keeps the check, both
+            // answers and Stop Asking: it may not be the home of their library at all.
+            guard let member = launchMember, let request = Self.uncomparedRequest(try app.keychain.account(), member: member, library: library)
+            else { throw error }
+            recordFailure(error)
+            opening = .waiting(request)
+        }
+        switch opening {
         case .noAccount:
             throw SessionError.destinationChanged
         case .waiting(let request):
@@ -3809,6 +3823,9 @@ import os
             note.joiningKeptFrom = from
             // A saved note from an earlier address join that failed without a put-back would otherwise promise one here.
             note.joiningInsteadOf = nil
+            // The library's own signed entry names this address: there is nothing to compare.
+            note.joiningRequest = nil
+            note.comparesCheck = nil
             try app.keychain.selectSuccessor(note, replacing: from)
             await dropApproval(in: source)
             await source.lock()
