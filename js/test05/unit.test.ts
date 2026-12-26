@@ -13,6 +13,7 @@ import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/sessio
 import { libraryAddress, parseAddress } from '../src/session/address.js';
 import { keyIdOf } from '../src/session/keys.js';
 import { decodeSavedHeader, encodeSavedHeader, SavedStateCache, SessionJournal } from '../src/session/private.js';
+import wasmInit from '../dist/wasm/colophon_wasm.js';
 import { raceAbort } from '../src/session/errors.js';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, Device, note, pairByCode, RelayHome, sleep } from './support.ts';
@@ -483,6 +484,72 @@ describe('a session without a home', () => {
     expect(await admitted(again.session)).toBe(1);
     expect(again.session.worker.engineForTests()!.run(e => e.open_info().mode)).toBe(glue.OpenMode.Resumed);
     again.close();
+  });
+
+  describe('an engine that ends leaves nothing it opened in the wasm memory', () => {
+    /** How often `what` is in the module's memory: live, or in a freed block nobody wiped. */
+    const found = async (what: Uint8Array): Promise<number> => {
+      const all = new Uint8Array((await wasmInit()).memory.buffer);
+      let n = 0;
+      for (let at = all.indexOf(what[0]!); at >= 0; at = all.indexOf(what[0]!, at + 1)) if (what.every((b, i) => all[at + i] === b)) n++;
+      return n;
+    };
+    const opened = async (medium?: RecordMedium) => {
+      const secrets = new MemoryDeviceSecrets(), privateStore = new MemoryPrivateStore();
+      const member = await WebCryptoKeyProvider.generate(), owner = await WebCryptoKeyProvider.generate();
+      const make = () => Device.make({ secrets, privateStore, member, owner, ...(medium ? { medium } : {}) });
+      const device = await make();
+      await device.session.create();
+      // The end of the text: an allocator that only frees overwrites the start of a block with its own links.
+      const tail = crypto.randomUUID();
+      await note(device.session, 'plaintext that is long enough to have a middle and an end ' + tail);
+      const key = await secrets.key(device.session.libraryId!);
+      const deviceKey = key.lend(k => k.slice());
+      key.close();
+      return { device, make, left: async () => [await found(bytes(tail)), await found(deviceKey)] };
+    };
+
+    for (const [how, end] of [['lock', (d: Device) => { d.session.lock(); }], ['close', (d: Device) => { d.close(); }]] as const) {
+      test(`${how}: neither plaintext nor the device key, and no record judged again`, async () => {
+        const { device, left } = await opened();
+        // The control: while the session is open both are there to be found.
+        expect((await left()).every(n => n > 0)).toBe(true);
+        let rebuilt = 0;
+        const lock = glue.AccountEngine.prototype.lock;
+        glue.AccountEngine.prototype.lock = function () { rebuilt++; return lock.call(this); };
+        try { end(device); } finally { glue.AccountEngine.prototype.lock = lock; }
+        expect(rebuilt).toBe(0);
+        expect(await left()).toEqual([0, 0]);
+        device.close();
+      });
+    }
+
+    test('a lock that arrives while the engine reads the medium frees it when that call returns', async () => {
+      class Interrupting extends MemoryMedium {
+        during: (() => void) | undefined;
+        override read(path: string): Uint8Array { const f = this.during; this.during = undefined; f?.(); return super.read(path); }
+      }
+      const medium = new Interrupting();
+      const { device, make, left } = await opened(medium);
+      await device.session.flushCheckpoint();
+      device.close();
+      const again = await make();
+      await again.session.restore();
+      expect(await admitted(again.session)).toBe(1);
+      const engine = again.session.worker.engineForTests()!;
+      expect((await left()).every(n => n > 0)).toBe(true);
+      let inside = false;
+      const said: unknown[] = [], report = console.error;
+      console.error = (...words: unknown[]) => { said.push(words); };
+      medium.during = () => { inside = true; engine.lock(); };
+      try { engine.run(e => e.verify_batch(100n)).free(); } finally { console.error = report; }
+      expect(said).toEqual([]);
+      expect(inside).toBe(true);
+      expect(engine.isLocked).toBe(true);
+      expect(() => engine.run(() => 0)).toThrow();
+      expect(await left()).toEqual([0, 0]);
+      again.close();
+    });
   });
 
   test('a waiting change goes in without what came late only when that is asked', async () => {
