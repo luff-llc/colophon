@@ -138,10 +138,11 @@ pub fn replay_steps(area: &Area, steps: &Value) -> Result<Value, String> {
 /// What an agent did for a request, as frames: `{"sample": false, "from": "records", "frames", "leftOut"?}`, one for each item in order.
 ///
 /// `form` is what the request says, and `state` what became of it: `stands`, `gone` (undone or changed since, or an offer
-/// that no longer fits), `offered`, `taken` (the person said yes and it holds), `reported` (it holds, and nothing but a chat app or an
+/// that no longer fits), `offered`, `undone` (the person took it back, and can say yes again; where only an
+/// agent or a chat app says so it is `offered`), `taken` (the person said yes and it holds), `reported` (it holds, and nothing but a chat app or an
 /// agent says that the person said yes: `heard` names it where it has a name that can be shown), `there` (it holds, and nobody said yes: someone may have
 /// done it by hand), `declined` or `refused`. The records say what holds, the person's answer who wanted it.
-/// `undo` is true where it can be taken back as a whole now, and an app shows Undo only there; `lasting` where it never can. `item` is its place in `changes`, for the answer. `by` is the person for what they took or declined themselves, else
+/// `undo` is true where it can be taken back as a whole now, and an app shows Undo only there; `lasting` where it never can. `item` is its place in `changes`, for the answer. `by` is the person for what they took, declined or took back themselves, else
 /// the agent. That takes an answer with its `author`, the member that last wrote it, and `agents`, the members that are agents. `control` is where the app shows such a change, not something that was pressed. `quiet` changes aren't
 /// shown; `leftOut` names those that can't be, and why.
 pub fn replay(
@@ -189,7 +190,10 @@ pub fn replay(
             (_, Some("accepted")) if held && own => "taken",
             (_, Some("accepted")) if held => "reported",
             _ if held => "there",
-            (_, None) if take(changes, &place, record, kinds, remove).is_some() => "offered",
+            (_, None | Some("undone")) if take(changes, &place, record, kinds, remove).is_some() => match answer {
+                Some(_) if own => "undone",
+                _ => "offered",
+            },
             _ => "gone",
         };
         let mut changed = vec![];
@@ -202,7 +206,7 @@ pub fn replay(
             }
             parts.push(part);
         }
-        let by = if matches!(state, "taken" | "declined") && own { "person" } else { "agent" };
+        let by = if matches!(state, "taken" | "declined" | "undone") && own { "person" } else { "agent" };
         let mut frame = json!({
             "item": place, "by": by, "label": item["label"], "form": item["form"], "state": state, "changed": changed, "parts": parts,
         });
