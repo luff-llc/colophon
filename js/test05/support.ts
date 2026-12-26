@@ -176,6 +176,17 @@ export class RelayHome {
       },
     };
   }
+  /** The transport to anything at this relay's origin, such as its meeting place, and to the library's place on it. */
+  originTransport(): HomeTransport {
+    const inner = new FetchHomeTransport({ allowingLoopbackHttp: true }), library = this.transport();
+    const from = new URL(this.base).origin, to = new URL(this.host.local(this.port)).origin;
+    return { send: async (request, signal) => {
+      if (request.url.startsWith(this.base)) return library.send(request, signal);
+      await this.touch();
+      assert(request.url.startsWith(`${from}/`), `a request for another host: ${request.url}`);
+      return inner.send({ ...request, url: to + request.url.slice(from.length) }, signal);
+    } };
+  }
   /** This relay's door (`POST /v1/provision`) as this runtime reaches it. */
   get door(): string { return this.host.local(this.port).replace(/\/v1\/libraries\/home$/, '/v1/provision'); }
   /** A transport to the door that sets the relay's clock to now first. */

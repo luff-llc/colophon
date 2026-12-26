@@ -33,6 +33,7 @@ export { HomeInboxError, postRequest, requestEndsMs, requestStatus, REQUEST_LIFE
 export { LibraryFlow, type LibraryFlowCause, type LibraryFlowNotice, type LibraryFlowOptions, type LibraryFlowState } from './library-flow.js';
 export { LibraryFlowWords, LetInWords, partWords } from './library-words.js';
 export { servicesLeftOut, type AskedOperations, type CodeSource, type DeviceAsking, type LetIn, type LetInProblem } from './let-in.js';
+export { meetingId, MeetingPlace, newShortCode, ShortCode, type Meeting, type ShortCodeState } from './short-code.js';
 export { signRequest, type RequestToSign } from './request.js';
 export { mountWebLibrary, requestCheck, requestText, webLibraryWords, type WebButtonVariant, type WebLibraryAction, type WebLibraryContent, type WebLibraryHandle, type WebLibraryMember, type WebLibraryOptions, type WebLibraryPage, type WebLibraryRenderer, type WebLibraryScreen, type WebLibraryStatus, type WebLibraryTone } from './web-library.js';
 export { LibraryOutbox, type OutboxChange, type OutboxFate, type OutboxItem, type OutboxOptions, type OutboxTicket } from './outbox.js';

@@ -1196,9 +1196,19 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/short-code.ts#ShortCode",
+          "js/src/session/short-code.ts#MeetingPlace",
+          "js/src/session/short-code.ts#meetingId",
+          "js/src/session/let-in.ts#enterCode",
+          "js/src/session/web-library.ts#showCode"
+        ],
+        "tests": [
+          "js/test05/short-code.test.ts#the device that types the code gets the other’s request, and lets it in after the check",
+          "js/test05/short-code.test.ts#a code that nobody shows, was answered, or ended says so, and one that is given up closes",
+          "js/test05/browser/main.ts#a browser with no address shows a short code, and the device that types it lets it in after the check"
+        ]
       },
       "cli": {
         "status": "missing",

@@ -10,12 +10,15 @@ import { libraryAddress, parseAddress } from './address.js';
 import { HomeTransportError, KeyCustodyError } from './errors.js';
 import { dayWords, gateContent, GateActionWords, momentWords, ownAccessEnd, performGateAction, TestLibraryWords, type GateAction } from './gate.js';
 import { IndexedDBMedium, IndexedDBPrivateStore, WebCryptoDeviceSecrets, WebCryptoKeyStore } from './indexeddb.js';
+import { HomeInboxError } from './home-inbox.js';
 import { JoinWait, type JoinWaitState } from './join-wait.js';
 import { base64url, WebCryptoKeyProvider } from './keys.js';
 import { Library, type LibraryWriteOptions } from './library.js';
 import { LibraryOutbox, type OutboxItem, type OutboxTicket } from './outbox.js';
 import { reasonWords } from './reasons.js';
 import { ColophonSession } from './session.js';
+import { attachPageEvents, LibraryScheduler } from './scheduler.js';
+import { MeetingPlace, ShortCode } from './short-code.js';
 import { FetchHomeTransport } from './transport.js';
 import type { DomainCommand } from './types.js';
 import { glue, init, isAccountFault } from './wasm.js';
@@ -61,6 +64,8 @@ export interface WebLibraryScreen {
   address?: { label: string; hint: string; inputId: string; inputTestId: string; submit: string; submitId: string; onSubmit(text: string): void };
   /** The signed request, as text to copy and, when the app draws one, a code to scan. */
   request?: { text: string; label: string; testId: string; code?: Node };
+  /** The code to type on a device that has the library, drawn large. Only with `WebLibraryOptions.meetingHome`. `spoken` spells it out. */
+  shortCode?: { text: string; label: string; spoken: string };
   actions: WebLibraryAction[];
   /** A live line (`role="status"`) these screens update after drawing ("Checking…"). Place it once, as it is. */
   notice: HTMLElement;
@@ -104,6 +109,11 @@ export interface WebLibraryOptions {
   wasm: URL;
   /** Draws every screen (Typecase Web's `libraryRenderer`). */
   renderer: WebLibraryRenderer;
+  /**
+   * A home whose meeting place takes short codes (`https://home.example.org`): the first screen then offers From Another
+   * Device, and `renderer` must draw `WebLibraryScreen.shortCode`. The same address as in the apps that will type the code.
+   */
+  meetingHome?: string;
   /** Draws the request as a code another device scans; absent, the request is shown as text only. */
   requestCode?(text: string): Node;
   content(session: ColophonSession, library: WebLibraryHandle): WebLibraryContent;
@@ -111,7 +121,11 @@ export interface WebLibraryOptions {
 
 /** Which library this browser asked to join. `id` names the attempt's own databases, so a discarded attempt shares
  *  nothing with the next. `asked` is when the request was made. */
-interface Locator { id: string; account: string; home: string; asked?: number }
+interface Locator {
+  id: string; account: string; home: string; asked?: number;
+  /** A device of the library typed this browser's short code: what it calls itself, and the meeting that still waits for the request. */
+  from?: string; meeting?: string;
+}
 const stores = ['records', 'private', 'keys', 'device'] as const;
 
 /** Every sentence these screens show, for one app. */
@@ -123,6 +137,18 @@ export function webLibraryWords(appName: string, items: string) {
     addressHint: 'On a device that has your library, open a LUFF app, go to Settings › Library and copy the address. It is a long code, a space and an https address.',
     addressInvalid: 'That isn’t a whole library address. Copy the full line from Settings › Library on a device that has your library.',
     ask: 'Ask for Access',
+    anotherDevice: 'From Another Device',
+    codeTitle: 'Type this code on your other device',
+    shortCodeLabel: 'Code',
+    codeSteps: `On a device that has your library, open ${appName} or another LUFF app, choose Let a Device In in Library, and type this code.`,
+    codeEnds: (ms: number) => `The code ends at ${new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(ms)}.`,
+    codeOffline: 'Not online. This browser keeps asking when it’s back.',
+    codeEndedTitle: 'This code ended',
+    codeEnded: 'It ended before a device typed it. Show a new one, or cancel.',
+    newCode: 'Show a New Code',
+    cancel: 'Cancel',
+    codeFailed: 'Couldn’t show a code. Check that this device is online, then try again, or paste your library’s address.',
+    answeredBy: (name: string) => `“${name}” answered this browser’s code.`,
     opening: 'Opening your library…',
     waitingTitle: 'Let this browser in',
     waitingSteps: [
@@ -199,13 +225,13 @@ export function requestCheck(bytes: Uint8Array): string {
 }
 
 /** What the waiting screen says, by what the library's home can tell this browser. */
-export function waitingLines(words: ReturnType<typeof webLibraryWords>, state: JoinWaitState & { kind: 'waiting' }, check: string, askedMs?: number): string[] {
+export function waitingLines(words: ReturnType<typeof webLibraryWords>, state: JoinWaitState & { kind: 'waiting' }, check: string, askedMs?: number, answeredBy?: string): string[] {
   const ends = state.endsMs === undefined ? '' : words.ends(state.endsMs);
   const asked = askedMs === undefined ? '' : words.asked(askedMs);
   const [device = '', ...others] = words.waitingSteps;
   const line = (...sentences: string[]) => sentences.filter(Boolean).join(' ');
   return [
-    state.inbox === 'kept' ? words.waitingStepAtHome : device, ...others,
+    answeredBy === undefined ? '' : words.answeredBy(answeredBy), state.inbox === 'kept' ? words.waitingStepAtHome : device, ...others,
     ...(state.inbox === 'none' ? [asked, line(words.noRefusal, ends)] : [line(asked, ends)]),
     words.checkIs(check),
   ].filter(Boolean);
@@ -247,7 +273,8 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     try {
       const value = JSON.parse(localStorage.getItem(locatorKey) ?? 'null') as Partial<Locator> | null;
       if (value && typeof value.id === 'string' && typeof value.account === 'string' && typeof value.home === 'string') {
-        return { id: value.id, account: value.account, home: value.home, asked: typeof value.asked === 'number' ? value.asked : undefined };
+        return { id: value.id, account: value.account, home: value.home, asked: typeof value.asked === 'number' ? value.asked : undefined,
+          ...(typeof value.from === 'string' ? { from: value.from } : {}), ...(typeof value.meeting === 'string' ? { meeting: value.meeting } : {}) };
       }
     } catch { /* An unreadable entry is the same as none. */ }
     return undefined;
@@ -381,10 +408,22 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       else if (failing) notice.textContent = '';
       failing = error !== undefined;
     };
+    // The device that typed this browser's code waits for the request there, until the code ends.
+    const deliver = async () => {
+      const { meeting } = locator;
+      if (meeting === undefined || !options.meetingHome) return;
+      try { await new MeetingPlace(options.meetingHome, new FetchHomeTransport()).deliver(meeting, signed); } catch (error) {
+        // No answer, or a busy home: sent again at the next check. Any other refusal is final, and the request waits at the home.
+        if (!(error instanceof HomeInboxError) || error.status === 429 || error.status >= 500) return;
+      }
+      locator = { ...locator, meeting: undefined };
+      try { save(locator); } catch { /* sent once more after a reload, which changes nothing */ }
+    };
     // Asked again while the page is shown, less often as time passes, and at once when it is shown or online again.
     const job = library.scheduler.register('join', ['foreground', 'networkChange'], async trigger => {
       if (wait.state.kind !== 'waiting') return undefined;
       if (trigger === 'foreground') wait.looking();
+      await deliver();
       await check(false);
       const next = wait.nextMs;
       return next === undefined ? undefined : { afterMs: next };
@@ -413,7 +452,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
         case 'waiting': {
           const code = requestCode();
           return screen({
-            id: 'join.waiting', tone: 'waiting', title: words.waitingTitle, busy: true, lines: waitingLines(words, state, requestCheck(signed), locator.asked),
+            id: 'join.waiting', tone: 'waiting', title: words.waitingTitle, busy: true, lines: waitingLines(words, state, requestCheck(signed), locator.asked, locator.from),
             request: { text: request, label: words.requestLabel, testId: 'join.request', ...(code ? { code } : {}) },
             actions: [
               action(words.copy, () => {
@@ -583,7 +622,48 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
           void open(locator).catch(error => failed(locator, error));
         },
       },
+      actions: options.meetingHome ? [action(words.anotherDevice, () => { void showCode(options.meetingHome!); }, 'tinted', 'join.anotherDevice')] : [],
     });
+  }
+
+  /** From Another Device: a short code to type on a device of the library, which answers with the library's address. */
+  async function showCode(home: string) {
+    const code = new ShortCode(new MeetingPlace(home, new FetchHomeTransport()), `${options.appName} on the web`);
+    const scheduler = new LibraryScheduler(), page = attachPageEvents(scheduler);
+    let over = false;
+    const end = () => { over = true; page.detach(); scheduler.stop(); };
+    const cancel = action(words.cancel, () => { end(); void code.stop(); landing(); }, 'plain', 'join.code.cancel');
+    const another = action(words.newCode, () => { end(); void showCode(home); }, 'prominent', 'join.code.new');
+    let drawn = '';
+    const draw = () => {
+      const { state } = code;
+      if (JSON.stringify(state) === drawn) return;
+      drawn = JSON.stringify(state);
+      switch (state.kind) {
+        case 'opening': return screen({ id: 'join.code', tone: 'working', title: words.codeTitle, lines: [], busy: true, actions: [cancel] });
+        case 'ended': return screen({ id: 'join.code.ended', tone: 'ended', title: words.codeEndedTitle, lines: [words.codeEnded], actions: [another, cancel] });
+        case 'shown': return screen({ id: 'join.code', tone: 'waiting', title: words.codeTitle, busy: true,
+          lines: [words.codeSteps, words.codeEnds(state.endsMs), state.offline ? words.codeOffline : ''],
+          shortCode: { text: state.code, label: words.shortCodeLabel, spoken: [...state.code.replace('-', '')].join(' ') }, actions: [cancel] });
+        case 'answered': {
+          end();
+          const locator: Locator = { id: crypto.randomUUID(), account: state.library.libraryId, home: state.library.home, from: state.from, meeting: code.id };
+          try { save(locator); } catch { landing(); notice.textContent = words.savingFailed; return; }
+          void open(locator).catch(error => failed(locator, error));
+        }
+      }
+    };
+    draw();
+    try { await code.open(); } catch { if (!over) { end(); landing(); notice.textContent = words.codeFailed; } return; }
+    if (over) return void code.stop();
+    draw();
+    const job = scheduler.register('shortCode', ['foreground', 'networkChange'], async () => {
+      await code.look();
+      if (over) return undefined;
+      draw();
+      return code.state.kind === 'shown' ? { afterMs: 3000 } : undefined;
+    });
+    scheduler.wake(job, 3000);
   }
 
   function failed(locator: Locator, cause: unknown) {

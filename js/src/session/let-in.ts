@@ -4,11 +4,12 @@
  * app's own camera did not just read from the asking device's screen is let in only after the person said that both
  * devices show the same check (`confirm`).
  */
-import { SessionError } from './errors.js';
-import { REQUEST_LIFETIME_MS } from './home-inbox.js';
+import { HomeTransportError, SessionError } from './errors.js';
+import { HomeInboxError, REQUEST_LIFETIME_MS } from './home-inbox.js';
 import { base64url } from './keys.js';
 import type { LibraryFlow } from './library-flow.js';
 import type { RequestInfo } from './records.js';
+import { meetingId, type Meeting } from './short-code.js';
 import type { AccessRequest, ServiceTerms } from './types.js';
 import { glue, isAccountFault, plain } from './wasm.js';
 import { canonicalJson, narrowedTerms, requestedServices } from './worker.js';
@@ -37,7 +38,11 @@ export type LetInProblem =
   /** Its name or what it asks for holds characters that can change how the words beside them look. */
   | { kind: 'notPlain' }
   /** It holds a term this version doesn't know, which may be a limit. */
-  | { kind: 'unknownTerms' };
+  | { kind: 'unknownTerms' }
+  /** No device shows the short code now, or another device answered it. */
+  | { kind: 'codeNotFound' }
+  /** The home that short codes meet at didn't answer. */
+  | { kind: 'cannotReachHome' };
 
 /** What an agent's request may do in one part: its usual operations, and those outside them. */
 export interface AskedOperations { readonly namespace: string; readonly suggests: boolean; readonly usual: readonly string[]; readonly extra: readonly string[] }
@@ -84,12 +89,22 @@ export function servicesLeftOut(asking: Pick<DeviceAsking, 'services' | 'allowed
 /** The core takes an approval for ten minutes after the request was read (`CONFIRMED_PAIRING_LIFETIME_MS`). */
 const REVIEW_LASTS_MS = 10 * 60_000;
 
+/** Both devices are in the person's hands, and the home takes thirty calls a minute from one address. */
+const LOOK_AGAIN_MS = 3000;
+const pause = (ms: number, signal: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
+  if (signal.aborted) return reject(signal.reason as Error);
+  const stop = (): void => { clearTimeout(timer); reject(signal.reason as Error); };
+  const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, ms);
+  signal.addEventListener('abort', stop, { once: true });
+});
+
 interface Review { asking: DeviceAsking; request: AccessRequest; pairing: glue.AccountPairing; context: string; startedMs: number }
 
 export class LetIn {
   private review: Review | undefined;
   /** The review the person turned away: nothing lets it in from then on, also while another step runs. */
   private turnedAway: string | undefined;
+  private readonly life = new AbortController();
   /** @internal */
   constructor(private readonly flow: LibraryFlow) {}
 
@@ -109,6 +124,47 @@ export class LetIn {
       this.flow.set({ letInProblem: outcome });
       return undefined;
     });
+  }
+
+  /**
+   * Enter a Code: tells the device that shows `shortCode` which library this is, waits for its request
+   * (`state.awaitingCodeFrom`) and reads it. It came through a home, so its check is compared. Abort `signal` to stop
+   * waiting. Undefined: `state.letInProblem` or a notice says why, or it was stopped.
+   */
+  async enterCode(shortCode: string, signal?: AbortSignal): Promise<DeviceAsking | undefined> {
+    const stopped = signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal;
+    if (!await this.flow.step(() => this.mayLetIn())) return undefined;
+    this.flow.set({ letInProblem: undefined });
+    try {
+      const request = await this.meet(shortCode, stopped);
+      if (stopped.aborted) return undefined;
+      if (request) return await this.read(base64url(request), 'relayed');
+      this.flow.set({ letInProblem: { kind: 'codeNotFound' } });
+    } catch (error) {
+      if (stopped.aborted) return undefined;
+      const missing = error instanceof HomeInboxError && (error.reason === 'notFound' || error.status === 409);
+      this.flow.set({ letInProblem: { kind: missing ? 'codeNotFound' : 'cannotReachHome' } });
+    } finally { this.flow.set({ awaitingCodeFrom: undefined }); }
+    return undefined;
+  }
+  /** The request of the device that shows `shortCode`. Not a step: the person can stop it, or answer another meanwhile. */
+  private async meet(shortCode: string, signal: AbortSignal): Promise<Uint8Array | undefined> {
+    const { flow } = this, { session } = flow, { context, libraryId } = session;
+    const id = await meetingId(shortCode), place = flow.meetingPlace, [home] = session.worker.configuration.homes ?? [];
+    if (id === undefined || !place || !home || libraryId === undefined) return undefined;
+    let meeting: Meeting = await place.answer(id, { account: libraryId, home: home.endpoint.replace(/\/+$/, '') }, session.worker.configuration.memberLabel, signal);
+    try {
+      flow.set({ awaitingCodeFrom: glue.account_shown_name(meeting.label) });
+      while (!meeting.request) {
+        if (meeting.endsMs <= flow.now) return undefined;
+        await pause(LOOK_AGAIN_MS, signal);
+        try { meeting = await place.read(id, signal); } catch (error) {
+          // A home that is busy or away for a moment is asked again until the code ends.
+          if (signal.aborted || !(error instanceof HomeTransportError || error instanceof HomeInboxError && error.reason !== 'notFound')) throw error;
+        }
+      }
+      return session.context === context ? meeting.request : undefined;
+    } finally { void place.close(id); }
   }
 
   private async reading(code: string, source: CodeSource): Promise<DeviceAsking | LetInProblem> {
@@ -246,8 +302,8 @@ export class LetIn {
     }) ?? false;
   }
 
-  /** Gives up the review under way, so that it doesn't keep another waiting. @internal */
-  async end(): Promise<void> { await this.flow.step(() => this.drop()); }
+  /** Gives up the review under way, so that it doesn't keep another waiting, and the wait for a code's request. @internal */
+  async end(): Promise<void> { this.life.abort(); await this.flow.step(() => this.drop()); }
 
   /** Don't Allow in the home's list, for whoever is under review here. @internal */
   turnAwayFrom(id: string): void { if (this.review?.asking.id === id) this.turnAway(this.review.asking); }

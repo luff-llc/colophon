@@ -2,7 +2,7 @@
 // handles kept across a reload, a real WebAuthn ceremony with the PRF extension). The relays are started by the test
 // server on request and reached through its same-origin proxy (the relay sends no CORS headers).
 import {
-  ColophonSession, FetchHomeTransport, glue, IndexedDBMedium, IndexedDBPrivateStore, init, keyIdOf, Library, LibraryOutbox, MemoryMedium, mountWebLibrary, PasskeyProvider, requestCheck,
+  ColophonSession, FetchHomeTransport, glue, IndexedDBMedium, IndexedDBPrivateStore, init, keyIdOf, Library, LibraryFlow, LibraryOutbox, MemoryMedium, mountWebLibrary, PasskeyProvider, requestCheck,
   WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore, type HomeConfiguration, type KeyDescriptor, type WebLibraryScreen,
 } from '../../src/session/index.js';
 import { privateClaimStore } from '../../src/hosts/index.js';
@@ -335,6 +335,44 @@ async function main(): Promise<void> {
     equal(library.outbox.fate(late.id)?.kind, 'waiting', 'nothing was dropped');
     library.close();
     owner.close();
+    localStorage.removeItem(`${prefix}.library`);
+  });
+
+  await run('a browser with no address shows a short code, and the device that types it lets it in after the check', async () => {
+    const port = await host.freePort();
+    const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
+    const owner = await Device.make({ history: 'public', memberKind: glue.AccountMemberKind.Device, homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    await owner.session.create();
+    assert(await settle(owner), () => owner.describe());
+    const prefix = `code-${crypto.randomUUID().slice(0, 8)}`;
+    const views: WebLibraryScreen[] = [];
+    let opened = false;
+    await mountWebLibrary(document.createElement('main'), {
+      appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', meetingHome: location.origin,
+      wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+      renderer: {
+        screen: view => { views.push(view); return document.createElement('div'); },
+        status: () => document.createElement('div'), page: () => document.createElement('div'),
+      },
+      content: () => { opened = true; return { root: document.createElement('div'), refresh: () => {}, dispose: () => {} }; },
+    });
+    views.at(-1)!.actions.find(a => a.id === 'join.anotherDevice')!.run();
+    for (let n = 0; n < 200 && !views.at(-1)!.shortCode; n++) await sleep(25);
+    const flow = new LibraryFlow(owner.session, { appName: 'Sepia', meetingHome: location.origin, transport: new FetchHomeTransport() });
+    const asking = await flow.letIn.enterCode(views.at(-1)!.shortCode!.text.toLowerCase());
+    assert(asking, () => JSON.stringify(flow.state));
+    const waiting = views.at(-1)!;
+    equal(waiting.id, 'join.waiting', 'the browser asks the library that answered');
+    assert(waiting.lines[0]!.includes('answered this browser’s code'), () => waiting.lines.join(' | '));
+    assert(asking.comparesCheck && waiting.lines.some(line => line.includes(asking.check!)), 'both show the same check');
+    const compared = await flow.letIn.confirm(asking);
+    assert(compared && await flow.letIn.allow(compared), () => JSON.stringify(flow.state));
+    assert(await settle(owner), () => owner.describe());
+    for (let n = 0; n < 400 && !opened; n++) { if (n % 40 === 0) views.at(-1)!.actions.find(a => a.id === 'join.check')?.run(); await sleep(50); }
+    assert(opened, 'let in');
+    await flow.close();
+    Library.shared!.close(); owner.close();
     localStorage.removeItem(`${prefix}.library`);
   });
 

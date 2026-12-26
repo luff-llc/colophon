@@ -12,6 +12,9 @@ import { LetIn, type DeviceAsking, type LetInProblem } from './let-in.js';
 import { JoinRequestList, noJoinRequests, type JoinRequests } from './join-requests.js';
 import { LibraryFlowWords } from './library-words.js';
 import type { ColophonSession } from './session.js';
+import { MeetingPlace } from './short-code.js';
+import { FetchHomeTransport, type HomeTransport } from './transport.js';
+import { ConfiguredHome } from './types.js';
 import { glue } from './wasm.js';
 
 export interface LibraryFlowOptions {
@@ -19,6 +22,13 @@ export interface LibraryFlowOptions {
   appName: string;
   /** What the person calls what this runs on, after "this" (default "browser"). */
   device?: string;
+  /**
+   * The home whose meeting place takes short codes: the same address as `WebLibraryOptions.meetingHome` and the apps'
+   * default home, whichever home keeps this library. Default: the library's first home.
+   */
+  meetingHome?: string;
+  /** Reaches `meetingHome`. Default: the first home's transport, or `FetchHomeTransport` for another home. */
+  transport?: HomeTransport;
 }
 
 /** Why a step did not finish, when the person can do something about it. */
@@ -49,6 +59,8 @@ export interface LibraryFlowState {
   readonly letInProblem?: LetInProblem;
   /** Who waits at the library's home for an answer (`requests`). */
   readonly joinRequests: JoinRequests;
+  /** While a short code was typed: what the device that showed it calls itself. Its request is on its way. */
+  readonly awaitingCodeFrom?: string;
 }
 
 export class LibraryFlow {
@@ -64,7 +76,7 @@ export class LibraryFlow {
   private ownKeyId: string | undefined;
 
   /** `session` is the open library, and stays the app's: `close()` ends only what this object began. */
-  constructor(readonly session: ColophonSession, options: LibraryFlowOptions) {
+  constructor(readonly session: ColophonSession, private readonly options: LibraryFlowOptions) {
     this.words = new LibraryFlowWords(options.appName, options.device ?? 'browser');
     this.letIn = new LetIn(this);
     this.requests = new JoinRequestList(this);
@@ -83,6 +95,14 @@ export class LibraryFlow {
     return this.session.state.libraryKeys.some(k => k.id === this.ownKeyId && !k.suspended && !k.provisional && k.roles.includes(glue.ControllerRole.Control));
   }
 
+  /** Where short codes meet, or undefined when the library has no home and none was named. @internal */
+  get meetingPlace(): MeetingPlace | undefined {
+    const [first] = this.session.worker.configuration.homes ?? [];
+    const { meetingHome = first?.endpoint, transport } = this.options;
+    if (meetingHome === undefined) return undefined;
+    const sameHome = first !== undefined && new URL(first.endpoint).origin === new URL(meetingHome).origin;
+    return new MeetingPlace(meetingHome, transport ?? (sameHome ? new ConfiguredHome(first).transport : new FetchHomeTransport()));
+  }
   /** @internal */
   get now(): number { return (this.session.worker.configuration.now ?? Date.now)(); }
   /** The ID of the key this session signs the library's changes with. @internal */

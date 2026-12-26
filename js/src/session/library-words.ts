@@ -61,6 +61,10 @@ export const LetInWords = {
   scanLine: 'Point this camera at the code on the other device.',
   pasteLine: 'Copy the code or a picture of it on the other device, then paste it here.',
   paste: 'Paste Code',
+  enterCode: 'Enter a Code',
+  codePrompt: 'K7Q4-MP2X',
+  codeLine: 'If the other device shows a short code, type it here.',
+  codeButton: 'Continue',
   working: 'Letting it in…',
   allow: 'Allow',
   refuse: 'Don’t Allow',
@@ -121,8 +125,12 @@ export class LibraryFlowWords {
       case 'tooManyTries': return 'Too many requests were read here and not confirmed. Try again in an hour.';
       case 'notPlain': return 'That request holds characters that can’t be shown safely, so it can’t be let in. Give the other device a plain name, then ask again.';
       case 'unknownTerms': return `That request asks for something this version of ${this.appName} doesn’t know, so it can’t be let in here. Update ${this.appName}, then read the code again.`;
+      case 'codeNotFound': return 'No device is showing that code now. Check it on the other device, or show a new one there: codes last 10 minutes.';
+      case 'cannotReachHome': return 'Couldn’t reach your library’s home to look up that code. Check that you’re online, then try again.';
     }
   }
+  /** While Enter a Code waits for the device that showed it (`state.awaitingCodeFrom`). */
+  awaitingCode(name: string): string { return `Waiting for “${name}” to send its request…`; }
 
   /** A row of the home's list: who asks, what for, when it asked and when the request ends. */
   joinRequest(request: JoinRequest, nowMs: number = Date.now()): { title: string; lines: string[] } {

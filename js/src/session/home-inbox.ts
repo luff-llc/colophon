@@ -34,7 +34,8 @@ const ANSWER_BYTES = 64 * 1024;
 /** The same for a list: 32 requests of 16 KiB in base64, and room. */
 const LIST_BYTES = 1024 * 1024;
 
-function fields(answer: HomeAnswer, most = ANSWER_BYTES): Record<string, unknown> {
+/** @internal */
+export function fields(answer: HomeAnswer, most = ANSWER_BYTES): Record<string, unknown> {
   if (answer.body.length > most) return {};
   try {
     const value: unknown = JSON.parse(new TextDecoder().decode(answer.body));
@@ -42,7 +43,8 @@ function fields(answer: HomeAnswer, most = ANSWER_BYTES): Record<string, unknown
   } catch { return {}; }
 }
 
-function failure(answer: HomeAnswer): HomeInboxError {
+/** @internal */
+export function failure(answer: HomeAnswer): HomeInboxError {
   if (answer.status === 404 || answer.status === 405) return new HomeInboxError('notFound', answer.status);
   const { result } = fields(answer);
   const code = typeof result === 'string' && /^[a-zA-Z:]{1,64}$/.test(result) ? result : undefined;
