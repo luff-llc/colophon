@@ -5,7 +5,7 @@
 use crate::area::Area;
 use crate::card::{check_change, items, left_out, Said, Seen};
 use crate::text::{closed, size, tame, within, words};
-use crate::{apply, put_back, stands, take};
+use crate::{apply, put_back, stands_in, take};
 use serde_json::{json, Map, Value};
 
 /// The format of a showcase.
@@ -24,7 +24,9 @@ fn step(area: &Area, step: &Value, noted: &[&str]) -> Result<Value, String> {
     if step["by"] != "agent" && step["by"] != "person" {
         return Err("\"by\" is \"agent\" or \"person\"".into());
     }
-    let pressed = area.press(&step["by"], &step["action"], &step["input"]);
+    // In a showcase its author wrote the input, not the person.
+    let typed = !noted.is_empty() && step["by"] == "person";
+    let pressed = area.pressed(&step["by"], &step["action"], &step["input"], typed);
     if pressed["ok"] != true {
         let field = pressed["field"].as_str().map(|f| format!(" ({f})")).unwrap_or_default();
         return Err(format!("{}{field}", pressed["why"].as_str().unwrap_or_default()));
@@ -174,9 +176,10 @@ pub fn replay(
             },
         };
         let shown = || item["parts"].as_array().into_iter().flatten().filter(|c| c["quiet"] != true);
+        let whole = crate::item(changes, &place);
         let held = shown().all(|c| {
             let now = record(c["kind"].as_str().unwrap_or_default(), c["id"].as_str().unwrap_or_default());
-            stands(c, now.as_ref(), remove)
+            stands_in(&whole, c, now.as_ref(), remove)
         });
         let state = match (item["form"].as_str(), answer) {
             (Some("refused"), _) => "refused",
@@ -214,8 +217,8 @@ pub fn replay(
         } else if held && matches!(state, "stands" | "taken" | "reported") && put_back(changes, &place, record, kinds, remove).is_some() {
             frame["undo"] = json!(true);
         }
-        let head = shown().next().and_then(|c| Some((c["kind"].as_str()?, c["set"].as_object()?)));
-        if let Some((action, c)) = area.zip(head).and_then(|(area, (kind, set))| area.writer(kind, set)) {
+        let made: Vec<_> = shown().filter_map(|c| Some((c["kind"].as_str()?, c["set"].as_object()?))).collect();
+        if let Some((action, c)) = area.and_then(|area| area.writer(&made)) {
             frame["action"] = json!(action);
             frame["control"] = json!(c.control);
             frame["does"] = json!(c.does);

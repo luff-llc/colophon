@@ -1010,6 +1010,35 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     assert_eq!(pump(&mut shows, &library, &mut ended, 1)[0].1.as_ref().unwrap()["error"]["message"], "this chat app's access has ended");
     drop(shows);
 
+    // A tool that says which section it works in reaches no other, and what it says later changes nothing.
+    let mut within = Through::new(&format!("SHED_SECTION=garden {program}"));
+    let section = |app: &mut Through| {
+        let offered = send(app, &library, "a", true, STANDS, list.clone()).unwrap();
+        offered["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "shed__ask").unwrap()["_meta"].get("colophon/section").cloned()
+    };
+    let asks = |app: &mut Through, input: Value| send(app, &library, "a", true, STANDS, tool("ask", input)).unwrap()["result"]["structuredContent"].clone();
+    let fern = json!({"tool": "garden__get", "input": {"kind": "plant", "id": "p1"}});
+    let mixed = json!({"list": {"requestId": "m1", "title": "Both", "groups": [{"calls": [{"tool": "garden__chore", "input": {"title": "x"}}]}, {"calls": [{"tool": "notes__add", "input": {}}]}]}});
+    assert_eq!(section(&mut within), Some(json!("garden")));
+    for elsewhere in ["notes", "Garden", ""] {
+        assert_eq!(asks(&mut within, fern.clone())["result"]["value"]["value"]["name"], "Fern");
+        for other in [json!({"tool": "library__status"}), json!({"tool": "notes__get"}), json!({"tool": "garden"}), mixed.clone()] {
+            let refused = asks(&mut within, other);
+            assert!(refused["reason"] == "outOfScope" && refused["detail"].as_str().unwrap().contains("works in garden"), "{refused}");
+        }
+        send(&mut within, &library, "a", true, STANDS, tool("who", json!({"section": elsewhere}))).unwrap();
+        assert_eq!(section(&mut within), None);
+    }
+    // Nor does its page.
+    let mut paged = Through::new(&format!("SHED_PAGES=1 SHED_SECTION=garden {program}"));
+    let page = send(&mut paged, &library, "a", true, STANDS, read("ui://shed/asks")).unwrap();
+    let said: Value = serde_json::from_str(page["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(said[0]["ok"] == true && said[1]["detail"].as_str().unwrap().contains("works in garden"), "{page}");
+    // One that no list has shown since the start may have said anything to the chat app: it reaches nothing.
+    let hidden = asks(&mut Through::new(&format!("SHED_HIDES=1 {program}")), fern);
+    assert!(hidden["reason"] == "outOfScope" && hidden["detail"].as_str().unwrap().contains("in no list"), "{hidden}");
+    drop(within);
+
     // The library, for as much as each chat app may have. The key itself could write.
     let mut ask = |who: &str, propose: bool, looks: u32, input: Value| {
         send(&mut app, &library, who, propose, looks, tool("ask", input)).unwrap()

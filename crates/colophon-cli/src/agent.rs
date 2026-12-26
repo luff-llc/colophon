@@ -617,8 +617,11 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
     let heads: Vec<String> = changes.as_object().into_iter().flatten().filter(|(_, c)| c["form"] == "done").map(|(n, _)| n.clone()).collect();
     let mut left = r["left"].as_i64().unwrap_or(0);
     for head in heads {
-        let parts: Vec<(String, Value)> =
+        let mut parts: Vec<(String, Value)> =
             colophon_agent::item(&r["changes"], &head).into_iter().map(|(n, c)| (n.to_string(), c.clone())).collect();
+        // A record is put away after all else that is written into it.
+        parts.sort_by_key(|(_, c)| c["set"][brief.put_away()] == true);
+        let whole: Vec<(&str, &Value)> = parts.iter().map(|(n, c)| (n.as_str(), c)).collect();
         let mut made: Vec<(Value, &Value)> = Vec::new();
         for (n, c) in &parts {
             // Made before this run stopped: this answer's own, and taken back with the rest.
@@ -632,7 +635,7 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
                 let made_it = match apply(c, now.as_ref(), brief.put_away()) {
                     Some(fields) => write(s, brief, &kind, fields.clone()).map(|_| Some(fields)).map_err(|e| e.detail().to_string()),
                     // It stood already, by someone else's hand: not this answer's to take back.
-                    None if colophon_agent::stands(c, now.as_ref(), brief.put_away()) => Ok(None),
+                    None if colophon_agent::stands_in(&whole, c, now.as_ref(), brief.put_away()) => Ok(None),
                     None => Err("the record was changed meanwhile".into()),
                 };
                 match made_it {
@@ -1197,7 +1200,8 @@ fn shown(verb: &str, rest: &[String]) -> CliResult<Reply> {
     if verb == "area" {
         rule("area", &json!({"area": document})).map_err(|e| usage(format!("{path}: {e}")))?;
         let tools = rule("areaTools", &json!({"area": document, "page": o.get("--page")})).map_err(usage)?;
-        let mut said = format!("{} ({})\n", one_line(&text(&document, "name")), text(&document, "section"));
+        let library = document["library"].as_str().map(|l| format!(", works in {l}")).unwrap_or_default();
+        let mut said = format!("{} ({}{library})\n", one_line(&text(&document, "name")), text(&document, "section"));
         for tool in tools.as_array().into_iter().flatten() {
             said.push_str(&format!("  {}\n    {}\n", text(tool, "name"), one_line(&text(tool, "description"))));
         }
@@ -1377,7 +1381,7 @@ fn say(env: &mut Env, s: &mut Session, brief: &Brief, verb: &str, id: &str, hear
         ("decline", _, _) if !standing => (Vec::new(), "declined"),
         ("undo", _, Some(writes)) => (writes, "undone"),
         ("undo", _, None) if parts.iter().any(|(_, c)| {
-            lasts(c) && c["quiet"] != true && colophon_agent::stands(c, record(&text(c, "kind"), &text(c, "id")).as_ref(), brief.put_away())
+            lasts(c) && c["quiet"] != true && colophon_agent::stands_in(&parts, c, record(&text(c, "kind"), &text(c, "id")).as_ref(), brief.put_away())
         }) =>
         {
             return Err(CliError::refused("lasting", "the app's own rules know no way back from that change; it was said when it was offered"));
