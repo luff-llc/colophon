@@ -143,11 +143,13 @@ pub fn cases(out: &mut Out) {
 
 /// One rule for the address a home gives when it asks to come in and for the one a library names.
 fn addresses_of_homes(out: &mut Out) {
+    let host = |last: usize| format!("{0}.{0}.{0}.{1}", "a".repeat(63), "b".repeat(last));
+    let (long_host, too_long) = (format!("https://{}:8443", host(61)), format!("https://{}:8443", host(62)));
     let good = [
         ("other-letters-in-ascii", "https://xn--bcher-kva.example/kept"), ("no-path", "https://home.example"),
         ("port", "https://home.example:8443/kept"), ("lowest-port", "https://home.example:1"),
         ("port-80", "https://home.example:80/"), ("port-444", "https://home.example:444"), ("port-4430", "https://home.example:4430"),
-        ("only-a-last-slash", "https://home.example/"), ("highest-port", "https://home.example:65535"),
+        ("only-a-last-slash", "https://home.example/"), ("longest-host-and-port", long_host.as_str()), ("highest-port", "https://home.example:65535"),
         ("last-slash", "https://home.example/kept/"), ("every-sign-in-the-path", "https://home.example/Kept_1/~a.b-c/..."),
     ];
     for (name, address) in good {
@@ -185,7 +187,8 @@ fn addresses_of_homes(out: &mut Out) {
         "https://home.example:\u{664}\u{664}\u{663}", "https://home.example:\u{ff18}\u{ff14}", "https://home.example: 80",
         "https://home.example:80 ", "https://home.example:-1", "https://home.example:0x50", "https://home.example:1e3",
         "https://home.example:80.0", "https://home.example:8_0", "https://a:80@home.example", "https://[::1]:8443",
-        "https://home.example:80?x", "https://home.example:80#x", "https://home.example:80\n",
+        "https://home.example:443/", "https://home.example::8443", "https://home.example:8443:", "https://home.example:80\t",
+        "https://home.example:80\r", "https://home.example:80@evil.example", &too_long, "https://home.example:80?x", "https://home.example:80#x", "https://home.example:80\n",
     ];
     let refused = [("address-refused", &bad[..24]), ("address-refused-host", &bad[24..]), ("address-refused-port", &ports[..])];
     for (name, bad) in refused {
@@ -195,7 +198,7 @@ fn addresses_of_homes(out: &mut Out) {
 
 /// A service a member may call, and the home that a link of a device names, follow the same rule.
 fn addresses_elsewhere(out: &mut Out) {
-    const RULE: &str = "The address of a service has the grammar of a home's, or is a urn:. So has the home that a member link names, which ends in no slash. Two texts are two addresses, and each has one spelling.";
+    const RULE: &str = "The address of a service has the grammar of a home's, or is a urn:. So has the home that a member link names, which ends in no slash. Two texts are two addresses, compared letter for letter: with and without the last slash are two.";
     let (agent, agree) = (derived("v1/member/agent"), derived("v1/member/agent/agreement"));
     let mut c = library("The address of a service, and of a home in a link", RULE);
     let lets_in = |c: &Case, audience: &str| {
@@ -212,6 +215,15 @@ fn addresses_elsewhere(out: &mut Out) {
         "https://service.example:80:80/x", "https://service.example/%2e", "https://SERVICE.example/x", "urn:"] {
         c.refuse(lets_in(&c, bad).0, "malformed");
     }
+    // It asks for one address too many, whatever it is given.
+    let asked = json!({"services": [{"audience": "https://service.example:443/x", "purposes": ["task.read"]},
+        {"audience": "https://service.example:8443/x", "purposes": ["task.read"]}]});
+    let given = json!({"services": [{"audience": "https://service.example:8443/x", "purposes": ["task.read"]}]});
+    let (_, law) = lets_in(&c, "https://service.example:8443/x");
+    let mut e = c.change("amend", &law, sg![A, B], 70);
+    let raw = request(&c.id(), &agent, &agree, "agent", asked, "Agent", None);
+    e.fields["members"] = json!([{"request": raw, "terms": given, "shares": []}]);
+    c.refuse(c.sign(&e), "malformed");
     let (env, law) = lets_in(&c, "https://service.example:8443/x");
     c.installed(env, &law);
     c.members.push(agent.id.clone());

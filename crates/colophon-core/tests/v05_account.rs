@@ -6038,16 +6038,23 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
         home = accepted.state;
     }
     let account = host.left.account.id();
-    let reading = prepare_history_read(&HistoryReadSpec {
-        account,
-        as_of: (1, account.as_str()),
-        signing: &host.left.host.ids[&writer].public().signing,
-        audience: "https://home.example",
-        path: &join::history_page_path(0),
-        request_id: [7; 32],
-        created: &colophon_core::v05::write::format_date(now_later),
-    })
-    .unwrap();
+    let (path, created) = (join::history_page_path(0), colophon_core::v05::write::format_date(now_later));
+    let read_at = |audience| {
+        prepare_history_read(&HistoryReadSpec {
+            account,
+            as_of: (1, account.as_str()),
+            signing: &host.left.host.ids[&writer].public().signing,
+            audience,
+            path: &path,
+            request_id: [7; 32],
+            created: &created,
+        })
+    };
+    for bad in ["https://home.example:443", "https://HOME.example", "https://home.example:", "http://home.example"] {
+        assert!(read_at(bad).is_err(), "{bad}");
+    }
+    assert!(read_at("https://home.example:8443").is_ok());
+    let reading = read_at("https://home.example").unwrap();
     let call = finish_history_read(
         &reading,
         &host.left.host.sign(std::slice::from_ref(reading.step()))[0],

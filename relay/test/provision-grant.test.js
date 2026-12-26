@@ -158,6 +158,10 @@ describe('gate grant at start-up', { skip: ready ? false : 'module not built' },
       await refuses(/is not an audience/, { audience });
     }
   });
+  test('an audience on a port is one', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'colophon-grant-'));
+    try { await (await start(dir, { audience: 'https://home.example:8443/v1/provision' })).close(); } finally { await rm(dir, { recursive: true, force: true }); }
+  });
   test('an audience that is a slot\'s base', () => refuses(/is the base of slot door/, { audience: 'https://door.example/v1/libraries/door' },
     { door: { home: true, account: ACCOUNT, base: 'https://door.example/v1/libraries/door' } }));
   test('an operator slot configured for another account', () => refuses(/serves account/, {},

@@ -549,8 +549,8 @@ fn history_read(spec: &HistoryReadSpec<'_>, reader: HistoryReader) -> Result<Pre
     )?;
     let base = spec.audience.trim_end_matches('/');
     require(
-        base.starts_with("https://") || base.starts_with("http://"),
-        "the audience is a home's http(s) base",
+        valid_address(base),
+        "the audience is a home's https:// address",
     )?;
     require(
         spec.path.starts_with('/') && spec.path.len() <= 4_096,

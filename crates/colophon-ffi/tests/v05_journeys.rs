@@ -2280,11 +2280,24 @@ fn an_address_no_reader_takes_is_refused_before_a_key_signs() {
         for (place, refused) in answers(address) {
             assert_eq!(refused, malformed, "{place}: {address}");
         }
+        // One service too many in what it asks, and only the good one given.
+        let both = signed(&asks.raw, &agent, &|body| {
+            body["terms"] = json!({"services": [{"audience": address, "purposes": ["task.read"]}, {"audience": GOOD[1], "purposes": ["task.read"]}]});
+        });
+        assert_eq!(code(ctl.approve_statement(both, calls(GOOD[1]).to_string(), by()).err()), malformed, "asks for {address} too");
         // A good request, from a home that was asked at another text.
         let homes = vec![address.to_owned()];
         let statement = ctl.law_statement(add(&first.raw), vec![], by()).unwrap();
         let vote = vec![host.sign_one(&statement, &d, false)];
         let begun = ctl.begin_law_with_homes(add(&first.raw), homes, vec![], by(), vote, vec![7; 32]);
         assert_eq!(code(begun.err()), malformed, "asked at {address}");
+    }
+    // One good address is not another: the home was asked at one port and names another, or none.
+    let on_port = signed(&first.raw, &home, &|body| body["service"]["endpoints"] = json!([GOOD[1]]));
+    for (named, asked) in [(&first.raw, GOOD[1]), (&on_port, GOOD[0]), (&on_port, "https://home.example:9000")] {
+        let statement = ctl.law_statement(add(named), vec![], by()).unwrap();
+        let vote = vec![host.sign_one(&statement, &d, false)];
+        let begun = ctl.begin_law_with_homes(add(named), vec![asked.into()], vec![], by(), vote, vec![7; 32]);
+        assert_eq!(code(begun.err()), malformed, "asked at {asked}");
     }
 }

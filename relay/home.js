@@ -1542,7 +1542,7 @@ export class HomeSlot {
     if (url.username || url.password || url.hash || url.search ||
         (url.protocol !== 'https:' && !(this.allowPrivatePeers && url.protocol === 'http:')) ||
         (!this.allowPrivatePeers && (url.port || isIP(url.hostname) || url.hostname.startsWith('[')))) {
-      throw new Error('Invalid peer endpoint');
+      throw new Error('Invalid peer endpoint: a home sends to another over https, to a host name with no port');
     }
     let response;
     if (this.allowPrivatePeers) {
