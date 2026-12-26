@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -255,6 +256,14 @@ class ProvisionGrantTest {
                 if (late) {
                     app.session.syncNow()
                     assertEquals(SessionPhase.Denied, app.session.phase, app.describe())
+                    // Its home knows more than it does, but nothing of a later end: its access ended, and nobody removed it.
+                    owner.session.performAct("member.limit", """{"member":"$member","scope":{"notes":"write"},"expires":${end / 1000}}""")
+                    settle(owner, relay)
+                    app.session.syncNow()
+                    val refused = app.session.homeIssues.map { it.problem }
+                    assertEquals("refused:expired", (refused.singleOrNull() as? HomeProblem.RemoteCallRefused)?.code, app.describe())
+                    assertFalse(app.session.state.value.removedAtHome, app.describe())
+                    owner.session.performAct("member.limit", """{"member":"$member","scope":{"notes":"write"}}""")
                     owner.session.renewAccess(member, t0 + 90 * 86_400_000L)
                     settle(owner, relay)
                 }

@@ -2,7 +2,7 @@
 // relay: renewed after its end, and renewed before it while the member's app was closed. The core decides what such a
 // member may ask (`a_member_past_its_end_learns_of_its_renewal_through_the_home`); this is that a session gets there.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { init, type MemoryMedium } from '../src/session/index.js';
+import { init, type MemoryMedium, removedAtHome } from '../src/session/index.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { admitted, Device, equal, note, RelayHome } from './support.ts';
@@ -56,6 +56,13 @@ for (const late of [true, false]) {
       if (late) {
         await app.session.syncNow();
         equal(app.session.phase.kind, 'denied', app.describe());
+        // Its home knows more than it does, but nothing of a later end: its access ended, and nobody removed it.
+        await owner.session.performAct('member.limit', { member: app.session.memberId, scope: { notes: 'write' }, expires: end / 1000 });
+        await sync(owner, clean(owner));
+        await app.session.syncNow();
+        expect(app.session.state.homeIssues.map(i => i.problem)).toEqual([{ kind: 'remoteCallRefused', code: 'refused:expired' }]);
+        equal(removedAtHome(app.session.state), false, app.describe());
+        await owner.session.performAct('member.limit', { member: app.session.memberId, scope: { notes: 'write' } });
         await renew();
       }
       await sync(app, () => app.session.phase.kind === 'ready' && clean(app)());

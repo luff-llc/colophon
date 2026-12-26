@@ -276,6 +276,14 @@ final class CountingKeys: AsyncKeyProvider, @unchecked Sendable {
         if late {
             _ = await app.session.syncNow()
             #expect(app.session.phase == .denied, "\(describe(app))")
+            // Its home knows more than it does, but nothing of a later end: its access ended, and nobody removed it.
+            let limit = #""member":"\#(member)","scope":{"reading.saved":"write"}"#
+            try await owner.session.performAct("member.limit", arguments: Data("{\(limit),\"expires\":\(end / 1000)}".utf8)) { _ in true }
+            try await settle(owner, relay, clock)
+            _ = await app.session.syncNow()
+            #expect(app.session.homeIssues.map(\.problem) == [.remoteCallRefused(code: "refused:expired", retryAfterSeconds: nil)], "\(describe(app))")
+            #expect(!app.session.removedAtHome, "\(describe(app))")
+            try await owner.session.performAct("member.limit", arguments: Data("{\(limit)}".utf8)) { _ in true }
             try await owner.session.performAct("member.access", arguments: later)
             try await settle(owner, relay, clock)
         }
