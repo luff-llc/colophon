@@ -1,0 +1,23 @@
+{
+  "format": "colophon/module/1",
+  "name": "bridge",
+  "about": "Shows the tracker's issues as cards on the board",
+  "kinds": {},
+  "translations": {
+    "issue-as-card": {
+      "format": "colophon/translation/1",
+      "engine": "fields/1",
+      "name": "issue-as-card",
+      "about": "Open and closed issues on the board",
+      "from": { "namespace": "tracker", "kind": "issue" },
+      "to": { "namespace": "board", "kind": "card" },
+      "fields": {
+        "name": { "from": "title" },
+        "column": { "from": "state", "values": [["open", "doing"], ["closed", "done"]] },
+        "minutes": { "from": "hours", "times": 60 }
+      }
+    }
+  },
+  "rules": {},
+  "asks": [{ "id": "show", "acts": ["tracker.read", "tracker.write", "board.read", "library.translations.read"] }]
+}
