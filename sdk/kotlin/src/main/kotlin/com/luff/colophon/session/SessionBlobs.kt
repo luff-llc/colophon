@@ -2,6 +2,8 @@ package com.luff.colophon.session
 
 import com.luff.colophon.AccountException
 import com.luff.colophon.BlobState
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -86,17 +88,16 @@ private suspend fun ColophonSession.putBlob(input: () -> InputStream, namespace:
     }
     suspend fun publish(): ColophonBlob {
         if (lease != context) throw SessionError.DestinationChanged()
-        return publishBlob(input, digest, size, namespace, mediaType, reference, required)
+        return publishBlob(lease, input, digest, size, namespace, mediaType, reference, required)
     }
     // Refused before anything was signed: another app on the same store wrote while the chunks were stored, maybe this
     // same file. The caller saw no revision to review, and this session has read the change now, so once more.
-    return try { publish() } catch (_: SessionError.StaleRevision) { publish() }
+    return try { publish() } catch (_: SessionError.StaleRevision) { currentCoroutineContext().ensureActive(); publish() }
 }
 
 /** Stores the file's chunks and writes its manifest, or a reference when it is published already. */
-private suspend fun ColophonSession.publishBlob(input: () -> InputStream, digest: String, size: Long, namespace: String, mediaType: String,
-                                                reference: String, required: Boolean): ColophonBlob {
-    val lease = context
+private suspend fun ColophonSession.publishBlob(lease: String, input: () -> InputStream, digest: String, size: Long, namespace: String,
+                                                mediaType: String, reference: String, required: Boolean): ColophonBlob {
     // The engine half, inside the gate and quick: the published manifest, or a writer.
     val existing = worker.inGate {
         val engine = worker.requireEngine()

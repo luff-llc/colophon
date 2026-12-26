@@ -62,7 +62,7 @@ export async function putBlob(session: ColophonSession, data: Uint8Array, option
   const digest = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(data))));
   const publish = () => {
     if (lease !== session.context) throw new SessionError('destinationChanged');
-    return publishBlob(session, data, digest, { namespace, mediaType, reference, required });
+    return publishBlob(session, lease, data, digest, { namespace, mediaType, reference, required });
   };
   try { return await publish(); } catch (error) {
     if (!(error instanceof SessionError && error.code === 'staleRevision')) throw error;
@@ -73,9 +73,8 @@ export async function putBlob(session: ColophonSession, data: Uint8Array, option
 }
 
 /** Stores the file's chunks and writes its manifest, or a reference when it is published already. */
-async function publishBlob(session: ColophonSession, data: Uint8Array, digest: string,
+async function publishBlob(session: ColophonSession, lease: string, data: Uint8Array, digest: string,
   { namespace, mediaType, reference, required }: { namespace: string; mediaType: string; reference: string; required: boolean }): Promise<ColophonBlob> {
-  const lease = session.context;
   const worker = session.worker;
   const existing = await worker.inGate(async () => {
     try { return parseManifest(worker.requireEngine().run(e => e.blob_manifest_json(namespace, digest))); } catch (error) { if (isAccountFault(error)) return undefined; throw error; }
