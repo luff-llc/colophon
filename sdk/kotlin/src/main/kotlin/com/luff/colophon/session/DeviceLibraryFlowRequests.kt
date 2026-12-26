@@ -38,7 +38,7 @@ data class LibraryJoinRequest(
  * The part of [DeviceLibraryFlow] that talks to a home's inbox: this app's own request and its answer, and the devices
  * waiting to be let in. The flow's own functions call it; the twin of Swift's `DeviceLibraryFlow+LetIn` and `askAtHome`.
  */
-internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, private val app: () -> DeviceApp, private val now: () -> Long) {
+internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, private val app: () -> DeviceApp, private val settings: LibraryFlowSettings) {
     val joinRequests = MutableStateFlow<List<LibraryJoinRequest>>(listOf())
     val list = MutableStateFlow(JoinRequestList.NOT_READ)
     /** The requests answered on this device: a list the home gave just before doesn't bring them back. */
@@ -52,6 +52,7 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
 
     private val transport: HomeTransport get() = app().homeTransport ?: ownTransport
     private val ownTransport by lazy { HttpHomeTransport() }
+    val codes = DeviceLibraryShortCodes(flow, app, settings) { transport }
 
     // This app's own request
 
@@ -60,12 +61,14 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
 
     /** [waiting] with what the home said about its request. */
     fun shown(waiting: LibraryFlowState.Waiting) = LibraryFlowState.Waiting(waiting.code, waiting.askedAtMs, waiting.address,
-        waiting.cannotReachHome, atHome = said(waiting.code)?.kept ?: false, declinedAtMs = said(waiting.code)?.declinedAtMs)
+        waiting.cannotReachHome, atHome = said(waiting.code)?.kept ?: false, declinedAtMs = said(waiting.code)?.declinedAtMs,
+        answeredBy = codes.answeredBy(waiting.address.libraryId))
 
     /**
      * Puts this app's request in its library's home's inbox, so the library's devices see it without scanning, and reads
      * the answer there on each check. A home that keeps no inbox, or can't be reached, leaves the code as the way in; an
-     * answer already read stays when the home can't be reached.
+     * answer already read stays when the home can't be reached. A device that answered this one's short code gets the
+     * request too.
      */
     suspend fun askAtHome(code: String, address: LibraryAddress) {
         val request = DeviceLibraryFlow.requestEnvelope(code) ?: return
@@ -76,18 +79,19 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
             val status = held ?: HomeInbox.post(request, address.home, transport = transport)
             // Only the home's word: never before the request was made, nor later than now.
             val made = DeviceLibraryFlow.requestMade(request) ?: 0
-            atHome = AtHome(code, kept = true, declinedAtMs = status.declinedMs?.coerceIn(made, maxOf(made, now())))
+            atHome = AtHome(code, kept = true, declinedAtMs = status.declinedMs?.coerceIn(made, maxOf(made, settings.now())))
         } catch (e: CancellationException) { throw e } catch (_: HomeInbox.Failure.NotFound) {
             atHome = AtHome(code, kept = false, declinedAtMs = null)
         } catch (_: Exception) {
             if (before == null) atHome = AtHome(code, kept = false, declinedAtMs = null)
         }
+        codes.deliver(request, address.libraryId)
     }
 
     /** The library is closed here: nothing of its requests stays on a screen. */
     fun clear() {
         joinRequests.value = listOf(); list.value = JoinRequestList.NOT_READ
-        atHome = null; answeredCodes.clear(); turnedDownCodes.clear()
+        atHome = null; answeredCodes.clear(); turnedDownCodes.clear(); codes.clear()
     }
 
     // Devices waiting at the home
@@ -102,7 +106,7 @@ internal class DeviceLibraryRequests(private val flow: DeviceLibraryFlow, privat
         try {
             val entries = held(session)
             if (flow.session !== session) return
-            joinRequests.value = entries.mapNotNull { joinRequest(it, library, now()) }
+            joinRequests.value = entries.mapNotNull { joinRequest(it, library, settings.now()) }
                 .filter { it.id != session.memberId && it.code !in answeredCodes }.sortedBy { it.askedMs }
             list.value = JoinRequestList.READ
         } catch (e: CancellationException) { throw e } catch (_: HomeInbox.Failure.NotFound) {

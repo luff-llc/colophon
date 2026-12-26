@@ -54,6 +54,16 @@ flow.askAgain()     // once waiting.declinedAtMs is set or waiting.hasEnded(now)
 flow.stopAsking()   // the request is forgotten, and the first choice shows again
 ```
 
+Without the address at hand, a short code finds the library:
+
+```kotlin
+flow.askAnotherDevice()                 // flow.anotherDevice: a code such as K7Q4-MP2X, for 10 minutes
+flow.watchAnotherDevice(everyMs = 2_000) // while the code shows; once a device typed it: Waiting(…, answeredBy)
+flow.stopAskingAnotherDevice()          // Cancel
+```
+
+The join that starts then is the one a typed address starts, and runs to its end when the screen that watched goes away.
+
 A library asked for beside the one here (`askForExistingLibrary`) has the same: `existingLibraryRequest` with `atHome`,
 `declinedAtMs` and `hasEnded(now)`, `checkExistingLibrary()`, `askAgainForExistingLibrary()` and `stopAskingForExistingLibrary()`. The words are
 `LibraryFlowWords.screen(state)` and `LibraryFlowWords.Waiting`.
@@ -65,9 +75,10 @@ flow.watchRequests(everyMs = 15_000)                             // while Let a 
 val asking = flow.read(request)                                  // then show words.asking(asking)
 if (theyMatch) { if (flow.confirmCheck(asking)) flow.allow(asking) } else flow.checksDiffer(asking)
 flow.refuse(asking)                                              // or, from the list: flow.dontAllow(request)
+val typed = flow.letInByShortCode("k7q4 mp2x")                   // as from read; flow.awaitingCodeFrom while it waits
 ```
 
-- A request from the list was carried by the home, so it is `RELAYED`: `allow` refuses it until the person said that both
+- A request from the list or by a short code was carried by the home, so it is `RELAYED`: `allow` refuses it until the person said that both
   screens show the same check. An answer counts for ten minutes after the request was read.
 - `flow.joinRequestList` says whether the list is what the home has: after a read that failed the rows stay and it is
   `FAILED` (show `LetIn.listFailed`, never "nobody asks"); `NO_LIST` is a home that keeps none.

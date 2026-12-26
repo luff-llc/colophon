@@ -1208,9 +1208,18 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#askAnotherDevice",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#watchAnotherDevice",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#letInByShortCode",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/HomeInbox.kt#meetingId"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/ShortCodeTest.kt#aPhoneIsLetInByAShortCodeAndItsCheck",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/ShortCodeTest.kt#aCodeIsAnsweredOnceAlsoByAPhoneWithALibrary",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/ShortCodeTest.kt#aTypedCodeFindsTheMeetingOfTheShownOne"
+        ]
       },
       "js": {
         "status": "implemented",

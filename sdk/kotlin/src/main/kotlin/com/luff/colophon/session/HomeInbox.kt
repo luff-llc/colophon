@@ -4,15 +4,23 @@ import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.HttpRequest
+import kotlinx.coroutines.CancellationException
+import java.net.URI
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 /**
- * A library home's inbox of devices asking to join (`colophon_core::v05::inbox`; the twin of Swift's `HomeInbox`). Only
- * bytes move here: the home decides who may list and decline, and every bound.
+ * A library home's inbox of devices asking to join, and a home's meeting place for a device that has no library address
+ * yet (`colophon_core::v05::inbox`; the twin of Swift's `HomeInbox`). Only bytes move here: the home decides who may
+ * list and decline, and every bound.
  *
  * - A device asking to join posts its own signed request ([post]) and reads its answer ([status]): waiting, or declined
  *   with the date. Both are open; the envelope proves itself.
  * - The library's keys and devices list the waiting requests ([list]) and decline one ([decline]), each with a
  *   `colophon.home.read` call by their own key ([ColophonSession.inboxListCall], [ColophonSession.inboxDeclineCall]).
+ * - A new device shows a short code and opens a meeting under its hash ([openMeeting]); a device of the library answers
+ *   with the library's address ([answerMeeting]); the new device then sends its request there ([deliverMeeting]), and
+ *   the answering device reads it ([readMeeting]).
  *
  * `allowingLoopbackHttp` is the testing option of [HomeConfiguration.allowsLoopbackHttp]: a home on this computer.
  *
@@ -25,8 +33,14 @@ object HomeInbox {
     /** One request the home lists as waiting, as it gave it: checked again by whoever reads it. */
     class Entry(val id: String, val request: ByteArray, val askedMs: Long, val endsMs: Long)
 
+    /** The library the answering device named (its ID and its place at its home), and that device's own name. */
+    data class Answer(val account: String, val home: String, val from: String)
+
+    /** An open meeting: what the new device calls itself, when the code ends, the answer and the request, once there. */
+    class Meeting(val label: String, val endsMs: Long, val answer: Answer? = null, val request: ByteArray? = null)
+
     sealed class Failure(message: String) : Exception(message) {
-        /** The home keeps no inbox (an older home), or nothing is held under that ID. */
+        /** The home keeps no inbox or meeting place (an older home), or nothing is held under that ID. */
         class NotFound : Failure("notFound")
         /** The home refused: [code] is its word (`otherLibrary`, `ended`, `taken`, …). */
         class Refused(val status: Int, val code: String?) : Failure("refused $status ${code ?: ""}")
@@ -35,6 +49,46 @@ object HomeInbox {
     }
 
     private const val MOST_BYTES = 1 shl 20
+
+    // Short codes
+
+    /** Crockford's base32: no I, L, O or U, so a code read aloud or typed by hand is not mistaken. */
+    private const val ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+    /** A new short code, 8 characters (40 bits), shown as `K7Q4-MP2X`. */
+    fun newCode(): String {
+        val chars = ByteArray(8).also(SecureRandom()::nextBytes).map { ALPHABET[it.toInt() and 31] }.joinToString("")
+        return "${chars.take(4)}-${chars.drop(4)}"
+    }
+
+    /**
+     * The meeting ID of a code as a person types it, the home's rule (`inbox::meeting_id`): letters and digits,
+     * upper-cased, `O` read as `0` and `I`/`L` as `1`, dashes and spaces ignored; 8 to 16 characters. Null otherwise.
+     */
+    fun meetingId(code: String): String? {
+        val clean = StringBuilder()
+        for (typed in code) {
+            when (val c = if (typed in 'a'..'z') typed - 32 else typed) {
+                'O' -> clean.append('0')
+                'I', 'L' -> clean.append('1')
+                '-', ' ' -> {}
+                'U' -> return null
+                in '0'..'9', in 'A'..'Z' -> clean.append(c)
+                else -> return null
+            }
+        }
+        if (clean.length !in 8..16) return null
+        return MessageDigest.getInstance("SHA-256").digest("colophon/meeting/1\n$clean".toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    /** Where a home keeps its meeting place: at the origin of a library's place (`https://host/v1/libraries/<id>`). */
+    fun meetingPlace(home: String): String? {
+        val uri = runCatching { URI(home) }.getOrNull() ?: return null
+        val host = uri.host?.takeIf { it.isNotEmpty() } ?: return null
+        val scheme = uri.scheme ?: return null
+        return "$scheme://$host${if (uri.port >= 0) ":${uri.port}" else ""}/v1/meetings"
+    }
 
     private suspend fun send(transport: HomeTransport, method: HttpMethod, url: String, authorization: String? = null,
                              body: ByteArray = ByteArray(0), allowingLoopbackHttp: Boolean): HttpAnswer {
@@ -92,4 +146,37 @@ object HomeInbox {
     /** "Don't Allow" for the request of [id], with [authorization] for `POST /requests/<id>/decline`. */
     suspend fun decline(id: String, base: String, authorization: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport): Status =
         status(send(transport, HttpMethod.POST, base.trimEnd('/') + "/requests/$id/decline", authorization, allowingLoopbackHttp = allowingLoopbackHttp), 200)
+
+    // The meeting place
+
+    private fun meeting(answer: HttpAnswer, taken: Int): Meeting {
+        if (answer.status.toInt() != taken) throw failure(answer)
+        val o = fields(answer)
+        val said = o.obj("answer")?.let { a ->
+            Answer(a.string("account") ?: return@let null, a.string("home") ?: return@let null, a.string("from") ?: return@let null)
+        }
+        return Meeting(o.string("label") ?: throw failure(answer), o.ms("endsMs") ?: throw failure(answer), said, bytes(o.string("request")))
+    }
+
+    private fun json(vararg fields: Pair<String, String>) = Json.write(mapOf(*fields)).toByteArray()
+
+    suspend fun openMeeting(id: String, label: String, place: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport): Meeting =
+        meeting(send(transport, HttpMethod.PUT, "$place/$id", allowingLoopbackHttp = allowingLoopbackHttp, body = json("label" to label)), 201)
+
+    suspend fun readMeeting(id: String, place: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport): Meeting =
+        meeting(send(transport, HttpMethod.GET, "$place/$id", allowingLoopbackHttp = allowingLoopbackHttp), 200)
+
+    suspend fun answerMeeting(id: String, account: String, home: String, from: String, place: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport): Meeting =
+        meeting(send(transport, HttpMethod.POST, "$place/$id/answer", allowingLoopbackHttp = allowingLoopbackHttp,
+            body = json("account" to account, "home" to home.trimEnd('/'), "from" to from)), 200)
+
+    suspend fun deliverMeeting(id: String, request: ByteArray, place: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport) {
+        val answer = send(transport, HttpMethod.POST, "$place/$id/request", allowingLoopbackHttp = allowingLoopbackHttp, body = request)
+        if (answer.status.toInt() != 200) throw failure(answer)
+    }
+
+    /** Closes a meeting; one that can't be closed now ends by itself. */
+    suspend fun closeMeeting(id: String, place: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport) {
+        try { send(transport, HttpMethod.POST, "$place/$id/close", allowingLoopbackHttp = allowingLoopbackHttp) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+    }
 }

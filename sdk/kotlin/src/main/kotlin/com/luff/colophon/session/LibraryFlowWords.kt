@@ -76,7 +76,7 @@ class LibraryFlowWords(
             "Your library’s home says that a device with your library didn’t let $thisDevice in. If that was a mistake, ask again and allow the new request there. Or start over on $thisDevice."))
         else if (state.hasEnded(nowMs)) Screen("Your other device didn’t let $thisDevice in", listOf(
             "The request ended ${onDay(state.endsMs, nowMs)} before a device that has your library allowed it. Ask again for a new code, or stop asking."))
-        else Screen("Let $thisDevice in", listOf(
+        else Screen("Let $thisDevice in", listOfNotNull(state.answeredBy?.let { "“$it” answered $thisDevice’s code." }) + listOf(
             if (state.atHome) "On a device that has your library, open a LUFF app and choose Let a Device In in Library: $thisDevice is listed there. Or scan this code."
             else "On a device that has your library, open a LUFF app, choose Let a Device In in Library, and scan this code.",
             "On a computer that has your library’s key, run colophon approve with the request.",
@@ -179,13 +179,37 @@ class LibraryFlowWords(
         const val startOver = "Start Over"                     // stopAsking(), once it was declined
     }
 
-    /** Let a Device In: the devices waiting at the home. */
+    /** From Another Device, by a short code. */
+    object AnotherDevice {
+        const val title = "From Another Device"                // askAnotherDevice()
+        const val codeLabel = "Code"
+        const val stop = "Cancel"                              // stopAskingAnotherDevice()
+        const val newCode = "Show a New Code"                  // askAnotherDevice()
+        const val ended = "This code ended before a device typed it."
+    }
+
+    /** Under the short code: what to do with it on the other device, and when it ends. */
+    fun anotherDevice(code: AnotherDeviceCode): List<String> = if (code.hasEnded) listOf("${AnotherDevice.ended} Show a new one, or cancel.")
+        else listOfNotNull(
+            "On a device that has your library, open $appName, choose Let a Device In in Library, and type this code.",
+            "The code ends ${moment(code.endsMs)}.",
+            waitingOffline.takeIf { code.cannotReachHome })
+
+    /** A short code spelled out for a screen reader, one character at a time. */
+    fun spokenCode(code: String): String = code.filter { it != '-' }.toList().joinToString(" ")
+
+    /** Let a Device In: the devices waiting at the home, and a short code. */
     object LetIn {
         const val waitingTitle = "Asking to join"
         const val listFailed = "The devices asking can’t be read now. More may be waiting."   // joinRequestList FAILED
         const val allow = "Allow"                              // read(request), compare the check, then allow()
         const val refuse = "Don’t Allow"                       // dontAllow(request)
         const val cannotAnswer = "Only a device that can change your library’s keys can let a device in. You can see who is asking here."
+        const val enterCode = "Enter a Code"
+        const val codePrompt = "K7Q4-MP2X"
+        const val codeLine = "If the other device shows a short code, type it here."
+        const val codeButton = "Continue"                      // letInByShortCode(code), compare the check, then allow()
+        const val scanOrPaste = "Scan or Paste a Code"
         const val show = "Show"                                // the Library page's notice opens Let a Device In
     }
 
@@ -204,6 +228,9 @@ class LibraryFlowWords(
     /** The Library page's notice while devices wait. */
     fun joinRequestsNotice(requests: List<LibraryJoinRequest>): String = requests.singleOrNull()
         ?.let { "“${it.name}” is asking to join your library." } ?: "${requests.size} devices are asking to join your library."
+
+    /** While Let a Device In waits for the device that showed a code to send its request. */
+    fun awaitingCode(from: String): String = "Waiting for “$from” to send its request…"
 
     private fun service(s: ServiceTerms) = "${s.audience} (${if (s.purposes == listOf("*")) "all purposes" else s.purposes.joinToString(", ")})"
 
@@ -439,6 +466,8 @@ class LibraryFlowWords(
         LetInProblem.HiddenCharacters -> "That request’s name or terms hold hidden characters or line breaks, which could show you something false. It can’t be let in here."
         LetInProblem.UnknownTerms -> "That request asks for something this version of $appName doesn’t know. Update $appName here, then read the code again."
         LetInProblem.KeyRequest -> "That code asks to become a key of your library. The computer that has your library’s key takes it with colophon."
+        LetInProblem.CodeNotFound -> "No device is showing that code now. Check it on the other device, or show a new one there: codes last 10 minutes."
+        LetInProblem.CannotReachHome -> "Couldn’t reach your library’s home to look up that code. Check that you’re online, then try again."
         is LetInProblem.Ended -> "That request ended ${onDay(p.atMs, nowMs)}. On the other device, ask again for a new code."
     }
 
