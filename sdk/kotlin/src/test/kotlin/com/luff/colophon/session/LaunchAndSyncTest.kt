@@ -101,6 +101,39 @@ class LaunchAndSyncTest {
         } finally { test.close() }
     }
 
+    /** An exchange that left something undone at the home is no sync for the steps that change keys either. */
+    @Test(timeout = 300_000)
+    fun anUnfinishedExchangeIsNotTakenForASync() = runBlocking<Unit> {
+        val test = PhonesAtAHome("unfinished")
+        try {
+            val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet")
+            val address = test.library(phone)
+            suspend fun sync(on: PhonesAtAHome.Phone) = repeat(3) { test.pass(1000); on.session.syncNow(); test.relay.tick() }
+            sync(phone)
+            tablet.flow.start(); tablet.flow.signInWithPasskey(address)
+            assertEquals<LibraryFlowNotice?>(null, tablet.flow.notice.value)
+            sync(tablet)
+            tablet.session.stopSync()
+            tablet.flow.checkKeys()
+            assertEquals<LibraryFlowNotice?>(null, tablet.flow.notice.value)
+            tablet.session.perform(DomainCommand("notes", "note.put", """{"id":"a","text":"a"}"""), tablet.session.observedRevision)
+            // Full: it takes nothing from here, but it showed the library's keys.
+            tablet.heard = { if (it.method == HttpMethod.PUT && "/records/" in it.url)
+                HttpAnswer(507u, listOf(Header("Content-Type", "application/json")), """{"result":"refused:overQuota"}""".toByteArray()) else null }
+            tablet.flow.checkKeys()
+            assertIs<LibrarySyncStatus.Refused>(tablet.session.state.value.syncStatus)
+            assertEquals<LibraryFlowNotice?>(null, tablet.flow.notice.value)
+            tablet.heard = { if (it.method == HttpMethod.PUT && "/records/" in it.url) HttpAnswer(302u, listOf(Header("Location", "https://elsewhere.test/")), ByteArray(0)) else null }
+            assertTrue(tablet.session.syncNow(), "what it means for its other callers stays")
+            assertTrue(tablet.session.state.value.syncStatus !is LibrarySyncStatus.Synced)
+            tablet.flow.checkKeys()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.HomeNotAnswering, tablet.flow.notice.value)
+            tablet.flow.makeThisDeviceAKey()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.NotSyncing, tablet.flow.notice.value)
+            assertTrue(tablet.flow.facts(tablet.session.state.value).keys.any { it.kind == LibraryKey.Kind.THIS_DEVICE && it.changesKeys })
+        } finally { test.close() }
+    }
+
     @Test(timeout = 300_000)
     fun theFirstOpenNeverStartsASecondLibraryByItself() = runBlocking<Unit> {
         val test = PhonesAtAHome("first-open")

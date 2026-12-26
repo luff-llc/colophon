@@ -155,7 +155,7 @@
     kotlin:
       status: implemented
       source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibrarySyncStatus.kt#syncStatus, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#syncLine]
-      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#theSyncStatusSaysWhatIsWrongAndSinceWhen]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#theSyncStatusSaysWhatIsWrongAndSinceWhen, sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#anUnfinishedExchangeIsNotTakenForASync]
     js:
       status: implemented
       source: [js/src/session/sync-status.ts#librarySyncStatus, js/src/session/library-flow.ts#syncStatus, js/src/session/library-words.ts#syncLine]

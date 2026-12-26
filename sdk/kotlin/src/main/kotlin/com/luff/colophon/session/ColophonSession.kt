@@ -820,6 +820,13 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             runSync().also { tellWhatHomesShowed() }
         } }.also { scope.launch { try { push.round() } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
     }
+    /**
+     * [syncNow], true only when it left nothing undone at any home, by the rule of [SessionState.syncStatus]. `syncNow` is also
+     * true for an exchange that a home cut short or refused in part.
+     */
+    internal suspend fun syncWhole(): Boolean =
+        syncNow() && state.value.let { settledWhole(it.settledSyncState, it.homeIssues, it.homeFaults) }
+
     /** Called after an exchange in which a home showed all its history, before the next one starts, with the notices it left. */
     internal var onNoticesSynced: (suspend (SessionNotices) -> Unit)? = null
     /** The notices of the last exchange that ended before anyone listened: the launch syncs before its session is handed out. */

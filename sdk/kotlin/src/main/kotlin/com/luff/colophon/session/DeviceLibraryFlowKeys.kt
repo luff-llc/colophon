@@ -146,7 +146,7 @@ private suspend fun DeviceLibraryFlow.addOwnKey(session: ColophonSession) {
         session.appointHomes(listOf(), AdditionalController(deviceOwner, label, ColophonDevice.OWNER_ROLES, holder = session.memberId))
     } catch (e: Exception) { stillOpen(session); throw e }
     if (outcome is HomesAppointment.Done) {
-        if (session.homes.isNotEmpty() && !session.syncNow()) say(LibraryFlowNotice.NotSyncing)
+        if (session.homes.isNotEmpty() && !session.syncWhole()) say(LibraryFlowNotice.NotSyncing)
         becameKey(session)
     } else say(LibraryFlowNotice.KeyWaiting(label, session.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == own } }?.knownEnd(settings.now())))
     refreshDates(session)
@@ -184,7 +184,8 @@ private suspend fun DeviceLibraryFlow.keyRequestLine(session: ColophonSession): 
 internal suspend fun DeviceLibraryFlow.checkKeysNow() {
     val session = openSession()
     val own = deviceOwnerId ?: return
-    val synced = session.homes.isEmpty() || session.syncNow()
+    // A home that refuses this device's own changes still showed the library's keys. One that stopped half way may not have.
+    val read = session.homes.isEmpty() || session.syncNow() && session.state.value.syncStatus.let { it is LibrarySyncStatus.Synced || it is LibrarySyncStatus.Refused }
     val st = session.state.value
     val waiting = st.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == own } }
     when {
@@ -194,7 +195,7 @@ internal suspend fun DeviceLibraryFlow.checkKeysNow() {
             if (ownKeyIsKey == false) becameKey(session) else { approvalAsked.value = null; chooseSigner(session) }
         }
         waiting != null -> say(LibraryFlowNotice.KeyWaiting(waiting.addsKeys.first { it.id == own }.label, waiting.knownEnd(settings.now())))
-        !synced -> say(LibraryFlowNotice.HomeNotAnswering)
+        !read -> say(LibraryFlowNotice.HomeNotAnswering)
     }
     refreshDates(session)
 }
@@ -274,7 +275,7 @@ internal suspend fun DeviceLibraryFlow.replaceKeyNow(id: String) {
         say(LibraryFlowNotice.ReplacementUnfinished)
         return refreshDates(session)
     }
-    val synced = session.syncNow()
+    val synced = session.syncWhole()
     if (session.libraryKeys.any { it.id == id }) say(LibraryFlowNotice.ReplacementUnfinished)
     else {
         pending.delete()

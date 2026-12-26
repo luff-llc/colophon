@@ -1108,7 +1108,7 @@ class DeviceLibraryFlow(
             onDone()
             pending.delete()
             waitingKeyFile.delete()
-            if (!session.syncNow()) _notice.value = LibraryFlowNotice.NotSyncing
+            if (!session.syncWhole()) _notice.value = LibraryFlowNotice.NotSyncing
         } else _notice.value = LibraryFlowNotice.KeyWaiting(name, session.notices.waiting.addingAt(id))
         refreshDates(session)
         return done
@@ -1863,7 +1863,7 @@ class DeviceLibraryFlow(
             else -> try {
                 val removed = session.notices.waiting.firstOrNull { it.id == shown.id }?.dropsKeys.orEmpty().toSet()
                 session.enactChange(shown.id, ownerKeys(session, removed))
-                if (session.homes.isNotEmpty() && !session.syncNow()) LibraryFlowNotice.NotSyncing else null
+                if (session.homes.isNotEmpty() && !session.syncWhole()) LibraryFlowNotice.NotSyncing else null
             } catch (_: SessionError.WouldTakeBack) { LibraryFlowNotice.ChangeStaysWaiting
             } catch (_: SessionError.InvalidCommand) { LibraryFlowNotice.ChangeNotFinishedHere
             } catch (_: SessionError.StaleRevision) { LibraryFlowNotice.ChangeReadsDifferently
@@ -1880,7 +1880,7 @@ class DeviceLibraryFlow(
         waitingKey()?.let { key ->
             if (session.libraryKeys.none { it.id == key.id } && session.notices.waiting.addingAt(key.id) == null) waitingKeyFile.delete()
         }
-        if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.NotSyncing
+        if (session.homes.isNotEmpty() && !session.syncWhole()) _notice.value = LibraryFlowNotice.NotSyncing
         refreshDates(session)
     }
 
@@ -1955,7 +1955,7 @@ class DeviceLibraryFlow(
         val outcome = try { session.appointHomes(listOf(configuration)) } catch (_: ProvisionRefusal) {
             _notice.value = LibraryFlowNotice.HomeRefused; return@act
         }
-        val synced = session.syncNow()
+        val synced = session.syncWhole()
         if (outcome !is HomesAppointment.Done && homes(session.state.value).none { it.address.trimEnd('/') == endpoint }) {
             _notice.value = LibraryFlowNotice.ChangeWaiting(session.notices.waiting.filter { it.homes }.maxOfOrNull { it.dueMs })
             return@act
