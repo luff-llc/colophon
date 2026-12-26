@@ -437,6 +437,20 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     let books = rig.owner_ok(&["query", "reading.books__books"]);
     assert!(books.to_string().contains("Ulysses"), "{books}");
 
+    // A book an episode suggested is a candidate that names the episode, and is added once.
+    let suggest = ["books", "suggest", "--title", "Persuasion", "--author", "Jane Austen", "--from",
+        "listening.podcasts:ep1", "--label", "The Show: Episode 12"];
+    let shown = rig.owner_ok(&[&suggest[..], &["--dry-run"]].concat());
+    let ours = shown["payload"]["id"].as_str().unwrap();
+    for _ in 0..2 {
+        assert_eq!(rig.owner_ok(&suggest)["id"], ours);
+    }
+    let found = rig.owner_ok(&["query", "reading.books__books", "--input", r#"{"search":"persuasion"}"#]);
+    let found = &found["result"]["value"]["value"];
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["rows"][0]["status"], "unplanned");
+    assert_eq!(found["rows"][0]["suggestedBy"]["ref"], json!({"namespace": "listening.podcasts", "kind": "episode", "id": "ep1"}));
+
     // 6. The first agent's signed term expires. Renewal must retain the later library limit.
     let helper = approved["approved"].as_str().unwrap();
     let limit = rig.owner_ok(&["access", helper, "--propose", "reading.books", "--yes"]);

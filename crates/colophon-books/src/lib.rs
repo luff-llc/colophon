@@ -161,7 +161,14 @@ impl DomainModule for ReadingBooks {
     }
 
     fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
-        Ok(Box::new(serde_json::from_str::<BooksState>(checkpoint)?))
+        let state = serde_json::from_str::<BooksState>(checkpoint)?;
+        // A build that did not know what suggests a book folded this without it: fold the records again.
+        if state.books.values().any(|b| {
+            b.creation.get("suggestedBy").is_some() && b.value.get("suggestedBy").is_none()
+        }) {
+            return Err(colophon_core::Error("checkpointPredatesField".into()));
+        }
+        Ok(Box::new(state))
     }
 
     fn identity_category(&self, kind: &str) -> &'static str {
@@ -488,6 +495,7 @@ impl ReadingBooks {
                     "cover",
                     "publicationYear",
                     "catalogKey",
+                    "suggestedBy",
                 ],
             );
             extensions(&mut value, op);
@@ -545,6 +553,7 @@ impl ReadingBooks {
                         "cover",
                         "publicationYear",
                         "catalogKey",
+                        "suggestedBy",
                     ],
                 ),
                 "deleteBook" => book.deleted = true,

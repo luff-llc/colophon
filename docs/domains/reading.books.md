@@ -71,8 +71,8 @@ status strings stay evidence, not silently coerced to unplanned. ISBN is descrip
 
 | Kind | Payload | Reducer |
 | --- | --- | --- |
-| `addBook` | `id,title,creator:Text; isbn:Text?,pages:Int?,coverID:Int?,publicationYear:Int?,catalogKey:Text?` | Create once, unplanned initial reading, immutable added order. Duplicate ID conflicts unless exact logical retry. |
-| `editBook` | `id; title,creator,isbn,catalogKey:Text?; pages,coverID,publicationYear:Int?; expect:Rev?` | Patch metadata against metadata head; explicit null clears nullable fields. |
+| `addBook` | `id,title,creator:Text; isbn:Text?,pages:Int?,coverID:Int?,publicationYear:Int?,catalogKey:Text?,suggestedBy:{ref,label:Text,url?:Text}?` | Create once, unplanned initial reading, immutable added order. `suggestedBy` is the record that suggested the book (`ref` {namespace, kind, id}), what to call it and its http(s) address; with an unplanned reading it is a candidate. A build without the field keeps it under `extensions`. Duplicate ID conflicts unless exact logical retry. |
+| `editBook` | `id; title,creator,isbn,catalogKey:Text?; pages,coverID,publicationYear:Int?; suggestedBy?; expect:Rev?` | Patch metadata against metadata head; explicit null clears nullable fields. |
 | `deleteBook` | `id; expect:Rev?` | Tombstone book and hide children, compare activity head. |
 | `setPlan` | `id,status; started:ReadingDate?,finished:ReadingDate?,reread:Bool=false,expect:Rev?` | Compare plan head; replace current reading or append reading with ID=operation ID. Omitted dates preserve, explicit null clears (intentional improvement over 0.1). Reread starts with null dates. A `ReadingDate` is `YYYY`, `YYYY-MM` or `YYYY-MM-DD`: the precision the reader knows. A year-only finish (an imported "Read in 2019") counts in `finishedYear` and year counts like a dated one; nothing invents a day. |
 | `setHolding` | `id; ownership:owned\|borrowed\|library\|service\|none; format:print\|ebook\|audiobook?; via:Text?; expect:Rev?` | Compare the holding head. `via` (≤4 KiB) names a lender, library or service. Omitted `format` and `via` preserve their values. Explicit null clears them. |
