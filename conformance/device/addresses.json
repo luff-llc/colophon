@@ -102,6 +102,11 @@
     {"typed": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "address": null}
   ],
   "libraries": [
+    {"typed": "abababababababababababababababababababababababababababababababab https://home.example:443/", "library": "abababababababababababababababababababababababababababababababab https://home.example/v1/libraries/abababababababababababababababababababababababababababababababab"},
+    {"typed": "abababababababababababababababababababababababababababababababab https://HOME.example/", "library": "abababababababababababababababababababababababababababababababab https://home.example/v1/libraries/abababababababababababababababababababababababababababababababab"},
+    {"typed": "abababababababababababababababababababababababababababababababab https://home.example/%2e/", "library": null},
+    {"typed": "abababababababababababababababababababababababababababababababab https://home.example:08443", "library": null},
+    {"typed": "abababababababababababababababababababababababababababababababab https://home.example//x", "library": null},
     {"typed": "abababababababababababababababababababababababababababababababab https://home.example", "library": "abababababababababababababababababababababababababababababababab https://home.example/v1/libraries/abababababababababababababababababababababababababababababababab"},
     {"typed": "  ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB\u00a0 HTTPS://Home.Example:443/\n", "library": "abababababababababababababababababababababababababababababababab https://home.example/v1/libraries/abababababababababababababababababababababababababababababababab"},
     {"typed": "abababababababababababababababababababababababababababababababab\thttps://home.example/named/place/", "library": "abababababababababababababababababababababababababababababababab https://home.example/named/place"},

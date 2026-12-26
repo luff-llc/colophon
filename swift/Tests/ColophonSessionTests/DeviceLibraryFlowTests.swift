@@ -1713,7 +1713,11 @@ import ColophonHosts
             #expect(DeviceLibraryFlow.recordedPlace(of: account, at: origin)?.home.absoluteString == "https://home.example:8443/v1/libraries/\(account)")
         }
         #expect(DeviceLibraryFlow.recordedPlace(of: account, at: "https://HOME.example:443/named/place/")?.home.absoluteString == "https://home.example/named/place")
-        for none in ["http://home.example/x", "https://my_home.example/x", "https://home.example/a b"] {
+        for older in ["https://home.example:443/", "https://HOME.example/"] {
+            #expect(DeviceLibraryFlow.recordedPlace(of: account, at: older)?.home.absoluteString == "https://home.example/v1/libraries/\(account)")
+        }
+        // No call can go to these, however the record came to name them.
+        for none in ["https://home.example/%2e/", "https://home.example:08443", "https://home.example//x", "http://home.example/x", "https://my_home.example/x", "https://home.example/a b"] {
             #expect(DeviceLibraryFlow.recordedPlace(of: account, at: none) == nil, "\(none)")
         }
     }
