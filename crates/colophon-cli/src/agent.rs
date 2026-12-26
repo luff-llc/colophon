@@ -82,8 +82,8 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         } else {
             read_file(from)?
         };
-        let input = if std::env::var_os(crate::through::THROUGH).is_some() { through_a_chat_app(name, input) } else { input };
-        let answer = rule(name, &input).map_err(usage)?;
+        let through = std::env::var_os(crate::through::THROUGH).is_some();
+        let answer = if through { through_a_chat_app(name, input) } else { rule(name, &input) }.map_err(usage)?;
         return Ok(ok(answer.clone(), format!("{answer:#}")));
     }
     if verb == "replay" {
@@ -225,6 +225,11 @@ fn flat(kind: &str, record: &Value) -> Value {
 
 /// Every record of a kind, the last written last.
 fn all(s: &mut Session, brief: &Brief, kind: &str) -> CliResult<Vec<Value>> {
+    Ok(rows(s, brief, kind)?.iter().map(|r| flat(kind, r)).collect())
+}
+
+/// The same with who wrote each last, and when (`updated`).
+fn rows(s: &mut Session, brief: &Brief, kind: &str) -> CliResult<Vec<Value>> {
     let mut out: Vec<Value> = Vec::new();
     let mut input = json!({"kind": kind, "limit": 200});
     loop {
@@ -236,7 +241,7 @@ fn all(s: &mut Session, brief: &Brief, kind: &str) -> CliResult<Vec<Value>> {
         }
     }
     out.sort_by_key(|r| r["updated"]["clock"].as_u64());
-    Ok(out.iter().map(|r| flat(kind, r)).collect())
+    Ok(out)
 }
 
 /// The changes of requests, oldest first, each with its own name (`ref`, `<request>.<place>`) and what
@@ -669,6 +674,8 @@ fn take_back(s: &mut Session, brief: &Brief, known: &[Value], made: &[(Value, &V
                 m.retain(|f, _| f == "id" || wrote.get(f).is_some());
             }
             write(s, brief, &kind, fields)?;
+        } else if colophon_agent::lasts(c, known, brief.put_away()) {
+            eprintln!("colophon agent: {}: a part that can't be undone was made, and the rest was refused", one_line(&text(c, "label")));
         }
     }
     Ok(())
@@ -1212,8 +1219,11 @@ fn with_ok(mut answer: Value) -> Value {
 }
 
 /// What a program behind `mcp --through` asks of a rule. All that reaches it came through a chat app, which can't show who
-/// pressed: every press is the agent's, whatever the program says.
-fn through_a_chat_app(name: &str, mut input: Value) -> Value {
+/// pressed: every press is the agent's, no answer is the person's own, and nobody ticked a card, whatever the program says.
+fn through_a_chat_app(name: &str, mut input: Value) -> Result<Value, String> {
+    if name == "accept" {
+        return Ok(json!({"ok": false, "why": "personOnly"}));
+    }
     if name == "press" && input.is_object() {
         input["by"] = json!("agent");
     }
@@ -1221,8 +1231,11 @@ fn through_a_chat_app(name: &str, mut input: Value) -> Value {
         for step in input.get_mut("steps").and_then(Value::as_array_mut).into_iter().flatten().filter(|s| s.is_object()) {
             step["by"] = json!("agent");
         }
+        if let Some(input) = input.as_object_mut() {
+            input.remove("agents");
+        }
     }
-    input
+    rule(name, &input)
 }
 
 /// The frames of a showcase or a replay, for a terminal.
@@ -1237,7 +1250,7 @@ fn frames(shown: &Value) -> String {
         let who = if f["by"] == "person" { "the person" } else { "the agent" };
         let at = f["control"].as_str().map(|c| format!(" [{c}]")).unwrap_or_default();
         let state = match f["state"].as_str() {
-            Some("reported") => format!(": {} says the person said yes", f["heard"].as_str().map_or("a chat app".into(), one_line)),
+            Some("reported") => format!(": {} says the person said yes", f["heard"].as_str().map_or("the agent".into(), one_line)),
             Some(state) => format!(": {state}"),
             None => String::new(),
         };
@@ -1273,11 +1286,16 @@ fn replay(env: &mut Env, wanted: Option<&str>, brief: &Brief, area: Option<&str>
     let request = get(&mut s, brief, "request", id)?.ok_or_else(|| CliError::refused("notFound", "there is no such request"))?;
     let changes = request.get("changes").filter(|c| !c.is_null()).cloned().unwrap_or(json!({}));
     let mut answers = Map::new();
-    for a in all(&mut s, brief, "answer")? {
-        if let Some(place) = a["id"].as_str().and_then(|a| a.strip_prefix(id)?.strip_prefix('.')) {
-            answers.insert(place.to_string(), a.clone());
+    for r in rows(&mut s, brief, "answer")? {
+        if let Some(place) = r["id"].as_str().and_then(|a| a.strip_prefix(id)?.strip_prefix('.')) {
+            let mut answer = flat("answer", &r);
+            answer["author"] = r["updated"]["author"].clone();
+            answers.insert(place.to_string(), answer);
         }
     }
+    // What one of them wrote is not the person's own word.
+    let mut agents: Vec<Value> = all(&mut s, brief, "agent")?.iter().map(|a| a["id"].clone()).collect();
+    agents.extend(request.get("by").filter(|b| !b.is_null()).cloned());
     let known = kinds_of(&mut s, brief)?;
     let mut records = json!({});
     for c in changes.as_object().into_iter().flatten().map(|(_, c)| c) {
@@ -1290,7 +1308,7 @@ fn replay(env: &mut Env, wanted: Option<&str>, brief: &Brief, area: Option<&str>
             records[kind][id] = record;
         }
     }
-    let input = json!({"changes": changes, "answers": answers, "records": records, "area": area, "remove": brief.put_away(), "kinds": known.documents()});
+    let input = json!({"changes": changes, "answers": answers, "agents": agents, "records": records, "area": area, "remove": brief.put_away(), "kinds": known.documents()});
     let replayed = rule("replay", &input).map_err(|e| CliError::refused("malformed", &e))?;
     let said = Some(frames(&replayed)).filter(|f| !f.is_empty()).unwrap_or_else(|| "Nothing was changed or offered.".into());
     let mut out = with_ok(replayed);
@@ -1474,11 +1492,14 @@ mod tests {
         std::fs::write(&input, json!({"area": read, "by": "agent", "action": "accept_ticked"}).to_string()).unwrap();
         assert_eq!(run(&["rule", "press", &input]).unwrap().value, json!({"ok": false, "why": "personOnly"}));
         assert!(matches!(run(&["rule", "no such rule", &input]), Err(CliError::Usage(_))));
-        let by = |name: &str, input: Value| through_a_chat_app(name, input);
-        let pressed = by("press", json!({"area": read, "by": "person", "action": "accept_ticked"}));
-        assert_eq!(rule("press", &pressed).unwrap()["why"], "personOnly");
-        assert!(rule("replay", &by("replay", json!({"area": read, "steps": [{"by": "person", "action": "accept_ticked"}]}))).is_err());
-        assert_eq!(by("replay", json!({"changes": {}})), json!({"changes": {}}));
+        assert_eq!(through_a_chat_app("press", json!({"area": read, "by": "person", "action": "accept_ticked"})).unwrap()["why"], "personOnly");
+        assert!(through_a_chat_app("replay", json!({"area": read, "steps": [{"by": "person", "action": "accept_ticked"}]})).is_err());
+        let story = json!({"changes": {"0": {"form": "offer", "kind": "item", "id": "milk", "label": "Milk", "set": {"count": 2}, "was": {"count": 1}}}, "kinds": [],
+            "records": {"item": {"milk": {"count": 2}}}, "agents": ["helper"], "answers": {"0": {"answer": "accepted", "author": "phone"}}});
+        let first = |answer: Value| (answer["frames"][0]["state"].clone(), answer["frames"][0]["by"].clone());
+        assert_eq!(first(rule("replay", &story).unwrap()), (json!("taken"), json!("person")));
+        assert_eq!(first(through_a_chat_app("replay", story).unwrap()), (json!("reported"), json!("agent")));
+        assert_eq!(through_a_chat_app("accept", json!({"ticked": ["0"]})).unwrap(), json!({"ok": false, "why": "personOnly"}));
         let said = frames(&json!({"frames": [{"place": 1, "of": 1, "by": "agent", "label": "Fern: watered", "state": "reported", "heard": "Chat"}]}));
         assert_eq!(said, "1/1 the agent: Fern: watered: Chat says the person said yes");
         std::fs::remove_file(&input).unwrap();

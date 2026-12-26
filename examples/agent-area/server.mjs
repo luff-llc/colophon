@@ -51,9 +51,10 @@ function oneYes() {
     const now = structuredClone(records), answers = {};
     for (const place of answer.places ?? []) {
       for (const { kind, fields: { id, ...set } } of rule("take", { changes, place, records: now, kinds })) now[kind][id] = { ...now[kind][id], ...set };
-      answers[place] = "accepted";
+      // An app gives the `answer` record, with who wrote it last. Here the person did, on their phone.
+      answers[place] = { answer: "accepted", author: "phone" };
     }
-    ways[ticked.join()] = { answer, after: rule("replay", { changes, answers, records: now, kinds }).frames };
+    ways[ticked.join()] = { answer, after: rule("replay", { changes, answers, agents: ["helper"], records: now, kinds }).frames };
   }
   return { card, ways };
 }

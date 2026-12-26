@@ -564,6 +564,15 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
     let replay = g.person("replay", &[&heard]);
     let frame = replay["frames"].as_array().unwrap().iter().find(|f| f["item"] == "1").unwrap().clone();
     assert_eq!((&frame["state"], &frame["by"], &frame["heard"]), (&json!("reported"), &json!("agent"), &json!("Chat")), "a chat app's word isn't the person's press");
+    // What the person says themselves later stands alone.
+    let state = || {
+        let f = g.person("replay", &[&heard])["frames"].as_array().unwrap().iter().find(|f| f["item"] == "1").unwrap().clone();
+        (f["state"].clone(), f["by"].clone())
+    };
+    g.person("undo", &[&format!("{heard}.1")]);
+    assert_eq!(g.record("answer", &format!("{heard}.1"))["heard"], "");
+    g.person("take", &[&format!("{heard}.1")]);
+    assert_eq!(state(), (json!("taken"), json!("person")));
     g.set("plant", json!({"id": "p2", "removed": false}));
     g.person("undo", &[&format!("{heard}.0")]);
     assert_eq!(g.record("plant", "p1")["watered"], false);
@@ -584,6 +593,11 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
     }
     assert_eq!(g.record("plant", "p1")["watered"], true);
     assert_eq!(g.request(&second)["tries"], 2);
+    // The agent's own key says yes without a word of who reported it: that is still not the person.
+    g.set("plant", json!({"id": "p2", "removed": true}));
+    g.person("undo", &[&format!("{heard}.1")]);
+    g.on(&g.agent, "take", &[&format!("{heard}.1")]).unwrap();
+    assert_eq!((g.record("answer", &format!("{heard}.1"))["heard"].clone(), state()), (json!(""), (json!("reported"), json!("agent"))));
 }
 
 /// Kinds that don't fit the brief are no answer's fault: an agent that keeps running asks again more and more seldom,

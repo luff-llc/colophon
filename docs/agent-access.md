@@ -393,10 +393,13 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
   the `input` of the answer. Do nothing on any other answer. `by` is `person` only for a press the app itself saw on its own screen.
 - **A card in a chat app has no control that is only the person's.** A chat app can't show who pressed: a call from a card there and one
   of its model look the same. So an area gives tools only for what an agent may do, and what a card there sends is a
-  suggestion (`does: suggest`), under the pairing's permission. For a program behind `--through`, `colophon agent rule` takes every press as the agent's, whatever `by` says.
-  One that uses an SDK instead says `agent` itself: nothing can check that. The person answers it in the app. A chat app that may save (`mcp-approve --save`) can
-  report a yes to one change (§5.1), but never to one that can't be undone. That answer names the chat app (`heard`), and a replay says `reported` and
-  `by: agent`, never that the person took it. Show it so: "Chat says you said yes". Pass the `answer` records to `replay`, not only their words.
+  suggestion (`does: suggest`), under the pairing's permission. For a program behind `--through`, `colophon agent rule` takes every press as the agent's, whatever `by` says, answers
+  no `accept`, and never replays an answer as the person's. That helps an honest program and stops no other: one that clears `COLOPHON_THROUGH`, or uses an SDK, says `agent` itself, and
+  nothing here can check it. What holds whatever a program says is the library's side: through a chat app it can only suggest. The person answers it in the app. A chat app that may save (`mcp-approve --save`) can
+  report a yes to one change (§5.1), but never to one that can't be undone. That answer names the chat app (`heard`, from the pairing), and a replay says `reported` and
+  `by: agent`, never that the person took it. Show it so: "Chat says you said yes". `replay` says `person` only of an answer that a member who is no agent wrote: pass the `answer`
+  records with their `author` (`updated.author`), and `agents`, the IDs of all `agent` records and the request's `by`. Without these every yes is `reported`. An agent and
+  a person who share one key look the same, so give the agent its own.
 - **The page of an area** goes only to the actions that look, since a chat app may open a page anew at each call of a tool that names one. An app
   whose own tool opens the card with a whole list names the page there, and asks for the area's tools without it. The open card
   calls a look action itself to see what the agent changed.
@@ -410,7 +413,8 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
 - **A card of changes** shows every field that every part writes, with what was there before. The label is the agent's words and may say something else, so it never stands
   alone. A `condition` stands apart from the quote. A part marked `quiet` may be one line such as "and a note", which names its kind. Only the app's own program sets `quiet`,
   never a model. An item has one at most, and it only makes a new record. When `leftOut` isn't empty, the card says that there is more.
-- **What can't be undone** (`lasting`, of an item and of each part) is read from the app's kinds, not from what a change says of itself, so pass all of `kinds`, to `take`, `putBack` and `undo` too. The card says
+- **What can't be undone** (`lasting`, of an item and of each part) is read from the app's kinds, not from what a change says of itself, so pass all of `kinds`, to `take`, `putBack` and `undo` too. An item best holds one
+  such change: if the library refuses a second, the first stays. The card says
   "can't be undone" at the item before the yes, and no Undo is shown after it: show Undo only where `replay` says `undo`.
 - **After `accept`** nothing is written yet. For each place ask `covers` for every part, then `take`, and write an `answer`. The same yes
   again finds nothing left to write. What wasn't ticked waits: it isn't declined.

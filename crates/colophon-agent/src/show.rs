@@ -136,15 +136,16 @@ pub fn replay_steps(area: &Area, steps: &Value) -> Result<Value, String> {
 /// What an agent did for a request, as frames: `{"sample": false, "from": "records", "frames", "leftOut"?}`, one for each item in order.
 ///
 /// `form` is what the request says, and `state` what became of it: `stands`, `gone` (undone or changed since, or an offer
-/// that no longer fits), `offered`, `taken` (the person said yes and it holds), `reported` (it holds, and only a chat app says that the
-/// person said yes: `heard` names it where its name can be shown), `there` (it holds, and nobody said yes: someone may have
+/// that no longer fits), `offered`, `taken` (the person said yes and it holds), `reported` (it holds, and nothing but a chat app or an
+/// agent says that the person said yes: `heard` names it where it has a name that can be shown), `there` (it holds, and nobody said yes: someone may have
 /// done it by hand), `declined` or `refused`. The records say what holds, the person's answer who wanted it.
 /// `undo` is true where it can be taken back as a whole now, and an app shows Undo only there; `lasting` where it never can. `item` is its place in `changes`, for the answer. `by` is the person for what they took or declined themselves, else
-/// the agent. `control` is where the app shows such a change, not something that was pressed. `quiet` changes aren't
+/// the agent. That takes an answer with its `author`, the member that last wrote it, and `agents`, the members that are agents. `control` is where the app shows such a change, not something that was pressed. `quiet` changes aren't
 /// shown; `leftOut` names those that can't be, and why.
 pub fn replay(
     changes: &Value,
     said: &Value,
+    agents: &Value,
     record: &dyn Fn(&str, &str) -> Option<Value>,
     area: Option<&Area>,
     kinds: &[Value],
@@ -160,8 +161,8 @@ pub fn replay(
                 continue;
             }
         };
-        // A chat app's word for a press isn't the person's press.
-        let heard = said.heard(&place);
+        // A chat app's word for a press isn't the person's press, nor is an agent's.
+        let own = said.own(&place, agents);
         let answer = match said.to(&place) {
             None => None,
             Some(a) => match a.as_str() {
@@ -182,8 +183,8 @@ pub fn replay(
             (Some("done"), _) if held => "stands",
             (Some("done"), _) => "gone",
             (_, Some("declined")) => "declined",
-            (_, Some("accepted")) if held && heard.is_some() => "reported",
-            (_, Some("accepted")) if held => "taken",
+            (_, Some("accepted")) if held && own => "taken",
+            (_, Some("accepted")) if held => "reported",
             _ if held => "there",
             (_, None) if take(changes, &place, record, kinds, remove).is_some() => "offered",
             _ => "gone",
@@ -198,14 +199,14 @@ pub fn replay(
             }
             parts.push(part);
         }
-        let by = if matches!(state, "taken" | "declined") && heard.is_none() { "person" } else { "agent" };
+        let by = if matches!(state, "taken" | "declined") && own { "person" } else { "agent" };
         let mut frame = json!({
             "item": place, "by": by, "label": item["label"], "form": item["form"], "state": state, "changed": changed, "parts": parts,
         });
         if let Some(why) = item.get("why") {
             frame["say"] = why.clone();
         }
-        if let Some(name) = heard.filter(|_| matches!(state, "reported" | "declined")).and_then(tame) {
+        if let Some(name) = said.heard(&place).filter(|_| matches!(state, "reported" | "declined")).and_then(tame) {
             frame["heard"] = json!(name);
         }
         if item["lasting"] == true {

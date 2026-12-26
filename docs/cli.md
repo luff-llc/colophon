@@ -991,7 +991,7 @@ A person can also ask the agent in a chat outside the app. The agent then answer
 `agent mcp --save` for an agent on this computer, `mcp-approve --save <section>` for a chat app
 that comes through a relay, where the tools carry the app's section (`garden__agent_look`). Without it, what the agent brings is only offered. Under the same
 permission a chat app can report a yes to one change (`agent_take`). That is the chat app's word, not the person's press: the answer keeps
-who reported it, `agent replay` says `reported` and not `taken`, and a change that can't be undone is refused.
+who reported it, `agent replay` says `reported` and not `taken` (as it does for any yes that the agent's own key wrote), and a change that can't be undone is refused.
 
 An app can also say which of its controls an agent may use, and show how that goes ([agent access](agent-access.md) §5.2;
 examples: `crates/colophon-agent/conformance/area-list.json` and `showcase-list.json`):

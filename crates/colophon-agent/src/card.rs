@@ -297,14 +297,19 @@ impl<'a> Said<'a> {
     pub(crate) fn to(&self, place: &str) -> Option<&'a Value> {
         self.0.get(place).filter(|a| !a.is_null()).map(|a| a.get("answer").unwrap_or(a))
     }
-    /// What the answer says of who reported it: none when it is the person's own.
+    /// Who reported the answer, as it says itself.
     pub(crate) fn heard(&self, place: &str) -> Option<&'a str> {
-        match self.0.get(place)?.get("heard")? {
-            Value::Null => None,
-            Value::String(name) => Some(name.as_str()).filter(|n| !n.is_empty()),
-            // Something else stands there: reported, by nobody that can be named.
-            _ => Some("\u{0}"),
-        }
+        self.0.get(place)?.get("heard")?.as_str().filter(|name| !name.is_empty())
+    }
+    /// Whether the person gave this answer themselves. The library shows that: a member wrote it (`author`) that is none of
+    /// the `agents`, and it names nobody who reported it. A word alone, or not knowing the agents, shows nothing.
+    pub(crate) fn own(&self, place: &str, agents: &Value) -> bool {
+        let Some(answer) = self.0.get(place) else { return false };
+        let author = answer["author"].as_str().filter(|a| !a.is_empty());
+        let known = agents.as_array().filter(|all| all.iter().all(|a| a.as_str().is_some_and(|a| !a.is_empty())));
+        author.zip(known).is_some_and(|(author, agents)| !agents.iter().any(|a| a == author))
+            && matches!(&answer["heard"], Value::Null | Value::String(_))
+            && self.heard(place).is_none()
     }
 }
 

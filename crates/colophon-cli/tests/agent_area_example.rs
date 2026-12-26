@@ -8,13 +8,13 @@ use std::process::{Command, Stdio};
 
 fn example() -> Command {
     let mut c = Command::new("bun");
-    c.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/agent-area/server.mjs")).env("AGENT_AREA_COLOPHON", env!("CARGO_BIN_EXE_colophon")).env("COLOPHON_THROUGH", "1");
+    c.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/agent-area/server.mjs")).env("AGENT_AREA_COLOPHON", env!("CARGO_BIN_EXE_colophon"));
     c
 }
 
 /// The answers to some messages, in order. `propose` is whether the chat app may suggest.
 fn answers(propose: bool, messages: &[(&str, Value)]) -> Vec<Value> {
-    let mut child = example().stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child = example().env("COLOPHON_THROUGH", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut to = child.stdin.take().unwrap();
     for (id, (method, params)) in messages.iter().enumerate() {
         let mut params = params.clone();

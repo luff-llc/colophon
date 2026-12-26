@@ -845,6 +845,11 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
     if parts.is_empty() {
         return None;
     }
+    // A quiet part has no line of its own on a card: it is one at most, and a new record.
+    let quiet: Vec<_> = parts.iter().filter(|(_, c)| c["quiet"] == true).collect();
+    if quiet.len() > 1 || quiet.iter().any(|(_, c)| c.get("was").is_some()) {
+        return None;
+    }
     let mut out = Vec::new();
     for (_, c) in parts {
         let (kind, id) = (c["kind"].as_str()?, c["id"].as_str()?);
@@ -997,15 +1002,16 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 /// | `areaTools` | `area`, `page` when there is one | its MCP tools |
 /// | `press` | `area`, `by`, `action`, `input` | `{ok, step}`, or `{ok, why, field}` ([`Area::press`]) |
 /// | `play` | `area`, `showcase`, `remove` | `sample`, `name`, `frames` ([`play`]) |
-/// | `replay` | `changes`, `answers`, `records`, `kinds`, `area`, `remove`; or `area`, `steps` | `sample`, `from`, `frames`, and `leftOut` when something can't be shown ([`replay`], [`replay_steps`]) |
+/// | `replay` | `changes`, `answers`, `agents`, `records`, `kinds`, `area`, `remove`; or `area`, `steps` | `sample`, `from`, `frames`, and `leftOut` when something can't be shown ([`replay`], [`replay_steps`]) |
 /// | `cards` | nothing | the table of cards, `cards.json` |
 /// | `card` | `card`, `from` | `{ok, card}`, or `{ok, why, at}` ([`card`]) |
 /// | `changesCard` | `id`, `changes`, `kinds`, `remove`, `answers`, `note`, `area` | `{ok, card, leftOut}`, or `{ok, why, at}` ([`changes_card`]) |
 /// | `accept` | `card`, `changes`, `kinds`, `records`, `remove`, `answers`, `ticked` | `{ok, places, lasting}`, or `{ok, why, place}` ([`accept`]) |
 ///
 /// `kinds` are the app's kind documents, all of them: they say what can't be undone, and without them nothing is answered.
-/// `answers` are by an item's place: `{"0": "declined"}`, or the `answer` record in place of the word. Give the record where there is one: it says when a chat
-/// app reported the answer.
+/// `answers` are by an item's place: `{"0": "declined"}`, or the `answer` record in place of the word. `replay` calls an
+/// answer the person's only when it can see that: give it the record with its `author` (`updated.author`), and `agents`, the member IDs of all
+/// `agent` records and of who answered the request (`by`).
 ///
 /// `Err` says what is wrong with the input, or why an answer is none.
 pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
@@ -1094,7 +1100,7 @@ pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
                     if !input["records"].is_object() {
                         return Err("a replay needs \"records\", by kind".into());
                     }
-                    replay(changes, &input["answers"], &record, area.as_ref(), kinds_given()?, remove)?
+                    replay(changes, &input["answers"], &input["agents"], &record, area.as_ref(), kinds_given()?, remove)?
                 }
                 _ => return Err("a replay needs \"changes\" or \"steps\", not both".into()),
             }
