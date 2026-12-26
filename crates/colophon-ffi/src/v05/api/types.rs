@@ -10,6 +10,107 @@
 //! them.
 use super::fault::AccountError;
 
+/// Bytes that cross the native boundary as one block. UniFFI reads and writes a `Vec<u8>` one byte at a time, which for a
+/// large library's saved state took longer than the engine's own work on it (24 Dec 2026). The bytes on the wire and the
+/// declared type are those of `Vec<u8>`, so every binding stays as it is: `Data`, `ByteArray`.
+#[cfg(feature = "native05")]
+#[derive(Default, PartialEq, Eq)]
+pub struct Block(pub Vec<u8>);
+/// The web build has no such boundary: wasm-bindgen copies a `Vec<u8>` as one block already.
+#[cfg(not(feature = "native05"))]
+pub type Block = Vec<u8>;
+
+#[cfg(feature = "native05")]
+mod block {
+    use super::Block;
+    use uniffi::{deps::anyhow, FfiConverter, Lift, Lower, MetadataBuffer, RustBuffer, TypeId};
+
+    impl From<Vec<u8>> for Block {
+        fn from(bytes: Vec<u8>) -> Self {
+            Block(bytes)
+        }
+    }
+    impl From<Block> for Vec<u8> {
+        fn from(block: Block) -> Self {
+            block.0
+        }
+    }
+    impl std::ops::Deref for Block {
+        type Target = [u8];
+        fn deref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
+    // SAFETY: the same `FfiType`, metadata and wire format (a big-endian `i32` count, then the bytes) as UniFFI's own
+    // `Vec<u8>`, whose foreign side this one is read and written by; every length is checked against the buffer.
+    #[allow(unsafe_code)]
+    unsafe impl FfiConverter<crate::UniFfiTag> for Block {
+        type FfiType = RustBuffer;
+        fn lower(block: Self) -> RustBuffer {
+            <Self as Lower<crate::UniFfiTag>>::lower_into_rust_buffer(block)
+        }
+        fn try_lift(buffer: RustBuffer) -> anyhow::Result<Self> {
+            <Self as Lift<crate::UniFfiTag>>::try_lift_from_rust_buffer(buffer)
+        }
+        fn write(block: Self, out: &mut Vec<u8>) {
+            // As UniFFI's: more than `i32::MAX` bytes has no representation, and a panic here reaches the host as an error.
+            let count = i32::try_from(block.0.len()).expect("a block of at most i32::MAX bytes");
+            out.reserve(4 + block.0.len());
+            out.extend_from_slice(&count.to_be_bytes());
+            out.extend_from_slice(&block.0);
+        }
+        fn try_read(from: &mut &[u8]) -> anyhow::Result<Self> {
+            let (count, rest) = from.split_first_chunk::<4>().ok_or_else(|| anyhow::anyhow!("a block without its length"))?;
+            let count = usize::try_from(i32::from_be_bytes(*count))?;
+            let (bytes, rest) = rest.split_at_checked(count).ok_or_else(|| anyhow::anyhow!("a block shorter than its length"))?;
+            *from = rest;
+            Ok(Block(bytes.to_vec()))
+        }
+        const TYPE_ID_META: MetadataBuffer = <Vec<u8> as TypeId<crate::UniFfiTag>>::TYPE_ID_META;
+    }
+    uniffi::derive_ffi_traits!(local Block);
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    mod tests {
+        use super::*;
+        type T = crate::UniFfiTag;
+
+        /// What crosses is byte for byte what UniFFI writes for a `Vec<u8>`, and each reads what the other wrote.
+        #[test]
+        fn a_block_crosses_exactly_as_uniffis_bytes_do() {
+            let every: Vec<u8> = (0..=255).collect();
+            let large: Vec<u8> = (0..5_000_003u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+            for bytes in [vec![], vec![0], every, large] {
+                let (mut ours, mut theirs) = (vec![7], vec![7]);
+                <Block as Lower<T>>::write(Block(bytes.clone()), &mut ours);
+                <Vec<u8> as Lower<T>>::write(bytes.clone(), &mut theirs);
+                assert!(ours == theirs);
+                ours.push(9);
+                let mut left = &ours[1..];
+                assert!(<Block as Lift<T>>::try_read(&mut left).unwrap().0 == bytes);
+                assert_eq!(left, [9], "it leaves what follows");
+                let mut left = &ours[1..];
+                assert!(<Vec<u8> as Lift<T>>::try_read(&mut left).unwrap() == bytes);
+                assert!(<Block as Lift<T>>::try_lift(<Block as Lower<T>>::lower(Block(bytes.clone()))).unwrap().0 == bytes);
+            }
+        }
+
+        #[test]
+        fn a_block_that_lies_about_its_length_is_refused() {
+            for bad in [&[][..], &[0, 0, 0], &[0, 0, 0, 2, 1], &[255, 255, 255, 255, 1], &[127, 255, 255, 255, 1]] {
+                assert!(<Block as Lift<T>>::try_read(&mut &bad[..]).is_err());
+            }
+        }
+
+        #[test]
+        fn it_is_declared_as_uniffis_bytes() {
+            assert!(<Block as TypeId<T>>::TYPE_ID_META.as_ref() == <Vec<u8> as TypeId<T>>::TYPE_ID_META.as_ref());
+        }
+    }
+}
+
 /// A plain record. On the web build every field is a getter and a setter, the class has a
 /// constructor taking every field in order, and the record is `Clone` (wasm-bindgen's getters
 /// clone their field). `secret_record!` is the same without `Clone`.
@@ -652,20 +753,20 @@ record! {
     /// One path's answer to `HostSource::read_many`: its bytes, or why it cannot be read now (it reaches the caller as
     /// `Host`). `bytes` is empty when `error` is set.
     pub struct HostRead {
-        pub bytes: Vec<u8>,
+        pub bytes: Block,
         pub error: Option<String>,
     }
 }
 record! {
     /// One sealed part of saved state.
-    pub struct SavedPart { pub namespace: String, pub bytes: Vec<u8> }
+    pub struct SavedPart { pub namespace: String, pub bytes: Block }
 }
 record! {
     /// The sealed state a host stores between sessions (caches sealed under the device key).
     /// An empty `verifier` and `checkpoint` mean "no saved state".
     pub struct SavedState {
-        pub verifier: Vec<u8>,
-        pub checkpoint: Vec<u8>,
+        pub verifier: Block,
+        pub checkpoint: Block,
         /// From a save: only the parts it made. To an open: every part the host holds.
         pub parts: Vec<SavedPart>,
         /// From a save: the parts from before that it still names. Keep those files; write `parts`, then the

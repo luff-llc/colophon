@@ -1879,6 +1879,7 @@ impl Account {
                 } else {
                     law.amend_delay
                 };
+                let v1 = self.d.auth.state().is_v1();
                 let list = |name: &str| v[name].as_array().cloned().unwrap_or_default();
                 let requests: Vec<_> = list("members")
                     .iter()
@@ -1886,7 +1887,7 @@ impl Account {
                         let raw =
                             decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2 + 4_096)
                                 .ok()?;
-                        crate::v05::members::Request::parse(&raw, false).ok()
+                        crate::v05::members::Request::parse_recorded(&raw, false, v1).ok()
                     })
                     .collect();
                 let admits = requests
@@ -2031,6 +2032,7 @@ impl Account {
         who: &str,
         label_of: &impl Fn(&str) -> String,
     ) -> (&'static str, String) {
+        let v1 = self.d.auth.state().is_v1();
         let list = |name: &str| v[name].as_array().map(Vec::as_slice).unwrap_or_default();
         let members = |name: &str| -> Vec<String> {
             list(name)
@@ -2042,7 +2044,7 @@ impl Account {
             .iter()
             .filter_map(|m| {
                 let raw = decode_base64(m["request"].as_str()?, bounds::REQUEST_BODY * 2).ok()?;
-                let request = crate::v05::members::Request::parse(&raw, true).ok()?;
+                let request = crate::v05::members::Request::parse_recorded(&raw, true, v1).ok()?;
                 let terms = crate::v05::terms::Terms::parse(
                     m["terms"].clone(),
                     crate::v05::terms::TermsKind::Member,
@@ -2118,6 +2120,7 @@ impl Account {
 
     /// One authority entry in the story: what it did, as a code and in words.
     pub(super) fn entry_line(&self, v: &Value) -> (&'static str, String) {
+        let v1 = self.d.auth.state().is_v1();
         let label_of = |id: &str| self.label_of(id);
         let who = label_of(v["by"].as_str().unwrap_or_default());
         let kind = v["kind"].as_str().unwrap_or("unknown");
@@ -2133,7 +2136,7 @@ impl Account {
                     .get("request")
                     .and_then(Value::as_str)
                     .and_then(|r| decode_base64(r, bounds::REQUEST_BODY * 2).ok())
-                    .and_then(|r| crate::v05::members::Request::parse(&r, true).ok());
+                    .and_then(|r| crate::v05::members::Request::parse_recorded(&r, true, v1).ok());
                 match granted {
                     Some(r) => (
                         "granted",

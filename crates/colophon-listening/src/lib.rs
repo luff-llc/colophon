@@ -291,10 +291,8 @@ impl DomainModule for ListeningPodcasts {
         Box::new(PodcastsState::default())
     }
 
-    fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
-        Ok(Box::new(serde_json::from_value::<PodcastsState>(
-            checkpoint,
-        )?))
+    fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
+        Ok(Box::new(serde_json::from_str::<PodcastsState>(checkpoint)?))
     }
 
     fn identity_category(&self, kind: &str) -> &'static str {
@@ -422,6 +420,96 @@ impl PodcastsState {
             v
         }
         json!({"shows":ordered(&self.shows),"episodes":ordered(&self.episodes),"queue":self.queue,"notes":ordered(&self.notes),"playlists":ordered(&self.playlists),"transcripts":ordered(&self.transcripts),"jobs":ordered(&self.jobs),"contributions":ordered(&self.contributions),"preferences":self.preferences,"recordings":self.recordings,"receipts":self.receipts,"conflicts":self.conflicts.values().flatten().collect::<Vec<_>>(),"invalid":self.invalid})
+    }
+    /// What a listening app's shelf shows, in one read: everything [`projection`](Self::projection) says of shows, the
+    /// queue, notes, playlists, transcripts, preferences and recordings, and of each episode what every row needs. At
+    /// 40,000 episodes it is a third of the size.
+    ///
+    /// Episodes are columns, one entry per episode in each: `shows` and `consumptions` list each value once and `show`
+    /// and `consumption` index them (null when the episode has none). The catalog details of an episode (feed, title,
+    /// audio) are given only for the queue, in `queued`. Agents' jobs, proposals, import receipts and invalid operations
+    /// are left out, as are conflicts other than a note's text: `read` has them all.
+    fn shelf(&self) -> Value {
+        fn ordered(map: &BTreeMap<String, Value>) -> Vec<&Value> {
+            let mut v: Vec<_> = map.values().collect();
+            v.sort_by_key(|v| (v["clock"].as_u64(), text(v, "author"), text(v, "revision")));
+            v
+        }
+        /// Each distinct text once, and where each row's text is in that list.
+        #[derive(Default)]
+        struct Named<'a> {
+            index: BTreeMap<&'a str, usize>,
+            names: Vec<&'a str>,
+            rows: Vec<Value>,
+        }
+        impl<'a> Named<'a> {
+            fn push(&mut self, value: Option<&'a str>) {
+                self.rows.push(value.map_or(Value::Null, |v| {
+                    let next = self.names.len();
+                    let at = *self.index.entry(v).or_insert(next);
+                    if at == next {
+                        self.names.push(v);
+                    }
+                    at.into()
+                }));
+            }
+        }
+        let n = self.episodes.len();
+        let (mut show, mut consumption) = (Named::default(), Named::default());
+        let mut ids = Vec::with_capacity(n);
+        const COLUMNS: [&str; 5] = [
+            "seconds",
+            "duration",
+            "positionRevision",
+            "stateRevision",
+            "updated",
+        ];
+        let mut columns: [Vec<Value>; 5] = std::array::from_fn(|_| Vec::with_capacity(n));
+        for (id, episode) in &self.episodes {
+            ids.push(Value::from(id.as_str()));
+            show.push(episode["show"].as_str());
+            consumption.push(episode["consumption"].as_str());
+            for (column, name) in columns.iter_mut().zip(COLUMNS) {
+                column.push(episode[name].clone());
+            }
+        }
+        let mut episodes = json!({"shows":show.names,"consumptions":consumption.names});
+        episodes["ids"] = Value::Array(ids);
+        episodes["show"] = Value::Array(show.rows);
+        episodes["consumption"] = Value::Array(consumption.rows);
+        for (name, column) in COLUMNS.into_iter().zip(columns) {
+            episodes[name] = Value::Array(column);
+        }
+        let queued: Vec<_> = items(&self.queue["episodes"])
+            .iter()
+            .filter_map(|id| self.episodes.get(id.as_str()?))
+            .map(|v| {
+                query::fields(
+                    v,
+                    &[
+                        "id",
+                        "show",
+                        "metadataAvailable",
+                        "feed",
+                        "guid",
+                        "title",
+                        "showTitle",
+                        "audioURL",
+                        "duration",
+                        "published",
+                    ],
+                )
+            })
+            .collect();
+        let conflicts: Vec<_> = self
+            .conflicts
+            .values()
+            .flatten()
+            .filter(|c| c["component"] == "text")
+            .collect();
+        let mut shelf = json!({"shows":ordered(&self.shows),"queue":self.queue,"queued":queued,"notes":ordered(&self.notes),"playlists":ordered(&self.playlists),"transcripts":ordered(&self.transcripts),"preferences":self.preferences,"recordings":self.recordings,"conflicts":conflicts});
+        shelf["episodes"] = episodes;
+        shelf
     }
     fn conflict(
         &mut self,

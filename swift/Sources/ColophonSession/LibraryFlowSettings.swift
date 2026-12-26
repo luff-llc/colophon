@@ -32,6 +32,10 @@ public struct LibraryFlowSettings: Sendable {
     /// How long an opening waits for iCloud to send the library's files without any arriving.
     public var downloadPatience: Duration = .seconds(60)
 
+    /// The first rows of the app's first screen, to show while the library next opens (`DeviceLibraryFlow.openingScreen`),
+    /// or nil when there is nothing to keep. Asked each time the library's state is saved. An app that sets none keeps none.
+    public var openingScreen: (@MainActor @Sendable (ColophonSession) -> OpeningScreen?)? = nil
+
     #if DEBUG
     /// Lifetime for libraries created by UI tests on a staging or loopback home.
     public var testLibraryExpiry: Duration? = nil

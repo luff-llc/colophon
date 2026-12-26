@@ -231,8 +231,8 @@ fn open(src: &MemSource, identity: &str, account: &str, now: i64) -> Arc<Account
         vec![NS.into()],
         0,
         SavedState {
-            verifier: vec![],
-            checkpoint: vec![],
+            verifier: vec![].into(),
+            checkpoint: vec![].into(),
             parts: vec![],
             kept: vec![],
         },
